@@ -14,9 +14,14 @@ typedef struct __STATE
 	HANDLE 		hLog;
 	HANDLE 		hConfigFile;
 
+	HANDLE 		hParser;
+	HANDLE 		hTokenTable;
+	HANDLE 		hLexer;
+
 	LONG 		lArgCount;
 	DLPSTR 		dlpszArgValues;
 
+	LPSTR 		lpszConfig;
 	HHASHTABLE	hhtPods;
 } STATE, *LPSTATE;
 

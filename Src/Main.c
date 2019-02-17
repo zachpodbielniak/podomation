@@ -21,7 +21,7 @@ Main(
 
 	WriteLog(
 		GetState()->hLog,
-		"Starting up Podomation!",
+		"Starting up Podomation!\n",
 		LOG_INFO,
 		0
 	);
@@ -37,7 +37,11 @@ Main(
 		PostQuitMessage(1);
 	}
 
-	
+	ParseConfig();	
 
 	ReleaseSingleObject(GetState()->hGlobalLock);
+
+
+	DestroyObject(GetState()->hLog);
+	return 0;
 }

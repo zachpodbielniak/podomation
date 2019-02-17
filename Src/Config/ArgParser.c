@@ -40,7 +40,7 @@ ParseArgs(
 				StringPrintFormatSafe(
 					csBuffer,
 					sizeof(csBuffer) - 1,
-					"Could not open config file %s.",
+					"Could not open config file %s.\n",
 					lpszParam
 				);
 
@@ -56,7 +56,7 @@ ParseArgs(
 				StringPrintFormatSafe(
 					csBuffer,
 					sizeof(csBuffer) - 1,
-					"Opened config file %s.",
+					"Opened config file %s.\n",
 					lpszParam
 				);
 

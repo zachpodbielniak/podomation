@@ -27,11 +27,11 @@ CC_FLAGS_T = $(CC_FLAGS_D)
 CC_FLAGS_T += -Wno-unused-variable
 
 
-FILES = ArgParser.o Pod.o State.o
+FILES = ArgParser.o ConfigParser.o Pod.o State.o
 
 
 
-FILES_D = ArgParser_d.o Pod_d.o State_d.o
+FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
 
 
 
@@ -80,6 +80,13 @@ ArgParser.o:
 
 ArgParser_d.o:
 	$(CC) -g -fPIC -c -o bin/ArgParser_d.o Src/Config/ArgParser.c -lpodnet_d $(CC_FLAGS_D)
+
+
+ConfigParser.o:
+	$(CC) -fPIC -c -o bin/ConfigParser.o Src/Config/ConfigParser.c -lpodnet $(CC_FLAGS)
+
+ConfigParser_d.o:
+	$(CC) -g -fPIC -c -o bin/ConfigParser_d.o Src/Config/ConfigParser.c -lpodnet_d $(CC_FLAGS_D)
 
 
 Pod.o:
