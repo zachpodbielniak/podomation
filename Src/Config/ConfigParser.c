@@ -1,4 +1,6 @@
 #include "ConfigParser.h"
+#include "KeyWords.h"
+
 
 
 typedef enum __TOKEN_TYPE
@@ -31,10 +33,15 @@ typedef enum __PARSE_STATE
 	STATE_OPEN_PAREN,
 	STATE_CLOSE_PAREN,
 	STATE_EQUAL,
+	STATE_END,
 
 	/* Assignment */
 	STATE_TABLE_SIZE,
 	STATE_TABLE_SIZE_EQUAL,
+	STATE_POD_DECLARATION_BEGIN,
+	STATE_POD_DECLARATION_KEY,
+	STATE_POD_DECLARATION_EQUAL,
+	STATE_POD_DECLARATION_VALUE,
 
 	STATE_ERROR		= MAX_ULONG
 } PARSE_STATE;
@@ -95,6 +102,39 @@ __ParserEqual(
 
 INTERNAL_OPERATION
 MACHINESTATE
+__ParserEnd(
+	_In_		HANDLE 		hParser,
+	_In_ 		MACHINESTATE	msCurrent,
+	_In_		LEXEME 		lxLeft,
+	_In_ 		LEXEME 		lxRight,
+	_In_ 		TOKENFLAG 	tfType,
+	_In_Opt_ 	LPVOID 		lpData
+){
+	UNREFERENCED_PARAMETER(hParser);
+	UNREFERENCED_PARAMETER(lxLeft);
+	UNREFERENCED_PARAMETER(lxRight);
+	UNREFERENCED_PARAMETER(tfType);
+	UNREFERENCED_PARAMETER(lpData);
+
+	MACHINESTATE msNew;
+	msNew = msCurrent;
+
+	switch ((UARCHLONG)msCurrent)
+	{
+		default:
+		{
+			msNew = STATE_END;
+		}
+	}
+
+	return msNew;
+}
+
+
+
+
+INTERNAL_OPERATION
+MACHINESTATE
 __ParserLiteral(
 	_In_		HANDLE 		hParser,
 	_In_ 		MACHINESTATE	msCurrent,
@@ -108,10 +148,14 @@ __ParserLiteral(
 	UNREFERENCED_PARAMETER(lpData);
 
 	MACHINESTATE msNew;
+	CSTRING csBuffer[8192];
+
 	msNew = msCurrent;
 
 	if ('\0' == *lxLeft && '\0' == *lxRight)
 	{ return msCurrent; }
+
+	ZeroMemory(csBuffer, sizeof(csBuffer));
 
 	switch((UARCHLONG)msCurrent)
 	{
@@ -120,19 +164,51 @@ __ParserLiteral(
 		case STATE_LITERAL:
 		{ break; }
 
+		/* New Statements Here */
+		case STATE_END:
+		{
+			/* Declaration of a new POD */
+			if (0 == StringCompare(lxLeft, KEYWORD_POD_DECLARATION))
+			{ msNew = STATE_POD_DECLARATION_BEGIN; }
+
+			break;
+		}
+
+		case STATE_POD_DECLARATION_BEGIN:
+		{
+			StringScanFormat(lxLeft, "%s", csBuffer);
+			PrintFormat("POD %s was declared!\n", csBuffer);
+
+			msNew = STATE_POD_DECLARATION_KEY;
+			break;
+		}
+
 		case STATE_TABLE_SIZE_EQUAL:
 		{
 			UARCHLONG ualX;
 
 			StringScanFormat(lxLeft, "%lu", &ualX);
-			PrintFormat("Table size is: %lu\n", ualX);
+			StringPrintFormatSafe(
+				csBuffer,
+				sizeof(csBuffer) - 1,
+				"Creating HASHTABLE of size %lu.\n",
+				ualX
+			);
+			
+			WriteLog(
+				GetState()->hLog,
+				csBuffer,
+				LOG_INFO,
+				0
+			);
+
 			break;
 		}
 
 		/* Define The Size Of The Hash Table */
 		case MACHINE_STATE_NULL:
 		{	
-			if (0 != StringCompare(lxLeft, "TableSize"))
+			if (0 != StringCompare(lxLeft, KEYWORD_HASHTABLE_SIZE))
 			{
 				WriteLog(
 					GetState()->hLog, 
@@ -142,7 +218,7 @@ __ParserLiteral(
 				);
 
 				WriteFile(GetStandardError(), ANSI_RED, 0);
-				WriteFile(GetStandardError(), "First entry in config file must be TableSize\n", 0);
+				WriteFile(GetStandardError(), "First entry in config file must be " KEYWORD_HASHTABLE_SIZE ".\n", 0);
 				WriteFile(GetStandardError(), ANSI_RESET, 0);
 
 				DestroyObject(GetState()->hLog);
@@ -185,6 +261,13 @@ ParseConfig(
 		GetState()->hParser,
 		TOKEN_TYPE_EQUALS,
 		__ParserEqual,
+		NULLPTR
+	);
+
+	ParserRegisterCallback(
+		GetState()->hParser,
+		TOKEN_TYPE_END,
+		__ParserEnd,
 		NULLPTR
 	);
 

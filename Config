@@ -1,1 +1,3 @@
-TableSize = 3;
+HashTableSize = 8192;
+
+POD x = Gpio(13);

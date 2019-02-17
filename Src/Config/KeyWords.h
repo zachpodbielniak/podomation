@@ -1,0 +1,10 @@
+#ifndef PODONATION_KEYWORDS_H
+#define PODONATION_KEYWORDS_H
+
+
+
+#define KEYWORD_HASHTABLE_SIZE		"HashTableSize"
+#define KEYWORD_POD_DECLARATION		"POD"
+
+
+#endif
