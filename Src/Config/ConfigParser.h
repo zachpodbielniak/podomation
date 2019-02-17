@@ -3,7 +3,18 @@
 
 
 #include "../Prereqs.h"
+#include "../TypeDefs.h"
 #include "../Defs.h"
+
+
+
+_Success_(return != FALSE, _Interlocked_Operation_)
+PODOMATION_API
+BOOL
+ParseConfig(
+	VOID
+);
+
 
 
 #endif

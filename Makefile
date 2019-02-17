@@ -1,0 +1,96 @@
+CC = gcc
+STD = -std=gnu89
+WARNINGS = -Wall -Wextra
+DEFINES = -D _DEFAULT_SOURCE
+DEFINES = -D _GNU_SOURCE
+
+DEFINES_D = $(DEFINES)
+DEFINES_D += -D __DEBUG__
+
+OPTIMIZE = -O3 -funroll-loops -fstrict-aliasing
+OPTIMIZE += -fstack-protector-strong
+MARCH = -march=native
+MTUNE = -mtune=native
+
+CC_FLAGS = $(STD)
+CC_FLAGS += $(WARNINGS)
+CC_FLAGS += $(DEFINES)
+CC_FLAGS += $(OPTIMIZE)
+CC_FLAGS += $(MARCH)
+CC_FLAGS += $(MTUNE)
+
+CC_FLAGS_D = $(STD)
+CC_FLAGS_D += $(WARNINGS)
+CC_FLAGS_D += $(DEFINES_D)
+
+CC_FLAGS_T = $(CC_FLAGS_D)
+CC_FLAGS_T += -Wno-unused-variable
+
+
+FILES = ArgParser.o Pod.o State.o
+
+
+
+FILES_D = ArgParser_d.o Pod_d.o State_d.o
+
+
+
+all: libpodomation.so 
+
+debug: libpodomation_d.so 
+
+
+
+dir:
+	mkdir -p bin/
+
+clean: dir
+	rm -rf bin
+
+install:
+	cp bin/libpodomation.so /usr/lib/
+
+install_debug: 
+	cp bin/libpodomation_d.so /usr/lib/
+
+
+
+server: dir
+	$(CC) -o bin/podomation Src/Main.c -lpodomation -lpodnet $(CC_FLAGS)
+
+server_debug: dir
+	$(CC) -g -o bin/podomation_d Src/Main.c -lpodomation_d -lpodnet_d $(CC_FLAGS_D)
+
+
+
+libpodomation.so: dir $(FILES)
+	$(CC) -shared -fPIC -s -o bin/libpodomation.so bin/*.o -pthread -lpodnet $(CC_FLAGS)
+	rm bin/*.o
+
+libpodomation_d.so: dir $(FILES_D)
+	$(CC) -g -shared -fPIC -o bin/libpodomation_d.so bin/*_d.o -pthread -lpodnet_d $(CC_FLAGS_D)
+	rm bin/*.o
+
+
+
+# Components
+
+ArgParser.o:
+	$(CC) -fPIC -c -o bin/ArgParser.o Src/Config/ArgParser.c -lpodnet $(CC_FLAGS)
+
+ArgParser_d.o:
+	$(CC) -g -fPIC -c -o bin/ArgParser_d.o Src/Config/ArgParser.c -lpodnet_d $(CC_FLAGS_D)
+
+
+Pod.o:
+	$(CC) -fPIC -c -o bin/Pod.o Src/Pod/Pod.c -lpodnet $(CC_FLAGS)
+
+Pod_d.o:
+	$(CC) -g -fPIC -c -o bin/Pod_d.o Src/Pod/Pod.c -lpodnet_d $(CC_FLAGS_D)
+
+
+State.o:
+	$(CC) -fPIC -c -o bin/State.o Src/State/State.c -lpodnet $(CC_FLAGS)
+
+State_d.o:
+	$(CC) -g -fPIC -c -o bin/State_d.o Src/State/State.c -lpodnet_d $(CC_FLAGS_D)

@@ -65,8 +65,12 @@ CreatePod(
 	_In_Opt_ 	LPVOID 		lpEffectData,
 	_In_Opt_ 	ULONG 		ulFlags
 ){
+	UNREFERENCED_PARAMETER(ulFlags);
 	EXIT_IF_UNLIKELY_NULL(lpcszCauseModule, NULL_OBJECT);
 	EXIT_IF_UNLIKELY_NULL(lpcszCauseFunction, NULL_OBJECT);
 	EXIT_IF_UNLIKELY_NULL(lpcszEffectModule, NULL_OBJECT);
 	EXIT_IF_UNLIKELY_NULL(lpcszEffectFunction, NULL_OBJECT);
+
+
+	return NULL_OBJECT;
 }

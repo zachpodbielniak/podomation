@@ -11,6 +11,12 @@
 typedef struct __STATE
 {
 	HANDLE 		hGlobalLock;
+	HANDLE 		hLog;
+	HANDLE 		hConfigFile;
+
+	LONG 		lArgCount;
+	DLPSTR 		dlpszArgValues;
+
 	HHASHTABLE	hhtPods;
 } STATE, *LPSTATE;
 

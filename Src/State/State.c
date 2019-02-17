@@ -1,7 +1,7 @@
 #include "State.h"
 
 
-DONT_OPTIMIZE_OUT GLOBAL_VARIABLE STATE stGlobalState = { 0 };
+GLOBAL_VARIABLE STATE stGlobalState = { 0 };
 
 
 

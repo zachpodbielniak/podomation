@@ -11,6 +11,7 @@
 #include <PodNet/CFile/CFile.h>
 #include <PodNet/CLex/CParser.h>
 #include <PodNet/CLock/CLock.h>
+#include <PodNet/CLog/CLog.h>
 #include <PodNet/CMath/CRandom.h>
 #include <PodNet/CMemory/CMemory.h>
 #include <PodNet/CModule/CModule.h>
@@ -22,7 +23,6 @@
 #include <PodNet/CString/CString.h>
 #include <PodNet/CSystem/CSystem.h>
 #include <PodNet/CSystem/CHardware.h>
-#include <PodNet/CSystem/CDump.h>
 #include <PodNet/CThread/CThread.h>
 
 
