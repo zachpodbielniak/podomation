@@ -10,6 +10,16 @@
 #include "../Defs.h"
 
 
+typedef LPFN_MODULE_DISPATCH_PROC	LPFN_POD_EFFECT_PROC;
+
+
+typedef struct __PODPARAM
+{	
+	HANDLE 		hPod;
+	LPVOID 		lpData;
+} PODPARAM, *LPPODPARAM;
+
+
 
 
 _Success_(return != NULL_OBJECT, _Non_Locking_)
