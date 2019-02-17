@@ -2,6 +2,10 @@
 
 An event-based response system, focusing on the use of automation.
 
+## Idea
+
+The idea behind this tool is to create PODs. A POD is a Promised Object Dispatch, which is basically an event handler, that has a cause and an effect. The cause is the event in question, and the effect is the dispatched procedure.
+
 ## Modular
 
 Podomation is extremely modular. It allows one to write external, loadable modules which can be loaded on certain events, to handle the event.
