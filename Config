@@ -1,3 +1,4 @@
 HashTableSize = 8192;
 
-POD x = Gpio(13);
+POD x = Devices:Gpio(13);
+POD y = Network:Ipv4(239.255.100.3);

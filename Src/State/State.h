@@ -23,6 +23,8 @@ typedef struct __STATE
 
 	LPSTR 		lpszConfig;
 	HHASHTABLE	hhtPods;
+
+	CSTRING 	csCarryOver[8192];
 } STATE, *LPSTATE;
 
 

@@ -8,6 +8,7 @@
 #include "../Prereqs.h"
 #include "../TypeDefs.h"
 #include "../Defs.h"
+#include "../State/State.h"
 
 
 typedef LPFN_MODULE_DISPATCH_PROC	LPFN_POD_EFFECT_PROC;
@@ -16,6 +17,7 @@ typedef LPFN_MODULE_DISPATCH_PROC	LPFN_POD_EFFECT_PROC;
 typedef struct __PODPARAM
 {	
 	HANDLE 		hPod;
+	HSTRING 	hsParam;
 	LPVOID 		lpData;
 } PODPARAM, *LPPODPARAM;
 
@@ -26,12 +28,8 @@ _Success_(return != NULL_OBJECT, _Non_Locking_)
 PODOMATION_API
 HANDLE
 CreatePod(
-	_In_Z_ 		LPCSTR 		lpcszCauseModule,
-	_In_Z_ 		LPCSTR 		lpcszCauseFunction,
-	_In_Opt_ 	LPVOID 		lpCauseData,
-	_In_Z_		LPCSTR 		lpcszEffectModule,
-	_In_Z_ 		LPCSTR 		lpcszEffectFunction,
-	_In_Opt_ 	LPVOID 		lpEffectData,
+	_In_ 		LPCSTR 		lpcszModule,
+	_In_Opt_ 	LPVOID 		lpData,
 	_In_Opt_ 	ULONG 		ulFlags
 );
 

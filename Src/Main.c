@@ -4,6 +4,7 @@
 #include "State/State.h"
 #include "Config/ArgParser.h"
 #include "Config/ConfigParser.h"
+#include "Pod/Pod.h"
 
 
 
@@ -40,7 +41,6 @@ Main(
 	ParseConfig();	
 
 	ReleaseSingleObject(GetState()->hGlobalLock);
-
 
 	DestroyObject(GetState()->hLog);
 	return 0;

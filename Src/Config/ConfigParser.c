@@ -6,21 +6,17 @@
 typedef enum __TOKEN_TYPE
 {
 	TOKEN_TYPE_UNKNOWN		= 0,
-	TOKEN_TYPE_OPEN_PAREN,
-	TOKEN_TYPE_CLOSE_PAREN,
 	TOKEN_TYPE_EQUALS,
 	TOKEN_TYPE_END
 } TOKEN_TYPE;
 
 
 GLOBAL_VARIABLE LPSTR dlpszSplitters[] = {
-	" ", "\t", "\n", "(", ")", "=", ";"
+	" ", "\t", "\n", "=", ";"
 };
 
 
 TOKEN lptknData[] = {
-	{"(", TOKEN_TYPE_OPEN_PAREN},
-	{")", TOKEN_TYPE_CLOSE_PAREN},
 	{"=", TOKEN_TYPE_EQUALS},
 	{";", TOKEN_TYPE_END}
 };
@@ -63,6 +59,20 @@ __ReadConfig(
 
 
 
+/* TODO: Parse this, and determine if its a loadable module or not */
+INTERNAL_OPERATION
+HANDLE 
+__ParsePodValue(
+	_In_Z_ 		LPSTR 		lpszValue
+){
+	HANDLE hPod;
+	hPod = CreatePod(lpszValue, NULLPTR, 0);
+	return hPod;
+}
+
+
+
+
 INTERNAL_OPERATION
 MACHINESTATE
 __ParserEqual(
@@ -87,6 +97,12 @@ __ParserEqual(
 		case STATE_TABLE_SIZE:
 		{
 			msNew = STATE_TABLE_SIZE_EQUAL;
+			break;
+		}
+
+		case STATE_POD_DECLARATION_KEY:
+		{
+			msNew = STATE_POD_DECLARATION_EQUAL;
 			break;
 		}
 
@@ -174,12 +190,46 @@ __ParserLiteral(
 			break;
 		}
 
+		/* Store in the CarryOver for STATE_POD_DECLARATION_EQUAL */
 		case STATE_POD_DECLARATION_BEGIN:
 		{
 			StringScanFormat(lxLeft, "%s", csBuffer);
-			PrintFormat("POD %s was declared!\n", csBuffer);
-
+			CopyMemory(GetState()->csCarryOver, csBuffer, sizeof(csBuffer));
 			msNew = STATE_POD_DECLARATION_KEY;
+			break;
+		}
+
+		/* Ready to insert into HashTable */
+		case STATE_POD_DECLARATION_EQUAL:
+		{
+			HANDLE hPod; 
+
+			StringPrintFormatSafe(
+				csBuffer,
+				sizeof(csBuffer) - 1,
+				"POD %s is declared with value of %s.\n",
+				GetState()->csCarryOver,
+				lxLeft
+			);
+
+			WriteLog(
+				GetState()->hLog,
+				csBuffer,
+				LOG_INFO,
+				0
+			);
+
+			/* Parse The Value */
+			hPod = __ParsePodValue(lxLeft);
+
+			HashTableInsertEx(
+				GetState()->hhtPods,
+				(ULONGLONG)(LPSTR)(GetState()->csCarryOver),
+				StringLength(GetState()->csCarryOver) + 1,
+				FALSE,
+				(ULONGLONG)hPod
+			);
+
 			break;
 		}
 
@@ -202,6 +252,7 @@ __ParserLiteral(
 				0
 			);
 
+			GetState()->hhtPods = CreateHashTable(ualX);
 			break;
 		}
 

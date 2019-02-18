@@ -10,4 +10,9 @@
 
 
 
+#define HANDLE_TYPE_POD		0x2340
+
+
+#define POD_MODULE_DIR		"./Modules/"
+
 #endif
