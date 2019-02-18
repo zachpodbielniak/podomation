@@ -36,4 +36,17 @@ CreatePod(
 
 
 
+_Success_(return != FALSE, _Interlocked_Operation_)
+PODOMATION_API
+BOOL
+RegisterPodEvent(
+	_In_ 		HANDLE 		hPod,
+	_In_Z_ 		LPCSTR 		lpcszEvent,
+	_In_Z_ 		LPCSTR 		lpcszDispatch,
+	_In_Opt_	LPVOID 		lpParam
+);
+
+
+
+
 #endif

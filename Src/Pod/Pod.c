@@ -168,3 +168,25 @@ CreatePod(
 
 	return hPod;
 }
+
+
+
+
+_Success_(return != FALSE, _Interlocked_Operation_)
+PODOMATION_API
+BOOL
+RegisterPodEvent(
+	_In_ 		HANDLE 		hPod,
+	_In_Z_ 		LPCSTR 		lpcszEvent,
+	_In_Z_ 		LPCSTR 		lpcszDispatch,
+	_In_Opt_	LPVOID 		lpParam
+){
+	EXIT_IF_UNLIKELY_NULL(hPod, FALSE);
+	EXIT_IF_UNLIKELY_NULL(lpcszEvent, FALSE);
+	EXIT_IF_UNLIKELY_NULL(lpcszDispatch, FALSE);
+
+	LPPOD lpPod;
+	lpPod = OBJECT_CAST(hPod, LPPOD);
+
+	return TRUE;
+}

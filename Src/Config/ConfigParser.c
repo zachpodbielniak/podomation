@@ -328,6 +328,10 @@ __ParserLiteral(
 		/* Register the event in the POD */
 		case STATE_POD_EVENT_EQUAL:
 		{
+			HANDLE hPod;
+			UARCHLONG ualKey;
+			LEXEME lxCompare;
+
 			StringPrintFormat(
 				csBuffer,
 				"Registering %s event with value %s for POD %s\n",
@@ -344,6 +348,29 @@ __ParserLiteral(
 			);
 
 			/* TODO: Register an event for the POD */
+			ualKey = HashTableGetKey(
+				GetState()->hhtPods, 
+				(ULONGLONG)GetState()->csPod, 
+				StringLength(GetState()->csPod), 
+				FALSE
+			);
+
+			lxCompare = (LEXEME)HashTableGetValueEx(
+				GetState()->hhtPods,
+				ualKey,
+				NULLPTR,
+				NULLPTR,
+				(LPULONGLONG)&hPod
+			);
+
+			/* Verify Data From HashTable */
+			if (
+				NULLPTR != lxCompare && 
+				0 == StringCompare(lxLeft, lxCompare) &&
+				NULL_OBJECT != hPod
+			){
+				/* Insert Event */
+			}
 
 			msCurrent = STATE_POD_EVENT_VALUE;
 			break;
