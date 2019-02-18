@@ -7,18 +7,20 @@ typedef enum __TOKEN_TYPE
 {
 	TOKEN_TYPE_UNKNOWN		= 0,
 	TOKEN_TYPE_EQUALS,
+	TOKEN_TYPE_POINTS_TO,
 	TOKEN_TYPE_END
 } TOKEN_TYPE;
 
 
 GLOBAL_VARIABLE LPSTR dlpszSplitters[] = {
-	" ", "\t", "\n", "=", ";"
+	" ", "\t", "\n", "=", ";", "->"
 };
 
 
 TOKEN lptknData[] = {
 	{"=", TOKEN_TYPE_EQUALS},
-	{";", TOKEN_TYPE_END}
+	{";", TOKEN_TYPE_END},
+	{"->", TOKEN_TYPE_POINTS_TO}
 };
 
 
@@ -38,6 +40,13 @@ typedef enum __PARSE_STATE
 	STATE_POD_DECLARATION_KEY,
 	STATE_POD_DECLARATION_EQUAL,
 	STATE_POD_DECLARATION_VALUE,
+	
+	/* Event Specifying */
+	STATE_POD_EVENT_BEGIN,
+	STATE_POD_EVENT_POINTS_TO,
+	STATE_POD_EVENT_KEY,
+	STATE_POD_EVENT_EQUAL,
+	STATE_POD_EVENT_VALUE,
 
 	STATE_ERROR		= MAX_ULONG
 } PARSE_STATE;
@@ -106,8 +115,50 @@ __ParserEqual(
 			break;
 		}
 
+		/* Not Sure Why? */
+		case STATE_POD_EVENT_POINTS_TO:
+		case STATE_POD_EVENT_KEY:
+		{
+			msNew = STATE_POD_EVENT_EQUAL;
+			break;
+		}
+
 		default:
 		{ break; }
+	}
+
+	return msNew;
+}
+
+
+
+
+INTERNAL_OPERATION
+MACHINESTATE
+__ParserPointsTo(
+	_In_		HANDLE 		hParser,
+	_In_ 		MACHINESTATE	msCurrent,
+	_In_		LEXEME 		lxLeft,
+	_In_ 		LEXEME 		lxRight,
+	_In_ 		TOKENFLAG 	tfType,
+	_In_Opt_ 	LPVOID 		lpData
+){
+	UNREFERENCED_PARAMETER(hParser);
+	UNREFERENCED_PARAMETER(lxLeft);
+	UNREFERENCED_PARAMETER(lxRight);
+	UNREFERENCED_PARAMETER(tfType);
+	UNREFERENCED_PARAMETER(lpData);
+
+	MACHINESTATE msNew;
+	msNew = msCurrent;
+
+	switch ((UARCHLONG)msCurrent)
+	{
+		case STATE_POD_EVENT_BEGIN:
+		{
+			msNew = STATE_POD_EVENT_POINTS_TO;
+			break;
+		}
 	}
 
 	return msNew;
@@ -183,9 +234,33 @@ __ParserLiteral(
 		/* New Statements Here */
 		case STATE_END:
 		{
+			UARCHLONG ualKey;
+
 			/* Declaration of a new POD */
 			if (0 == StringCompare(lxLeft, KEYWORD_POD_DECLARATION))
 			{ msNew = STATE_POD_DECLARATION_BEGIN; }
+
+			/* Specifying an event */
+			else if (-1 != (ualKey = HashTableGetKey(GetState()->hhtPods, (ULONGLONG)lxLeft, StringLength(lxLeft), FALSE)))
+			{ 
+				LEXEME lxCompare;
+				lxCompare = (LEXEME)HashTableGetValue(
+					GetState()->hhtPods,
+					ualKey,
+					NULLPTR,
+					NULLPTR
+				);
+
+				if (
+					NULLPTR != lxCompare && 
+					0 == StringCompare(lxLeft, lxCompare)
+				){ 
+					ZeroMemory(GetState()->csPod, 8192);
+					CopyMemory(GetState()->csPod, lxLeft, StringLength(lxLeft));
+
+					msNew = STATE_POD_EVENT_BEGIN; 
+				}
+			}
 
 			break;
 		}
@@ -194,6 +269,7 @@ __ParserLiteral(
 		case STATE_POD_DECLARATION_BEGIN:
 		{
 			StringScanFormat(lxLeft, "%s", csBuffer);
+			ZeroMemory(GetState()->csCarryOver, 8192);
 			CopyMemory(GetState()->csCarryOver, csBuffer, sizeof(csBuffer));
 			msNew = STATE_POD_DECLARATION_KEY;
 			break;
@@ -225,11 +301,51 @@ __ParserLiteral(
 			HashTableInsertEx(
 				GetState()->hhtPods,
 				(ULONGLONG)(LPSTR)(GetState()->csCarryOver),
-				StringLength(GetState()->csCarryOver) + 1,
+				StringLength(GetState()->csCarryOver),
 				FALSE,
 				(ULONGLONG)hPod
 			);
 
+			break;
+		}
+
+		/* Copy To CarryOver For STATE_POD_EVENT_EQUAL */
+		case STATE_POD_EVENT_POINTS_TO:
+		{
+			StringScanFormat(
+				lxLeft,
+				"%s",
+				csBuffer
+			);
+
+			ZeroMemory(GetState()->csCarryOver, 8192);
+			CopyMemory(GetState()->csCarryOver, csBuffer, sizeof(csBuffer));
+
+			msCurrent = STATE_POD_EVENT_KEY;
+			break;
+		}
+
+		/* Register the event in the POD */
+		case STATE_POD_EVENT_EQUAL:
+		{
+			StringPrintFormat(
+				csBuffer,
+				"Registering %s event with value %s for POD %s\n",
+				GetState()->csCarryOver,
+				lxLeft,
+				GetState()->csPod
+			);
+
+			WriteLog(
+				GetState()->hLog,
+				csBuffer,
+				LOG_INFO,
+				0
+			);
+
+			/* TODO: Register an event for the POD */
+
+			msCurrent = STATE_POD_EVENT_VALUE;
 			break;
 		}
 
@@ -319,6 +435,13 @@ ParseConfig(
 		GetState()->hParser,
 		TOKEN_TYPE_END,
 		__ParserEnd,
+		NULLPTR
+	);
+
+	ParserRegisterCallback(
+		GetState()->hParser,
+		TOKEN_TYPE_POINTS_TO,
+		__ParserPointsTo,
 		NULLPTR
 	);
 

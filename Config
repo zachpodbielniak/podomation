@@ -1,3 +1,5 @@
 HashTableSize = 8192;
 
 POD hello = Hello:World("Welcome");
+
+hello->OnCall = Hello:Call("Call");

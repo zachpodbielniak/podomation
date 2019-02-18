@@ -24,6 +24,7 @@ typedef struct __STATE
 	LPSTR 		lpszConfig;
 	HHASHTABLE	hhtPods;
 
+	CSTRING 	csPod[8192];
 	CSTRING 	csCarryOver[8192];
 } STATE, *LPSTATE;
 
