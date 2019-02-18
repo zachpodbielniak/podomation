@@ -1,4 +1,3 @@
 HashTableSize = 8192;
 
-POD x = Devices:Gpio(13);
-POD y = Network:Ipv4(239.255.100.3);
+POD hello = Hello:World("Welcome");

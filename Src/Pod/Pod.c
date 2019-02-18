@@ -157,6 +157,7 @@ CreatePod(
 		DestroyHeapString(lpPod->lpppConstructor->hsParam);
 		FreeMemory(lpPod->lpppConstructor);
 		DestroyObject(hPod);
+		return NULL_OBJECT;
 	}
 
 	/* Init The POD */
