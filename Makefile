@@ -72,6 +72,15 @@ libpodomation_d.so: dir $(FILES_D)
 	rm bin/*.o
 
 
+# MODULES
+
+hello_mod: 
+	$(CC) -g -shared -fPIC Modules/Hello.c -o Modules/Hello -lpodnet_d -lpodomation_d
+
+network_mod: 
+	$(CC) -g -shared -fPIC Modules/Network.c -o Modules/Network -lpodnet_d -lpodomation_d
+
+
 
 # Components
 

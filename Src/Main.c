@@ -42,6 +42,8 @@ Main(
 
 	ReleaseSingleObject(GetState()->hGlobalLock);
 
+
+	Sleep(100000);
 	DestroyObject(GetState()->hLog);
 	return 0;
 }

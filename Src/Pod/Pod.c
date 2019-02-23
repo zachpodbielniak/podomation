@@ -243,6 +243,7 @@ RegisterPodEvent(
 
 	LPPOD lpPod;
 	LPPOD_EVENT_INFO lppeiInfo;
+	LPPODREGISTER lpprInfo;
 	CSTRING csModule[POD_CREATION_PARSE_BUFFER_SIZE];
 	CSTRING csProc[POD_CREATION_PARSE_BUFFER_SIZE];
 	CSTRING csParam[POD_CREATION_PARSE_BUFFER_SIZE];
@@ -291,6 +292,11 @@ RegisterPodEvent(
 	lppeiInfo->ppInfo.hPod = hPod;
 	lppeiInfo->ppInfo.hsParam = CreateHeapString(csParam);
 	lppeiInfo->ppInfo.lpData = lpParam;
+	lppeiInfo->ppInfo.hEvent = CreateEventEx(
+		FALSE,
+		(LPFN_EVENT_CALLBACK_PROC)lppeiInfo->lpfnCallback,
+		&(lppeiInfo->ppInfo)
+	);
 
 
 	HashTableInsertEx(
@@ -302,17 +308,18 @@ RegisterPodEvent(
 	);
 
 
+	/* Register The Event */
+	lpprInfo = GlobalAllocAndZero(sizeof(PODREGISTER));
+	lpprInfo->hPod = hPod;
+	lpprInfo->hEvent = lppeiInfo->ppInfo.hEvent;
+	lpprInfo->hsEvent = CreateHeapString(lpcszEvent);
+	lpprInfo->lpParam = NULLPTR;
+
+
 	CallModuleProcByName(
 		lpPod->hConstructorModule,
 		"RegisterEvent",
-		lpcszEvent
-	);
-
-
-	/* Test */
-	lppeiInfo->lpfnCallback(
-		lppeiInfo->hModule,
-		&(lppeiInfo->ppInfo)
+		lpprInfo
 	);
 
 	return TRUE;

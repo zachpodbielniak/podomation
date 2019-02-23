@@ -2,3 +2,6 @@ HashTableSize = 8192;
 
 POD hello = Hello:World("Welcome");
 hello->OnReceive = Network:OnReceive("131.183.222.200");
+
+POD hello2 = Hello:World("2");
+hello2->OnReceive = Network:OnReceive("71.78.219.188");

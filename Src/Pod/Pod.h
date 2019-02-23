@@ -17,9 +17,20 @@ typedef LPFN_MODULE_DISPATCH_PROC	LPFN_POD_EFFECT_PROC;
 typedef struct __PODPARAM
 {	
 	HANDLE 		hPod;
+	HANDLE 		hEvent;
 	HSTRING 	hsParam;
 	LPVOID 		lpData;
 } PODPARAM, *LPPODPARAM;
+
+
+
+typedef struct __PODREGISTER
+{
+	HANDLE 		hPod;
+	HANDLE 		hEvent;
+	HSTRING 	hsEvent;
+	LPVOID 		lpParam;
+} PODREGISTER, *LPPODREGISTER;
 
 
 
