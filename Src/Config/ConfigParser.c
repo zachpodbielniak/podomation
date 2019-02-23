@@ -71,7 +71,8 @@ _Success_(return != (UARCHLONG)-1, _Non_Locking_)
 INTERNAL_OPERATION
 UARCHLONG
 __GetPodKey(
-	_In_ 		LPCSTR 		lpcszName
+	_In_ 		LPCSTR 		lpcszName,
+	_Out_Opt_ 	LPHANDLE 	lphPod
 ){
 	HANDLE hPod;
 	LEXEME lxCompare;
@@ -101,6 +102,9 @@ __GetPodKey(
 	else
 	{ ualKey = (UARCHLONG)-1; }
 	
+	if (NULLPTR != lphPod)
+	{ *lphPod = hPod; }
+
 	return ualKey;
 }
 
@@ -376,6 +380,7 @@ __ParserLiteral(
 		case STATE_POD_EVENT_EQUAL:
 		{
 			UARCHLONG ualKey;
+			HANDLE hPod; 
 
 			StringPrintFormat(
 				csBuffer,
@@ -392,7 +397,7 @@ __ParserLiteral(
 				0
 			);
 
-			ualKey = __GetPodKey(GetState()->csPod);
+			ualKey = __GetPodKey(GetState()->csPod, &hPod);
 			
 			/* Write Log And Quit */
 			if ((UARCHLONG)-1 == ualKey)
@@ -422,11 +427,22 @@ __ParserLiteral(
 			/* Insert Event */
 			else
 			{
-				
+				LPSTR lpszAlloc;
+				UARCHLONG ualSize;
+
+				/* Allocate And Insert */
+				ualSize = StringLength(GetState()->csCarryOver);
+				lpszAlloc = GlobalAllocAndZero(ualSize + 1); /* TODO: Needs A Call To FreeMemory() */
+				StringCopySafe(lpszAlloc, GetState()->csCarryOver, ualSize);
+
+				RegisterPodEvent(
+					hPod,
+					lpszAlloc,
+					lxLeft,
+					NULLPTR
+				);
 			}
 			
-
-
 			msCurrent = STATE_POD_EVENT_VALUE;
 			break;
 		}

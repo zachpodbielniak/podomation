@@ -1,4 +1,4 @@
 HashTableSize = 8192;
 
 POD hello = Hello:World("Welcome");
-hello->OnCall = Hello:Call("Call");
+hello->OnReceive = Network:OnReceive("131.183.222.200");

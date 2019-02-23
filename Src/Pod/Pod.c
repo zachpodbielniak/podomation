@@ -53,6 +53,14 @@ __DestroyPod(
 
 
 
+
+/* 
+	Helper procedure to get the info out of the
+	Module:Procedure(PARAM(s)) format.
+
+	The PARAM(s) that are returned, are still a
+	STRING and need to be parsed further.
+*/
 _Success_(return != FALSE, _Non_Locking_)
 INTERNAL_OPERATION
 BOOL
@@ -235,13 +243,77 @@ RegisterPodEvent(
 
 	LPPOD lpPod;
 	LPPOD_EVENT_INFO lppeiInfo;
+	CSTRING csModule[POD_CREATION_PARSE_BUFFER_SIZE];
+	CSTRING csProc[POD_CREATION_PARSE_BUFFER_SIZE];
+	CSTRING csParam[POD_CREATION_PARSE_BUFFER_SIZE];
 
 	lpPod = OBJECT_CAST(hPod, LPPOD);
 	lppeiInfo = GlobalAllocAndZero(sizeof(POD_EVENT_INFO));
+	
+	__ParseModuleInfo(
+		lpcszDispatch,
+		csModule,
+		csProc,
+		csParam,
+		POD_CREATION_PARSE_BUFFER_SIZE
+	);
 
 	lppeiInfo->hPod = hPod;
+	lppeiInfo->hModule = LoadModule(
+		csModule,
+		NULLPTR,
+		NULLPTR,
+		LOCK_TYPE_CRITICAL_SECTION,
+		0xC00,
+		NULLPTR
+	);
+
+	/* Do Error Checks */
+	if (NULL_OBJECT == lppeiInfo->hModule)
+	{
+		FreeMemory(lppeiInfo);
+		return FALSE;
+	}
 	
 	
+	lppeiInfo->lpfnCallback = GetModuleProcByName(
+		lppeiInfo->hModule,
+		csProc
+	);
+
+	if (NULLPTR == lppeiInfo->lpfnCallback)
+	{
+		DestroyObject(lppeiInfo->hModule);
+		FreeMemory(lppeiInfo);
+		return FALSE;
+	}
+
+	lppeiInfo->ppInfo.hPod = hPod;
+	lppeiInfo->ppInfo.hsParam = CreateHeapString(csParam);
+	lppeiInfo->ppInfo.lpData = lpParam;
+
+
+	HashTableInsertEx(
+		lpPod->hhtEvents,
+		(ULONGLONG)(LPSTR)lpcszEvent,
+		StringLength(lpcszEvent),
+		FALSE,
+		(ULONGLONG)lppeiInfo
+	);
+
+
+	CallModuleProcByName(
+		lpPod->hConstructorModule,
+		"RegisterEvent",
+		lpcszEvent
+	);
+
+
+	/* Test */
+	lppeiInfo->lpfnCallback(
+		lppeiInfo->hModule,
+		&(lppeiInfo->ppInfo)
+	);
 
 	return TRUE;
 }
