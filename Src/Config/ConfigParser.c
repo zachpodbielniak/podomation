@@ -67,6 +67,45 @@ __ReadConfig(
 
 
 
+_Success_(return != (UARCHLONG)-1, _Non_Locking_)
+INTERNAL_OPERATION
+UARCHLONG
+__GetPodKey(
+	_In_ 		LPCSTR 		lpcszName
+){
+	HANDLE hPod;
+	LEXEME lxCompare;
+	UARCHLONG ualKey;
+
+	ualKey = HashTableGetKey(
+		GetState()->hhtPods, 
+		(ULONGLONG)GetState()->csPod, 
+		StringLength(GetState()->csPod), 
+		FALSE
+	);
+
+	lxCompare = (LEXEME)HashTableGetValueEx(
+		GetState()->hhtPods,
+		ualKey,
+		NULLPTR,
+		NULLPTR,
+		(LPULONGLONG)&hPod
+	);
+
+	/* Verify Data From HashTable */
+	if (
+		NULLPTR != lxCompare && 
+		0 == StringCompare(lpcszName, lxCompare) &&
+		NULL_OBJECT != hPod
+	){ NO_OPERATION(); }
+	else
+	{ ualKey = (UARCHLONG)-1; }
+	
+	return ualKey;
+}
+
+
+
 
 /* TODO: Parse this, and determine if its a loadable module or not */
 INTERNAL_OPERATION
@@ -213,6 +252,7 @@ __ParserLiteral(
 	UNREFERENCED_PARAMETER(hParser);
 	UNREFERENCED_PARAMETER(lxRight);
 	UNREFERENCED_PARAMETER(lpData);
+	UNREFERENCED_PARAMETER(tfType);
 
 	MACHINESTATE msNew;
 	CSTRING csBuffer[8192];
@@ -231,7 +271,7 @@ __ParserLiteral(
 		case STATE_LITERAL:
 		{ break; }
 
-		/* New Statements Here */
+		/* New Statements Here (Typically A New Line) */
 		case STATE_END:
 		{
 			UARCHLONG ualKey;
@@ -241,7 +281,7 @@ __ParserLiteral(
 			{ msNew = STATE_POD_DECLARATION_BEGIN; }
 
 			/* Specifying an event */
-			else if (-1 != (ualKey = HashTableGetKey(GetState()->hhtPods, (ULONGLONG)lxLeft, StringLength(lxLeft), FALSE)))
+			else if ((UARCHLONG)-1 != (ualKey = HashTableGetKey(GetState()->hhtPods, (ULONGLONG)lxLeft, StringLength(lxLeft), FALSE)))
 			{ 
 				LEXEME lxCompare;
 				lxCompare = (LEXEME)HashTableGetValue(
@@ -279,6 +319,8 @@ __ParserLiteral(
 		case STATE_POD_DECLARATION_EQUAL:
 		{
 			HANDLE hPod; 
+			LPSTR lpszAlloc;
+			UARCHLONG ualSize;
 
 			StringPrintFormatSafe(
 				csBuffer,
@@ -298,9 +340,14 @@ __ParserLiteral(
 			/* Parse The Value */
 			hPod = __ParsePodValue(lxLeft);
 
+			/* Allocate Copy And Insert Into HashTable */
+			ualSize = StringLength(GetState()->csCarryOver);
+			lpszAlloc = GlobalAllocAndZero(ualSize + 1);
+			StringCopySafe(lpszAlloc, GetState()->csCarryOver, ualSize);
+
 			HashTableInsertEx(
 				GetState()->hhtPods,
-				(ULONGLONG)(LPSTR)(GetState()->csCarryOver),
+				(ULONGLONG)lpszAlloc,
 				StringLength(GetState()->csCarryOver),
 				FALSE,
 				(ULONGLONG)hPod
@@ -328,9 +375,7 @@ __ParserLiteral(
 		/* Register the event in the POD */
 		case STATE_POD_EVENT_EQUAL:
 		{
-			HANDLE hPod;
 			UARCHLONG ualKey;
-			LEXEME lxCompare;
 
 			StringPrintFormat(
 				csBuffer,
@@ -347,30 +392,40 @@ __ParserLiteral(
 				0
 			);
 
-			/* TODO: Register an event for the POD */
-			ualKey = HashTableGetKey(
-				GetState()->hhtPods, 
-				(ULONGLONG)GetState()->csPod, 
-				StringLength(GetState()->csPod), 
-				FALSE
-			);
+			ualKey = __GetPodKey(GetState()->csPod);
+			
+			/* Write Log And Quit */
+			if ((UARCHLONG)-1 == ualKey)
+			{
+				ZeroMemory(csBuffer, sizeof(csBuffer));
+				StringPrintFormatSafe(
+					csBuffer,
+					sizeof(csBuffer) - 1,
+					"Could not get key index for POD %s\n",
+					GetState()->csPod	
+				);
 
-			lxCompare = (LEXEME)HashTableGetValueEx(
-				GetState()->hhtPods,
-				ualKey,
-				NULLPTR,
-				NULLPTR,
-				(LPULONGLONG)&hPod
-			);
+				WriteLog(
+					GetState()->hLog,
+					csBuffer,
+					LOG_ERROR,
+					0
+				);
+				
+				WriteFile(GetStandardError(), ANSI_RED, 0);
+				WriteFile(GetStandardError(), csBuffer, 0);
+				WriteFile(GetStandardError(), ANSI_RESET, 0);
 
-			/* Verify Data From HashTable */
-			if (
-				NULLPTR != lxCompare && 
-				0 == StringCompare(lxLeft, lxCompare) &&
-				NULL_OBJECT != hPod
-			){
-				/* Insert Event */
+				DestroyObject(GetState()->hLog);
+				PostQuitMessage(1);
 			}
+			/* Insert Event */
+			else
+			{
+				
+			}
+			
+
 
 			msCurrent = STATE_POD_EVENT_VALUE;
 			break;

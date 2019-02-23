@@ -1,5 +1,7 @@
 #include "Pod.h"
 
+#define POD_CREATION_PARSE_BUFFER_SIZE		0x2000
+#define POD_EVENT_HASH_TABLE_SIZE		0x2000
 
 typedef struct __POD
 {
@@ -10,8 +12,19 @@ typedef struct __POD
 	LPFN_POD_EFFECT_PROC	lpfnConstructorModule;
 	LPPODPARAM		lpppConstructor;
 
+	HHASHTABLE		hhtEvents;
 
 } POD, *LPPOD;
+
+
+
+typedef struct __POD_EVENT_INFO
+{
+	HANDLE 			hPod;
+	HANDLE 			hModule;
+	LPFN_POD_EFFECT_PROC	lpfnCallback;
+	PODPARAM		ppInfo;
+} POD_EVENT_INFO, *LPPOD_EVENT_INFO;
 
 
 
@@ -40,6 +53,53 @@ __DestroyPod(
 
 
 
+_Success_(return != FALSE, _Non_Locking_)
+INTERNAL_OPERATION
+BOOL
+__ParseModuleInfo(
+	_In_ 		LPCSTR 			lpcszData,
+	_Out_Z_		LPSTR 			lpszModule,
+	_Out_Z_		LPSTR 			lpszProc,
+	_Out_Z_ 	LPSTR 			lpszParam,
+	_In_ 		UARCHLONG 		ualBufferSizes		
+){
+	DLPSTR dlpszSplit;
+	UARCHLONG ualSize, ualCount;
+
+	ZeroMemory(lpszModule, ualBufferSizes);	
+	ZeroMemory(lpszProc, ualBufferSizes);
+	ZeroMemory(lpszParam, ualBufferSizes);
+
+	ualCount = StringSplit(lpcszData, ":(", &dlpszSplit);
+
+	if (3 > ualCount)
+	{ 
+		DestroySplitString(dlpszSplit);
+		return NULL_OBJECT;
+	}
+
+	StringPrintFormatSafe(
+		lpszModule,
+		ualBufferSizes - 1,
+		"%s%s",
+		POD_MODULE_DIR,
+		dlpszSplit[0]
+	);
+
+	StringCopySafe(lpszProc, dlpszSplit[1], ualBufferSizes);
+	StringCopySafe(lpszParam, dlpszSplit[2], ualBufferSizes);
+
+	DestroySplitString(dlpszSplit);
+
+	ualSize = StringLength(lpszParam);
+	if (')' == lpszParam[ualSize - 1])
+	{ lpszParam[ualSize - 1] = '\0'; }
+
+	return TRUE;
+}
+
+
+
 
 _Success_(return != NULL_OBJECT, _Non_Locking_)
 PODOMATION_API
@@ -52,47 +112,22 @@ CreatePod(
 	UNREFERENCED_PARAMETER(ulFlags);
 	EXIT_IF_UNLIKELY_NULL(lpcszModule, NULL_OBJECT);
 
-	CSTRING csModule[8192];
-	CSTRING csProc[8192];
-	CSTRING csParam[8192];
+	HANDLE hPod;
+	LPPOD lpPod;
+	CSTRING csModule[POD_CREATION_PARSE_BUFFER_SIZE];
+	CSTRING csProc[POD_CREATION_PARSE_BUFFER_SIZE];
+	CSTRING csParam[POD_CREATION_PARSE_BUFFER_SIZE];
 
-	DLPSTR dlpszSplit;
-	UARCHLONG ualSize, ualCount;
-
-	ZeroMemory(csModule, sizeof(csModule));
-	ZeroMemory(csProc, sizeof(csProc));
-	ZeroMemory(csParam, sizeof(csParam));
-
-	ualCount = StringSplit(lpcszModule, ":(", &dlpszSplit);
-
-	if (3 > ualCount)
-	{ 
-		DestroySplitString(dlpszSplit);
-		return NULL_OBJECT;
-	}
-
-	StringPrintFormatSafe(
+	__ParseModuleInfo(
+		lpcszModule,
 		csModule,
-		sizeof(csModule) - 1,
-		"%s%s",
-		POD_MODULE_DIR,
-		dlpszSplit[0]
+		csProc,
+		csParam,
+		POD_CREATION_PARSE_BUFFER_SIZE
 	);
-
-	StringCopySafe(csProc, dlpszSplit[1], sizeof(csProc) - 1);
-	StringCopySafe(csParam, dlpszSplit[2], sizeof(csParam) - 1);
-
-	DestroySplitString(dlpszSplit);
-
-	ualSize = StringLength(csParam);
-	if (')' == csParam[ualSize - 1])
-	{ csParam[ualSize - 1] = '\0'; }
 
 
 	/* Begin Allocation Of OBJECT */
-
-	HANDLE hPod;
-	LPPOD lpPod;
 	lpPod = GlobalAllocAndZero(sizeof(POD));
 
 	hPod = CreateHandleWithSingleInheritor(
@@ -160,11 +195,24 @@ CreatePod(
 		return NULL_OBJECT;
 	}
 
+	/* Create Event Hash Table */
+	lpPod->hhtEvents = CreateHashTable(POD_EVENT_HASH_TABLE_SIZE);
+	
+	if (NULLPTR == lpPod->hhtEvents)
+	{
+		DestroyHeapString(lpPod->lpppConstructor->hsParam);
+		FreeMemory(lpPod->lpppConstructor);
+		DestroyObject(hPod);
+		return NULL_OBJECT;
+	}
+
+
 	/* Init The POD */
 	lpPod->lpfnConstructorModule(
 		lpPod->hConstructorModule,
 		lpPod->lpppConstructor
 	);
+
 
 	return hPod;
 }
@@ -186,7 +234,14 @@ RegisterPodEvent(
 	EXIT_IF_UNLIKELY_NULL(lpcszDispatch, FALSE);
 
 	LPPOD lpPod;
+	LPPOD_EVENT_INFO lppeiInfo;
+
 	lpPod = OBJECT_CAST(hPod, LPPOD);
+	lppeiInfo = GlobalAllocAndZero(sizeof(POD_EVENT_INFO));
+
+	lppeiInfo->hPod = hPod;
+	
+	
 
 	return TRUE;
 }
