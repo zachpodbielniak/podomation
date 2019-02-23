@@ -20,6 +20,7 @@ typedef struct __PODPARAM
 	HANDLE 		hEvent;
 	HSTRING 	hsParam;
 	LPVOID 		lpData;
+	DLPVOID 	dlpUserData;
 } PODPARAM, *LPPODPARAM;
 
 
@@ -30,6 +31,7 @@ typedef struct __PODREGISTER
 	HANDLE 		hEvent;
 	HSTRING 	hsEvent;
 	LPVOID 		lpParam;
+	DLPVOID 	dlpUserData;
 } PODREGISTER, *LPPODREGISTER;
 
 

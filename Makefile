@@ -72,11 +72,16 @@ libpodomation_d.so: dir $(FILES_D)
 	rm bin/*.o
 
 
+# EVENT MODULES
+timer_event:
+	$(CC) -g -shared -fPIC Modules/TimerEvent.c -o Modules/TimerEvent -lpodnet_d -lpodomation_d
+
+
 # MODULES
 
-hello_mod: 
-	$(CC) -g -shared -fPIC Modules/Hello.c -o Modules/Hello -lpodnet_d -lpodomation_d
-
+print_mod: 
+	$(CC) -g -shared -fPIC Modules/Print.c -o Modules/Print -lpodnet_d -lpodomation_d
+	
 network_mod: 
 	$(CC) -g -shared -fPIC Modules/Network.c -o Modules/Network -lpodnet_d -lpodomation_d
 

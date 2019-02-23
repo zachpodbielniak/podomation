@@ -7,12 +7,31 @@
 #include "Pod/Pod.h"
 
 
+INTERNAL_OPERATION
+VOID
+__SignalHandler(
+	_In_ 		LONG 		lSignal
+){
+	switch(lSignal)
+	{
+		case SIGINT:
+		{
+			DestroyObject(GetState()->hLog);
+			PostQuitMessage(0);
+		}
+	}
+}
+
+
+
 
 LONG
 Main(
 	_In_Opt_ 	LONG 		lArgCount,
 	_In_Opt_Z_ 	DLPSTR 		dlpszArgValues
 ){
+	signal(SIGINT, __SignalHandler);
+	
 	GetState()->hGlobalLock = CreateCriticalSectionAndSpecifySpinCount(0xC00);
 	WaitForSingleObject(GetState()->hGlobalLock, INFINITE_WAIT_TIME);
 
