@@ -1,7 +1,7 @@
 HashTableSize = 8192;
 
 POD timer1 = TimerEvent:New(1000);
-timer1->OnTick = Print:StringLine(timer1_Ticked);
+timer1->OnTick = Print:StringLine(timer1\has\Ticked);
 
 POD timer2 = TimerEvent:New(5000);
-timer2->OnTick = Print:StringLine(timer2_Ticked);
+timer2->OnTick = Print:StringLine(timer2\has\Ticked);

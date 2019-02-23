@@ -17,6 +17,7 @@ __SignalHandler(
 		case SIGINT:
 		{
 			DestroyObject(GetState()->hLog);
+			PrintFormat("\n");
 			PostQuitMessage(0);
 		}
 	}
@@ -31,7 +32,7 @@ Main(
 	_In_Opt_Z_ 	DLPSTR 		dlpszArgValues
 ){
 	signal(SIGINT, __SignalHandler);
-	
+
 	GetState()->hGlobalLock = CreateCriticalSectionAndSpecifySpinCount(0xC00);
 	WaitForSingleObject(GetState()->hGlobalLock, INFINITE_WAIT_TIME);
 

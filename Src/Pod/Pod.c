@@ -103,6 +103,7 @@ __ParseModuleInfo(
 	if (')' == lpszParam[ualSize - 1])
 	{ lpszParam[ualSize - 1] = '\0'; }
 
+	StringReplaceCharacter(lpszParam, POD_SPACE_ESCAPE, ' ');
 	return TRUE;
 }
 
