@@ -69,6 +69,8 @@ __Proc(
 		WaitForSingleObject(lppeInfo->hProcess, INFINITE_WAIT_TIME);
 		lStatus = GetProcessReturnStatus(lppeInfo->hProcess);
 
+		*(lpppInfo->dlpCalleeData) = GetProcessOutput(lppeInfo->hProcess);
+
 		if (0 == lStatus)
 		{
 			if (NULLPTR != lppeInfo->lpprOnSuccess)

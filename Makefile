@@ -35,7 +35,7 @@ FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
 
 
 FILES_M = timer_event process_event
-FILES_M += print_mod process_mod network_mod log_mod
+FILES_M += print_mod process_mod processoutput_mod network_mod log_mod
 
 
 all: libpodomation.so 
@@ -97,6 +97,9 @@ print_mod:
 
 process_mod: 
 	$(CC) -g -shared -fPIC Src/Modules/Process.c -o Modules/Process -lpodnet_d -lpodomation_d
+
+processoutput_mod:
+	$(CC) -g -shared -fPIC Src/Modules/ProcessOutput.c -o Modules/ProcessOutput -lpodnet_d -lpodomation_d
 
 network_mod: 
 	$(CC) -g -shared -fPIC Src/Modules/Network.c -o Modules/Network -lpodnet_d -lpodomation_d

@@ -9,10 +9,10 @@ timer2->OnTick = Print:StringLine(timer2\has\Ticked);
 POD timer3 = TimerEvent:New(2000);
 timer3->OnTick = Process:ExecuteWritable(/home/zach/bin/scripts/GetTotalBandwidthUsage);
 
-POD proc1 = ProcessEvent:New(echo,hello);
-proc1->OnSuccess = Print:StringLine(proc1\executed);
-proc1->OnError = Print:StringLine(proc1\had\issues);
+POD proc1 = ProcessEvent:New(ls,-lah);
+proc1->OnSuccess = ProcessOutput:Print(VOID);
+proc1->OnError = ProcessOutput:Print(VOID);
 
-POD proc2 = ProcessEvent:New(kill,9000);
+POD proc2 = ProcessEvent:New(echo,hello);
 proc2->OnSuccess = Print:StringLine(proc2\executed);
 proc2->OnError = Print:Stringline(proc2\had\issues);

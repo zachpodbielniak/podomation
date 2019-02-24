@@ -158,6 +158,7 @@ CreatePod(
 	lpPod->lpppConstructor->lpData = lpData;
 	lpPod->lpppConstructor->hPod = hPod;
 	lpPod->lpppConstructor->dlpUserData = GlobalAllocAndZero(sizeof(LPVOID));
+	lpPod->lpppConstructor->dlpCalleeData = GlobalAllocAndZero(sizeof(LPVOID));
 
 
 	lpPod->hConstructorModule = LoadModule(
@@ -295,6 +296,7 @@ RegisterPodEvent(
 	lppeiInfo->ppInfo.hsParam = CreateHeapString(csParam);
 	lppeiInfo->ppInfo.lpData = lpParam;
 	lppeiInfo->ppInfo.dlpUserData = lpPod->lpppConstructor->dlpUserData;
+	lppeiInfo->ppInfo.dlpCalleeData = lpPod->lpppConstructor->dlpCalleeData;
 	lppeiInfo->ppInfo.hEvent = CreateEventEx(
 		FALSE,
 		(LPFN_EVENT_CALLBACK_PROC)lppeiInfo->lpfnCallback,
@@ -318,6 +320,7 @@ RegisterPodEvent(
 	lpprInfo->hsEvent = CreateHeapString(lpcszEvent);
 	lpprInfo->lpParam = lpParam;
 	lpprInfo->dlpUserData = lppeiInfo->ppInfo.dlpUserData;
+	lpprInfo->dlpCalleeData = lppeiInfo->ppInfo.dlpCalleeData;
 
 
 	CallModuleProcByName(
