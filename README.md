@@ -7,9 +7,9 @@ An event-based response system, focusing on the use of automation.
 Like Podomation? You use it yourself? Why not donate to help make it better! Seriously though, I appreciate any and all donations
 
 + [PayPal](https://paypal.me/ZPodbielniak)
-+ Bitcoin - 3C6Fc9WPH54GoVC91Sq4JTWa5C9ijKMA23
-+ LiteCoin - MVjvGjfmp3gkLniBSnreFb3SNEXq1FRxbW
-+ Ethereum - 0xE58bAEd820308038092F732151c162f530361B59
++ **Bitcoin** - 3C6Fc9WPH54GoVC91Sq4JTWa5C9ijKMA23
++ **Litecoin** - MVjvGjfmp3gkLniBSnreFb3SNEXq1FRxbW
++ **Ethereum** - 0xE58bAEd820308038092F732151c162f530361B59
 
 ## Idea
 
