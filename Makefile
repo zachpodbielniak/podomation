@@ -81,7 +81,10 @@ timer_event:
 
 print_mod: 
 	$(CC) -g -shared -fPIC Modules/Print.c -o Modules/Print -lpodnet_d -lpodomation_d
-	
+
+process_mod: 
+	$(CC) -g -shared -fPIC Modules/Process.c -o Modules/Process -lpodnet_d -lpodomation_d
+
 network_mod: 
 	$(CC) -g -shared -fPIC Modules/Network.c -o Modules/Network -lpodnet_d -lpodomation_d
 
