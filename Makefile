@@ -60,6 +60,12 @@ install:
 install_debug: 
 	cp bin/libpodomation_d.so /usr/lib/
 
+install_headers:
+	mkdir -p /usr/include/Podomation
+	find . -type f -name "*.h" -exec install -D {} /usr/include/Podomation/{} \;
+	mv /usr/include/Podomation/Src/* /usr/include/Podomation/
+	rm -rf /usr/include/Podomation/Src
+
 
 
 server: dir
