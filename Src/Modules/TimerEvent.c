@@ -1,6 +1,6 @@
 #include <PodNet/PodNet.h>
-#include "../Src/Pod/Pod.h"
-#include "../Src/State/State.h"
+#include "../Pod/Pod.h"
+#include "../State/State.h"
 
 
 typedef struct __TIMER_EVENT

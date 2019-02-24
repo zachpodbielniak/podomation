@@ -34,6 +34,9 @@ FILES = ArgParser.o ConfigParser.o Pod.o State.o
 FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
 
 
+FILES_M = timer_event
+FILES_M += print_mod process_mod network_mod log_mod
+
 
 all: libpodomation.so 
 
@@ -44,8 +47,12 @@ debug: libpodomation_d.so
 dir:
 	mkdir -p bin/
 
-clean: dir
+dir_mod:
+	mkdir -p Modules/
+
+clean: dir dir_mod
 	rm -rf bin
+	rm -rf Modules
 
 install:
 	cp bin/libpodomation.so /usr/lib/
@@ -72,9 +79,12 @@ libpodomation_d.so: dir $(FILES_D)
 	rm bin/*.o
 
 
+modules: dir_mod $(FILES_M)
+
+
 # EVENT MODULES
 timer_event:
-	$(CC) -g -shared -fPIC Modules/TimerEvent.c -o Modules/TimerEvent -lpodnet_d -lpodomation_d
+	$(CC) -g -shared -fPIC Src/Modules/TimerEvent.c -o Modules/TimerEvent -lpodnet_d -lpodomation_d
 
 
 # MODULES
