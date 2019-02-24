@@ -70,8 +70,6 @@ RegisterEvent(
 	LPPODREGISTER lpprInfo;
 	lpprInfo = (LPPODREGISTER)lpParam;
 
-	PrintFormat("RegisterEvent(): %s\n", HeapStringValue(lpprInfo->hsEvent));
-
 	/* Parse Type */
 	if (0 == StringCompare(
 		HeapStringValue(lpprInfo->hsEvent),

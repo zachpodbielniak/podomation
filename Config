@@ -1,10 +1,18 @@
 HashTableSize = 8192;
 
 POD timer1 = TimerEvent:New(1000);
-timer1->OnTick = Process:ExecuteWritable(echo,timer\1\);
+timer1->OnTick = Log:WriteInfo(timer\1\has\ticked);
 
 POD timer2 = TimerEvent:New(5000);
 timer2->OnTick = Print:StringLine(timer2\has\Ticked);
 
 POD timer3 = TimerEvent:New(2000);
 timer3->OnTick = Process:ExecuteWritable(/home/zach/bin/scripts/GetTotalBandwidthUsage);
+
+POD proc1 = ProcessEvent:New(echo,hello);
+proc1->OnSuccess = Print:StringLine(proc1\executed);
+proc1->OnError = Print:StringLine(proc1\had\issues);
+
+POD proc2 = ProcessEvent:New(kill,9000);
+proc2->OnSuccess = Print:StringLine(proc2\executed);
+proc2->OnError = Print:Stringline(proc2\had\issues);

@@ -34,7 +34,7 @@ FILES = ArgParser.o ConfigParser.o Pod.o State.o
 FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
 
 
-FILES_M = timer_event
+FILES_M = timer_event process_event
 FILES_M += print_mod process_mod network_mod log_mod
 
 
@@ -85,6 +85,9 @@ modules: dir_mod $(FILES_M)
 # EVENT MODULES
 timer_event:
 	$(CC) -g -shared -fPIC Src/Modules/TimerEvent.c -o Modules/TimerEvent -lpodnet_d -lpodomation_d
+
+process_event:
+	$(CC) -g -shared -fPIC Src/Modules/ProcessEvent.c -o Modules/ProcessEvent -lpodnet_d -lpodomation_d
 
 
 # MODULES
