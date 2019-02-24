@@ -1,0 +1,34 @@
+#include <PodNet/PodNet.h>
+#include "../Src/Pod/Pod.h"
+
+
+
+PODNET_API
+LPVOID
+OnCreate(
+	_In_ 		HANDLE 		hModule,
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	UNREFERENCED_PARAMETER(hModule);
+	UNREFERENCED_PARAMETER(lpParam);
+
+	PrintFormat("Loaded HelloModule\n");
+	return NULLPTR;
+}
+
+
+
+PODNET_API
+LPVOID
+Send4(
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	LPPODPARAM lpppInfo;
+	lpppInfo = (LPPODPARAM)lpParam;
+
+	IPV4_ADDRESS ip4;
+	ip4 = CreateIpv4AddressFromString(HeapStringValue(lpppInfo->hsParam));
+
+	PrintFormat("%s has value of %x\n", HeapStringValue(lpppInfo->hsParam), ip4.ulData);
+	return NULLPTR;
+}
