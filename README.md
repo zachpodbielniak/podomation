@@ -15,3 +15,29 @@ For example, maybe when a GPIO pin is triggered, we want to send a POST request.
 ## Config File
 
 The config file will contain something reminiscent of a programming language. This will allow us to easily specify some form of event, and what function / module to call to handle it.
+
+### Example Config
+
+```
+HashTableSize = 8192;
+
+POD timer1 = TimerEvent:New(1000);
+timer1->OnTick = Process:ExecuteWritable(echo,timer\1);
+
+POD timer2 = TimerEvent:New(5000);
+timer2->OnTick = Print:StringLine(timer2\has\Ticked);
+
+POD timer3 = TimerEvent:New(2000);
+timer3->OnTick = Process:ExecuteWritable(/home/zach/bin/scripts/GetTotalBandwidthUsage);
+
+```
+
+This will specify the hash table for defined POD symbols to a size of 8192. Anything smaller is really not recommended. Setting it at least this high severely reduces the size of collisions in the hash table. 
+
+The first POD that is declared (timer1) is a utilizing a new TimerEvent, with a value of 1000. 1000 indicates that the underlying tick time is 1000 milliseconds. The following line specifies the OnTick event, which will make a call to the ExecuteWritable procedure from the Process module. This will call the program echo, with a parameter of 'timer 1'.
+
+The second timer is another new TimerEvent with a different tick time. This one however makes a call to the StringLine procedure form the Print module.
+
+The last timer has a tick time of 2000 milliseconds, and OnTick will call a script in my home folder.
+
+Please note the empty line, as the last line. If you simply ended it on the 'timer3->OnTick' line, the parser will get confused. This is a bug.
