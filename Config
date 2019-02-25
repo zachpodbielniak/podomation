@@ -1,14 +1,5 @@
 HashTableSize = 8192;
 
-POD timer1 = TimerEvent:New(1000);
-timer1->OnTick = Log:WriteInfo(timer\1\has\ticked);
-
-POD timer2 = TimerEvent:New(5000);
-timer2->OnTick = Print:StringLine(timer2\has\Ticked);
-
-POD timer3 = TimerEvent:New(2000);
-timer3->OnTick = Process:ExecuteWritable(/home/zach/bin/scripts/GetCurrentPublicIpAddress);
-
-POD proc1 = ProcessEvent:New(/home/zach/bin/scripts/GetCurrentBtcPrice,-p);
+POD proc1 = ProcessEvent:New(/home/zach/Documents/Projects/Podomation/Scripts/GetCurrentBtcPrice,-p);
 proc1->OnSuccess = ProcessOutput:Print(VOID);
-proc1->OnError = ProcessOutput:Print(VOID);
+proc1->OnError = Print:StringLine(A\MAJOR\ERROR\OCCURRED)
