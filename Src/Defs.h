@@ -7,6 +7,7 @@
 
 
 #define PODOMATION_API		EXTERN
+#define PODOMATION_MODULE	EXTERN
 
 
 

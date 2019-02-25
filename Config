@@ -7,12 +7,8 @@ POD timer2 = TimerEvent:New(5000);
 timer2->OnTick = Print:StringLine(timer2\has\Ticked);
 
 POD timer3 = TimerEvent:New(2000);
-timer3->OnTick = Process:ExecuteWritable(/home/zach/bin/scripts/GetTotalBandwidthUsage);
+timer3->OnTick = Process:ExecuteWritable(/home/zach/bin/scripts/GetCurrentPublicIpAddress);
 
-POD proc1 = ProcessEvent:New(ls,-lah);
+POD proc1 = ProcessEvent:New(/home/zach/bin/scripts/GetCurrentBtcPrice,-p);
 proc1->OnSuccess = ProcessOutput:Print(VOID);
 proc1->OnError = ProcessOutput:Print(VOID);
-
-POD proc2 = ProcessEvent:New(ls,47382);
-proc2->OnSuccess = Print:StringLine(proc2\executed);
-proc2->OnError = Print:Stringline(proc2\had\issues);

@@ -1,0 +1,197 @@
+#include <PodNet/PodNet.h>
+#include <Podomation/Pod/Pod.h>
+#include <Podomation/State/State.h>
+
+
+typedef struct __GPIO_EVENT
+{
+	HANDLE 		hGpio;
+	HANDLE 		hThread;
+
+	LPPODREGISTER	lpprOnStateChange;
+	LPPODREGISTER	lpprOnHighState;
+	LPPODREGISTER	lpprOnLowState;
+
+	BOOL 		bState;
+} GPIO_EVENT, *LPGPIO_EVENT;
+
+
+
+
+PODOMATION_MODULE
+LPVOID
+OnCreate(
+	_In_ 		HANDLE 		hModule,
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	UNREFERENCED_PARAMETER(hModule);
+	UNREFERENCED_PARAMETER(lpParam);
+
+	WriteLog(
+		GetState()->hLog,
+		"Loaded GpioEvent Module\n",
+		LOG_INFO,
+		0
+	);
+
+	return NULLPTR;
+}
+
+
+
+
+PODNET_API
+LPVOID
+__Proc(
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	LPPODPARAM lpppInfo;
+	LPGPIO_EVENT lpgeInfo;
+	BOOL bState;
+
+	lpppInfo = (LPPODPARAM)lpParam;
+	lpgeInfo = *(lpppInfo->dlpUserData);
+
+	INFINITE_LOOP()
+	{
+		bState = ReadGpio(
+			lpgeInfo->hGpio,
+			NULLPTR,
+			GPIO_INTERLOCKED_OPERATION
+		);
+
+		if (bState != lpgeInfo->bState)
+		{
+			if (NULLPTR != lpgeInfo->lpprOnStateChange)
+			{
+				SignalEvent(lpgeInfo->lpprOnStateChange->hEvent);
+				ResetEvent(lpgeInfo->lpprOnStateChange->hEvent);
+			}
+
+			if (GPIO_OFF == bState)
+			{
+				if (NULLPTR != lpgeInfo->lpprOnLowState)
+				{
+					SignalEvent(lpgeInfo->lpprOnLowState->hEvent);
+					ResetEvent(lpgeInfo->lpprOnLowState->hEvent);
+				}
+			}
+			else
+			{
+				if (NULLPTR != lpgeInfo->lpprOnHighState)
+				{
+					SignalEvent(lpgeInfo->lpprOnHighState->hEvent);
+					ResetEvent(lpgeInfo->lpprOnHighState->hEvent);
+				}
+			}
+			
+		}
+
+		lpgeInfo->bState = bState;
+
+		/* Real Time */
+		Sleep(16);
+	}
+
+	return NULLPTR;
+}
+
+
+
+
+PODNET_API
+LPVOID
+RegisterEvent(
+	_In_ 		HANDLE 		hModule,
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	UNREFERENCED_PARAMETER(hModule);
+
+	LPPODREGISTER lpprInfo;
+	LPGPIO_EVENT lpgeInfo;
+
+	lpprInfo = (LPPODREGISTER)lpParam;
+	lpgeInfo = *(lpprInfo->dlpUserData);
+
+	/* Parse Type */
+	if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnStateChange"
+	)){ lpgeInfo->lpprOnStateChange = lpprInfo; }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnHighState"
+	)){ lpgeInfo->lpprOnHighState = lpprInfo; }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnLowState"
+	)){ lpgeInfo->lpprOnLowState = lpprInfo; }
+	else
+	{
+		CSTRING csBuffer[8192];
+		ZeroMemory(csBuffer, sizeof(csBuffer));
+
+		StringPrintFormatSafe(
+			csBuffer,
+			sizeof(csBuffer) - 1,
+			"%s is not a valid GpioEvent!\n",
+			HeapStringValue(lpprInfo->hsEvent)
+		);
+
+		WriteFile(GetStandardError(), ANSI_RED, 0);
+		WriteFile(GetStandardError(), csBuffer, 0);
+		WriteFile(GetStandardError(), ANSI_RESET, 0);
+
+		WriteLog(
+			GetState()->hLog,
+			csBuffer,
+			LOG_FATAL,
+			0
+		);
+
+		PostQuitMessage(1);
+	}
+	return NULLPTR;
+}
+
+
+
+
+PODNET_API
+LPVOID 
+New(
+	_In_ 		HANDLE 		hModule,
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	UNREFERENCED_PARAMETER(hModule);
+
+	LPPODPARAM lpppPod;
+	LPGPIO_EVENT lpgeInfo;
+	ULONG ulPin;
+
+	lpppPod = (LPPODPARAM)lpParam;
+	lpgeInfo = GlobalAllocAndZero(sizeof(GPIO_EVENT));
+
+	StringScanFormat(
+		HeapStringValue(lpppPod->hsParam),
+		"%lu",
+		&ulPin
+	);
+
+	lpgeInfo->hGpio = OpenGpioPinAndSpecifyMode(
+		ulPin, 
+		GPIO_MODE_INPUT, 
+		GPIO_PULL_MODE_OFF
+	);
+
+	lpgeInfo->bState = ReadGpio(
+		lpgeInfo->hGpio,
+		NULLPTR,
+		GPIO_INTERLOCKED_OPERATION
+	);
+
+	*(lpppPod->dlpUserData) = (LPVOID)lpgeInfo;
+
+	lpgeInfo->hThread = CreateThread(__Proc, lpppPod, NULLPTR);
+	return NULLPTR;
+}

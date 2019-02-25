@@ -1,0 +1,27 @@
+#!/usr/bin/python
+# Install bitcoin-price-api from pip
+
+from exchanges.kraken import Kraken
+import sys
+
+bSet = False
+
+for i in range(0, len(sys.argv)):
+
+    if (0 == i):
+        continue
+
+    if ("-a" == sys.argv[i] or "--ask" == sys.argv[i]):
+        bSet = True
+        print(Kraken().get_current_ask())
+
+    if ("-b" == sys.argv[i] or "--bid" == sys.argv[i]):
+        bSet = True
+        print(Kraken().get_current_bid())
+
+    if ("-p" == sys.argv[i] or "--price" == sys.argv[i]):
+        bSet = True
+        print(Kraken().get_current_price())
+
+if (False == bSet):
+    print(Kraken().get_current_price())

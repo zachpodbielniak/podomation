@@ -61,6 +61,7 @@ install_debug:
 	cp bin/libpodomation_d.so /usr/lib/
 
 install_headers:
+	rm -rf /usr/include/Podomation/
 	mkdir -p /usr/include/Podomation
 	find . -type f -name "*.h" -exec install -D {} /usr/include/Podomation/{} \;
 	mv /usr/include/Podomation/Src/* /usr/include/Podomation/
