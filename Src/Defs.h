@@ -15,6 +15,7 @@
 
 
 #define POD_MODULE_DIR		"./Modules/"
+#define POD_SCRIPT_DIR		"./Scripts/"
 #define POD_SPACE_ESCAPE	'\\'
 
 #endif

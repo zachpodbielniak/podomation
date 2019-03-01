@@ -52,6 +52,8 @@ __Proc(
 	lpppInfo = (LPPODPARAM)lpParam;
 	lppeInfo = *(lpppInfo->dlpUserData);
 
+	Sleep(1000);
+
 	INFINITE_LOOP()
 	{
 		lppeInfo->hProcess = NULL_OBJECT;
@@ -87,7 +89,7 @@ __Proc(
 				ResetEvent(lppeInfo->lpprOnError->hEvent);
 			}
 		}
-
+		Sleep(20);
 		DestroyObject(lppeInfo->hProcess);
 	}
 }
@@ -162,6 +164,7 @@ New(
 	LPPROCESS_EVENT lppeInfo;
 	DLPSTR dlpszSplit;
 	UARCHLONG ualSize, ualIndex;
+	CSTRING csArgs[8192];
 
 	lpppPod = (LPPODPARAM)lpParam;
 	lppeInfo = GlobalAllocAndZero(sizeof(PROCESS_EVENT));
@@ -173,20 +176,28 @@ New(
 	);
 
 	lppeInfo->hsProgram = CreateHeapString(dlpszSplit[0]);
-	
-	if (1 < ualSize)
-	{ lppeInfo->hsArgs = CreateHeapString(dlpszSplit[1]); }
+	ZeroMemory(csArgs, sizeof(csArgs));
+
 
 	if (2 < ualSize)
 	{
 		for (
-			ualIndex = 2;
+			ualIndex = 1;
 			ualIndex < ualSize;
 			ualIndex++
-		){ HeapStringAppend(
-			lppeInfo->hsArgs,
-			dlpszSplit[ualIndex]
-		);}
+		){ 
+			if (1 != ualIndex)
+			{ StringConcatenateSafe(csArgs, " ", sizeof(csArgs) - 1); }
+			StringConcatenateSafe(csArgs, dlpszSplit[ualIndex], sizeof(csArgs) - 1);
+		}
+
+		lppeInfo->hsArgs = CreateHeapString(csArgs);
+	}
+	else if (1 < ualSize)
+	{ lppeInfo->hsArgs = CreateHeapString(dlpszSplit[1]); }
+	else
+	{
+		/* TODO: Handle Error */
 	}
 
 	*(lpppPod->dlpUserData) = (LPVOID)lppeInfo;

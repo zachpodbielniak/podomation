@@ -1,5 +1,5 @@
 HashTableSize = 8192;
 
-POD proc1 = ProcessEvent:New(/home/zach/Documents/Projects/Podomation/Scripts/GetCurrentBtcPrice,-p);
-proc1->OnSuccess = ProcessOutput:Print(VOID);
-proc1->OnError = Print:StringLine(A\MAJOR\ERROR\OCCURRED)
+POD ip1 = PublicIpEvent:New(72.241.154.59);
+ip1->OnSame = Print:StringLine(Same);
+ip1->OnDifferent = Print:StringLine(Different);
