@@ -1,5 +1,5 @@
 HashTableSize = 8192;
 
 POD power = PowerStatusEvent:New(VOID);
-power->OnSuccess = Print:StringLine(Power\Online);
-power->OnOutage = Print:StringLine(Power\Outage);
+power->OnSuccess = Print:StringBlueLine(Power\Online);
+power->OnOutage = Print:StringRedLine(Power\Outage);
