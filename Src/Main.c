@@ -63,7 +63,7 @@ Main(
 	ReleaseSingleObject(GetState()->hGlobalLock);
 
 
-	Sleep(100000);
+	LongSleep(INFINITE_WAIT_TIME);
 	DestroyObject(GetState()->hLog);
 	return 0;
 }

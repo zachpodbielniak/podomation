@@ -13,6 +13,9 @@ typedef struct __POWER_STATUS_EVENT
 	HANDLE 			hProcess;
 	LPPODREGISTER		lpprOnSuccess;
 	LPPODREGISTER 		lpprOnOutage;
+	HVECTOR 		hvOnSuccess;
+	HVECTOR 		hvOnOutage;
+	UARCHLONG		ualWaitTime;
 	BOOL 			bOutage;
 } POWER_STATUS_EVENT, *LPPOWER_STATUS_EVENT;
 
@@ -49,6 +52,7 @@ __Proc(
 	LPPODPARAM lpppInfo;
 	LPPOWER_STATUS_EVENT lppseInfo;
 	HANDLE hRequest;
+	UARCHLONG ualIndex;
 
 	lpppInfo = (LPPODPARAM)lpParam;
 	lppseInfo = *(lpppInfo->dlpUserData);
@@ -80,17 +84,41 @@ __Proc(
 
 		if (0 == StringCompare(csRequest, "ONLINE\n"))
 		{
-			SignalEvent(lppseInfo->lpprOnSuccess->hEvent);
-			ResetEvent(lppseInfo->lpprOnSuccess->hEvent);
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppseInfo->hvOnSuccess);
+				ualIndex++
+			){
+				LPPODREGISTER lpX;
+				lpX = *(LPPODREGISTER*)VectorAt(lppseInfo->hvOnSuccess, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
 		}
 		else
 		{
-			SignalEvent(lppseInfo->lpprOnOutage->hEvent);
-			ResetEvent(lppseInfo->lpprOnOutage->hEvent);
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppseInfo->hvOnOutage);
+				ualIndex++
+			){
+				LPPODREGISTER lpX;
+				lpX = *(LPPODREGISTER*)VectorAt(lppseInfo->hvOnOutage, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
 		}
 		
 
-		Sleep(1000);
+		Sleep(lppseInfo->ualWaitTime);
 	}
 }
 
@@ -114,11 +142,11 @@ RegisterEvent(
 	if (0 == StringCompare(
 		HeapStringValue(lpprInfo->hsEvent),
 		"OnSuccess"
-	)){ lppseInfo->lpprOnSuccess = lpprInfo; }
+	)){ VectorPushBack(lppseInfo->hvOnSuccess, &lpprInfo, 0); }
 	else if (0 == StringCompare(
 		HeapStringValue(lpprInfo->hsEvent),
 		"OnOutage"
-	)){ lppseInfo->lpprOnOutage = lpprInfo; }
+	)){ VectorPushBack(lppseInfo->hvOnOutage, &lpprInfo, 0); }
 	else
 	{
 		CSTRING csBuffer[8192];
@@ -163,7 +191,14 @@ New(
 	lpppPod = (LPPODPARAM)lpParam;
 	lppseInfo = GlobalAllocAndZero(sizeof(POWER_STATUS_EVENT));
 
-	
+	StringScanFormat(
+		HeapStringValue(lpppPod->hsParam),
+		"%lu",
+		&(lppseInfo->ualWaitTime)
+	);
+
+	lppseInfo->hvOnSuccess = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
+	lppseInfo->hvOnOutage = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
 
 	*(lpppPod->dlpUserData) = (LPVOID)lppseInfo;
 

@@ -1,5 +1,6 @@
 HashTableSize = 8192;
 
-POD power = PowerStatusEvent:New(VOID);
-power->OnSuccess = Print:StringBlueLine(Power\Online);
-power->OnOutage = Print:StringRedLine(Power\Outage);
+POD power = PowerStatusEvent:New(500);
+power->OnSuccess = Print:StringLine(Power\Is\Online);
+power->OnOutage = Smtp:Send(z.podbielniak@disroot.org,z.podbielniak@disroot.org,Power\Outage,POWER\IS\OUT);
+power->OnOutage = Smtp:Send(z.podbielniak@disroot.org,z.podbielniak@gmail.com,Power\Outage,POWER\IS\OUT);

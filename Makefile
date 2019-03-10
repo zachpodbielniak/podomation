@@ -36,6 +36,7 @@ FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
 
 FILES_M = timer_event powerstatus_event process_event public_ip_event
 FILES_M += print_mod process_mod processoutput_mod network_mod log_mod
+FILES_M += smtp_mod
 
 
 all: libpodomation.so 
@@ -120,6 +121,8 @@ network_mod:
 log_mod: 
 	$(CC) -g -shared -fPIC Src/Modules/Log.c -o Modules/Log -lpodnet_d -lpodomation_d
 
+smtp_mod:
+	$(CC) -g -shared -fPIC Src/Modules/Smtp.c -o Modules/Smtp -lpodnet_d -lpodomation_d
 
 
 # Components
