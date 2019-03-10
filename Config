@@ -1,5 +1,5 @@
 HashTableSize = 8192;
 
-POD ip1 = PublicIpEvent:New(72.241.154.59);
-ip1->OnSame = Print:StringLine(Same);
-ip1->OnDifferent = Print:StringLine(Different);
+POD power = PowerStatusEvent:New(VOID);
+power->OnSuccess = Print:StringLine(Power\Online);
+power->OnOutage = Print:StringLine(Power\Outage);

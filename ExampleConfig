@@ -12,3 +12,7 @@ timer3->OnTick = Process:ExecuteWritable(/home/zach/bin/scripts/GetCurrentPublic
 POD proc1 = ProcessEvent:New(/home/zach/bin/scripts/GetCurrentBtcPrice,-p);
 proc1->OnSuccess = ProcessOutput:Print(VOID);
 proc1->OnError = ProcessOutput:Print(VOID);
+
+POD ip = PublicIpEvent:New(72.241.154.59);
+ip->OnSame = Print:StringLine(Same);
+ip->OnDifferent = Print:StringLine(Different);
