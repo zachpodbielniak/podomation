@@ -83,7 +83,7 @@ __ParseModuleInfo(
 	if (3 > ualCount)
 	{ 
 		DestroySplitString(dlpszSplit);
-		return NULL_OBJECT;
+		return FALSE;
 	}
 
 	StringPrintFormatSafe(

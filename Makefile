@@ -1,6 +1,7 @@
 CC = gcc
 STD = -std=gnu89
 WARNINGS = -Wall -Wextra -Wno-format-truncation -Wno-format-overflow
+WARNINGS += -Wno-cast-function-type
 DEFINES = -D _DEFAULT_SOURCE
 DEFINES = -D _GNU_SOURCE
 

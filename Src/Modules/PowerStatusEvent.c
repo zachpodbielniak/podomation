@@ -1,4 +1,5 @@
 #include <PodNet/PodNet.h>
+#include <PodNet/CClock/CClock.h>
 #include <Podomation/Pod/Pod.h>
 #include <Podomation/State/State.h>
 
@@ -11,12 +12,18 @@ typedef struct __POWER_STATUS_EVENT
 {
 	HANDLE 			hThread;
 	HANDLE 			hProcess;
-	LPPODREGISTER		lpprOnSuccess;
-	LPPODREGISTER 		lpprOnOutage;
+
 	HVECTOR 		hvOnSuccess;
+	HVECTOR 		hvOnRestoration;
+	HVECTOR			hvOnExtendedRestoration;
 	HVECTOR 		hvOnOutage;
+	HVECTOR			hvOnExtendedOutage;
+
 	UARCHLONG		ualWaitTime;
+	UARCHLONG 		ualExtendedThreshold;
+	LPTIMESPEC		lptsOutageTime;
 	BOOL 			bOutage;
+	BOOL 			bExtended;
 } POWER_STATUS_EVENT, *LPPOWER_STATUS_EVENT;
 
 
@@ -84,6 +91,50 @@ __Proc(
 
 		if (0 == StringCompare(csRequest, "ONLINE\n"))
 		{
+			/* OnRestoration */
+			if (FALSE != lppseInfo->bOutage)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lppseInfo->hvOnRestoration);
+					ualIndex++
+				){
+					LPPODREGISTER lpX;
+					lpX = *(LPPODREGISTER*)VectorAt(lppseInfo->hvOnRestoration, ualIndex);
+
+					if (NULLPTR != lpX)
+					{
+						SignalEvent(lpX->hEvent);
+						ResetEvent(lpX->hEvent);
+					}
+				}
+				
+				if (NULLPTR != lppseInfo->lptsOutageTime)
+				{ FreeMemory(lppseInfo->lptsOutageTime); }
+				lppseInfo->bOutage = FALSE;
+
+				/* hvOnExtendedRestoration */
+				if (FALSE != lppseInfo->bExtended)
+				{
+					lppseInfo->bExtended = FALSE;
+					for (
+						ualIndex = 0;
+						ualIndex < VectorSize(lppseInfo->hvOnExtendedRestoration);
+						ualIndex++
+					){
+						LPPODREGISTER lpX;
+						lpX = *(LPPODREGISTER *)VectorAt(lppseInfo->hvOnExtendedRestoration, ualIndex);
+
+						if (NULLPTR != lpX)
+						{
+							SignalEvent(lpX->hEvent);
+							ResetEvent(lpX->hEvent);
+						}
+					}
+				}
+			}
+
+			/* OnSuccess */
 			for (
 				ualIndex = 0;
 				ualIndex < VectorSize(lppseInfo->hvOnSuccess);
@@ -101,6 +152,13 @@ __Proc(
 		}
 		else
 		{
+			/* OnOutage */
+			if (NULLPTR == lppseInfo->lptsOutageTime)
+			{
+				lppseInfo->lptsOutageTime = LocalAllocAndZero(sizeof(TIMESPEC));
+				HighResolutionClock(lppseInfo->lptsOutageTime);
+			}
+
 			for (
 				ualIndex = 0;
 				ualIndex < VectorSize(lppseInfo->hvOnOutage);
@@ -113,6 +171,31 @@ __Proc(
 				{
 					SignalEvent(lpX->hEvent);
 					ResetEvent(lpX->hEvent);
+				}
+			}
+
+			lppseInfo->bOutage = TRUE;
+
+			/* OnExtendedOutage -- Runs Once */
+			if (
+				FALSE == lppseInfo->bExtended && 
+				HighResolutionClockAndGetMilliSeconds(lppseInfo->lptsOutageTime) >= lppseInfo->ualExtendedThreshold
+			){
+				lppseInfo->bExtended = TRUE; 
+
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lppseInfo->hvOnExtendedOutage);
+					ualIndex++
+				){
+					LPPODREGISTER lpX;
+					lpX = *(LPPODREGISTER *)VectorAt(lppseInfo->hvOnExtendedOutage, ualIndex);
+
+					if (NULLPTR != lpX)
+					{
+						SignalEvent(lpX->hEvent);
+						ResetEvent(lpX->hEvent);
+					}
 				}
 			}
 		}
@@ -145,8 +228,20 @@ RegisterEvent(
 	)){ VectorPushBack(lppseInfo->hvOnSuccess, &lpprInfo, 0); }
 	else if (0 == StringCompare(
 		HeapStringValue(lpprInfo->hsEvent),
+		"OnRestoration"
+	)){ VectorPushBack(lppseInfo->hvOnRestoration, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnExtendedRestoration"
+	)){ VectorPushBack(lppseInfo->hvOnExtendedRestoration, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
 		"OnOutage"
 	)){ VectorPushBack(lppseInfo->hvOnOutage, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnExtendedOutage"
+	)){ VectorPushBack(lppseInfo->hvOnExtendedOutage, &lpprInfo, 0); }
 	else
 	{
 		CSTRING csBuffer[8192];
@@ -193,12 +288,16 @@ New(
 
 	StringScanFormat(
 		HeapStringValue(lpppPod->hsParam),
-		"%lu",
-		&(lppseInfo->ualWaitTime)
+		"%lu,%lu",
+		&(lppseInfo->ualWaitTime),
+		&(lppseInfo->ualExtendedThreshold)
 	);
 
 	lppseInfo->hvOnSuccess = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
+	lppseInfo->hvOnRestoration = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
+	lppseInfo->hvOnExtendedRestoration = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
 	lppseInfo->hvOnOutage = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
+	lppseInfo->hvOnExtendedOutage = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
 
 	*(lpppPod->dlpUserData) = (LPVOID)lppseInfo;
 
