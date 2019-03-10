@@ -1,4 +1,4 @@
-FROM zachpodbielniak/podnet:devel
+FROM zachpodbielniak/podnet:latest
 
 WORKDIR /podomation
 COPY . .
