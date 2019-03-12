@@ -1,8 +1,8 @@
 HashTableSize = 8192;
 
-POD power = PowerStatusEvent:New(20000,30000);
-power->OnSuccess = Print:StringLine(Power\Is\Online);
-power->OnOutage = Smtp:Send(z.podbielniak@disroot.org,z.podbielniak@disroot.org,Power\Outage,POWER\IS\OUT);
-power->OnRestoration = Smtp:Send(z.podbielniak@disroot.org,z.podbielniak@disroot.org,Power\Restoration,Power\Is\Back);
-power->OnExtendedOutage = Smtp:Send(z.podbielniak@disroot.org,z.podbielniak@disroot.org,EXTENDED\OUTAGE,EXTENDED\POWER\OUTAGE);
-power->OnExtendedRestoration = Smtp:Send(z.podbielniak@disroot.org,z.podbielniak@disroot.org,EXTENDED\RESTORATION,EXTENDED\RESTORATION);
+POD ip = PublicIpEvent:New(1.1.1.1,5000);
+ip->OnExpected = Print:StringLine(Expected);
+ip->OnDifferent = Print:StringLine(Different);
+ip->OnChange = Print:StringLine(Changed);
+ip->OnInitialExpected = Print:StringLine(Initial\Expected);
+ip->OnInitialDifferent = Print:StringLine(Initial\Different);

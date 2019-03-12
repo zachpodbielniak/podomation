@@ -10,10 +10,19 @@ typedef struct __PUBLIC_IP_EVENT
 	IPV6_ADDRESS		ip6Address;
 	HANDLE 			hThread;
 	HANDLE 			hProcess;
-	LPPODREGISTER		lpprOnSame;
-	LPPODREGISTER 		lpprOnDifferent;
+
+	HVECTOR 		hvOnExpected;
+	HVECTOR 		hvOnDifferent;
+	HVECTOR 		hvOnChange;
+	HVECTOR 		hvOnInitialDifferent;
+	HVECTOR 		hvOnInitialExpected;
+
+	UARCHLONG 		ualWaitTime;
+	BOOL 			bExpected;
+	BOOL 			bInitialDifference;
+	BOOL 			bInitialExpected;
 	BOOL 			bV4;
-} PUBLIC_IP_EVENT, *LPPUBLIC_IP_EVENT;
+} PUBLIC_IP_EVENT, *LPPUBLIC_IP_EVENT, **DLPPUBLIC_IP_EVENT;
 
 
 
@@ -21,8 +30,8 @@ typedef struct __PUBLIC_IP_EVENT
 PODNET_API
 LPVOID
 OnCreate(
-	_In_ 		HANDLE 		hModule,
-	_In_Opt_ 	LPVOID 		lpParam
+	_In_ 		HANDLE 			hModule,
+	_In_Opt_ 	LPVOID 			lpParam
 ){
 	UNREFERENCED_PARAMETER(hModule);
 	UNREFERENCED_PARAMETER(lpParam);
@@ -39,11 +48,148 @@ OnCreate(
 
 
 
+INTERNAL_OPERATION
+VOID
+__V4(
+	_In_ 		LPPUBLIC_IP_EVENT	lppipeInfo
+){
+
+	IPV4_ADDRESS ip4Address;
+	UARCHLONG ualIndex;
+
+	ip4Address = GetCurrentPublicIpv4Address();
+
+	/* Expected */
+	if (lppipeInfo->ip4Address.ulData == ip4Address.ulData)
+	{
+		/* Check For Change */
+		if (FALSE == lppipeInfo->bExpected)
+		{
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppipeInfo->hvOnChange);
+				ualIndex++
+			){
+				LPPODPARAM lpX;
+				lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnChange, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
+		}
+		
+
+		/* Check For Initial Expected */
+		if (FALSE == lppipeInfo->bInitialExpected)
+		{
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppipeInfo->hvOnInitialExpected);
+				ualIndex++
+			){
+				LPPODPARAM lpX;
+				lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnInitialExpected, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
+		}
+		
+		lppipeInfo->bExpected = TRUE;
+		lppipeInfo->bInitialExpected = TRUE;
+		lppipeInfo->bInitialDifference = FALSE;
+
+		for (
+			ualIndex = 0;
+			ualIndex < VectorSize(lppipeInfo->hvOnExpected);
+			ualIndex++
+		){
+			LPPODPARAM lpX;
+			lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnExpected, ualIndex);
+
+			if (NULLPTR != lpX)
+			{
+				SignalEvent(lpX->hEvent);
+				ResetEvent(lpX->hEvent);
+			}
+		}
+	}
+	/* Different */
+	else
+	{
+		/* Check For Change */
+		if (FALSE != lppipeInfo->bExpected)
+		{
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppipeInfo->hvOnChange);
+				ualIndex++
+			){
+				LPPODPARAM lpX;
+				lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnChange, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
+		}
+		
+		/* Check For Initial Difference */
+		if (FALSE == lppipeInfo->bInitialDifference)
+		{
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppipeInfo->hvOnInitialDifferent);
+				ualIndex++
+			){
+				LPPODPARAM lpX;
+				lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnInitialDifferent, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
+		}
+
+		lppipeInfo->bExpected = FALSE;
+		lppipeInfo->bInitialDifference = TRUE;
+		lppipeInfo->bInitialExpected = FALSE;
+
+		/* OnDifferent */
+		for (
+			ualIndex = 0;
+			ualIndex < VectorSize(lppipeInfo->hvOnDifferent);
+			ualIndex++
+		){
+			LPPODPARAM lpX;
+			lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnDifferent, ualIndex);
+
+			if (NULLPTR != lpX)
+			{
+				SignalEvent(lpX->hEvent);
+				ResetEvent(lpX->hEvent);
+			}
+		}
+	}
+}
+
+
+
 
 PODNET_API
 LPVOID
 __Proc(
-	_In_Opt_	LPVOID 		lpParam
+	_In_Opt_	LPVOID 			lpParam
 ){
 	LPPODPARAM lpppInfo;
 	LPPUBLIC_IP_EVENT lppipeInfo;
@@ -63,15 +209,16 @@ __Proc(
 			{ PostQuitMessage(10); }
 
 			/* Equal */
+			/*
 			if (0 == CompareMemory(
 				lpip6Address,
 				&(lppipeInfo->ip6Address),
 				sizeof(IPV6_ADDRESS)
 			)){
-				if (NULLPTR != lppipeInfo->lpprOnSame)
+				if (NULLPTR != lppipeInfo->lpprOnExpected)
 				{
-					SignalEvent(lppipeInfo->lpprOnSame->hEvent);
-					ResetEvent(lppipeInfo->lpprOnSame->hEvent);
+					SignalEvent(lppipeInfo->lpprOnExpected->hEvent);
+					ResetEvent(lppipeInfo->lpprOnExpected->hEvent);
 				}
 			}
 			else
@@ -84,32 +231,13 @@ __Proc(
 			}
 
 			DestroyIpv6Address(lpip6Address);
+			*/
 		}
 		/* IPv4 */
 		else
-		{
-			IPV4_ADDRESS ip4Address;
-			ip4Address = GetCurrentPublicIpv4Address();
+		{ __V4(lppipeInfo); }
 
-			if (lppipeInfo->ip4Address.ulData == ip4Address.ulData)
-			{
-				if (NULLPTR != lppipeInfo->lpprOnSame)
-				{
-					SignalEvent(lppipeInfo->lpprOnSame->hEvent);
-					ResetEvent(lppipeInfo->lpprOnSame->hEvent);
-				}
-			}
-			else
-			{
-				if (NULLPTR != lppipeInfo->lpprOnDifferent);
-				{
-					SignalEvent(lppipeInfo->lpprOnDifferent->hEvent);
-					ResetEvent(lppipeInfo->lpprOnDifferent->hEvent);
-				}
-			}
-		}
-
-		Sleep(1000);
+		Sleep(lppipeInfo->ualWaitTime);
 	}
 }
 
@@ -132,12 +260,24 @@ RegisterEvent(
 	/* Parse Type */
 	if (0 == StringCompare(
 		HeapStringValue(lpprInfo->hsEvent),
-		"OnSame"
-	)){ lppipeInfo->lpprOnSame = lpprInfo; }
+		"OnExpected"
+	)){ VectorPushBack(lppipeInfo->hvOnExpected, &lpprInfo, 0); }
 	else if (0 == StringCompare(
 		HeapStringValue(lpprInfo->hsEvent),
 		"OnDifferent"
-	)){ lppipeInfo->lpprOnDifferent = lpprInfo; }
+	)){ VectorPushBack(lppipeInfo->hvOnDifferent, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnChange"
+	)){ VectorPushBack(lppipeInfo->hvOnChange, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnInitialExpected"
+	)){ VectorPushBack(lppipeInfo->hvOnInitialExpected, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnInitialDifferent"
+	)){ VectorPushBack(lppipeInfo->hvOnInitialDifferent, &lpprInfo, 0); }
 	else
 	{
 		CSTRING csBuffer[8192];
@@ -178,25 +318,50 @@ New(
 
 	LPPODPARAM lpppPod;
 	LPPUBLIC_IP_EVENT lppipeInfo;
+	DLPSTR dlpszSplit;
+	UARCHLONG ualCount;
 
 	lpppPod = (LPPODPARAM)lpParam;
 	lppipeInfo = GlobalAllocAndZero(sizeof(PUBLIC_IP_EVENT));
 
-	if ('\0' != HeapStringValue(lpppPod->hsParam)[0])
+	ualCount = StringSplit(
+		HeapStringValue(lpppPod->hsParam),
+		",",
+		&dlpszSplit
+	);
+
+	if (2 != ualCount)
+	{
+		WriteFile(GetStandardOut(), ANSI_RED "Expected two arguments to PublicIpEvent:New(<IP>,<WAIT_TIME>)\n" ANSI_RESET, 0);
+		DestroyObject(GetState()->hLog);
+		PostQuitMessage(2);
+	}
+
+	if ('\0' != dlpszSplit[0][0])
 	{
 		/* IPV4 */
-		if (StringInString(HeapStringValue(lpppPod->hsParam), "."))
+		if (StringInString(dlpszSplit[0], "."))
 		{ 
 			lppipeInfo->bV4 = TRUE;
-			lppipeInfo->ip4Address = CreateIpv4AddressFromString(HeapStringValue(lpppPod->hsParam));
+			lppipeInfo->ip4Address = CreateIpv4AddressFromString(dlpszSplit[0]);
 		}
 		else
 		{ 
 			lppipeInfo->bV4 = FALSE;
-			InitializeIpv6Address(&(lppipeInfo->ip6Address), HeapStringValue(lpppPod->hsParam)); 
+			InitializeIpv6Address(&(lppipeInfo->ip6Address), dlpszSplit[0]); 
 		}
 	}
+
+	StringScanFormat(dlpszSplit[1], "%lu", &lppipeInfo->ualWaitTime);
 	
+	lppipeInfo->hvOnDifferent = CreateVector(16, sizeof(LPPUBLIC_IP_EVENT), 0);
+	lppipeInfo->hvOnInitialDifferent = CreateVector(16, sizeof(LPPUBLIC_IP_EVENT), 0);
+	lppipeInfo->hvOnInitialExpected = CreateVector(16, sizeof(LPPUBLIC_IP_EVENT), 0);
+	lppipeInfo->hvOnExpected = CreateVector(16, sizeof(LPPUBLIC_IP_EVENT), 0);
+	lppipeInfo->hvOnChange = CreateVector(16, sizeof(LPPUBLIC_IP_EVENT), 0);
+
+	lppipeInfo->bExpected = TRUE;
+	lppipeInfo->bInitialExpected = TRUE;
 
 	*(lpppPod->dlpUserData) = (LPVOID)lppipeInfo;
 
