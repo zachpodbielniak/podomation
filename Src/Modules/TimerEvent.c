@@ -128,8 +128,5 @@ New(
 	);
 
 	*(lpppPod->dlpUserData) = (LPVOID)lpteInfo;
-
-	PrintFormat("Creating New Timer With Tick Of %lu\n", lpteInfo->ullTickTime);
-
 	return NULLPTR;
 }

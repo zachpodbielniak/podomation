@@ -186,6 +186,147 @@ __V4(
 
 
 
+INTERNAL_OPERATION
+VOID
+__V6(
+	_In_ 		LPPUBLIC_IP_EVENT	lppipeInfo
+){
+
+	LPIPV6_ADDRESS lpip6Address;
+	UARCHLONG ualIndex;
+
+	lpip6Address = GetCurrentPublicIpv6Address();
+
+	/* Expected */
+	if (0 == CompareMemory(
+		lpip6Address,
+		&(lppipeInfo->ip6Address),
+		sizeof(IPV6_ADDRESS)
+	)){
+		/* Check For Change */
+		if (FALSE == lppipeInfo->bExpected)
+		{
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppipeInfo->hvOnChange);
+				ualIndex++
+			){
+				LPPODPARAM lpX;
+				lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnChange, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
+		}
+		
+
+		/* Check For Initial Expected */
+		if (FALSE == lppipeInfo->bInitialExpected)
+		{
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppipeInfo->hvOnInitialExpected);
+				ualIndex++
+			){
+				LPPODPARAM lpX;
+				lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnInitialExpected, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
+		}
+		
+		lppipeInfo->bExpected = TRUE;
+		lppipeInfo->bInitialExpected = TRUE;
+		lppipeInfo->bInitialDifference = FALSE;
+
+		for (
+			ualIndex = 0;
+			ualIndex < VectorSize(lppipeInfo->hvOnExpected);
+			ualIndex++
+		){
+			LPPODPARAM lpX;
+			lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnExpected, ualIndex);
+
+			if (NULLPTR != lpX)
+			{
+				SignalEvent(lpX->hEvent);
+				ResetEvent(lpX->hEvent);
+			}
+		}
+	}
+	/* Different */
+	else
+	{
+		/* Check For Change */
+		if (FALSE != lppipeInfo->bExpected)
+		{
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppipeInfo->hvOnChange);
+				ualIndex++
+			){
+				LPPODPARAM lpX;
+				lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnChange, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
+		}
+		
+		/* Check For Initial Difference */
+		if (FALSE == lppipeInfo->bInitialDifference)
+		{
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppipeInfo->hvOnInitialDifferent);
+				ualIndex++
+			){
+				LPPODPARAM lpX;
+				lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnInitialDifferent, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
+		}
+
+		lppipeInfo->bExpected = FALSE;
+		lppipeInfo->bInitialDifference = TRUE;
+		lppipeInfo->bInitialExpected = FALSE;
+
+		/* OnDifferent */
+		for (
+			ualIndex = 0;
+			ualIndex < VectorSize(lppipeInfo->hvOnDifferent);
+			ualIndex++
+		){
+			LPPODPARAM lpX;
+			lpX = *(LPPODPARAM *)VectorAt(lppipeInfo->hvOnDifferent, ualIndex);
+
+			if (NULLPTR != lpX)
+			{
+				SignalEvent(lpX->hEvent);
+				ResetEvent(lpX->hEvent);
+			}
+		}
+	}
+}
+
+
+
+
 PODNET_API
 LPVOID
 __Proc(
@@ -201,38 +342,7 @@ __Proc(
 	{
 		/* IPv6 */
 		if (FALSE == lppipeInfo->bV4)
-		{
-			LPIPV6_ADDRESS lpip6Address;
-			lpip6Address = GetCurrentPublicIpv6Address();
-
-			if (NULLPTR == lpip6Address)
-			{ PostQuitMessage(10); }
-
-			/* Equal */
-			/*
-			if (0 == CompareMemory(
-				lpip6Address,
-				&(lppipeInfo->ip6Address),
-				sizeof(IPV6_ADDRESS)
-			)){
-				if (NULLPTR != lppipeInfo->lpprOnExpected)
-				{
-					SignalEvent(lppipeInfo->lpprOnExpected->hEvent);
-					ResetEvent(lppipeInfo->lpprOnExpected->hEvent);
-				}
-			}
-			else
-			{
-				if (NULLPTR != lppipeInfo->lpprOnDifferent);
-				{
-					SignalEvent(lppipeInfo->lpprOnDifferent->hEvent);
-					ResetEvent(lppipeInfo->lpprOnDifferent->hEvent);
-				}
-			}
-
-			DestroyIpv6Address(lpip6Address);
-			*/
-		}
+		{ __V6(lppipeInfo); }
 		/* IPv4 */
 		else
 		{ __V4(lppipeInfo); }

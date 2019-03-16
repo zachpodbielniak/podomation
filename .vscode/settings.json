@@ -1,5 +1,6 @@
 {
 	"files.associations": {
-		"state.h": "c"
+		"state.h": "c",
+		"client.h": "c"
 	}
 }

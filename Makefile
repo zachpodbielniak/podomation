@@ -37,7 +37,9 @@ FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
 
 FILES_M = timer_event powerstatus_event process_event public_ip_event
 FILES_M += print_mod process_mod processoutput_mod network_mod log_mod
-FILES_M += smtp_mod
+FILES_M += smtp_mod mpd_mod
+
+CC_FLAGS_M = -g -lpodnet_d -lpodomation_d
 
 
 all: libpodomation.so 
@@ -69,6 +71,9 @@ install_headers:
 	mv /usr/include/Podomation/Src/* /usr/include/Podomation/
 	rm -rf /usr/include/Podomation/Src
 
+install_deps:
+	pacman -S --noconfirm libmpdclient
+
 
 
 server: dir
@@ -93,37 +98,40 @@ modules: dir_mod $(FILES_M)
 
 # EVENT MODULES
 timer_event:
-	$(CC) -g -shared -fPIC Src/Modules/TimerEvent.c -o Modules/TimerEvent -lpodnet_d -lpodomation_d
+	$(CC) -shared -fPIC Src/Modules/TimerEvent.c -o Modules/TimerEvent $(CC_FLAGS_M)
 
 powerstatus_event:
-	$(CC) -g -shared -fPIC Src/Modules/PowerStatusEvent.c -o Modules/PowerStatusEvent -lpodnet_d -lpodomation_d
+	$(CC) -shared -fPIC Src/Modules/PowerStatusEvent.c -o Modules/PowerStatusEvent $(CC_FLAGS_M)
 
 process_event:
-	$(CC) -g -shared -fPIC Src/Modules/ProcessEvent.c -o Modules/ProcessEvent -lpodnet_d -lpodomation_d
+	$(CC) -shared -fPIC Src/Modules/ProcessEvent.c -o Modules/ProcessEvent $(CC_FLAGS_M)
 
 public_ip_event:
-	$(CC) -g -shared -fPIC Src/Modules/PublicIpEvent.c -o Modules/PublicIpEvent -lpodnet_d -lpodomation_d
+	$(CC) -shared -fPIC Src/Modules/PublicIpEvent.c -o Modules/PublicIpEvent $(CC_FLAGS_M)
 
 
 # MODULES
 
 print_mod: 
-	$(CC) -g -shared -fPIC Src/Modules/Print.c -o Modules/Print -lpodnet_d -lpodomation_d
+	$(CC) -shared -fPIC Src/Modules/Print.c -o Modules/Print $(CC_FLAGS_M)
 
 process_mod: 
-	$(CC) -g -shared -fPIC Src/Modules/Process.c -o Modules/Process -lpodnet_d -lpodomation_d
+	$(CC) -shared -fPIC Src/Modules/Process.c -o Modules/Process $(CC_FLAGS_M)
 
 processoutput_mod:
-	$(CC) -g -shared -fPIC Src/Modules/ProcessOutput.c -o Modules/ProcessOutput -lpodnet_d -lpodomation_d
+	$(CC) -shared -fPIC Src/Modules/ProcessOutput.c -o Modules/ProcessOutput $(CC_FLAGS_M)
 
 network_mod: 
-	$(CC) -g -shared -fPIC Src/Modules/Network.c -o Modules/Network -lpodnet_d -lpodomation_d
+	$(CC) -shared -fPIC Src/Modules/Network.c -o Modules/Network $(CC_FLAGS_M)
 
 log_mod: 
-	$(CC) -g -shared -fPIC Src/Modules/Log.c -o Modules/Log -lpodnet_d -lpodomation_d
+	$(CC) -shared -fPIC Src/Modules/Log.c -o Modules/Log $(CC_FLAGS_M)
 
 smtp_mod:
-	$(CC) -g -shared -fPIC Src/Modules/Smtp.c -o Modules/Smtp -lpodnet_d -lpodomation_d
+	$(CC) -shared -fPIC Src/Modules/Smtp.c -o Modules/Smtp $(CC_FLAGS_M)
+
+mpd_mod:
+	$(CC) -shared -fPIC Src/Modules/Mpd.c -o Modules/Mpd $(CC_FLAGS_M) -lmpdclient
 
 
 # Components

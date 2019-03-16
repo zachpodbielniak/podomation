@@ -1,8 +1,4 @@
 HashTableSize = 8192;
 
-POD ip = PublicIpEvent:New(1.1.1.1,5000);
-ip->OnExpected = Print:StringLine(Expected);
-ip->OnDifferent = Print:StringLine(Different);
-ip->OnChange = Print:StringLine(Changed);
-ip->OnInitialExpected = Print:StringLine(Initial\Expected);
-ip->OnInitialDifferent = Print:StringLine(Initial\Different);
+POD timer = TimerEvent:New(1000);
+timer->OnTick = Mpd:Pause(10.0.0.40,6600);
