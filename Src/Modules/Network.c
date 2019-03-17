@@ -4,7 +4,7 @@
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 OnCreate(
 	_In_ 		HANDLE 		hModule,
@@ -19,7 +19,7 @@ OnCreate(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 Send4(
 	_In_Opt_ 	LPVOID 		lpParam

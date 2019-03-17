@@ -5,7 +5,7 @@
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 OnCreate(
 	_In_ 		HANDLE 		hModule,
@@ -27,7 +27,7 @@ OnCreate(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 WriteInfo(
 	_In_Opt_ 	LPVOID 		lpParam
@@ -57,7 +57,7 @@ WriteInfo(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 WriteError(
 	_In_Opt_ 	LPVOID 		lpParam
@@ -87,7 +87,7 @@ WriteError(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 WriteDebug(
 	_In_Opt_ 	LPVOID 		lpParam
@@ -117,7 +117,7 @@ WriteDebug(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 WriteWarning(
 	_In_Opt_ 	LPVOID 		lpParam

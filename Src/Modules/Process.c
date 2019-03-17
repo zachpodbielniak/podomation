@@ -5,7 +5,7 @@
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 OnCreate(
 	_In_ 		HANDLE 		hModule,
@@ -27,7 +27,7 @@ OnCreate(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 Execute(
 	_In_Opt_ 	LPVOID 		lpParam
@@ -35,7 +35,7 @@ Execute(
 	HANDLE hProcess;
 	LPPODPARAM lpppInfo;
 	DLPSTR dlpszSplit;
-	UARCHLONG ualCount;
+	UARCHLONG ualCount, ualIndex;
 	CSTRING csProgram[8192];
 	CSTRING csArgs[8192];
 
@@ -63,16 +63,24 @@ Execute(
 		sizeof(csProgram) - 1
 	);
 
-	if (2 >= ualCount)
+	if (2 < ualCount)
 	{
-		StringCopySafe(
-			csArgs,
-			dlpszSplit[1],
-			sizeof(csProgram) - 1
-		);
+		for (
+			ualIndex = 1;
+			ualIndex < ualCount;
+			ualIndex++
+		){
+			if (1 != ualIndex)
+			{ StringConcatenateSafe(csArgs, " ", sizeof(csArgs) - 1); }
+			StringConcatenateSafe(csArgs, "\"", sizeof(csArgs));
+			StringConcatenateSafe(csArgs, dlpszSplit[ualIndex], sizeof(csArgs));
+			StringConcatenateSafe(csArgs, "\"", sizeof(csArgs));
+		}
 	}
 	
 	DestroySplitString(dlpszSplit);
+
+	PrintFormat("%s : %s\n", csProgram, csArgs);
 
 	hProcess = CreateProcess(
 		csProgram,
@@ -88,7 +96,7 @@ Execute(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 ExecuteWritable(
 	_In_Opt_ 	LPVOID 		lpParam

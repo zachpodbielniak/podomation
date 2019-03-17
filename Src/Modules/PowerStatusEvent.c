@@ -159,18 +159,21 @@ __Proc(
 				HighResolutionClock(lppseInfo->lptsOutageTime);
 			}
 
-			for (
-				ualIndex = 0;
-				ualIndex < VectorSize(lppseInfo->hvOnOutage);
-				ualIndex++
-			){
-				LPPODREGISTER lpX;
-				lpX = *(LPPODREGISTER*)VectorAt(lppseInfo->hvOnOutage, ualIndex);
+			if (FALSE == lppseInfo->bOutage)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lppseInfo->hvOnOutage);
+					ualIndex++
+				){
+					LPPODREGISTER lpX;
+					lpX = *(LPPODREGISTER*)VectorAt(lppseInfo->hvOnOutage, ualIndex);
 
-				if (NULLPTR != lpX)
-				{
-					SignalEvent(lpX->hEvent);
-					ResetEvent(lpX->hEvent);
+					if (NULLPTR != lpX)
+					{
+						SignalEvent(lpX->hEvent);
+						ResetEvent(lpX->hEvent);
+					}
 				}
 			}
 

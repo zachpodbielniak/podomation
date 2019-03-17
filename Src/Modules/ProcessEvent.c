@@ -19,7 +19,7 @@ typedef struct __PROCESS_EVENT
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 OnCreate(
 	_In_ 		HANDLE 		hModule,
@@ -40,7 +40,7 @@ OnCreate(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 __Proc(
 	_In_Opt_ 	LPVOID 		lpParam
@@ -98,7 +98,7 @@ __Proc(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 RegisterEvent(
 	_In_ 		HANDLE 		hModule,
@@ -152,7 +152,7 @@ RegisterEvent(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID 
 New(
 	_In_ 		HANDLE 		hModule,

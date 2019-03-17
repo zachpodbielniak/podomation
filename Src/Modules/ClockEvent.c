@@ -244,7 +244,7 @@ __Proc(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 RegisterEvent(
 	_In_ 		HANDLE 		hModule,

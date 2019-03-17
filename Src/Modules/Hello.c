@@ -4,7 +4,7 @@
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 OnCreate(
 	_In_ 		HANDLE 		hModule,
@@ -40,7 +40,7 @@ __OnReceive(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 RegisterEvent(
 	_In_ 		HANDLE 		hModule,
@@ -67,7 +67,7 @@ RegisterEvent(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 World(
 	_In_ 		HANDLE 		hModule,
@@ -87,7 +87,7 @@ World(
 }
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 Call(
 	_In_ 		HANDLE 		hModule,
