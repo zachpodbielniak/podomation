@@ -3,6 +3,7 @@ FROM zachpodbielniak/podnet:latest
 WORKDIR /podomation
 COPY . .
 
+RUN pacman -S --noconfirm python-requests
 RUN make install_deps
 RUN make debug -j
 RUN make install_debug
