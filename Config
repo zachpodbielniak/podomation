@@ -1,4 +1,7 @@
 HashTableSize = 8192;
 
-POD timer = TimerEvent:New(1000);
-timer->OnTick = Mpd:Pause(10.0.0.40,6600);
+POD clock = ClockEvent:New(VOID);
+clock->OnReboot = Print:StringLine(Hello);
+clock->OnTheMinute = Print:StringLine(Minute);
+clock->OnTime-52-Any-Any-Any-Any-Any = Print:StringLine(Any);
+

@@ -39,6 +39,7 @@ Main(
 	GetState()->lArgCount = lArgCount;
 	GetState()->dlpszArgValues = dlpszArgValues;
 	GetState()->hLog = CreateLog("Podomation-Log", LOG_INFO);
+	GetState()->hReady = CreateEvent(FALSE);
 
 	WriteLog(
 		GetState()->hLog,
@@ -59,11 +60,11 @@ Main(
 	}
 
 	ParseConfig();	
-
 	ReleaseSingleObject(GetState()->hGlobalLock);
+	SignalEvent(GetState()->hReady);
 
-
-	LongSleep(INFINITE_WAIT_TIME);
+	INFINITE_LOOP()
+	{ LongSleep(INFINITE_WAIT_TIME); }
 	DestroyObject(GetState()->hLog);
 	return 0;
 }

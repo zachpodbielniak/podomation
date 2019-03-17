@@ -70,7 +70,7 @@ RegisterEvent(
 
 	LPPODREGISTER lpprInfo;
 	lpprInfo = (LPPODREGISTER)lpParam;
-
+	
 	/* Parse Type */
 	if (0 == StringCompare(
 		HeapStringValue(lpprInfo->hsEvent),

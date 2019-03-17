@@ -29,7 +29,7 @@ typedef struct __POWER_STATUS_EVENT
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 OnCreate(
 	_In_ 		HANDLE 		hModule,
@@ -51,7 +51,7 @@ OnCreate(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 __Proc(
 	_In_Opt_	LPVOID 		lpParam
@@ -207,7 +207,7 @@ __Proc(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID
 RegisterEvent(
 	_In_ 		HANDLE 		hModule,
@@ -272,7 +272,7 @@ RegisterEvent(
 
 
 
-PODNET_API
+PODOMATION_MODULE
 LPVOID 
 New(
 	_In_ 		HANDLE 		hModule,
@@ -293,11 +293,11 @@ New(
 		&(lppseInfo->ualExtendedThreshold)
 	);
 
-	lppseInfo->hvOnSuccess = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
-	lppseInfo->hvOnRestoration = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
-	lppseInfo->hvOnExtendedRestoration = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
-	lppseInfo->hvOnOutage = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
-	lppseInfo->hvOnExtendedOutage = CreateVector(16, sizeof(LPPOWER_STATUS_EVENT), 0);
+	lppseInfo->hvOnSuccess = CreateVector(16, sizeof(LPPODREGISTER), 0);
+	lppseInfo->hvOnRestoration = CreateVector(16, sizeof(LPPODREGISTER), 0);
+	lppseInfo->hvOnExtendedRestoration = CreateVector(16, sizeof(LPPODREGISTER), 0);
+	lppseInfo->hvOnOutage = CreateVector(16, sizeof(LPPODREGISTER), 0);
+	lppseInfo->hvOnExtendedOutage = CreateVector(16, sizeof(LPPODREGISTER), 0);
 
 	*(lpppPod->dlpUserData) = (LPVOID)lppseInfo;
 

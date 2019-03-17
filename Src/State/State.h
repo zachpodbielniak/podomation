@@ -13,6 +13,7 @@ typedef struct __STATE
 	HANDLE 		hGlobalLock;
 	HANDLE 		hLog;
 	HANDLE 		hConfigFile;
+	HANDLE 		hReady;
 
 	HANDLE 		hParser;
 	HANDLE 		hTokenTable;
