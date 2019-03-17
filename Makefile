@@ -38,7 +38,7 @@ FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
 FILES_M = timer_event powerstatus_event process_event public_ip_event
 FILES_M += clock_event 
 FILES_M += print_mod process_mod processoutput_mod network_mod log_mod
-FILES_M += smtp_mod mpd_mod
+FILES_M += smtp_mod mpd_mod weather_mod
 
 CC_FLAGS_M = -g -lpodnet_d -lpodomation_d
 
@@ -136,6 +136,9 @@ smtp_mod:
 
 mpd_mod:
 	$(CC) -shared -fPIC Src/Modules/Mpd.c -o Modules/Mpd $(CC_FLAGS_M) -lmpdclient
+
+weather_mod:
+	$(CC) -shared -fPIC Src/Modules/Weather.c -o Modules/Weather $(CC_FLAGS_M)
 
 
 # Components
