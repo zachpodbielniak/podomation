@@ -86,6 +86,7 @@ Send(
 		csBody
 	);
 
+	DestroySplitString(dlpszSplit);
 	DestroyObject(hSmtp);
 	return NULLPTR;
 }
@@ -200,6 +201,7 @@ SendProcessOutput(
 		HeapStringValue(hsBody)
 	);
 
+	DestroySplitString(dlpszSplit);
 	DestroyObject(hProcess);
 	DestroyObject(hSmtp);
 	DestroyHeapString(hsBody);
