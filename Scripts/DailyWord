@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+import sys
+import requests
+from bs4 import BeautifulSoup
+
+page = requests.get("https://www.merriam-webster.com/word-of-the-day")
+soup = BeautifulSoup(page.content, "html.parser")
+
+word = soup.find_all("div", class_="word-and-pronunciation")
+word = word[0]
+word = word.findNext("h1").get_text()
+
+definitions = soup.find_all("div", class_="wod-definition-container")
+definitions = definitions[0].find_all("p", class_="")
+i = 0
+
+print(word + ":")
+while i < (len(definitions) - 1):
+    print(definitions[i].get_text())
+    i = i + 1
+
+if 1 == len(sys.argv):
+    sys.exit(0)
+
+for arg in sys.argv:
+    if arg == "-v" or arg == "--verbose":
+        print()
+        print("Did You Know?")
+        print(definitions[i].get_text())
+

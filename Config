@@ -2,3 +2,5 @@ HashTableSize = 8192;
 
 POD timer = TimerEvent:New(10000);
 
+timer->OnTick = DailyWord:Gotify(AFtl818U5gxXQq_);
+
