@@ -13,6 +13,9 @@ ParseArgs(
 	LPSTR lpszIterator, lpszParam;
 	CSTRING csBuffer[8192];
 
+	lpszIterator = NULLPTR;
+	lpszParam = NULLPTR;
+
 	for (
 		ualIterator = 0;
 		ualIterator < (UARCHLONG)GetState()->lArgCount;
