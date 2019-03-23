@@ -2,5 +2,5 @@ HashTableSize = 8192;
 
 POD timer = TimerEvent:New(1000);
 
-timer->OnTick = Smtp:SendProcessOutput(z.podbielniak@disroot.org,z.podbielniak@disroot.org,Test,/usr/bin/DailyNews);
+timer->OnTick = Print:StringLine(Hello);
 
