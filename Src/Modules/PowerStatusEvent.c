@@ -91,6 +91,9 @@ __Proc(
 
 		if (0 == StringCompare(csRequest, "ONLINE\n"))
 		{
+			if (NULLPTR != lppseInfo->lptsOutageTime)
+			{ FreeMemory(lppseInfo->lptsOutageTime); }
+
 			/* OnRestoration */
 			if (FALSE != lppseInfo->bOutage)
 			{
@@ -109,10 +112,6 @@ __Proc(
 					}
 				}
 				
-				if (NULLPTR != lppseInfo->lptsOutageTime)
-				{ FreeMemory(lppseInfo->lptsOutageTime); }
-				lppseInfo->bOutage = FALSE;
-
 				/* hvOnExtendedRestoration */
 				if (FALSE != lppseInfo->bExtended)
 				{
