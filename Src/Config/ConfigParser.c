@@ -541,7 +541,7 @@ ParseConfig(
 		sizeof(dlpszSplitters) / sizeof(*dlpszSplitters)
 	);
 
-	GetState()->hTokenTable = CreateTokenTable(lptknData, sizeof(lptknData) / sizeof(*lptknData));
+	GetState()->hTokenTable = CreateTokenTable(lptknData, (sizeof(lptknData) / sizeof(*lptknData)) + 0x01U);
 	GetState()->hParser = CreateParser(GetState()->hLexer, GetState()->hTokenTable);
 
 	ParserRegisterCallback(
