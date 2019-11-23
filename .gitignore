@@ -1,5 +1,7 @@
 bin/
 Podomation-Log
+TestConf
+Test
 /Modules/
 Secrets/
 .vscode/ipch/

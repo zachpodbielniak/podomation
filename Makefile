@@ -58,7 +58,7 @@ FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
 
 
 FILES_M = timer_event powerstatus_event process_event public_ip_event
-FILES_M += clock_event 
+FILES_M += clock_event podmq_event
 FILES_M += print_mod process_mod processoutput_mod network_mod log_mod
 FILES_M += smtp_mod mpd_mod weather_mod dailyword_mod
 
@@ -134,6 +134,9 @@ process_event:
 
 public_ip_event:
 	$(CC) -shared -fPIC Src/Modules/PublicIpEvent.c -o Modules/PublicIpEvent $(CC_FLAGS_M)
+
+podmq_event: 
+	$(CC) -shared -fPIC Src/Modules/PodMQEvent.c -o Modules/PodMQEvent -lpodmq_d $(CC_FLAGS_M)
 
 
 # MODULES
