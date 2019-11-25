@@ -60,7 +60,7 @@ FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
 FILES_M = timer_event powerstatus_event process_event public_ip_event
 FILES_M += clock_event podmq_event
 FILES_M += print_mod process_mod processoutput_mod network_mod log_mod
-FILES_M += smtp_mod mpd_mod weather_mod dailyword_mod
+FILES_M += smtp_mod mpd_mod weather_mod dailyword_mod podmq_mod
 
 CC_FLAGS_M = -g -lpodnet_d -lpodomation_d
 
@@ -167,6 +167,9 @@ weather_mod:
 
 dailyword_mod:
 	$(CC) -shared -fPIC Src/Modules/DailyWord.c -o Modules/DailyWord $(CC_FLAGS_M)
+
+podmq_mod:
+	$(CC) -shared -fPIC Src/Modules/PodMQ.c -o Modules/PodMQ $(CC_FLAGS_M)
 
 
 # Components

@@ -56,12 +56,16 @@ __Proc(
 	LPPODPARAM lpppInfo;
 	LPPODMQ_EVENT lppmqInfo;
 	UARCHLONG ualIndex;
+	VOLATILE LPQUEUE_REQUEST lpqrData;
 
 	/* Needed for some ungodly reason */
 	Sleep(200);
 
 	lpppInfo = (LPPODPARAM)lpParam;
 	lppmqInfo = *(lpppInfo->dlpUserData);
+	lpqrData = GlobalAllocAndZero(sizeof(QUEUE_REQUEST));
+	
+	StringCopySafe(&(lpqrData->csQueue), HeapStringValue(lppmqInfo->hsQueue), sizeof(lpqrData->csQueue));
 
 	/* OnStart */
 	for (
@@ -69,32 +73,47 @@ __Proc(
 		ualIndex < VectorSize(lppmqInfo->hvOnStart);
 		ualIndex++
 	){
-		LPPODREGISTER lpprIndex;
-		lpprIndex = *(LPPODREGISTER *)VectorAt(lppmqInfo->hvOnStart, ualIndex);
+		LPPODREGISTER lpX;
+		lpX = *(LPPODREGISTER *)VectorAt(lppmqInfo->hvOnStart, ualIndex);
 
-		if (NULLPTR != lpprIndex)
+		if (NULLPTR != lpX)
 		{ 
-			SignalEvent(lpprIndex->hEvent);
-			ResetEvent(lpprIndex->hEvent);
+			SignalEvent(lpX->hEvent);
+			ResetEvent(lpX->hEvent);
 		}
 
 	}
 
 	INFINITE_LOOP()
 	{
-		QUEUE_REQUEST qrData;
-
-		StringCopySafe(&(qrData.csQueue), HeapStringValue(lppmqInfo->hsQueue), sizeof(qrData.csQueue));
+		ZeroMemory(&(lpqrData->qdcData), sizeof(QUEUE_DATA_DESCRIPTOR));
 
 		SendMessageQueueConnectionRequest(
 			lppmqInfo->hPodMQ,
 			POP_QUEUE,
-			&qrData
+			lpqrData
 		);
 
-		if (NULLPTR != qrData.qdcData.lpData)
+		/* Set Callee Data */
+		*(lpppInfo->dlpCalleeData) = lpqrData;
+
+
+		if (NULLPTR != lpqrData->qdcData.lpData)
 		{
-			PrintFormat("%s\n", (LPSTR)qrData.qdcData.lpData);
+			for (
+				ualIndex = 0;
+				ualIndex < VectorSize(lppmqInfo->hvOnNewData);
+				ualIndex++
+			){
+				LPPODREGISTER lpX;
+				lpX = *(LPPODREGISTER *)VectorAt(lppmqInfo->hvOnNewData, ualIndex);
+
+				if (NULLPTR != lpX)
+				{
+					SignalEvent(lpX->hEvent);
+					ResetEvent(lpX->hEvent);
+				}
+			}
 		}		
 
 		Sleep(1000);
@@ -214,8 +233,6 @@ New(
 		lppmqInfo->usPort,
 		FALSE
 	);
-
-	PrintFormat("Handle: %p\n", lppmqInfo->hPodMQ);
 
 	*(lpppPod->dlpUserData) = (LPVOID)lppmqInfo;
 	lppmqInfo->hThread = CreateThread(__Proc, lpppPod, NULLPTR);
