@@ -37,6 +37,7 @@ typedef struct __PODMQ_EVENT
 {
 	HANDLE 		hThread;
 	HANDLE 		hPodMQ;
+	ULONGLONG 	ullWaitTime;
 	HVECTOR 	hvOnNewData;
 	HVECTOR 	hvOnPostData;
 	HVECTOR 	hvOnStart;
@@ -56,6 +57,7 @@ __Proc(
 	LPPODPARAM lpppInfo;
 	LPPODMQ_EVENT lppmqInfo;
 	UARCHLONG ualIndex;
+	ULONGLONG ullWaitTime;
 	VOLATILE LPQUEUE_REQUEST lpqrData;
 
 	/* Needed for some ungodly reason */
@@ -65,7 +67,7 @@ __Proc(
 	lppmqInfo = *(lpppInfo->dlpUserData);
 	lpqrData = GlobalAllocAndZero(sizeof(QUEUE_REQUEST));
 	
-	StringCopySafe(&(lpqrData->csQueue), HeapStringValue(lppmqInfo->hsQueue), sizeof(lpqrData->csQueue));
+	StringCopySafe(lpqrData->csQueue, HeapStringValue(lppmqInfo->hsQueue), sizeof(lpqrData->csQueue));
 
 	/* OnStart */
 	for (
@@ -86,6 +88,9 @@ __Proc(
 
 	INFINITE_LOOP()
 	{
+		TIMESPEC tmSpec;
+		HighResolutionClock(&tmSpec);
+
 		ZeroMemory(&(lpqrData->qdcData), sizeof(QUEUE_DATA_DESCRIPTOR));
 
 		SendMessageQueueConnectionRequest(
@@ -116,7 +121,9 @@ __Proc(
 			}
 		}		
 
-		Sleep(1000);
+		ullWaitTime = lppmqInfo->ullWaitTime - HighResolutionClockAndGetMilliSeconds(&tmSpec);
+		ullWaitTime = (ullWaitTime > lppmqInfo->ullWaitTime) ? 0 : ullWaitTime;
+		Sleep(ullWaitTime);
 	}
 
 	return NULLPTR;
@@ -215,17 +222,18 @@ New(
 		&dlpszSplit
 	);
 
-	if (3 != ualCount)
+	if (4 != ualCount)
 	{
 		WriteFile(GetStandardError(), ANSI_RED, 0);
-		WriteFile(GetStandardError(), "PodMQEvent:New(<host>,<port>,<queue>);\n", 0);
+		WriteFile(GetStandardError(), "PodMQEvent:New(<HOST>,<PORT>,<WAIT_TIME>,<QUEUE>);\n", 0);
 		WriteFile(GetStandardError(), ANSI_RESET, 0);
 
 		PostQuitMessage(1);
 	}
 
 	StringScanFormat(dlpszSplit[1], "%hu", &(lppmqInfo->usPort));
-	lppmqInfo->hsQueue = CreateHeapString(dlpszSplit[2]);
+	StringScanFormat(dlpszSplit[2], "%lu", &(lppmqInfo->ullWaitTime));
+	lppmqInfo->hsQueue = CreateHeapString(dlpszSplit[3]);
 	lppmqInfo->hsServer = CreateHeapString(dlpszSplit[0]);
 
 	lppmqInfo->hPodMQ = CreateMessageQueueConnection(

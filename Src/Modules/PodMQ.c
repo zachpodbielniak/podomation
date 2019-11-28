@@ -143,3 +143,75 @@ PrintQueueNameNewLine(
 
 	return NULLPTR;
 }
+
+
+
+
+PODOMATION_MODULE
+LPVOID
+Execute(
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	LPPODPARAM lpppInfo;
+	HANDLE hProcess;
+	CSTRING csArgs[4096];
+	LPQUEUE_REQUEST lpqrData;
+
+	ZeroMemory(csArgs, sizeof(csArgs));
+	lpppInfo = (LPPODPARAM)lpParam;
+	lpqrData = *(lpppInfo->dlpCalleeData);
+
+	StringPrintFormatSafe(
+		csArgs,
+		sizeof(csArgs) - 1,
+		"--queue \"%s\" --data-size %lu --data-type %hu --data \"%s\"",
+		lpqrData->csQueue,
+		lpqrData->qdcData.ullDataSize,
+		lpqrData->qdcData.usDataType,
+		(LPSTR)lpqrData->qdcData.lpData
+	);
+
+	hProcess = CreateProcess(
+		HeapStringValue(lpppInfo->hsParam),
+		(LPCSTR)csArgs,
+		FALSE
+	);
+
+	return NULLPTR;
+}
+
+
+
+
+PODOMATION_MODULE
+LPVOID
+ExecuteWritable(
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	LPPODPARAM lpppInfo;
+	HANDLE hProcess;
+	CSTRING csArgs[4096];
+	LPQUEUE_REQUEST lpqrData;
+
+	ZeroMemory(csArgs, sizeof(csArgs));
+	lpppInfo = (LPPODPARAM)lpParam;
+	lpqrData = *(lpppInfo->dlpCalleeData);
+
+	StringPrintFormatSafe(
+		csArgs,
+		sizeof(csArgs) - 1,
+		"--queue \"%s\" --data-size %lu --data-type %hu --data \"%s\"",
+		lpqrData->csQueue,
+		lpqrData->qdcData.ullDataSize,
+		lpqrData->qdcData.usDataType,
+		(LPSTR)lpqrData->qdcData.lpData
+	);
+
+	hProcess = CreateProcess(
+		HeapStringValue(lpppInfo->hsParam),
+		(LPCSTR)csArgs,
+		TRUE
+	);
+
+	return NULLPTR;
+}
