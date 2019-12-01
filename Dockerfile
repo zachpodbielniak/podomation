@@ -24,6 +24,7 @@ FROM zachpodbielniak/podnet:latest
 WORKDIR /podomation
 COPY . .
 
+RUN pacman -Syy --noconfirm
 RUN pacman -S --noconfirm python-requests
 RUN make install_deps
 RUN make debug -j

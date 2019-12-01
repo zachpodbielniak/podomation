@@ -171,6 +171,9 @@ dailyword_mod:
 podmq_mod:
 	$(CC) -shared -fPIC Src/Modules/PodMQ.c -o Modules/PodMQ $(CC_FLAGS_M)
 
+gpio_mod:
+	$(CC) -shared -fPIC Src/Modules/Gpio.c -o Modules/Gpio $(CC_FLAGS_M)
+
 
 # Components
 
