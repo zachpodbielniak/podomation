@@ -215,3 +215,138 @@ ExecuteWritable(
 
 	return NULLPTR;
 }
+
+
+
+
+PODOMATION_MODULE
+LPVOID
+CreateQueue(
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	LPPODPARAM lpppInfo;
+	HANDLE hMq;
+	USHORT usPort;
+	DLPSTR dlpszSplit;
+	UARCHLONG ualCount;
+	QUEUE_REQUEST qrData;
+
+	lpppInfo = (LPPODPARAM)lpParam;
+	ualCount = StringSplit(
+		HeapStringValue(lpppInfo->hsParam),
+		",",
+		&dlpszSplit
+	);
+
+	if (3 != ualCount)
+	{
+		WriteFile(GetStandardError(), "PodMQ:CreateQueue was called without enough parameters!\n", 0);
+		WriteFile(GetStandardError(), "PodMQ:CreateQueue(<HOST>,<PORT>,<QUEUE>);\n", 0);
+		PostQuitMessage(3);
+	}
+
+	StringScanFormat(dlpszSplit[1], "%hu", &usPort);
+
+	hMq = CreateMessageQueueConnection(
+		dlpszSplit[0],
+		usPort,
+		FALSE
+	);
+
+	if (NULL_OBJECT == hMq)
+	{
+		WriteFile(GetStandardError(), "PodMQ:PushString could not connect to PodMQ Server.\n", 0);
+		PostQuitMessage(3);
+	}
+	
+	StringCopySafe(
+		qrData.csQueue,
+		dlpszSplit[2],
+		sizeof(qrData.csQueue) - 1
+	);
+
+	qrData.qdcData.usDataType = 0;
+	qrData.qdcData.ullDataSize = 0;
+	qrData.qdcData.lpData = NULLPTR;
+
+	SendMessageQueueConnectionRequest(
+		hMq,
+		CREATE_QUEUE,
+		&qrData
+	);
+
+	if (NULLPTR != qrData.qdcData.lpData)
+	{ FreeMemory(qrData.qdcData.lpData); }
+
+	DestroyObject(hMq);
+	DestroySplitString(dlpszSplit);
+	return NULLPTR;
+}
+
+
+
+
+PODOMATION_MODULE
+LPVOID
+PushString(
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	LPPODPARAM lpppInfo;
+	HANDLE hMq;
+	USHORT usPort;
+	DLPSTR dlpszSplit;
+	UARCHLONG ualCount;
+	QUEUE_REQUEST qrData;
+
+	lpppInfo = (LPPODPARAM)lpParam;
+	ualCount = StringSplit(
+		HeapStringValue(lpppInfo->hsParam),
+		",",
+		&dlpszSplit
+	);
+
+	if (4 != ualCount)
+	{
+		WriteFile(GetStandardError(), "PodMQ:PushString was called without enough parameters!\n", 0);
+		WriteFile(GetStandardError(), "PodMQ:PushString(<HOST>,<PORT>,<QUEUE>,<DATA>);\n", 0);
+		PostQuitMessage(3);
+	}
+
+	StringScanFormat(dlpszSplit[1], "%hu", &usPort);
+
+	hMq = CreateMessageQueueConnection(
+		dlpszSplit[0],
+		usPort,
+		FALSE
+	);
+
+	if (NULL_OBJECT == hMq)
+	{
+		WriteFile(GetStandardError(), "PodMQ:PushString could not connect to PodMQ Server.\n", 0);
+		PostQuitMessage(3);
+	}
+	
+	StringCopySafe(
+		qrData.csQueue,
+		dlpszSplit[2],
+		sizeof(qrData.csQueue) - 1
+	);
+
+	qrData.qdcData.usDataType = QUEUE_DATA_TYPE_STRING;
+	qrData.qdcData.ullDataSize = StringLength(dlpszSplit[3]);
+	qrData.qdcData.lpData = LocalAllocAndZero(qrData.qdcData.ullDataSize + 1);
+	CopyMemory(qrData.qdcData.lpData, dlpszSplit[3], qrData.qdcData.ullDataSize);
+
+	SendMessageQueueConnectionRequest(
+		hMq,
+		PUSH_QUEUE,
+		&qrData
+	);
+
+	if (NULLPTR != qrData.qdcData.lpData)
+	{ FreeMemory(qrData.qdcData.lpData); }
+
+	DestroyObject(hMq);
+	DestroySplitString(dlpszSplit);
+	return NULLPTR;
+}
