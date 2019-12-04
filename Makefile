@@ -60,7 +60,7 @@ FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
 FILES_M = timer_event powerstatus_event process_event public_ip_event
 FILES_M += clock_event podmq_event
 FILES_M += print_mod process_mod processoutput_mod network_mod log_mod
-FILES_M += smtp_mod mpd_mod weather_mod dailyword_mod podmq_mod
+FILES_M += smtp_mod mpd_mod weather_mod dailyword_mod podmq_mod speak_mod
 
 CC_FLAGS_M = -g -lpodnet_d -lpodomation_d
 
@@ -173,6 +173,9 @@ podmq_mod:
 
 gpio_mod:
 	$(CC) -shared -fPIC Src/Modules/Gpio.c -o Modules/Gpio $(CC_FLAGS_M)
+
+speak_mod:
+	$(CC) -shared -fPIC Src/Modules/Speak.c -o Modules/Speak $(CC_FLAGS_M)
 
 
 # Components

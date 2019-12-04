@@ -221,7 +221,7 @@ ExecuteWritable(
 
 PODOMATION_MODULE
 LPVOID
-CreateQueue(
+Create(
 	_In_Opt_ 	LPVOID 		lpParam
 ){
 	LPPODPARAM lpppInfo;
