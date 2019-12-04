@@ -141,3 +141,25 @@ PodNanoSleep(
 	NanoSleep(ullTime);
 	return NULLPTR;
 }
+
+
+
+
+PODOMATION_MODULE
+LPVOID
+ExitProcess(
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	LPPODPARAM lpppInfo;
+	LONG lQuitMessage;
+
+	lpppInfo = (LPPODPARAM)lpParam;
+	StringScanFormat(
+		HeapStringValue(lpppInfo->hsParam),
+		"%d",
+		&lQuitMessage
+	);
+
+	PostQuitMessage(lQuitMessage);
+	return NULLPTR;
+}

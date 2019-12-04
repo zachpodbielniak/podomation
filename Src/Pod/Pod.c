@@ -316,9 +316,27 @@ RegisterPodEvent(
 
 	if (NULLPTR == lppeiInfo->lpfnCallback)
 	{
-		DestroyObject(lppeiInfo->hModule);
-		FreeMemory(lppeiInfo);
-		return FALSE;
+		CSTRING csRetry[8192];
+		ZeroMemory(csRetry, sizeof(csRetry));
+
+		StringPrintFormatSafe(
+			csRetry,
+			sizeof(csRetry) - 1,
+			"__%s", 
+			csProc
+		);
+	
+		lppeiInfo->lpfnCallback = GetModuleProcByName(
+			lppeiInfo->hModule,
+			csRetry
+		);
+
+		if (NULLPTR == lppeiInfo->lpfnCallback)
+		{
+			DestroyObject(lppeiInfo->hModule);
+			FreeMemory(lppeiInfo);
+			return FALSE;
+		}
 	}
 
 	lppeiInfo->ppInfo.hPod = hPod;
