@@ -64,13 +64,22 @@ Text(
 ){
 	LPPODPARAM lpppInfo;
 	HANDLE hProcess;
+	CSTRING csBuffer[8192];
 	
 	lpppInfo = (LPPODPARAM)lpParam;
+	ZeroMemory(csBuffer, sizeof(csBuffer));
+
+	StringPrintFormatSafe(
+		csBuffer,
+		sizeof(csBuffer) - 1,
+		"\"%s\"",
+		HeapStringValue(lpppInfo->hsParam)
+	);
 
 	WaitForSingleObject(GetState()->hGlobalLock, INFINITE_WAIT_TIME);
 	hProcess = CreateProcess(
 		"/usr/bin/espeak",
-		HeapStringValue(lpppInfo->hsParam),
+		csBuffer,
 		FALSE
 	);
 

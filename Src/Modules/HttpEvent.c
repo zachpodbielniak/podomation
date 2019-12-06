@@ -31,29 +31,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include <CRock/CRock.h>
 #include <Podomation/Pod/Pod.h>
 #include <Podomation/State/State.h>
-
-
-
-typedef struct __HTTP_EVENT
-{
-	HANDLE 			hThread;
-	HANDLE 			hWebServer;
-	DLPSTR 			dlpszBindAddresses;
-	LPUSHORT 		lpusPorts;
-	UARCHLONG		ualNumberOfAddresses;
-
-	HVECTOR 		hvOnCreate;
-} HTTP_EVENT, *LPHTTP_EVENT;
-
-
-
-typedef struct __HTTP_EVENT_VECTORS
-{
-	HVECTOR			hvOnGet;
-	HVECTOR 		hvOnPut;
-	HVECTOR 		hvOnDelete;
-	HVECTOR 		hvOnPost;
-} HTTP_EVENT_VECTORS, *LPHTTP_EVENT_VECTORS;
+#include "HttpEventData.h"
 
 
 
@@ -115,12 +93,18 @@ __HttpRequestHandler(
 	UNREFERENCED_PARAMETER(lprdData);
 
 	LPPODPARAM lpprInfo;
+	HTTP_EVENT_DATA hedData;
+
 	lpprInfo = lpUserData;
+	hedData.hscResponse = HTTP_STATUS_204_NO_CONTENT;
+	hedData.lpheInfo = *(lpprInfo->dlpUserData);
+	hedData.lprdData = lprdData;
+	*(lpprInfo->dlpCalleeData) = &hedData;	
 
 	SignalEvent(lpprInfo->hEvent);
 	ResetEvent(lpprInfo->hEvent);
 
-	return HTTP_STATUS_204_NO_CONTENT;
+	return hedData.hscResponse;
 }
 
 
