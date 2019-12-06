@@ -74,7 +74,7 @@ OnCreate(
 
 PODOMATION_MODULE
 LPVOID
-__Proc(
+__ClockProc(
 	_In_Opt_ 	LPVOID 		lpParam
 ){
 	LPPODPARAM lpppInfo;
@@ -486,7 +486,7 @@ New(
 
 	*(lpppPod->dlpUserData) = (LPVOID)lpceInfo;
 
-	lpceInfo->hThread = CreateThread(__Proc, lpppPod, NULLPTR);
+	lpceInfo->hThread = CreateThread(__ClockProc, lpppPod, NULLPTR);
 	return NULLPTR;
 }
 

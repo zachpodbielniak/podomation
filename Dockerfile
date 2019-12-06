@@ -21,11 +21,21 @@
 
 FROM zachpodbielniak/podmq:latest
 
+# First Build CRock Since We Have A CRock Module.
+WORKDIR /crock
+RUN pacman -Syy --noconfirm
+RUN pacman -S --noconfirm python-requests
+RUN git clone https://gitlab.com/zachpodbielniak/CRock
+RUN mv CRock/* ./ && rm -rf CRock 
+RUN make debug -j2
+RUN make install_debug 
+RUN make -j2 
+RUN make install 
+RUN make install_headers
+
 WORKDIR /podomation
 COPY . .
 
-RUN pacman -Syy --noconfirm
-RUN pacman -S --noconfirm python-requests
 RUN make install_deps
 RUN make debug -j
 RUN make install_debug

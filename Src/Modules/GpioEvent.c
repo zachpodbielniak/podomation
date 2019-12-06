@@ -71,7 +71,7 @@ OnCreate(
 
 PODOMATION_MODULE
 LPVOID
-__Proc(
+__GpioProc(
 	_In_Opt_ 	LPVOID 		lpParam
 ){
 	LPPODPARAM lpppInfo;
@@ -221,6 +221,6 @@ New(
 
 	*(lpppPod->dlpUserData) = (LPVOID)lpgeInfo;
 
-	lpgeInfo->hThread = CreateThread(__Proc, lpppPod, NULLPTR);
+	lpgeInfo->hThread = CreateThread(__GpioProc, lpppPod, NULLPTR);
 	return NULLPTR;
 }

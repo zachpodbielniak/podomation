@@ -51,7 +51,7 @@ typedef struct __PODMQ_EVENT
 
 PODOMATION_MODULE
 LPVOID
-__Proc(
+__PodMQProc(
 	_In_Opt_ 	LPVOID 		lpParam
 ){
 	LPPODPARAM lpppInfo;
@@ -243,6 +243,6 @@ New(
 	);
 
 	*(lpppPod->dlpUserData) = (LPVOID)lppmqInfo;
-	lppmqInfo->hThread = CreateThread(__Proc, lpppPod, NULLPTR);
+	lppmqInfo->hThread = CreateThread(__PodMQProc, lpppPod, NULLPTR);
 	return NULLPTR;
 }
