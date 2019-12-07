@@ -128,3 +128,146 @@ ServeFile(
 	lphedInfo->hscResponse = HTTP_STATUS_200_OK;
 	return NULLPTR;
 }
+
+
+
+
+PODOMATION_MODULE
+LPVOID 
+ServeDirectory(
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	LPPODPARAM lpppInfo;
+	LPHTTP_EVENT_DATA lphedInfo;
+	HANDLE hFile;
+	ARCHLONG alRead;
+	CSTRING csFile[512];
+	CSTRING csDir[1024];
+	CSTRING csBuffer[8192];
+	LPSTR lpszBuffer;
+	UARCHLONG ualCount;
+	UARCHLONG ualIndex;
+	DLPSTR dlpszSplit;
+	LPQUERYSTRING_DATA lpqsdFile;
+	BOOL bParam;
+
+	lpppInfo = lpParam;
+	lphedInfo = *(lpppInfo->dlpCalleeData);
+	bParam = FALSE;
+
+	ZeroMemory(csFile, sizeof(csFile));
+	ZeroMemory(csDir, sizeof(csDir));
+
+	ualCount = StringSplit(
+		HeapStringValue(lpppInfo->hsParam),
+		",",
+		&dlpszSplit
+	);
+
+	/* Default To index.html */
+	if (1 == ualCount)
+	{
+		StringCopySafe(
+			csDir,
+			dlpszSplit[0],
+			sizeof(csDir) - 1
+		);
+		StringPrintFormatSafe(
+			csFile,
+			sizeof(csFile) - 1,
+			"%s/%s",
+			csDir,
+			"index.html"
+		);
+	}
+	/* <DIR>,<DEFAULT_FILE> */
+	else 
+	{
+		StringCopySafe(
+			csDir,
+			dlpszSplit[0],
+			sizeof(csDir) - 1
+		);
+		StringPrintFormatSafe(
+			csFile,
+			sizeof(csFile) - 1,
+			"%s/%s",
+			csDir,
+			dlpszSplit[1]
+		);
+	}
+
+	/* Process Query String And Find File= */
+	ProcessQueryStringParameters(lphedInfo->lprdData->hRequest);
+
+	for (
+		ualIndex = 0;
+		ualIndex < VectorSize(lphedInfo->lprdData->hvQueryParameters);
+		ualIndex++
+	){
+		lpqsdFile = VectorAt(lphedInfo->lprdData->hvQueryParameters, ualIndex);
+		if (NULLPTR == lpqsdFile)
+		{ continue; }
+
+		if (0 == StringCompare("File", lpqsdFile->lpszKey))
+		{ 
+			bParam = TRUE;
+			JUMP(__GOT_FILE_PARAM); 
+		}
+	}
+	__GOT_FILE_PARAM:
+
+	if (TRUE == bParam)
+	{
+		ZeroMemory(csFile, sizeof(csFile));
+
+		/* Safety Check */
+		if (NULLPTR != StringInString(lpqsdFile->lpszValue, ".."))
+		{
+			lphedInfo->hscResponse = HTTP_STATUS_400_BAD_REQUEST;
+			DestroySplitString(dlpszSplit);
+			return (LPVOID)1;
+		}
+
+		StringPrintFormatSafe(
+			csFile,
+			sizeof(csFile) - 1,
+			"%s/%s",
+			csDir,
+			lpqsdFile->lpszValue
+		);
+	}
+
+	hFile = OpenFile(
+		csFile,
+		FILE_PERMISSION_READ,
+		0
+	);
+
+	if (NULL_OBJECT == hFile)
+	{ 	
+		lphedInfo->hscResponse = HTTP_STATUS_500_INTERNAL_SERVER_ERROR;
+		DestroySplitString(dlpszSplit);
+		return (LPVOID)1;
+	}
+
+	ZeroMemory(csBuffer, sizeof(csBuffer));
+	while (-1 != (alRead = ReadLineFromFile(
+		hFile,
+		&lpszBuffer,
+		sizeof(csBuffer) - 1,
+		0
+	))){
+		RequestAddResponse(
+			lphedInfo->lprdData->hRequest,
+			lpszBuffer,
+			alRead
+		);
+		ZeroMemory(csBuffer, sizeof(csBuffer));
+	}
+
+	DestroySplitString(dlpszSplit);
+	DestroyObject(hFile);
+	lphedInfo->hscResponse = HTTP_STATUS_200_OK;
+	return NULLPTR;
+}
