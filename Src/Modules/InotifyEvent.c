@@ -42,6 +42,7 @@ typedef struct __INOTIFY_EVENT
 
 	HVECTOR 	hvOnModify;
 	HVECTOR 	hvOnAttrib;
+	HVECTOR 	hvOnAccess;
 	HVECTOR 	hvOnCloseWrite;
 	HVECTOR 	hvOnCloseNoWrite;
 	HVECTOR 	hvOnOpen;
@@ -90,7 +91,7 @@ __InotifyProc(
 	UARCHLONG ualIndex;
 	CHAR cBuf[4096] __attribute__ ((aligned(__alignof__(struct inotify_event))));
 	struct inotify_event *ieEvt;
-	LPSTR lpszData;
+	LPVOID lpData;
 	ARCHLONG alLength;
 
 	lpppInfo = (LPPODPARAM)lpParam;
@@ -123,14 +124,217 @@ __InotifyProc(
 		{ continue; }
 
 		for (
-			lpszData = cBuf;
-			lpszData < (cBuf + alLength);
-			lpszData += sizeof(struct inotify_event)
+			lpData = cBuf;
+			(UARCHLONG)lpData < (UARCHLONG)((UARCHLONG)cBuf + alLength);
+			lpData += sizeof(struct inotify_event)
 		){
-			ieEvt = (struct inotify_event *)lpszData;
-			lpszData += ieEvt->len;
+			ieEvt = (struct inotify_event *)lpData;
+			lpData = (LPVOID)(((UARCHLONG)lpData) + (UARCHLONG)ieEvt->len);
 
-			ieEvt->
+			if (IN_ACCESS & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnAccess);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnAccess, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			}
+			
+			if (IN_ATTRIB & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnAttrib);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnAttrib, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			}
+			
+			if (IN_CLOSE_NOWRITE & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnCloseNoWrite);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnCloseNoWrite, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			}
+			
+			if (IN_CLOSE_WRITE & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnCloseWrite);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnCloseWrite, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			}
+			
+			if (IN_CREATE & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnCreate);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnCreate, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			}
+			
+			if (IN_DELETE_SELF & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnDeleteSelf);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnDeleteSelf, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			} 
+			
+			if (IN_DELETE & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnDelete);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnDelete, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			} 
+			
+			if (IN_MODIFY & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnModify);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnModify, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			} 
+			
+			if (IN_MOVE_SELF & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnMoveSelf);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnMoveSelf, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			} 
+			
+			if (IN_MOVED_FROM & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnMovedFrom);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnMovedFrom, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			} 
+			
+			if (IN_MOVED_TO & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnMovedTo);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnMovedTo, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			} 
+			
+			if (IN_OPEN & ieEvt->mask)
+			{
+				for (
+					ualIndex = 0;
+					ualIndex < VectorSize(lpieInfo->hvOnOpen);
+					ualIndex++
+				){
+					lpprIndex = *(LPPODREGISTER *)VectorAt(lpieInfo->hvOnOpen, ualIndex);
+
+					if (NULLPTR == lpprIndex)
+					{ continue; }
+
+					SignalEvent(lpprIndex->hEvent);
+					ResetEvent(lpprIndex->hEvent);
+				}
+			} 
+
 		}
 	}
 }
@@ -147,61 +351,71 @@ RegisterEvent(
 	UNREFERENCED_PARAMETER(hModule);
 
 	LPPODREGISTER lpprInfo;
-	LPHTTP_EVENT lpheInfo;
+	LPINOTIFY_EVENT lpieInfo;
 	DLPSTR dlpszSplit;
 	UARCHLONG ualCount;
 
 	lpprInfo = (LPPODREGISTER)lpParam;
-	lpheInfo = *(lpprInfo->dlpUserData);
+	lpieInfo = *(lpprInfo->dlpUserData);
 
 	/* Parse Type */
 	if (0 == StringCompare(
 		HeapStringValue(lpprInfo->hsEvent),
+		"OnStart"
+	)){ VectorPushBack(lpieInfo->hvOnStart, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnModify"
+	)){ VectorPushBack(lpieInfo->hvOnModify, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnAccess"
+	)){ VectorPushBack(lpieInfo->hvOnAccess, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnCloseWrite"
+	)){ VectorPushBack(lpieInfo->hvOnCloseWrite, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnCloseNoWrite"
+	)){ VectorPushBack(lpieInfo->hvOnCloseNoWrite, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnOpen"
+	)){ VectorPushBack(lpieInfo->hvOnOpen, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnMovedFrom"
+	)){ VectorPushBack(lpieInfo->hvOnMovedFrom, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnMovedTo"
+	)){ VectorPushBack(lpieInfo->hvOnMovedTo, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
 		"OnCreate"
-	)){ VectorPushBack(lpheInfo->hvOnCreate, &lpprInfo, 0); }
-	else if (0 == StringCompare(
-		HeapStringValue(lpprInfo->hsEvent),
-		"OnGet"
-	)){ }
-	else if (0 == StringCompare(
-		HeapStringValue(lpprInfo->hsEvent),
-		"OnPut"
-	)){ 
-		DefineHttpUriProc(
-			lpheInfo->hWebServer,
-			"/",
-			HTTP_METHOD_PUT,
-			__HttpRequestHandler,
-			lpprInfo
-		);
-	}
-	else if (0 == StringCompare(
-		HeapStringValue(lpprInfo->hsEvent),
-		"OnPost"
-	)){ 
-		DefineHttpUriProc(
-			lpheInfo->hWebServer,
-			"/",
-			HTTP_METHOD_POST,
-			__HttpRequestHandler,
-			lpprInfo
-		);
-	}
+	)){ VectorPushBack(lpieInfo->hvOnCreate, &lpprInfo, 0); }
 	else if (0 == StringCompare(
 		HeapStringValue(lpprInfo->hsEvent),
 		"OnDelete"
-	)){ 
-		DefineHttpUriProc(
-			lpheInfo->hWebServer,
-			"/",
-			HTTP_METHOD_DELETE,
-			__HttpRequestHandler,
-			lpprInfo
-		);
-	}
+	)){ VectorPushBack(lpieInfo->hvOnDelete, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnDeleteSelf"
+	)){ VectorPushBack(lpieInfo->hvOnDeleteSelf, &lpprInfo, 0); }
+	else if (0 == StringCompare(
+		HeapStringValue(lpprInfo->hsEvent),
+		"OnMoveSelf"
+	)){ VectorPushBack(lpieInfo->hvOnMoveSelf, &lpprInfo, 0); }
 	else
 	{
 		/* Error */
+		WriteFile(
+			GetStandardError(),
+			"InotifyEvent Does Not Recognize This Event!\n",
+			0
+		);
+		PostQuitMessage(3);
 	}
 	return NULLPTR;
 }
@@ -219,31 +433,30 @@ New(
 
 	LPPODPARAM lpppPod;
 	LPINOTIFY_EVENT lpieInfo;
-	DLPSTR dlpszSplit;
 	UARCHLONG ualCount;
 
 	lpppPod = (LPPODPARAM)lpParam;
 	lpieInfo = GlobalAllocAndZero(sizeof(INOTIFY_EVENT));
 
-	ualCount = StringSplit(
-		HeapStringValue(lpppPod->hsParam),
-		",",
-		&dlpszSplit
-	);
-
-	if (1 != ualCount)
-	{
-		WriteFile(GetStandardOut(), ANSI_RED "Expected two arguments InotifyEvent:New(<DIR/FILE>)\n" ANSI_RESET, 0);
-		DestroyObject(GetState()->hLog);
-		PostQuitMessage(2);
-	}
-
 	lpieInfo->lFd = inotify_init();
 	inotify_add_watch(
 		lpieInfo->lFd,
-		dlpszSplit[0],
+		HeapStringValue(lpppPod->hsParam),
 		IN_ALL_EVENTS
 	);
+
+	lpieInfo->hvOnAttrib = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnCloseNoWrite = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnCloseWrite = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnCreate = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnDelete = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnDeleteSelf = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnModify = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnMovedFrom = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnMovedTo = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnMoveSelf = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnOpen = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
+	lpieInfo->hvOnStart = CreateVector(0x10, sizeof(LPPODREGISTER), 0);
 
 	*(lpppPod->dlpUserData) = (LPVOID)lpieInfo;
 
