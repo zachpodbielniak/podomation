@@ -67,7 +67,7 @@ __InotifyProc(
 	LPINOTIFY_EVENT lpieInfo;
 	LPPODREGISTER lpprIndex;
 	UARCHLONG ualIndex;
-	CHAR cBuf[4096] __attribute__ ((aligned(__alignof__(struct inotify_event))));
+	CHAR cBuf[16384] __attribute__ ((aligned(__alignof__(struct inotify_event))));
 	struct inotify_event *lpieEvt;
 	LPVOID lpData;
 	ARCHLONG alLength;
@@ -332,7 +332,7 @@ __InotifyProc(
 				}
 			} 
 
-			JUMP(__START_LOOP);
+			/* JUMP(__START_LOOP); */
 		}
 	}
 }

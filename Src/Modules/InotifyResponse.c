@@ -205,3 +205,78 @@ ExecuteWritable(
 	DestroyObject(hProcess);
 	return NULLPTR;
 }
+
+
+
+
+PODOMATION_MODULE
+LPVOID
+PodMQPushFile(
+	_In_Opt_ 	LPVOID 		lpParam
+){
+	LPPODPARAM lpppInfo;
+	HANDLE hMq;
+	USHORT usPort;
+	DLPSTR dlpszSplit;
+	UARCHLONG ualCount;
+	QUEUE_REQUEST qrData;
+	LPINOTIFY_EVENT_DATA lpiedInfo;
+
+	lpppInfo = (LPPODPARAM)lpParam;
+	lpiedInfo = *(lpppInfo->dlpCalleeData);
+
+	ualCount = StringSplit(
+		HeapStringValue(lpppInfo->hsParam),
+		",",
+		&dlpszSplit
+	);
+
+	if (3 != ualCount)
+	{
+		WriteFile(GetStandardError(), "InotifyResponse:PodMQPushFile was called without enough parameters!\n", 0);
+		WriteFile(GetStandardError(), "InotifyResponse:PodMQPushFile(<HOST>,<PORT>,<QUEUE>);\n", 0);
+		PostQuitMessage(3);
+	}
+
+	StringScanFormat(dlpszSplit[1], "%hu", &usPort);
+
+	hMq = CreateMessageQueueConnection(
+		dlpszSplit[0],
+		usPort,
+		FALSE
+	);
+
+	if (NULL_OBJECT == hMq)
+	{
+		WriteFile(GetStandardError(), "InotifyResponse:PodMQPushFile could not connect to PodMQ Server.\n", 0);
+		PostQuitMessage(3);
+	}
+	
+	StringCopySafe(
+		qrData.csQueue,
+		dlpszSplit[2],
+		sizeof(qrData.csQueue) - 1
+	);
+
+	qrData.qdcData.usDataType = QUEUE_DATA_TYPE_STRING;
+	qrData.qdcData.ullDataSize = StringLength(lpiedInfo->lpieEvent->name);
+	qrData.qdcData.lpData = LocalAllocAndZero(qrData.qdcData.ullDataSize + 1);
+	CopyMemory(
+		qrData.qdcData.lpData, 
+		lpiedInfo->lpieEvent->name, 
+		qrData.qdcData.ullDataSize
+	);
+
+	SendMessageQueueConnectionRequest(
+		hMq,
+		PUSH_QUEUE,
+		&qrData
+	);
+
+	if (NULLPTR != qrData.qdcData.lpData)
+	{ FreeMemory(qrData.qdcData.lpData); }
+
+	DestroyObject(hMq);
+	DestroySplitString(dlpszSplit);
+	return NULLPTR;
+}

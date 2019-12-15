@@ -191,7 +191,7 @@ httpresponse_mod:
 	$(CC) -shared -fPIC Src/Modules/HttpResponse.c -o Modules/HttpResponse -lcrock_d $(CC_FLAGS_M)
 
 inotifyresponse_mod:
-	$(CC) -shared -fPIC Src/Modules/InotifyResponse.c -o Modules/InotifyResponse $(CC_FLAGS_M)
+	$(CC) -shared -fPIC Src/Modules/InotifyResponse.c -o Modules/InotifyResponse -lpodmq_d $(CC_FLAGS_M)
 
 
 # Components
