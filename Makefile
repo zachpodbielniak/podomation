@@ -61,7 +61,7 @@ FILES_M = timer_event powerstatus_event process_event public_ip_event
 FILES_M += clock_event podmq_event http_event inotify_event
 FILES_M += print_mod process_mod processoutput_mod network_mod log_mod
 FILES_M += smtp_mod mpd_mod weather_mod dailyword_mod podmq_mod speak_mod
-FILES_M += system_mod httpresponse_mod
+FILES_M += system_mod httpresponse_mod inotifyresponse_mod
 
 CC_FLAGS_M = -g -lpodnet_d -lpodomation_d
 
@@ -189,6 +189,9 @@ system_mod:
 
 httpresponse_mod:
 	$(CC) -shared -fPIC Src/Modules/HttpResponse.c -o Modules/HttpResponse -lcrock_d $(CC_FLAGS_M)
+
+inotifyresponse_mod:
+	$(CC) -shared -fPIC Src/Modules/InotifyResponse.c -o Modules/InotifyResponse $(CC_FLAGS_M)
 
 
 # Components

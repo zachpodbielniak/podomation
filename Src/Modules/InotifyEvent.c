@@ -31,29 +31,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include <sys/inotify.h>
 #include <Podomation/Pod/Pod.h>
 #include <Podomation/State/State.h>
-
-
-
-typedef struct __INOTIFY_EVENT
-{
-	HANDLE 		hThread;
-	HSTRING		hsDir;
-	LONG 		lFd;
-
-	HVECTOR 	hvOnModify;
-	HVECTOR 	hvOnAttrib;
-	HVECTOR 	hvOnAccess;
-	HVECTOR 	hvOnCloseWrite;
-	HVECTOR 	hvOnCloseNoWrite;
-	HVECTOR 	hvOnOpen;
-	HVECTOR		hvOnMovedFrom;
-	HVECTOR 	hvOnMovedTo;
-	HVECTOR 	hvOnCreate;
-	HVECTOR 	hvOnDelete;
-	HVECTOR 	hvOnDeleteSelf;
-	HVECTOR 	hvOnMoveSelf;
-	HVECTOR 	hvOnStart;
-} INOTIFY_EVENT, *LPINOTIFY_EVENT;
+#include "InotifyEventData.h"
 
 
 
@@ -90,9 +68,10 @@ __InotifyProc(
 	LPPODREGISTER lpprIndex;
 	UARCHLONG ualIndex;
 	CHAR cBuf[4096] __attribute__ ((aligned(__alignof__(struct inotify_event))));
-	struct inotify_event *ieEvt;
+	struct inotify_event *lpieEvt;
 	LPVOID lpData;
 	ARCHLONG alLength;
+	INOTIFY_EVENT_DATA iedArg;
 
 	lpppInfo = (LPPODPARAM)lpParam;
 	lpieInfo = *(lpppInfo->dlpUserData);
@@ -113,6 +92,7 @@ __InotifyProc(
 
 	INFINITE_LOOP()
 	{
+		__START_LOOP:
 		alLength = read(lpieInfo->lFd, cBuf, sizeof(cBuf));
 		if (-1 == alLength)
 		{ 
@@ -128,10 +108,15 @@ __InotifyProc(
 			(UARCHLONG)lpData < (UARCHLONG)((UARCHLONG)cBuf + alLength);
 			lpData += sizeof(struct inotify_event)
 		){
-			ieEvt = (struct inotify_event *)lpData;
-			lpData = (LPVOID)(((UARCHLONG)lpData) + (UARCHLONG)ieEvt->len);
+			lpieEvt = (struct inotify_event *)lpData;
+			lpData = (LPVOID)(((UARCHLONG)lpData) + (UARCHLONG)lpieEvt->len);
 
-			if (IN_ACCESS & ieEvt->mask)
+			/* Callee Args */
+			iedArg.lpieData = lpieInfo;
+			iedArg.lpieEvent = lpieEvt;
+			*(lpppInfo->dlpCalleeData) = &iedArg;
+
+			if (IN_ACCESS & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -143,12 +128,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_ACCESS;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			}
 			
-			if (IN_ATTRIB & ieEvt->mask)
+			if (IN_ATTRIB & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -160,12 +146,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_ATTRIB;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			}
 			
-			if (IN_CLOSE_NOWRITE & ieEvt->mask)
+			if (IN_CLOSE_NOWRITE & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -177,12 +164,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_CLOSE_NOWRITE;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			}
 			
-			if (IN_CLOSE_WRITE & ieEvt->mask)
+			if (IN_CLOSE_WRITE & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -194,12 +182,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_CLOSE_WRITE;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			}
 			
-			if (IN_CREATE & ieEvt->mask)
+			if (IN_CREATE & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -211,12 +200,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_CREATE;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			}
 			
-			if (IN_DELETE_SELF & ieEvt->mask)
+			if (IN_DELETE_SELF & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -228,12 +218,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_DELETE_SELF;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			} 
 			
-			if (IN_DELETE & ieEvt->mask)
+			if (IN_DELETE & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -245,12 +236,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_DELETE;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			} 
 			
-			if (IN_MODIFY & ieEvt->mask)
+			if (IN_MODIFY & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -262,12 +254,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_MODIFY;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			} 
 			
-			if (IN_MOVE_SELF & ieEvt->mask)
+			if (IN_MOVE_SELF & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -279,12 +272,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_MOVE_SELF;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			} 
 			
-			if (IN_MOVED_FROM & ieEvt->mask)
+			if (IN_MOVED_FROM & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -296,12 +290,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_MOVED_FROM;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			} 
 			
-			if (IN_MOVED_TO & ieEvt->mask)
+			if (IN_MOVED_TO & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -313,12 +308,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_MOVED_TO;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			} 
 			
-			if (IN_OPEN & ieEvt->mask)
+			if (IN_OPEN & lpieEvt->mask)
 			{
 				for (
 					ualIndex = 0;
@@ -330,11 +326,13 @@ __InotifyProc(
 					if (NULLPTR == lpprIndex)
 					{ continue; }
 
+					iedArg.ualEventType = IN_OPEN;
 					SignalEvent(lpprIndex->hEvent);
 					ResetEvent(lpprIndex->hEvent);
 				}
 			} 
 
+			JUMP(__START_LOOP);
 		}
 	}
 }
