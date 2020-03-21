@@ -11,34 +11,15 @@ DATA=""
 
 while [ $ITERATOR -lt $# ]
 do
-	
+	# Increment And Set VALUE
 	KEY=${ARGS[$ITERATOR]}
-	if [ $ITERATOR -lt $(( $#-1 )) ]
-	then
-		VALUE=${ARGS[$(( ITERATOR+1 ))]}
-	else
-		VALUE=""
-	fi
+	[ $ITERATOR -lt $(( $#-1 )) ] && VALUE=${ARGS[$(( ITERATOR+1 ))]} || VALUE=""
 
-	if [ "--queue" = "$KEY" ]
-	then
-		QUEUE="$VALUE"
-	fi
-
-	if [ "--data-size" = "$KEY" ]
-	then
-		DATA_SIZE="$VALUE"
-	fi 
-
-	if [ "--data-type" = "$KEY" ]
-	then
-		DATA_TYPE="$VALUE"
-	fi
-
-	if [ "--data" = "$KEY" ]
-	then
-		DATA="$VALUE"
-	fi
+	# Check For Type
+	[ "--queue" = "$KEY" ] && QUEUE="$VALUE"
+	[ "--data-size" = "$KEY" ] && DATA_SIZE="$VALUE"
+	[ "--data-type" = "$KEY" ] && DATA_TYPE="$VALUE"
+	[ "--data" = "$KEY" ] && DATA="$VALUE"
 
 	# Increment
 	ITERATOR=$(( ITERATOR+1 ))
