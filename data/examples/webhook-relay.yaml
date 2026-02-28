@@ -1,0 +1,36 @@
+# webhook-relay.yaml - Forward events to an external webhook
+#
+# Listens for inotify and cron events and relays them to a webhook
+# endpoint (e.g. a Slack incoming webhook, an n8n workflow, etc.)
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Post to webhook on file change, log the HTTP response status
+  pod deploy_watch = inotify_event->new("/var/www/html");
+  res wh_create := deploy_watch->on_create = webhook->post("https://hooks.example.com/deploy");
+  deploy_watch->on_create = log->write_info("deploy webhook (create) -> {wh_create->status_code}");
+  res wh_modify := deploy_watch->on_modify = webhook->post("https://hooks.example.com/deploy");
+  deploy_watch->on_modify = log->write_info("deploy webhook (modify) -> {wh_modify->status_code}");
+
+  # Daily summary webhook — log status code to confirm delivery
+  pod daily_summary = cron_event->new("0 8 * * *");
+  res daily := daily_summary->on_schedule = webhook->post("https://hooks.example.com/daily-summary");
+  daily_summary->on_schedule = log->write_info("daily summary webhook -> {daily->status_code}");
+
+modules:
+  inotify:
+    enabled: true
+    recursive: false
+  cron:
+    enabled: true
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

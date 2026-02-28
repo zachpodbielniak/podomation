@@ -1,0 +1,108 @@
+/*
+ * pod-enums.h - Enumerations for libpodomation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ */
+
+#pragma once
+
+#if !defined(POD_INSIDE) && !defined(POD_COMPILATION)
+#error "Only <podomation.h> can be included directly."
+#endif
+
+#include <glib-object.h>
+
+G_BEGIN_DECLS
+
+/**
+ * PodEventKind:
+ * @POD_EVENT_KIND_TIMER: periodic timer event
+ * @POD_EVENT_KIND_CRON: cron-scheduled event
+ * @POD_EVENT_KIND_HTTP_REQUEST: incoming HTTP request
+ * @POD_EVENT_KIND_INOTIFY: filesystem change notification
+ * @POD_EVENT_KIND_PROCESS_EXIT: child process exited
+ * @POD_EVENT_KIND_PUBLIC_IP_CHANGE: external IP address changed
+ * @POD_EVENT_KIND_MESSAGE: message queue message received
+ * @POD_EVENT_KIND_GPIO: GPIO pin state change
+ * @POD_EVENT_KIND_CUSTOM: user-defined custom event
+ *
+ * Enumeration of event kinds that can trigger pod bindings.
+ */
+typedef enum
+{
+    POD_EVENT_KIND_TIMER = 0,
+    POD_EVENT_KIND_CRON,
+    POD_EVENT_KIND_HTTP_REQUEST,
+    POD_EVENT_KIND_INOTIFY,
+    POD_EVENT_KIND_PROCESS_EXIT,
+    POD_EVENT_KIND_PUBLIC_IP_CHANGE,
+    POD_EVENT_KIND_MESSAGE,
+    POD_EVENT_KIND_GPIO,
+    POD_EVENT_KIND_CUSTOM
+} PodEventKind;
+
+GType pod_event_kind_get_type(void);
+#define POD_TYPE_EVENT_KIND (pod_event_kind_get_type())
+
+/**
+ * PodModuleRole:
+ * @POD_MODULE_ROLE_EVENT_SOURCE: module produces events
+ * @POD_MODULE_ROLE_EVENT_HANDLER: module consumes events
+ * @POD_MODULE_ROLE_DUAL: module both produces and consumes events
+ *
+ * Enumeration of roles a module can fulfil in the event pipeline.
+ */
+typedef enum
+{
+    POD_MODULE_ROLE_EVENT_SOURCE = 0,
+    POD_MODULE_ROLE_EVENT_HANDLER,
+    POD_MODULE_ROLE_DUAL
+} PodModuleRole;
+
+GType pod_module_role_get_type(void);
+#define POD_TYPE_MODULE_ROLE (pod_module_role_get_type())
+
+/**
+ * PodEngineState:
+ * @POD_ENGINE_STATE_IDLE: engine created but not started
+ * @POD_ENGINE_STATE_RUNNING: engine is processing events
+ * @POD_ENGINE_STATE_SHUTTING_DOWN: engine is draining and stopping
+ * @POD_ENGINE_STATE_STOPPED: engine has fully stopped
+ *
+ * Enumeration of engine lifecycle states.
+ */
+typedef enum
+{
+    POD_ENGINE_STATE_IDLE = 0,
+    POD_ENGINE_STATE_RUNNING,
+    POD_ENGINE_STATE_SHUTTING_DOWN,
+    POD_ENGINE_STATE_STOPPED
+} PodEngineState;
+
+GType pod_engine_state_get_type(void);
+#define POD_TYPE_ENGINE_STATE (pod_engine_state_get_type())
+
+/**
+ * PodLogLevel:
+ * @POD_LOG_LEVEL_DEBUG: verbose debug output
+ * @POD_LOG_LEVEL_INFO: informational messages
+ * @POD_LOG_LEVEL_WARNING: non-fatal warning conditions
+ * @POD_LOG_LEVEL_ERROR: fatal or critical errors
+ *
+ * Enumeration of log severity levels.
+ */
+typedef enum
+{
+    POD_LOG_LEVEL_DEBUG = 0,
+    POD_LOG_LEVEL_INFO,
+    POD_LOG_LEVEL_WARNING,
+    POD_LOG_LEVEL_ERROR
+} PodLogLevel;
+
+GType pod_log_level_get_type(void);
+#define POD_TYPE_LOG_LEVEL (pod_log_level_get_type())
+
+G_END_DECLS

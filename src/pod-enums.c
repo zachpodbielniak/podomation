@@ -1,0 +1,119 @@
+/*
+ * pod-enums.c - Enumeration GType registration for libpodomation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ */
+
+
+#include "pod-enums.h"
+
+/*
+ * GType registration for PodEventKind.
+ * Registers the enumeration values with the GLib type system for introspection.
+ */
+GType
+pod_event_kind_get_type(void)
+{
+    static GType event_kind_type = 0;
+
+    if (g_once_init_enter(&event_kind_type))
+    {
+        static const GEnumValue values[] = {
+            { POD_EVENT_KIND_TIMER, "POD_EVENT_KIND_TIMER", "timer" },
+            { POD_EVENT_KIND_CRON, "POD_EVENT_KIND_CRON", "cron" },
+            { POD_EVENT_KIND_HTTP_REQUEST, "POD_EVENT_KIND_HTTP_REQUEST", "http-request" },
+            { POD_EVENT_KIND_INOTIFY, "POD_EVENT_KIND_INOTIFY", "inotify" },
+            { POD_EVENT_KIND_PROCESS_EXIT, "POD_EVENT_KIND_PROCESS_EXIT", "process-exit" },
+            { POD_EVENT_KIND_PUBLIC_IP_CHANGE, "POD_EVENT_KIND_PUBLIC_IP_CHANGE", "public-ip-change" },
+            { POD_EVENT_KIND_MESSAGE, "POD_EVENT_KIND_MESSAGE", "message" },
+            { POD_EVENT_KIND_GPIO, "POD_EVENT_KIND_GPIO", "gpio" },
+            { POD_EVENT_KIND_CUSTOM, "POD_EVENT_KIND_CUSTOM", "custom" },
+            { 0, NULL, NULL }
+        };
+
+        GType type = g_enum_register_static("PodEventKind", values);
+        g_once_init_leave(&event_kind_type, type);
+    }
+
+    return event_kind_type;
+}
+
+/*
+ * GType registration for PodModuleRole.
+ * Registers the enumeration values with the GLib type system for introspection.
+ */
+GType
+pod_module_role_get_type(void)
+{
+    static GType module_role_type = 0;
+
+    if (g_once_init_enter(&module_role_type))
+    {
+        static const GEnumValue values[] = {
+            { POD_MODULE_ROLE_EVENT_SOURCE, "POD_MODULE_ROLE_EVENT_SOURCE", "event-source" },
+            { POD_MODULE_ROLE_EVENT_HANDLER, "POD_MODULE_ROLE_EVENT_HANDLER", "event-handler" },
+            { POD_MODULE_ROLE_DUAL, "POD_MODULE_ROLE_DUAL", "dual" },
+            { 0, NULL, NULL }
+        };
+
+        GType type = g_enum_register_static("PodModuleRole", values);
+        g_once_init_leave(&module_role_type, type);
+    }
+
+    return module_role_type;
+}
+
+/*
+ * GType registration for PodEngineState.
+ * Registers the enumeration values with the GLib type system for introspection.
+ */
+GType
+pod_engine_state_get_type(void)
+{
+    static GType engine_state_type = 0;
+
+    if (g_once_init_enter(&engine_state_type))
+    {
+        static const GEnumValue values[] = {
+            { POD_ENGINE_STATE_IDLE, "POD_ENGINE_STATE_IDLE", "idle" },
+            { POD_ENGINE_STATE_RUNNING, "POD_ENGINE_STATE_RUNNING", "running" },
+            { POD_ENGINE_STATE_SHUTTING_DOWN, "POD_ENGINE_STATE_SHUTTING_DOWN", "shutting-down" },
+            { POD_ENGINE_STATE_STOPPED, "POD_ENGINE_STATE_STOPPED", "stopped" },
+            { 0, NULL, NULL }
+        };
+
+        GType type = g_enum_register_static("PodEngineState", values);
+        g_once_init_leave(&engine_state_type, type);
+    }
+
+    return engine_state_type;
+}
+
+/*
+ * GType registration for PodLogLevel.
+ * Registers the enumeration values with the GLib type system for introspection.
+ */
+GType
+pod_log_level_get_type(void)
+{
+    static GType log_level_type = 0;
+
+    if (g_once_init_enter(&log_level_type))
+    {
+        static const GEnumValue values[] = {
+            { POD_LOG_LEVEL_DEBUG, "POD_LOG_LEVEL_DEBUG", "debug" },
+            { POD_LOG_LEVEL_INFO, "POD_LOG_LEVEL_INFO", "info" },
+            { POD_LOG_LEVEL_WARNING, "POD_LOG_LEVEL_WARNING", "warning" },
+            { POD_LOG_LEVEL_ERROR, "POD_LOG_LEVEL_ERROR", "error" },
+            { 0, NULL, NULL }
+        };
+
+        GType type = g_enum_register_static("PodLogLevel", values);
+        g_once_init_leave(&log_level_type, type);
+    }
+
+    return log_level_type;
+}

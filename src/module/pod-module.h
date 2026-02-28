@@ -1,0 +1,174 @@
+/*
+ * pod-module.h - Abstract base class for podomation modules
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ */
+
+#pragma once
+
+#if !defined(POD_INSIDE) && !defined(POD_COMPILATION)
+#error "Only <podomation.h> can be included directly."
+#endif
+
+#include <glib-object.h>
+
+G_BEGIN_DECLS
+
+#define POD_TYPE_MODULE (pod_module_get_type())
+
+G_DECLARE_DERIVABLE_TYPE(PodModule, pod_module, POD, MODULE, GObject)
+
+/**
+ * PodModuleClass:
+ * @parent_class: the parent class structure
+ * @activate: virtual method to activate the module
+ * @deactivate: virtual method to deactivate the module
+ * @get_name: virtual method to retrieve the module name
+ * @get_description: virtual method to retrieve the module description
+ * @configure: virtual method to configure the module with runtime settings
+ * @padding: reserved for ABI stability
+ *
+ * The class structure for #PodModule. Subclasses override the virtual
+ * methods to provide module-specific behaviour.
+ */
+struct _PodModuleClass
+{
+    GObjectClass parent_class;
+
+    /* Virtual methods */
+    gboolean     (*activate)        (PodModule *self);
+    void         (*deactivate)      (PodModule *self);
+    const gchar *(*get_name)        (PodModule *self);
+    const gchar *(*get_description) (PodModule *self);
+    void         (*configure)       (PodModule *self,
+                                     gpointer   config);
+
+    /*
+     * create_instance: (virtual)
+     * @self: the template module (registered singleton)
+     * @constructor_name: the DSL constructor name (e.g. "New")
+     * @constructor_args: (nullable): positional string args from the DSL
+     *
+     * Creates a new, independent instance of this module type,
+     * initialised from the given constructor arguments. Called by the
+     * engine to give each pod its own event-source instance.
+     *
+     * The default implementation calls g_object_new() with no args,
+     * producing a fresh instance with default property values.
+     * Modules that need to honour constructor args (e.g. TimerEvent)
+     * should override this.
+     *
+     * Returns: (transfer full): a new #PodModule instance
+     */
+    PodModule   *(*create_instance) (PodModule   *self,
+                                     const gchar *constructor_name,
+                                     GPtrArray   *constructor_args);
+
+    /* ABI stability padding */
+    gpointer padding[7];
+};
+
+/* Public API */
+
+/**
+ * pod_module_activate:
+ * @self: a #PodModule
+ *
+ * Activates the module, making it ready to participate in the event
+ * pipeline.
+ *
+ * Returns: %TRUE if the module was activated successfully
+ */
+gboolean     pod_module_activate        (PodModule *self);
+
+/**
+ * pod_module_deactivate:
+ * @self: a #PodModule
+ *
+ * Deactivates the module, removing it from the event pipeline.
+ */
+void         pod_module_deactivate      (PodModule *self);
+
+/**
+ * pod_module_get_name:
+ * @self: a #PodModule
+ *
+ * Retrieves the human-readable name of the module.
+ *
+ * Returns: (transfer none) (nullable): the module name
+ */
+const gchar *pod_module_get_name        (PodModule *self);
+
+/**
+ * pod_module_get_description:
+ * @self: a #PodModule
+ *
+ * Retrieves the human-readable description of the module.
+ *
+ * Returns: (transfer none) (nullable): the module description
+ */
+const gchar *pod_module_get_description (PodModule *self);
+
+/**
+ * pod_module_configure:
+ * @self: a #PodModule
+ * @config: (nullable): opaque configuration data
+ *
+ * Passes runtime configuration to the module. The interpretation
+ * of @config is subclass-specific.
+ */
+void         pod_module_configure       (PodModule *self,
+                                         gpointer   config);
+
+/**
+ * pod_module_get_priority:
+ * @self: a #PodModule
+ *
+ * Retrieves the priority of the module. Higher values mean the module
+ * is activated earlier.
+ *
+ * Returns: the module priority
+ */
+gint         pod_module_get_priority    (PodModule *self);
+
+/**
+ * pod_module_set_priority:
+ * @self: a #PodModule
+ * @priority: the new priority value
+ *
+ * Sets the priority of the module.
+ */
+void         pod_module_set_priority    (PodModule *self,
+                                         gint       priority);
+
+/**
+ * pod_module_is_active:
+ * @self: a #PodModule
+ *
+ * Checks whether the module is currently active.
+ *
+ * Returns: %TRUE if the module is active
+ */
+gboolean     pod_module_is_active       (PodModule *self);
+
+/**
+ * pod_module_create_instance:
+ * @self: a #PodModule (the registered singleton acting as template)
+ * @constructor_name: (nullable): the DSL constructor name (e.g. "New")
+ * @constructor_args: (nullable) (element-type utf8): positional args
+ *
+ * Creates a new, independent instance of this module type using the
+ * given constructor arguments. Each pod in the engine gets its own
+ * instance so that per-pod configuration (e.g. timer interval) is
+ * isolated.
+ *
+ * Returns: (transfer full): a new #PodModule instance
+ */
+PodModule   *pod_module_create_instance (PodModule   *self,
+                                         const gchar *constructor_name,
+                                         GPtrArray   *constructor_args);
+
+G_END_DECLS

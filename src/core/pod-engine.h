@@ -1,0 +1,176 @@
+/*
+ * pod-engine.h - Main orchestrator for podomation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ *
+ * #PodEngine is the central orchestrator that ties configuration, module
+ * management, DSL parsing, and event dispatch together into a running
+ * automation system.
+ */
+
+#pragma once
+
+#if !defined(POD_INSIDE) && !defined(POD_COMPILATION)
+#error "Only <podomation.h> can be included directly."
+#endif
+
+#include <glib-object.h>
+
+#include "pod-types.h"
+#include "pod-enums.h"
+
+G_BEGIN_DECLS
+
+#define POD_TYPE_ENGINE (pod_engine_get_type())
+
+G_DECLARE_FINAL_TYPE(PodEngine, pod_engine, POD, ENGINE, GObject)
+
+/**
+ * pod_engine_new:
+ *
+ * Creates a new #PodEngine in the %POD_ENGINE_STATE_IDLE state.
+ *
+ * Returns: (transfer full): a new #PodEngine
+ */
+PodEngine *pod_engine_new(void);
+
+/* --- Configuration --- */
+
+/**
+ * pod_engine_load_config:
+ * @self: a #PodEngine
+ * @yaml_path: (nullable): path to a YAML configuration file, or %NULL
+ *   to auto-discover
+ * @c_config_path: (nullable): path to a compiled C configuration file,
+ *   or %NULL to auto-discover
+ * @error: return location for a #GError, or %NULL
+ *
+ * Loads configuration for the engine. If @yaml_path is provided it is
+ * loaded directly; otherwise pod_config_find_yaml_config() is used to
+ * locate one. If a C config is found (either via @c_config_path or
+ * pod_config_compiler_find_config()), it is compiled and applied on
+ * top of any YAML configuration.
+ *
+ * Returns: %TRUE on success, %FALSE on error
+ */
+gboolean pod_engine_load_config(PodEngine   *self,
+                                const gchar *yaml_path,
+                                const gchar *c_config_path,
+                                GError     **error);
+
+/**
+ * pod_engine_get_config:
+ * @self: a #PodEngine
+ *
+ * Returns: (transfer none): the engine's #PodConfig
+ */
+PodConfig *pod_engine_get_config(PodEngine *self);
+
+/* --- Module management --- */
+
+/**
+ * pod_engine_load_modules:
+ * @self: a #PodEngine
+ * @error: return location for a #GError, or %NULL
+ *
+ * Loads and configures all modules from the paths specified in the
+ * configuration.
+ *
+ * Returns: %TRUE on success, %FALSE on error
+ */
+gboolean pod_engine_load_modules(PodEngine  *self,
+                                 GError    **error);
+
+/**
+ * pod_engine_get_module_manager:
+ * @self: a #PodEngine
+ *
+ * Returns: (transfer none): the engine's #PodModuleManager
+ */
+PodModuleManager *pod_engine_get_module_manager(PodEngine *self);
+
+/* --- DSL processing --- */
+
+/**
+ * pod_engine_parse_dsl:
+ * @self: a #PodEngine
+ * @dsl_text: the DSL source text to parse
+ * @error: return location for a #GError, or %NULL
+ *
+ * Parses the DSL text and creates #PodPod and #PodBinding objects.
+ * Module references are resolved against the module manager.
+ *
+ * Returns: %TRUE on success, %FALSE on error
+ */
+gboolean pod_engine_parse_dsl(PodEngine   *self,
+                              const gchar *dsl_text,
+                              GError     **error);
+
+/* --- Pod management --- */
+
+/**
+ * pod_engine_get_pod:
+ * @self: a #PodEngine
+ * @name: the pod name to look up
+ *
+ * Returns: (transfer none) (nullable): the #PodPod with the given name,
+ *   or %NULL if not found
+ */
+PodPod *pod_engine_get_pod(PodEngine   *self,
+                           const gchar *name);
+
+/**
+ * pod_engine_get_pods:
+ * @self: a #PodEngine
+ *
+ * Returns: (transfer none) (element-type PodPod): the array of all pods
+ */
+GPtrArray *pod_engine_get_pods(PodEngine *self);
+
+/* --- Lifecycle --- */
+
+/**
+ * pod_engine_start:
+ * @self: a #PodEngine
+ * @error: return location for a #GError, or %NULL
+ *
+ * Starts the engine: activates modules, starts event sources, installs
+ * signal handlers for SIGINT/SIGTERM, and runs the main loop.
+ *
+ * The engine must be in %POD_ENGINE_STATE_IDLE. On success it
+ * transitions to %POD_ENGINE_STATE_RUNNING and emits "engine-started".
+ *
+ * Returns: %TRUE on success, %FALSE on error
+ */
+gboolean pod_engine_start(PodEngine  *self,
+                          GError    **error);
+
+/**
+ * pod_engine_stop:
+ * @self: a #PodEngine
+ *
+ * Stops the engine: stops event sources, deactivates modules, quits
+ * the main loop, and emits "engine-stopped".
+ */
+void pod_engine_stop(PodEngine *self);
+
+/**
+ * pod_engine_is_running:
+ * @self: a #PodEngine
+ *
+ * Returns: %TRUE if the engine is in the %POD_ENGINE_STATE_RUNNING state
+ */
+gboolean pod_engine_is_running(PodEngine *self);
+
+/**
+ * pod_engine_get_state:
+ * @self: a #PodEngine
+ *
+ * Returns: the current #PodEngineState
+ */
+PodEngineState pod_engine_get_state(PodEngine *self);
+
+G_END_DECLS

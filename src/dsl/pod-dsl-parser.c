@@ -1,0 +1,846 @@
+/*
+ * pod-dsl-parser.c - Recursive descent parser for the podomation DSL
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ */
+
+
+#include "pod-dsl-parser.h"
+#include "pod-dsl-lexer.h"
+#include "pod-error.h"
+
+/**
+ * SECTION:pod-dsl-parser
+ * @title: PodDslParser
+ * @short_description: Recursive descent parser for the podomation DSL
+ *
+ * #PodDslParser consumes the token stream produced by #PodDslLexer and
+ * builds a #PodDslProgram containing pod declarations and event bindings.
+ *
+ * The parser recognises the following grammar:
+ * |[
+ *   program     = { statement } EOF
+ *   statement   = pod_decl | res_binding | binding
+ *   pod_decl    = "pod" IDENT "=" IDENT "->" IDENT "(" arg_list ")" ";"
+ *   res_binding = "res" IDENT ":=" IDENT "->" event_name "=" IDENT "->" IDENT "(" arg_list ")" ";"
+ *   binding     = IDENT "->" event_name "=" IDENT "->" IDENT "(" arg_list ")" ";"
+ *   event_name  = IDENT [ "-" path ]
+ *   arg_list    = [ arg { "," arg } ]
+ *   arg         = STRING | NUMBER | IDENTIFIER | PATH
+ * ]|
+ */
+
+struct _PodDslParser
+{
+    GObject      parent_instance;
+    PodDslLexer *lexer;  /* active lexer for current parse, NULL between parses */
+};
+
+G_DEFINE_FINAL_TYPE(PodDslParser, pod_dsl_parser, G_TYPE_OBJECT)
+
+/* --- Token name helper for error messages --- */
+
+static const gchar *
+token_type_name(PodTokenType type)
+{
+    switch (type)
+    {
+    case POD_TOKEN_EOF:         return "end of input";
+    case POD_TOKEN_IDENTIFIER:  return "identifier";
+    case POD_TOKEN_STRING:      return "string";
+    case POD_TOKEN_NUMBER:      return "number";
+    case POD_TOKEN_EQUALS:      return "'='";
+    case POD_TOKEN_SEMICOLON:   return "';'";
+    case POD_TOKEN_LPAREN:      return "'('";
+    case POD_TOKEN_RPAREN:      return "')'";
+    case POD_TOKEN_COMMA:       return "','";
+    case POD_TOKEN_DASH:        return "'-'";
+    case POD_TOKEN_ARROW:       return "'->'";
+    case POD_TOKEN_SLASH:       return "'/'";
+    case POD_TOKEN_DOT:           return "'.'";
+    case POD_TOKEN_COLON_EQUALS: return "':='";
+    case POD_TOKEN_KEYWORD_POD:  return "'pod'";
+    case POD_TOKEN_KEYWORD_RES:  return "'res'";
+    case POD_TOKEN_ERROR:        return "error";
+    default:                     return "unknown";
+    }
+}
+
+/* --- Error helpers --- */
+
+static void
+parser_error(GError     **error,
+             PodToken    *tok,
+             const gchar *fmt,
+             ...) G_GNUC_PRINTF(3, 4);
+
+static void
+parser_error(GError     **error,
+             PodToken    *tok,
+             const gchar *fmt,
+             ...)
+{
+    va_list args;
+    gchar  *detail;
+    gchar  *msg;
+
+    va_start(args, fmt);
+    detail = g_strdup_vprintf(fmt, args);
+    va_end(args);
+
+    msg = g_strdup_printf("line %u, column %u: %s",
+                          tok ? tok->line : 0,
+                          tok ? tok->column : 0,
+                          detail);
+    g_free(detail);
+
+    g_set_error_literal(error, POD_ERROR, POD_ERROR_DSL_SYNTAX, msg);
+    g_free(msg);
+}
+
+/* --- Expect helpers --- */
+
+/*
+ * Consume the next token and verify its type. On success, returns the
+ * token (caller owns it). On failure, sets error and returns NULL.
+ */
+static PodToken *
+parser_expect(PodDslParser  *self,
+              PodTokenType   expected,
+              GError       **error)
+{
+    PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
+
+    if (tok->type == POD_TOKEN_ERROR)
+    {
+        parser_error(error, tok, "lexer error: %s",
+                     tok->value ? tok->value : "unknown");
+        pod_token_free(tok);
+        return NULL;
+    }
+
+    if (tok->type != expected)
+    {
+        parser_error(error, tok,
+                     "expected %s, got %s",
+                     token_type_name(expected),
+                     token_type_name(tok->type));
+        pod_token_free(tok);
+        return NULL;
+    }
+
+    return tok;
+}
+
+/* --- Path accumulation --- */
+
+/*
+ * Check whether a token type can appear as part of a path.
+ * Path tokens: SLASH, IDENTIFIER, DOT, DASH, NUMBER
+ */
+static gboolean
+is_path_token(PodTokenType type)
+{
+    return (type == POD_TOKEN_SLASH  ||
+            type == POD_TOKEN_IDENTIFIER ||
+            type == POD_TOKEN_DOT    ||
+            type == POD_TOKEN_DASH   ||
+            type == POD_TOKEN_NUMBER);
+}
+
+/* --- Parse: event name --- */
+
+/*
+ * parse_event_name:
+ *   event_name = IDENTIFIER [ "-" PATH ]
+ *
+ * The initial IDENTIFIER has NOT been consumed yet.
+ * Returns an owned string such as "on_tick" or "on_get-/api/v1".
+ */
+static gchar *
+parse_event_name(PodDslParser  *self,
+                 GError       **error)
+{
+    PodToken *tok;
+    PodToken *peek;
+    GString  *name;
+
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        return NULL;
+
+    name = g_string_new(tok->value);
+    pod_token_free(tok);
+
+    /* Check for dash followed by path components */
+    peek = pod_dsl_lexer_peek_token(self->lexer);
+    if (peek && peek->type == POD_TOKEN_DASH)
+    {
+        /* Consume the dash */
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        g_string_append_c(name, '-');
+        pod_token_free(tok);
+
+        /* Accumulate path components until we hit EQUALS */
+        peek = pod_dsl_lexer_peek_token(self->lexer);
+        while (peek && peek->type != POD_TOKEN_EQUALS &&
+               peek->type != POD_TOKEN_EOF &&
+               peek->type != POD_TOKEN_ERROR)
+        {
+            if (!is_path_token(peek->type))
+                break;
+
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            g_string_append(name, tok->value);
+            pod_token_free(tok);
+
+            peek = pod_dsl_lexer_peek_token(self->lexer);
+        }
+    }
+
+    return g_string_free(name, FALSE);
+}
+
+/* --- Parse: single argument --- */
+
+/*
+ * parse_arg:
+ *   arg = STRING | NUMBER | IDENTIFIER | PATH
+ *
+ * PATH starts with SLASH and accumulates SLASH, IDENTIFIER, DOT, DASH,
+ * NUMBER tokens until a COMMA or RPAREN is reached.
+ *
+ * Returns an owned string.
+ */
+static gchar *
+parse_arg(PodDslParser  *self,
+          GError       **error)
+{
+    PodToken *peek;
+    PodToken *tok;
+
+    peek = pod_dsl_lexer_peek_token(self->lexer);
+
+    if (!peek || peek->type == POD_TOKEN_ERROR)
+    {
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        parser_error(error, tok, "lexer error: %s",
+                     tok->value ? tok->value : "unknown");
+        pod_token_free(tok);
+        return NULL;
+    }
+
+    switch (peek->type)
+    {
+    case POD_TOKEN_STRING:
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        {
+            gchar *val = g_strdup(tok->value);
+            pod_token_free(tok);
+            return val;
+        }
+
+    case POD_TOKEN_NUMBER:
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        {
+            gchar *val = g_strdup(tok->value);
+            pod_token_free(tok);
+            return val;
+        }
+
+    case POD_TOKEN_IDENTIFIER:
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        {
+            gchar *val = g_strdup(tok->value);
+            pod_token_free(tok);
+            return val;
+        }
+
+    case POD_TOKEN_SLASH:
+        /* Path argument: accumulate tokens */
+        {
+            GString *path = g_string_new(NULL);
+
+            while (TRUE)
+            {
+                peek = pod_dsl_lexer_peek_token(self->lexer);
+                if (!peek || !is_path_token(peek->type))
+                    break;
+
+                tok = pod_dsl_lexer_next_token(self->lexer);
+                g_string_append(path, tok->value);
+                pod_token_free(tok);
+            }
+
+            if (path->len == 0)
+            {
+                g_string_free(path, TRUE);
+                peek = pod_dsl_lexer_peek_token(self->lexer);
+                parser_error(error, peek, "expected path after '/'");
+                return NULL;
+            }
+
+            return g_string_free(path, FALSE);
+        }
+
+    default:
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        parser_error(error, tok,
+                     "expected argument (string, number, identifier, or path), got %s",
+                     token_type_name(tok->type));
+        pod_token_free(tok);
+        return NULL;
+    }
+}
+
+/* --- Parse: argument list --- */
+
+/*
+ * parse_arg_list:
+ *   arg_list = [ arg { "," arg } ]
+ *
+ * Called after LPAREN has been consumed. Does NOT consume RPAREN.
+ * Returns a GPtrArray of owned gchar* strings.
+ */
+static GPtrArray *
+parse_arg_list(PodDslParser  *self,
+               GError       **error)
+{
+    GPtrArray *args;
+    PodToken  *peek;
+    gchar     *arg;
+
+    args = g_ptr_array_new_with_free_func(g_free);
+
+    /* Check for empty argument list */
+    peek = pod_dsl_lexer_peek_token(self->lexer);
+    if (peek && peek->type == POD_TOKEN_RPAREN)
+        return args;
+
+    /* First argument */
+    arg = parse_arg(self, error);
+    if (!arg)
+    {
+        g_ptr_array_unref(args);
+        return NULL;
+    }
+    g_ptr_array_add(args, arg);
+
+    /* Subsequent arguments separated by commas */
+    while (TRUE)
+    {
+        PodToken *comma_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (!comma_peek || comma_peek->type != POD_TOKEN_COMMA)
+            break;
+
+        /* Consume comma */
+        pod_token_free(pod_dsl_lexer_next_token(self->lexer));
+
+        arg = parse_arg(self, error);
+        if (!arg)
+        {
+            g_ptr_array_unref(args);
+            return NULL;
+        }
+        g_ptr_array_add(args, arg);
+    }
+
+    return args;
+}
+
+/* --- Parse: pod declaration --- */
+
+/*
+ * parse_pod_decl:
+ *   pod_decl = "pod" IDENT "=" IDENT "." IDENT "(" arg_list ")" ";"
+ *
+ * The KEYWORD_POD token has NOT been consumed yet.
+ */
+static PodDslPodDecl *
+parse_pod_decl(PodDslParser  *self,
+               GError       **error)
+{
+    PodToken      *tok;
+    PodDslPodDecl *decl;
+
+    /* Consume "pod" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_POD, error);
+    if (!tok)
+        return NULL;
+    pod_token_free(tok);
+
+    decl = g_new0(PodDslPodDecl, 1);
+
+    /* pod_name */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    decl->pod_name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* = */
+    tok = parser_expect(self, POD_TOKEN_EQUALS, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* module_name */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    decl->module_name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* -> */
+    tok = parser_expect(self, POD_TOKEN_ARROW, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* constructor_name */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    decl->constructor_name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* ( */
+    tok = parser_expect(self, POD_TOKEN_LPAREN, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* arg_list */
+    decl->args = parse_arg_list(self, error);
+    if (!decl->args)
+        goto fail;
+
+    /* ) */
+    tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return decl;
+
+fail:
+    pod_dsl_pod_decl_free(decl);
+    return NULL;
+}
+
+/* --- Parse: binding --- */
+
+/*
+ * parse_binding:
+ *   binding = IDENT "->" event_name "=" IDENT "->" IDENT "(" arg_list ")" ";"
+ *
+ * The initial IDENTIFIER has already been consumed and is passed in as
+ * pod_name_tok. The caller retains ownership of pod_name_tok.
+ */
+static PodDslBinding *
+parse_binding(PodDslParser  *self,
+              PodToken      *pod_name_tok,
+              GError       **error)
+{
+    PodToken       *tok;
+    PodDslBinding  *binding;
+
+    binding = g_new0(PodDslBinding, 1);
+    binding->pod_name = g_strdup(pod_name_tok->value);
+
+    /* -> */
+    tok = parser_expect(self, POD_TOKEN_ARROW, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* event_name (IDENTIFIER possibly followed by DASH + path) */
+    binding->event_name = parse_event_name(self, error);
+    if (!binding->event_name)
+        goto fail;
+
+    /* = */
+    tok = parser_expect(self, POD_TOKEN_EQUALS, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* module_name */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    binding->module_name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* -> */
+    tok = parser_expect(self, POD_TOKEN_ARROW, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* handler_name */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    binding->handler_name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* ( */
+    tok = parser_expect(self, POD_TOKEN_LPAREN, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* arg_list */
+    binding->args = parse_arg_list(self, error);
+    if (!binding->args)
+        goto fail;
+
+    /* ) */
+    tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return binding;
+
+fail:
+    pod_dsl_binding_free(binding);
+    return NULL;
+}
+
+/* --- Parse: res binding --- */
+
+/*
+ * parse_res_binding:
+ *   res_binding = "res" IDENT ":=" IDENT "->" event_name "="
+ *                 IDENT "->" IDENT "(" arg_list ")" ";"
+ *
+ * The KEYWORD_RES token has NOT been consumed yet.
+ * Parses the "res name :=" prefix, then delegates to parse_binding()
+ * for the rest, and sets result_name on the returned binding.
+ */
+static PodDslBinding *
+parse_res_binding(PodDslParser  *self,
+                  GError       **error)
+{
+    PodToken      *tok;
+    PodToken      *name_tok;
+    PodDslBinding *binding;
+    gchar         *result_name;
+
+    /* Consume "res" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_RES, error);
+    if (!tok)
+        return NULL;
+    pod_token_free(tok);
+
+    /* Result variable name */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        return NULL;
+    result_name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* := */
+    tok = parser_expect(self, POD_TOKEN_COLON_EQUALS, error);
+    if (!tok)
+    {
+        g_free(result_name);
+        return NULL;
+    }
+    pod_token_free(tok);
+
+    /* Pod name identifier — consume it for parse_binding() */
+    name_tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!name_tok)
+    {
+        g_free(result_name);
+        return NULL;
+    }
+
+    /* Delegate the rest to parse_binding() */
+    binding = parse_binding(self, name_tok, error);
+    pod_token_free(name_tok);
+
+    if (!binding)
+    {
+        g_free(result_name);
+        return NULL;
+    }
+
+    binding->result_name = result_name;  /* takes ownership */
+    return binding;
+}
+
+/* --- Parse: statement --- */
+
+/*
+ * parse_statement:
+ *   statement = pod_decl | res_binding | binding
+ *
+ * Returns TRUE on success (or if EOF is reached cleanly), FALSE on error.
+ */
+static gboolean
+parse_statement(PodDslParser   *self,
+                PodDslProgram  *program,
+                gboolean       *at_eof,
+                GError        **error)
+{
+    PodToken *peek;
+
+    *at_eof = FALSE;
+
+    peek = pod_dsl_lexer_peek_token(self->lexer);
+    if (!peek)
+    {
+        *at_eof = TRUE;
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_ERROR)
+    {
+        PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
+        parser_error(error, tok, "lexer error: %s",
+                     tok->value ? tok->value : "unknown");
+        pod_token_free(tok);
+        return FALSE;
+    }
+
+    if (peek->type == POD_TOKEN_EOF)
+    {
+        *at_eof = TRUE;
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_POD)
+    {
+        PodDslPodDecl *decl = parse_pod_decl(self, error);
+        if (!decl)
+            return FALSE;
+        g_ptr_array_add(program->pod_decls, decl);
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_RES)
+    {
+        PodDslBinding *binding = parse_res_binding(self, error);
+        if (!binding)
+            return FALSE;
+        g_ptr_array_add(program->bindings, binding);
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_IDENTIFIER)
+    {
+        PodToken      *name_tok;
+        PodDslBinding *binding;
+
+        /* Consume the identifier so we can pass it to parse_binding */
+        name_tok = pod_dsl_lexer_next_token(self->lexer);
+
+        binding = parse_binding(self, name_tok, error);
+        pod_token_free(name_tok);
+
+        if (!binding)
+            return FALSE;
+
+        g_ptr_array_add(program->bindings, binding);
+        return TRUE;
+    }
+
+    /* Unexpected token */
+    {
+        PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
+        parser_error(error, tok,
+                     "expected 'pod' declaration, 'res' binding, or binding, got %s",
+                     token_type_name(tok->type));
+        pod_token_free(tok);
+        return FALSE;
+    }
+}
+
+/* --- Parse: program --- */
+
+static PodDslProgram *
+parse_program(PodDslParser  *self,
+              GError       **error)
+{
+    PodDslProgram *program;
+    gboolean       at_eof;
+
+    program = g_new0(PodDslProgram, 1);
+    program->pod_decls = g_ptr_array_new_with_free_func(
+        (GDestroyNotify)pod_dsl_pod_decl_free);
+    program->bindings = g_ptr_array_new_with_free_func(
+        (GDestroyNotify)pod_dsl_binding_free);
+
+    at_eof = FALSE;
+    while (!at_eof)
+    {
+        if (!parse_statement(self, program, &at_eof, error))
+        {
+            pod_dsl_program_free(program);
+            return NULL;
+        }
+    }
+
+    return program;
+}
+
+/* --- GObject boilerplate --- */
+
+static void
+pod_dsl_parser_dispose(GObject *object)
+{
+    PodDslParser *self = POD_DSL_PARSER(object);
+
+    g_clear_object(&self->lexer);
+
+    G_OBJECT_CLASS(pod_dsl_parser_parent_class)->dispose(object);
+}
+
+static void
+pod_dsl_parser_class_init(PodDslParserClass *klass)
+{
+    GObjectClass *object_class = G_OBJECT_CLASS(klass);
+
+    object_class->dispose = pod_dsl_parser_dispose;
+}
+
+static void
+pod_dsl_parser_init(PodDslParser *self)
+{
+    self->lexer = NULL;
+}
+
+/* --- Public API --- */
+
+/**
+ * pod_dsl_parser_new:
+ *
+ * Creates a new DSL parser instance.
+ *
+ * Returns: (transfer full): a new #PodDslParser
+ */
+PodDslParser *
+pod_dsl_parser_new(void)
+{
+    return g_object_new(POD_TYPE_DSL_PARSER, NULL);
+}
+
+/**
+ * pod_dsl_parser_parse:
+ * @self: a #PodDslParser
+ * @source: the DSL source text
+ * @error: (nullable): return location for a #GError
+ *
+ * Parses the source text into a #PodDslProgram.
+ *
+ * Returns: (transfer full) (nullable): the parsed program, or %NULL on error
+ */
+PodDslProgram *
+pod_dsl_parser_parse(PodDslParser  *self,
+                     const gchar   *source,
+                     GError       **error)
+{
+    PodDslProgram *program;
+
+    g_return_val_if_fail(POD_IS_DSL_PARSER(self), NULL);
+    g_return_val_if_fail(source != NULL, NULL);
+
+    /* Clean up any previous lexer */
+    g_clear_object(&self->lexer);
+
+    self->lexer = pod_dsl_lexer_new(source);
+    program = parse_program(self, error);
+
+    /* Clean up lexer after parse completes */
+    g_clear_object(&self->lexer);
+
+    return program;
+}
+
+/* --- Free functions --- */
+
+/**
+ * pod_dsl_pod_decl_free:
+ * @decl: (nullable): a #PodDslPodDecl
+ *
+ * Frees a pod declaration.
+ */
+void
+pod_dsl_pod_decl_free(PodDslPodDecl *decl)
+{
+    if (decl == NULL)
+        return;
+
+    g_free(decl->pod_name);
+    g_free(decl->module_name);
+    g_free(decl->constructor_name);
+
+    if (decl->args)
+        g_ptr_array_unref(decl->args);
+
+    g_free(decl);
+}
+
+/**
+ * pod_dsl_binding_free:
+ * @binding: (nullable): a #PodDslBinding
+ *
+ * Frees an event binding.
+ */
+void
+pod_dsl_binding_free(PodDslBinding *binding)
+{
+    if (binding == NULL)
+        return;
+
+    g_free(binding->pod_name);
+    g_free(binding->event_name);
+    g_free(binding->module_name);
+    g_free(binding->handler_name);
+    g_free(binding->result_name);
+
+    if (binding->args)
+        g_ptr_array_unref(binding->args);
+
+    g_free(binding);
+}
+
+/**
+ * pod_dsl_program_free:
+ * @program: (nullable): a #PodDslProgram
+ *
+ * Frees an entire parsed program.
+ */
+void
+pod_dsl_program_free(PodDslProgram *program)
+{
+    if (program == NULL)
+        return;
+
+    if (program->pod_decls)
+        g_ptr_array_unref(program->pod_decls);
+
+    if (program->bindings)
+        g_ptr_array_unref(program->bindings);
+
+    g_free(program);
+}

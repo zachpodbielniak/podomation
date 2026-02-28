@@ -1,0 +1,522 @@
+/*
+ * pod-dsl-lexer.c - Tokenizer implementation for the podomation DSL
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ */
+
+
+#include "pod-dsl-lexer.h"
+
+/**
+ * SECTION:pod-dsl-lexer
+ * @title: PodDslLexer
+ * @short_description: Tokenizer for the podomation DSL
+ *
+ * #PodDslLexer breaks a podomation DSL source string into a stream of
+ * #PodToken values that can be consumed by #PodDslParser. It handles
+ * whitespace and comment skipping, identifier/keyword recognition,
+ * string and number literals, and all punctuation tokens required by
+ * the grammar.
+ */
+
+struct _PodDslLexer
+{
+    GObject  parent_instance;
+
+    const gchar *source;    /* borrowed pointer to source text */
+    gsize        pos;       /* current byte offset in source */
+    guint        line;      /* 1-based current line */
+    guint        column;    /* 1-based current column */
+    PodToken    *peeked;    /* cached peek token, or NULL */
+};
+
+G_DEFINE_FINAL_TYPE(PodDslLexer, pod_dsl_lexer, G_TYPE_OBJECT)
+
+/* --- Internal helpers --- */
+
+static inline gchar
+lexer_current(PodDslLexer *self)
+{
+    return self->source[self->pos];
+}
+
+static inline gchar
+lexer_peek_char(PodDslLexer *self)
+{
+    if (self->source[self->pos] == '\0')
+        return '\0';
+    return self->source[self->pos + 1];
+}
+
+static inline void
+lexer_advance(PodDslLexer *self)
+{
+    if (self->source[self->pos] == '\n')
+    {
+        self->line++;
+        self->column = 1;
+    }
+    else
+    {
+        self->column++;
+    }
+    self->pos++;
+}
+
+static inline gboolean
+lexer_at_end(PodDslLexer *self)
+{
+    return self->source[self->pos] == '\0';
+}
+
+static void
+lexer_skip_whitespace_and_comments(PodDslLexer *self)
+{
+    for (;;)
+    {
+        /* Skip whitespace */
+        while (!lexer_at_end(self) &&
+               (lexer_current(self) == ' '  ||
+                lexer_current(self) == '\t' ||
+                lexer_current(self) == '\r' ||
+                lexer_current(self) == '\n'))
+        {
+            lexer_advance(self);
+        }
+
+        /* Skip line comments: # to end of line */
+        if (!lexer_at_end(self) && lexer_current(self) == '#')
+        {
+            while (!lexer_at_end(self) && lexer_current(self) != '\n')
+            {
+                lexer_advance(self);
+            }
+            /* Continue outer loop to skip any following whitespace */
+            continue;
+        }
+
+        break;
+    }
+}
+
+static PodToken *
+pod_token_new(PodTokenType type, const gchar *value, guint line, guint column)
+{
+    PodToken *tok = g_new0(PodToken, 1);
+    tok->type   = type;
+    tok->value  = value ? g_strdup(value) : NULL;
+    tok->line   = line;
+    tok->column = column;
+    return tok;
+}
+
+static PodToken *
+pod_token_new_take(PodTokenType type, gchar *value, guint line, guint column)
+{
+    PodToken *tok = g_new0(PodToken, 1);
+    tok->type   = type;
+    tok->value  = value;  /* takes ownership */
+    tok->line   = line;
+    tok->column = column;
+    return tok;
+}
+
+static PodToken *
+lexer_read_string(PodDslLexer *self)
+{
+    guint start_line   = self->line;
+    guint start_column = self->column;
+    GString *str;
+
+    /* Skip opening quote */
+    lexer_advance(self);
+
+    str = g_string_new(NULL);
+
+    while (!lexer_at_end(self) && lexer_current(self) != '"')
+    {
+        if (lexer_current(self) == '\\')
+        {
+            lexer_advance(self);
+            if (lexer_at_end(self))
+            {
+                g_string_free(str, TRUE);
+                return pod_token_new(POD_TOKEN_ERROR,
+                                     "unexpected end of input in string escape",
+                                     start_line, start_column);
+            }
+
+            switch (lexer_current(self))
+            {
+            case '"':
+                g_string_append_c(str, '"');
+                break;
+            case '\\':
+                g_string_append_c(str, '\\');
+                break;
+            case 'n':
+                g_string_append_c(str, '\n');
+                break;
+            case 't':
+                g_string_append_c(str, '\t');
+                break;
+            default:
+                g_string_free(str, TRUE);
+                {
+                    gchar msg[64];
+                    g_snprintf(msg, sizeof(msg),
+                               "unknown escape sequence '\\%c'",
+                               lexer_current(self));
+                    return pod_token_new(POD_TOKEN_ERROR, msg,
+                                         start_line, start_column);
+                }
+            }
+            lexer_advance(self);
+        }
+        else if (lexer_current(self) == '\n')
+        {
+            g_string_free(str, TRUE);
+            return pod_token_new(POD_TOKEN_ERROR,
+                                 "unterminated string (newline in string literal)",
+                                 start_line, start_column);
+        }
+        else
+        {
+            g_string_append_c(str, lexer_current(self));
+            lexer_advance(self);
+        }
+    }
+
+    if (lexer_at_end(self))
+    {
+        g_string_free(str, TRUE);
+        return pod_token_new(POD_TOKEN_ERROR,
+                             "unterminated string literal",
+                             start_line, start_column);
+    }
+
+    /* Skip closing quote */
+    lexer_advance(self);
+
+    return pod_token_new_take(POD_TOKEN_STRING,
+                              g_string_free(str, FALSE),
+                              start_line, start_column);
+}
+
+static PodToken *
+lexer_read_number(PodDslLexer *self)
+{
+    guint  start_line   = self->line;
+    guint  start_column = self->column;
+    gsize  start_pos    = self->pos;
+    gboolean has_dot    = FALSE;
+
+    while (!lexer_at_end(self) && g_ascii_isdigit(lexer_current(self)))
+    {
+        lexer_advance(self);
+    }
+
+    /* Optional decimal point */
+    if (!lexer_at_end(self) && lexer_current(self) == '.' &&
+        lexer_peek_char(self) != '\0' && g_ascii_isdigit(lexer_peek_char(self)))
+    {
+        has_dot = TRUE;
+        lexer_advance(self); /* consume '.' */
+        while (!lexer_at_end(self) && g_ascii_isdigit(lexer_current(self)))
+        {
+            lexer_advance(self);
+        }
+    }
+
+    (void)has_dot;
+
+    return pod_token_new_take(POD_TOKEN_NUMBER,
+                              g_strndup(self->source + start_pos,
+                                        self->pos - start_pos),
+                              start_line, start_column);
+}
+
+static PodToken *
+lexer_read_identifier(PodDslLexer *self)
+{
+    guint start_line   = self->line;
+    guint start_column = self->column;
+    gsize start_pos    = self->pos;
+
+    while (!lexer_at_end(self) &&
+           (g_ascii_isalnum(lexer_current(self)) || lexer_current(self) == '_'))
+    {
+        lexer_advance(self);
+    }
+
+    gchar *text = g_strndup(self->source + start_pos,
+                             self->pos - start_pos);
+
+    /* Check for keywords */
+    if (g_strcmp0(text, "pod") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_POD, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "res") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_RES, text,
+                                  start_line, start_column);
+    }
+
+    return pod_token_new_take(POD_TOKEN_IDENTIFIER, text,
+                              start_line, start_column);
+}
+
+static PodToken *
+lexer_produce_token(PodDslLexer *self)
+{
+    guint tok_line;
+    guint tok_column;
+
+    lexer_skip_whitespace_and_comments(self);
+
+    if (lexer_at_end(self))
+        return pod_token_new(POD_TOKEN_EOF, NULL, self->line, self->column);
+
+    tok_line   = self->line;
+    tok_column = self->column;
+
+    /* Single-character punctuation */
+    switch (lexer_current(self))
+    {
+    case '=':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_EQUALS, "=", tok_line, tok_column);
+    case ';':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_SEMICOLON, ";", tok_line, tok_column);
+    case '(':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_LPAREN, "(", tok_line, tok_column);
+    case ')':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_RPAREN, ")", tok_line, tok_column);
+    case ',':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_COMMA, ",", tok_line, tok_column);
+    case '-':
+        lexer_advance(self);
+        if (lexer_current(self) == '>')
+        {
+            lexer_advance(self);
+            return pod_token_new(POD_TOKEN_ARROW, "->", tok_line, tok_column);
+        }
+        return pod_token_new(POD_TOKEN_DASH, "-", tok_line, tok_column);
+    case '/':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_SLASH, "/", tok_line, tok_column);
+    case '.':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_DOT, ".", tok_line, tok_column);
+    case ':':
+        lexer_advance(self);
+        if (lexer_current(self) == '=')
+        {
+            lexer_advance(self);
+            return pod_token_new(POD_TOKEN_COLON_EQUALS, ":=",
+                                 tok_line, tok_column);
+        }
+        {
+            gchar msg[64];
+            g_snprintf(msg, sizeof(msg),
+                       "unexpected character ':' (expected ':=' operator)");
+            return pod_token_new(POD_TOKEN_ERROR, msg, tok_line, tok_column);
+        }
+    default:
+        break;
+    }
+
+    /* String literal */
+    if (lexer_current(self) == '"')
+    {
+        return lexer_read_string(self);
+    }
+
+    /* Number literal */
+    if (g_ascii_isdigit(lexer_current(self)))
+    {
+        return lexer_read_number(self);
+    }
+
+    /* Identifier or keyword */
+    if (g_ascii_isalpha(lexer_current(self)) || lexer_current(self) == '_')
+    {
+        return lexer_read_identifier(self);
+    }
+
+    /* Unexpected character */
+    {
+        gchar msg[64];
+        g_snprintf(msg, sizeof(msg),
+                   "unexpected character '%c' (0x%02x)",
+                   lexer_current(self),
+                   (unsigned char)lexer_current(self));
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_ERROR, msg, tok_line, tok_column);
+    }
+}
+
+/* --- GObject boilerplate --- */
+
+static void
+pod_dsl_lexer_finalize(GObject *object)
+{
+    PodDslLexer *self = POD_DSL_LEXER(object);
+
+    if (self->peeked)
+    {
+        pod_token_free(self->peeked);
+        self->peeked = NULL;
+    }
+
+    G_OBJECT_CLASS(pod_dsl_lexer_parent_class)->finalize(object);
+}
+
+static void
+pod_dsl_lexer_class_init(PodDslLexerClass *klass)
+{
+    GObjectClass *object_class = G_OBJECT_CLASS(klass);
+
+    object_class->finalize = pod_dsl_lexer_finalize;
+}
+
+static void
+pod_dsl_lexer_init(PodDslLexer *self)
+{
+    self->source = NULL;
+    self->pos    = 0;
+    self->line   = 1;
+    self->column = 1;
+    self->peeked = NULL;
+}
+
+/* --- Public API --- */
+
+/**
+ * pod_dsl_lexer_new:
+ * @source: the DSL source text to tokenize
+ *
+ * Creates a new lexer for the given source text.
+ *
+ * Returns: (transfer full): a new #PodDslLexer
+ */
+PodDslLexer *
+pod_dsl_lexer_new(const gchar *source)
+{
+    PodDslLexer *self;
+
+    g_return_val_if_fail(source != NULL, NULL);
+
+    self = g_object_new(POD_TYPE_DSL_LEXER, NULL);
+    self->source = source;
+    self->pos    = 0;
+    self->line   = 1;
+    self->column = 1;
+    self->peeked = NULL;
+
+    return self;
+}
+
+/**
+ * pod_dsl_lexer_next_token:
+ * @self: a #PodDslLexer
+ *
+ * Consumes and returns the next token. The caller owns the returned
+ * token and must free it with pod_token_free().
+ *
+ * Returns: (transfer full): the next #PodToken
+ */
+PodToken *
+pod_dsl_lexer_next_token(PodDslLexer *self)
+{
+    PodToken *tok;
+
+    g_return_val_if_fail(POD_IS_DSL_LEXER(self), NULL);
+
+    if (self->peeked)
+    {
+        tok = self->peeked;
+        self->peeked = NULL;
+        return tok;
+    }
+
+    return lexer_produce_token(self);
+}
+
+/**
+ * pod_dsl_lexer_peek_token:
+ * @self: a #PodDslLexer
+ *
+ * Peeks at the next token without consuming it. The returned token
+ * is owned by the lexer and must NOT be freed by the caller.
+ *
+ * Returns: (transfer none): the next #PodToken
+ */
+PodToken *
+pod_dsl_lexer_peek_token(PodDslLexer *self)
+{
+    g_return_val_if_fail(POD_IS_DSL_LEXER(self), NULL);
+
+    if (!self->peeked)
+    {
+        self->peeked = lexer_produce_token(self);
+    }
+
+    return self->peeked;
+}
+
+/**
+ * pod_dsl_lexer_get_line:
+ * @self: a #PodDslLexer
+ *
+ * Returns the current line number.
+ *
+ * Returns: the 1-based line number
+ */
+guint
+pod_dsl_lexer_get_line(PodDslLexer *self)
+{
+    g_return_val_if_fail(POD_IS_DSL_LEXER(self), 0);
+    return self->line;
+}
+
+/**
+ * pod_dsl_lexer_get_column:
+ * @self: a #PodDslLexer
+ *
+ * Returns the current column number.
+ *
+ * Returns: the 1-based column number
+ */
+guint
+pod_dsl_lexer_get_column(PodDslLexer *self)
+{
+    g_return_val_if_fail(POD_IS_DSL_LEXER(self), 0);
+    return self->column;
+}
+
+/**
+ * pod_token_free:
+ * @token: (nullable): a #PodToken to free
+ *
+ * Frees a token and its value string. Safe to call with %NULL.
+ */
+void
+pod_token_free(PodToken *token)
+{
+    if (token == NULL)
+        return;
+
+    g_free(token->value);
+    g_free(token);
+}

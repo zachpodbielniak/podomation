@@ -1,0 +1,75 @@
+# default-config.yaml - Default configuration for podomation
+#
+# Copyright (C) 2026
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file ships with libpodomation and provides sane defaults.
+# User overrides go in:
+#   ~/.config/podomation/config.yaml   (per-user)
+#   /etc/podomation/config.yaml        (system-wide)
+#
+# For programmatic / compile-time overrides, see config.c.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # Define your automation pods here
+  # Example:
+  # pod timer1 = timer_event->new(1000);
+  # timer1->on_tick = print->string_line("hello world");
+
+modules:
+  timer:
+    enabled: true
+  cron:
+    enabled: true
+  http:
+    enabled: true
+    default_port: 8080
+    bind_address: "0.0.0.0"
+  inotify:
+    enabled: true
+    recursive: false
+  process:
+    enabled: true
+    default_shell: "/bin/sh"
+    timeout_seconds: 30
+  email:
+    enabled: true
+    smtp_server: ""
+    smtp_port: 587
+    smtp_protocol: "starttls"
+    smtp_user: ""
+    smtp_pass: ""
+  network:
+    enabled: true
+    timeout_seconds: 30
+  mqtt:
+    enabled: false
+    broker_uri: "mqtt://localhost:1883"
+    client_id: "podomation"
+    keepalive_seconds: 60
+  gpio:
+    enabled: false
+    chip_path: "/dev/gpiochip0"
+  public_ip:
+    enabled: true
+    check_url: "https://api.ipify.org"
+    interval_seconds: 300
+  webhook:
+    enabled: true
+    timeout_seconds: 30
+  print:
+    enabled: true
+    colorize: true
+  log:
+    enabled: true
+    log_file: ""
+  system:
+    enabled: true

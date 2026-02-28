@@ -1,0 +1,57 @@
+/*
+ * podomation.h - Main umbrella header for libpodomation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ *
+ * Include this header to use all libpodomation functionality:
+ *   #include <podomation.h>
+ */
+
+#pragma once
+
+#define POD_INSIDE
+
+#include <glib.h>
+#include <glib-object.h>
+#include <gio/gio.h>
+
+/* Version information */
+#include "pod-version.h"
+
+/* Forward type declarations */
+#include "pod-types.h"
+
+/* Enumerations and error domain */
+#include "pod-enums.h"
+#include "pod-error.h"
+
+/* config/ */
+#include "config/pod-module-configs.h"
+#include "config/pod-config.h"
+#include "config/pod-config-compiler.h"
+
+/* module/ */
+#include "module/pod-module.h"
+#include "module/pod-module-manager.h"
+#include "module/pod-module-info.h"
+
+/* interfaces/ */
+#include "interfaces/pod-event-source.h"
+#include "interfaces/pod-event-handler.h"
+#include "interfaces/pod-lifecycle-hook.h"
+#include "interfaces/pod-message-broker.h"
+
+/* core/ */
+#include "core/pod-engine.h"
+#include "core/pod-pod.h"
+#include "core/pod-binding.h"
+#include "core/pod-interpolation.h"
+
+/* dsl/ */
+#include "dsl/pod-dsl-parser.h"
+#include "dsl/pod-dsl-lexer.h"
+
+#undef POD_INSIDE

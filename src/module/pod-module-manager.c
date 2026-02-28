@@ -1,0 +1,449 @@
+/*
+ * pod-module-manager.c - Module loader and hook dispatch
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ */
+
+
+#include <gmodule.h>
+
+#include "pod-module-manager.h"
+#include "pod-module.h"
+#include "pod-error.h"
+#include "interfaces/pod-event-source.h"
+#include "interfaces/pod-event-handler.h"
+#include "interfaces/pod-lifecycle-hook.h"
+
+/**
+ * SECTION:pod-module-manager
+ * @title: PodModuleManager
+ * @short_description: Module loader and hook dispatch
+ *
+ * #PodModuleManager is responsible for loading module shared objects
+ * from disk, registering them, and dispatching lifecycle operations
+ * (configure, activate, deactivate) across all registered modules.
+ *
+ * Modules are loaded via g_module_open() and must export a
+ * `pod_module_register` symbol that returns a #GType derived from
+ * #PodModule. The manager instantiates the returned type and
+ * auto-detects any interfaces it implements.
+ */
+
+/**
+ * PodModuleRegisterFunc:
+ *
+ * Function pointer type for the `pod_module_register` symbol that
+ * each module shared object must export.
+ *
+ * Returns: the #GType of the module's #PodModule subclass
+ */
+typedef GType (*PodModuleRegisterFunc)(void);
+
+struct _PodModuleManager
+{
+    GObject    parent_instance;
+
+    GHashTable *modules;          /* gchar* name -> PodModule* */
+    GPtrArray  *event_sources;    /* PodEventSource* */
+    GPtrArray  *event_handlers;   /* PodEventHandler* */
+    GPtrArray  *lifecycle_hooks;  /* PodLifecycleHook* */
+};
+
+G_DEFINE_TYPE(PodModuleManager, pod_module_manager, G_TYPE_OBJECT)
+
+/* --- Internal helpers --- */
+
+/*
+ * Compare two PodModule pointers by priority (descending).
+ * Used to sort modules so that higher-priority modules come first.
+ */
+static gint
+compare_modules_by_priority_desc(gconstpointer a,
+                                 gconstpointer b)
+{
+    PodModule *ma = *(PodModule **)a;
+    PodModule *mb = *(PodModule **)b;
+    gint       pa = pod_module_get_priority(ma);
+    gint       pb = pod_module_get_priority(mb);
+
+    /* descending: higher priority first */
+    if (pb > pa) return  1;
+    if (pb < pa) return -1;
+    return 0;
+}
+
+/*
+ * Build a sorted GPtrArray of all modules from the hash table,
+ * ordered by descending priority.
+ */
+static GPtrArray *
+get_sorted_modules(PodModuleManager *self)
+{
+    GPtrArray    *sorted;
+    GHashTableIter iter;
+    gpointer       value;
+
+    sorted = g_ptr_array_new();
+
+    g_hash_table_iter_init(&iter, self->modules);
+    while (g_hash_table_iter_next(&iter, NULL, &value))
+        g_ptr_array_add(sorted, value);
+
+    g_ptr_array_sort(sorted, compare_modules_by_priority_desc);
+
+    return sorted;
+}
+
+/* --- GObject overrides --- */
+
+static void
+pod_module_manager_dispose(GObject *object)
+{
+    PodModuleManager *self = POD_MODULE_MANAGER(object);
+
+    g_clear_pointer(&self->modules, g_hash_table_unref);
+    g_clear_pointer(&self->event_sources, g_ptr_array_unref);
+    g_clear_pointer(&self->event_handlers, g_ptr_array_unref);
+    g_clear_pointer(&self->lifecycle_hooks, g_ptr_array_unref);
+
+    G_OBJECT_CLASS(pod_module_manager_parent_class)->dispose(object);
+}
+
+/* --- Class and instance init --- */
+
+static void
+pod_module_manager_class_init(PodModuleManagerClass *klass)
+{
+    GObjectClass *object_class = G_OBJECT_CLASS(klass);
+
+    object_class->dispose = pod_module_manager_dispose;
+}
+
+static void
+pod_module_manager_init(PodModuleManager *self)
+{
+    self->modules = g_hash_table_new_full(g_str_hash,
+                                          g_str_equal,
+                                          g_free,
+                                          g_object_unref);
+
+    self->event_sources   = g_ptr_array_new_with_free_func(NULL);
+    self->event_handlers  = g_ptr_array_new_with_free_func(NULL);
+    self->lifecycle_hooks = g_ptr_array_new_with_free_func(NULL);
+}
+
+/* --- Public API --- */
+
+PodModuleManager *
+pod_module_manager_new(void)
+{
+    return g_object_new(POD_TYPE_MODULE_MANAGER, NULL);
+}
+
+PodModule *
+pod_module_manager_load_module(PodModuleManager  *self,
+                               const gchar       *path,
+                               GError           **error)
+{
+    GModule              *gmodule;
+    PodModuleRegisterFunc register_func;
+    GType                 module_type;
+    PodModule            *module;
+    const gchar          *name;
+
+    g_return_val_if_fail(POD_IS_MODULE_MANAGER(self), NULL);
+    g_return_val_if_fail(path != NULL, NULL);
+
+    /* Open the shared object */
+    gmodule = g_module_open(path, G_MODULE_BIND_LOCAL);
+    if (gmodule == NULL)
+    {
+        g_set_error(error,
+                    POD_ERROR,
+                    POD_ERROR_MODULE_LOAD,
+                    "Failed to load module '%s': %s",
+                    path, g_module_error());
+        return NULL;
+    }
+
+    /* Look up the registration symbol */
+    if (!g_module_symbol(gmodule, "pod_module_register",
+                         (gpointer *)&register_func))
+    {
+        g_set_error(error,
+                    POD_ERROR,
+                    POD_ERROR_MODULE_REGISTER,
+                    "Module '%s' does not export pod_module_register: %s",
+                    path, g_module_error());
+        g_module_close(gmodule);
+        return NULL;
+    }
+
+    /* Get the GType from the registration function */
+    module_type = register_func();
+    if (!g_type_is_a(module_type, POD_TYPE_MODULE))
+    {
+        g_set_error(error,
+                    POD_ERROR,
+                    POD_ERROR_MODULE_REGISTER,
+                    "Module '%s': pod_module_register returned a type "
+                    "that is not derived from PodModule",
+                    path);
+        g_module_close(gmodule);
+        return NULL;
+    }
+
+    /* Instantiate the module */
+    module = g_object_new(module_type, NULL);
+    if (module == NULL)
+    {
+        g_set_error(error,
+                    POD_ERROR,
+                    POD_ERROR_MODULE_REGISTER,
+                    "Module '%s': failed to instantiate type '%s'",
+                    path, g_type_name(module_type));
+        g_module_close(gmodule);
+        return NULL;
+    }
+
+    /*
+     * Keep the GModule open for the lifetime of the process.
+     * We make it resident so that the module code is never unloaded
+     * (which would invalidate GType registrations).
+     */
+    g_module_make_resident(gmodule);
+
+    /* Register the module with the manager */
+    name = pod_module_get_name(module);
+    if (name == NULL)
+    {
+        g_set_error(error,
+                    POD_ERROR,
+                    POD_ERROR_MODULE_REGISTER,
+                    "Module '%s': get_name returned NULL",
+                    path);
+        g_object_unref(module);
+        return NULL;
+    }
+
+    if (!pod_module_manager_register(self, module))
+    {
+        g_set_error(error,
+                    POD_ERROR,
+                    POD_ERROR_MODULE_REGISTER,
+                    "Module '%s': a module named '%s' is already registered",
+                    path, name);
+        g_object_unref(module);
+        return NULL;
+    }
+
+    /* The hash table now owns the ref; return a borrowed pointer */
+    return module;
+}
+
+guint
+pod_module_manager_load_from_directory(PodModuleManager *self,
+                                       const gchar      *dir_path)
+{
+    GDir        *dir;
+    GError      *error = NULL;
+    const gchar *filename;
+    guint        count = 0;
+
+    g_return_val_if_fail(POD_IS_MODULE_MANAGER(self), 0);
+    g_return_val_if_fail(dir_path != NULL, 0);
+
+    dir = g_dir_open(dir_path, 0, &error);
+    if (dir == NULL)
+    {
+        g_warning("pod_module_manager_load_from_directory: "
+                  "cannot open '%s': %s",
+                  dir_path, error->message);
+        g_error_free(error);
+        return 0;
+    }
+
+    while ((filename = g_dir_read_name(dir)) != NULL)
+    {
+        gchar *full_path;
+
+        if (!g_str_has_suffix(filename, ".so"))
+            continue;
+
+        full_path = g_build_filename(dir_path, filename, NULL);
+        error = NULL;
+
+        if (pod_module_manager_load_module(self, full_path, &error) != NULL)
+        {
+            count++;
+        }
+        else
+        {
+            g_warning("pod_module_manager_load_from_directory: "
+                      "skipping '%s': %s",
+                      full_path, error->message);
+            g_error_free(error);
+        }
+
+        g_free(full_path);
+    }
+
+    g_dir_close(dir);
+
+    return count;
+}
+
+void
+pod_module_manager_load_from_paths(PodModuleManager   *self,
+                                    const gchar *const *paths)
+{
+    guint i;
+
+    g_return_if_fail(POD_IS_MODULE_MANAGER(self));
+
+    if (paths == NULL)
+        return;
+
+    for (i = 0; paths[i] != NULL; i++)
+        pod_module_manager_load_from_directory(self, paths[i]);
+}
+
+gboolean
+pod_module_manager_register(PodModuleManager *self,
+                             PodModule        *module)
+{
+    const gchar *name;
+    GType        module_type;
+
+    g_return_val_if_fail(POD_IS_MODULE_MANAGER(self), FALSE);
+    g_return_val_if_fail(POD_IS_MODULE(module), FALSE);
+
+    name = pod_module_get_name(module);
+    g_return_val_if_fail(name != NULL, FALSE);
+
+    /* Check for duplicates */
+    if (g_hash_table_contains(self->modules, name))
+        return FALSE;
+
+    /* Store in the main table (takes ownership of the ref) */
+    g_hash_table_insert(self->modules,
+                        g_strdup(name),
+                        module);
+
+    /* Auto-detect interfaces and add to appropriate lists */
+    module_type = G_TYPE_FROM_INSTANCE(module);
+
+    if (g_type_is_a(module_type, POD_TYPE_EVENT_SOURCE))
+        g_ptr_array_add(self->event_sources, module);
+
+    if (g_type_is_a(module_type, POD_TYPE_EVENT_HANDLER))
+        g_ptr_array_add(self->event_handlers, module);
+
+    if (g_type_is_a(module_type, POD_TYPE_LIFECYCLE_HOOK))
+        g_ptr_array_add(self->lifecycle_hooks, module);
+
+    return TRUE;
+}
+
+PodModule *
+pod_module_manager_get_module(PodModuleManager *self,
+                               const gchar      *name)
+{
+    g_return_val_if_fail(POD_IS_MODULE_MANAGER(self), NULL);
+    g_return_val_if_fail(name != NULL, NULL);
+
+    return g_hash_table_lookup(self->modules, name);
+}
+
+GList *
+pod_module_manager_list_modules(PodModuleManager *self)
+{
+    g_return_val_if_fail(POD_IS_MODULE_MANAGER(self), NULL);
+
+    return g_hash_table_get_values(self->modules);
+}
+
+GPtrArray *
+pod_module_manager_get_event_sources(PodModuleManager *self)
+{
+    g_return_val_if_fail(POD_IS_MODULE_MANAGER(self), NULL);
+
+    return self->event_sources;
+}
+
+GPtrArray *
+pod_module_manager_get_event_handlers(PodModuleManager *self)
+{
+    g_return_val_if_fail(POD_IS_MODULE_MANAGER(self), NULL);
+
+    return self->event_handlers;
+}
+
+void
+pod_module_manager_configure_all(PodModuleManager *self,
+                                  gpointer          config)
+{
+    GPtrArray *sorted;
+    guint      i;
+
+    g_return_if_fail(POD_IS_MODULE_MANAGER(self));
+
+    sorted = get_sorted_modules(self);
+
+    for (i = 0; i < sorted->len; i++)
+    {
+        PodModule *module = g_ptr_array_index(sorted, i);
+        pod_module_configure(module, config);
+    }
+
+    g_ptr_array_free(sorted, TRUE);
+}
+
+void
+pod_module_manager_activate_all(PodModuleManager *self)
+{
+    GPtrArray *sorted;
+    guint      i;
+
+    g_return_if_fail(POD_IS_MODULE_MANAGER(self));
+
+    sorted = get_sorted_modules(self);
+
+    for (i = 0; i < sorted->len; i++)
+    {
+        PodModule   *module = g_ptr_array_index(sorted, i);
+        const gchar *name   = pod_module_get_name(module);
+
+        if (!pod_module_activate(module))
+        {
+            g_warning("pod_module_manager_activate_all: "
+                      "failed to activate module '%s'",
+                      name ? name : "(unnamed)");
+        }
+    }
+
+    g_ptr_array_free(sorted, TRUE);
+}
+
+void
+pod_module_manager_deactivate_all(PodModuleManager *self)
+{
+    GPtrArray *sorted;
+    gint       i;
+
+    g_return_if_fail(POD_IS_MODULE_MANAGER(self));
+
+    sorted = get_sorted_modules(self);
+
+    /* Deactivate in reverse priority order (ascending priority) */
+    for (i = (gint)sorted->len - 1; i >= 0; i--)
+    {
+        PodModule *module = g_ptr_array_index(sorted, (guint)i);
+        pod_module_deactivate(module);
+    }
+
+    g_ptr_array_free(sorted, TRUE);
+}

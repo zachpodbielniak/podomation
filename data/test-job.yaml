@@ -1,0 +1,28 @@
+# test-config.yaml
+engine:
+  log_level: debug
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /var/home/zach/source/projects/podomation/build/debug/modules
+  - /usr/local/lib64/podomation/modules
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Timer fires every 2 seconds, prints "tick!"
+  pod ticker = timer_event->new(2000);
+  ticker->on_tick = print->string_line("tick!");
+  ticker->on_tick = log->write_debug("timer fired");
+
+  # Another timer runs every 5 seconds
+  pod slower = timer_event->new(5000);
+  slower->on_tick = print->string(".");
+
+modules:
+  timer:
+    enabled: true
+  print:
+    enabled: true
+  log:
+    enabled: true
+

@@ -1,0 +1,722 @@
+/*
+ * pod-config.c - Main configuration GObject implementation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ */
+
+#include <string.h>
+
+#include <glib.h>
+#include <glib-object.h>
+#include <gio/gio.h>
+#include <yaml-glib.h>
+
+#include "pod-config.h"
+#include "pod-module-configs.h"
+#include "../pod-error.h"
+
+/* ------------------------------------------------------------------ */
+/* GObject boilerplate                                                 */
+/* ------------------------------------------------------------------ */
+
+G_DEFINE_FINAL_TYPE(PodConfig, pod_config, G_TYPE_OBJECT)
+
+/* ------------------------------------------------------------------ */
+/* Singleton                                                           */
+/* ------------------------------------------------------------------ */
+
+static PodConfig *default_config = NULL;
+
+PodConfig *
+pod_config_get_default(void)
+{
+	if (g_once_init_enter_pointer(&default_config)) {
+		PodConfig *cfg = pod_config_new();
+		g_once_init_leave_pointer(&default_config, cfg);
+	}
+	return default_config;
+}
+
+/* ------------------------------------------------------------------ */
+/* Forward declarations for internal helpers                           */
+/* ------------------------------------------------------------------ */
+
+static void pod_config_set_defaults(PodConfig *self);
+static void pod_config_clear_strings(PodConfig *self);
+static gboolean pod_config_populate_from_root(PodConfig    *self,
+                                              YamlMapping  *root,
+                                              GError      **error);
+static void pod_config_load_module_configs(PodConfig   *self,
+                                           YamlMapping *modules_map);
+
+/* ------------------------------------------------------------------ */
+/* GObject lifecycle                                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_config_dispose(GObject *object)
+{
+	PodConfig *self = POD_CONFIG(object);
+
+	pod_config_clear_strings(self);
+
+	g_clear_pointer(&self->config_path, g_free);
+	g_clear_pointer(&self->log_level, g_free);
+	g_clear_pointer(&self->module_paths, g_strfreev);
+	g_clear_pointer(&self->pods_dsl, g_free);
+
+	G_OBJECT_CLASS(pod_config_parent_class)->dispose(object);
+}
+
+static void
+pod_config_class_init(PodConfigClass *klass)
+{
+	GObjectClass *object_class = G_OBJECT_CLASS(klass);
+
+	object_class->dispose = pod_config_dispose;
+}
+
+static void
+pod_config_init(PodConfig *self)
+{
+	pod_config_set_defaults(self);
+}
+
+/* ------------------------------------------------------------------ */
+/* Internal: clear all heap-allocated string fields in module configs   */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_config_clear_strings(PodConfig *self)
+{
+	PodModuleConfigs *m = &self->modules;
+
+	/* http */
+	g_clear_pointer(&m->http.bind_address, g_free);
+
+	/* process */
+	g_clear_pointer(&m->process.default_shell, g_free);
+
+	/* email */
+	g_clear_pointer(&m->email.smtp_server, g_free);
+	g_clear_pointer(&m->email.smtp_protocol, g_free);
+	g_clear_pointer(&m->email.smtp_user, g_free);
+	g_clear_pointer(&m->email.smtp_pass, g_free);
+
+	/* mqtt */
+	g_clear_pointer(&m->mqtt.broker_uri, g_free);
+	g_clear_pointer(&m->mqtt.client_id, g_free);
+
+	/* gpio */
+	g_clear_pointer(&m->gpio.chip_path, g_free);
+
+	/* public_ip */
+	g_clear_pointer(&m->public_ip.check_url, g_free);
+
+	/* log */
+	g_clear_pointer(&m->log.log_file, g_free);
+}
+
+/* ------------------------------------------------------------------ */
+/* Internal: populate built-in defaults                                */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_config_set_defaults(PodConfig *self)
+{
+	PodModuleConfigs *m = &self->modules;
+
+	/* Engine defaults */
+	self->config_path              = NULL;
+	self->log_level                = g_strdup("info");
+	self->graceful_shutdown_timeout = 5;
+	self->module_paths             = NULL;
+	self->pods_dsl                 = NULL;
+
+	/* Zero the whole modules struct first */
+	memset(m, 0, sizeof(PodModuleConfigs));
+
+	/* timer */
+	m->timer.enabled = TRUE;
+
+	/* cron */
+	m->cron.enabled = TRUE;
+
+	/* http */
+	m->http.enabled       = TRUE;
+	m->http.default_port  = 8080;
+	m->http.bind_address  = g_strdup("0.0.0.0");
+
+	/* inotify */
+	m->inotify.enabled   = TRUE;
+	m->inotify.recursive = FALSE;
+
+	/* process */
+	m->process.enabled         = TRUE;
+	m->process.default_shell   = g_strdup("/bin/sh");
+	m->process.timeout_seconds = 30;
+
+	/* email */
+	m->email.enabled       = TRUE;
+	m->email.smtp_server   = g_strdup("");
+	m->email.smtp_port     = 587;
+	m->email.smtp_protocol = g_strdup("starttls");
+	m->email.smtp_user     = g_strdup("");
+	m->email.smtp_pass     = g_strdup("");
+
+	/* network */
+	m->network.enabled         = TRUE;
+	m->network.timeout_seconds = 30;
+
+	/* mqtt (disabled by default) */
+	m->mqtt.enabled           = FALSE;
+	m->mqtt.broker_uri        = g_strdup("mqtt://localhost:1883");
+	m->mqtt.client_id         = g_strdup("podomation");
+	m->mqtt.keepalive_seconds = 60;
+
+	/* gpio (disabled by default) */
+	m->gpio.enabled   = FALSE;
+	m->gpio.chip_path = g_strdup("/dev/gpiochip0");
+
+	/* public_ip */
+	m->public_ip.enabled          = TRUE;
+	m->public_ip.check_url        = g_strdup("https://api.ipify.org");
+	m->public_ip.interval_seconds = 300;
+
+	/* webhook */
+	m->webhook.enabled         = TRUE;
+	m->webhook.timeout_seconds = 30;
+
+	/* print */
+	m->print.enabled  = TRUE;
+	m->print.colorize = TRUE;
+
+	/* log */
+	m->log.enabled  = TRUE;
+	m->log.log_file = g_strdup("");
+
+	/* system */
+	m->system.enabled = TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Construction                                                        */
+/* ------------------------------------------------------------------ */
+
+PodConfig *
+pod_config_new(void)
+{
+	return (PodConfig *)g_object_new(POD_TYPE_CONFIG, NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* Loading: shared parser helper                                       */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+pod_config_parse_yaml(PodConfig    *self,
+                      YamlParser   *parser,
+                      GError      **error)
+{
+	YamlNode    *root_node;
+	YamlMapping *root_map;
+
+	root_node = yaml_parser_get_root(parser);
+	if (root_node == NULL) {
+		g_set_error_literal(error,
+		                    POD_ERROR,
+		                    POD_ERROR_CONFIG_PARSE,
+		                    "YAML document has no root node");
+		return FALSE;
+	}
+
+	root_map = yaml_node_get_mapping(root_node);
+	if (root_map == NULL) {
+		g_set_error_literal(error,
+		                    POD_ERROR,
+		                    POD_ERROR_CONFIG_PARSE,
+		                    "YAML root is not a mapping");
+		return FALSE;
+	}
+
+	return pod_config_populate_from_root(self, root_map, error);
+}
+
+/* ------------------------------------------------------------------ */
+/* Loading: from file                                                  */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_load_from_file(PodConfig    *self,
+                          const gchar  *path,
+                          GError      **error)
+{
+	g_autoptr(YamlParser) parser = NULL;
+	gboolean ok;
+
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(path != NULL, FALSE);
+
+	parser = yaml_parser_new();
+
+	ok = yaml_parser_load_from_file(parser, path, error);
+	if (!ok)
+		return FALSE;
+
+	ok = pod_config_parse_yaml(self, parser, error);
+	if (!ok)
+		return FALSE;
+
+	/* Remember the path for reload() */
+	g_free(self->config_path);
+	self->config_path = g_strdup(path);
+
+	return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Loading: from string                                                */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_load_from_string(PodConfig    *self,
+                            const gchar  *yaml_text,
+                            GError      **error)
+{
+	g_autoptr(YamlParser) parser = NULL;
+	gboolean ok;
+
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(yaml_text != NULL, FALSE);
+
+	parser = yaml_parser_new();
+
+	ok = yaml_parser_load_from_data(parser, yaml_text, -1, error);
+	if (!ok)
+		return FALSE;
+
+	return pod_config_parse_yaml(self, parser, error);
+}
+
+/* ------------------------------------------------------------------ */
+/* Reload                                                              */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_reload(PodConfig  *self,
+                  GError    **error)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+
+	if (self->config_path == NULL) {
+		g_set_error_literal(error,
+		                    POD_ERROR,
+		                    POD_ERROR_CONFIG_INVALID,
+		                    "No config file path set — nothing to reload");
+		return FALSE;
+	}
+
+	/* Reset to defaults before re-reading */
+	pod_config_clear_strings(self);
+	g_clear_pointer(&self->log_level, g_free);
+	g_clear_pointer(&self->module_paths, g_strfreev);
+	g_clear_pointer(&self->pods_dsl, g_free);
+
+	pod_config_set_defaults(self);
+
+	return pod_config_load_from_file(self, self->config_path, error);
+}
+
+/* ------------------------------------------------------------------ */
+/* Config search                                                       */
+/* ------------------------------------------------------------------ */
+
+gchar *
+pod_config_find_yaml_config(void)
+{
+	const gchar *xdg_config;
+	gchar       *path;
+
+	/* 1. $XDG_CONFIG_HOME/podomation/config.yaml */
+	xdg_config = g_get_user_config_dir();
+	if (xdg_config != NULL) {
+		path = g_build_filename(xdg_config, "podomation",
+		                        "config.yaml", NULL);
+		if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
+			return path;
+		g_free(path);
+	}
+
+	/* 2. /etc/podomation/config.yaml */
+	path = g_strdup("/etc/podomation/config.yaml");
+	if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
+		return path;
+	g_free(path);
+
+	/* 3. /usr/share/podomation/config.yaml */
+	path = g_strdup("/usr/share/podomation/config.yaml");
+	if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
+		return path;
+	g_free(path);
+
+	return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Core settings getters / setters                                     */
+/* ------------------------------------------------------------------ */
+
+const gchar *
+pod_config_get_log_level(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), "info");
+	return self->log_level;
+}
+
+void
+pod_config_set_log_level(PodConfig   *self,
+                         const gchar *level)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	g_free(self->log_level);
+	self->log_level = g_strdup(level);
+}
+
+guint
+pod_config_get_graceful_shutdown_timeout(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), 5);
+	return self->graceful_shutdown_timeout;
+}
+
+void
+pod_config_set_graceful_shutdown_timeout(PodConfig *self,
+                                         guint      seconds)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->graceful_shutdown_timeout = seconds;
+}
+
+const gchar *const *
+pod_config_get_module_paths(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	return (const gchar *const *)self->module_paths;
+}
+
+void
+pod_config_set_module_paths(PodConfig           *self,
+                            const gchar *const  *paths)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	g_strfreev(self->module_paths);
+	self->module_paths = g_strdupv((gchar **)paths);
+}
+
+/* ------------------------------------------------------------------ */
+/* DSL text                                                            */
+/* ------------------------------------------------------------------ */
+
+const gchar *
+pod_config_get_pods_dsl(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	return self->pods_dsl;
+}
+
+void
+pod_config_set_pods_dsl(PodConfig   *self,
+                        const gchar *dsl_text)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	g_free(self->pods_dsl);
+	self->pods_dsl = g_strdup(dsl_text);
+}
+
+void
+pod_config_append_pods_dsl(PodConfig   *self,
+                           const gchar *dsl_text)
+{
+	gchar *combined;
+
+	g_return_if_fail(POD_IS_CONFIG(self));
+	g_return_if_fail(dsl_text != NULL);
+
+	if (self->pods_dsl == NULL || self->pods_dsl[0] == '\0') {
+		g_free(self->pods_dsl);
+		self->pods_dsl = g_strdup(dsl_text);
+	} else {
+		combined = g_strconcat(self->pods_dsl, "\n", dsl_text, NULL);
+		g_free(self->pods_dsl);
+		self->pods_dsl = combined;
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Module configs access                                               */
+/* ------------------------------------------------------------------ */
+
+PodModuleConfigs *
+pod_config_get_modules(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	return &self->modules;
+}
+
+/* ------------------------------------------------------------------ */
+/* Config file path                                                    */
+/* ------------------------------------------------------------------ */
+
+const gchar *
+pod_config_get_path(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	return self->config_path;
+}
+
+/* ------------------------------------------------------------------ */
+/* Internal: populate config from a parsed YAML root mapping           */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+pod_config_populate_from_root(PodConfig    *self,
+                              YamlMapping  *root,
+                              GError      **error)
+{
+	YamlMapping  *engine_map;
+	YamlMapping  *modules_map;
+	YamlSequence *paths_seq;
+	const gchar  *str_val;
+	guint         i;
+	guint         len;
+
+	(void)error;  /* currently no error cases after parsing */
+
+	/* ---- engine section ---- */
+	engine_map = yaml_mapping_get_mapping_member(root, "engine");
+	if (engine_map != NULL) {
+		str_val = yaml_mapping_get_string_member(engine_map, "log_level");
+		if (str_val != NULL) {
+			g_free(self->log_level);
+			self->log_level = g_strdup(str_val);
+		}
+
+		if (yaml_mapping_has_member(engine_map, "graceful_shutdown_timeout")) {
+			self->graceful_shutdown_timeout =
+				(guint)yaml_mapping_get_int_member(engine_map,
+				                                   "graceful_shutdown_timeout");
+		}
+	}
+
+	/* ---- module_paths section ---- */
+	paths_seq = yaml_mapping_get_sequence_member(root, "module_paths");
+	if (paths_seq != NULL) {
+		len = yaml_sequence_get_length(paths_seq);
+		if (len > 0) {
+			g_strfreev(self->module_paths);
+			self->module_paths = g_new0(gchar *, len + 1);
+			for (i = 0; i < len; i++) {
+				str_val = yaml_sequence_get_string_element(paths_seq, i);
+				self->module_paths[i] = g_strdup(str_val);
+			}
+			self->module_paths[len] = NULL;
+		}
+	}
+
+	/* ---- pods section (raw DSL text) ---- */
+	str_val = yaml_mapping_get_string_member(root, "pods");
+	if (str_val != NULL) {
+		g_free(self->pods_dsl);
+		self->pods_dsl = g_strdup(str_val);
+	}
+
+	/* ---- modules section ---- */
+	modules_map = yaml_mapping_get_mapping_member(root, "modules");
+	if (modules_map != NULL)
+		pod_config_load_module_configs(self, modules_map);
+
+	return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Internal: helper to read a single module's mapping into its struct  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * pod_config_read_module_string:
+ *
+ * If @key exists in @map, replace the target gchar** field.
+ */
+static void
+pod_config_read_module_string(YamlMapping  *map,
+                              const gchar  *key,
+                              gchar       **field)
+{
+	const gchar *val;
+
+	val = yaml_mapping_get_string_member(map, key);
+	if (val != NULL) {
+		g_free(*field);
+		*field = g_strdup(val);
+	}
+}
+
+/**
+ * pod_config_read_module_uint:
+ *
+ * If @key exists in @map, write into @field.
+ */
+static void
+pod_config_read_module_uint(YamlMapping *map,
+                            const gchar *key,
+                            guint       *field)
+{
+	if (yaml_mapping_has_member(map, key))
+		*field = (guint)yaml_mapping_get_int_member(map, key);
+}
+
+/**
+ * pod_config_read_module_bool:
+ *
+ * If @key exists in @map, write into @field.
+ */
+static void
+pod_config_read_module_bool(YamlMapping *map,
+                            const gchar *key,
+                            gboolean    *field)
+{
+	if (yaml_mapping_has_member(map, key))
+		*field = yaml_mapping_get_boolean_member(map, key);
+}
+
+/* ------------------------------------------------------------------ */
+/* Internal: load all module config sections                           */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_config_load_module_configs(PodConfig   *self,
+                               YamlMapping *modules_map)
+{
+	YamlMapping      *mod;
+	PodModuleConfigs *m = &self->modules;
+
+	/* timer */
+	mod = yaml_mapping_get_mapping_member(modules_map, "timer");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->timer.enabled);
+	}
+
+	/* cron */
+	mod = yaml_mapping_get_mapping_member(modules_map, "cron");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->cron.enabled);
+	}
+
+	/* http */
+	mod = yaml_mapping_get_mapping_member(modules_map, "http");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->http.enabled);
+		pod_config_read_module_uint(mod, "default_port",
+		                            &m->http.default_port);
+		pod_config_read_module_string(mod, "bind_address",
+		                              &m->http.bind_address);
+	}
+
+	/* inotify */
+	mod = yaml_mapping_get_mapping_member(modules_map, "inotify");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->inotify.enabled);
+		pod_config_read_module_bool(mod, "recursive", &m->inotify.recursive);
+	}
+
+	/* process */
+	mod = yaml_mapping_get_mapping_member(modules_map, "process");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->process.enabled);
+		pod_config_read_module_string(mod, "default_shell",
+		                              &m->process.default_shell);
+		pod_config_read_module_uint(mod, "timeout_seconds",
+		                            &m->process.timeout_seconds);
+	}
+
+	/* email */
+	mod = yaml_mapping_get_mapping_member(modules_map, "email");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->email.enabled);
+		pod_config_read_module_string(mod, "smtp_server",
+		                              &m->email.smtp_server);
+		pod_config_read_module_uint(mod, "smtp_port", &m->email.smtp_port);
+		pod_config_read_module_string(mod, "smtp_protocol",
+		                              &m->email.smtp_protocol);
+		pod_config_read_module_string(mod, "smtp_user", &m->email.smtp_user);
+		pod_config_read_module_string(mod, "smtp_pass", &m->email.smtp_pass);
+	}
+
+	/* network */
+	mod = yaml_mapping_get_mapping_member(modules_map, "network");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->network.enabled);
+		pod_config_read_module_uint(mod, "timeout_seconds",
+		                            &m->network.timeout_seconds);
+	}
+
+	/* mqtt */
+	mod = yaml_mapping_get_mapping_member(modules_map, "mqtt");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->mqtt.enabled);
+		pod_config_read_module_string(mod, "broker_uri",
+		                              &m->mqtt.broker_uri);
+		pod_config_read_module_string(mod, "client_id",
+		                              &m->mqtt.client_id);
+		pod_config_read_module_uint(mod, "keepalive_seconds",
+		                            &m->mqtt.keepalive_seconds);
+	}
+
+	/* gpio */
+	mod = yaml_mapping_get_mapping_member(modules_map, "gpio");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->gpio.enabled);
+		pod_config_read_module_string(mod, "chip_path", &m->gpio.chip_path);
+	}
+
+	/* public_ip */
+	mod = yaml_mapping_get_mapping_member(modules_map, "public_ip");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->public_ip.enabled);
+		pod_config_read_module_string(mod, "check_url",
+		                              &m->public_ip.check_url);
+		pod_config_read_module_uint(mod, "interval_seconds",
+		                            &m->public_ip.interval_seconds);
+	}
+
+	/* webhook */
+	mod = yaml_mapping_get_mapping_member(modules_map, "webhook");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->webhook.enabled);
+		pod_config_read_module_uint(mod, "timeout_seconds",
+		                            &m->webhook.timeout_seconds);
+	}
+
+	/* print */
+	mod = yaml_mapping_get_mapping_member(modules_map, "print");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->print.enabled);
+		pod_config_read_module_bool(mod, "colorize", &m->print.colorize);
+	}
+
+	/* log */
+	mod = yaml_mapping_get_mapping_member(modules_map, "log");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->log.enabled);
+		pod_config_read_module_string(mod, "log_file", &m->log.log_file);
+	}
+
+	/* system */
+	mod = yaml_mapping_get_mapping_member(modules_map, "system");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->system.enabled);
+	}
+}

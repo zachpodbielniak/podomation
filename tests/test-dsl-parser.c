@@ -1,0 +1,773 @@
+/*
+ * test-dsl-parser.c - Unit tests for the podomation DSL parser
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ */
+
+#include <podomation.h>
+
+/* ------------------------------------------------------------------ */
+/* Test: empty input produces empty program                            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_empty_input(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+    g_assert_nonnull(parser);
+
+    program = pod_dsl_parser_parse(parser, "", &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 0);
+    g_assert_cmpuint(program->bindings->len, ==, 0);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: whitespace/comments only produces empty program               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_whitespace_and_comments(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+                                    "  \n\t\n# comment\n# another\n  ",
+                                    &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 0);
+    g_assert_cmpuint(program->bindings->len, ==, 0);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: simple pod declaration                                        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_simple_pod_decl(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslPodDecl *decl;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+                                    "pod t = timer_event->new(1000);",
+                                    &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+    g_assert_cmpuint(program->bindings->len, ==, 0);
+
+    decl = g_ptr_array_index(program->pod_decls, 0);
+    g_assert_cmpstr(decl->pod_name, ==, "t");
+    g_assert_cmpstr(decl->module_name, ==, "timer_event");
+    g_assert_cmpstr(decl->constructor_name, ==, "new");
+    g_assert_nonnull(decl->args);
+    g_assert_cmpuint(decl->args->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(decl->args, 0), ==, "1000");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pod with string argument                                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_pod_with_string_arg(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslPodDecl *decl;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod h = http_event->new(\"127.0.0.1\", 9997);",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+
+    decl = g_ptr_array_index(program->pod_decls, 0);
+    g_assert_cmpstr(decl->pod_name, ==, "h");
+    g_assert_cmpstr(decl->module_name, ==, "http_event");
+    g_assert_cmpstr(decl->constructor_name, ==, "new");
+    g_assert_cmpuint(decl->args->len, ==, 2);
+    g_assert_cmpstr(g_ptr_array_index(decl->args, 0), ==, "127.0.0.1");
+    g_assert_cmpstr(g_ptr_array_index(decl->args, 1), ==, "9997");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: simple binding                                                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_simple_binding(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    PodDslBinding  *binding;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "t->on_tick = print->string_line(\"hello\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 0);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpstr(binding->pod_name, ==, "t");
+    g_assert_cmpstr(binding->event_name, ==, "on_tick");
+    g_assert_cmpstr(binding->module_name, ==, "print");
+    g_assert_cmpstr(binding->handler_name, ==, "string_line");
+    g_assert_cmpuint(binding->args->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(binding->args, 0), ==, "hello");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: path-style event name                                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_path_event_name(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    PodDslBinding  *binding;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "h->on_get-/api/v1 = http_event->serve_text(\"ok\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpstr(binding->pod_name, ==, "h");
+    g_assert_cmpstr(binding->event_name, ==, "on_get-/api/v1");
+    g_assert_cmpstr(binding->module_name, ==, "http_event");
+    g_assert_cmpstr(binding->handler_name, ==, "serve_text");
+    g_assert_cmpuint(binding->args->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(binding->args, 0), ==, "ok");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: multiple pods and bindings                                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_multiple_pods_and_bindings(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+    const gchar   *dsl =
+        "pod t = timer_event->new(1000);\n"
+        "pod h = http_event->new(\"0.0.0.0\", 8080);\n"
+        "t->on_tick = print->string_line(\"tick\");\n"
+        "h->on_get-/health = http_event->serve_text(\"ok\");\n";
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 2);
+    g_assert_cmpuint(program->bindings->len, ==, 2);
+
+    /* Verify first pod */
+    {
+        PodDslPodDecl *decl = g_ptr_array_index(program->pod_decls, 0);
+        g_assert_cmpstr(decl->pod_name, ==, "t");
+        g_assert_cmpstr(decl->module_name, ==, "timer_event");
+    }
+
+    /* Verify second pod */
+    {
+        PodDslPodDecl *decl = g_ptr_array_index(program->pod_decls, 1);
+        g_assert_cmpstr(decl->pod_name, ==, "h");
+        g_assert_cmpstr(decl->module_name, ==, "http_event");
+    }
+
+    /* Verify first binding */
+    {
+        PodDslBinding *b = g_ptr_array_index(program->bindings, 0);
+        g_assert_cmpstr(b->pod_name, ==, "t");
+        g_assert_cmpstr(b->event_name, ==, "on_tick");
+    }
+
+    /* Verify second binding */
+    {
+        PodDslBinding *b = g_ptr_array_index(program->bindings, 1);
+        g_assert_cmpstr(b->pod_name, ==, "h");
+        g_assert_cmpstr(b->event_name, ==, "on_get-/health");
+    }
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: path argument                                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_path_argument(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslPodDecl *decl;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod w = inotify_event->new(/var/log/syslog);",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+
+    decl = g_ptr_array_index(program->pod_decls, 0);
+    g_assert_cmpstr(decl->pod_name, ==, "w");
+    g_assert_cmpstr(decl->module_name, ==, "inotify_event");
+    g_assert_cmpuint(decl->args->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(decl->args, 0), ==, "/var/log/syslog");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: empty argument list                                           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_empty_args(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslPodDecl *decl;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod t = timer_event->new();",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+
+    decl = g_ptr_array_index(program->pod_decls, 0);
+    g_assert_nonnull(decl->args);
+    g_assert_cmpuint(decl->args->len, ==, 0);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: multiple handler arguments                                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_multiple_handler_args(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslPodDecl *decl;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod e = email->send(\"to@example.com\", \"from@example.com\", "
+        "\"subject\", \"body\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    decl = g_ptr_array_index(program->pod_decls, 0);
+    g_assert_cmpuint(decl->args->len, ==, 4);
+    g_assert_cmpstr(g_ptr_array_index(decl->args, 0), ==, "to@example.com");
+    g_assert_cmpstr(g_ptr_array_index(decl->args, 1), ==, "from@example.com");
+    g_assert_cmpstr(g_ptr_array_index(decl->args, 2), ==, "subject");
+    g_assert_cmpstr(g_ptr_array_index(decl->args, 3), ==, "body");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: error - missing semicolon                                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_error_missing_semicolon(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod t = timer_event->new(1000)",
+        &error);
+    g_assert_null(program);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->domain, ==, POD_ERROR);
+    g_assert_cmpint(error->code, ==, POD_ERROR_DSL_SYNTAX);
+    /* Error message should contain line/column info */
+    g_assert_nonnull(g_strstr_len(error->message, -1, "line"));
+    g_error_free(error);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: error - missing equals sign                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_error_missing_equals(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod t timer_event->new(1000);",
+        &error);
+    g_assert_null(program);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_DSL_SYNTAX);
+    g_error_free(error);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: error - missing closing paren                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_error_missing_rparen(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod t = timer_event->new(1000;",
+        &error);
+    g_assert_null(program);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_DSL_SYNTAX);
+    g_error_free(error);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: error - unexpected token                                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_error_unexpected_token(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    /* A semicolon where a statement is expected */
+    program = pod_dsl_parser_parse(parser, ";", &error);
+    g_assert_null(program);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_DSL_SYNTAX);
+    g_error_free(error);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: comments interspersed with code                               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_comments_interspersed(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+    const gchar   *dsl =
+        "# comment before\n"
+        "pod t = timer_event->new(1000);\n"
+        "# another comment\n";
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parser reuse (parse twice)                                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_reuse(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *p1;
+    PodDslProgram *p2;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    p1 = pod_dsl_parser_parse(parser,
+        "pod a = timer_event->new(500);",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(p1);
+    g_assert_cmpuint(p1->pod_decls->len, ==, 1);
+    pod_dsl_program_free(p1);
+
+    /* Parse different input with same parser */
+    p2 = pod_dsl_parser_parse(parser,
+        "pod b = http_event->new(\"localhost\", 8080);",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(p2);
+    g_assert_cmpuint(p2->pod_decls->len, ==, 1);
+    {
+        PodDslPodDecl *decl = g_ptr_array_index(p2->pod_decls, 0);
+        g_assert_cmpstr(decl->pod_name, ==, "b");
+    }
+    pod_dsl_program_free(p2);
+
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: free NULL program is safe                                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_free_null(void)
+{
+    pod_dsl_program_free(NULL);
+    pod_dsl_pod_decl_free(NULL);
+    pod_dsl_binding_free(NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: error - missing dot in module.constructor                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_error_missing_dot(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod t = timer_event new(1000);",
+        &error);
+    g_assert_null(program);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_DSL_SYNTAX);
+    g_error_free(error);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: binding with multiple handler args                            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_binding_multiple_args(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    PodDslBinding  *binding;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "t->on_tick = logger->write(\"info\", \"tick happened\", 42);",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpuint(binding->args->len, ==, 3);
+    g_assert_cmpstr(g_ptr_array_index(binding->args, 0), ==, "info");
+    g_assert_cmpstr(g_ptr_array_index(binding->args, 1), ==, "tick happened");
+    g_assert_cmpstr(g_ptr_array_index(binding->args, 2), ==, "42");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: error - missing lparen                                        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_error_missing_lparen(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod t = timer_event.new 1000);",
+        &error);
+    g_assert_null(program);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_DSL_SYNTAX);
+    g_error_free(error);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: res binding                                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_res_binding(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    PodDslBinding  *binding;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "res tick_result := healthcheck->on_tick = network->http_get(\"https://example.com/health\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 0);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpstr(binding->result_name, ==, "tick_result");
+    g_assert_cmpstr(binding->pod_name, ==, "healthcheck");
+    g_assert_cmpstr(binding->event_name, ==, "on_tick");
+    g_assert_cmpstr(binding->module_name, ==, "network");
+    g_assert_cmpstr(binding->handler_name, ==, "http_get");
+    g_assert_cmpuint(binding->args->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(binding->args, 0), ==,
+                    "https://example.com/health");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: regular binding has no result_name                            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_binding_no_result_name(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    PodDslBinding  *binding;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "t->on_tick = print->string_line(\"hello\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_null(binding->result_name);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: res binding mixed with pod decls and regular bindings         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_res_binding_mixed(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+    const gchar   *dsl =
+        "pod hc = timer_event->new(30000);\n"
+        "res result := hc->on_tick = network->http_get(\"https://example.com\");\n"
+        "hc->on_tick = log->write_info(\"checked\");\n";
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+    g_assert_cmpuint(program->bindings->len, ==, 2);
+
+    /* First binding is the res binding */
+    {
+        PodDslBinding *b = g_ptr_array_index(program->bindings, 0);
+        g_assert_cmpstr(b->result_name, ==, "result");
+        g_assert_cmpstr(b->pod_name, ==, "hc");
+        g_assert_cmpstr(b->module_name, ==, "network");
+    }
+
+    /* Second binding has no result_name */
+    {
+        PodDslBinding *b = g_ptr_array_index(program->bindings, 1);
+        g_assert_null(b->result_name);
+        g_assert_cmpstr(b->pod_name, ==, "hc");
+        g_assert_cmpstr(b->module_name, ==, "log");
+    }
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: error - res without colon-equals                              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_error_res_missing_colon_equals(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    /* Missing := after res name */
+    program = pod_dsl_parser_parse(parser,
+        "res result hc->on_tick = network->http_get(\"url\");",
+        &error);
+    g_assert_null(program);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_DSL_SYNTAX);
+    g_error_free(error);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* main                                                                */
+/* ------------------------------------------------------------------ */
+
+int
+main(int   argc,
+     char *argv[])
+{
+    g_test_init(&argc, &argv, NULL);
+
+    g_test_add_func("/dsl/parser/empty-input", test_parser_empty_input);
+    g_test_add_func("/dsl/parser/whitespace-and-comments",
+                    test_parser_whitespace_and_comments);
+    g_test_add_func("/dsl/parser/simple-pod-decl", test_parser_simple_pod_decl);
+    g_test_add_func("/dsl/parser/pod-with-string-arg",
+                    test_parser_pod_with_string_arg);
+    g_test_add_func("/dsl/parser/simple-binding", test_parser_simple_binding);
+    g_test_add_func("/dsl/parser/path-event-name",
+                    test_parser_path_event_name);
+    g_test_add_func("/dsl/parser/multiple-pods-and-bindings",
+                    test_parser_multiple_pods_and_bindings);
+    g_test_add_func("/dsl/parser/path-argument", test_parser_path_argument);
+    g_test_add_func("/dsl/parser/empty-args", test_parser_empty_args);
+    g_test_add_func("/dsl/parser/multiple-handler-args",
+                    test_parser_multiple_handler_args);
+    g_test_add_func("/dsl/parser/error-missing-semicolon",
+                    test_parser_error_missing_semicolon);
+    g_test_add_func("/dsl/parser/error-missing-equals",
+                    test_parser_error_missing_equals);
+    g_test_add_func("/dsl/parser/error-missing-rparen",
+                    test_parser_error_missing_rparen);
+    g_test_add_func("/dsl/parser/error-unexpected-token",
+                    test_parser_error_unexpected_token);
+    g_test_add_func("/dsl/parser/comments-interspersed",
+                    test_parser_comments_interspersed);
+    g_test_add_func("/dsl/parser/reuse", test_parser_reuse);
+    g_test_add_func("/dsl/parser/free-null", test_parser_free_null);
+    g_test_add_func("/dsl/parser/error-missing-dot",
+                    test_parser_error_missing_dot);
+    g_test_add_func("/dsl/parser/binding-multiple-args",
+                    test_parser_binding_multiple_args);
+    g_test_add_func("/dsl/parser/error-missing-lparen",
+                    test_parser_error_missing_lparen);
+    g_test_add_func("/dsl/parser/res-binding", test_parser_res_binding);
+    g_test_add_func("/dsl/parser/binding-no-result-name",
+                    test_parser_binding_no_result_name);
+    g_test_add_func("/dsl/parser/res-binding-mixed",
+                    test_parser_res_binding_mixed);
+    g_test_add_func("/dsl/parser/error-res-missing-colon-equals",
+                    test_parser_error_res_missing_colon_equals);
+
+    return g_test_run();
+}

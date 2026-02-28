@@ -1,0 +1,36 @@
+# ip-monitor.yaml - Public IP change detection
+#
+# Polls your public IP every 5 minutes. If it changes, sends an email
+# and logs the event. If it stays the same, just logs a debug note.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  pod ip_watch = public_ip_event->new();
+
+  # IP changed — notify and log send result to confirm delivery
+  res mail := ip_watch->on_different = email->send("admin@example.com", "alerts@example.com", "IP changed", "Your public IP has changed.");
+  ip_watch->on_different = log->write_warning("IP change email sent={mail->success} to={mail->to}");
+
+  # IP stable — just a debug note
+  ip_watch->on_same = log->write_debug("public IP unchanged");
+
+modules:
+  public_ip:
+    enabled: true
+    check_url: "https://api.ipify.org"
+    interval_seconds: 300
+  email:
+    enabled: true
+    smtp_server: "smtp.example.com"
+    smtp_port: 587
+    smtp_protocol: "starttls"
+    smtp_user: "alerts@example.com"
+    smtp_pass: "your-password-here"
+  log:
+    enabled: true

@@ -1,0 +1,122 @@
+/*
+ * pod-binding.h - Event-to-handler connection for podomation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ *
+ * A #PodBinding connects a named event to a handler module and function.
+ * When the engine dispatches an event matching the binding's event name,
+ * the handler function is invoked with the binding's handler arguments.
+ */
+
+#pragma once
+
+#if !defined(POD_INSIDE) && !defined(POD_COMPILATION)
+#error "Only <podomation.h> can be included directly."
+#endif
+
+#include <glib-object.h>
+
+#include "pod-types.h"
+
+G_BEGIN_DECLS
+
+#define POD_TYPE_BINDING (pod_binding_get_type())
+
+G_DECLARE_FINAL_TYPE(PodBinding, pod_binding, POD, BINDING, GObject)
+
+/**
+ * pod_binding_new:
+ * @event_name: the event name this binding matches
+ * @handler_module_name: the name of the module that handles the event
+ * @handler_func_name: the name of the handler function within the module
+ * @handler_args: (nullable) (element-type utf8): arguments to pass to the
+ *   handler, or %NULL
+ *
+ * Creates a new #PodBinding that connects the given event to a handler.
+ *
+ * Returns: (transfer full): a new #PodBinding
+ */
+PodBinding *pod_binding_new(const gchar *event_name,
+                            const gchar *handler_module_name,
+                            const gchar *handler_func_name,
+                            GPtrArray   *handler_args);
+
+/**
+ * pod_binding_get_event_name:
+ * @self: a #PodBinding
+ *
+ * Returns: (transfer none): the event name this binding matches
+ */
+const gchar *pod_binding_get_event_name(PodBinding *self);
+
+/**
+ * pod_binding_get_handler_module_name:
+ * @self: a #PodBinding
+ *
+ * Returns: (transfer none): the name of the handler module
+ */
+const gchar *pod_binding_get_handler_module_name(PodBinding *self);
+
+/**
+ * pod_binding_get_handler_func_name:
+ * @self: a #PodBinding
+ *
+ * Returns: (transfer none): the name of the handler function
+ */
+const gchar *pod_binding_get_handler_func_name(PodBinding *self);
+
+/**
+ * pod_binding_get_handler_args:
+ * @self: a #PodBinding
+ *
+ * Returns: (transfer none) (element-type utf8) (nullable): the handler
+ *   arguments, or %NULL if none were provided
+ */
+GPtrArray *pod_binding_get_handler_args(PodBinding *self);
+
+/**
+ * pod_binding_set_result_name:
+ * @self: a #PodBinding
+ * @name: (nullable): the result variable name, or %NULL
+ *
+ * Sets the result capture name for this binding. When set, the engine
+ * will capture the handler's return value and store it in the result
+ * scope under this name for use in string interpolation.
+ */
+void pod_binding_set_result_name(PodBinding  *self,
+                                  const gchar *name);
+
+/**
+ * pod_binding_get_result_name:
+ * @self: a #PodBinding
+ *
+ * Returns: (transfer none) (nullable): the result capture name, or
+ *   %NULL if this binding does not capture a result
+ */
+const gchar *pod_binding_get_result_name(PodBinding *self);
+
+/**
+ * pod_binding_set_handler:
+ * @self: a #PodBinding
+ * @handler: (nullable): the resolved #PodModule handler instance
+ *
+ * Sets the resolved handler module instance for this binding.
+ * The binding does NOT take a strong reference; the caller must
+ * ensure the module outlives the binding.
+ */
+void pod_binding_set_handler(PodBinding *self,
+                             PodModule  *handler);
+
+/**
+ * pod_binding_get_handler:
+ * @self: a #PodBinding
+ *
+ * Returns: (transfer none) (nullable): the resolved handler module, or
+ *   %NULL if not yet resolved
+ */
+PodModule *pod_binding_get_handler(PodBinding *self);
+
+G_END_DECLS

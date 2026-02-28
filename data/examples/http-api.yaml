@@ -1,0 +1,47 @@
+# http-api.yaml - Simple HTTP API with multiple routes
+#
+# Serves static responses on a handful of endpoints.
+# Uses result capture to build responses from live system data
+# (e.g. actual hostname, script output) rather than hardcoded strings.
+# Good starting point for a lightweight status/control API.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Root endpoint
+  pod root = http_event->new(8080);
+  root->on_get-/ = http_event->serve_text("podomation is running\n");
+
+  # Health check endpoint
+  pod health = http_event->new(8080);
+  health->on_get-/health = http_event->serve_text("ok");
+
+  # Status endpoint — serve live hostname and uptime
+  pod status = http_event->new(8080);
+  res host := status->on_get-/status = system->hostname();
+  res up   := status->on_get-/status = system->uptime();
+  status->on_get-/status = http_event->serve_text("host={host->hostname} uptime={up->uptime}");
+
+  # Trigger a script via POST — capture and log exit code
+  pod trigger = http_event->new(8080);
+  res trig := trigger->on_post-/trigger = process->execute_and_capture("/usr/local/bin/on-trigger.sh");
+  trigger->on_post-/trigger = log->write_info("trigger exit={trig->exit_code} {trig->stdout}");
+
+modules:
+  http:
+    enabled: true
+    default_port: 8080
+    bind_address: "0.0.0.0"
+  system:
+    enabled: true
+  process:
+    enabled: true
+    default_shell: "/bin/sh"
+    timeout_seconds: 30
+  log:
+    enabled: true

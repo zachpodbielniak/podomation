@@ -1,0 +1,252 @@
+/*
+ * pod-module-configs.h - Per-module configuration structs for libpodomation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ *
+ * Plain C structs for each module's configuration, plus a container
+ * struct that aggregates them all.  Users interact with these directly:
+ *
+ *   PodConfig *cfg = pod_config_get_default();
+ *   cfg->modules.http.default_port = 9090;
+ *   POD_CONFIG_SET_STRING(cfg->modules.http.bind_address, "127.0.0.1");
+ */
+
+#pragma once
+
+#if !defined(POD_INSIDE) && !defined(POD_COMPILATION)
+#error "Only <podomation.h> can be included directly."
+#endif
+
+#include <glib.h>
+
+G_BEGIN_DECLS
+
+/**
+ * POD_CONFIG_SET_STRING:
+ * @field: the gchar* field to assign
+ * @val: the new value (copied via g_strdup)
+ *
+ * Helper macro for safe string field assignment.
+ * Frees the old value, then duplicates the new one.
+ */
+#define POD_CONFIG_SET_STRING(field, val) \
+	do { g_free(field); (field) = g_strdup(val); } while (0)
+
+/* ------------------------------------------------------------------ */
+/* Per-module config structs                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * PodTimerConfig:
+ * @enabled: whether the timer module is loaded
+ *
+ * Configuration for the timer event source module.
+ */
+typedef struct _PodTimerConfig {
+	gboolean enabled;
+} PodTimerConfig;
+
+/**
+ * PodCronConfig:
+ * @enabled: whether the cron module is loaded
+ *
+ * Configuration for the cron scheduler module.
+ */
+typedef struct _PodCronConfig {
+	gboolean enabled;
+} PodCronConfig;
+
+/**
+ * PodHttpConfig:
+ * @enabled: whether the HTTP module is loaded
+ * @default_port: TCP port for the built-in HTTP server
+ * @bind_address: interface to bind (e.g. "0.0.0.0" or "127.0.0.1")
+ *
+ * Configuration for the HTTP event source / handler module.
+ */
+typedef struct _PodHttpConfig {
+	gboolean  enabled;
+	guint     default_port;
+	gchar    *bind_address;
+} PodHttpConfig;
+
+/**
+ * PodInotifyConfig:
+ * @enabled: whether the inotify module is loaded
+ * @recursive: watch directories recursively
+ *
+ * Configuration for the inotify filesystem-watch module.
+ */
+typedef struct _PodInotifyConfig {
+	gboolean enabled;
+	gboolean recursive;
+} PodInotifyConfig;
+
+/**
+ * PodProcessConfig:
+ * @enabled: whether the process module is loaded
+ * @default_shell: shell used for command execution
+ * @timeout_seconds: default child-process timeout
+ *
+ * Configuration for the process spawn / management module.
+ */
+typedef struct _PodProcessConfig {
+	gboolean  enabled;
+	gchar    *default_shell;
+	guint     timeout_seconds;
+} PodProcessConfig;
+
+/**
+ * PodEmailConfig:
+ * @enabled: whether the email module is loaded
+ * @smtp_server: SMTP server hostname
+ * @smtp_port: SMTP server port
+ * @smtp_protocol: one of "plain", "starttls", "ssl"
+ * @smtp_user: SMTP authentication username
+ * @smtp_pass: SMTP authentication password
+ *
+ * Configuration for the email handler module.
+ */
+typedef struct _PodEmailConfig {
+	gboolean  enabled;
+	gchar    *smtp_server;
+	guint     smtp_port;
+	gchar    *smtp_protocol;
+	gchar    *smtp_user;
+	gchar    *smtp_pass;
+} PodEmailConfig;
+
+/**
+ * PodNetworkConfig:
+ * @enabled: whether the network module is loaded
+ * @timeout_seconds: default request timeout
+ *
+ * Configuration for the network (HTTP client) handler module.
+ */
+typedef struct _PodNetworkConfig {
+	gboolean enabled;
+	guint    timeout_seconds;
+} PodNetworkConfig;
+
+/**
+ * PodMqttConfig:
+ * @enabled: whether the MQTT module is loaded
+ * @broker_uri: MQTT broker URI (e.g. "mqtt://localhost:1883")
+ * @client_id: MQTT client identifier
+ * @keepalive_seconds: keep-alive interval
+ *
+ * Configuration for the MQTT pub/sub module.
+ */
+typedef struct _PodMqttConfig {
+	gboolean  enabled;
+	gchar    *broker_uri;
+	gchar    *client_id;
+	guint     keepalive_seconds;
+} PodMqttConfig;
+
+/**
+ * PodGpioConfig:
+ * @enabled: whether the GPIO module is loaded
+ * @chip_path: path to the GPIO chip device (e.g. "/dev/gpiochip0")
+ *
+ * Configuration for the GPIO event source module.
+ */
+typedef struct _PodGpioConfig {
+	gboolean  enabled;
+	gchar    *chip_path;
+} PodGpioConfig;
+
+/**
+ * PodPublicIpConfig:
+ * @enabled: whether the public-IP module is loaded
+ * @check_url: URL used to query the external IP address
+ * @interval_seconds: polling interval
+ *
+ * Configuration for the public-IP change detection module.
+ */
+typedef struct _PodPublicIpConfig {
+	gboolean  enabled;
+	gchar    *check_url;
+	guint     interval_seconds;
+} PodPublicIpConfig;
+
+/**
+ * PodWebhookConfig:
+ * @enabled: whether the webhook module is loaded
+ * @timeout_seconds: outgoing webhook request timeout
+ *
+ * Configuration for the webhook handler module.
+ */
+typedef struct _PodWebhookConfig {
+	gboolean enabled;
+	guint    timeout_seconds;
+} PodWebhookConfig;
+
+/**
+ * PodPrintConfig:
+ * @enabled: whether the print module is loaded
+ * @colorize: enable ANSI colour output
+ *
+ * Configuration for the print handler module.
+ */
+typedef struct _PodPrintConfig {
+	gboolean enabled;
+	gboolean colorize;
+} PodPrintConfig;
+
+/**
+ * PodLogConfig:
+ * @enabled: whether the log module is loaded
+ * @log_file: path to the log file (empty string = stdout)
+ *
+ * Configuration for the log handler module.
+ */
+typedef struct _PodLogConfig {
+	gboolean  enabled;
+	gchar    *log_file;
+} PodLogConfig;
+
+/**
+ * PodSystemConfig:
+ * @enabled: whether the system module is loaded
+ *
+ * Configuration for the system handler module.
+ */
+typedef struct _PodSystemConfig {
+	gboolean enabled;
+} PodSystemConfig;
+
+/* ------------------------------------------------------------------ */
+/* Container struct                                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * PodModuleConfigs:
+ *
+ * Aggregates the per-module configuration structs.
+ * Embedded directly in #PodConfig so users can write:
+ *
+ *   config->modules.timer.enabled = FALSE;
+ *   config->modules.http.default_port = 9090;
+ */
+typedef struct _PodModuleConfigs {
+	PodTimerConfig     timer;
+	PodCronConfig      cron;
+	PodHttpConfig      http;
+	PodInotifyConfig   inotify;
+	PodProcessConfig   process;
+	PodEmailConfig     email;
+	PodNetworkConfig   network;
+	PodMqttConfig      mqtt;
+	PodGpioConfig      gpio;
+	PodPublicIpConfig  public_ip;
+	PodWebhookConfig   webhook;
+	PodPrintConfig     print;
+	PodLogConfig       log;
+	PodSystemConfig    system;
+} PodModuleConfigs;
+
+G_END_DECLS

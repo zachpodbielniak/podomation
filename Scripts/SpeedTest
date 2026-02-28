@@ -1,2 +1,0 @@
-#!/usr/bin/bash
-speedtest-csv | awk -F $'\t' '{print $8}' 

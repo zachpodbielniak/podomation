@@ -1,0 +1,80 @@
+/*
+ * pod-version.h - Version information for libpodomation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ */
+
+#pragma once
+
+#if !defined(POD_INSIDE) && !defined(POD_COMPILATION)
+#error "Only <podomation.h> can be included directly."
+#endif
+
+#include <glib.h>
+
+G_BEGIN_DECLS
+
+/**
+ * POD_VERSION_MAJOR:
+ *
+ * The major version number of the libpodomation library.
+ */
+#ifndef POD_VERSION_MAJOR
+#define POD_VERSION_MAJOR (@VERSION_MAJOR@)
+#endif
+
+/**
+ * POD_VERSION_MINOR:
+ *
+ * The minor version number of the libpodomation library.
+ */
+#ifndef POD_VERSION_MINOR
+#define POD_VERSION_MINOR (@VERSION_MINOR@)
+#endif
+
+/**
+ * POD_VERSION_MICRO:
+ *
+ * The micro version number of the libpodomation library.
+ */
+#ifndef POD_VERSION_MICRO
+#define POD_VERSION_MICRO (@VERSION_MICRO@)
+#endif
+
+/**
+ * POD_VERSION_STRING:
+ *
+ * The full version string of the libpodomation library.
+ */
+#define POD_VERSION_STRING "@VERSION_MAJOR@.@VERSION_MINOR@.@VERSION_MICRO@"
+
+/**
+ * POD_CHECK_VERSION:
+ * @major: major version number
+ * @minor: minor version number
+ * @micro: micro version number
+ *
+ * Checks whether the libpodomation library version is at least the
+ * specified version.
+ *
+ * Returns: %TRUE if the version is at least the specified version
+ */
+#define POD_CHECK_VERSION(major, minor, micro) \
+    (POD_VERSION_MAJOR > (major) || \
+     (POD_VERSION_MAJOR == (major) && POD_VERSION_MINOR > (minor)) || \
+     (POD_VERSION_MAJOR == (major) && POD_VERSION_MINOR == (minor) && \
+      POD_VERSION_MICRO >= (micro)))
+
+/**
+ * pod_get_version:
+ *
+ * Returns the runtime version string of the libpodomation library.
+ *
+ * Returns: (transfer none): the version string
+ */
+const gchar *pod_get_version(void);
+
+G_END_DECLS

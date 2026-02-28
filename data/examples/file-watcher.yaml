@@ -1,0 +1,40 @@
+# file-watcher.yaml - React to filesystem changes with inotify
+#
+# Watches a directory and runs scripts when files are created,
+# modified, or deleted. Useful for deploy hooks, hot-reload triggers,
+# or audit logging.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Watch /var/spool/jobs for new files (e.g. job queue drop folder)
+  # Capture job processor output so we can log success/failure
+  pod job_queue = inotify_event->new("/var/spool/jobs");
+  res job := job_queue->on_create = process->execute_and_capture("/usr/local/bin/process-job.sh");
+  job_queue->on_create = log->write_info("job processed: exit={job->exit_code} {job->stdout}");
+
+  # Watch a config directory — capture reload output to confirm success
+  pod config_watch = inotify_event->new("/etc/myapp");
+  res reload := config_watch->on_modify = process->execute_and_capture("/usr/local/bin/reload-config.sh");
+  config_watch->on_modify = log->write_warning("config reloaded: exit={reload->exit_code} {reload->stderr}");
+
+  # Log deletions from a sensitive directory
+  pod audit = inotify_event->new("/var/data/sensitive");
+  audit->on_delete = log->write_warning("file deleted from sensitive directory");
+  audit->on_move   = log->write_warning("file moved in sensitive directory");
+
+modules:
+  inotify:
+    enabled: true
+    recursive: false
+  process:
+    enabled: true
+    default_shell: "/bin/sh"
+    timeout_seconds: 60
+  log:
+    enabled: true

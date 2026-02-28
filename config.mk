@@ -1,0 +1,129 @@
+# config.mk - Build configuration for libpodomation
+#
+# Copyright (C) 2026
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Project information
+PROJECT_NAME = podomation
+VERSION_MAJOR = 1
+VERSION_MINOR = 0
+VERSION_MICRO = 0
+VERSION = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
+
+# Compiler settings
+CC = gcc
+CSTD = -std=gnu89
+WARNINGS = -Wall -Wextra -Wno-unused-parameter -Wformat=2 -Wshadow
+CFLAGS_BASE = $(CSTD) $(WARNINGS) -fPIC
+
+# pkg-config dependencies
+PKG_DEPS = glib-2.0 gobject-2.0 gio-2.0 gio-unix-2.0 gmodule-2.0 libsoup-3.0 json-glib-1.0 libetpan yaml-0.1
+
+# Get flags from pkg-config
+PKG_CFLAGS := $(shell pkg-config --cflags $(PKG_DEPS))
+PKG_LIBS := $(shell pkg-config --libs $(PKG_DEPS))
+
+# yaml-glib (bundled under deps/yaml-glib, built as static lib)
+YAML_GLIB_DIR = deps/yaml-glib
+YAML_GLIB_STATIC = $(YAML_GLIB_DIR)/build/libyaml-glib.a
+YAML_GLIB_CFLAGS = -I$(YAML_GLIB_DIR)/src
+
+# crispy (bundled under deps/crispy, built as static lib)
+CRISPY_DIR = deps/crispy
+CRISPY_STATIC = $(CRISPY_DIR)/build/release/libcrispy.a
+CRISPY_CFLAGS = -I$(CRISPY_DIR)/src
+
+# mcp-glib (bundled under deps/mcp-glib, built as static lib)
+MCP_GLIB_DIR = deps/mcp-glib
+MCP_GLIB_STATIC = $(MCP_GLIB_DIR)/build/libmcp-glib-1.0.a
+MCP_GLIB_CFLAGS = -I$(MCP_GLIB_DIR)/src -I$(MCP_GLIB_DIR)/build
+
+# Build directories
+BUILDDIR := build
+OBJDIR_DEBUG := $(BUILDDIR)/debug/obj
+OBJDIR_RELEASE := $(BUILDDIR)/release/obj
+BINDIR_DEBUG := $(BUILDDIR)/debug
+BINDIR_RELEASE := $(BUILDDIR)/release
+
+# Build options (0 or 1)
+DEBUG ?= 0
+ASAN ?= 0
+UBSAN ?= 0
+
+# Select build directories based on DEBUG
+ifeq ($(DEBUG),1)
+    OBJDIR := $(OBJDIR_DEBUG)
+    OUTDIR := $(BINDIR_DEBUG)
+    BUILD_TYPE := debug
+    CFLAGS_OPT = -O0 -g3 -DDEBUG
+else
+    OBJDIR := $(OBJDIR_RELEASE)
+    OUTDIR := $(BINDIR_RELEASE)
+    BUILD_TYPE := release
+    CFLAGS_OPT = -O2 -DNDEBUG
+endif
+
+# Sanitizer flags
+ifeq ($(ASAN),1)
+    CFLAGS_SAN = -fsanitize=address -fno-omit-frame-pointer
+    LDFLAGS_SAN = -fsanitize=address -lasan
+endif
+
+ifeq ($(UBSAN),1)
+    CFLAGS_SAN += -fsanitize=undefined
+    LDFLAGS_SAN += -fsanitize=undefined
+endif
+
+# Source directories
+SRCDIR = src
+CLISRCDIR = clients/cli
+TESTDIR = tests
+
+# Installation paths
+PREFIX ?= /usr/local
+INCLUDEDIR ?= $(PREFIX)/include
+BINDIR ?= $(PREFIX)/bin
+DATADIR ?= $(PREFIX)/share/$(PROJECT_NAME)
+SYSCONFDIR ?= /etc/$(PROJECT_NAME)
+PKGCONFIGDIR = $(LIBDIR)/pkgconfig
+
+# Auto-detect lib64 vs lib
+LIBDIR_NAME := $(shell [ -d /usr/lib64 ] && echo lib64 || echo lib)
+LIBDIR ?= $(PREFIX)/$(LIBDIR_NAME)
+
+# Module installation directory
+MODULEDIR = $(LIBDIR)/$(PROJECT_NAME)/modules
+
+# Git version info (computed in Makefile, will be defined there)
+GIT_SHA ?= unknown
+
+# Combined flags
+CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(PKG_CFLAGS) \
+         $(YAML_GLIB_CFLAGS) $(CRISPY_CFLAGS) $(MCP_GLIB_CFLAGS) \
+         -DPOD_COMPILATION \
+         -DPOD_VERSION_MAJOR=$(VERSION_MAJOR) \
+         -DPOD_VERSION_MINOR=$(VERSION_MINOR) \
+         -DPOD_VERSION_MICRO=$(VERSION_MICRO) \
+         -DPOD_GIT_SHA=\"$(GIT_SHA)\" \
+         -DPOD_MODULEDIR=\"$(MODULEDIR)\" \
+         -DPOD_SYSCONFDIR=\"$(SYSCONFDIR)\" \
+         -DPOD_DATADIR=\"$(DATADIR)\" \
+         -DG_LOG_DOMAIN=\"Podomation\" \
+         -I$(SRCDIR) -I$(OUTDIR)
+
+LDFLAGS = $(LDFLAGS_SAN) $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(MCP_GLIB_STATIC) $(PKG_LIBS) -lm
+
+# Library names
+LIB_NAME = libpodomation-1.0
+LIB_SHARED = $(OUTDIR)/$(LIB_NAME).so.$(VERSION)
+LIB_SONAME = $(LIB_NAME).so.$(VERSION_MAJOR)
+LIB_STATIC = $(OUTDIR)/$(LIB_NAME).a
+
+# Binary name
+BIN_NAME = podomation
+BIN_TARGET = $(OUTDIR)/$(BIN_NAME)
+
+# Module build flags (for building loadable .so modules)
+MODULE_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(PKG_CFLAGS) \
+                -DPOD_COMPILATION -I$(SRCDIR) -I$(OUTDIR)
+MODULE_LDFLAGS = -shared $(PKG_LIBS)

@@ -1,0 +1,448 @@
+/*
+ * pod-webhook-module.c - Outbound webhook handler module
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ *
+ * Handles "Post" events by making an HTTP POST to a URL with the
+ * event_data serialised as a JSON body.  Uses libsoup-3.0 and
+ * json-glib for serialisation.
+ */
+
+#include <podomation.h>
+
+#include <libsoup/soup.h>
+#include <json-glib/json-glib.h>
+#include <string.h>
+
+#include "pod-webhook-module.h"
+
+/* ------------------------------------------------------------------ */
+/* PodWebhookModule instance                                          */
+/* ------------------------------------------------------------------ */
+
+struct _PodWebhookModule
+{
+    PodModule    parent_instance;
+
+    SoupSession *session;
+    guint        timeout_seconds;
+};
+
+/* Forward declaration for interface init */
+static void pod_webhook_module_event_handler_init(PodEventHandlerInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(PodWebhookModule, pod_webhook_module, POD_TYPE_MODULE,
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER,
+                          pod_webhook_module_event_handler_init))
+
+/* Supported handler names */
+static const gchar *const supported_handlers[] = {
+    "post",
+    NULL
+};
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_webhook_module_ensure_session(PodWebhookModule *self)
+{
+    if (self->session == NULL)
+    {
+        self->session = soup_session_new();
+        if (self->timeout_seconds > 0)
+        {
+            g_object_set(self->session,
+                         "timeout", self->timeout_seconds,
+                         NULL);
+        }
+    }
+}
+
+/*
+ * variant_to_json_node:
+ * @variant: a #GVariant to convert
+ *
+ * Recursively converts a GVariant into a JsonNode.
+ *
+ * Returns: (transfer full): a newly-created #JsonNode, or %NULL
+ */
+static JsonNode *
+variant_to_json_node(GVariant *variant)
+{
+    JsonNode *node;
+
+    if (variant == NULL)
+        return json_node_new(JSON_NODE_NULL);
+
+    if (g_variant_is_of_type(variant, G_VARIANT_TYPE_STRING))
+    {
+        node = json_node_new(JSON_NODE_VALUE);
+        json_node_set_string(node, g_variant_get_string(variant, NULL));
+        return node;
+    }
+    else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_INT32))
+    {
+        node = json_node_new(JSON_NODE_VALUE);
+        json_node_set_int(node, g_variant_get_int32(variant));
+        return node;
+    }
+    else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_INT64))
+    {
+        node = json_node_new(JSON_NODE_VALUE);
+        json_node_set_int(node, g_variant_get_int64(variant));
+        return node;
+    }
+    else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_DOUBLE))
+    {
+        node = json_node_new(JSON_NODE_VALUE);
+        json_node_set_double(node, g_variant_get_double(variant));
+        return node;
+    }
+    else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_BOOLEAN))
+    {
+        node = json_node_new(JSON_NODE_VALUE);
+        json_node_set_boolean(node, g_variant_get_boolean(variant));
+        return node;
+    }
+    else if (g_variant_is_of_type(variant, G_VARIANT_TYPE("a{sv}")))
+    {
+        JsonObject   *obj = json_object_new();
+        GVariantIter  iter;
+        const gchar  *key;
+        GVariant     *value;
+
+        node = json_node_new(JSON_NODE_OBJECT);
+
+        g_variant_iter_init(&iter, variant);
+        while (g_variant_iter_next(&iter, "{&sv}", &key, &value))
+        {
+            JsonNode *child = variant_to_json_node(value);
+            json_object_set_member(obj, key, child);
+            g_variant_unref(value);
+        }
+
+        json_node_take_object(node, obj);
+        return node;
+    }
+    else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_TUPLE) ||
+             g_variant_is_of_type(variant, G_VARIANT_TYPE("av")))
+    {
+        JsonArray *arr = json_array_new();
+        gsize      i, n;
+
+        node = json_node_new(JSON_NODE_ARRAY);
+        n = g_variant_n_children(variant);
+
+        for (i = 0; i < n; i++)
+        {
+            GVariant *child_variant = g_variant_get_child_value(variant, i);
+            JsonNode *child;
+
+            /* Unwrap the variant container for "av" type */
+            if (g_variant_is_of_type(child_variant, G_VARIANT_TYPE_VARIANT))
+            {
+                GVariant *inner = g_variant_get_variant(child_variant);
+                child = variant_to_json_node(inner);
+                g_variant_unref(inner);
+            }
+            else
+            {
+                child = variant_to_json_node(child_variant);
+            }
+
+            json_array_add_element(arr, child);
+            g_variant_unref(child_variant);
+        }
+
+        json_node_take_array(node, arr);
+        return node;
+    }
+
+    /* Fallback: convert to string representation */
+    {
+        gchar *printed = g_variant_print(variant, FALSE);
+        node = json_node_new(JSON_NODE_VALUE);
+        json_node_set_string(node, printed);
+        g_free(printed);
+        return node;
+    }
+}
+
+/*
+ * variant_to_json_string:
+ * @variant: a #GVariant to serialise
+ *
+ * Converts a GVariant to a JSON string using json-glib.
+ *
+ * Returns: (transfer full): a newly-allocated JSON string.
+ *   Free with g_free().
+ */
+static gchar *
+variant_to_json_string(GVariant *variant)
+{
+    JsonGenerator *generator;
+    JsonNode      *root;
+    gchar         *json_str;
+
+    root = variant_to_json_node(variant);
+
+    generator = json_generator_new();
+    json_generator_set_root(generator, root);
+    json_generator_set_pretty(generator, FALSE);
+
+    json_str = json_generator_to_data(generator, NULL);
+
+    g_object_unref(generator);
+    json_node_unref(root);
+
+    return json_str;
+}
+
+/* ------------------------------------------------------------------ */
+/* PodEventHandler interface                                          */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+pod_webhook_module_handle_event(PodEventHandler  *handler,
+                                const gchar      *event_name,
+                                GVariant         *event_data,
+                                GVariant         *params,
+                                GVariant        **result)
+{
+    PodWebhookModule *self = POD_WEBHOOK_MODULE(handler);
+    const gchar      *url  = NULL;
+    gchar            *json_body = NULL;
+    SoupMessage      *msg  = NULL;
+    GBytes           *request_body = NULL;
+    GBytes           *response_body = NULL;
+    GError           *error = NULL;
+
+    g_return_val_if_fail(event_name != NULL, FALSE);
+
+    if (g_strcmp0(event_name, "post") != 0)
+    {
+        g_warning("Webhook: unsupported event '%s'", event_name);
+        if (result != NULL)
+            *result = NULL;
+        return FALSE;
+    }
+
+    /* Extract URL from params */
+    if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
+    {
+        gsize n_children = g_variant_n_children(params);
+        if (n_children > 0)
+        {
+            GVariant *v0 = g_variant_get_child_value(params, 0);
+            if (g_variant_is_of_type(v0, G_VARIANT_TYPE_STRING))
+                url = g_variant_get_string(v0, NULL);
+            g_variant_unref(v0);
+        }
+    }
+    else if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE_STRING))
+    {
+        url = g_variant_get_string(params, NULL);
+    }
+
+    if (url == NULL)
+    {
+        g_warning("Webhook: post requires a URL parameter");
+        if (result != NULL)
+            *result = NULL;
+        return FALSE;
+    }
+
+    /* Serialise event_data to JSON */
+    if (event_data != NULL)
+    {
+        json_body = variant_to_json_string(event_data);
+    }
+    else
+    {
+        json_body = g_strdup("{}");
+    }
+
+    pod_webhook_module_ensure_session(self);
+
+    /* Create POST message */
+    msg = soup_message_new(SOUP_METHOD_POST, url);
+    if (msg == NULL)
+    {
+        g_warning("Webhook: invalid URL '%s'", url);
+        g_free(json_body);
+        if (result != NULL)
+            *result = NULL;
+        return FALSE;
+    }
+
+    request_body = g_bytes_new(json_body, strlen(json_body));
+    soup_message_set_request_body_from_bytes(msg,
+        "application/json", request_body);
+    g_bytes_unref(request_body);
+
+    /* Send the request synchronously */
+    response_body = soup_session_send_and_read(self->session, msg,
+                                               NULL, &error);
+
+    if (error != NULL)
+    {
+        g_warning("Webhook: POST to %s failed - %s", url, error->message);
+        g_error_free(error);
+        g_free(json_body);
+        g_object_unref(msg);
+        if (result != NULL)
+            *result = NULL;
+        return FALSE;
+    }
+
+    {
+        guint status_code = soup_message_get_status(msg);
+        g_message("Webhook: POST to %s -> %u", url, status_code);
+
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+            const gchar    *resp_text = "";
+            gsize           resp_len  = 0;
+
+            if (response_body != NULL)
+                resp_text = g_bytes_get_data(response_body, &resp_len);
+
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "status_code",
+                                  g_variant_new_uint32(status_code));
+            g_variant_builder_add(&rb, "{sv}", "url",
+                                  g_variant_new_string(url));
+            g_variant_builder_add(&rb, "{sv}", "response_body",
+                                  g_variant_new_string(
+                                      resp_text != NULL ? resp_text : ""));
+            *result = g_variant_builder_end(&rb);
+        }
+    }
+
+    if (response_body != NULL)
+        g_bytes_unref(response_body);
+    g_free(json_body);
+    g_object_unref(msg);
+
+    return TRUE;
+}
+
+static const gchar *const *
+pod_webhook_module_get_supported_handlers(PodEventHandler *handler)
+{
+    (void)handler;
+    return supported_handlers;
+}
+
+static void
+pod_webhook_module_event_handler_init(PodEventHandlerInterface *iface)
+{
+    iface->handle_event          = pod_webhook_module_handle_event;
+    iface->get_supported_handlers = pod_webhook_module_get_supported_handlers;
+}
+
+/* ------------------------------------------------------------------ */
+/* PodModule virtual method overrides                                 */
+/* ------------------------------------------------------------------ */
+
+static const gchar *
+pod_webhook_module_get_name(PodModule *module)
+{
+    (void)module;
+    return "webhook";
+}
+
+static const gchar *
+pod_webhook_module_get_description(PodModule *module)
+{
+    (void)module;
+    return "Outbound webhook handler posting event data as JSON via HTTP POST";
+}
+
+static gboolean
+pod_webhook_module_activate(PodModule *module)
+{
+    (void)module;
+    return TRUE;
+}
+
+static void
+pod_webhook_module_deactivate(PodModule *module)
+{
+    (void)module;
+}
+
+static void
+pod_webhook_module_configure(PodModule *module,
+                             gpointer   config)
+{
+    PodWebhookModule *self = POD_WEBHOOK_MODULE(module);
+    PodConfig        *cfg;
+    PodWebhookConfig *wh_config;
+
+    if (config == NULL)
+        return;
+
+    cfg       = POD_CONFIG(config);
+    wh_config = &cfg->modules.webhook;
+    self->timeout_seconds = wh_config->timeout_seconds;
+
+    /* Re-create session if already initialised so new timeout applies */
+    if (self->session != NULL)
+    {
+        g_object_unref(self->session);
+        self->session = NULL;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* GObject boilerplate                                                */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_webhook_module_dispose(GObject *object)
+{
+    PodWebhookModule *self = POD_WEBHOOK_MODULE(object);
+
+    g_clear_object(&self->session);
+
+    G_OBJECT_CLASS(pod_webhook_module_parent_class)->dispose(object);
+}
+
+static void
+pod_webhook_module_class_init(PodWebhookModuleClass *klass)
+{
+    GObjectClass   *object_class = G_OBJECT_CLASS(klass);
+    PodModuleClass *module_class = POD_MODULE_CLASS(klass);
+
+    object_class->dispose = pod_webhook_module_dispose;
+
+    module_class->get_name        = pod_webhook_module_get_name;
+    module_class->get_description = pod_webhook_module_get_description;
+    module_class->activate        = pod_webhook_module_activate;
+    module_class->deactivate      = pod_webhook_module_deactivate;
+    module_class->configure       = pod_webhook_module_configure;
+}
+
+static void
+pod_webhook_module_init(PodWebhookModule *self)
+{
+    self->session         = NULL;
+    self->timeout_seconds = 30;
+}
+
+/* ------------------------------------------------------------------ */
+/* Module entry point                                                 */
+/* ------------------------------------------------------------------ */
+
+G_MODULE_EXPORT GType
+pod_module_register(void)
+{
+    return POD_TYPE_WEBHOOK_MODULE;
+}

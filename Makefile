@@ -1,224 +1,243 @@
-#  ____           _                       _   _             
-# |  _ \ ___   __| | ___  _ __ ___   __ _| |_(_) ___  _ __
-# | |_) / _ \ / _` |/ _ \| '_ ` _ \ / _` | __| |/ _ \| '_ \
-# |  __/ (_) | (_| | (_) | | | | | | (_| | |_| | (_) | | | |
-# |_|   \___/ \__,_|\___/|_| |_| |_|\__,_|\__|_|\___/|_| |_|
-
-# Modular Event-Based Handler In C.
-# Copyright (C) 2019 Zach Podbielniak
-
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as
-# published by the Free Software Foundation, either version 3 of the
-# License, or (at your option) any later version.
-
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-
-# You should have received a copy of the GNU Affero General Public License # along with this program.  If not, see <https://www.gnu.org/licenses/>. # along with this program.  If not, see <https://www.gnu.org/licenses/>. 
-
-
-CC = gcc
-STD = -std=gnu89
-WARNINGS = -Wall -Wextra -Wno-format-truncation -Wno-format-overflow
-WARNINGS += -Wno-cast-function-type
-DEFINES = -D _DEFAULT_SOURCE
-DEFINES = -D _GNU_SOURCE
-
-DEFINES_D = $(DEFINES)
-DEFINES_D += -D __DEBUG__
-
-OPTIMIZE = -O3 -funroll-loops -fstrict-aliasing
-OPTIMIZE += -fstack-protector-strong
-MARCH = -march=native
-MTUNE = -mtune=native
-
-CC_FLAGS = $(STD)
-CC_FLAGS += $(WARNINGS)
-CC_FLAGS += $(DEFINES)
-CC_FLAGS += $(OPTIMIZE)
-CC_FLAGS += $(MARCH)
-CC_FLAGS += $(MTUNE)
-
-CC_FLAGS_D = $(STD)
-CC_FLAGS_D += $(WARNINGS)
-CC_FLAGS_D += $(DEFINES_D)
-
-CC_FLAGS_T = $(CC_FLAGS_D)
-CC_FLAGS_T += -Wno-unused-variable
-
-
-FILES = ArgParser.o ConfigParser.o Pod.o State.o
-
-
-
-FILES_D = ArgParser_d.o ConfigParser_d.o Pod_d.o State_d.o
-
-
-FILES_M = timer_event powerstatus_event process_event public_ip_event
-FILES_M += clock_event podmq_event http_event inotify_event
-FILES_M += print_mod process_mod processoutput_mod network_mod log_mod
-FILES_M += smtp_mod mpd_mod weather_mod dailyword_mod podmq_mod speak_mod
-FILES_M += system_mod httpresponse_mod inotifyresponse_mod
-
-CC_FLAGS_M = -g -lpodnet_d -lpodomation_d
-
-
-all: libpodomation.so 
-
-debug: libpodomation_d.so 
-
-
-
-dir:
-	mkdir -p bin/
-
-dir_mod:
-	mkdir -p Modules/
-
-clean: dir dir_mod
-	rm -rf bin
-	rm -rf Modules
-
-install:
-	cp bin/libpodomation.so /usr/lib/
-
-install_debug: 
-	cp bin/libpodomation_d.so /usr/lib/
-
-install_headers:
-	rm -rf /usr/include/Podomation/
-	mkdir -p /usr/include/Podomation
-	find . -type f -name "*.h" -exec install -D {} /usr/include/Podomation/{} \;
-	mv /usr/include/Podomation/Src/* /usr/include/Podomation/
-	rm -rf /usr/include/Podomation/Src
-
-install_deps:
-	pacman -S --noconfirm libmpdclient
-
-
-
-server: dir
-	$(CC) -o bin/podomation Src/Main.c -lpodomation -lpodnet $(CC_FLAGS)
-
-server_debug: dir
-	$(CC) -g -o bin/podomation_d Src/Main.c -lpodomation_d -lpodnet_d $(CC_FLAGS_D)
-
-
-
-libpodomation.so: dir $(FILES)
-	$(CC) -shared -fPIC -s -o bin/libpodomation.so bin/*.o -pthread -lpodnet $(CC_FLAGS)
-	rm bin/*.o
-
-libpodomation_d.so: dir $(FILES_D)
-	$(CC) -g -shared -fPIC -o bin/libpodomation_d.so bin/*_d.o -pthread -lpodnet_d $(CC_FLAGS_D)
-	rm bin/*.o
-
-
-modules: dir_mod $(FILES_M)
-
-
-# EVENT MODULES
-clock_event:
-	$(CC) -shared -fPIC Src/Modules/ClockEvent.c -o Modules/ClockEvent $(CC_FLAGS_M)
-
-timer_event:
-	$(CC) -shared -fPIC Src/Modules/TimerEvent.c -o Modules/TimerEvent $(CC_FLAGS_M)
-
-powerstatus_event:
-	$(CC) -shared -fPIC Src/Modules/PowerStatusEvent.c -o Modules/PowerStatusEvent $(CC_FLAGS_M)
-
-process_event:
-	$(CC) -shared -fPIC Src/Modules/ProcessEvent.c -o Modules/ProcessEvent $(CC_FLAGS_M)
-
-public_ip_event:
-	$(CC) -shared -fPIC Src/Modules/PublicIpEvent.c -o Modules/PublicIpEvent $(CC_FLAGS_M)
-
-podmq_event: 
-	$(CC) -shared -fPIC Src/Modules/PodMQEvent.c -o Modules/PodMQEvent -lpodmq_d $(CC_FLAGS_M)
-
-http_event:
-	$(CC) -shared -fPIC Src/Modules/HttpEvent.c -o Modules/HttpEvent -lcrock_d $(CC_FLAGS_M)
-
-inotify_event:
-	$(CC) -shared -fPIC Src/Modules/InotifyEvent.c -o Modules/InotifyEvent $(CC_FLAGS_M)
-
-
-# MODULES
-
-print_mod: 
-	$(CC) -shared -fPIC Src/Modules/Print.c -o Modules/Print $(CC_FLAGS_M)
-
-process_mod: 
-	$(CC) -shared -fPIC Src/Modules/Process.c -o Modules/Process $(CC_FLAGS_M)
-
-processoutput_mod:
-	$(CC) -shared -fPIC Src/Modules/ProcessOutput.c -o Modules/ProcessOutput $(CC_FLAGS_M)
-
-network_mod: 
-	$(CC) -shared -fPIC Src/Modules/Network.c -o Modules/Network $(CC_FLAGS_M)
-
-log_mod: 
-	$(CC) -shared -fPIC Src/Modules/Log.c -o Modules/Log $(CC_FLAGS_M)
-
-smtp_mod:
-	$(CC) -shared -fPIC Src/Modules/Smtp.c -o Modules/Smtp $(CC_FLAGS_M)
-
-mpd_mod:
-	$(CC) -shared -fPIC Src/Modules/Mpd.c -o Modules/Mpd $(CC_FLAGS_M) -lmpdclient
-
-weather_mod:
-	$(CC) -shared -fPIC Src/Modules/Weather.c -o Modules/Weather $(CC_FLAGS_M)
-
-dailyword_mod:
-	$(CC) -shared -fPIC Src/Modules/DailyWord.c -o Modules/DailyWord $(CC_FLAGS_M)
-
-podmq_mod:
-	$(CC) -shared -fPIC Src/Modules/PodMQ.c -o Modules/PodMQ $(CC_FLAGS_M)
-
-gpio_mod:
-	$(CC) -shared -fPIC Src/Modules/Gpio.c -o Modules/Gpio $(CC_FLAGS_M)
-
-speak_mod:
-	$(CC) -shared -fPIC Src/Modules/Speak.c -o Modules/Speak $(CC_FLAGS_M)
-
-system_mod:
-	$(CC) -shared -fPIC Src/Modules/System.c -o Modules/System $(CC_FLAGS_M)
-
-httpresponse_mod:
-	$(CC) -shared -fPIC Src/Modules/HttpResponse.c -o Modules/HttpResponse -lcrock_d $(CC_FLAGS_M)
-
-inotifyresponse_mod:
-	$(CC) -shared -fPIC Src/Modules/InotifyResponse.c -o Modules/InotifyResponse -lpodmq_d $(CC_FLAGS_M)
-
-
-# Components
-
-ArgParser.o:
-	$(CC) -fPIC -c -o bin/ArgParser.o Src/Config/ArgParser.c -lpodnet $(CC_FLAGS)
-
-ArgParser_d.o:
-	$(CC) -g -fPIC -c -o bin/ArgParser_d.o Src/Config/ArgParser.c -lpodnet_d $(CC_FLAGS_D)
-
-
-ConfigParser.o:
-	$(CC) -fPIC -c -o bin/ConfigParser.o Src/Config/ConfigParser.c -lpodnet $(CC_FLAGS)
-
-ConfigParser_d.o:
-	$(CC) -g -fPIC -c -o bin/ConfigParser_d.o Src/Config/ConfigParser.c -lpodnet_d $(CC_FLAGS_D)
-
-
-Pod.o:
-	$(CC) -fPIC -c -o bin/Pod.o Src/Pod/Pod.c -lpodnet $(CC_FLAGS)
-
-Pod_d.o:
-	$(CC) -g -fPIC -c -o bin/Pod_d.o Src/Pod/Pod.c -lpodnet_d $(CC_FLAGS_D)
-
-
-State.o:
-	$(CC) -fPIC -c -o bin/State.o Src/State/State.c -lpodnet $(CC_FLAGS)
-
-State_d.o:
-	$(CC) -g -fPIC -c -o bin/State_d.o Src/State/State.c -lpodnet_d $(CC_FLAGS_D)
+# Makefile - Main build file for libpodomation
+#
+# Copyright (C) 2026
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage:
+#   make                 - Release build to build/release/
+#   make DEBUG=1         - Debug build to build/debug/
+#   make test            - Run tests
+#   make install         - Install to PREFIX
+#   make help            - Show all targets
+
+# When clean and build targets appear together (e.g. make clean all -j),
+# serialize them via sub-make so clean finishes before the build starts.
+ifneq ($(filter clean clean-all distclean,$(MAKECMDGOALS)),)
+ifneq ($(filter-out clean clean-all distclean,$(MAKECMDGOALS)),)
+
+.PHONY: $(MAKECMDGOALS) __serialize
+$(MAKECMDGOALS): __serialize ;
+__serialize:
+	$(MAKE) --no-print-directory $(filter clean clean-all distclean,$(MAKECMDGOALS))
+	$(MAKE) --no-print-directory $(filter-out clean clean-all distclean,$(MAKECMDGOALS))
+
+__MIXED := 1
+endif
+endif
+
+ifndef __MIXED
+
+# Capture git commit SHA for version info; append -UNSTAGED if working tree is dirty
+GIT_SHA_BASE := $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo "unknown")
+GIT_DIRTY    := $(shell git diff --quiet && git diff --cached --quiet || echo "-UNSTAGED")
+GIT_SHA      := $(GIT_SHA_BASE)$(GIT_DIRTY)
+
+include config.mk
+
+# Library source files (find all .c in src/ recursively)
+LIB_SOURCES := $(shell find $(SRCDIR) -name '*.c' -type f 2>/dev/null)
+
+# Object files
+LIB_OBJECTS = $(patsubst $(SRCDIR)/%.c,$(OBJDIR)/%.o,$(LIB_SOURCES))
+
+# Public headers (all .h files to install)
+PUBLIC_HEADERS := $(shell find $(SRCDIR) -name '*.h' -type f 2>/dev/null)
+
+# Test files
+TEST_SOURCES = $(wildcard $(TESTDIR)/test-*.c)
+TEST_BINARIES = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(TEST_SOURCES))
+
+# Include common rules
+include rules.mk
+
+# Default target
+.PHONY: all
+all: deps version shared static binary modules
+
+# Build bundled dependencies
+# Force DEBUG=0 for deps so they always build to build/release/ regardless
+# of the top-level DEBUG setting.
+.PHONY: deps
+deps: $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(MCP_GLIB_STATIC)
+
+$(YAML_GLIB_STATIC):
+	@echo "Building yaml-glib..."
+	@mkdir -p $(YAML_GLIB_DIR)/build
+	$(MAKE) -C $(YAML_GLIB_DIR) lib-static DEBUG=0
+
+$(CRISPY_STATIC):
+	@echo "Building crispy..."
+	$(MAKE) -C $(CRISPY_DIR) lib DEBUG=0
+
+$(MCP_GLIB_STATIC):
+	@echo "Building mcp-glib..."
+	$(MAKE) -C $(MCP_GLIB_DIR) DEBUG=0
+
+# Generate pod-version.h from template
+.PHONY: version
+version: $(OUTDIR)/pod-version.h
+
+$(OUTDIR)/pod-version.h: $(SRCDIR)/pod-version.h.in | $(OUTDIR)
+	@echo "Generating pod-version.h..."
+	@sed -e 's/@VERSION_MAJOR@/$(VERSION_MAJOR)/g' \
+	     -e 's/@VERSION_MINOR@/$(VERSION_MINOR)/g' \
+	     -e 's/@VERSION_MICRO@/$(VERSION_MICRO)/g' \
+	     $< > $@
+
+# Embed data/default-config.yaml into a generated C header at build time.
+# The awk script escapes backslashes and double-quotes, then wraps each line
+# in a C string literal so the CLI can #include it directly.
+DEFAULT_CONFIG_SRC = data/default-config.yaml
+DEFAULT_CONFIG_H   = $(OUTDIR)/pod-default-config.h
+
+.PHONY: default-config
+default-config: $(DEFAULT_CONFIG_H)
+
+$(DEFAULT_CONFIG_H): $(DEFAULT_CONFIG_SRC) | $(OUTDIR)
+	@echo "Generating $(notdir $@) from $(DEFAULT_CONFIG_SRC)..."
+	@printf 'static const gchar default_config_yaml[] =\n' > $@
+	@awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); printf "    \"%s\\n\"\n", $$0 }' $< >> $@
+	@printf '    ;\n' >> $@
+
+# Shared library
+.PHONY: shared
+shared: $(LIB_SHARED)
+
+$(LIB_SHARED): $(LIB_OBJECTS) | $(OUTDIR)
+	@echo "Linking shared library..."
+	$(CC) -shared -Wl,-soname,$(LIB_SONAME) -o $@ $(LIB_OBJECTS) $(LDFLAGS)
+	@cd $(OUTDIR) && ln -sf $(notdir $(LIB_SHARED)) $(LIB_SONAME) 2>/dev/null || true
+	@cd $(OUTDIR) && ln -sf $(LIB_SONAME) $(LIB_NAME).so 2>/dev/null || true
+
+# Static library
+.PHONY: static
+static: $(LIB_STATIC)
+
+$(LIB_STATIC): $(LIB_OBJECTS) | $(OUTDIR)
+	@echo "Creating static library..."
+	$(AR) rcs $@ $(LIB_OBJECTS)
+
+# CLI binary
+.PHONY: binary
+binary: $(BIN_TARGET)
+
+CLI_SOURCES = $(wildcard $(CLISRCDIR)/*.c)
+
+$(BIN_TARGET): $(CLI_SOURCES) $(LIB_STATIC) $(DEFAULT_CONFIG_H) | $(OUTDIR)
+	@echo "Building CLI binary..."
+	$(CC) $(CFLAGS) -I$(SRCDIR) $(CLI_SOURCES) -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS)
+
+# Ensure pod-version.h and deps exist before compiling
+$(LIB_OBJECTS): $(OUTDIR)/pod-version.h $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(MCP_GLIB_STATIC)
+
+# Modules (build loadable .so modules from modules/*)
+.PHONY: modules
+modules: $(LIB_STATIC)
+	@mkdir -p $(OUTDIR)/modules
+	@for dir in modules/*/; do \
+		if [ -f "$$dir/Makefile" ]; then \
+			name=$$(basename $$dir); \
+			echo "Building module: $$name..."; \
+			$(MAKE) -C $$dir \
+				OUTDIR=$(CURDIR)/$(OUTDIR)/modules \
+				LIB_STATIC=$(CURDIR)/$(LIB_STATIC) \
+				MODULE_CFLAGS="$(CFLAGS_BASE) $(CFLAGS_OPT) $(PKG_CFLAGS) -DPOD_COMPILATION -I$(CURDIR)/$(SRCDIR) -I$(CURDIR)/$(OUTDIR)" \
+				MODULE_LDFLAGS="$(MODULE_LDFLAGS)" \
+				SRCDIR=$(CURDIR)/$(SRCDIR) \
+				|| exit 1; \
+		fi; \
+	done
+	@echo "Modules built in $(OUTDIR)/modules/"
+
+# pkg-config file
+$(PROJECT_NAME)-1.0.pc: $(PROJECT_NAME)-1.0.pc.in
+	@echo "Generating pkg-config file..."
+	@sed -e 's|@PREFIX@|$(PREFIX)|g' \
+	     -e 's|@LIBDIR@|$(LIBDIR)|g' \
+	     -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|g' \
+	     -e 's|@VERSION@|$(VERSION)|g' \
+	     $< > $@
+
+# Tests
+.PHONY: test
+test: $(TEST_BINARIES)
+	@echo "Running tests..."
+	@for test in $(TEST_BINARIES); do \
+		echo "Running $$test..."; \
+		$$test || exit 1; \
+	done
+	@echo "All tests passed!"
+
+.PHONY: test-verbose
+test-verbose: $(TEST_BINARIES)
+	@echo "Running tests (verbose)..."
+	@for test in $(TEST_BINARIES); do \
+		echo "Running $$test..."; \
+		G_TEST_VERBOSE=1 $$test || exit 1; \
+	done
+	@echo "All tests passed!"
+
+# Installation
+.PHONY: install
+install: all $(PROJECT_NAME)-1.0.pc
+	@echo "Installing to $(PREFIX)..."
+	install -d $(DESTDIR)$(LIBDIR)
+	install -d $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
+	install -d $(DESTDIR)$(PKGCONFIGDIR)
+	install -d $(DESTDIR)$(BINDIR)
+	install -d $(DESTDIR)$(MODULEDIR)
+	@# Install library files
+	install -m 644 $(LIB_SHARED) $(DESTDIR)$(LIBDIR)/
+	install -m 644 $(LIB_STATIC) $(DESTDIR)$(LIBDIR)/
+	cd $(DESTDIR)$(LIBDIR) && ln -sf $(notdir $(LIB_SHARED)) $(LIB_SONAME)
+	cd $(DESTDIR)$(LIBDIR) && ln -sf $(LIB_SONAME) $(LIB_NAME).so
+	@# Install binary
+	install -m 755 $(BIN_TARGET) $(DESTDIR)$(BINDIR)/
+	@# Install headers (mirror src/ directory structure)
+	@for hdr in $(PUBLIC_HEADERS); do \
+		rel=$${hdr#$(SRCDIR)/}; \
+		dir=$$(dirname $$rel); \
+		install -d $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0/$$dir; \
+		install -m 644 $$hdr $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0/$$dir/; \
+	done
+	@# Install generated version header
+	install -m 644 $(OUTDIR)/pod-version.h $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0/
+	@# Install pkg-config file
+	install -m 644 $(PROJECT_NAME)-1.0.pc $(DESTDIR)$(PKGCONFIGDIR)/
+	@# Install default modules
+	@if [ -d "$(OUTDIR)/modules" ] && ls $(OUTDIR)/modules/*.so >/dev/null 2>&1; then \
+		install -m 755 $(OUTDIR)/modules/*.so $(DESTDIR)$(MODULEDIR)/; \
+	fi
+	@echo "Installation complete!"
+
+.PHONY: uninstall
+uninstall:
+	@echo "Uninstalling from $(PREFIX)..."
+	rm -f $(DESTDIR)$(LIBDIR)/$(LIB_NAME).so*
+	rm -f $(DESTDIR)$(LIBDIR)/$(LIB_NAME).a
+	rm -rf $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
+	rm -f $(DESTDIR)$(PKGCONFIGDIR)/$(PROJECT_NAME)-1.0.pc
+	rm -f $(DESTDIR)$(BINDIR)/$(BIN_NAME)
+	rm -rf $(DESTDIR)$(MODULEDIR)
+	@echo "Uninstallation complete!"
+
+# Print variables (for debugging)
+.PHONY: vars
+vars:
+	@echo "PROJECT_NAME  = $(PROJECT_NAME)"
+	@echo "VERSION       = $(VERSION)"
+	@echo "BUILD_TYPE    = $(BUILD_TYPE)"
+	@echo "CC            = $(CC)"
+	@echo "CFLAGS        = $(CFLAGS)"
+	@echo "LDFLAGS       = $(LDFLAGS)"
+	@echo "OUTDIR        = $(OUTDIR)"
+	@echo "OBJDIR        = $(OBJDIR)"
+	@echo "PREFIX        = $(PREFIX)"
+	@echo "LIBDIR        = $(LIBDIR)"
+	@echo "MODULEDIR     = $(MODULEDIR)"
+	@echo "LIB_SOURCES   = $(LIB_SOURCES)"
+	@echo "LIB_OBJECTS   = $(LIB_OBJECTS)"
+	@echo "TEST_SOURCES  = $(TEST_SOURCES)"
+	@echo "TEST_BINARIES = $(TEST_BINARIES)"
+
+endif # ifndef __MIXED

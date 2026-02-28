@@ -1,3 +1,0 @@
-#!/usr/bin/bash
-server="https://gotify.podbielniak.com/message?token=$1"
-curl -4 POST "$server" -F "title=$2" -F "message=$3" > /dev/null 2>&1

@@ -1,6 +1,0 @@
-HashTableSize = 8192;
-
-POD timer = TimerEvent:New(1000);
-
-timer->OnTick = Print:StringLine(Hello);
-

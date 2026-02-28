@@ -1,0 +1,340 @@
+/*
+ * pod-system-module.c - System commands handler module
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ *
+ * Handles "Hostname" (get hostname), "Uptime" (get uptime), and
+ * "Execute" (run a shell command via GSubprocess) events.
+ */
+
+#include <podomation.h>
+
+#include <gio/gio.h>
+#include <string.h>
+
+#include "pod-system-module.h"
+
+/* ------------------------------------------------------------------ */
+/* PodSystemModule instance                                           */
+/* ------------------------------------------------------------------ */
+
+struct _PodSystemModule
+{
+    PodModule parent_instance;
+};
+
+/* Supported handler names */
+static const gchar *const supported_handlers[] = {
+    "hostname",
+    "uptime",
+    "execute",
+    NULL
+};
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * read_uptime:
+ *
+ * Reads /proc/uptime and returns the uptime in seconds as a
+ * newly-allocated string, or %NULL on failure.
+ */
+static gchar *
+read_uptime(void)
+{
+    gchar    *contents = NULL;
+    gsize     length   = 0;
+    GError   *error    = NULL;
+    gdouble   uptime_secs;
+    guint     days, hours, minutes, seconds;
+
+    if (!g_file_get_contents("/proc/uptime", &contents, &length, &error))
+    {
+        g_warning("System: failed to read /proc/uptime - %s",
+                  error->message);
+        g_error_free(error);
+        return NULL;
+    }
+
+    uptime_secs = g_ascii_strtod(contents, NULL);
+    g_free(contents);
+
+    seconds = (guint)uptime_secs;
+    days    = seconds / 86400;
+    seconds %= 86400;
+    hours   = seconds / 3600;
+    seconds %= 3600;
+    minutes = seconds / 60;
+    seconds %= 60;
+
+    return g_strdup_printf("%ud %uh %um %us", days, hours, minutes, seconds);
+}
+
+/*
+ * execute_command:
+ * @command: shell command string to execute
+ * @output: (out) (optional) (transfer full): return location for stdout
+ *
+ * Runs a shell command via GSubprocess and captures stdout.
+ *
+ * Returns: %TRUE on success
+ */
+static gboolean
+execute_command(const gchar  *command,
+                gchar       **output)
+{
+    GSubprocess *subprocess = NULL;
+    GError      *error      = NULL;
+    gchar       *stdout_buf = NULL;
+    gboolean     success    = FALSE;
+
+    subprocess = g_subprocess_new(
+        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE,
+        &error,
+        "/bin/sh", "-c", command, NULL);
+
+    if (subprocess == NULL)
+    {
+        g_warning("System: failed to spawn command '%s' - %s",
+                  command, error->message);
+        g_error_free(error);
+        return FALSE;
+    }
+
+    if (!g_subprocess_communicate_utf8(subprocess, NULL, NULL,
+                                       &stdout_buf, NULL, &error))
+    {
+        g_warning("System: failed to read output of '%s' - %s",
+                  command, error->message);
+        g_error_free(error);
+        g_object_unref(subprocess);
+        return FALSE;
+    }
+
+    if (g_subprocess_get_successful(subprocess))
+    {
+        success = TRUE;
+    }
+    else
+    {
+        g_warning("System: command '%s' exited with non-zero status",
+                  command);
+        /* Still return stdout even on non-zero exit */
+        success = TRUE;
+    }
+
+    if (output != NULL)
+        *output = stdout_buf;
+    else
+        g_free(stdout_buf);
+
+    g_object_unref(subprocess);
+    return success;
+}
+
+/* ------------------------------------------------------------------ */
+/* PodEventHandler interface                                          */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+pod_system_module_handle_event(PodEventHandler  *handler,
+                               const gchar      *event_name,
+                               GVariant         *event_data,
+                               GVariant         *params,
+                               GVariant        **result)
+{
+    (void)handler;
+    (void)event_data;
+
+    g_return_val_if_fail(event_name != NULL, FALSE);
+
+    if (g_strcmp0(event_name, "hostname") == 0)
+    {
+        const gchar *hostname = g_get_host_name();
+
+        g_message("System: hostname is '%s'", hostname);
+
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "hostname",
+                                  g_variant_new_string(hostname));
+            *result = g_variant_builder_end(&rb);
+        }
+
+        return TRUE;
+    }
+    else if (g_strcmp0(event_name, "uptime") == 0)
+    {
+        gchar *uptime = read_uptime();
+
+        if (uptime == NULL)
+        {
+            if (result != NULL)
+                *result = NULL;
+            return FALSE;
+        }
+
+        g_message("System: uptime is %s", uptime);
+
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "uptime",
+                                  g_variant_new_string(uptime));
+            *result = g_variant_builder_end(&rb);
+        }
+
+        g_free(uptime);
+        return TRUE;
+    }
+    else if (g_strcmp0(event_name, "execute") == 0)
+    {
+        const gchar *command = NULL;
+        gchar       *output  = NULL;
+
+        /* Extract command from params */
+        if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
+        {
+            gsize n_children = g_variant_n_children(params);
+            if (n_children > 0)
+            {
+                GVariant *v0 = g_variant_get_child_value(params, 0);
+                if (g_variant_is_of_type(v0, G_VARIANT_TYPE_STRING))
+                    command = g_variant_get_string(v0, NULL);
+                g_variant_unref(v0);
+            }
+        }
+        else if (params != NULL &&
+                 g_variant_is_of_type(params, G_VARIANT_TYPE_STRING))
+        {
+            command = g_variant_get_string(params, NULL);
+        }
+
+        if (command == NULL)
+        {
+            g_warning("System: Execute requires a command parameter");
+            if (result != NULL)
+                *result = NULL;
+            return FALSE;
+        }
+
+        if (!execute_command(command, &output))
+        {
+            if (result != NULL)
+                *result = NULL;
+            return FALSE;
+        }
+
+        g_message("System: executed '%s'", command);
+
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "stdout",
+                                  g_variant_new_string(output != NULL ? output : ""));
+            g_variant_builder_add(&rb, "{sv}", "command",
+                                  g_variant_new_string(command));
+            *result = g_variant_builder_end(&rb);
+        }
+
+        g_free(output);
+        return TRUE;
+    }
+
+    g_warning("System: unsupported event '%s'", event_name);
+    if (result != NULL)
+        *result = NULL;
+    return FALSE;
+}
+
+static const gchar *const *
+pod_system_module_get_supported_handlers(PodEventHandler *handler)
+{
+    (void)handler;
+    return supported_handlers;
+}
+
+static void
+pod_system_module_event_handler_init(PodEventHandlerInterface *iface)
+{
+    iface->handle_event          = pod_system_module_handle_event;
+    iface->get_supported_handlers = pod_system_module_get_supported_handlers;
+}
+
+/* ------------------------------------------------------------------ */
+/* PodModule virtual method overrides                                 */
+/* ------------------------------------------------------------------ */
+
+static const gchar *
+pod_system_module_get_name(PodModule *module)
+{
+    (void)module;
+    return "system";
+}
+
+static const gchar *
+pod_system_module_get_description(PodModule *module)
+{
+    (void)module;
+    return "System commands handler for hostname, uptime, and shell execution";
+}
+
+static gboolean
+pod_system_module_activate(PodModule *module)
+{
+    (void)module;
+    return TRUE;
+}
+
+static void
+pod_system_module_deactivate(PodModule *module)
+{
+    (void)module;
+}
+
+/* ------------------------------------------------------------------ */
+/* GObject boilerplate                                                */
+/* ------------------------------------------------------------------ */
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(PodSystemModule, pod_system_module, POD_TYPE_MODULE,
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER,
+                          pod_system_module_event_handler_init))
+
+static void
+pod_system_module_class_init(PodSystemModuleClass *klass)
+{
+    PodModuleClass *module_class = POD_MODULE_CLASS(klass);
+
+    module_class->get_name        = pod_system_module_get_name;
+    module_class->get_description = pod_system_module_get_description;
+    module_class->activate        = pod_system_module_activate;
+    module_class->deactivate      = pod_system_module_deactivate;
+}
+
+static void
+pod_system_module_init(PodSystemModule *self)
+{
+    (void)self;
+}
+
+/* ------------------------------------------------------------------ */
+/* Module entry point                                                 */
+/* ------------------------------------------------------------------ */
+
+G_MODULE_EXPORT GType
+pod_module_register(void)
+{
+    return POD_TYPE_SYSTEM_MODULE;
+}
