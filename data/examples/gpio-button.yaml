@@ -14,16 +14,16 @@ module_paths:
 pods: |
   # Monitor button on GPIO 17, log confirmed pin state after each set
   pod button = gpio->new(17);
-  res led_on  := button->on_high = gpio->set_high(27);
-  button->on_high = log->write_info("button pressed — pin {led_on->pin} is {led_on->state}");
+  res led_on  := button->on_high => gpio->set_high(27);
+  button->on_high => log->write_info("button pressed — pin {led_on->pin} is {led_on->state}");
   res led_off := button->on_low  = gpio->set_low(27);
   button->on_low  = log->write_info("button released — pin {led_off->pin} is {led_off->state}");
 
   # Blink LED on GPIO 27 at startup to confirm wiring (1 second pulse)
   # Capture toggle result so we can log which state it landed on
   pod startup_blink = timer_event->new(1000);
-  res blink := startup_blink->on_tick = gpio->toggle(27);
-  startup_blink->on_tick = log->write_debug("blink: pin {blink->pin} -> {blink->state}");
+  res blink := startup_blink->on_tick => gpio->toggle(27);
+  startup_blink->on_tick => log->write_debug("blink: pin {blink->pin} -> {blink->state}");
 
 modules:
   gpio:

@@ -1,31 +1,46 @@
-# file-watcher.yaml - React to filesystem changes with inotify
+# file-watcher.yaml - React to filesystem changes with conditional handling
 #
-# Watches a directory and runs scripts when files are created,
-# modified, or deleted. Useful for deploy hooks, hot-reload triggers,
-# or audit logging.
+# Watches directories and runs scripts when files are created or modified.
+# Uses conditionals to branch on exit code: success path vs. failure path.
+# Failed jobs trigger an email alert; successful ones log a note.
+#
+# Demonstrates:
+#   - DSL if/else conditionals on captured process exit codes
+#   - interpolation_strict: abort the chain on {result->prop} typos
+#   - handler_timeout_seconds: scripts won't stall the engine forever
 
 engine:
   log_level: info
   graceful_shutdown_timeout: 5
+  interpolation_strict: true     # Abort chain on missing result refs
+  handler_timeout_seconds: 90    # Scripts have up to 90s before timeout
 
 module_paths:
   - /usr/lib64/podomation/modules
 
 pods: |
-  # Watch /var/spool/jobs for new files (e.g. job queue drop folder)
-  # Capture job processor output so we can log success/failure
+  # Job queue: process new files, alert ops on failure
   pod job_queue = inotify_event->new("/var/spool/jobs");
-  res job := job_queue->on_create = process->execute_and_capture("/usr/local/bin/process-job.sh");
-  job_queue->on_create = log->write_info("job processed: exit={job->exit_code} {job->stdout}");
+  res job := job_queue->on_create => process->execute_and_capture("/usr/local/bin/process-job.sh");
+  if job->exit_code == "0" {
+    job_queue->on_create => log->write_info("job ok: {job->stdout}");
+  } else {
+    job_queue->on_create => email->send("ops@example.com", "alerts@example.com", "Job failed", "exit={job->exit_code}\n{job->stderr}");
+    job_queue->on_create => log->write_warning("job failed exit={job->exit_code}: {job->stderr}");
+  }
 
-  # Watch a config directory — capture reload output to confirm success
+  # Config reload: confirm success, warn loudly on failure
   pod config_watch = inotify_event->new("/etc/myapp");
-  res reload := config_watch->on_modify = process->execute_and_capture("/usr/local/bin/reload-config.sh");
-  config_watch->on_modify = log->write_warning("config reloaded: exit={reload->exit_code} {reload->stderr}");
+  res reload := config_watch->on_modify => process->execute_and_capture("/usr/local/bin/reload-config.sh");
+  if reload->exit_code == "0" {
+    config_watch->on_modify => log->write_info("config reloaded: {reload->stdout}");
+  } else {
+    config_watch->on_modify => log->write_warning("config reload FAILED exit={reload->exit_code}: {reload->stderr}");
+  }
 
-  # Log deletions from a sensitive directory
+  # Audit log: deletions and moves from sensitive directories
   pod audit = inotify_event->new("/var/data/sensitive");
-  audit->on_delete = log->write_warning("file deleted from sensitive directory");
+  audit->on_delete => log->write_warning("file deleted from sensitive directory");
   audit->on_move   = log->write_warning("file moved in sensitive directory");
 
 modules:
@@ -36,5 +51,12 @@ modules:
     enabled: true
     default_shell: "/bin/sh"
     timeout_seconds: 60
+  email:
+    enabled: true
+    smtp_server: "smtp.example.com"
+    smtp_port: 587
+    smtp_protocol: "starttls"
+    smtp_user: "alerts@example.com"
+    smtp_pass: "your-password-here"
   log:
     enabled: true

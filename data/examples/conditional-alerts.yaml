@@ -1,0 +1,91 @@
+# conditional-alerts.yaml - Event-driven alerting with DSL conditionals
+#
+# A focused showcase of the if/else conditional feature alongside the other
+# engine improvements added in v0.2: strict interpolation, handler timeouts,
+# and nested conditionals.
+#
+# Scenarios covered:
+#   1. Hourly job — success vs failure branch, alert on failure
+#   2. Health check — 200 OK vs degraded, with nested branch on email send result
+#   3. Public IP monitor — confirm alert delivery or escalate on send failure
+#
+# New config keys used:
+#   engine.interpolation_strict    — bad {result->prop} refs abort the chain
+#   engine.handler_timeout_seconds — kill handlers that block too long
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 10
+  interpolation_strict: true     # Catch {result->typo} at runtime, not silently
+  handler_timeout_seconds: 30    # Kill any handler that blocks longer than 30s
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # ------------------------------------------------------------------
+  # 1. Hourly job with success/failure branches
+  # ------------------------------------------------------------------
+  pod hourly = cron_event->new("0 * * * *");
+  res job := hourly->on_schedule => process->execute_and_capture("/usr/local/bin/hourly-job.sh");
+  if job->exit_code == "0" {
+    hourly->on_schedule => log->write_info("hourly job OK: {job->stdout}");
+  } else {
+    hourly->on_schedule => email->send("ops@example.com", "alerts@example.com", "Hourly job FAILED", "exit={job->exit_code}\nstdout={job->stdout}\nstderr={job->stderr}");
+    hourly->on_schedule => log->write_warning("hourly job FAILED exit={job->exit_code}");
+  }
+
+  # ------------------------------------------------------------------
+  # 2. Health check with nested conditional on email result
+  # ------------------------------------------------------------------
+  pod healthcheck = timer_event->new(60000);
+  res health := healthcheck->on_tick => network->http_get("https://example.com/health");
+  if health->status_code == "200" {
+    healthcheck->on_tick => log->write_debug("health OK");
+  } else {
+    # Down — attempt alert, then log based on whether the email was sent
+    res alert := healthcheck->on_tick => email->send("ops@example.com", "pager@example.com", "ALERT: health endpoint down", "Got {health->status_code}");
+    if alert->success == "true" {
+      healthcheck->on_tick => log->write_warning("health DOWN ({health->status_code}), alert sent to {alert->to}");
+    } else {
+      healthcheck->on_tick => log->write_error("health DOWN ({health->status_code}), alert FAILED: {alert->error}");
+    }
+  }
+
+  # ------------------------------------------------------------------
+  # 3. Public IP monitor — log send result
+  # ------------------------------------------------------------------
+  pod ip_watch = public_ip_event->new();
+  res mail := ip_watch->on_different => email->send("admin@example.com", "alerts@example.com", "IP changed", "Your public IP has changed.");
+  if mail->success == "true" {
+    ip_watch->on_different => log->write_warning("IP changed, notification sent to {mail->to}");
+  } else {
+    ip_watch->on_different => log->write_error("IP changed but notification FAILED: {mail->error}");
+  }
+  ip_watch->on_same => log->write_debug("public IP unchanged");
+
+modules:
+  cron:
+    enabled: true
+  timer:
+    enabled: true
+  public_ip:
+    enabled: true
+    check_url: "https://api.ipify.org"
+    interval_seconds: 300
+  process:
+    enabled: true
+    default_shell: "/bin/sh"
+    timeout_seconds: 120
+  network:
+    enabled: true
+    timeout_seconds: 10
+  email:
+    enabled: true
+    smtp_server: "smtp.example.com"
+    smtp_port: 587
+    smtp_protocol: "starttls"
+    smtp_user: "alerts@example.com"
+    smtp_pass: "your-password-here"
+  log:
+    enabled: true

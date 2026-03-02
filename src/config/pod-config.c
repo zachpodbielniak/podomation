@@ -51,6 +51,9 @@ static gboolean pod_config_populate_from_root(PodConfig    *self,
                                               GError      **error);
 static void pod_config_load_module_configs(PodConfig   *self,
                                            YamlMapping *modules_map);
+static void pod_config_read_module_bool(YamlMapping *map,
+                                        const gchar *key,
+                                        gboolean    *field);
 
 /* ------------------------------------------------------------------ */
 /* GObject lifecycle                                                   */
@@ -96,6 +99,8 @@ pod_config_clear_strings(PodConfig *self)
 
 	/* http */
 	g_clear_pointer(&m->http.bind_address, g_free);
+	g_clear_pointer(&m->http.auth_user, g_free);
+	g_clear_pointer(&m->http.auth_pass, g_free);
 
 	/* process */
 	g_clear_pointer(&m->process.default_shell, g_free);
@@ -135,6 +140,8 @@ pod_config_set_defaults(PodConfig *self)
 	self->graceful_shutdown_timeout = 5;
 	self->module_paths             = NULL;
 	self->pods_dsl                 = NULL;
+	self->interpolation_strict     = FALSE;
+	self->handler_timeout_seconds  = 30;
 
 	/* Zero the whole modules struct first */
 	memset(m, 0, sizeof(PodModuleConfigs));
@@ -146,9 +153,12 @@ pod_config_set_defaults(PodConfig *self)
 	m->cron.enabled = TRUE;
 
 	/* http */
-	m->http.enabled       = TRUE;
-	m->http.default_port  = 8080;
-	m->http.bind_address  = g_strdup("0.0.0.0");
+	m->http.enabled             = TRUE;
+	m->http.default_port        = 8080;
+	m->http.bind_address        = g_strdup("0.0.0.0");
+	m->http.auth_user           = NULL;
+	m->http.auth_pass           = NULL;
+	m->http.enable_body_parsing = FALSE;
 
 	/* inotify */
 	m->inotify.enabled   = TRUE;
@@ -200,6 +210,9 @@ pod_config_set_defaults(PodConfig *self)
 
 	/* system */
 	m->system.enabled = TRUE;
+
+	/* engine_event */
+	m->engine_event.enabled = TRUE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -478,6 +491,86 @@ pod_config_get_path(PodConfig *self)
 }
 
 /* ------------------------------------------------------------------ */
+/* Validation                                                          */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_validate(PodConfig *self, GError **error)
+{
+	PodModuleConfigs *m;
+
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+
+	m = &self->modules;
+
+	/* Email: enabled + NULL smtp_server */
+	if (m->email.enabled && m->email.smtp_server == NULL)
+	{
+		g_set_error_literal(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+		                    "email module is enabled but smtp_server is NULL");
+		return FALSE;
+	}
+
+	/* HTTP: enabled + port 0 */
+	if (m->http.enabled && m->http.default_port == 0)
+	{
+		g_set_error_literal(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+		                    "http module is enabled but default_port is 0");
+		return FALSE;
+	}
+
+	/* MQTT: enabled + NULL broker_uri */
+	if (m->mqtt.enabled && m->mqtt.broker_uri == NULL)
+	{
+		g_set_error_literal(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+		                    "mqtt module is enabled but broker_uri is NULL");
+		return FALSE;
+	}
+
+	/* GPIO: enabled + NULL chip_path */
+	if (m->gpio.enabled && m->gpio.chip_path == NULL)
+	{
+		g_set_error_literal(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+		                    "gpio module is enabled but chip_path is NULL");
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Engine settings                                                     */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_get_interpolation_strict(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	return self->interpolation_strict;
+}
+
+void
+pod_config_set_interpolation_strict(PodConfig *self, gboolean strict)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->interpolation_strict = strict;
+}
+
+guint
+pod_config_get_handler_timeout_seconds(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), 30);
+	return self->handler_timeout_seconds;
+}
+
+void
+pod_config_set_handler_timeout_seconds(PodConfig *self, guint seconds)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->handler_timeout_seconds = seconds;
+}
+
+/* ------------------------------------------------------------------ */
 /* Internal: populate config from a parsed YAML root mapping           */
 /* ------------------------------------------------------------------ */
 
@@ -508,6 +601,14 @@ pod_config_populate_from_root(PodConfig    *self,
 			self->graceful_shutdown_timeout =
 				(guint)yaml_mapping_get_int_member(engine_map,
 				                                   "graceful_shutdown_timeout");
+		}
+
+		pod_config_read_module_bool(engine_map, "interpolation_strict",
+		                            &self->interpolation_strict);
+		if (yaml_mapping_has_member(engine_map, "handler_timeout_seconds")) {
+			self->handler_timeout_seconds =
+				(guint)yaml_mapping_get_int_member(engine_map,
+				                                   "handler_timeout_seconds");
 		}
 	}
 
@@ -623,6 +724,12 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->http.default_port);
 		pod_config_read_module_string(mod, "bind_address",
 		                              &m->http.bind_address);
+		pod_config_read_module_string(mod, "auth_user",
+		                              &m->http.auth_user);
+		pod_config_read_module_string(mod, "auth_pass",
+		                              &m->http.auth_pass);
+		pod_config_read_module_bool(mod, "enable_body_parsing",
+		                            &m->http.enable_body_parsing);
 	}
 
 	/* inotify */
@@ -718,5 +825,11 @@ pod_config_load_module_configs(PodConfig   *self,
 	mod = yaml_mapping_get_mapping_member(modules_map, "system");
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled", &m->system.enabled);
+	}
+
+	/* engine_event */
+	mod = yaml_mapping_get_mapping_member(modules_map, "engine_event");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->engine_event.enabled);
 	}
 }

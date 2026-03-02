@@ -2,27 +2,44 @@
 engine:
   log_level: debug
   graceful_shutdown_timeout: 5
+  interpolation_strict: true
 
 module_paths:
-  - /var/home/zach/source/projects/podomation/build/debug/modules
-  - /usr/local/lib64/podomation/modules
-  - /usr/lib64/podomation/modules
+  - /var/home/zach/source/projects/podomation/build/release/modules
+  # - /usr/local/lib64/podomation/modules
+  # - /usr/lib64/podomation/modules
 
 pods: |
-  # Timer fires every 2 seconds, prints "tick!"
-  pod ticker = timer_event->new(2000);
-  ticker->on_tick = print->string_line("tick!");
-  ticker->on_tick = log->write_debug("timer fired");
+  # Engine lifecycle events
+  pod proc = engine_event->new();
+  res cfg := proc->on_startup => engine_event->set_log_level("debug");
+  if cfg->level == "debug" {
+    proc->on_startup => print->string_line("startup: debug logging enabled");
+  }
+  proc->on_shutdown => print->string_line("goodbye!");
+  proc->on_sigusr1 => print->string_line("got SIGUSR1");
+  proc->on_sigusr2 => print->string_line("got SIGUSR2");
+  proc->on_sighup => print->string_line("got SIGHUP (reload)");
 
-  # Another timer runs every 5 seconds
+  # Fast timer: fires every 2 seconds with log level conditional
+  pod ticker = timer_event->new(2000);
+  res log_cfg := ticker->on_tick => engine_event->get_log_level();
+  if log_cfg->level == "debug" {
+    ticker->on_tick => print->string_line("tick! [debug]");
+  } else {
+    ticker->on_tick => print->string_line("tick!");
+  }
+
+  # Slow timer: fires every 5 seconds
   pod slower = timer_event->new(5000);
-  slower->on_tick = print->string(".");
+  slower->on_tick => print->string(".");
 
 modules:
+  engine_event:
+    enabled: true
   timer:
     enabled: true
   print:
     enabled: true
-  log:
+  system:
     enabled: true
-

@@ -14,6 +14,7 @@
 #endif
 
 #include <glib-object.h>
+#include <gio/gio.h>
 
 G_BEGIN_DECLS
 
@@ -27,7 +28,11 @@ G_DECLARE_INTERFACE(PodEventHandler, pod_event_handler, POD, EVENT_HANDLER, GObj
  * @handle_event: process an incoming event and optionally produce a result
  * @get_supported_handlers: return a %NULL-terminated array of event names
  *   this handler can process
- * @padding: reserved for ABI stability
+ * @handle_event_async: (nullable): asynchronous event dispatch; if %NULL,
+ *   the default wraps @handle_event in a #GTask thread
+ * @handle_event_finish: (nullable): completion for @handle_event_async;
+ *   if %NULL, a default using g_task_propagate_pointer() is used
+ * @padding: reserved for ABI stability (2 remaining)
  *
  * The interface vtable for #PodEventHandler. Implementations consume
  * events produced by #PodEventSource implementations.
@@ -43,8 +48,21 @@ struct _PodEventHandlerInterface
                                                   GVariant        **result);
     const gchar *const *(*get_supported_handlers)(PodEventHandler  *self);
 
-    /* ABI stability padding */
-    gpointer padding[4];
+    /* Async vfuncs (consume 2 of 4 original padding slots) */
+    void                (*handle_event_async)    (PodEventHandler     *self,
+                                                  const gchar         *event_name,
+                                                  GVariant            *event_data,
+                                                  GVariant            *params,
+                                                  GCancellable        *cancellable,
+                                                  GAsyncReadyCallback  callback,
+                                                  gpointer             user_data);
+    gboolean            (*handle_event_finish)   (PodEventHandler  *self,
+                                                  GAsyncResult     *result,
+                                                  GVariant        **out_result,
+                                                  GError          **error);
+
+    /* ABI stability padding (2 remaining) */
+    gpointer padding[2];
 };
 
 /**
@@ -77,5 +95,59 @@ gboolean             pod_event_handler_handle_event       (PodEventHandler  *sel
  * Returns: (transfer none): a %NULL-terminated array of event name strings
  */
 const gchar *const  *pod_event_handler_get_supported_handlers (PodEventHandler *self);
+
+/**
+ * pod_event_handler_handle_event_async:
+ * @self: a #PodEventHandler
+ * @event_name: the name of the event to handle
+ * @event_data: (nullable): a #GVariant containing the event payload
+ * @params: (nullable): a #GVariant containing handler-specific parameters
+ * @cancellable: (nullable): a #GCancellable, or %NULL
+ * @callback: (scope async): callback to invoke when the operation completes
+ * @user_data: (closure): data for @callback
+ *
+ * Asynchronously dispatches an event to this handler. If the
+ * implementation provides a native async path it is used directly;
+ * otherwise the synchronous handle_event() is run in a #GTask thread.
+ *
+ * Call pod_event_handler_handle_event_finish() from @callback to
+ * obtain the result.
+ */
+void                 pod_event_handler_handle_event_async  (PodEventHandler     *self,
+                                                            const gchar         *event_name,
+                                                            GVariant            *event_data,
+                                                            GVariant            *params,
+                                                            GCancellable        *cancellable,
+                                                            GAsyncReadyCallback  callback,
+                                                            gpointer             user_data);
+
+/**
+ * pod_event_handler_handle_event_finish:
+ * @self: a #PodEventHandler
+ * @result: the #GAsyncResult passed to the callback
+ * @out_result: (out) (optional) (nullable) (transfer full): return location
+ *   for a #GVariant result, or %NULL
+ * @error: return location for a #GError, or %NULL
+ *
+ * Finishes an asynchronous event dispatch started with
+ * pod_event_handler_handle_event_async().
+ *
+ * Returns: %TRUE if the event was handled successfully
+ */
+gboolean             pod_event_handler_handle_event_finish (PodEventHandler  *self,
+                                                            GAsyncResult     *result,
+                                                            GVariant        **out_result,
+                                                            GError          **error);
+
+/**
+ * pod_event_handler_supports_async:
+ * @self: a #PodEventHandler
+ *
+ * Checks whether the handler implementation provides a native
+ * asynchronous dispatch path (i.e. has overridden handle_event_async).
+ *
+ * Returns: %TRUE if the implementation provides native async support
+ */
+gboolean             pod_event_handler_supports_async      (PodEventHandler *self);
 
 G_END_DECLS

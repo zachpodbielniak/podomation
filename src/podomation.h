@@ -45,6 +45,7 @@
 #include "interfaces/pod-message-broker.h"
 
 /* core/ */
+#include "core/pod-engine-stats.h"
 #include "core/pod-engine.h"
 #include "core/pod-pod.h"
 #include "core/pod-binding.h"

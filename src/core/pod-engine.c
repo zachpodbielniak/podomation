@@ -8,9 +8,12 @@
  */
 
 
+#include <string.h>
+
 #include <glib-unix.h>
 
 #include "pod-engine.h"
+#include "pod-engine-stats.h"
 #include "pod-pod.h"
 #include "pod-binding.h"
 #include "pod-enums.h"
@@ -67,7 +70,10 @@ struct _PodEngine
     PodEngineState    state;
     GPtrArray        *pods;          /* GPtrArray of PodPod* */
     GHashTable       *pods_by_name;  /* name -> PodPod* (weak refs) */
-    GPtrArray        *pod_instances; /* per-pod source module instances (owned) */
+    GPtrArray        *pod_instances;       /* per-pod source module instances (owned) */
+    GPtrArray        *program_stmts;      /* GPtrArray of PodDslStatement* (nullable) */
+    GPtrArray        *dsl_bindings_owned; /* GPtrArray of PodDslBinding* (nullable) */
+    PodEngineStats   *stats;             /* runtime observability counters */
 };
 
 G_DEFINE_FINAL_TYPE(PodEngine, pod_engine, G_TYPE_OBJECT)
@@ -159,12 +165,627 @@ pod_engine_call_lifecycle_hooks_stop(PodEngine *self)
     g_list_free(modules);
 }
 
+/* --- Condition evaluation --- */
+
+/**
+ * evaluate_condition:
+ * @cond: the DSL condition to evaluate
+ * @result_scope: the current result scope mapping names to GVariant values
+ *
+ * Evaluates a DSL conditional expression by looking up the result variable
+ * and property in the scope, then comparing against the literal value.
+ * String comparison is used for == and !=; numeric comparison is attempted
+ * for <, >, <=, >= (falling back to string comparison if not numeric).
+ *
+ * Returns: %TRUE if the condition is satisfied, %FALSE otherwise
+ */
+static gboolean
+evaluate_condition(PodDslCondition *cond,
+                   GHashTable      *result_scope)
+{
+    GVariant    *variant;
+    GVariant    *prop_val;
+    gchar       *actual_str = NULL;
+    gboolean     result = FALSE;
+
+    g_return_val_if_fail(cond != NULL, FALSE);
+    g_return_val_if_fail(result_scope != NULL, FALSE);
+
+    /* Look up result variable.  When multiple pods share a statement
+     * list, a condition may reference a result captured by a different
+     * pod whose bindings were (correctly) skipped because it isn't the
+     * firing source.  This is expected, not an error — just evaluate
+     * to FALSE so neither branch fires. */
+    variant = g_hash_table_lookup(result_scope, cond->result_name);
+    if (variant == NULL)
+    {
+        g_debug("pod-engine: condition references result '%s' "
+                "not in scope (likely belongs to another pod)",
+                cond->result_name);
+        return FALSE;
+    }
+
+    /* Extract the property value as a string */
+    if (g_variant_is_of_type(variant, G_VARIANT_TYPE_STRING))
+    {
+        actual_str = g_strdup(g_variant_get_string(variant, NULL));
+    }
+    else if (g_variant_is_of_type(variant, G_VARIANT_TYPE("a{sv}")))
+    {
+        if (!g_variant_lookup(variant, cond->property_name, "*", &prop_val))
+        {
+            g_warning("pod-engine: property '%s' not found in result '%s'",
+                      cond->property_name, cond->result_name);
+            return FALSE;
+        }
+
+        if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE_STRING))
+            actual_str = g_strdup(g_variant_get_string(prop_val, NULL));
+        else if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE_UINT32))
+            actual_str = g_strdup_printf("%u", g_variant_get_uint32(prop_val));
+        else if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE_INT32))
+            actual_str = g_strdup_printf("%d", g_variant_get_int32(prop_val));
+        else if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE_UINT64))
+            actual_str = g_strdup_printf("%" G_GUINT64_FORMAT,
+                                          g_variant_get_uint64(prop_val));
+        else if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE_INT64))
+            actual_str = g_strdup_printf("%" G_GINT64_FORMAT,
+                                          g_variant_get_int64(prop_val));
+        else if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE_DOUBLE))
+            actual_str = g_strdup_printf("%g", g_variant_get_double(prop_val));
+        else if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE_BOOLEAN))
+            actual_str = g_strdup(g_variant_get_boolean(prop_val) ? "true"
+                                                                   : "false");
+        else
+            actual_str = g_variant_print(prop_val, FALSE);
+
+        g_variant_unref(prop_val);
+    }
+    else
+    {
+        g_warning("pod-engine: condition result '%s' is not a string or a{sv}",
+                  cond->result_name);
+        return FALSE;
+    }
+
+    /* Perform comparison */
+    switch (cond->op)
+    {
+    case POD_DSL_CMP_EQ:
+        result = (g_strcmp0(actual_str, cond->value) == 0);
+        break;
+    case POD_DSL_CMP_NEQ:
+        result = (g_strcmp0(actual_str, cond->value) != 0);
+        break;
+    case POD_DSL_CMP_LT:
+    case POD_DSL_CMP_GT:
+    case POD_DSL_CMP_LTE:
+    case POD_DSL_CMP_GTE:
+        {
+            gchar   *end_a, *end_b;
+            gdouble  a, b;
+
+            a = g_ascii_strtod(actual_str, &end_a);
+            b = g_ascii_strtod(cond->value, &end_b);
+
+            if (*end_a == '\0' && *end_b == '\0')
+            {
+                /* Both are valid numbers — numeric comparison */
+                switch (cond->op)
+                {
+                case POD_DSL_CMP_LT:  result = (a < b);  break;
+                case POD_DSL_CMP_GT:  result = (a > b);  break;
+                case POD_DSL_CMP_LTE: result = (a <= b); break;
+                case POD_DSL_CMP_GTE: result = (a >= b); break;
+                default: break;
+                }
+            }
+            else
+            {
+                /* Fall back to string comparison */
+                gint cmp = g_strcmp0(actual_str, cond->value);
+                switch (cond->op)
+                {
+                case POD_DSL_CMP_LT:  result = (cmp < 0);  break;
+                case POD_DSL_CMP_GT:  result = (cmp > 0);  break;
+                case POD_DSL_CMP_LTE: result = (cmp <= 0); break;
+                case POD_DSL_CMP_GTE: result = (cmp >= 0); break;
+                default: break;
+                }
+            }
+        }
+        break;
+    }
+
+    g_free(actual_str);
+    return result;
+}
+
+/* --- Async dispatch with timeout --- */
+
+/**
+ * PodAsyncDispatchCtx:
+ *
+ * Context for async dispatch with optional timeout. Bridges
+ * the async handler API back to a synchronous call site by
+ * using a nested GMainLoop.
+ */
+typedef struct _PodAsyncDispatchCtx {
+    PodEngine    *engine;        /* weak ref */
+    PodBinding   *binding;       /* the binding being dispatched */
+    GHashTable   *result_scope;  /* shared result scope */
+    const gchar  *event_name;
+    GVariant     *event_data;
+    GCancellable *cancellable;
+    guint         timeout_id;    /* g_timeout_add source ID, 0 if none */
+    GMainLoop    *loop;          /* for blocking wait (sync bridge) */
+    gboolean      success;       /* result */
+    GVariant     *result;        /* handler result */
+    GError       *error;         /* handler error */
+} PodAsyncDispatchCtx;
+
+/**
+ * on_handler_timeout_cb:
+ *
+ * Called when the handler timeout fires. Cancels the GCancellable
+ * so the async handler receives the cancellation.
+ */
+static gboolean
+on_handler_timeout_cb(gpointer user_data)
+{
+    PodAsyncDispatchCtx *ctx = user_data;
+
+    ctx->timeout_id = 0;
+
+    g_cancellable_cancel(ctx->cancellable);
+
+    return G_SOURCE_REMOVE;
+}
+
+/**
+ * on_async_dispatch_ready_cb:
+ *
+ * Completion callback for the async handler dispatch. Extracts the
+ * result or error, removes any pending timeout source, and quits
+ * the nested main loop.
+ */
+static void
+on_async_dispatch_ready_cb(GObject      *source,
+                           GAsyncResult *res,
+                           gpointer      user_data)
+{
+    PodAsyncDispatchCtx *ctx = user_data;
+    PodEventHandler     *handler = POD_EVENT_HANDLER(source);
+    GVariant            *out_result = NULL;
+    GError              *error = NULL;
+    gboolean             ok;
+
+    /* Remove the timeout source if it hasn't fired yet */
+    if (ctx->timeout_id != 0)
+    {
+        g_source_remove(ctx->timeout_id);
+        ctx->timeout_id = 0;
+    }
+
+    ok = pod_event_handler_handle_event_finish(handler, res,
+                                               &out_result, &error);
+
+    if (!ok && error != NULL &&
+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    {
+        /* The cancellation was caused by our timeout */
+        g_error_free(error);
+        error = NULL;
+
+        ctx->engine->stats->handler_timeouts++;
+
+        g_set_error(&ctx->error,
+                     POD_ERROR,
+                     POD_ERROR_HANDLER_TIMEOUT,
+                     "Handler for event '%s' timed out",
+                     ctx->event_name);
+        ctx->success = FALSE;
+        ctx->result  = NULL;
+    }
+    else if (!ok)
+    {
+        ctx->success = FALSE;
+        ctx->error   = error;
+        ctx->result  = NULL;
+    }
+    else
+    {
+        ctx->success = TRUE;
+        ctx->error   = NULL;
+        ctx->result  = out_result;
+    }
+
+    g_main_loop_quit(ctx->loop);
+}
+
+/**
+ * dispatch_binding_with_timeout:
+ * @self: the engine
+ * @handler: the handler module (already cast to PodEventHandler)
+ * @func_name: the handler function name
+ * @event_name: the event name
+ * @event_data: event data GVariant
+ * @params: (nullable): handler params GVariant tuple
+ * @result_name: (nullable): result capture name
+ * @result_scope: the result scope for result capture
+ *
+ * Dispatches a handler call with optional timeout. If the config's
+ * handler_timeout_seconds is 0, falls through to the synchronous path.
+ * Otherwise uses the async API with a GMainLoop-based sync bridge.
+ *
+ * Returns: %TRUE on success, %FALSE on timeout or handler error
+ */
+static gboolean
+dispatch_binding_with_timeout(PodEngine       *self,
+                              PodEventHandler *handler,
+                              const gchar     *func_name,
+                              const gchar     *event_name,
+                              GVariant        *event_data,
+                              GVariant        *params,
+                              const gchar     *result_name,
+                              GHashTable      *result_scope)
+{
+    guint timeout_seconds;
+    GVariant *result = NULL;
+
+    timeout_seconds = self->config->handler_timeout_seconds;
+
+    if (timeout_seconds == 0)
+    {
+        /* No timeout — use the synchronous path directly */
+        pod_event_handler_handle_event(
+            handler, func_name, event_data, params,
+            result_name != NULL ? &result : NULL);
+
+        if (result_name != NULL && result != NULL)
+        {
+            g_hash_table_insert(result_scope,
+                                g_strdup(result_name),
+                                g_variant_take_ref(result));
+        }
+
+        return TRUE;
+    }
+
+    /* Async path with timeout */
+    {
+        PodAsyncDispatchCtx ctx;
+
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.engine       = self;
+        ctx.event_name   = event_name;
+        ctx.event_data   = event_data;
+        ctx.cancellable  = g_cancellable_new();
+        ctx.timeout_id   = 0;
+        ctx.loop         = g_main_loop_new(NULL, FALSE);
+        ctx.success      = FALSE;
+        ctx.result       = NULL;
+        ctx.error        = NULL;
+
+        /* Install the timeout */
+        ctx.timeout_id = g_timeout_add_seconds(timeout_seconds,
+                                                on_handler_timeout_cb,
+                                                &ctx);
+
+        /* Fire the async handler */
+        pod_event_handler_handle_event_async(
+            handler, func_name, event_data, params,
+            ctx.cancellable,
+            on_async_dispatch_ready_cb,
+            &ctx);
+
+        /* Block until the callback fires */
+        g_main_loop_run(ctx.loop);
+
+        /* Process the result */
+        if (ctx.success)
+        {
+            if (result_name != NULL && ctx.result != NULL)
+            {
+                g_hash_table_insert(result_scope,
+                                    g_strdup(result_name),
+                                    g_variant_take_ref(ctx.result));
+            }
+            else if (ctx.result != NULL)
+            {
+                g_variant_unref(ctx.result);
+            }
+        }
+        else
+        {
+            if (ctx.error != NULL)
+            {
+                g_warning("pod-engine: %s", ctx.error->message);
+                g_error_free(ctx.error);
+            }
+        }
+
+        g_main_loop_unref(ctx.loop);
+        g_object_unref(ctx.cancellable);
+
+        return ctx.success;
+    }
+}
+
+/* --- Binding dispatch helper --- */
+
+/**
+ * dispatch_binding:
+ * @self: the engine
+ * @binding: the PodBinding to dispatch
+ * @event_name: the event name for matching
+ * @event_data: the event data GVariant
+ * @result_scope: the result scope for interpolation and result capture
+ *
+ * Dispatches a single binding: interpolates arguments, calls the handler,
+ * and captures results. Skips bindings that don't match the event name.
+ * Uses timeout-aware dispatch when handler_timeout_seconds is configured.
+ *
+ * Returns: %TRUE on success (or if the binding was skipped due to event
+ *   name mismatch), %FALSE if strict interpolation failed or handler
+ *   timed out
+ */
+static gboolean
+dispatch_binding(PodEngine   *self,
+                 PodBinding  *binding,
+                 const gchar *event_name,
+                 GVariant    *event_data,
+                 GHashTable  *result_scope)
+{
+    PodModule   *handler;
+    GVariant    *params;
+    const gchar *result_name;
+    gboolean     ok;
+
+    /* Match on event name */
+    if (g_strcmp0(pod_binding_get_event_name(binding), event_name) != 0)
+        return TRUE;
+
+    handler = pod_binding_get_handler(binding);
+    if (handler == NULL)
+    {
+        g_warning("pod-engine: binding for event '%s' has no "
+                  "resolved handler module", event_name);
+        return TRUE;
+    }
+
+    if (!POD_IS_EVENT_HANDLER(handler))
+    {
+        g_warning("pod-engine: handler module '%s' does not "
+                  "implement PodEventHandler",
+                  pod_module_get_name(handler));
+        return TRUE;
+    }
+
+    self->stats->handlers_called++;
+
+    /* Convert handler_args to GVariant tuple, interpolating expressions */
+    params = NULL;
+    {
+        GPtrArray *args = pod_binding_get_handler_args(binding);
+        if (args != NULL && args->len > 0)
+        {
+            GVariant **children;
+            guint      k;
+            gboolean   interp_ok = TRUE;
+
+            children = g_new(GVariant *, args->len);
+            for (k = 0; k < args->len; k++)
+            {
+                const gchar *raw_arg;
+                gchar       *interpolated;
+
+                raw_arg = (const gchar *)g_ptr_array_index(args, k);
+
+                if (self->config->interpolation_strict)
+                {
+                    GError *interp_error = NULL;
+
+                    interpolated = pod_interpolate_string_strict(
+                        raw_arg, result_scope, &interp_error);
+                    if (interpolated == NULL)
+                    {
+                        self->stats->interpolation_errors++;
+                        g_warning("pod-engine: strict interpolation "
+                                  "failed for binding event '%s': %s",
+                                  event_name,
+                                  interp_error->message);
+                        g_error_free(interp_error);
+                        {
+                            guint m;
+                            for (m = 0; m < k; m++)
+                                g_variant_unref(children[m]);
+                        }
+                        g_free(children);
+                        interp_ok = FALSE;
+                        self->stats->handlers_failed++;
+                        break;
+                    }
+                    self->stats->interpolations_performed++;
+                }
+                else
+                {
+                    interpolated = pod_interpolate_string(raw_arg,
+                                                           result_scope);
+                    self->stats->interpolations_performed++;
+                }
+
+                children[k] = g_variant_new_string(interpolated);
+                g_free(interpolated);
+            }
+
+            if (!interp_ok)
+                return FALSE;
+
+            params = g_variant_new_tuple(children, args->len);
+            g_free(children);
+        }
+    }
+
+    result_name = pod_binding_get_result_name(binding);
+
+    ok = dispatch_binding_with_timeout(
+        self,
+        POD_EVENT_HANDLER(handler),
+        pod_binding_get_handler_func_name(binding),
+        event_name,
+        event_data,
+        params,
+        result_name,
+        result_scope);
+
+    if (ok)
+        self->stats->handlers_succeeded++;
+    else
+        self->stats->handlers_failed++;
+
+    if (params != NULL)
+        g_variant_unref(params);
+
+    return ok;
+}
+
+/* --- Statement dispatch --- */
+
+/* Forward declaration for mutual recursion */
+static gboolean
+dispatch_statements(PodEngine      *self,
+                    GPtrArray      *statements,
+                    const gchar    *event_name,
+                    GVariant       *event_data,
+                    PodEventSource *firing_source,
+                    GHashTable     *result_scope);
+
+/**
+ * dispatch_statements:
+ * @self: the engine
+ * @statements: array of PodDslStatement* to execute in order
+ * @event_name: the event name for matching bindings
+ * @event_data: the event data GVariant
+ * @firing_source: the event source that fired this event
+ * @result_scope: the result scope for interpolation and result capture
+ *
+ * Walks a list of statements in order, dispatching bindings and
+ * evaluating conditionals.  Only bindings whose owning pod has a source
+ * matching @firing_source are dispatched; other pods' bindings are
+ * silently skipped.  For conditionals, evaluates the condition against
+ * the current result_scope and dispatches the appropriate branch.
+ *
+ * Returns: %TRUE on success, %FALSE if strict interpolation failed
+ */
+static gboolean
+dispatch_statements(PodEngine      *self,
+                    GPtrArray      *statements,
+                    const gchar    *event_name,
+                    GVariant       *event_data,
+                    PodEventSource *firing_source,
+                    GHashTable     *result_scope)
+{
+    guint i;
+
+    for (i = 0; i < statements->len; i++)
+    {
+        PodDslStatement *stmt;
+
+        stmt = g_ptr_array_index(statements, i);
+
+        switch (stmt->kind)
+        {
+        case POD_DSL_STMT_BINDING:
+            {
+                /*
+                 * Each DSL binding statement has a direct pointer
+                 * (rt_binding) to its unique runtime PodBinding, set
+                 * during engine initialisation.  This avoids the
+                 * ambiguity of name-based matching when multiple
+                 * bindings share the same event/module/handler triple
+                 * but have different args (e.g. bindings inside
+                 * conditional branches vs. the top-level binding).
+                 *
+                 * Only dispatch if this pod's source is the one that
+                 * actually fired the event.
+                 */
+                PodDslBinding *dsl_b = stmt->binding;
+                PodPod        *pod;
+                PodModule     *pod_source;
+
+                pod = g_hash_table_lookup(self->pods_by_name,
+                                          dsl_b->pod_name);
+                if (pod == NULL)
+                    continue;
+
+                /* Skip bindings for pods that don't own the firing source */
+                pod_source = pod_pod_get_source(pod);
+                if (pod_source == NULL ||
+                    pod_source != POD_MODULE(firing_source))
+                {
+                    continue;
+                }
+
+                if (dsl_b->rt_binding == NULL)
+                {
+                    g_warning("pod-engine: binding for pod '%s' "
+                              "has no resolved runtime binding",
+                              dsl_b->pod_name);
+                    continue;
+                }
+
+                if (!dispatch_binding(self,
+                                      POD_BINDING(dsl_b->rt_binding),
+                                      event_name, event_data,
+                                      result_scope))
+                {
+                    return FALSE;
+                }
+            }
+            break;
+
+        case POD_DSL_STMT_CONDITIONAL:
+            {
+                PodDslConditional *cond_block = stmt->conditional;
+                gboolean           cond_result;
+
+                self->stats->conditionals_evaluated++;
+                cond_result = evaluate_condition(cond_block->condition,
+                                                 result_scope);
+                if (cond_result)
+                {
+                    if (!dispatch_statements(self, cond_block->then_stmts,
+                                              event_name, event_data,
+                                              firing_source, result_scope))
+                    {
+                        return FALSE;
+                    }
+                }
+                else if (cond_block->else_stmts != NULL)
+                {
+                    if (!dispatch_statements(self, cond_block->else_stmts,
+                                              event_name, event_data,
+                                              firing_source, result_scope))
+                    {
+                        return FALSE;
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    return TRUE;
+}
+
 /**
  * on_event_fired_cb:
  *
  * Signal handler connected to each PodEventSource's "event-fired" signal.
- * Dispatches the event to all matching bindings across all pods that use
- * the given source module.
+ * If the engine has a program_stmts array (i.e. the DSL contains conditionals),
+ * dispatches using statement-based execution with a shared result scope.
+ * Otherwise, falls back to per-pod flat binding dispatch.
  */
 static void
 on_event_fired_cb(PodEventSource *source,
@@ -175,13 +796,34 @@ on_event_fired_cb(PodEventSource *source,
     PodEngine *self = POD_ENGINE(user_data);
     guint      i;
 
+    self->stats->events_dispatched++;
+
+    /*
+     * If the program has statements (conditionals are present), use the
+     * statement-based dispatch path with a shared result scope across all
+     * pods that match this event source.
+     */
+    if (self->program_stmts != NULL && self->program_stmts->len > 0)
+    {
+        GHashTable *result_scope;
+
+        result_scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                              g_free,
+                                              (GDestroyNotify)g_variant_unref);
+
+        dispatch_statements(self, self->program_stmts, event_name,
+                            event_data, source, result_scope);
+
+        g_hash_table_unref(result_scope);
+        return;
+    }
+
+    /* Fall back: per-pod flat binding dispatch (no conditionals) */
     for (i = 0; i < self->pods->len; i++)
     {
         PodPod     *pod;
         PodModule  *pod_source;
-        GPtrArray  *bindings;
         GHashTable *result_scope;
-        guint       j;
 
         pod = g_ptr_array_index(self->pods, i);
         pod_source = pod_pod_get_source(pod);
@@ -193,99 +835,26 @@ on_event_fired_cb(PodEventSource *source,
             continue;
         }
 
-        bindings = pod_pod_get_bindings(pod);
-
         /* Create per-pod result scope for this event dispatch */
         result_scope = g_hash_table_new_full(g_str_hash, g_str_equal,
                                               g_free,
                                               (GDestroyNotify)g_variant_unref);
 
-        for (j = 0; j < bindings->len; j++)
         {
-            PodBinding  *binding;
-            PodModule   *handler;
-            GVariant    *params;
-            GVariant    *result = NULL;
-            const gchar *result_name;
+            GPtrArray *bindings = pod_pod_get_bindings(pod);
+            guint      j;
 
-            binding = g_ptr_array_index(bindings, j);
-
-            /* Match on event name */
-            if (g_strcmp0(pod_binding_get_event_name(binding),
-                          event_name) != 0)
+            for (j = 0; j < bindings->len; j++)
             {
-                continue;
-            }
+                PodBinding *binding;
 
-            handler = pod_binding_get_handler(binding);
-            if (handler == NULL)
-            {
-                g_warning("pod-engine: binding for event '%s' has no "
-                          "resolved handler module", event_name);
-                continue;
-            }
+                binding = g_ptr_array_index(bindings, j);
 
-            if (!POD_IS_EVENT_HANDLER(handler))
-            {
-                g_warning("pod-engine: handler module '%s' does not "
-                          "implement PodEventHandler",
-                          pod_module_get_name(handler));
-                continue;
-            }
-
-            /* Convert handler_args (GPtrArray of gchar*) to GVariant tuple,
-             * interpolating any {name->prop} expressions against result_scope */
-            params = NULL;
-            {
-                GPtrArray *args = pod_binding_get_handler_args(binding);
-                if (args != NULL && args->len > 0)
+                if (!dispatch_binding(self, binding, event_name,
+                                       event_data, result_scope))
                 {
-                    GVariant **children;
-                    guint      k;
-
-                    children = g_new(GVariant *, args->len);
-                    for (k = 0; k < args->len; k++)
-                    {
-                        const gchar *raw_arg;
-                        gchar       *interpolated;
-
-                        raw_arg = (const gchar *)g_ptr_array_index(args, k);
-                        interpolated = pod_interpolate_string(raw_arg,
-                                                               result_scope);
-                        children[k] = g_variant_new_string(interpolated);
-                        g_free(interpolated);
-                    }
-                    params = g_variant_new_tuple(children, args->len);
-                    g_free(children);
+                    break;
                 }
-            }
-
-            /*
-             * Pass the handler function name (e.g. "StringLine") rather
-             * than the source event name ("OnTick") — handler modules
-             * dispatch on their own function names.
-             *
-             * If this binding has a result_name, capture the handler's
-             * result for use by later bindings.
-             */
-            result_name = pod_binding_get_result_name(binding);
-
-            pod_event_handler_handle_event(
-                POD_EVENT_HANDLER(handler),
-                pod_binding_get_handler_func_name(binding),
-                event_data,
-                params,
-                result_name != NULL ? &result : NULL);
-
-            if (params != NULL)
-                g_variant_unref(params);
-
-            /* Store captured result in scope */
-            if (result_name != NULL && result != NULL)
-            {
-                g_hash_table_insert(result_scope,
-                                    g_strdup(result_name),
-                                    g_variant_ref_sink(result));
             }
         }
 
@@ -352,6 +921,34 @@ pod_engine_dispose(GObject *object)
     g_clear_pointer(&self->pods, g_ptr_array_unref);
     g_clear_pointer(&self->pods_by_name, g_hash_table_unref);
     g_clear_pointer(&self->pod_instances, g_ptr_array_unref);
+
+    /* Free stolen statements: conditionals own their data, binding
+     * wrappers just need the wrapper freed (binding data is in
+     * dsl_bindings_owned) */
+    if (self->program_stmts != NULL)
+    {
+        guint s;
+        for (s = 0; s < self->program_stmts->len; s++)
+        {
+            PodDslStatement *stmt;
+
+            stmt = g_ptr_array_index(self->program_stmts, s);
+            if (stmt->kind == POD_DSL_STMT_CONDITIONAL)
+            {
+                pod_dsl_conditional_free(stmt->conditional);
+                g_free(stmt);
+            }
+            else
+            {
+                g_free(stmt);
+            }
+        }
+        g_ptr_array_unref(self->program_stmts);
+        self->program_stmts = NULL;
+    }
+    g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
+
+    g_clear_pointer(&self->stats, pod_engine_stats_free);
 
     G_OBJECT_CLASS(pod_engine_parent_class)->dispose(object);
 }
@@ -449,7 +1046,10 @@ pod_engine_init(PodEngine *self)
                                                   g_str_equal,
                                                   NULL,    /* keys are borrowed from PodPod */
                                                   NULL);   /* values are weak refs */
-    self->pod_instances  = g_ptr_array_new_with_free_func(g_object_unref);
+    self->pod_instances       = g_ptr_array_new_with_free_func(g_object_unref);
+    self->program_stmts       = NULL;
+    self->dsl_bindings_owned  = NULL;
+    self->stats               = pod_engine_stats_new();
 }
 
 /* --- Public API --- */
@@ -495,6 +1095,10 @@ pod_engine_load_config(PodEngine   *self,
         }
         /* No YAML found is not an error; we proceed with defaults */
     }
+
+    /* Validate config before proceeding */
+    if (!pod_config_validate(self->config, error))
+        return FALSE;
 
     /*
      * Step 2: Compiled C configuration
@@ -547,6 +1151,97 @@ pod_engine_get_module_manager(PodEngine *self)
     return self->module_manager;
 }
 
+/* --- DSL processing helpers --- */
+
+/*
+/*
+ * pod_engine_create_bindings_from_stmts:
+ *
+ * Recursively walks a statement array and creates runtime PodBinding
+ * objects for any binding statements that don't already have a
+ * matching runtime binding on their pod. This is needed for bindings
+ * that appear inside conditional blocks, which the parser does not
+ * add to the top-level program->bindings array.
+ */
+static gboolean
+pod_engine_create_bindings_from_stmts(PodEngine  *self,
+                                       GPtrArray  *statements,
+                                       GError    **error)
+{
+    guint i;
+
+    for (i = 0; i < statements->len; i++)
+    {
+        PodDslStatement *stmt;
+
+        stmt = g_ptr_array_index(statements, i);
+
+        if (stmt->kind == POD_DSL_STMT_BINDING)
+        {
+            PodDslBinding *dsl_b = stmt->binding;
+            PodPod        *pod;
+
+            pod = g_hash_table_lookup(self->pods_by_name, dsl_b->pod_name);
+            if (pod == NULL)
+            {
+                g_set_error(error,
+                            POD_ERROR,
+                            POD_ERROR_DSL_INVALID_BINDING,
+                            "Binding in conditional references "
+                            "unknown pod '%s'",
+                            dsl_b->pod_name);
+                return FALSE;
+            }
+
+            {
+                /* Skip if this DSL binding was already resolved to a
+                 * runtime binding by Step 3 (top-level bindings). */
+                if (dsl_b->rt_binding == NULL)
+                {
+                    PodBinding *binding;
+
+                    binding = pod_binding_new(dsl_b->event_name,
+                                              dsl_b->module_name,
+                                              dsl_b->handler_name,
+                                              dsl_b->args);
+
+                    if (dsl_b->result_name != NULL)
+                        pod_binding_set_result_name(binding,
+                                                    dsl_b->result_name);
+
+                    pod_pod_add_binding(pod, binding);
+                    dsl_b->rt_binding = binding;
+                    g_object_unref(binding);
+                }
+            }
+        }
+        else if (stmt->kind == POD_DSL_STMT_CONDITIONAL)
+        {
+            PodDslConditional *cond = stmt->conditional;
+
+            if (cond->then_stmts != NULL)
+            {
+                if (!pod_engine_create_bindings_from_stmts(
+                        self, cond->then_stmts, error))
+                {
+                    return FALSE;
+                }
+            }
+
+            if (cond->else_stmts != NULL)
+            {
+                if (!pod_engine_create_bindings_from_stmts(
+                        self, cond->else_stmts, error))
+                {
+                    return FALSE;
+                }
+            }
+        }
+    }
+
+    return TRUE;
+}
+
 /* --- DSL processing --- */
 
 gboolean
@@ -588,7 +1283,12 @@ pod_engine_parse_dsl(PodEngine   *self,
         g_signal_emit(self, engine_signals[SIGNAL_POD_CREATED], 0, pod);
     }
 
-    /* Step 3: Create PodBinding objects and attach to pods */
+    /* Step 3: Create PodBinding objects and attach to pods.
+     *
+     * First process top-level bindings, then recursively process
+     * bindings nested inside conditional blocks so they also get
+     * runtime PodBinding objects attached to their pods.
+     */
     for (i = 0; i < program->bindings->len; i++)
     {
         PodDslBinding *dsl_binding;
@@ -620,7 +1320,26 @@ pod_engine_parse_dsl(PodEngine   *self,
             pod_binding_set_result_name(binding, dsl_binding->result_name);
 
         pod_pod_add_binding(pod, binding);
+
+        /* Store direct reference so dispatch_statements can skip
+         * the name-based scan and use this binding directly. */
+        dsl_binding->rt_binding = binding;
+
         g_object_unref(binding);
+    }
+
+    /* Step 3b: Create runtime bindings for statements nested inside
+     * conditionals. These are not in program->bindings but still need
+     * runtime PodBinding objects so dispatch_statements can find them.
+     */
+    if (program->statements != NULL)
+    {
+        if (!pod_engine_create_bindings_from_stmts(self, program->statements,
+                                                    error))
+        {
+            pod_dsl_program_free(program);
+            return FALSE;
+        }
     }
 
     /* Step 4: Resolve module references */
@@ -709,6 +1428,51 @@ pod_engine_parse_dsl(PodEngine   *self,
             }
 
             pod_binding_set_handler(binding, handler_module);
+        }
+    }
+
+    /*
+     * Step 5: If the program has statements containing conditionals,
+     * steal both the statements and bindings arrays from the program
+     * so the engine owns them for runtime dispatch. We set the program's
+     * arrays to NULL so pod_dsl_program_free() won't free them.
+     */
+    if (program->statements != NULL && program->statements->len > 0)
+    {
+        gboolean has_conditionals = FALSE;
+        guint    s;
+
+        for (s = 0; s < program->statements->len; s++)
+        {
+            PodDslStatement *stmt;
+
+            stmt = g_ptr_array_index(program->statements, s);
+            if (stmt->kind == POD_DSL_STMT_CONDITIONAL)
+            {
+                has_conditionals = TRUE;
+                break;
+            }
+        }
+
+        if (has_conditionals)
+        {
+            /*
+             * Steal statements from program. The statements array uses
+             * NULL as its free_func because binding statements share
+             * pointers with program->bindings. We also steal the bindings
+             * array so those shared pointers remain valid.
+             *
+             * We set program->statements = NULL and program->bindings = NULL
+             * so pod_dsl_program_free() skips them.
+             */
+            self->program_stmts = program->statements;
+            program->statements = NULL;
+
+            /* The bindings array must also be kept alive since binding
+             * statements point into it. Store it as a private member. */
+            g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
+            self->dsl_bindings_owned = program->bindings;
+            program->bindings = NULL;
         }
     }
 
@@ -830,6 +1594,13 @@ pod_engine_stop(PodEngine *self)
     /* Transition to SHUTTING_DOWN */
     pod_engine_set_state(self, POD_ENGINE_STATE_SHUTTING_DOWN);
 
+    /*
+     * Call lifecycle hooks BEFORE disconnecting event-fired signals.
+     * This allows modules like engine_event to emit on_shutdown events
+     * that still dispatch through the normal binding pipeline.
+     */
+    pod_engine_call_lifecycle_hooks_stop(self);
+
     /* Stop all event sources and disconnect signals */
     for (i = 0; i < self->pods->len; i++)
     {
@@ -856,9 +1627,6 @@ pod_engine_stop(PodEngine *self)
     /* Deactivate all modules */
     pod_module_manager_deactivate_all(self->module_manager);
 
-    /* Call lifecycle hooks: on_engine_stop */
-    pod_engine_call_lifecycle_hooks_stop(self);
-
     /* Quit the main loop */
     if (self->main_loop != NULL && g_main_loop_is_running(self->main_loop))
         g_main_loop_quit(self->main_loop);
@@ -882,4 +1650,20 @@ pod_engine_get_state(PodEngine *self)
 {
     g_return_val_if_fail(POD_IS_ENGINE(self), POD_ENGINE_STATE_IDLE);
     return self->state;
+}
+
+/* --- Observability --- */
+
+const PodEngineStats *
+pod_engine_get_stats(PodEngine *self)
+{
+    g_return_val_if_fail(POD_IS_ENGINE(self), NULL);
+    return self->stats;
+}
+
+void
+pod_engine_reset_stats(PodEngine *self)
+{
+    g_return_if_fail(POD_IS_ENGINE(self));
+    pod_engine_stats_reset(self->stats);
 }

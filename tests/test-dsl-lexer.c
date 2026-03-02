@@ -821,6 +821,121 @@ test_lexer_adjacent_tokens(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: if and else keywords                                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lexer_keyword_if_else(void)
+{
+    PodDslLexer *lexer;
+    PodToken    *tok;
+
+    /* "if" is a keyword */
+    lexer = pod_dsl_lexer_new("if");
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_KEYWORD_IF, "if", 1, 1);
+    pod_token_free(tok);
+    g_object_unref(lexer);
+
+    /* "else" is a keyword */
+    lexer = pod_dsl_lexer_new("else");
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_KEYWORD_ELSE, "else", 1, 1);
+    pod_token_free(tok);
+    g_object_unref(lexer);
+
+    /* "iffy" is an identifier */
+    lexer = pod_dsl_lexer_new("iffy");
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_IDENTIFIER, "iffy", 1, 1);
+    pod_token_free(tok);
+    g_object_unref(lexer);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: bind operator '=>'                                            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lexer_bind_operator(void)
+{
+    PodDslLexer *lexer;
+    PodToken    *tok;
+
+    /* '=>' produces POD_TOKEN_BIND */
+    lexer = pod_dsl_lexer_new("=>");
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_BIND, "=>", 1, 1);
+    pod_token_free(tok);
+    g_object_unref(lexer);
+
+    /* bare '=' still produces POD_TOKEN_EQUALS (used in pod declarations) */
+    lexer = pod_dsl_lexer_new("=");
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_EQUALS, "=", 1, 1);
+    pod_token_free(tok);
+    g_object_unref(lexer);
+
+    /* '==' still produces POD_TOKEN_OP_EQ */
+    lexer = pod_dsl_lexer_new("==");
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_OP_EQ, "==", 1, 1);
+    pod_token_free(tok);
+    g_object_unref(lexer);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: comparison operators and braces                               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lexer_comparison_ops_and_braces(void)
+{
+    PodDslLexer *lexer;
+    PodToken    *tok;
+
+    lexer = pod_dsl_lexer_new("== != < > <= >= { }");
+
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_OP_EQ, "==", 0, 0);
+    pod_token_free(tok);
+
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_OP_NEQ, "!=", 0, 0);
+    pod_token_free(tok);
+
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_OP_LT, "<", 0, 0);
+    pod_token_free(tok);
+
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_OP_GT, ">", 0, 0);
+    pod_token_free(tok);
+
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_OP_LTE, "<=", 0, 0);
+    pod_token_free(tok);
+
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_OP_GTE, ">=", 0, 0);
+    pod_token_free(tok);
+
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_LBRACE, "{", 0, 0);
+    pod_token_free(tok);
+
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_RBRACE, "}", 0, 0);
+    pod_token_free(tok);
+
+    tok = pod_dsl_lexer_next_token(lexer);
+    assert_token(tok, POD_TOKEN_EOF, NULL, 0, 0);
+    pod_token_free(tok);
+
+    g_object_unref(lexer);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -856,6 +971,10 @@ main(int   argc,
     g_test_add_func("/dsl/lexer/colon-equals", test_lexer_colon_equals);
     g_test_add_func("/dsl/lexer/bare-colon-error", test_lexer_bare_colon_error);
     g_test_add_func("/dsl/lexer/res-binding-tokens", test_lexer_res_binding_tokens);
+    g_test_add_func("/dsl/lexer/keyword-if-else", test_lexer_keyword_if_else);
+    g_test_add_func("/dsl/lexer/bind-operator", test_lexer_bind_operator);
+    g_test_add_func("/dsl/lexer/comparison-ops-and-braces",
+                    test_lexer_comparison_ops_and_braces);
 
     return g_test_run();
 }

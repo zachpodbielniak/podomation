@@ -97,6 +97,28 @@ void pod_pod_add_binding(PodPod     *self,
 GPtrArray *pod_pod_get_bindings(PodPod *self);
 
 /**
+ * pod_pod_set_statements:
+ * @self: a #PodPod
+ * @statements: (transfer none) (element-type PodDslStatement) (nullable):
+ *   the ordered statement list for this pod, or %NULL
+ *
+ * Sets the ordered statement list (bindings + conditionals) for this pod.
+ * The pod takes a reference on the array. This is used by the engine to
+ * dispatch events in statement order, respecting conditionals.
+ */
+void pod_pod_set_statements(PodPod    *self,
+                            GPtrArray *statements);
+
+/**
+ * pod_pod_get_statements:
+ * @self: a #PodPod
+ *
+ * Returns: (transfer none) (element-type PodDslStatement) (nullable): the
+ *   ordered statement list, or %NULL if not set
+ */
+GPtrArray *pod_pod_get_statements(PodPod *self);
+
+/**
  * pod_pod_set_source:
  * @self: a #PodPod
  * @source: (nullable): the resolved #PodModule source instance

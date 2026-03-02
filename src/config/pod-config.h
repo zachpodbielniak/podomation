@@ -55,6 +55,9 @@ struct _PodConfig
 	guint             graceful_shutdown_timeout;
 	GStrv             module_paths;
 	gchar            *pods_dsl;
+
+	gboolean          interpolation_strict;
+	guint             handler_timeout_seconds;
 };
 
 /* ------------------------------------------------------------------ */
@@ -259,5 +262,62 @@ PodModuleConfigs *pod_config_get_modules(PodConfig *self);
  *          loaded config file, or %NULL if loaded from string / defaults.
  */
 const gchar *pod_config_get_path(PodConfig *self);
+
+/* ------------------------------------------------------------------ */
+/* Validation                                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * pod_config_validate:
+ * @self: a #PodConfig
+ * @error: (nullable): return location for a #GError
+ *
+ * Validates that the configuration is internally consistent.
+ * Checks enabled modules for required fields (e.g. a non-%NULL
+ * smtp_server when email is enabled, a non-zero port for HTTP).
+ *
+ * Returns: %TRUE if validation passes
+ */
+gboolean pod_config_validate(PodConfig *self, GError **error);
+
+/* ------------------------------------------------------------------ */
+/* Engine settings                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * pod_config_get_interpolation_strict:
+ * @self: a #PodConfig
+ *
+ * Returns: whether strict interpolation mode is enabled
+ */
+gboolean pod_config_get_interpolation_strict(PodConfig *self);
+
+/**
+ * pod_config_set_interpolation_strict:
+ * @self: a #PodConfig
+ * @strict: %TRUE to enable strict interpolation
+ *
+ * When strict interpolation is enabled, unresolvable expressions
+ * cause an error instead of being silently replaced with an empty string.
+ */
+void pod_config_set_interpolation_strict(PodConfig *self, gboolean strict);
+
+/**
+ * pod_config_get_handler_timeout_seconds:
+ * @self: a #PodConfig
+ *
+ * Returns: the handler timeout in seconds
+ */
+guint pod_config_get_handler_timeout_seconds(PodConfig *self);
+
+/**
+ * pod_config_set_handler_timeout_seconds:
+ * @self: a #PodConfig
+ * @seconds: the timeout in seconds
+ *
+ * Sets the maximum time (in seconds) that an event handler is allowed
+ * to run before being considered timed out.
+ */
+void pod_config_set_handler_timeout_seconds(PodConfig *self, guint seconds);
 
 G_END_DECLS

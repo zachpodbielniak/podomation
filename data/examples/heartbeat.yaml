@@ -1,25 +1,38 @@
-# heartbeat.yaml - Periodic health check / heartbeat
+# heartbeat.yaml - Periodic health check with conditional alerting
 #
-# Pings a URL every 30 seconds and logs the actual HTTP status code and body.
-# Uses result capture so we can log what the server actually returned,
-# not just "sent". Also prints a dot every 5 seconds so you know it's alive.
+# Pings a URL every 30 seconds. If it returns 200, logs a debug note.
+# If it returns anything else, pages ops via email and logs a warning.
+#
+# Demonstrates:
+#   - DSL if/else conditionals (branch on captured result properties)
+#   - interpolation_strict: typos in {result->prop} abort the binding chain
+#   - handler_timeout_seconds: kill hung network calls after 15s
+#
+# A 5-second pulse still prints a dot so you know the process is alive.
 
 engine:
   log_level: info
   graceful_shutdown_timeout: 5
+  interpolation_strict: true     # Missing {result->prop} refs abort the binding chain
+  handler_timeout_seconds: 15    # Kill any handler that blocks longer than 15s
 
 module_paths:
   - /usr/lib64/podomation/modules
 
 pods: |
-  # Heartbeat: check a URL every 30 seconds, capture and log the response
+  # Health check every 30s — branch on status code
   pod healthcheck = timer_event->new(30000);
-  res health := healthcheck->on_tick = network->http_get("https://example.com/health");
-  healthcheck->on_tick = log->write_info("healthcheck: {health->status_code} {health->message_body}");
+  res health := healthcheck->on_tick => network->http_get("https://example.com/health");
+  if health->status_code == "200" {
+    healthcheck->on_tick => log->write_debug("healthcheck OK: {health->message_body}");
+  } else {
+    healthcheck->on_tick => email->send("ops@example.com", "alerts@example.com", "ALERT: health endpoint down", "Got {health->status_code} from health check");
+    healthcheck->on_tick => log->write_warning("healthcheck FAIL: {health->status_code} {health->message_body}");
+  }
 
-  # Pulse: a visible dot every 5 seconds
+  # Pulse: a visible dot every 5 seconds so you know the process is alive
   pod pulse = timer_event->new(5000);
-  pulse->on_tick = print->string(".");
+  pulse->on_tick => print->string(".");
 
 modules:
   timer:
@@ -27,6 +40,13 @@ modules:
   network:
     enabled: true
     timeout_seconds: 10
+  email:
+    enabled: true
+    smtp_server: "smtp.example.com"
+    smtp_port: 587
+    smtp_protocol: "starttls"
+    smtp_user: "alerts@example.com"
+    smtp_pass: "your-password-here"
   print:
     enabled: true
   log:

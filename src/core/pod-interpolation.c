@@ -9,6 +9,7 @@
 
 
 #include "pod-interpolation.h"
+#include "pod-error.h"
 
 /**
  * SECTION:pod-interpolation
@@ -289,6 +290,239 @@ pod_interpolate_string(const gchar *input,
             }
 
             p = close + 1;
+        }
+        else
+        {
+            g_string_append_c(output, *p);
+            p++;
+        }
+    }
+
+    return g_string_free(output, FALSE);
+}
+
+/* --- Strict interpolation helpers --- */
+
+/**
+ * extract_property_strict:
+ *
+ * Like extract_property() but sets @error instead of g_warning().
+ * Returns %NULL on failure.
+ */
+static gchar *
+extract_property_strict(GVariant    *variant,
+                        const gchar *result_name,
+                        const gchar *prop_name,
+                        const gchar *dict_key,
+                        GError     **error)
+{
+    GVariant *prop_val;
+
+    if (variant == NULL)
+        return NULL;
+
+    /* Plain string result — return directly, ignore prop_name */
+    if (g_variant_is_of_type(variant, G_VARIANT_TYPE_STRING))
+        return g_strdup(g_variant_get_string(variant, NULL));
+
+    /* a{sv} dict — look up prop_name */
+    if (!g_variant_is_of_type(variant, G_VARIANT_TYPE("a{sv}")))
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_PROP,
+                    "result '%s' is not a string or a{sv} dict (type: %s)",
+                    result_name, g_variant_get_type_string(variant));
+        return NULL;
+    }
+
+    if (!g_variant_lookup(variant, prop_name, "*", &prop_val))
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_PROP,
+                    "property '%s' not found in result '%s'",
+                    prop_name, result_name);
+        return NULL;
+    }
+
+    /* If no dict_key, convert the property value directly */
+    if (dict_key == NULL)
+    {
+        gchar *str = variant_to_string(prop_val);
+        g_variant_unref(prop_val);
+        return str;
+    }
+
+    /* dict_key provided — prop_val should be a{ss} or a{sv} */
+    if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE("a{ss}")))
+    {
+        const gchar *val = NULL;
+
+        if (g_variant_lookup(prop_val, dict_key, "&s", &val))
+        {
+            gchar *str = g_strdup(val);
+            g_variant_unref(prop_val);
+            return str;
+        }
+
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_PROP,
+                    "key '%s' not found in dict property '%s' of result '%s'",
+                    dict_key, prop_name, result_name);
+        g_variant_unref(prop_val);
+        return NULL;
+    }
+
+    if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE("a{sv}")))
+    {
+        GVariant *inner;
+
+        if (g_variant_lookup(prop_val, dict_key, "*", &inner))
+        {
+            gchar *str = variant_to_string(inner);
+            g_variant_unref(inner);
+            g_variant_unref(prop_val);
+            return str;
+        }
+
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_PROP,
+                    "key '%s' not found in dict property '%s' of result '%s'",
+                    dict_key, prop_name, result_name);
+        g_variant_unref(prop_val);
+        return NULL;
+    }
+
+    g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_PROP,
+                "property '%s' of result '%s' is not a dict type "
+                "(type: %s), cannot index with key '%s'",
+                prop_name, result_name,
+                g_variant_get_type_string(prop_val), dict_key);
+    g_variant_unref(prop_val);
+    return NULL;
+}
+
+/**
+ * resolve_expression_strict:
+ *
+ * Like resolve_expression() but sets @error instead of g_warning().
+ * Returns %NULL on failure.
+ */
+static gchar *
+resolve_expression_strict(const gchar *expr,
+                          gsize        expr_len,
+                          GHashTable  *result_scope,
+                          GError     **error)
+{
+    gchar    *expr_copy;
+    gchar    *arrow;
+    gchar    *name;
+    gchar    *prop;
+    gchar    *dict_key = NULL;
+    gchar    *bracket;
+    GVariant *variant;
+    gchar    *resolved;
+
+    expr_copy = g_strndup(expr, expr_len);
+
+    /* Find '->' separator */
+    arrow = strstr(expr_copy, "->");
+    if (arrow == NULL)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_RESULT,
+                    "expression '{%s}' missing '->' separator", expr_copy);
+        g_free(expr_copy);
+        return NULL;
+    }
+
+    /* Split into name and prop */
+    *arrow = '\0';
+    name = expr_copy;
+    prop = arrow + 2;
+
+    /* Check for bracket notation: prop[key] */
+    bracket = strchr(prop, '[');
+    if (bracket != NULL)
+    {
+        gchar *close_bracket = strchr(bracket, ']');
+        if (close_bracket != NULL)
+        {
+            *bracket = '\0';
+            dict_key = bracket + 1;
+            *close_bracket = '\0';
+        }
+    }
+
+    /* Look up the result in scope */
+    variant = g_hash_table_lookup(result_scope, name);
+    if (variant == NULL)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_RESULT,
+                    "result '%s' not found in scope", name);
+        g_free(expr_copy);
+        return NULL;
+    }
+
+    resolved = extract_property_strict(variant, name, prop, dict_key, error);
+    g_free(expr_copy);
+
+    return resolved;
+}
+
+/* --- Public API: strict interpolation --- */
+
+gchar *
+pod_interpolate_string_strict(const gchar *input,
+                               GHashTable  *result_scope,
+                               GError     **error)
+{
+    GString     *output;
+    const gchar *p;
+    const gchar *expr_start;
+
+    g_return_val_if_fail(input != NULL, NULL);
+
+    /* Fast path: no interpolation markers */
+    if (strchr(input, '{') == NULL)
+        return g_strdup(input);
+
+    /* No scope provided — can't resolve anything */
+    if (result_scope == NULL)
+        return g_strdup(input);
+
+    output = g_string_new(NULL);
+    p = input;
+
+    while (*p != '\0')
+    {
+        if (*p == '{')
+        {
+            /* Find matching closing brace */
+            expr_start = p + 1;
+            {
+                const gchar *close = strchr(expr_start, '}');
+                gchar       *resolved;
+
+                if (close == NULL)
+                {
+                    /* No closing brace — append rest literally */
+                    g_string_append(output, p);
+                    break;
+                }
+
+                /* Resolve the expression strictly */
+                resolved = resolve_expression_strict(
+                    expr_start,
+                    (gsize)(close - expr_start),
+                    result_scope,
+                    error);
+
+                if (resolved == NULL)
+                {
+                    g_string_free(output, TRUE);
+                    return NULL;
+                }
+
+                g_string_append(output, resolved);
+                g_free(resolved);
+
+                p = close + 1;
+            }
         }
         else
         {

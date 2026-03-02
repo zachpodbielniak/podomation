@@ -84,7 +84,8 @@ test_enum_event_kind_values(void)
     g_assert_cmpint(POD_EVENT_KIND_PUBLIC_IP_CHANGE, ==, 5);
     g_assert_cmpint(POD_EVENT_KIND_MESSAGE, ==, 6);
     g_assert_cmpint(POD_EVENT_KIND_GPIO, ==, 7);
-    g_assert_cmpint(POD_EVENT_KIND_CUSTOM, ==, 8);
+    g_assert_cmpint(POD_EVENT_KIND_ENGINE_LIFECYCLE, ==, 8);
+    g_assert_cmpint(POD_EVENT_KIND_CUSTOM, ==, 9);
 }
 
 /* ------------------------------------------------------------------ */

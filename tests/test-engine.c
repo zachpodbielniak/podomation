@@ -114,7 +114,7 @@ test_engine_parse_dsl_creates_pods(void)
     gboolean   ok;
     const gchar *dsl =
         "pod timer1 = timer_event->new(1000);\n"
-        "timer1->on_tick = print->string_line(\"hello\");\n";
+        "timer1->on_tick => print->string_line(\"hello\");\n";
 
     engine = pod_engine_new();
 

@@ -42,7 +42,7 @@ pod_config_init(void)
 	/* Append additional DSL programmatically */
 	pod_config_append_pods_dsl(config,
 		"pod healthcheck = timer_event->new(30000);\n"
-		"healthcheck->on_tick = network->http_get(\"http://localhost/health\");\n");
+		"healthcheck->on_tick => network->http_get(\"http://localhost/health\");\n");
 
 	return TRUE;
 }

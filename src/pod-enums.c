@@ -30,6 +30,7 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_PUBLIC_IP_CHANGE, "POD_EVENT_KIND_PUBLIC_IP_CHANGE", "public-ip-change" },
             { POD_EVENT_KIND_MESSAGE, "POD_EVENT_KIND_MESSAGE", "message" },
             { POD_EVENT_KIND_GPIO, "POD_EVENT_KIND_GPIO", "gpio" },
+            { POD_EVENT_KIND_ENGINE_LIFECYCLE, "POD_EVENT_KIND_ENGINE_LIFECYCLE", "engine-lifecycle" },
             { POD_EVENT_KIND_CUSTOM, "POD_EVENT_KIND_CUSTOM", "custom" },
             { 0, NULL, NULL }
         };

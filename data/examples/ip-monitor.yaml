@@ -14,11 +14,11 @@ pods: |
   pod ip_watch = public_ip_event->new();
 
   # IP changed — notify and log send result to confirm delivery
-  res mail := ip_watch->on_different = email->send("admin@example.com", "alerts@example.com", "IP changed", "Your public IP has changed.");
-  ip_watch->on_different = log->write_warning("IP change email sent={mail->success} to={mail->to}");
+  res mail := ip_watch->on_different => email->send("admin@example.com", "alerts@example.com", "IP changed", "Your public IP has changed.");
+  ip_watch->on_different => log->write_warning("IP change email sent={mail->success} to={mail->to}");
 
   # IP stable — just a debug note
-  ip_watch->on_same = log->write_debug("public IP unchanged");
+  ip_watch->on_same => log->write_debug("public IP unchanged");
 
 modules:
   public_ip:

@@ -334,6 +334,116 @@ test_interp_empty_braces(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: strict mode — missing result returns NULL + sets GError       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_strict_missing_result_error(void)
+{
+    GHashTable *scope;
+    GError     *error = NULL;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    result = pod_interpolate_string_strict("{nonexistent->prop}",
+                                            scope, &error);
+    g_assert_null(result);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_INTERPOLATION_MISSING_RESULT);
+    g_assert_nonnull(g_strstr_len(error->message, -1, "nonexistent"));
+    g_error_free(error);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: strict mode — missing property returns NULL + sets GError     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_strict_missing_prop_error(void)
+{
+    GHashTable *scope;
+    GVariant   *variant;
+    GError     *error = NULL;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    variant = make_result_dict("200", "OK");
+    g_hash_table_insert(scope, g_strdup("r"), variant);
+
+    result = pod_interpolate_string_strict("{r->no_such_prop}",
+                                            scope, &error);
+    g_assert_null(result);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_INTERPOLATION_MISSING_PROP);
+    g_assert_nonnull(g_strstr_len(error->message, -1, "no_such_prop"));
+    g_error_free(error);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: strict mode — successful interpolation                        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_strict_success(void)
+{
+    GHashTable *scope;
+    GVariant   *variant;
+    GError     *error = NULL;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    variant = make_result_dict("200", "OK");
+    g_hash_table_insert(scope, g_strdup("r"), variant);
+
+    result = pod_interpolate_string_strict("status: {r->status_code}",
+                                            scope, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(result, ==, "status: 200");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: non-strict backward compatibility — still returns empty str   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_nonstrict_backward_compat(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*result 'missing' not found*");
+    result = pod_interpolate_string("v={missing->prop}", scope);
+    g_test_assert_expected_messages();
+    /* Non-strict should return empty string, not NULL */
+    g_assert_nonnull(result);
+    g_assert_cmpstr(result, ==, "v=");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -360,6 +470,14 @@ main(int   argc,
     g_test_add_func("/interpolation/unclosed-brace",
                     test_interp_unclosed_brace);
     g_test_add_func("/interpolation/empty-braces", test_interp_empty_braces);
+    g_test_add_func("/interpolation/strict-missing-result-error",
+                    test_interp_strict_missing_result_error);
+    g_test_add_func("/interpolation/strict-missing-prop-error",
+                    test_interp_strict_missing_prop_error);
+    g_test_add_func("/interpolation/strict-success",
+                    test_interp_strict_success);
+    g_test_add_func("/interpolation/nonstrict-backward-compat",
+                    test_interp_nonstrict_backward_compat);
 
     return g_test_run();
 }

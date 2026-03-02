@@ -47,6 +47,11 @@ G_BEGIN_DECLS
  * @POD_ERROR_GPIO: GPIO operation failed
  * @POD_ERROR_MQ_CONNECTION: message queue connection failed
  * @POD_ERROR_MQ_PUBLISH: message queue publish failed
+ * @POD_ERROR_INTERPOLATION_MISSING_RESULT: result variable not found in scope
+ * @POD_ERROR_INTERPOLATION_MISSING_PROP: property not found in result
+ * @POD_ERROR_HANDLER_TIMEOUT: event handler exceeded timeout
+ * @POD_ERROR_HANDLER_ASYNC_FAILED: async handler invocation failed
+ * @POD_ERROR_CONDITION_EVAL_FAILED: DSL conditional evaluation failed
  *
  * Error codes for libpodomation operations.
  */
@@ -71,7 +76,12 @@ typedef enum {
     POD_ERROR_EMAIL_SEND,
     POD_ERROR_GPIO,
     POD_ERROR_MQ_CONNECTION,
-    POD_ERROR_MQ_PUBLISH
+    POD_ERROR_MQ_PUBLISH,
+    POD_ERROR_INTERPOLATION_MISSING_RESULT,
+    POD_ERROR_INTERPOLATION_MISSING_PROP,
+    POD_ERROR_HANDLER_TIMEOUT,
+    POD_ERROR_HANDLER_ASYNC_FAILED,
+    POD_ERROR_CONDITION_EVAL_FAILED
 } PodError;
 
 GQuark pod_error_quark(void);

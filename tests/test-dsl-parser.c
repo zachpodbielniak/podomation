@@ -140,7 +140,7 @@ test_parser_simple_binding(void)
     parser = pod_dsl_parser_new();
 
     program = pod_dsl_parser_parse(parser,
-        "t->on_tick = print->string_line(\"hello\");",
+        "t->on_tick => print->string_line(\"hello\");",
         &error);
     g_assert_no_error(error);
     g_assert_nonnull(program);
@@ -174,7 +174,7 @@ test_parser_path_event_name(void)
     parser = pod_dsl_parser_new();
 
     program = pod_dsl_parser_parse(parser,
-        "h->on_get-/api/v1 = http_event->serve_text(\"ok\");",
+        "h->on_get-/api/v1 => http_event->serve_text(\"ok\");",
         &error);
     g_assert_no_error(error);
     g_assert_nonnull(program);
@@ -205,8 +205,8 @@ test_parser_multiple_pods_and_bindings(void)
     const gchar   *dsl =
         "pod t = timer_event->new(1000);\n"
         "pod h = http_event->new(\"0.0.0.0\", 8080);\n"
-        "t->on_tick = print->string_line(\"tick\");\n"
-        "h->on_get-/health = http_event->serve_text(\"ok\");\n";
+        "t->on_tick => print->string_line(\"tick\");\n"
+        "h->on_get-/health => http_event->serve_text(\"ok\");\n";
 
     parser = pod_dsl_parser_new();
 
@@ -548,7 +548,7 @@ test_parser_binding_multiple_args(void)
     parser = pod_dsl_parser_new();
 
     program = pod_dsl_parser_parse(parser,
-        "t->on_tick = logger->write(\"info\", \"tick happened\", 42);",
+        "t->on_tick => logger->write(\"info\", \"tick happened\", 42);",
         &error);
     g_assert_no_error(error);
     g_assert_nonnull(program);
@@ -602,7 +602,7 @@ test_parser_res_binding(void)
     parser = pod_dsl_parser_new();
 
     program = pod_dsl_parser_parse(parser,
-        "res tick_result := healthcheck->on_tick = network->http_get(\"https://example.com/health\");",
+        "res tick_result := healthcheck->on_tick => network->http_get(\"https://example.com/health\");",
         &error);
     g_assert_no_error(error);
     g_assert_nonnull(program);
@@ -638,7 +638,7 @@ test_parser_binding_no_result_name(void)
     parser = pod_dsl_parser_new();
 
     program = pod_dsl_parser_parse(parser,
-        "t->on_tick = print->string_line(\"hello\");",
+        "t->on_tick => print->string_line(\"hello\");",
         &error);
     g_assert_no_error(error);
     g_assert_nonnull(program);
@@ -663,8 +663,8 @@ test_parser_res_binding_mixed(void)
     GError        *error = NULL;
     const gchar   *dsl =
         "pod hc = timer_event->new(30000);\n"
-        "res result := hc->on_tick = network->http_get(\"https://example.com\");\n"
-        "hc->on_tick = log->write_info(\"checked\");\n";
+        "res result := hc->on_tick => network->http_get(\"https://example.com\");\n"
+        "hc->on_tick => log->write_info(\"checked\");\n";
 
     parser = pod_dsl_parser_new();
 
@@ -709,12 +709,91 @@ test_parser_error_res_missing_colon_equals(void)
 
     /* Missing := after res name */
     program = pod_dsl_parser_parse(parser,
-        "res result hc->on_tick = network->http_get(\"url\");",
+        "res result hc->on_tick => network->http_get(\"url\");",
         &error);
     g_assert_null(program);
     g_assert_nonnull(error);
     g_assert_cmpint(error->code, ==, POD_ERROR_DSL_SYNTAX);
     g_error_free(error);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: statements array populated for bindings                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_statements_array(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+    const gchar   *dsl =
+        "pod t = timer_event->new(1000);\n"
+        "t->on_tick => print->string_line(\"hello\");\n"
+        "res r := t->on_tick => network->http_get(\"url\");\n";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    /* statements array should exist */
+    g_assert_nonnull(program->statements);
+
+    /* 2 statements (the 2 bindings; pod decl is not a statement) */
+    g_assert_cmpuint(program->statements->len, ==, 2);
+
+    {
+        PodDslStatement *stmt0 = g_ptr_array_index(program->statements, 0);
+        g_assert_cmpint(stmt0->kind, ==, POD_DSL_STMT_BINDING);
+        g_assert_null(stmt0->binding->result_name);
+    }
+
+    {
+        PodDslStatement *stmt1 = g_ptr_array_index(program->statements, 1);
+        g_assert_cmpint(stmt1->kind, ==, POD_DSL_STMT_BINDING);
+        g_assert_cmpstr(stmt1->binding->result_name, ==, "r");
+    }
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: conditional statement in parser                                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_simple_conditional(void)
+{
+    PodDslParser    *parser;
+    PodDslProgram   *program;
+    PodDslStatement *stmt;
+    GError          *error = NULL;
+    const gchar     *dsl =
+        "if r status_code == \"200\" {\n"
+        "    t->on_tick => print->string_line(\"ok\");\n"
+        "}\n";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->statements->len, ==, 1);
+
+    stmt = g_ptr_array_index(program->statements, 0);
+    g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONDITIONAL);
+    g_assert_nonnull(stmt->conditional);
+    g_assert_nonnull(stmt->conditional->condition);
+    g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
+    g_assert_cmpstr(stmt->conditional->condition->property_name, ==,
+                    "status_code");
+    g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_EQ);
+    g_assert_cmpstr(stmt->conditional->condition->value, ==, "200");
+
+    pod_dsl_program_free(program);
     g_object_unref(parser);
 }
 
@@ -768,6 +847,10 @@ main(int   argc,
                     test_parser_res_binding_mixed);
     g_test_add_func("/dsl/parser/error-res-missing-colon-equals",
                     test_parser_error_res_missing_colon_equals);
+    g_test_add_func("/dsl/parser/statements-array",
+                    test_parser_statements_array);
+    g_test_add_func("/dsl/parser/simple-conditional",
+                    test_parser_simple_conditional);
 
     return g_test_run();
 }

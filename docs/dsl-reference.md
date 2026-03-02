@@ -4,14 +4,14 @@ The POD DSL is a lightweight declarative language for wiring event sources to ev
 
 ## Overview
 
-A POD DSL program consists of **pod declarations** and **event bindings**. A pod declaration creates a named instance of an event source module. Event bindings attach handler modules to specific events emitted by that source.
+A POD DSL program consists of **pod declarations**, **event bindings**, and optionally **conditionals**. A pod declaration creates a named instance of an event source module. Event bindings attach handler modules to specific events emitted by that source. Conditionals branch the dispatch logic based on captured handler results.
 
 ```
 # Declare a timer that fires every 2 seconds
-POD ticker = TimerEvent:New(2000);
+pod ticker = timer_event->new(2000);
 
 # When it ticks, print a message
-ticker->OnTick = Print:StringLine("tick!");
+ticker->on_tick => print->string_line("tick!");
 ```
 
 The engine parses this DSL at startup, resolves module references against loaded modules, creates `PodPod` and `PodBinding` objects, and connects signals so that when the source fires an event, the bound handler is invoked.
@@ -22,10 +22,13 @@ The engine parses this DSL at startup, resolves module references against loaded
 
 ```
 program       = { statement } EOF
-statement     = pod_decl | res_binding | binding
-pod_decl      = "POD" IDENTIFIER "=" MODULE_NAME ":" FUNC_NAME "(" arg_list ")" ";"
-res_binding   = "res" IDENTIFIER ":=" IDENTIFIER "->" EVENT_NAME "=" MODULE_NAME ":" FUNC_NAME "(" arg_list ")" ";"
-binding       = IDENTIFIER "->" EVENT_NAME "=" MODULE_NAME ":" FUNC_NAME "(" arg_list ")" ";"
+statement     = pod_decl | res_binding | binding | conditional
+pod_decl      = "pod" IDENTIFIER "=" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
+res_binding   = "res" IDENTIFIER ":=" IDENTIFIER "->" EVENT_NAME "=>" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
+binding       = IDENTIFIER "->" EVENT_NAME "=>" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
+conditional   = "if" IDENTIFIER "->" IDENTIFIER compare_op value "{" { statement } "}" [ "else" "{" { statement } "}" ]
+compare_op    = "==" | "!=" | "<" | ">" | "<=" | ">="
+value         = STRING | NUMBER
 EVENT_NAME    = IDENTIFIER [ "-" PATH ]
 arg_list      = [ arg { "," arg } ]
 arg           = STRING | NUMBER | IDENTIFIER | PATH
@@ -38,9 +41,11 @@ FUNC_NAME     = IDENTIFIER
 
 | Construct | Syntax | Example |
 |-----------|--------|---------|
-| Pod declaration | `POD name = Module:Constructor(args);` | `POD t = TimerEvent:New(1000);` |
-| Event binding | `name->Event = Module:Handler(args);` | `t->OnTick = Print:StringLine("hi");` |
-| Result capture | `res name := pod->Event = Module:Handler(args);` | `res r := t->OnTick = Network:HttpGet("url");` |
+| Pod declaration | `pod name = module->constructor(args);` | `pod t = timer_event->new(1000);` |
+| Event binding | `name->event => module->handler(args);` | `t->on_tick => print->string_line("hi");` |
+| Result capture | `res name := pod->event => module->handler(args);` | `res r := t->on_tick => network->http_get("url");` |
+| Conditional | `if result->prop op value { ... }` | `if r->status_code == "200" { ... }` |
+| Conditional with else | `if result->prop op value { ... } else { ... }` | see Conditionals section |
 | Comment | `# text` | `# This is a comment` |
 | Arguments | comma-separated, inside `()` | `(1000, "hello", /path/to/file)` |
 
@@ -49,44 +54,41 @@ FUNC_NAME     = IDENTIFIER
 A pod declaration creates a named automation unit backed by an event source module.
 
 ```
-POD <name> = <Module>:<Constructor>(<args>);
+pod <name> = <module>-><constructor>(<args>);
 ```
 
-- `POD` is a keyword (case-sensitive)
+- `pod` is a keyword (case-sensitive, lowercase)
 - `<name>` is a unique identifier for this pod instance
-- `<Module>` is the registered name of an event source module
-- `<Constructor>` is the factory function on that module
+- `<module>` is the registered name of an event source module
+- `<constructor>` is the factory function on that module
 - `<args>` is a comma-separated list of arguments
 
 ### Examples
 
 ```
 # Timer firing every 1 second (argument: interval in milliseconds)
-POD fast_timer = TimerEvent:New(1000);
+pod fast_timer = timer_event->new(1000);
 
 # Timer firing every 30 seconds
-POD slow_timer = TimerEvent:New(30000);
+pod slow_timer = timer_event->new(30000);
 
 # Cron job running at midnight daily
-POD midnight = CronEvent:New("0 0 * * *");
+pod midnight = cron_event->new("0 0 * * *");
 
 # Cron job running every 5 minutes
-POD frequent = CronEvent:New("*/5 * * * *");
+pod frequent = cron_event->new("*/5 * * * *");
 
 # File watcher on a specific path
-POD logwatch = InotifyEvent:New("/var/log/syslog");
+pod logwatch = inotify_event->new("/var/log/syslog");
 
 # HTTP server on port 8080
-POD api = HttpEvent:New(8080);
+pod api = http_event->new(8080);
 
-# Process that runs a command
-POD backup = ProcessEvent:New("rsync", "-avz", "/data/", "/backup/");
-
-# Public IP monitor with expected IP
-POD ipcheck = PublicIpEvent:New("203.0.113.42");
+# Public IP monitor
+pod ipcheck = public_ip_event->new();
 
 # GPIO pin 17 event source
-POD button = Gpio:New(17);
+pod button = gpio->new(17);
 ```
 
 ## Event Bindings
@@ -94,35 +96,35 @@ POD button = Gpio:New(17);
 An event binding connects a specific event from a pod to a handler module function.
 
 ```
-<pod_name>-><EventName> = <Module>:<Handler>(<args>);
+<pod_name>-><event_name> => <module>-><handler>(<args>);
 ```
 
 - `<pod_name>` must reference a previously declared pod
-- `<EventName>` is the event name emitted by the source module
-- `<Module>` is the registered name of a handler module
-- `<Handler>` is the handler function name
+- `<event_name>` is the event name emitted by the source module (snake_case)
+- `<module>` is the registered name of a handler module
+- `<handler>` is the handler function name
 - `<args>` is a comma-separated list of handler arguments
 
 ### Examples
 
 ```
 # Print a string when timer ticks
-timer1->OnTick = Print:StringLine("heartbeat");
+timer1->on_tick => print->string_line("heartbeat");
 
 # Log a warning when a file is modified
-logwatch->OnModify = Log:WriteWarning("config file changed");
+logwatch->on_modify => log->write_warning("config file changed");
 
 # Send an email when IP changes
-ipcheck->OnDifferent = Email:Send("admin@example.com", "IP changed", "Check the server");
+ipcheck->on_different => email->send("alerts@example.com", "admin@example.com", "IP changed", "Check the server");
 
 # Execute a shell command on cron schedule
-midnight->OnSchedule = System:Execute("systemctl restart myservice");
+midnight->on_schedule => system->execute("systemctl restart myservice");
 
 # Fire an HTTP GET when timer ticks
-healthcheck->OnTick = Network:HttpGet("http://localhost:8080/health");
+healthcheck->on_tick => network->http_get("http://localhost:8080/health");
 
 # Post event data to a webhook
-watcher->OnCreate = Webhook:Post("https://hooks.example.com/notify");
+watcher->on_create => webhook->post("https://hooks.example.com/notify");
 ```
 
 ### Path-Style Events
@@ -131,20 +133,20 @@ Some modules (notably HTTP) support event names with path suffixes. The path is 
 
 ```
 # Match GET requests to /api/v1
-api->OnGet-/api/v1 = HttpEvent:ServeText("hello from v1");
+api->on_get-/api/v1 => http_event->serve_text("hello from v1");
 
 # Match POST requests to /api/submit
-api->OnPost-/api/submit = Process:Execute("handle-submission");
+api->on_post-/api/submit => process->execute("handle-submission");
 
 # Match DELETE requests to /api/users
-api->OnDelete-/api/users = Log:WriteWarning("user deletion attempted");
+api->on_delete-/api/users => log->write_warning("user deletion attempted");
 ```
 
 The path can contain slashes, dots, dashes, identifiers, and numbers:
 
 ```
-api->OnGet-/api/v2.1/users = HttpEvent:ServeText("user list");
-api->OnGet-/static/css/main.css = HttpEvent:ServeFile("/var/www/css/main.css");
+api->on_get-/api/v2.1/users => http_event->serve_text("user list");
+api->on_get-/static/css/main.css => http_event->serve_file("/var/www/css/main.css");
 ```
 
 ## Comments
@@ -153,7 +155,7 @@ Line comments start with `#`. Everything from `#` to the end of the line is igno
 
 ```
 # This is a comment
-POD timer1 = TimerEvent:New(1000);  # Inline comments work too
+pod timer1 = timer_event->new(1000);  # Inline comments work too
 ```
 
 ## String Quoting Rules
@@ -168,8 +170,8 @@ String literals are enclosed in double quotes. The following escape sequences ar
 | `\t` | Tab |
 
 ```
-POD t = TimerEvent:New(1000);
-t->OnTick = Print:StringLine("Hello, \"world\"!\nSecond line.");
+pod t = timer_event->new(1000);
+t->on_tick => print->string_line("Hello, \"world\"!\nSecond line.");
 ```
 
 ## Argument Types
@@ -190,11 +192,11 @@ Numbers are passed as strings to the module constructor, which parses them. The 
 A single pod can have multiple event bindings:
 
 ```
-POD watcher = InotifyEvent:New("/etc/nginx");
-watcher->OnModify = Log:WriteInfo("nginx config modified");
-watcher->OnModify = System:Execute("nginx -t");
-watcher->OnCreate = Log:WriteInfo("new file created in nginx dir");
-watcher->OnDelete = Log:WriteWarning("file deleted from nginx dir");
+pod watcher = inotify_event->new("/etc/nginx");
+watcher->on_modify => log->write_info("nginx config modified");
+watcher->on_modify => system->execute("nginx -t");
+watcher->on_create => log->write_info("new file created in nginx dir");
+watcher->on_delete => log->write_warning("file deleted from nginx dir");
 ```
 
 ## Multiple Pods Per Config
@@ -203,22 +205,22 @@ A config can declare any number of pods:
 
 ```
 # Timer pods
-POD fast = TimerEvent:New(1000);
-POD slow = TimerEvent:New(60000);
+pod fast = timer_event->new(1000);
+pod slow = timer_event->new(60000);
 
 # File watchers
-POD config_watch = InotifyEvent:New("/etc/myapp/config.yaml");
-POD data_watch = InotifyEvent:New("/var/data");
+pod config_watch = inotify_event->new("/etc/myapp/config.yaml");
+pod data_watch   = inotify_event->new("/var/data");
 
 # HTTP server
-POD web = HttpEvent:New(8080);
+pod web = http_event->new(8080);
 
 # Bindings
-fast->OnTick = Print:StringLine("fast tick");
-slow->OnTick = Network:HttpGet("http://localhost:8080/health");
-config_watch->OnModify = System:Execute("systemctl reload myapp");
-data_watch->OnCreate = Webhook:Post("https://hooks.example.com/new-data");
-web->OnGet-/status = HttpEvent:ServeText("OK");
+fast->on_tick           => print->string_line("fast tick");
+slow->on_tick           => network->http_get("http://localhost:8080/health");
+config_watch->on_modify => system->execute("systemctl reload myapp");
+data_watch->on_create   => webhook->post("https://hooks.example.com/new-data");
+web->on_get-/status     => http_event->serve_text("OK");
 ```
 
 ## Result Capture
@@ -228,7 +230,7 @@ use in subsequent bindings. Results are scoped to the current event dispatch
 (i.e., all bindings for one pod processing a single event firing).
 
 ```
-res <name> := <pod>-><Event> = <Module>:<Handler>(<args>);
+res <name> := <pod>-><event> => <module>-><handler>(<args>);
 ```
 
 - `res` is a keyword (case-sensitive, lowercase)
@@ -241,21 +243,32 @@ res <name> := <pod>-><Event> = <Module>:<Handler>(<args>);
 Captured results can be interpolated into string arguments using `{name->property}` syntax:
 
 ```
-res r := healthcheck->OnTick = Network:HttpGet("https://example.com/health");
-healthcheck->OnTick = Log:WriteInfo("status: {r->status_code}, body: {r->message_body}");
+res r := healthcheck->on_tick => network->http_get("https://example.com/health");
+healthcheck->on_tick => log->write_info("status: {r->status_code}, body: {r->message_body}");
 ```
 
 For nested dictionaries (like HTTP response headers), use bracket notation:
 
 ```
-healthcheck->OnTick = Log:WriteInfo("type: {r->response_header[Content-Type]}");
+healthcheck->on_tick => log->write_info("type: {r->response_header[Content-Type]}");
 ```
+
+### Strict Interpolation Mode
+
+By default, unknown `{result->property}` references silently resolve to an empty string. Enable strict mode in the engine config to abort the binding chain instead:
+
+```yaml
+engine:
+  interpolation_strict: true
+```
+
+In strict mode, a reference to an undefined result variable or a missing property produces an error and stops processing the remaining bindings for that event.
 
 ### Interpolation Rules
 
 - Expressions are resolved at runtime, not parse time
-- Missing result names produce a warning and resolve to empty string
-- Missing properties produce a warning and resolve to empty string
+- In non-strict mode: missing result names or properties produce a warning and resolve to empty string
+- In strict mode: missing references abort the current binding chain with an error
 - Expressions without `->` produce a warning and resolve to empty string
 - Unclosed braces (`{`) are treated literally
 - If a string contains no `{` characters, interpolation is skipped entirely (fast path)
@@ -263,56 +276,89 @@ healthcheck->OnTick = Log:WriteInfo("type: {r->response_header[Content-Type]}");
 ### Result Capture Example
 
 ```
-POD healthcheck = TimerEvent:New(30000);
+pod healthcheck = timer_event->new(30000);
 
 # Capture the HTTP response
-res tick_result := healthcheck->OnTick = Network:HttpGet("https://example.com/health");
+res tick_result := healthcheck->on_tick => network->http_get("https://example.com/health");
 
 # Use captured values in subsequent handler args
-healthcheck->OnTick = Log:WriteInfo("health: {tick_result->status_code} {tick_result->message_body}");
-healthcheck->OnTick = Print:StringLine("Content-Type: {tick_result->response_header[Content-Type]}");
+healthcheck->on_tick => log->write_info("health: {tick_result->status_code} {tick_result->message_body}");
+healthcheck->on_tick => print->string_line("Content-Type: {tick_result->response_header[Content-Type]}");
 ```
 
 For a complete list of what each module returns, see [Result Schemas](result-schemas.md).
 
-## Complete Example
+## Conditionals
+
+Conditionals let bindings branch based on the value of a captured result property. The condition is evaluated at runtime when the event fires; no new `GObject` types or runtime overhead is added when conditionals are not used.
 
 ```
-# ================================================================
-# Home automation config
-# ================================================================
+if <result_name>-><property> <op> <value> {
+    <statement>;
+    ...
+} else {
+    <statement>;
+    ...
+}
+```
 
-# Periodic health check with result capture
-POD healthcheck = TimerEvent:New(30000);
-res health := healthcheck->OnTick = Network:HttpGet("http://localhost/health");
-healthcheck->OnTick = Log:WriteInfo("health: {health->status_code} {health->message_body}");
+- `if` and `else` are keywords (case-sensitive, lowercase)
+- `<result_name>` must reference a previously captured `res` variable in scope
+- `<property>` is the property name to extract from the result
+- `<op>` is a comparison operator (see table below)
+- `<value>` is a string literal or number to compare against
+- The `else` block is optional
+- Conditionals can nest inside other conditionals
+- Inside a conditional block, any statement is valid: bindings, result captures, or nested conditionals
+- Braces `{ }` are required — there is no single-line shorthand
 
-# Cron-based daily backup
-POD backup = CronEvent:New("0 2 * * *");
-backup->OnSchedule = Process:Execute("backup.sh");
-backup->OnSchedule = Log:WriteInfo("daily backup started");
+### Comparison Operators
 
-# Watch config directory for changes
-POD cfgwatch = InotifyEvent:New("/etc/myapp");
-cfgwatch->OnModify = System:Execute("systemctl reload myapp");
-cfgwatch->OnModify = Email:Send("ops@example.com", "Config Changed", "Check /etc/myapp");
+| Operator | Meaning |
+|----------|---------|
+| `==` | Equal |
+| `!=` | Not equal |
+| `<` | Less than |
+| `>` | Greater than |
+| `<=` | Less than or equal |
+| `>=` | Greater than or equal |
 
-# HTTP API
-POD api = HttpEvent:New(9090);
-api->OnGet-/api/status = HttpEvent:ServeText("running");
-api->OnGet-/api/health = HttpEvent:ServeText("ok");
-api->OnPost-/api/reload = System:Execute("systemctl reload myapp");
+For ordered comparisons (`<`, `>`, `<=`, `>=`), both sides are parsed as floating-point numbers. For equality (`==`, `!=`), comparison is string-based first; if both sides parse as numbers, numeric comparison is used as a fallback.
 
-# Public IP monitor
-POD ipmon = PublicIpEvent:New("93.184.216.34");
-ipmon->OnDifferent = Email:Send("admin@example.com", "IP Changed", "Update DNS");
-ipmon->OnDifferent = Webhook:Post("https://hooks.example.com/ip-changed");
-ipmon->OnSame = Log:WriteDebug("IP unchanged");
+### Conditional Examples
 
-# MQTT subscriber (requires mqtt.enabled: true)
-POD mq = MqttEvent:New("sensor/temperature");
-mq->OnMessage = Log:WriteInfo("MQTT message received");
-mq->OnMessage = Webhook:Post("https://hooks.example.com/sensor");
+**Simple if (no else):**
+```
+pod checker = timer_event->new(60000);
+res health := checker->on_tick => network->http_get("https://example.com/health");
+if health->status_code != "200" {
+    checker->on_tick => email->send("alerts@example.com", "ops@example.com", "Down", "Status: {health->status_code}");
+}
+```
+
+**If/else branch:**
+```
+pod hourly = cron_event->new("0 * * * *");
+res job := hourly->on_schedule => process->execute_and_capture("/usr/local/bin/hourly-job.sh");
+if job->exit_code == "0" {
+    hourly->on_schedule => log->write_info("job OK: {job->stdout}");
+} else {
+    hourly->on_schedule => log->write_warning("job FAILED exit={job->exit_code}: {job->stderr}");
+}
+```
+
+**Nested conditional — check alert delivery after send:**
+```
+pod monitor = timer_event->new(30000);
+res ping := monitor->on_tick => network->http_get("https://example.com/ping");
+if ping->status_code != "200" {
+    res alert := monitor->on_tick => email->send("alerts@example.com", "pager@example.com", "DOWN", "status={ping->status_code}");
+    if alert->success == "true" {
+        monitor->on_tick => log->write_warning("DOWN, alert sent to {alert->to}");
+    } else {
+        monitor->on_tick => log->write_error("DOWN and alert FAILED: {alert->error}");
+    }
+}
 ```
 
 ## Error Messages
@@ -321,8 +367,10 @@ The DSL parser reports errors with line and column numbers:
 
 ```
 Error: line 3, column 15: expected '(', got ';'
-Error: line 7, column 1: expected 'POD' declaration or binding, got end of input
+Error: line 7, column 1: expected 'pod' declaration or binding, got end of input
 Error: line 5, column 22: expected argument (string, number, identifier, or path), got ')'
+Error: line 12, column 8: expected '{', got ';'
+Error: line 14, column 1: expected comparison operator (==, !=, <, >, <=, >=), got '='
 ```
 
 ### Common Mistakes
@@ -333,7 +381,8 @@ Error: line 5, column 22: expected argument (string, number, identifier, or path
 | `expected '('` | Missing parentheses after constructor/handler name | Add `()` even if no args |
 | `expected identifier` | Typo in module or function name | Check module name with `podomation list-modules` |
 | `expected '='` | Missing `=` between pod name and module reference | Add `=` |
-| `expected 'POD' declaration or binding` | Statement does not start with `POD` or a pod name | Check syntax |
+| `expected '{' after if condition` | Braces are required — no single-line if | Wrap the branch in `{ }` |
+| `expected comparison operator` | Used `=` instead of `==` in condition | Use `==` for equality |
 
 ## Available Event Sources
 
@@ -341,14 +390,14 @@ Modules that implement `PodEventSource` and can be used in pod declarations:
 
 | Module Name | Constructor | Events Emitted | Constructor Args |
 |-------------|-------------|----------------|------------------|
-| `TimerEvent` | `New(interval_ms)` | `OnTick` | Interval in milliseconds |
-| `CronEvent` | `New(cron_expr)` | `OnSchedule` | Cron expression string (`"min hour dom mon dow"`) |
-| `HttpEvent` | `New(port)` | `OnGet`, `OnPost`, `OnPut`, `OnDelete`, `OnPatch`, `OnHead`, `OnOptions` | TCP port number |
-| `InotifyEvent` | `New(path)` | `OnModify`, `OnCreate`, `OnDelete`, `OnMove` | Filesystem path to watch |
-| `ProcessEvent` | `New(command, ...)` | `OnSuccess`, `OnError` | Command and optional arguments |
-| `PublicIpEvent` | `New(expected_ip)` | `OnSame`, `OnDifferent` | Expected IP address string |
-| `Gpio` | `New(pin)` | `OnHigh`, `OnLow`, `OnChange` | GPIO pin number |
-| `MqttEvent` | `New(topic)` | `OnMessage` | MQTT topic to subscribe to |
+| `timer_event` | `new(interval_ms)` | `on_tick` | Interval in milliseconds |
+| `cron_event` | `new(cron_expr)` | `on_schedule` | Cron expression string (`"min hour dom mon dow"`) |
+| `http_event` | `new(port)` | `on_get`, `on_post`, `on_put`, `on_delete`, `on_patch`, `on_head`, `on_options` | TCP port number |
+| `inotify_event` | `new(path)` | `on_modify`, `on_create`, `on_delete`, `on_move` | Filesystem path to watch |
+| `process_event` | `new(command, ...)` | `on_success`, `on_error` | Command and optional arguments |
+| `public_ip_event` | `new()` | `on_same`, `on_different` | (no args; configure interval in YAML) |
+| `gpio` | `new(pin)` | `on_high`, `on_low`, `on_change` | GPIO pin number |
+| `mqtt_event` | `new(topic)` | `on_message` | MQTT topic to subscribe to |
 
 ## Available Handlers
 
@@ -356,25 +405,73 @@ Modules that implement `PodEventHandler` and can be used in event bindings:
 
 | Module Name | Handler Function | Handler Args |
 |-------------|------------------|--------------|
-| `Print` | `StringLine(message)` | Message string (printed with newline) |
-| `Print` | `String(message)` | Message string (printed without newline) |
-| `Log` | `WriteInfo(message)` | Log message at INFO level |
-| `Log` | `WriteWarning(message)` | Log message at WARNING level |
-| `Log` | `WriteError(message)` | Log message at ERROR level |
-| `Log` | `WriteDebug(message)` | Log message at DEBUG level |
-| `Email` | `Send(to, subject, body)` | Recipient, subject, body |
-| `Network` | `HttpGet(url)` | URL to GET |
-| `Network` | `HttpPost(url)` | URL to POST (event data as body) |
-| `Webhook` | `Post(url)` | URL to POST (event data as JSON) |
-| `System` | `Hostname()` | (no args) Returns hostname |
-| `System` | `Uptime()` | (no args) Returns uptime |
-| `System` | `Execute(command)` | Shell command to execute |
-| `ProcessEvent` | `Execute(command, ...)` | Command and arguments |
-| `ProcessEvent` | `ExecuteAndCapture(command, ...)` | Command and arguments (captures output) |
-| `HttpEvent` | `ServeText(text)` | Text to serve as HTTP response |
-| `HttpEvent` | `ServeFile(path)` | File path to serve |
-| `HttpEvent` | `ServeDirectory(path)` | Directory path to serve |
-| `Gpio` | `SetHigh(pin)` | GPIO pin number |
-| `Gpio` | `SetLow(pin)` | GPIO pin number |
-| `Gpio` | `Toggle(pin)` | GPIO pin number |
-| `MqttEvent` | `Publish(topic, payload)` | MQTT topic and message payload |
+| `print` | `string_line(message)` | Message string (printed with newline) |
+| `print` | `string(message)` | Message string (printed without newline) |
+| `log` | `write_info(message)` | Log message at INFO level |
+| `log` | `write_warning(message)` | Log message at WARNING level |
+| `log` | `write_error(message)` | Log message at ERROR level |
+| `log` | `write_debug(message)` | Log message at DEBUG level |
+| `email` | `send(from, to, subject, body)` | Sender, recipient, subject, body |
+| `network` | `http_get(url)` | URL to GET |
+| `network` | `http_post(url)` | URL to POST (event data as body) |
+| `webhook` | `post(url)` | URL to POST (event data as JSON) |
+| `system` | `hostname()` | (no args) Returns hostname |
+| `system` | `uptime()` | (no args) Returns uptime |
+| `system` | `execute(command)` | Shell command to execute |
+| `process` | `execute(command, ...)` | Command and arguments |
+| `process` | `execute_and_capture(command, ...)` | Command and arguments (captures output) |
+| `http_event` | `serve_text(text)` | Text to serve as HTTP response |
+| `http_event` | `serve_file(path)` | File path to serve |
+| `http_event` | `serve_directory(path)` | Directory path to serve |
+| `gpio` | `set_high(pin)` | GPIO pin number |
+| `gpio` | `set_low(pin)` | GPIO pin number |
+| `gpio` | `toggle(pin)` | GPIO pin number |
+| `mqtt` | `publish(topic, payload)` | MQTT topic and message payload |
+
+## Complete Example
+
+```
+# ================================================================
+# Home automation config
+# ================================================================
+
+# Periodic health check with conditional alerting
+pod healthcheck = timer_event->new(30000);
+res health := healthcheck->on_tick => network->http_get("http://localhost/health");
+if health->status_code == "200" {
+    healthcheck->on_tick => log->write_debug("health OK");
+} else {
+    healthcheck->on_tick => email->send("bot@example.com", "ops@example.com", "Health check DOWN", "Status: {health->status_code}");
+    healthcheck->on_tick => log->write_warning("health DOWN: {health->status_code}");
+}
+
+# Cron-based daily backup with success/failure branches
+pod backup = cron_event->new("0 2 * * *");
+res bk := backup->on_schedule => process->execute_and_capture("backup.sh");
+if bk->exit_code == "0" {
+    backup->on_schedule => log->write_info("backup OK");
+} else {
+    backup->on_schedule => log->write_error("backup FAILED: {bk->stderr}");
+}
+
+# Watch config directory for changes
+pod cfgwatch = inotify_event->new("/etc/myapp");
+cfgwatch->on_modify => system->execute("systemctl reload myapp");
+cfgwatch->on_modify => log->write_info("config reloaded");
+
+# HTTP API behind basic auth (configured in modules section)
+pod api = http_event->new(9090);
+api->on_get-/api/status => http_event->serve_text("running");
+api->on_get-/api/health => http_event->serve_text("ok");
+api->on_post-/api/reload => system->execute("systemctl reload myapp");
+
+# Public IP monitor with alert delivery check
+pod ipmon = public_ip_event->new();
+res mail := ipmon->on_different => email->send("alerts@example.com", "admin@example.com", "IP Changed", "Update DNS");
+if mail->success == "true" {
+    ipmon->on_different => log->write_warning("IP changed, alert sent to {mail->to}");
+} else {
+    ipmon->on_different => log->write_error("IP changed, alert FAILED: {mail->error}");
+}
+ipmon->on_same => log->write_debug("IP unchanged");
+```

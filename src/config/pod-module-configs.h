@@ -64,6 +64,9 @@ typedef struct _PodCronConfig {
  * @enabled: whether the HTTP module is loaded
  * @default_port: TCP port for the built-in HTTP server
  * @bind_address: interface to bind (e.g. "0.0.0.0" or "127.0.0.1")
+ * @auth_user: HTTP basic-auth username (NULL = auth disabled)
+ * @auth_pass: HTTP basic-auth password
+ * @enable_body_parsing: parse JSON request body into event_data
  *
  * Configuration for the HTTP event source / handler module.
  */
@@ -71,6 +74,9 @@ typedef struct _PodHttpConfig {
 	gboolean  enabled;
 	guint     default_port;
 	gchar    *bind_address;
+	gchar    *auth_user;
+	gchar    *auth_pass;
+	gboolean  enable_body_parsing;
 } PodHttpConfig;
 
 /**
@@ -219,6 +225,16 @@ typedef struct _PodSystemConfig {
 	gboolean enabled;
 } PodSystemConfig;
 
+/**
+ * PodEngineEventConfig:
+ * @enabled: whether the engine_event module is loaded
+ *
+ * Configuration for the engine lifecycle event source / handler module.
+ */
+typedef struct _PodEngineEventConfig {
+	gboolean enabled;
+} PodEngineEventConfig;
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -246,7 +262,8 @@ typedef struct _PodModuleConfigs {
 	PodWebhookConfig   webhook;
 	PodPrintConfig     print;
 	PodLogConfig       log;
-	PodSystemConfig    system;
+	PodSystemConfig       system;
+	PodEngineEventConfig  engine_event;
 } PodModuleConfigs;
 
 G_END_DECLS

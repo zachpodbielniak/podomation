@@ -10,6 +10,7 @@
 #include <podomation.h>
 
 #include <libsoup/soup.h>
+#include <json-glib/json-glib.h>
 #include <string.h>
 
 #include "pod-http-module.h"
@@ -33,6 +34,9 @@ struct _PodHttpModule
     gchar       *bind_address;
     SoupServer  *server;
     gboolean     listening;
+    gchar       *auth_user;
+    gchar       *auth_pass;
+    gboolean     enable_body_parsing;
 };
 
 static void pod_http_module_event_source_init(PodEventSourceInterface *iface);
@@ -63,10 +67,61 @@ static const gchar *handler_events[] = {
     NULL
 };
 
+/* --- Basic auth validation --- */
+
+static gboolean
+validate_basic_auth(const gchar *auth_header,
+                    const gchar *expected_user,
+                    const gchar *expected_pass)
+{
+    guchar *decoded;
+    gsize   decoded_len;
+    gchar  *colon;
+    gchar  *header_user;
+    gchar  *header_pass;
+    gboolean ok;
+
+    if (auth_header == NULL)
+        return FALSE;
+
+    /* Must start with "Basic " */
+    if (!g_str_has_prefix(auth_header, "Basic "))
+        return FALSE;
+
+    decoded = g_base64_decode(auth_header + 6, &decoded_len);
+    if (decoded == NULL || decoded_len == 0)
+    {
+        g_free(decoded);
+        return FALSE;
+    }
+
+    /* Split on first ':' */
+    colon = memchr(decoded, ':', decoded_len);
+    if (colon == NULL)
+    {
+        g_free(decoded);
+        return FALSE;
+    }
+
+    header_user = g_strndup((const gchar *)decoded,
+                            (gsize)(colon - (gchar *)decoded));
+    header_pass = g_strndup(colon + 1,
+                            decoded_len - (gsize)(colon - (gchar *)decoded) - 1);
+
+    ok = (g_strcmp0(header_user, expected_user) == 0 &&
+          g_strcmp0(header_pass, expected_pass) == 0);
+
+    g_free(header_user);
+    g_free(header_pass);
+    g_free(decoded);
+    return ok;
+}
+
 /* --- Build event data GVariant from request --- */
 
 static GVariant *
-build_request_data(SoupServerMessage *msg, const gchar *path)
+build_request_data(SoupServerMessage *msg, const gchar *path,
+                   gboolean enable_body_parsing)
 {
     GVariantBuilder builder;
     SoupMessageHeaders *req_headers;
@@ -94,6 +149,26 @@ build_request_data(SoupServerMessage *msg, const gchar *path)
     g_variant_builder_add(&builder, "{sv}", "query",
         g_variant_new_string(query_str != NULL ? query_str : ""));
 
+    /* Parse query params into a{ss} dict */
+    if (query_str != NULL && *query_str != '\0')
+    {
+        GHashTable *params = soup_form_decode(query_str);
+        GVariantBuilder qp_builder;
+        GHashTableIter qp_iter;
+        gpointer qp_key, qp_val;
+
+        g_variant_builder_init(&qp_builder, G_VARIANT_TYPE("a{ss}"));
+        g_hash_table_iter_init(&qp_iter, params);
+        while (g_hash_table_iter_next(&qp_iter, &qp_key, &qp_val))
+        {
+            g_variant_builder_add(&qp_builder, "{ss}",
+                (const gchar *)qp_key, (const gchar *)qp_val);
+        }
+        g_variant_builder_add(&builder, "{sv}", "query_params",
+            g_variant_builder_end(&qp_builder));
+        g_hash_table_unref(params);
+    }
+
     /* Headers as a sub-dict */
     {
         GVariantBuilder hdr_builder;
@@ -112,6 +187,8 @@ build_request_data(SoupServerMessage *msg, const gchar *path)
     /* Body */
     msg_body = soup_server_message_get_request_body(msg);
     body_bytes = (msg_body != NULL) ? soup_message_body_flatten(msg_body) : NULL;
+    body_str = NULL;
+    body_len = 0;
     if (body_bytes != NULL)
     {
         body_str = g_bytes_get_data(body_bytes, &body_len);
@@ -127,13 +204,41 @@ build_request_data(SoupServerMessage *msg, const gchar *path)
             g_variant_builder_add(&builder, "{sv}", "body",
                 g_variant_new_string(""));
         }
-        g_bytes_unref(body_bytes);
     }
     else
     {
         g_variant_builder_add(&builder, "{sv}", "body",
             g_variant_new_string(""));
     }
+
+    /* JSON body parsing */
+    if (enable_body_parsing && body_str != NULL && body_len > 0)
+    {
+        const gchar *ct;
+
+        ct = soup_message_headers_get_content_type(req_headers, NULL);
+        if (ct != NULL && g_str_has_prefix(ct, "application/json"))
+        {
+            JsonParser *jp = json_parser_new();
+            if (json_parser_load_from_data(jp, body_str, (gssize)body_len,
+                                           NULL))
+            {
+                JsonNode *root = json_parser_get_root(jp);
+                if (root != NULL)
+                {
+                    GVariant *jv = json_gvariant_deserialize(root, NULL,
+                                                             NULL);
+                    if (jv != NULL)
+                        g_variant_builder_add(&builder, "{sv}",
+                            "json_body", jv);
+                }
+            }
+            g_object_unref(jp);
+        }
+    }
+
+    if (body_bytes != NULL)
+        g_bytes_unref(body_bytes);
 
     return g_variant_builder_end(&builder);
 }
@@ -155,12 +260,30 @@ pod_http_module_request_handler(SoupServer        *server,
     (void)server;
     (void)query;
 
+    /* Basic auth check */
+    if (self->auth_user != NULL)
+    {
+        SoupMessageHeaders *req_headers;
+        const gchar *auth;
+
+        req_headers = soup_server_message_get_request_headers(msg);
+        auth = soup_message_headers_get_one(req_headers, "Authorization");
+        if (!validate_basic_auth(auth, self->auth_user, self->auth_pass))
+        {
+            soup_server_message_set_status(msg, 401, NULL);
+            soup_server_message_set_response(msg, "text/plain",
+                                              SOUP_MEMORY_STATIC,
+                                              "Unauthorized", 12);
+            return;
+        }
+    }
+
     method = soup_server_message_get_method(msg);
     event_name = g_strdup_printf("On%s-%s",
                                  method,
                                  path);
 
-    event_data = build_request_data(msg, path);
+    event_data = build_request_data(msg, path, self->enable_body_parsing);
 
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
 
@@ -496,6 +619,14 @@ pod_http_module_configure_impl(PodModule *module,
         g_free(self->bind_address);
         self->bind_address = g_strdup(hc->bind_address);
     }
+
+    g_free(self->auth_user);
+    self->auth_user = g_strdup(hc->auth_user);
+
+    g_free(self->auth_pass);
+    self->auth_pass = g_strdup(hc->auth_pass);
+
+    self->enable_body_parsing = hc->enable_body_parsing;
 }
 
 /* --- GObject overrides --- */
@@ -569,6 +700,8 @@ pod_http_module_finalize(GObject *object)
     PodHttpModule *self = POD_HTTP_MODULE(object);
 
     g_free(self->bind_address);
+    g_free(self->auth_user);
+    g_free(self->auth_pass);
 
     G_OBJECT_CLASS(pod_http_module_parent_class)->finalize(object);
 }
@@ -627,10 +760,13 @@ pod_http_module_class_init(PodHttpModuleClass *klass)
 static void
 pod_http_module_init(PodHttpModule *self)
 {
-    self->port         = 8080;
-    self->bind_address = NULL;
-    self->server       = NULL;
-    self->listening    = FALSE;
+    self->port                = 8080;
+    self->bind_address        = NULL;
+    self->server              = NULL;
+    self->listening           = FALSE;
+    self->auth_user           = NULL;
+    self->auth_pass           = NULL;
+    self->enable_body_parsing = FALSE;
 }
 
 /* --- Public API --- */

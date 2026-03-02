@@ -27,7 +27,8 @@ G_DECLARE_FINAL_TYPE(PodDslLexer, pod_dsl_lexer, POD, DSL_LEXER, GObject)
  * @POD_TOKEN_IDENTIFIER: alphanumeric identifier
  * @POD_TOKEN_STRING: double-quoted string literal
  * @POD_TOKEN_NUMBER: numeric literal (integer or decimal)
- * @POD_TOKEN_EQUALS: '=' character
+ * @POD_TOKEN_EQUALS: '=' character (pod declaration assignment only)
+ * @POD_TOKEN_BIND: '=>' operator (event-to-handler binding)
  * @POD_TOKEN_SEMICOLON: ';' character
  * @POD_TOKEN_LPAREN: '(' character
  * @POD_TOKEN_RPAREN: ')' character
@@ -39,6 +40,16 @@ G_DECLARE_FINAL_TYPE(PodDslLexer, pod_dsl_lexer, POD, DSL_LEXER, GObject)
  * @POD_TOKEN_COLON_EQUALS: ':=' operator
  * @POD_TOKEN_KEYWORD_POD: the keyword "pod"
  * @POD_TOKEN_KEYWORD_RES: the keyword "res"
+ * @POD_TOKEN_KEYWORD_IF: the keyword "if"
+ * @POD_TOKEN_KEYWORD_ELSE: the keyword "else"
+ * @POD_TOKEN_LBRACE: '{' character
+ * @POD_TOKEN_RBRACE: '}' character
+ * @POD_TOKEN_OP_EQ: '==' operator
+ * @POD_TOKEN_OP_NEQ: '!=' operator
+ * @POD_TOKEN_OP_LT: '<' operator
+ * @POD_TOKEN_OP_GT: '>' operator
+ * @POD_TOKEN_OP_LTE: '<=' operator
+ * @POD_TOKEN_OP_GTE: '>=' operator
  * @POD_TOKEN_ERROR: lexer error (message stored in value)
  *
  * Token types produced by the DSL lexer.
@@ -49,6 +60,7 @@ typedef enum {
     POD_TOKEN_STRING,
     POD_TOKEN_NUMBER,
     POD_TOKEN_EQUALS,
+    POD_TOKEN_BIND,
     POD_TOKEN_SEMICOLON,
     POD_TOKEN_LPAREN,
     POD_TOKEN_RPAREN,
@@ -60,6 +72,16 @@ typedef enum {
     POD_TOKEN_COLON_EQUALS,
     POD_TOKEN_KEYWORD_POD,
     POD_TOKEN_KEYWORD_RES,
+    POD_TOKEN_KEYWORD_IF,
+    POD_TOKEN_KEYWORD_ELSE,
+    POD_TOKEN_LBRACE,
+    POD_TOKEN_RBRACE,
+    POD_TOKEN_OP_EQ,
+    POD_TOKEN_OP_NEQ,
+    POD_TOKEN_OP_LT,
+    POD_TOKEN_OP_GT,
+    POD_TOKEN_OP_LTE,
+    POD_TOKEN_OP_GTE,
     POD_TOKEN_ERROR
 } PodTokenType;
 

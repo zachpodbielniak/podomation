@@ -57,6 +57,9 @@ typedef struct _PodMessageBroker       PodMessageBroker;
 typedef struct _PodMessageBrokerClass  PodMessageBrokerClass;
 
 /* core/ */
+typedef struct _PodEngineStats  PodEngineStats;
+/* PodEngineStats is a GBoxed type */
+
 typedef struct _PodEngine  PodEngine;
 /* PodEngine is final */
 

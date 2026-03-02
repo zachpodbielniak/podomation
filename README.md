@@ -24,7 +24,7 @@ make
 # Edit config.yaml -- add a pod in the `pods:` section:
 #   pods: |
 #     POD heartbeat = TimerEvent:New(5000);
-#     heartbeat->OnTick = Print:StringLine("alive");
+#     heartbeat->OnTick => Print:StringLine("alive");
 
 # Run
 ./build/release/podomation run --config config.yaml
@@ -42,7 +42,7 @@ module_paths:
 
 pods: |
   POD heartbeat = TimerEvent:New(5000);
-  heartbeat->OnTick = Print:StringLine("alive");
+  heartbeat->OnTick => Print:StringLine("alive");
 
 modules:
   timer:

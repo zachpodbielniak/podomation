@@ -21,6 +21,7 @@
 
 #include "pod-types.h"
 #include "pod-enums.h"
+#include "core/pod-engine-stats.h"
 
 G_BEGIN_DECLS
 
@@ -172,5 +173,27 @@ gboolean pod_engine_is_running(PodEngine *self);
  * Returns: the current #PodEngineState
  */
 PodEngineState pod_engine_get_state(PodEngine *self);
+
+/* --- Observability --- */
+
+/**
+ * pod_engine_get_stats:
+ * @self: a #PodEngine
+ *
+ * Returns a read-only pointer to the engine's runtime statistics.
+ * The returned pointer is owned by the engine and must not be freed.
+ *
+ * Returns: (transfer none): the engine's #PodEngineStats
+ */
+const PodEngineStats *pod_engine_get_stats(PodEngine *self);
+
+/**
+ * pod_engine_reset_stats:
+ * @self: a #PodEngine
+ *
+ * Resets all engine statistics counters to zero and updates the
+ * start timestamp.
+ */
+void pod_engine_reset_stats(PodEngine *self);
 
 G_END_DECLS

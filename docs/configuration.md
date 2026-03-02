@@ -29,6 +29,15 @@ engine:
   # Seconds to wait for modules to shut down before force-killing
   graceful_shutdown_timeout: 5
 
+  # Strict interpolation: abort the binding chain on missing {result->prop}
+  # Default: false (missing refs silently resolve to empty string)
+  interpolation_strict: false
+
+  # Per-handler timeout in seconds. 0 = disabled (no timeout).
+  # If a handler blocks longer than this, it is cancelled with an error.
+  # Default: 0 (disabled)
+  handler_timeout_seconds: 0
+
 # ------------------------------------------------------------------
 # Module search paths
 # ------------------------------------------------------------------
@@ -44,11 +53,11 @@ module_paths:
 # The DSL text is embedded as a YAML block scalar.
 # See docs/dsl-reference.md for the full language specification.
 pods: |
-  POD heartbeat = TimerEvent:New(5000);
-  heartbeat->OnTick = Print:StringLine("alive");
+  pod heartbeat = timer_event->new(5000);
+  heartbeat->on_tick => print->string_line("alive");
 
-  POD watcher = InotifyEvent:New("/var/log/syslog");
-  watcher->OnModify = Log:WriteInfo("syslog changed");
+  pod watcher = inotify_event->new("/var/log/syslog");
+  watcher->on_modify => log->write_info("syslog changed");
 
 # ------------------------------------------------------------------
 # Per-module configuration
@@ -56,17 +65,20 @@ pods: |
 modules:
   # --- Timer ---
   timer:
-    enabled: true       # Load the TimerEvent module
+    enabled: true       # Load the timer_event module
 
   # --- Cron ---
   cron:
-    enabled: true       # Load the CronEvent module
+    enabled: true       # Load the cron_event module
 
   # --- HTTP server ---
   http:
     enabled: true
     default_port: 8080          # TCP port to listen on
     bind_address: "0.0.0.0"     # Interface to bind
+    auth_user: ""               # HTTP basic-auth username; empty = auth disabled
+    auth_pass: ""               # HTTP basic-auth password
+    enable_body_parsing: false  # Parse JSON request bodies into event_data
 
   # --- Inotify (filesystem watcher) ---
   inotify:
@@ -82,7 +94,7 @@ modules:
   # --- Email (SMTP sender) ---
   email:
     enabled: true
-    smtp_server: ""             # SMTP server hostname
+    smtp_server: ""             # SMTP server hostname (required when enabled)
     smtp_port: 587              # SMTP server port
     smtp_protocol: "starttls"   # One of: plain, starttls, ssl
     smtp_user: ""               # SMTP authentication username
@@ -96,14 +108,14 @@ modules:
   # --- MQTT ---
   mqtt:
     enabled: false                          # Disabled by default
-    broker_uri: "mqtt://localhost:1883"      # MQTT broker URI
+    broker_uri: "mqtt://localhost:1883"      # MQTT broker URI (required when enabled)
     client_id: "podomation"                 # MQTT client identifier
     keepalive_seconds: 60                   # Keep-alive interval
 
   # --- GPIO ---
   gpio:
     enabled: false                          # Disabled by default
-    chip_path: "/dev/gpiochip0"             # GPIO chip device path
+    chip_path: "/dev/gpiochip0"             # GPIO chip device path (required when enabled)
 
   # --- Public IP monitor ---
   public_ip:
@@ -197,26 +209,38 @@ pod_config_init(void)
 {
     PodConfig *config = pod_config_get_default();
 
-    /* Override engine settings via setters */
+    /* Engine-level settings */
     pod_config_set_log_level(config, "debug");
     pod_config_set_graceful_shutdown_timeout(config, 10);
 
-    /* Direct struct access for module configs */
-    config->modules.http.default_port = 9090;
-    POD_CONFIG_SET_STRING(config->modules.http.bind_address, "127.0.0.1");
+    /* Strict interpolation: unknown {result->prop} aborts the binding chain */
+    config->interpolation_strict => TRUE;
 
-    config->modules.email.smtp_port = 465;
+    /* Kill any handler that blocks longer than 30 seconds */
+    config->handler_timeout_seconds => 30;
+
+    /* HTTP module: enable basic auth and JSON body parsing */
+    config->modules.http.default_port => 9090;
+    POD_CONFIG_SET_STRING(config->modules.http.bind_address, "127.0.0.1");
+    POD_CONFIG_SET_STRING(config->modules.http.auth_user, "admin");
+    POD_CONFIG_SET_STRING(config->modules.http.auth_pass, "s3cr3t");
+    config->modules.http.enable_body_parsing => TRUE;
+
+    /* Email: configure SMTP */
+    config->modules.email.smtp_port => 465;
     POD_CONFIG_SET_STRING(config->modules.email.smtp_server, "smtp.gmail.com");
     POD_CONFIG_SET_STRING(config->modules.email.smtp_protocol, "ssl");
+    POD_CONFIG_SET_STRING(config->modules.email.smtp_user, "alerts@example.com");
+    POD_CONFIG_SET_STRING(config->modules.email.smtp_pass, "app-password");
 
-    config->modules.mqtt.enabled = TRUE;
-    POD_CONFIG_SET_STRING(config->modules.mqtt.broker_uri,
-                          "mqtt://192.168.1.100:1883");
+    /* MQTT: enable and point at local broker */
+    config->modules.mqtt.enabled => TRUE;
+    POD_CONFIG_SET_STRING(config->modules.mqtt.broker_uri, "mqtt://192.168.1.100:1883");
 
     /* Append additional DSL programmatically */
     pod_config_append_pods_dsl(config,
-        "POD healthcheck = TimerEvent:New(30000);\n"
-        "healthcheck->OnTick = Network:HttpGet(\"http://localhost/health\");\n");
+        "pod healthcheck = timer_event->new(30000);\n"
+        "healthcheck->on_tick => network->http_get(\"http://localhost/health\");\n");
 
     return TRUE;
 }
@@ -240,9 +264,12 @@ pod_config_init(void)
 The `PodConfig.modules` field is a `PodModuleConfigs` struct with per-module sub-structs. All fields are directly writable:
 
 ```c
-config->modules.timer.enabled = FALSE;
-config->modules.http.default_port = 9090;
-config->modules.process.timeout_seconds = 60;
+config->modules.timer.enabled => FALSE;
+config->modules.http.default_port => 9090;
+config->modules.http.enable_body_parsing => TRUE;
+config->modules.process.timeout_seconds => 60;
+config->interpolation_strict => TRUE;
+config->handler_timeout_seconds => 30;
 ```
 
 **String field assignment:**
@@ -251,6 +278,8 @@ Use the `POD_CONFIG_SET_STRING` macro for `gchar *` fields. It frees the old val
 
 ```c
 POD_CONFIG_SET_STRING(config->modules.http.bind_address, "127.0.0.1");
+POD_CONFIG_SET_STRING(config->modules.http.auth_user, "admin");
+POD_CONFIG_SET_STRING(config->modules.http.auth_pass, "s3cr3t");
 POD_CONFIG_SET_STRING(config->modules.email.smtp_server, "mail.example.com");
 ```
 
@@ -286,6 +315,19 @@ The loading sequence is:
 
 Within a layer, values replace (not merge). For example, setting `module_paths` in YAML replaces the default paths entirely. Use the C config's `pod_config_append_pods_dsl()` if you want to add DSL text without replacing what YAML defined.
 
+## Config Validation
+
+The engine validates module configurations at startup, before any modules are loaded. If a required field is missing, startup is aborted with a clear error message. The following checks are enforced:
+
+| Module | Condition | Error |
+|--------|-----------|-------|
+| `email` | `enabled: true` but `smtp_server` is empty | `CONFIG_INVALID: smtp_server is required` |
+| `http` | `enabled: true` but `default_port` is 0 | `CONFIG_INVALID: default_port must be > 0` |
+| `mqtt` | `enabled: true` but `broker_uri` is empty | `CONFIG_INVALID: broker_uri is required` |
+| `gpio` | `enabled: true` but `chip_path` is empty | `CONFIG_INVALID: chip_path is required` |
+
+This catches misconfiguration at startup rather than at 3 AM when a cron job first tries to send email.
+
 ## Environment Variables
 
 | Variable | Effect |
@@ -299,11 +341,16 @@ Within a layer, values replace (not merge). For example, setting `module_paths` 
 |---------|---------|
 | `engine.log_level` | `info` |
 | `engine.graceful_shutdown_timeout` | `5` |
+| `engine.interpolation_strict` | `false` |
+| `engine.handler_timeout_seconds` | `0` (disabled) |
 | `modules.timer.enabled` | `true` |
 | `modules.cron.enabled` | `true` |
 | `modules.http.enabled` | `true` |
 | `modules.http.default_port` | `8080` |
 | `modules.http.bind_address` | `0.0.0.0` |
+| `modules.http.auth_user` | (empty — auth disabled) |
+| `modules.http.auth_pass` | (empty) |
+| `modules.http.enable_body_parsing` | `false` |
 | `modules.inotify.enabled` | `true` |
 | `modules.inotify.recursive` | `false` |
 | `modules.process.enabled` | `true` |

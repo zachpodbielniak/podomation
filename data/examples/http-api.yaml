@@ -1,23 +1,29 @@
-# http-api.yaml - Simple HTTP API with multiple routes
+# http-api.yaml - HTTP API with auth, JSON body parsing, and conditionals
 #
-# Serves static responses on a handful of endpoints.
-# Uses result capture to build responses from live system data
-# (e.g. actual hostname, script output) rather than hardcoded strings.
-# Good starting point for a lightweight status/control API.
+# Serves a handful of endpoints behind HTTP basic auth.
+# The /trigger route parses the incoming JSON body, runs a script,
+# and responds differently based on the script's exit code.
+#
+# Demonstrates:
+#   - HTTP basic auth (credentials checked before any event fires)
+#   - enable_body_parsing: JSON request body parsed into event_data
+#   - DSL if/else conditional branching on captured process exit codes
+#   - handler_timeout_seconds: long-running scripts won't block forever
 
 engine:
   log_level: info
   graceful_shutdown_timeout: 5
+  handler_timeout_seconds: 60    # Allow up to 60s for triggered scripts
 
 module_paths:
   - /usr/lib64/podomation/modules
 
 pods: |
-  # Root endpoint
+  # Root endpoint — serves a plain text response
   pod root = http_event->new(8080);
   root->on_get-/ = http_event->serve_text("podomation is running\n");
 
-  # Health check endpoint
+  # Health check endpoint — unprotected by convention (auth is HTTP-module-wide)
   pod health = http_event->new(8080);
   health->on_get-/health = http_event->serve_text("ok");
 
@@ -27,16 +33,26 @@ pods: |
   res up   := status->on_get-/status = system->uptime();
   status->on_get-/status = http_event->serve_text("host={host->hostname} uptime={up->uptime}");
 
-  # Trigger a script via POST — capture and log exit code
+  # Trigger endpoint — runs a script, returns success or failure response
+  # The parsed JSON body is available to the process module via event_data
   pod trigger = http_event->new(8080);
   res trig := trigger->on_post-/trigger = process->execute_and_capture("/usr/local/bin/on-trigger.sh");
-  trigger->on_post-/trigger = log->write_info("trigger exit={trig->exit_code} {trig->stdout}");
+  if trig->exit_code == "0" {
+    trigger->on_post-/trigger = http_event->serve_text("ok: {trig->stdout}");
+    trigger->on_post-/trigger = log->write_info("trigger succeeded: {trig->stdout}");
+  } else {
+    trigger->on_post-/trigger = http_event->serve_text("error: {trig->stderr}");
+    trigger->on_post-/trigger = log->write_warning("trigger failed exit={trig->exit_code}: {trig->stderr}");
+  }
 
 modules:
   http:
     enabled: true
     default_port: 8080
     bind_address: "0.0.0.0"
+    auth_user: "admin"            # Require HTTP basic auth on all endpoints
+    auth_pass: "change-me"
+    enable_body_parsing: true     # Parse JSON request bodies into event_data
   system:
     enabled: true
   process:

@@ -7,8 +7,8 @@ returned by each module's handlers.
 ## Syntax Recap
 
 ```
-res my_result := pod->on_event = module->handler("args");
-pod->on_event = log->write_info("status: {my_result->status_code}");
+res my_result := pod->on_event => module->handler("args");
+pod->on_event => log->write_info("status: {my_result->status_code}");
 ```
 
 Results are scoped per-event-dispatch. Use `{name->property}` to interpolate
@@ -32,8 +32,12 @@ Sends an email via SMTP.
 
 **Example:**
 ```
-res mail := pod->on_tick = email->send("user@example.com", "bot@example.com", "Alert", "Something happened");
-pod->on_tick = log->write_info("email sent: {mail->success}");
+res mail := pod->on_tick => email->send("alerts@example.com", "ops@example.com", "Alert", "Something happened");
+if mail->success == "true" {
+    pod->on_tick => log->write_info("email sent to {mail->to}");
+} else {
+    pod->on_tick => log->write_error("email failed: {mail->error}");
+}
 ```
 
 ---
@@ -60,13 +64,13 @@ Toggles a GPIO pin. Same schema as `set_high`.
 
 **Example:**
 ```
-res pin := pod->on_event = gpio->toggle();
-pod->on_event = log->write_info("pin {pin->pin} is now {pin->state}");
+res pin := pod->on_event => gpio->toggle(27);
+pod->on_event => log->write_info("pin {pin->pin} is now {pin->state}");
 ```
 
 ---
 
-## http
+## http (handler results)
 
 ### `serve_text`
 
@@ -100,6 +104,34 @@ Serves an HTML directory listing.
 
 ---
 
+## http (incoming event_data)
+
+When an `http_event` fires, the event data passed to all bound handlers
+contains the following fields describing the incoming HTTP request:
+
+| Field            | Type         | Description                                          |
+|------------------|--------------|------------------------------------------------------|
+| `method`         | string       | HTTP method: `"GET"`, `"POST"`, etc.                 |
+| `path`           | string       | Request path: `"/api/v1/users"`                      |
+| `request_header` | dict (a{ss}) | All request headers as key-value pairs               |
+| `query_params`   | dict (a{ss}) | Parsed query string parameters (always present)      |
+| `json_body`      | variant      | Parsed JSON body (only when `enable_body_parsing: true` and Content-Type is `application/json`) |
+
+`query_params` is populated from the URL query string (e.g. `?foo=bar&baz=qux`
+becomes `{"foo": "bar", "baz": "qux"}`). It is always present, but empty if
+the request has no query string.
+
+`json_body` is only included when `modules.http.enable_body_parsing: true` is
+set and the incoming request has `Content-Type: application/json` with a valid
+JSON body. The body is deserialized into a GVariant whose type mirrors the JSON
+structure (`a{sv}` for objects, `av` for arrays, etc.).
+
+**Note:** These fields are in the *event data* passed to handlers — they are
+not available as result capture properties (`res`). Handlers like `process`
+and `webhook` receive this data and may expose it in their own results.
+
+---
+
 ## log
 
 ### `write_info` / `write_warning` / `write_error` / `write_debug`
@@ -113,8 +145,8 @@ Writes a log message at the specified level.
 
 **Example:**
 ```
-res logged := pod->on_tick = log->write_info("heartbeat");
-pod->on_tick = print->string_line("logged at level: {logged->level}");
+res logged := pod->on_tick => log->write_info("heartbeat");
+pod->on_tick => print->string_line("logged at level: {logged->level}");
 ```
 
 ---
@@ -147,8 +179,8 @@ Makes an HTTP GET request.
 
 **Example:**
 ```
-res r := pod->on_tick = network->http_get("https://example.com/api");
-pod->on_tick = log->write_info("status {r->status_code}, type: {r->response_header[Content-Type]}");
+res r := pod->on_tick => network->http_get("https://example.com/api");
+pod->on_tick => log->write_info("status {r->status_code}, type: {r->response_header[Content-Type]}");
 ```
 
 ### `http_post`
@@ -192,8 +224,12 @@ Runs a subprocess and captures output.
 
 **Example:**
 ```
-res proc := pod->on_tick = process->execute_and_capture("uptime");
-pod->on_tick = log->write_info("exit={proc->exit_code} out={proc->stdout}");
+res proc := pod->on_tick => process->execute_and_capture("uptime");
+if proc->exit_code == "0" {
+    pod->on_tick => log->write_info("uptime: {proc->stdout}");
+} else {
+    pod->on_tick => log->write_error("uptime failed: {proc->stderr}");
+}
 ```
 
 ---
@@ -227,8 +263,8 @@ Runs a shell command and captures output.
 
 **Example:**
 ```
-res info := pod->on_tick = system->hostname();
-pod->on_tick = print->string_line("running on {info->hostname}");
+res info := pod->on_tick => system->hostname();
+pod->on_tick => print->string_line("running on {info->hostname}");
 ```
 
 ---
@@ -247,8 +283,8 @@ POSTs event data as JSON to a URL.
 
 **Example:**
 ```
-res wh := pod->on_event = webhook->post("https://hooks.example.com/notify");
-pod->on_event = log->write_info("webhook returned {wh->status_code}");
+res wh := pod->on_event => webhook->post("https://hooks.example.com/notify");
+pod->on_event => log->write_info("webhook returned {wh->status_code}");
 ```
 
 ---

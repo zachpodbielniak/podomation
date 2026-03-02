@@ -22,6 +22,85 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE(PodDslParser, pod_dsl_parser, POD, DSL_PARSER, GObject)
 
 /**
+ * PodDslCompareOp:
+ * @POD_DSL_CMP_EQ: equality ('==')
+ * @POD_DSL_CMP_NEQ: inequality ('!=')
+ * @POD_DSL_CMP_LT: less than ('<')
+ * @POD_DSL_CMP_GT: greater than ('>')
+ * @POD_DSL_CMP_LTE: less than or equal ('<=')
+ * @POD_DSL_CMP_GTE: greater than or equal ('>=')
+ *
+ * Comparison operators for DSL conditional expressions.
+ */
+typedef enum {
+	POD_DSL_CMP_EQ = 0,
+	POD_DSL_CMP_NEQ,
+	POD_DSL_CMP_LT,
+	POD_DSL_CMP_GT,
+	POD_DSL_CMP_LTE,
+	POD_DSL_CMP_GTE
+} PodDslCompareOp;
+
+/**
+ * PodDslCondition:
+ * @result_name: the result variable name to look up
+ * @property_name: the property to extract from the result
+ * @op: the comparison operator
+ * @value: the literal value to compare against
+ *
+ * A conditional expression of the form: `result_name result_name->property_name op value`
+ */
+typedef struct _PodDslCondition {
+	gchar            *result_name;
+	gchar            *property_name;
+	PodDslCompareOp   op;
+	gchar            *value;
+} PodDslCondition;
+
+/**
+ * PodDslStmtKind:
+ * @POD_DSL_STMT_BINDING: a regular event binding statement
+ * @POD_DSL_STMT_CONDITIONAL: an if/else conditional statement
+ *
+ * Discriminator for #PodDslStatement.
+ */
+typedef enum {
+	POD_DSL_STMT_BINDING = 0,
+	POD_DSL_STMT_CONDITIONAL
+} PodDslStmtKind;
+
+typedef struct _PodDslStatement PodDslStatement;
+typedef struct _PodDslBinding   PodDslBinding;
+
+/**
+ * PodDslConditional:
+ * @condition: the condition to evaluate
+ * @then_stmts: (element-type PodDslStatement): statements for the true branch
+ * @else_stmts: (element-type PodDslStatement) (nullable): statements for the false branch
+ *
+ * An if/else conditional block in the DSL.
+ */
+typedef struct _PodDslConditional {
+	PodDslCondition  *condition;
+	GPtrArray        *then_stmts;    /* GPtrArray of PodDslStatement* */
+	GPtrArray        *else_stmts;    /* GPtrArray of PodDslStatement* (nullable) */
+} PodDslConditional;
+
+/**
+ * PodDslStatement:
+ * @kind: discriminator indicating binding or conditional
+ *
+ * A tagged union representing a single statement in the DSL program.
+ */
+struct _PodDslStatement {
+	PodDslStmtKind kind;
+	union {
+		PodDslBinding     *binding;
+		PodDslConditional *conditional;
+	};
+};
+
+/**
  * PodDslPodDecl:
  * @pod_name: the identifier given to this pod instance
  * @module_name: the module that provides the constructor
@@ -57,14 +136,15 @@ typedef struct _PodDslPodDecl {
  *
  * Free with pod_dsl_binding_free().
  */
-typedef struct _PodDslBinding {
+struct _PodDslBinding {
     gchar     *pod_name;
     gchar     *event_name;   /* e.g. "on_tick" or "on_get-/api/v1" */
     gchar     *module_name;
     gchar     *handler_name;
     GPtrArray *args;         /* GPtrArray of gchar* */
     gchar     *result_name;  /* NULL if no result capture */
-} PodDslBinding;
+    gpointer   rt_binding;   /* Runtime PodBinding*, set by engine init */
+};
 
 /**
  * PodDslProgram:
@@ -77,6 +157,7 @@ typedef struct _PodDslBinding {
 typedef struct _PodDslProgram {
     GPtrArray *pod_decls;   /* GPtrArray of PodDslPodDecl* */
     GPtrArray *bindings;    /* GPtrArray of PodDslBinding* */
+    GPtrArray *statements;  /* GPtrArray of PodDslStatement* */
 } PodDslProgram;
 
 /**
@@ -127,5 +208,29 @@ void pod_dsl_binding_free(PodDslBinding *binding);
  * Frees an entire parsed program, including all declarations and bindings.
  */
 void pod_dsl_program_free(PodDslProgram *program);
+
+/**
+ * pod_dsl_condition_free:
+ * @cond: (nullable): a #PodDslCondition to free
+ *
+ * Frees a condition and its owned strings.
+ */
+void pod_dsl_condition_free(PodDslCondition *cond);
+
+/**
+ * pod_dsl_conditional_free:
+ * @cond: (nullable): a #PodDslConditional to free
+ *
+ * Frees a conditional block including its condition and both branches.
+ */
+void pod_dsl_conditional_free(PodDslConditional *cond);
+
+/**
+ * pod_dsl_statement_free:
+ * @stmt: (nullable): a #PodDslStatement to free
+ *
+ * Frees a statement and its contained binding or conditional.
+ */
+void pod_dsl_statement_free(PodDslStatement *stmt);
 
 G_END_DECLS

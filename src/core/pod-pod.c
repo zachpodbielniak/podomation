@@ -35,6 +35,7 @@ struct _PodPod
     gchar     *constructor_name;
     GPtrArray *constructor_args;    /* GPtrArray of gchar* */
     GPtrArray *bindings;            /* GPtrArray of PodBinding* */
+    GPtrArray *statements;          /* GPtrArray of PodDslStatement* (nullable) */
     PodModule *source;              /* weak ref to source module instance */
 };
 
@@ -103,6 +104,7 @@ pod_pod_dispose(GObject *object)
     }
 
     g_clear_pointer(&self->bindings, g_ptr_array_unref);
+    g_clear_pointer(&self->statements, g_ptr_array_unref);
     g_clear_pointer(&self->constructor_args, g_ptr_array_unref);
 
     G_OBJECT_CLASS(pod_pod_parent_class)->dispose(object);
@@ -159,6 +161,7 @@ pod_pod_init(PodPod *self)
     self->constructor_name   = NULL;
     self->constructor_args   = NULL;
     self->bindings           = g_ptr_array_new_with_free_func(g_object_unref);
+    self->statements         = NULL;
     self->source             = NULL;
 }
 
@@ -241,6 +244,28 @@ pod_pod_get_bindings(PodPod *self)
 {
     g_return_val_if_fail(POD_IS_POD(self), NULL);
     return self->bindings;
+}
+
+void
+pod_pod_set_statements(PodPod    *self,
+                       GPtrArray *statements)
+{
+    g_return_if_fail(POD_IS_POD(self));
+
+    if (self->statements == statements)
+        return;
+
+    g_clear_pointer(&self->statements, g_ptr_array_unref);
+
+    if (statements != NULL)
+        self->statements = g_ptr_array_ref(statements);
+}
+
+GPtrArray *
+pod_pod_get_statements(PodPod *self)
+{
+    g_return_val_if_fail(POD_IS_POD(self), NULL);
+    return self->statements;
 }
 
 void

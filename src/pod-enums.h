@@ -27,6 +27,7 @@ G_BEGIN_DECLS
  * @POD_EVENT_KIND_PUBLIC_IP_CHANGE: external IP address changed
  * @POD_EVENT_KIND_MESSAGE: message queue message received
  * @POD_EVENT_KIND_GPIO: GPIO pin state change
+ * @POD_EVENT_KIND_ENGINE_LIFECYCLE: engine lifecycle event (startup, shutdown, signals)
  * @POD_EVENT_KIND_CUSTOM: user-defined custom event
  *
  * Enumeration of event kinds that can trigger pod bindings.
@@ -41,6 +42,7 @@ typedef enum
     POD_EVENT_KIND_PUBLIC_IP_CHANGE,
     POD_EVENT_KIND_MESSAGE,
     POD_EVENT_KIND_GPIO,
+    POD_EVENT_KIND_ENGINE_LIFECYCLE,
     POD_EVENT_KIND_CUSTOM
 } PodEventKind;
 
