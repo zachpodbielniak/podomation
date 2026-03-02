@@ -272,9 +272,17 @@ pod_module_manager_load_from_directory(PodModuleManager *self,
     dir = g_dir_open(dir_path, 0, &error);
     if (dir == NULL)
     {
-        g_warning("pod_module_manager_load_from_directory: "
-                  "cannot open '%s': %s",
-                  dir_path, error->message);
+        /* Silently skip directories that simply do not exist — this is
+         * normal when running from the build tree and the system install
+         * paths (/usr/lib64/podomation/modules) are absent.  Log at debug
+         * level so a --log-level=debug run still reveals the attempt. */
+        if (g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+            g_debug("pod_module_manager_load_from_directory: "
+                    "skipping absent directory '%s'", dir_path);
+        else
+            g_warning("pod_module_manager_load_from_directory: "
+                      "cannot open '%s': %s",
+                      dir_path, error->message);
         g_error_free(error);
         g_free(resolved);
         return 0;

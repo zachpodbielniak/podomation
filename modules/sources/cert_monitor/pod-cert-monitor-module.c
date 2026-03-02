@@ -126,7 +126,6 @@ pod_cert_monitor_module_check(gpointer user_data)
         g_signal_emit_by_name(self, "event-fired", "on_error", event_data);
 
         g_variant_unref(event_data);
-        g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
         g_clear_object(&conn);
         g_clear_object(&socket_client);
         return G_SOURCE_CONTINUE;
@@ -191,7 +190,9 @@ pod_cert_monitor_module_check(gpointer user_data)
         g_clear_pointer(&now, g_date_time_unref);
     }
 
-    g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
+    /* GIOStream::dispose() closes the stream automatically on unref;
+     * calling g_io_stream_close() before g_object_unref() would trigger
+     * a double-close through GLib's TLS backend and corrupt ref counts. */
     g_clear_object(&conn);
     g_clear_object(&socket_client);
 

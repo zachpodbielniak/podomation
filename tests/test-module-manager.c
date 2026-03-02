@@ -119,16 +119,11 @@ test_module_manager_load_nonexistent_dir(void)
 
     mgr = pod_module_manager_new();
 
-    /* The implementation emits g_warning for unreadable directories.
-     * Tell the test framework to expect it so it is not fatal. */
-    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
-                          "*cannot open*");
-
+    /* Missing directories are now silently skipped at DEBUG level —
+     * no warning is emitted, loading simply returns 0. */
     count = pod_module_manager_load_from_directory(
         mgr, "/nonexistent/path/to/modules");
     g_assert_cmpuint(count, ==, 0);
-
-    g_test_assert_expected_messages();
 
     g_object_unref(mgr);
 }
