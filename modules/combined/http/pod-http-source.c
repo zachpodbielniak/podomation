@@ -4,8 +4,8 @@
  * Copyright (C) 2026
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Runs a libsoup-3.0 HTTP server and emits events like "on_get-/path"
- * and "on_post-/path" for each incoming request.
+ * Runs a libsoup-3.0 HTTP server and emits events like "on_get(/path)"
+ * and "on_post(/path)" for each incoming request.
  */
 
 #include <podomation.h>
@@ -218,7 +218,11 @@ pod_http_module_request_handler(SoupServer        *server,
     }
 
     method     = soup_server_message_get_method(msg);
-    event_name = g_strdup_printf("On%s-%s", method, path);
+    {
+        gchar *lower = g_ascii_strdown(method, -1);
+        event_name = g_strdup_printf("on_%s(%s)", lower, path);
+        g_free(lower);
+    }
     event_data = g_variant_ref_sink(
         build_request_data(msg, path, self->enable_body_parsing));
 

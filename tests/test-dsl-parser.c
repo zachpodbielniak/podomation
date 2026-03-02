@@ -160,11 +160,11 @@ test_parser_simple_binding(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: path-style event name                                         */
+/* Test: parameterized event name — single string arg                  */
 /* ------------------------------------------------------------------ */
 
 static void
-test_parser_path_event_name(void)
+test_parser_event_params_single(void)
 {
     PodDslParser   *parser;
     PodDslProgram  *program;
@@ -174,7 +174,7 @@ test_parser_path_event_name(void)
     parser = pod_dsl_parser_new();
 
     program = pod_dsl_parser_parse(parser,
-        "h->on_get-/api/v1 => http_event->serve_text(\"ok\");",
+        "h->on_get(\"/api/v1\") => http_event->serve_text(\"ok\");",
         &error);
     g_assert_no_error(error);
     g_assert_nonnull(program);
@@ -182,11 +182,151 @@ test_parser_path_event_name(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_cmpstr(binding->pod_name, ==, "h");
-    g_assert_cmpstr(binding->event_name, ==, "on_get-/api/v1");
+    g_assert_cmpstr(binding->event_name, ==, "on_get(/api/v1)");
     g_assert_cmpstr(binding->module_name, ==, "http_event");
     g_assert_cmpstr(binding->handler_name, ==, "serve_text");
     g_assert_cmpuint(binding->args->len, ==, 1);
     g_assert_cmpstr(g_ptr_array_index(binding->args, 0), ==, "ok");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parameterized event name — multiple args                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_event_params_multiple(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    PodDslBinding  *binding;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "h->on_get(\"/api\", \"extra\") => http_event->serve_text(\"ok\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpstr(binding->event_name, ==, "on_get(/api,extra)");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parameterized event name — numeric arg                        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_event_params_number(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    PodDslBinding  *binding;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "s->on_schedule(3600) => print->string_line(\"hourly\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpstr(binding->event_name, ==, "on_schedule(3600)");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parameterized event name — path arg                           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_event_params_path(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    PodDslBinding  *binding;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "h->on_get(/api/v2.1/users) => http_event->serve_text(\"list\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpstr(binding->event_name, ==, "on_get(/api/v2.1/users)");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event name without params unchanged                           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_event_no_params(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    PodDslBinding  *binding;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "t->on_tick => print->string_line(\"hello\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpstr(binding->event_name, ==, "on_tick");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event params with empty parens                                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_event_params_empty(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    PodDslBinding  *binding;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "t->on_tick() => print->string_line(\"hello\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpstr(binding->event_name, ==, "on_tick()");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -206,7 +346,7 @@ test_parser_multiple_pods_and_bindings(void)
         "pod t = timer_event->new(1000);\n"
         "pod h = http_event->new(\"0.0.0.0\", 8080);\n"
         "t->on_tick => print->string_line(\"tick\");\n"
-        "h->on_get-/health => http_event->serve_text(\"ok\");\n";
+        "h->on_get(\"/health\") => http_event->serve_text(\"ok\");\n";
 
     parser = pod_dsl_parser_new();
 
@@ -241,7 +381,7 @@ test_parser_multiple_pods_and_bindings(void)
     {
         PodDslBinding *b = g_ptr_array_index(program->bindings, 1);
         g_assert_cmpstr(b->pod_name, ==, "h");
-        g_assert_cmpstr(b->event_name, ==, "on_get-/health");
+        g_assert_cmpstr(b->event_name, ==, "on_get(/health)");
     }
 
     pod_dsl_program_free(program);
@@ -814,8 +954,18 @@ main(int   argc,
     g_test_add_func("/dsl/parser/pod-with-string-arg",
                     test_parser_pod_with_string_arg);
     g_test_add_func("/dsl/parser/simple-binding", test_parser_simple_binding);
-    g_test_add_func("/dsl/parser/path-event-name",
-                    test_parser_path_event_name);
+    g_test_add_func("/dsl/parser/event-params-single",
+                    test_parser_event_params_single);
+    g_test_add_func("/dsl/parser/event-params-multiple",
+                    test_parser_event_params_multiple);
+    g_test_add_func("/dsl/parser/event-params-number",
+                    test_parser_event_params_number);
+    g_test_add_func("/dsl/parser/event-params-path",
+                    test_parser_event_params_path);
+    g_test_add_func("/dsl/parser/event-no-params",
+                    test_parser_event_no_params);
+    g_test_add_func("/dsl/parser/event-params-empty",
+                    test_parser_event_params_empty);
     g_test_add_func("/dsl/parser/multiple-pods-and-bindings",
                     test_parser_multiple_pods_and_bindings);
     g_test_add_func("/dsl/parser/path-argument", test_parser_path_argument);

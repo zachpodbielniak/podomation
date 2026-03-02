@@ -21,17 +21,17 @@ The constructor takes the **port number** to listen on.
 
 ## Events (Source)
 
-Events are named by HTTP method, optionally followed by a path suffix:
+Events are named by HTTP method, with the request path as an optional parameter:
 
 ```
 # Any GET request
 web->on_get => ...
 
 # GET /status specifically
-web->on_get-/status => ...
+web->on_get("/status") => ...
 
 # POST /api/data
-web->on_post-/api/data => ...
+web->on_post("/api/data") => ...
 ```
 
 Supported method events: `on_get`, `on_post`, `on_put`, `on_delete`, `on_patch`, `on_head`, `on_options`
@@ -115,11 +115,11 @@ or a `401 Unauthorized` response is returned automatically.
 web = http_event->new(8080);
 
 # Simple status endpoint
-web->on_get-/status => http_event->serve_text("OK");
+web->on_get("/status") => http_event->serve_text("OK");
 
 # Serve static files
-web->on_get-/docs => http_event->serve_directory("/var/www/docs");
+web->on_get("/docs") => http_event->serve_directory("/var/www/docs");
 
 # Trigger an action on a POST webhook
-web->on_post-/deploy => system->execute("./deploy.sh");
+web->on_post("/deploy") => system->execute("./deploy.sh");
 ```

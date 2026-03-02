@@ -5,7 +5,7 @@ engine:
   interpolation_strict: true
 
 module_paths:
-  - /var/home/zach/source/projects/podomation/build/release/modules
+  - ./build/debug/modules
   # - /usr/local/lib64/podomation/modules
   # - /usr/lib64/podomation/modules
 

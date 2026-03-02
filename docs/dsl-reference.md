@@ -29,7 +29,7 @@ binding       = IDENTIFIER "->" EVENT_NAME "=>" MODULE_NAME "->" FUNC_NAME "(" a
 conditional   = "if" IDENTIFIER "->" IDENTIFIER compare_op value "{" { statement } "}" [ "else" "{" { statement } "}" ]
 compare_op    = "==" | "!=" | "<" | ">" | "<=" | ">="
 value         = STRING | NUMBER
-EVENT_NAME    = IDENTIFIER [ "-" PATH ]
+EVENT_NAME    = IDENTIFIER [ "(" arg_list ")" ]
 arg_list      = [ arg { "," arg } ]
 arg           = STRING | NUMBER | IDENTIFIER | PATH
 PATH          = "/" { IDENTIFIER | NUMBER | "." | "-" | "/" }
@@ -127,26 +127,32 @@ healthcheck->on_tick => network->http_get("http://localhost:8080/health");
 watcher->on_create => webhook->post("https://hooks.example.com/notify");
 ```
 
-### Path-Style Events
+### Parameterized Events
 
-Some modules (notably HTTP) support event names with path suffixes. The path is separated from the event name by a dash:
+Some modules (notably HTTP) support event names with parameters. Parameters are enclosed in parentheses after the event name, using the same syntax as handler arguments:
 
 ```
 # Match GET requests to /api/v1
-api->on_get-/api/v1 => http_event->serve_text("hello from v1");
+api->on_get("/api/v1") => http_event->serve_text("hello from v1");
 
 # Match POST requests to /api/submit
-api->on_post-/api/submit => process->execute("handle-submission");
+api->on_post("/api/submit") => process->execute("handle-submission");
 
 # Match DELETE requests to /api/users
-api->on_delete-/api/users => log->write_warning("user deletion attempted");
+api->on_delete("/api/users") => log->write_warning("user deletion attempted");
 ```
 
-The path can contain slashes, dots, dashes, identifiers, and numbers:
+Parameters can be strings, numbers, paths, or identifiers:
 
 ```
-api->on_get-/api/v2.1/users => http_event->serve_text("user list");
-api->on_get-/static/css/main.css => http_event->serve_file("/var/www/css/main.css");
+api->on_get("/api/v2.1/users") => http_event->serve_text("user list");
+api->on_get("/static/css/main.css") => http_event->serve_file("/var/www/css/main.css");
+```
+
+Events without parameters remain as bare identifiers — no parentheses needed:
+
+```
+ticker->on_tick => print->string_line("tick!");
 ```
 
 ## Comments
@@ -220,7 +226,7 @@ fast->on_tick           => print->string_line("fast tick");
 slow->on_tick           => network->http_get("http://localhost:8080/health");
 config_watch->on_modify => system->execute("systemctl reload myapp");
 data_watch->on_create   => webhook->post("https://hooks.example.com/new-data");
-web->on_get-/status     => http_event->serve_text("OK");
+web->on_get("/status")  => http_event->serve_text("OK");
 ```
 
 ## Result Capture
@@ -461,9 +467,9 @@ cfgwatch->on_modify => log->write_info("config reloaded");
 
 # HTTP API behind basic auth (configured in modules section)
 pod api = http_event->new(9090);
-api->on_get-/api/status => http_event->serve_text("running");
-api->on_get-/api/health => http_event->serve_text("ok");
-api->on_post-/api/reload => system->execute("systemctl reload myapp");
+api->on_get("/api/status") => http_event->serve_text("running");
+api->on_get("/api/health") => http_event->serve_text("ok");
+api->on_post("/api/reload") => system->execute("systemctl reload myapp");
 
 # Public IP monitor with alert delivery check
 pod ipmon = public_ip_event->new();

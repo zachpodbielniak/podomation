@@ -21,28 +21,28 @@ module_paths:
 pods: |
   # Root endpoint — serves a plain text response
   pod root = http_event->new(8080);
-  root->on_get-/ = http_event->serve_text("podomation is running\n");
+  root->on_get("/") => http_event->serve_text("podomation is running\n");
 
   # Health check endpoint — unprotected by convention (auth is HTTP-module-wide)
   pod health = http_event->new(8080);
-  health->on_get-/health = http_event->serve_text("ok");
+  health->on_get("/health") => http_event->serve_text("ok");
 
   # Status endpoint — serve live hostname and uptime
   pod status = http_event->new(8080);
-  res host := status->on_get-/status = system->hostname();
-  res up   := status->on_get-/status = system->uptime();
-  status->on_get-/status = http_event->serve_text("host={host->hostname} uptime={up->uptime}");
+  res host := status->on_get("/status") => system->hostname();
+  res up   := status->on_get("/status") => system->uptime();
+  status->on_get("/status") => http_event->serve_text("host={host->hostname} uptime={up->uptime}");
 
   # Trigger endpoint — runs a script, returns success or failure response
   # The parsed JSON body is available to the process module via event_data
   pod trigger = http_event->new(8080);
-  res trig := trigger->on_post-/trigger = process->execute_and_capture("/usr/local/bin/on-trigger.sh");
+  res trig := trigger->on_post("/trigger") => process->execute_and_capture("/usr/local/bin/on-trigger.sh");
   if trig->exit_code == "0" {
-    trigger->on_post-/trigger = http_event->serve_text("ok: {trig->stdout}");
-    trigger->on_post-/trigger = log->write_info("trigger succeeded: {trig->stdout}");
+    trigger->on_post("/trigger") => http_event->serve_text("ok: {trig->stdout}");
+    trigger->on_post("/trigger") => log->write_info("trigger succeeded: {trig->stdout}");
   } else {
-    trigger->on_post-/trigger = http_event->serve_text("error: {trig->stderr}");
-    trigger->on_post-/trigger = log->write_warning("trigger failed exit={trig->exit_code}: {trig->stderr}");
+    trigger->on_post("/trigger") => http_event->serve_text("error: {trig->stderr}");
+    trigger->on_post("/trigger") => log->write_warning("trigger failed exit={trig->exit_code}: {trig->stderr}");
   }
 
 modules:

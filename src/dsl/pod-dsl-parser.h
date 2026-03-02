@@ -138,7 +138,7 @@ typedef struct _PodDslPodDecl {
  */
 struct _PodDslBinding {
     gchar     *pod_name;
-    gchar     *event_name;   /* e.g. "on_tick" or "on_get-/api/v1" */
+    gchar     *event_name;   /* e.g. "on_tick" or "on_get(/api/v1)" */
     gchar     *module_name;
     gchar     *handler_name;
     GPtrArray *args;         /* GPtrArray of gchar* */

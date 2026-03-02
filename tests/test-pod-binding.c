@@ -299,9 +299,9 @@ test_binding_event_name_with_path(void)
 {
     PodBinding *binding;
 
-    binding = pod_binding_new("OnGet-/api/v1/users", "Handler", "List", NULL);
+    binding = pod_binding_new("on_get(/api/v1/users)", "Handler", "List", NULL);
     g_assert_cmpstr(pod_binding_get_event_name(binding), ==,
-                    "OnGet-/api/v1/users");
+                    "on_get(/api/v1/users)");
     g_object_unref(binding);
 }
 

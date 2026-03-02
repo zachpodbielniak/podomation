@@ -27,7 +27,7 @@
  *   pod_decl    = "pod" IDENT "=" IDENT "->" IDENT "(" arg_list ")" ";"
  *   res_binding = "res" IDENT ":=" IDENT "->" event_name "=>" IDENT "->" IDENT "(" arg_list ")" ";"
  *   binding     = IDENT "->" event_name "=>" IDENT "->" IDENT "(" arg_list ")" ";"
- *   event_name  = IDENT [ "-" path ]
+ *   event_name  = IDENT [ "(" arg_list ")" ]
  *   arg_list    = [ arg { "," arg } ]
  *   arg         = STRING | NUMBER | IDENTIFIER | PATH
  * ]|
@@ -146,6 +146,10 @@ parser_expect(PodDslParser  *self,
     return tok;
 }
 
+/* --- Forward declarations --- */
+
+static GPtrArray *parse_arg_list(PodDslParser *self, GError **error);
+
 /* --- Path accumulation --- */
 
 /*
@@ -166,10 +170,13 @@ is_path_token(PodTokenType type)
 
 /*
  * parse_event_name:
- *   event_name = IDENTIFIER [ "-" PATH ]
+ *   event_name = IDENTIFIER [ "(" arg_list ")" ]
  *
  * The initial IDENTIFIER has NOT been consumed yet.
- * Returns an owned string such as "on_tick" or "on_get-/api/v1".
+ *
+ * If the event name has no parenthesised parameters the bare identifier
+ * is returned (e.g. "on_tick").  With parameters, the canonical form
+ * includes the parentheses: "on_get(/status)" or "on_get(/api/v1,extra)".
  */
 static gchar *
 parse_event_name(PodDslParser  *self,
@@ -186,30 +193,45 @@ parse_event_name(PodDslParser  *self,
     name = g_string_new(tok->value);
     pod_token_free(tok);
 
-    /* Check for dash followed by path components */
+    /* Check for optional parenthesised event parameters */
     peek = pod_dsl_lexer_peek_token(self->lexer);
-    if (peek && peek->type == POD_TOKEN_DASH)
+    if (peek && peek->type == POD_TOKEN_LPAREN)
     {
-        /* Consume the dash */
-        tok = pod_dsl_lexer_next_token(self->lexer);
-        g_string_append_c(name, '-');
-        pod_token_free(tok);
+        GPtrArray *args;
+        PodToken  *rparen;
+        guint      i;
 
-        /* Accumulate path components until we hit BIND (=>) */
-        peek = pod_dsl_lexer_peek_token(self->lexer);
-        while (peek && peek->type != POD_TOKEN_BIND &&
-               peek->type != POD_TOKEN_EOF &&
-               peek->type != POD_TOKEN_ERROR)
+        /* Consume '(' */
+        pod_token_free(pod_dsl_lexer_next_token(self->lexer));
+
+        /* Reuse the standard arg parser */
+        args = parse_arg_list(self, error);
+        if (args == NULL)
         {
-            if (!is_path_token(peek->type))
-                break;
-
-            tok = pod_dsl_lexer_next_token(self->lexer);
-            g_string_append(name, tok->value);
-            pod_token_free(tok);
-
-            peek = pod_dsl_lexer_peek_token(self->lexer);
+            g_string_free(name, TRUE);
+            return NULL;
         }
+
+        rparen = parser_expect(self, POD_TOKEN_RPAREN, error);
+        if (!rparen)
+        {
+            g_ptr_array_unref(args);
+            g_string_free(name, TRUE);
+            return NULL;
+        }
+        pod_token_free(rparen);
+
+        /* Build canonical string: "on_get(/status,extra)" */
+        g_string_append_c(name, '(');
+        for (i = 0; i < args->len; i++)
+        {
+            if (i > 0)
+                g_string_append_c(name, ',');
+            g_string_append(name, (const gchar *)g_ptr_array_index(args, i));
+        }
+        g_string_append_c(name, ')');
+
+        g_ptr_array_unref(args);
     }
 
     return g_string_free(name, FALSE);
