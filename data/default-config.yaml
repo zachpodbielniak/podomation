@@ -73,3 +73,59 @@ modules:
     log_file: ""
   system:
     enabled: true
+  dbus:
+    enabled: true
+    use_system_bus: false
+  journal:
+    enabled: true
+    match_unit: ""
+    match_pattern: ""
+    poll_interval_ms: 500
+  exec_pipe:
+    enabled: true
+    max_line_length: 65536
+  socket:
+    enabled: true
+    default_address: "127.0.0.1"
+    default_port: 0
+    socket_type: "tcp"
+  cert_monitor:
+    enabled: true
+    warning_days: 30
+    check_interval_seconds: 86400
+  dns_monitor:
+    enabled: true
+    dns_server: ""
+    check_interval_seconds: 300
+  state_store:
+    enabled: true
+    db_path: ""
+  rate_limiter:
+    enabled: true
+    default_max_events: 1
+    default_window_seconds: 60
+  aggregate:
+    enabled: true
+    default_window_ms: 5000
+    default_max_events: 100
+  transform:
+    enabled: true
+  container:
+    enabled: false
+    runtime: "podman"
+    socket_path: ""
+  chat:
+    enabled: false
+    homeserver: ""
+    access_token: ""
+    user_id: ""
+  metrics:
+    enabled: false
+    endpoint: ""
+    protocol: "statsd"
+    flush_interval_seconds: 10
+  healthcheck:
+    enabled: true
+    default_interval_seconds: 30
+    default_timeout_seconds: 10
+    consecutive_failures: 3

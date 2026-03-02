@@ -1,0 +1,42 @@
+# cert-monitor.yaml - Monitor TLS certificate expiry dates
+#
+# Periodically connects to remote hosts via TLS and inspects the peer
+# certificate. Emits on_expiring when a certificate is within the
+# warning window, on_valid when it is still healthy, and on_error
+# if the host is unreachable or has no certificate.
+#
+# Event data includes: hostname, port, days_remaining, expiry_date,
+# issuer, and subject.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Monitor production web server certificate (HTTPS on port 443)
+  pod web_cert = cert_monitor->new("example.com", 443);
+  web_cert->on_expiring => log->write_warn("CERT EXPIRING: {hostname} expires in {days_remaining} days ({expiry_date})");
+  web_cert->on_expiring => webhook->post("https://hooks.example.com/cert-alerts");
+  web_cert->on_valid => log->write_info("cert ok: {hostname} - {days_remaining} days remaining");
+  web_cert->on_error => log->write_error("cert check failed: {hostname}:{port} - {error}");
+
+  # Monitor mail server certificate (SMTPS on port 465)
+  pod mail_cert = cert_monitor->new("mail.example.com", 465);
+  mail_cert->on_expiring => webhook->post("https://hooks.example.com/cert-alerts");
+  mail_cert->on_error => log->write_error("mail cert unreachable: {error}");
+
+modules:
+  cert_monitor:
+    enabled: true
+    # Fire on_expiring when certificate expires within this many days
+    warning_days: 30
+    # How often to check (in seconds); default is 86400 (once per day)
+    check_interval_seconds: 86400
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

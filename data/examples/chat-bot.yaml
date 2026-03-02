@@ -1,0 +1,63 @@
+# chat-bot.yaml - Matrix chat bot with message handling
+#
+# The chat_event module is a combined source + handler that polls a
+# Matrix room for new messages and can send messages or reactions
+# back via the Matrix client-server API.
+#
+# Source events:
+#   on_message - New message in the room (sender, body, room_id, event_id, msgtype)
+#   on_mention - Message that mentions the bot's user ID
+#
+# Handler actions:
+#   send_message(text)              - Send a text message to the configured room
+#   send_reaction(event_id, emoji)  - React to a message with an emoji
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Monitor a Matrix room for messages
+  pod room = chat_event->new("!abcdef123456:matrix.example.com");
+
+  # Log all incoming messages
+  room->on_message => log->write_info("[{room_id}] {sender}: {body}");
+
+  # When the bot is mentioned, acknowledge with a reaction
+  room->on_mention => chat_event->send_reaction("{event_id}", "👀");
+
+  # Forward mentions to a webhook for external processing (e.g. an LLM)
+  room->on_mention => webhook->post("https://hooks.example.com/chat-mention");
+
+  # Use transform to detect commands (messages starting with "!")
+  res cmd_check := room->on_message => transform->filter("body", "starts_with", "!");
+  if cmd_check->passed == "true" {
+    room->on_message => log->write_info("command received: {body}");
+  }
+
+  # Send healthcheck status updates to the chat room
+  pod api_health = healthcheck->new("https://api.example.com/health", 60);
+  api_health->on_unhealthy => chat_event->send_message("Alert: API is unhealthy ({consecutive_failures} failures)");
+  api_health->on_recovered => chat_event->send_message("Resolved: API has recovered");
+
+modules:
+  chat:
+    enabled: true
+    # Matrix homeserver base URL
+    homeserver: "https://matrix.example.com"
+    # Matrix access token for the bot account
+    access_token: "syt_bot_token_here"
+    # The bot's Matrix user ID (used for mention detection)
+    user_id: "@bot:matrix.example.com"
+  healthcheck:
+    enabled: true
+  transform:
+    enabled: true
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

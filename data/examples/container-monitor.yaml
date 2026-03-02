@@ -1,0 +1,69 @@
+# container-monitor.yaml - Monitor and manage container lifecycle events
+#
+# The container_event module is a combined source + handler that watches
+# container runtime events (podman or docker) and can start, stop, or
+# restart containers.
+#
+# Source events:
+#   on_start  - Container started (container_id, container_name, image, action, status)
+#   on_stop   - Container stopped or killed
+#   on_die    - Container died unexpectedly
+#   on_health - Container health status changed
+#
+# Handler actions:
+#   start(image_name)    - Run a new container from an image (detached)
+#   stop(container_id)   - Stop a running container
+#   restart(container_id) - Restart a container
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 10
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Watch all container lifecycle events
+  pod containers = container_event->new();
+
+  # Log container lifecycle
+  containers->on_start => log->write_info("container started: {container_name} ({container_id}) image={image}");
+  containers->on_stop => log->write_info("container stopped: {container_name} ({container_id})");
+  containers->on_die => log->write_error("container died: {container_name} ({container_id}) status={status}");
+  containers->on_health => log->write_info("health status: {container_name} ({container_id}) status={status}");
+
+  # Alert on unexpected container deaths
+  containers->on_die => webhook->post("https://hooks.example.com/container-alerts");
+
+  # Track container metrics
+  containers->on_start => metrics->counter("container_starts_total");
+  containers->on_die => metrics->counter("container_deaths_total");
+
+  # Auto-restart a critical container when it dies
+  # (Use with caution -- include rate limiting to avoid restart loops)
+  res limit := containers->on_die => rate_limiter->check("restart_limiter");
+  if limit->allowed == "true" {
+    containers->on_die => container_event->restart("{container_id}");
+    containers->on_die => log->write_warn("auto-restarting {container_name}");
+  }
+
+modules:
+  container:
+    enabled: true
+    # Container runtime: "podman" or "docker"
+    runtime: podman
+    # Optional: path to container runtime socket
+    # socket_path: /run/podman/podman.sock
+  rate_limiter:
+    enabled: true
+    default_max_events: 3
+    default_window_seconds: 300
+  metrics:
+    enabled: true
+    endpoint: "127.0.0.1:8125"
+    protocol: statsd
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

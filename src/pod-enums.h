@@ -28,6 +28,15 @@ G_BEGIN_DECLS
  * @POD_EVENT_KIND_MESSAGE: message queue message received
  * @POD_EVENT_KIND_GPIO: GPIO pin state change
  * @POD_EVENT_KIND_ENGINE_LIFECYCLE: engine lifecycle event (startup, shutdown, signals)
+ * @POD_EVENT_KIND_DBUS: D-Bus signal/property change
+ * @POD_EVENT_KIND_JOURNAL: systemd journal entry match
+ * @POD_EVENT_KIND_STREAM: streaming process stdout line
+ * @POD_EVENT_KIND_SOCKET: socket message received
+ * @POD_EVENT_KIND_CERT_EXPIRY: TLS certificate expiry warning
+ * @POD_EVENT_KIND_DNS_CHANGE: DNS record change detected
+ * @POD_EVENT_KIND_CONTAINER: container lifecycle event
+ * @POD_EVENT_KIND_CHAT: chat message received
+ * @POD_EVENT_KIND_HEALTH_STATE: healthcheck state transition
  * @POD_EVENT_KIND_CUSTOM: user-defined custom event
  *
  * Enumeration of event kinds that can trigger pod bindings.
@@ -43,6 +52,15 @@ typedef enum
     POD_EVENT_KIND_MESSAGE,
     POD_EVENT_KIND_GPIO,
     POD_EVENT_KIND_ENGINE_LIFECYCLE,
+    POD_EVENT_KIND_DBUS,
+    POD_EVENT_KIND_JOURNAL,
+    POD_EVENT_KIND_STREAM,
+    POD_EVENT_KIND_SOCKET,
+    POD_EVENT_KIND_CERT_EXPIRY,
+    POD_EVENT_KIND_DNS_CHANGE,
+    POD_EVENT_KIND_CONTAINER,
+    POD_EVENT_KIND_CHAT,
+    POD_EVENT_KIND_HEALTH_STATE,
     POD_EVENT_KIND_CUSTOM
 } PodEventKind;
 

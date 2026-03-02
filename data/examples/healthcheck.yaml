@@ -1,0 +1,48 @@
+# healthcheck.yaml - Smart HTTP health checks with state machine
+#
+# Periodically polls URLs via HTTP GET and tracks health state using
+# a state machine: HEALTHY -> DEGRADED -> UNHEALTHY. Transitions
+# back through RECOVERED after consecutive successes.
+#
+# Events: on_healthy (each successful check while healthy),
+# on_degraded (first failure from healthy), on_unhealthy (threshold
+# consecutive failures reached), on_recovered (back to healthy).
+#
+# Event data includes: url, status_code, state, consecutive_failures,
+# consecutive_successes, response_time_ms, and error (when applicable).
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Check the main API every 30 seconds
+  pod api_health = healthcheck->new("https://api.example.com/health", 30);
+  api_health->on_degraded => log->write_warn("API degraded: {url} status={status_code} ({error})");
+  api_health->on_unhealthy => log->write_error("API DOWN: {url} - {consecutive_failures} consecutive failures");
+  api_health->on_unhealthy => webhook->post("https://hooks.example.com/pagerduty");
+  api_health->on_recovered => log->write_info("API recovered: {url} after {consecutive_successes} successes");
+  api_health->on_recovered => webhook->post("https://hooks.example.com/recovery");
+
+  # Check the database proxy every 60 seconds
+  pod db_health = healthcheck->new("http://localhost:6432/health", 60);
+  db_health->on_unhealthy => log->write_error("DB proxy down: {url} rt={response_time_ms}ms");
+  db_health->on_recovered => log->write_info("DB proxy recovered: {url}");
+
+modules:
+  healthcheck:
+    enabled: true
+    # Default polling interval if not specified in constructor
+    default_interval_seconds: 30
+    # HTTP request timeout
+    default_timeout_seconds: 10
+    # Number of consecutive failures before transitioning to UNHEALTHY
+    consecutive_failures: 3
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

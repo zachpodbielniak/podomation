@@ -1,0 +1,42 @@
+# dns-monitor.yaml - Detect DNS record changes for critical domains
+#
+# Periodically resolves a hostname and compares results against the
+# previous lookup. Emits on_changed when records differ or on_same
+# when they match. Supports A, AAAA, MX, SRV, TXT, NS, and SOA
+# record types.
+#
+# Event data includes: hostname, record_type, current, previous.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Watch for A record changes on the production domain
+  pod web_dns = dns_monitor->new("example.com", "A");
+  web_dns->on_changed => log->write_warn("DNS CHANGED: {hostname} ({record_type}) was {previous}, now {current}");
+  web_dns->on_changed => webhook->post("https://hooks.example.com/dns-alerts");
+  web_dns->on_same => log->write_info("dns stable: {hostname} ({record_type}) = {current}");
+
+  # Watch MX records for the mail domain
+  pod mx_dns = dns_monitor->new("example.com", "MX");
+  mx_dns->on_changed => log->write_warn("MX CHANGED: {hostname} was {previous}, now {current}");
+  mx_dns->on_changed => webhook->post("https://hooks.example.com/dns-alerts");
+
+  # Watch nameserver delegation
+  pod ns_dns = dns_monitor->new("example.com", "NS");
+  ns_dns->on_changed => log->write_error("NS DELEGATION CHANGED: {hostname} - {current}");
+
+modules:
+  dns_monitor:
+    enabled: true
+    # How often to resolve and compare (in seconds); default is 300 (5 min)
+    check_interval_seconds: 300
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

@@ -1,0 +1,145 @@
+/*
+ * pod-aggregate-module.c - Aggregate module GObject boilerplate
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file contains only type registration, GObject overrides, and
+ * PodModule overrides. The PodEventSource implementation is in
+ * pod-aggregate-source.c and the PodEventHandler implementation is in
+ * pod-aggregate-handler.c.
+ */
+
+#include <podomation.h>
+
+#include "pod-aggregate-private.h"
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(PodAggregateModule, pod_aggregate_module, POD_TYPE_MODULE,
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_SOURCE, pod_aggregate_module_event_source_init)
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER, pod_aggregate_module_event_handler_init))
+
+/* ------------------------------------------------------------------ */
+/* Debounce timer cleanup helper                                      */
+/* ------------------------------------------------------------------ */
+
+static void
+debounce_timer_destroy(gpointer data)
+{
+    GSource *timer = data;
+
+    if (timer != NULL)
+    {
+        g_source_destroy(timer);
+        g_source_unref(timer);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* PodModule overrides                                                */
+/* ------------------------------------------------------------------ */
+
+static const gchar *
+pod_aggregate_module_get_name(PodModule *module)
+{
+    (void)module;
+    return "aggregate";
+}
+
+static const gchar *
+pod_aggregate_module_get_description(PodModule *module)
+{
+    (void)module;
+    return "Event buffering and debounce handler";
+}
+
+static gboolean
+pod_aggregate_module_activate(PodModule *module)
+{
+    (void)module;
+    return TRUE;
+}
+
+static void
+pod_aggregate_module_deactivate(PodModule *module)
+{
+    PodEventSourceInterface *iface = POD_EVENT_SOURCE_GET_IFACE(POD_EVENT_SOURCE(module));
+    if (iface->stop != NULL)
+        iface->stop(POD_EVENT_SOURCE(module));
+}
+
+static void
+pod_aggregate_module_configure_impl(PodModule *module,
+                                    gpointer   config)
+{
+    PodAggregateModule *self;
+    PodConfig          *cfg;
+    PodAggregateConfig *ac;
+
+    if (config == NULL)
+        return;
+
+    self = POD_AGGREGATE_MODULE(module);
+    cfg  = POD_CONFIG(config);
+    ac   = &cfg->modules.aggregate;
+
+    if (ac->default_window_ms > 0)
+        self->default_window_ms = ac->default_window_ms;
+
+    if (ac->default_max_events > 0)
+        self->default_max_events = ac->default_max_events;
+}
+
+/* ------------------------------------------------------------------ */
+/* GObject overrides                                                  */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_aggregate_module_dispose(GObject *object)
+{
+    PodAggregateModule *self = POD_AGGREGATE_MODULE(object);
+
+    g_clear_pointer(&self->debounce_timers, g_hash_table_unref);
+    g_clear_pointer(&self->buffers, g_hash_table_unref);
+
+    G_OBJECT_CLASS(pod_aggregate_module_parent_class)->dispose(object);
+}
+
+/* ------------------------------------------------------------------ */
+/* Class and instance init                                            */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_aggregate_module_class_init(PodAggregateModuleClass *klass)
+{
+    GObjectClass   *object_class = G_OBJECT_CLASS(klass);
+    PodModuleClass *module_class = POD_MODULE_CLASS(klass);
+
+    object_class->dispose = pod_aggregate_module_dispose;
+
+    module_class->get_name        = pod_aggregate_module_get_name;
+    module_class->get_description = pod_aggregate_module_get_description;
+    module_class->activate        = pod_aggregate_module_activate;
+    module_class->deactivate      = pod_aggregate_module_deactivate;
+    module_class->configure       = pod_aggregate_module_configure_impl;
+}
+
+static void
+pod_aggregate_module_init(PodAggregateModule *self)
+{
+    self->buffers          = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                    g_free, aggregate_buffer_free);
+    self->debounce_timers  = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                    g_free, debounce_timer_destroy);
+    self->default_window_ms  = 1000;
+    self->default_max_events = 100;
+}
+
+/* ------------------------------------------------------------------ */
+/* Module entry point                                                 */
+/* ------------------------------------------------------------------ */
+
+G_MODULE_EXPORT GType
+pod_module_register(void)
+{
+    return POD_TYPE_AGGREGATE_MODULE;
+}

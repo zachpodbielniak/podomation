@@ -1,0 +1,40 @@
+# journal-monitor.yaml - Watch systemd journal entries for specific services
+#
+# Tails the systemd journal in real time using journalctl --follow.
+# Fires on_entry for each matching journal line with fields: message,
+# unit, priority, identifier, and pid.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Watch sshd for authentication events
+  pod ssh_log = journal_event->new("sshd");
+  ssh_log->on_entry => log->write_info("sshd: {message}");
+
+  # Watch nginx for error-level log entries and forward to a webhook
+  pod nginx_log = journal_event->new("nginx");
+  res filter_result := nginx_log->on_entry => transform->filter("priority", "==", "3");
+  if filter_result->passed == "true" {
+    nginx_log->on_entry => webhook->post("https://hooks.example.com/nginx-errors");
+    nginx_log->on_entry => log->write_warn("nginx error: {message}");
+  }
+
+modules:
+  journal:
+    enabled: true
+    # Filter journal to a specific systemd unit (optional, can also use DSL)
+    match_unit: ""
+    # Regex pattern applied to MESSAGE field (optional additional filter)
+    match_pattern: ""
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  transform:
+    enabled: true
+  log:
+    enabled: true

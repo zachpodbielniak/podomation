@@ -1,0 +1,61 @@
+# metrics-collection.yaml - Collect and push StatsD/Prometheus metrics
+#
+# The metrics handler accumulates counter, gauge, and histogram values
+# in memory and flushes them to a StatsD UDP endpoint or Prometheus
+# Pushgateway on demand.
+#
+# Handler actions:
+#   counter(metric_name)              - Increment a counter by 1
+#   counter(metric_name, increment)   - Increment by a custom amount
+#   gauge(metric_name, value)         - Set a gauge to an absolute value
+#   histogram(metric_name, value)     - Record a histogram/timing observation
+#   push()                            - Flush all metrics to the configured endpoint
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Count file deployments
+  pod deploy_watch = inotify_event->new("/var/www/html");
+  deploy_watch->on_create => metrics->counter("deploys_total");
+
+  # Track API health check response times
+  pod api_health = healthcheck->new("https://api.example.com/health", 30);
+  api_health->on_healthy => metrics->histogram("api_response_ms", "{response_time_ms}");
+  api_health->on_healthy => metrics->gauge("api_status", 1);
+  api_health->on_unhealthy => metrics->gauge("api_status", 0);
+  api_health->on_unhealthy => metrics->counter("api_failures_total");
+
+  # Count incoming socket connections
+  pod tcp_server = socket_event->new("0.0.0.0", 9100);
+  tcp_server->on_connect => metrics->counter("tcp_connections_total");
+
+  # Push metrics to StatsD every time a cron event fires
+  pod flush_timer = cron_event->new("*/1 * * * *");
+  res push_result := flush_timer->on_tick => metrics->push();
+  flush_timer->on_tick => log->write_info("metrics pushed: {push_result->metric_count} metrics");
+
+modules:
+  metrics:
+    enabled: true
+    # StatsD UDP endpoint (host:port) or Prometheus Pushgateway URL
+    endpoint: "127.0.0.1:8125"
+    # Protocol: "statsd" or "prometheus"
+    protocol: statsd
+    # Auto-flush interval (used during shutdown)
+    flush_interval_seconds: 60
+  inotify:
+    enabled: true
+    recursive: false
+  healthcheck:
+    enabled: true
+  socket:
+    enabled: true
+  cron:
+    enabled: true
+  log:
+    enabled: true

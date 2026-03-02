@@ -1,0 +1,52 @@
+# state-store.yaml - Persistent key-value store for event-driven state
+#
+# The state_store handler provides set, get, delete, increment, and has
+# operations backed by an in-memory hash table with optional flat-file
+# persistence. Useful for tracking counters, flags, and last-seen values
+# across events.
+#
+# Handler actions:
+#   set(key, value)    - Store a key-value pair
+#   get(key)           - Retrieve a value by key (result: value, found)
+#   delete(key)        - Remove a key (result: deleted)
+#   increment(key)     - Atomically increment a numeric value (result: new_value)
+#   has(key)           - Check if a key exists (result: exists)
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Watch a directory for new files and count deployments
+  pod deploy_watch = inotify_event->new("/var/www/html");
+
+  # Increment a counter each time a new file is created
+  deploy_watch->on_create => state_store->increment("deploy_count");
+
+  # Store the timestamp of the last deployment
+  deploy_watch->on_create => state_store->set("last_deploy", "{timestamp}");
+
+  # Log the current count after each deployment
+  res count := deploy_watch->on_create => state_store->get("deploy_count");
+  deploy_watch->on_create => log->write_info("deployment #{count->value} completed");
+
+  # Track healthcheck failures with state
+  pod api_health = healthcheck->new("https://api.example.com/health", 30);
+  api_health->on_unhealthy => state_store->set("api_status", "down");
+  api_health->on_recovered => state_store->set("api_status", "up");
+
+modules:
+  state_store:
+    enabled: true
+    # Path to flat-file persistence (entries saved on shutdown, loaded on startup)
+    db_path: /var/lib/podomation/state.db
+  inotify:
+    enabled: true
+    recursive: false
+  healthcheck:
+    enabled: true
+  log:
+    enabled: true

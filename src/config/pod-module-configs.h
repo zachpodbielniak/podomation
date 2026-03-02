@@ -235,6 +235,90 @@ typedef struct _PodEngineEventConfig {
 	gboolean enabled;
 } PodEngineEventConfig;
 
+typedef struct _PodDbusConfig {
+	gboolean  enabled;
+	gboolean  use_system_bus;
+} PodDbusConfig;
+
+typedef struct _PodJournalConfig {
+	gboolean  enabled;
+	gchar    *match_unit;
+	gchar    *match_pattern;
+	guint     poll_interval_ms;
+} PodJournalConfig;
+
+typedef struct _PodExecPipeConfig {
+	gboolean  enabled;
+	guint     max_line_length;
+} PodExecPipeConfig;
+
+typedef struct _PodSocketConfig {
+	gboolean  enabled;
+	gchar    *default_address;
+	guint     default_port;
+	gchar    *socket_type;
+} PodSocketConfig;
+
+typedef struct _PodCertMonitorConfig {
+	gboolean  enabled;
+	guint     warning_days;
+	guint     check_interval_seconds;
+} PodCertMonitorConfig;
+
+typedef struct _PodDnsMonitorConfig {
+	gboolean  enabled;
+	gchar    *dns_server;
+	guint     check_interval_seconds;
+} PodDnsMonitorConfig;
+
+typedef struct _PodStateStoreConfig {
+	gboolean  enabled;
+	gchar    *db_path;
+} PodStateStoreConfig;
+
+typedef struct _PodRateLimiterConfig {
+	gboolean  enabled;
+	guint     default_max_events;
+	guint     default_window_seconds;
+} PodRateLimiterConfig;
+
+typedef struct _PodAggregateConfig {
+	gboolean  enabled;
+	guint     default_window_ms;
+	guint     default_max_events;
+} PodAggregateConfig;
+
+typedef struct _PodTransformConfig {
+	gboolean  enabled;
+} PodTransformConfig;
+
+typedef struct _PodContainerConfig {
+	gboolean  enabled;
+	gchar    *runtime;
+	gchar    *socket_path;
+} PodContainerConfig;
+
+typedef struct _PodChatConfig {
+	gboolean  enabled;
+	gchar    *homeserver;
+	gchar    *access_token;
+	gchar    *user_id;
+} PodChatConfig;
+
+typedef struct _PodMetricsConfig {
+	gboolean  enabled;
+	gchar    *endpoint;
+	gchar    *protocol;
+	guint     flush_interval_seconds;
+} PodMetricsConfig;
+
+typedef struct _PodHealthcheckConfig {
+	gboolean  enabled;
+	guint     default_interval_seconds;
+	guint     default_timeout_seconds;
+	guint     consecutive_failures;
+} PodHealthcheckConfig;
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -264,6 +348,20 @@ typedef struct _PodModuleConfigs {
 	PodLogConfig       log;
 	PodSystemConfig       system;
 	PodEngineEventConfig  engine_event;
+	PodDbusConfig         dbus;
+	PodJournalConfig      journal;
+	PodExecPipeConfig     exec_pipe;
+	PodSocketConfig       socket;
+	PodCertMonitorConfig  cert_monitor;
+	PodDnsMonitorConfig   dns_monitor;
+	PodStateStoreConfig   state_store;
+	PodRateLimiterConfig  rate_limiter;
+	PodAggregateConfig    aggregate;
+	PodTransformConfig    transform;
+	PodContainerConfig    container;
+	PodChatConfig         chat;
+	PodMetricsConfig      metrics;
+	PodHealthcheckConfig  healthcheck;
 } PodModuleConfigs;
 
 G_END_DECLS

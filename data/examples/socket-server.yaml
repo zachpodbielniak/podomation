@@ -1,0 +1,58 @@
+# socket-server.yaml - TCP socket server for line-based messaging
+#
+# The socket_event module is a combined source + handler. As a source,
+# it listens for TCP connections and fires events for client lifecycle
+# and incoming messages. As a handler, it can broadcast messages to
+# all connected clients.
+#
+# Source events:
+#   on_connect    - Client connected (remote_address, remote_port)
+#   on_message    - Line received from client (message, remote_address, remote_port)
+#   on_disconnect - Client disconnected (remote_address, remote_port)
+#
+# Handler actions:
+#   send(message) - Send a line to all connected clients
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 10
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Start a TCP server on port 9000
+  pod server = socket_event->new("0.0.0.0", 9000);
+
+  # Log connection lifecycle
+  server->on_connect => log->write_info("client connected: {remote_address}:{remote_port}");
+  server->on_disconnect => log->write_info("client disconnected: {remote_address}:{remote_port}");
+
+  # Log incoming messages
+  server->on_message => log->write_info("received from {remote_address}: {message}");
+
+  # Echo messages back to all connected clients
+  server->on_message => socket_event->send("{message}");
+
+  # Forward incoming socket messages to a webhook for processing
+  server->on_message => webhook->post("https://hooks.example.com/socket-data");
+
+  # Broadcast deploy notifications to all connected clients
+  pod deploy_watch = inotify_event->new("/var/www/html");
+  deploy_watch->on_create => socket_event->send("DEPLOY: new file created");
+
+modules:
+  socket:
+    enabled: true
+    # Default bind address (can be overridden per instance)
+    default_address: "0.0.0.0"
+    # Default port (can be overridden per instance)
+    default_port: 9000
+  inotify:
+    enabled: true
+    recursive: false
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

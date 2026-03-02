@@ -1,0 +1,41 @@
+# dbus-monitor.yaml - React to D-Bus signals on the system or session bus
+#
+# Subscribes to D-Bus signals from a specific bus name, object path, and
+# interface. When a matching signal arrives, fires on_signal with the
+# signal details (sender, signal_name, interface, object_path, parameters).
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Watch NetworkManager for connectivity changes on the system bus
+  pod nm_watch = dbus_event->new(
+    "org.freedesktop.NetworkManager",
+    "/org/freedesktop/NetworkManager",
+    "org.freedesktop.NetworkManager"
+  );
+  nm_watch->on_signal => log->write_info("NetworkManager signal: {signal_name}");
+
+  # Watch UDisks2 for drive hotplug events
+  pod udisks = dbus_event->new(
+    "org.freedesktop.UDisks2",
+    "/org/freedesktop/UDisks2",
+    "org.freedesktop.DBus.ObjectManager"
+  );
+  udisks->on_signal => log->write_info("UDisks2 event: {signal_name} from {sender}");
+  udisks->on_signal => webhook->post("https://hooks.example.com/disk-events");
+
+modules:
+  dbus:
+    enabled: true
+    # Set to true to subscribe on the system bus (false = session bus)
+    use_system_bus: true
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

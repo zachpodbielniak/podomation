@@ -1,0 +1,179 @@
+/*
+ * pod-process-handler.c - Process PodEventHandler implementation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Handles "execute" (fire-and-forget) and "execute_and_capture"
+ * (captures stdout/stderr) events.
+ */
+
+#include <podomation.h>
+
+#include "pod-process-private.h"
+
+static const gchar *handler_events[] = { "execute", "execute_and_capture", NULL };
+
+/* --- Build argv from params --- */
+
+static gchar **
+build_argv_from_params(GVariant *params)
+{
+    GVariant  *v;
+    GPtrArray *a;
+    const gchar *cmd;
+
+    v = g_variant_lookup_value(params, "command", G_VARIANT_TYPE_STRING);
+    if (v == NULL)
+        return NULL;
+
+    cmd = g_variant_get_string(v, NULL);
+    a   = g_ptr_array_new();
+    g_ptr_array_add(a, g_strdup(cmd));
+    g_variant_unref(v);
+
+    v = g_variant_lookup_value(params, "args", G_VARIANT_TYPE_STRING_ARRAY);
+    if (v != NULL)
+    {
+        gsize        n, i;
+        const gchar **strs = g_variant_get_strv(v, &n);
+        for (i = 0; i < n; i++)
+            g_ptr_array_add(a, g_strdup(strs[i]));
+        g_free(strs);
+        g_variant_unref(v);
+    }
+
+    g_ptr_array_add(a, NULL);
+    return (gchar **)g_ptr_array_free(a, FALSE);
+}
+
+/* --- PodEventHandler interface --- */
+
+static gboolean
+pod_process_module_handle_event(PodEventHandler  *handler,
+                                const gchar      *event_name,
+                                GVariant         *event_data,
+                                GVariant         *params,
+                                GVariant        **result)
+{
+    (void)handler;
+    (void)event_data;
+
+    if (result != NULL)
+        *result = NULL;
+
+    if (g_strcmp0(event_name, "execute") == 0)
+    {
+        gchar       **argv;
+        GSubprocess  *proc;
+        GError       *err = NULL;
+
+        if (params == NULL)
+            return FALSE;
+
+        argv = build_argv_from_params(params);
+        if (argv == NULL)
+            return FALSE;
+
+        proc = g_subprocess_newv((const gchar *const *)argv,
+                                 G_SUBPROCESS_FLAGS_NONE,
+                                 &err);
+        g_strfreev(argv);
+
+        if (proc == NULL)
+        {
+            g_warning("ProcessModule: execute failed: %s", err->message);
+            if (result != NULL)
+            {
+                GVariantBuilder rb;
+
+                g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+                g_variant_builder_add(&rb, "{sv}", "spawned",
+                                      g_variant_new_boolean(FALSE));
+                g_variant_builder_add(&rb, "{sv}", "error",
+                                      g_variant_new_string(err->message));
+                *result = g_variant_builder_end(&rb);
+            }
+            g_error_free(err);
+            return FALSE;
+        }
+
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "spawned",
+                                  g_variant_new_boolean(TRUE));
+            *result = g_variant_builder_end(&rb);
+        }
+
+        g_object_unref(proc);
+        return TRUE;
+    }
+    else if (g_strcmp0(event_name, "execute_and_capture") == 0)
+    {
+        gchar       **argv;
+        GSubprocess  *proc;
+        GError       *err = NULL;
+        gchar        *stdout_buf = NULL;
+        gchar        *stderr_buf = NULL;
+
+        if (params == NULL)
+            return FALSE;
+
+        argv = build_argv_from_params(params);
+        if (argv == NULL)
+            return FALSE;
+
+        proc = g_subprocess_newv((const gchar *const *)argv,
+                                 G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                 G_SUBPROCESS_FLAGS_STDERR_PIPE,
+                                 &err);
+        g_strfreev(argv);
+
+        if (proc == NULL)
+        {
+            g_warning("ProcessModule: execute_and_capture failed: %s",
+                      err->message);
+            g_error_free(err);
+            return FALSE;
+        }
+
+        if (!g_subprocess_communicate_utf8(proc, NULL, NULL,
+                                           &stdout_buf, &stderr_buf, &err))
+        {
+            g_warning("ProcessModule: communicate failed: %s", err->message);
+            g_error_free(err);
+            g_object_unref(proc);
+            return FALSE;
+        }
+
+        if (result != NULL)
+        {
+            gint exit_code = g_subprocess_get_exit_status(proc);
+            *result = build_completion_data(exit_code, stdout_buf, stderr_buf);
+        }
+
+        g_free(stdout_buf);
+        g_free(stderr_buf);
+        g_object_unref(proc);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+static const gchar *const *
+pod_process_module_get_supported_handlers(PodEventHandler *handler)
+{
+    (void)handler;
+    return handler_events;
+}
+
+void
+pod_process_module_event_handler_init(PodEventHandlerInterface *iface)
+{
+    iface->handle_event           = pod_process_module_handle_event;
+    iface->get_supported_handlers = pod_process_module_get_supported_handlers;
+}

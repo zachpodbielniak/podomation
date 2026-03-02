@@ -144,7 +144,7 @@ $(LIB_OBJECTS): $(OUTDIR)/pod-version.h $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(M
 .PHONY: modules
 modules: $(LIB_STATIC)
 	@mkdir -p $(OUTDIR)/modules
-	@for dir in modules/*/; do \
+	@for dir in modules/sources/*/ modules/handlers/*/ modules/combined/*/; do \
 		if [ -f "$$dir/Makefile" ]; then \
 			name=$$(basename $$dir); \
 			echo "Building module: $$name..."; \

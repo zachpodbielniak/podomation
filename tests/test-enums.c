@@ -85,7 +85,16 @@ test_enum_event_kind_values(void)
     g_assert_cmpint(POD_EVENT_KIND_MESSAGE, ==, 6);
     g_assert_cmpint(POD_EVENT_KIND_GPIO, ==, 7);
     g_assert_cmpint(POD_EVENT_KIND_ENGINE_LIFECYCLE, ==, 8);
-    g_assert_cmpint(POD_EVENT_KIND_CUSTOM, ==, 9);
+    g_assert_cmpint(POD_EVENT_KIND_DBUS, ==, 9);
+    g_assert_cmpint(POD_EVENT_KIND_JOURNAL, ==, 10);
+    g_assert_cmpint(POD_EVENT_KIND_STREAM, ==, 11);
+    g_assert_cmpint(POD_EVENT_KIND_SOCKET, ==, 12);
+    g_assert_cmpint(POD_EVENT_KIND_CERT_EXPIRY, ==, 13);
+    g_assert_cmpint(POD_EVENT_KIND_DNS_CHANGE, ==, 14);
+    g_assert_cmpint(POD_EVENT_KIND_CONTAINER, ==, 15);
+    g_assert_cmpint(POD_EVENT_KIND_CHAT, ==, 16);
+    g_assert_cmpint(POD_EVENT_KIND_HEALTH_STATE, ==, 17);
+    g_assert_cmpint(POD_EVENT_KIND_CUSTOM, ==, 18);
 }
 
 /* ------------------------------------------------------------------ */

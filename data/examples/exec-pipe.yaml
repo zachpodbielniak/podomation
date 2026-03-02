@@ -1,0 +1,44 @@
+# exec-pipe.yaml - Stream stdout from a long-running process
+#
+# Spawns a child process and reads its stdout line by line. Fires
+# on_line for each output line (with line content and line number)
+# and on_exit when the process terminates (with exit code and total
+# line count).
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 10
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Stream system resource usage from vmstat every 5 seconds
+  pod vmstat_stream = exec_pipe->new("vmstat 5");
+  vmstat_stream->on_line => log->write_info("vmstat: {line}");
+  vmstat_stream->on_exit => log->write_warn("vmstat exited with code {exit_code} after {total_lines} lines");
+
+  # Tail a log file and forward interesting lines
+  pod logtail = exec_pipe->new("tail -F /var/log/app/production.log");
+  res match := logtail->on_line => transform->regex_extract("ERROR|FATAL");
+  if match->matched == "true" {
+    logtail->on_line => webhook->post("https://hooks.example.com/app-errors");
+  }
+
+  # Run a periodic backup script and track completion
+  pod backup = exec_pipe->new("/usr/local/bin/backup.sh");
+  backup->on_line => log->write_info("backup: {line}");
+  backup->on_exit => log->write_info("backup finished: exit={exit_code}");
+
+modules:
+  exec_pipe:
+    enabled: true
+    # Truncate lines longer than this (0 = no limit)
+    max_line_length: 4096
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  transform:
+    enabled: true
+  log:
+    enabled: true

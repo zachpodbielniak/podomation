@@ -1,0 +1,67 @@
+# event-aggregation.yaml - Buffer, batch, and debounce events
+#
+# The aggregate module is a combined source + handler. As a handler,
+# it buffers incoming events and supports debounce patterns. As a
+# source, it emits on_flush when a batch of events is ready.
+#
+# Handler actions:
+#   buffer(key)                         - Add event to buffer with defaults
+#   buffer(key, window_ms, max_events)  - Buffer with custom window/max
+#   flush(key)                          - Force-flush a buffer immediately
+#   debounce(key)                       - Debounce: reset timer on each call
+#   debounce(key, window_ms)            - Debounce with custom window
+#
+# Source events:
+#   on_flush - Emitted when a buffer is flushed (key, count, events)
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Buffer rapid file changes and process them in batches
+  pod file_watch = inotify_event->new("/var/www/html");
+
+  # Buffer file events for 2 seconds or up to 50 events, whichever comes first
+  file_watch->on_create => aggregate->buffer("file_changes");
+  file_watch->on_modify => aggregate->buffer("file_changes");
+
+  # When the buffer flushes, send a single webhook with the batch
+  pod agg = aggregate;
+  agg->on_flush => log->write_info("batch ready: {count} events for key={key}");
+  agg->on_flush => webhook->post("https://hooks.example.com/batch-deploy");
+
+  # Debounce config file changes: wait 5 seconds of quiet before reloading
+  pod config_watch = inotify_event->new("/etc/myapp");
+  config_watch->on_modify => aggregate->debounce("config_reload");
+  # The on_flush fires only after 5 seconds with no new modify events
+
+  # Force-flush on shutdown signal (via D-Bus or similar)
+  pod shutdown = dbus_event->new(
+    "org.freedesktop.login1",
+    "/org/freedesktop/login1",
+    "org.freedesktop.login1.Manager"
+  );
+  shutdown->on_signal => aggregate->flush("file_changes");
+
+modules:
+  aggregate:
+    enabled: true
+    # Default debounce/buffer window in milliseconds
+    default_window_ms: 2000
+    # Default max events per buffer before forced flush
+    default_max_events: 50
+  inotify:
+    enabled: true
+    recursive: true
+  dbus:
+    enabled: true
+    use_system_bus: true
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

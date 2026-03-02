@@ -832,4 +832,140 @@ pod_config_load_module_configs(PodConfig   *self,
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled", &m->engine_event.enabled);
 	}
+
+	/* dbus */
+	mod = yaml_mapping_get_mapping_member(modules_map, "dbus");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->dbus.enabled);
+		pod_config_read_module_bool(mod, "use_system_bus",
+		                            &m->dbus.use_system_bus);
+	}
+
+	/* journal */
+	mod = yaml_mapping_get_mapping_member(modules_map, "journal");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->journal.enabled);
+		pod_config_read_module_string(mod, "match_unit",
+		                              &m->journal.match_unit);
+		pod_config_read_module_string(mod, "match_pattern",
+		                              &m->journal.match_pattern);
+		pod_config_read_module_uint(mod, "poll_interval_ms",
+		                            &m->journal.poll_interval_ms);
+	}
+
+	/* exec_pipe */
+	mod = yaml_mapping_get_mapping_member(modules_map, "exec_pipe");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->exec_pipe.enabled);
+		pod_config_read_module_uint(mod, "max_line_length",
+		                            &m->exec_pipe.max_line_length);
+	}
+
+	/* socket */
+	mod = yaml_mapping_get_mapping_member(modules_map, "socket");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->socket.enabled);
+		pod_config_read_module_string(mod, "default_address",
+		                              &m->socket.default_address);
+		pod_config_read_module_uint(mod, "default_port",
+		                            &m->socket.default_port);
+		pod_config_read_module_string(mod, "socket_type",
+		                              &m->socket.socket_type);
+	}
+
+	/* cert_monitor */
+	mod = yaml_mapping_get_mapping_member(modules_map, "cert_monitor");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->cert_monitor.enabled);
+		pod_config_read_module_uint(mod, "warning_days",
+		                            &m->cert_monitor.warning_days);
+		pod_config_read_module_uint(mod, "check_interval_seconds",
+		                            &m->cert_monitor.check_interval_seconds);
+	}
+
+	/* dns_monitor */
+	mod = yaml_mapping_get_mapping_member(modules_map, "dns_monitor");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->dns_monitor.enabled);
+		pod_config_read_module_string(mod, "dns_server",
+		                              &m->dns_monitor.dns_server);
+		pod_config_read_module_uint(mod, "check_interval_seconds",
+		                            &m->dns_monitor.check_interval_seconds);
+	}
+
+	/* state_store */
+	mod = yaml_mapping_get_mapping_member(modules_map, "state_store");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->state_store.enabled);
+		pod_config_read_module_string(mod, "db_path",
+		                              &m->state_store.db_path);
+	}
+
+	/* rate_limiter */
+	mod = yaml_mapping_get_mapping_member(modules_map, "rate_limiter");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->rate_limiter.enabled);
+		pod_config_read_module_uint(mod, "default_max_events",
+		                            &m->rate_limiter.default_max_events);
+		pod_config_read_module_uint(mod, "default_window_seconds",
+		                            &m->rate_limiter.default_window_seconds);
+	}
+
+	/* aggregate */
+	mod = yaml_mapping_get_mapping_member(modules_map, "aggregate");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->aggregate.enabled);
+		pod_config_read_module_uint(mod, "default_window_ms",
+		                            &m->aggregate.default_window_ms);
+		pod_config_read_module_uint(mod, "default_max_events",
+		                            &m->aggregate.default_max_events);
+	}
+
+	/* transform */
+	mod = yaml_mapping_get_mapping_member(modules_map, "transform");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->transform.enabled);
+	}
+
+	/* container */
+	mod = yaml_mapping_get_mapping_member(modules_map, "container");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->container.enabled);
+		pod_config_read_module_string(mod, "runtime", &m->container.runtime);
+		pod_config_read_module_string(mod, "socket_path",
+		                              &m->container.socket_path);
+	}
+
+	/* chat */
+	mod = yaml_mapping_get_mapping_member(modules_map, "chat");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->chat.enabled);
+		pod_config_read_module_string(mod, "homeserver",
+		                              &m->chat.homeserver);
+		pod_config_read_module_string(mod, "access_token",
+		                              &m->chat.access_token);
+		pod_config_read_module_string(mod, "user_id", &m->chat.user_id);
+	}
+
+	/* metrics */
+	mod = yaml_mapping_get_mapping_member(modules_map, "metrics");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->metrics.enabled);
+		pod_config_read_module_string(mod, "endpoint", &m->metrics.endpoint);
+		pod_config_read_module_string(mod, "protocol", &m->metrics.protocol);
+		pod_config_read_module_uint(mod, "flush_interval_seconds",
+		                            &m->metrics.flush_interval_seconds);
+	}
+
+	/* healthcheck */
+	mod = yaml_mapping_get_mapping_member(modules_map, "healthcheck");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->healthcheck.enabled);
+		pod_config_read_module_uint(mod, "default_interval_seconds",
+		                            &m->healthcheck.default_interval_seconds);
+		pod_config_read_module_uint(mod, "default_timeout_seconds",
+		                            &m->healthcheck.default_timeout_seconds);
+		pod_config_read_module_uint(mod, "consecutive_failures",
+		                            &m->healthcheck.consecutive_failures);
+	}
 }

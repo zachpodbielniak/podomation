@@ -475,3 +475,10 @@ if mail->success == "true" {
 }
 ipmon->on_same => log->write_debug("IP unchanged");
 ```
+
+
+---
+
+## Module Reference
+
+For the full list of available modules, their events, handler actions, parameters, and configuration options, see the **[Module Reference](modules/README.md)**.

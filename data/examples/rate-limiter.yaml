@@ -1,0 +1,55 @@
+# rate-limiter.yaml - Sliding-window rate limiting for events
+#
+# The rate_limiter handler provides per-key sliding-window rate limiting.
+# Use it to throttle webhook calls, alert notifications, or any action
+# that should not fire too frequently.
+#
+# Handler actions:
+#   check(key)                        - Check/consume from default bucket
+#   check(key, max_events, window_s)  - Check with custom limits
+#   reset(key)                        - Reset the rate limit bucket
+#
+# Result fields: key, allowed (bool), count, remaining, window_reset (seconds)
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Watch for SSH auth failures and rate-limit alert notifications
+  pod ssh_log = journal_event->new("sshd");
+
+  # Only allow 5 alerts per 300-second window for SSH failures
+  res ssh_limit := ssh_log->on_entry => rate_limiter->check("ssh_alerts");
+  if ssh_limit->allowed == "true" {
+    ssh_log->on_entry => webhook->post("https://hooks.example.com/ssh-alert");
+    ssh_log->on_entry => log->write_warn("SSH event forwarded ({ssh_limit->remaining} remaining in window)");
+  }
+
+  # Rate-limit deploy notifications: max 3 per 600 seconds
+  pod deploy_watch = inotify_event->new("/var/www/html");
+  res deploy_limit := deploy_watch->on_create => rate_limiter->check("deploy_notify");
+  if deploy_limit->allowed == "true" {
+    deploy_watch->on_create => webhook->post("https://hooks.example.com/deploy");
+  }
+
+modules:
+  rate_limiter:
+    enabled: true
+    # Default maximum events per window (can be overridden per check call)
+    default_max_events: 5
+    # Default window duration in seconds
+    default_window_seconds: 300
+  journal:
+    enabled: true
+  inotify:
+    enabled: true
+    recursive: false
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

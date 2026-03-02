@@ -31,6 +31,15 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_MESSAGE, "POD_EVENT_KIND_MESSAGE", "message" },
             { POD_EVENT_KIND_GPIO, "POD_EVENT_KIND_GPIO", "gpio" },
             { POD_EVENT_KIND_ENGINE_LIFECYCLE, "POD_EVENT_KIND_ENGINE_LIFECYCLE", "engine-lifecycle" },
+            { POD_EVENT_KIND_DBUS, "POD_EVENT_KIND_DBUS", "dbus" },
+            { POD_EVENT_KIND_JOURNAL, "POD_EVENT_KIND_JOURNAL", "journal" },
+            { POD_EVENT_KIND_STREAM, "POD_EVENT_KIND_STREAM", "stream" },
+            { POD_EVENT_KIND_SOCKET, "POD_EVENT_KIND_SOCKET", "socket" },
+            { POD_EVENT_KIND_CERT_EXPIRY, "POD_EVENT_KIND_CERT_EXPIRY", "cert-expiry" },
+            { POD_EVENT_KIND_DNS_CHANGE, "POD_EVENT_KIND_DNS_CHANGE", "dns-change" },
+            { POD_EVENT_KIND_CONTAINER, "POD_EVENT_KIND_CONTAINER", "container" },
+            { POD_EVENT_KIND_CHAT, "POD_EVENT_KIND_CHAT", "chat" },
+            { POD_EVENT_KIND_HEALTH_STATE, "POD_EVENT_KIND_HEALTH_STATE", "health-state" },
             { POD_EVENT_KIND_CUSTOM, "POD_EVENT_KIND_CUSTOM", "custom" },
             { 0, NULL, NULL }
         };
