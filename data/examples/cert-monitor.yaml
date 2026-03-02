@@ -13,7 +13,9 @@ engine:
   graceful_shutdown_timeout: 5
 
 module_paths:
-  - /usr/lib64/podomation/modules
+  - ./build/debug/modules
+  # - ./build/release/modules
+  # - /usr/lib64/podomation/modules
 
 pods: |
   # Monitor production web server certificate (HTTPS on port 443)

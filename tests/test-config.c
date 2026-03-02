@@ -27,7 +27,7 @@ test_config_defaults(void)
     g_assert_cmpstr(pod_config_get_log_level(cfg), ==, "info");
     g_assert_cmpuint(pod_config_get_graceful_shutdown_timeout(cfg), ==, 5);
     g_assert_null(pod_config_get_pods_dsl(cfg));
-    g_assert_null(pod_config_get_module_paths(cfg));
+    g_assert_nonnull(pod_config_get_module_paths(cfg));
     g_assert_null(pod_config_get_path(cfg));
 
     g_object_unref(cfg);
@@ -147,7 +147,7 @@ test_config_set_get_module_paths(void)
     const gchar        *paths[] = { "/usr/lib/pods", "/opt/pods", NULL };
 
     cfg = pod_config_new();
-    g_assert_null(pod_config_get_module_paths(cfg));
+    g_assert_nonnull(pod_config_get_module_paths(cfg));
 
     pod_config_set_module_paths(cfg, paths);
     result = pod_config_get_module_paths(cfg);

@@ -138,7 +138,15 @@ pod_config_set_defaults(PodConfig *self)
 	self->config_path              = NULL;
 	self->log_level                = g_strdup("info");
 	self->graceful_shutdown_timeout = 5;
-	self->module_paths             = NULL;
+	/* System-wide default paths, consistent with data/default-config.yaml */
+	{
+		const gchar *default_paths[] = {
+			"/usr/lib64/podomation/modules",
+			"/usr/lib/podomation/modules",
+			NULL
+		};
+		self->module_paths = g_strdupv((gchar **)default_paths);
+	}
 	self->pods_dsl                 = NULL;
 	self->interpolation_strict     = FALSE;
 	self->handler_timeout_seconds  = 30;
@@ -614,16 +622,40 @@ pod_config_populate_from_root(PodConfig    *self,
 
 	/* ---- module_paths section ---- */
 	paths_seq = yaml_mapping_get_sequence_member(root, "module_paths");
-	if (paths_seq != NULL) {
+	if (paths_seq != NULL)
+	{
 		len = yaml_sequence_get_length(paths_seq);
-		if (len > 0) {
-			g_strfreev(self->module_paths);
-			self->module_paths = g_new0(gchar *, len + 1);
-			for (i = 0; i < len; i++) {
-				str_val = yaml_sequence_get_string_element(paths_seq, i);
-				self->module_paths[i] = g_strdup(str_val);
+		if (len > 0)
+		{
+			guint    existing_len;
+			gchar  **merged;
+
+			/* Count existing paths */
+			existing_len = 0;
+			if (self->module_paths != NULL)
+			{
+				while (self->module_paths[existing_len] != NULL)
+					existing_len++;
 			}
-			self->module_paths[len] = NULL;
+
+			/* Allocate merged array: existing + new + sentinel */
+			merged = g_new0(gchar *, existing_len + len + 1);
+
+			/* Steal existing strings into merged (no copy needed) */
+			for (i = 0; i < existing_len; i++)
+				merged[i] = self->module_paths[i];
+
+			/* Copy new paths after the existing ones */
+			for (i = 0; i < len; i++)
+			{
+				str_val = yaml_sequence_get_string_element(paths_seq, i);
+				merged[existing_len + i] = g_strdup(str_val);
+			}
+			merged[existing_len + len] = NULL;
+
+			/* Free old array shell only — strings were stolen into merged */
+			g_free(self->module_paths);
+			self->module_paths = merged;
 		}
 	}
 
