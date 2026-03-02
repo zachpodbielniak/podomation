@@ -252,9 +252,22 @@ pod_module_manager_load_from_directory(PodModuleManager *self,
     GError      *error = NULL;
     const gchar *filename;
     guint        count = 0;
+    gchar       *resolved = NULL;
 
     g_return_val_if_fail(POD_IS_MODULE_MANAGER(self), 0);
     g_return_val_if_fail(dir_path != NULL, 0);
+
+    /*
+     * Resolve relative paths against the process working directory so that
+     * entries like "./modules" or "modules" in the job YAML work as expected.
+     */
+    if (!g_path_is_absolute(dir_path))
+    {
+        gchar *cwd = g_get_current_dir();
+        resolved  = g_build_filename(cwd, dir_path, NULL);
+        g_free(cwd);
+        dir_path = resolved;
+    }
 
     dir = g_dir_open(dir_path, 0, &error);
     if (dir == NULL)
@@ -263,6 +276,7 @@ pod_module_manager_load_from_directory(PodModuleManager *self,
                   "cannot open '%s': %s",
                   dir_path, error->message);
         g_error_free(error);
+        g_free(resolved);
         return 0;
     }
 
@@ -292,6 +306,7 @@ pod_module_manager_load_from_directory(PodModuleManager *self,
     }
 
     g_dir_close(dir);
+    g_free(resolved);
 
     return count;
 }
