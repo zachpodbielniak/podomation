@@ -49,7 +49,7 @@ pod_aggregate_flush_buffer(PodAggregateModule *self,
         g_variant_builder_add(&data_builder, "{sv}", "events",
                               g_variant_builder_end(&builder));
 
-        batch_data = g_variant_builder_end(&data_builder);
+        batch_data = g_variant_ref_sink(g_variant_builder_end(&data_builder));
     }
 
     g_signal_emit_by_name(self, "event-fired", "on_flush", batch_data);

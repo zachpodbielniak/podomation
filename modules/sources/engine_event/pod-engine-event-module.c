@@ -138,13 +138,10 @@ fire_sigusr1_cb(gpointer user_data)
                           g_variant_new_string("SIGUSR1"));
     g_variant_builder_add(&builder, "{sv}", "signal_number",
                           g_variant_new_int32(SIGUSR1));
-    data = g_variant_builder_end(&builder);
+    data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
-    /*
-     * data has a floating ref; the signal machinery sinks it via
-     * g_variant_ref_sink() and unrefs after dispatch — do NOT unref here.
-     */
     g_signal_emit_by_name(self, "event-fired", "on_sigusr1", data);
+    g_variant_unref(data);
 
     return G_SOURCE_CONTINUE;
 }
@@ -161,9 +158,10 @@ fire_sigusr2_cb(gpointer user_data)
                           g_variant_new_string("SIGUSR2"));
     g_variant_builder_add(&builder, "{sv}", "signal_number",
                           g_variant_new_int32(SIGUSR2));
-    data = g_variant_builder_end(&builder);
+    data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", "on_sigusr2", data);
+    g_variant_unref(data);
 
     return G_SOURCE_CONTINUE;
 }
@@ -180,9 +178,10 @@ fire_sighup_cb(gpointer user_data)
                           g_variant_new_string("SIGHUP"));
     g_variant_builder_add(&builder, "{sv}", "signal_number",
                           g_variant_new_int32(SIGHUP));
-    data = g_variant_builder_end(&builder);
+    data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", "on_sighup", data);
+    g_variant_unref(data);
 
     return G_SOURCE_CONTINUE;
 }

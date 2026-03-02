@@ -56,8 +56,9 @@ remove_client(PodSocketModule *self, PodSocketClient *client)
 {
     GVariant *event_data;
 
-    event_data = build_connection_data(client->remote_address,
-                                       client->remote_port);
+    event_data = g_variant_ref_sink(
+        build_connection_data(client->remote_address,
+                              client->remote_port));
     g_signal_emit_by_name(self, "event-fired", "on_disconnect", event_data);
     g_variant_unref(event_data);
 
@@ -125,7 +126,7 @@ pod_socket_module_read_line_cb(GObject      *source_object,
                                  ? client->remote_address : ""));
         g_variant_builder_add(&builder, "{sv}", "remote_port",
             g_variant_new_uint32(client->remote_port));
-        event_data = g_variant_builder_end(&builder);
+        event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
         g_variant_unref(event_data);
@@ -183,8 +184,9 @@ pod_socket_module_incoming_cb(GSocketService    *service,
     self->clients = g_list_prepend(self->clients, client);
 
     /* Fire on_connect event */
-    event_data = build_connection_data(client->remote_address,
-                                       client->remote_port);
+    event_data = g_variant_ref_sink(
+        build_connection_data(client->remote_address,
+                              client->remote_port));
     g_signal_emit_by_name(self, "event-fired", "on_connect", event_data);
     g_variant_unref(event_data);
 

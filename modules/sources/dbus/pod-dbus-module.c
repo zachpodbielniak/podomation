@@ -87,7 +87,7 @@ pod_dbus_module_on_signal(GDBusConnection *connection,
     g_variant_builder_add(&builder, "{sv}", "parameters",
         g_variant_new_string(params_str != NULL ? params_str : ""));
 
-    event_data = g_variant_builder_end(&builder);
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", "on_signal", event_data);
 

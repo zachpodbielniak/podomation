@@ -98,7 +98,7 @@ pod_public_ip_module_response_cb(GObject      *source_object,
     g_variant_builder_add(&builder, "{sv}", "expected_ip",
         g_variant_new_string(self->expected_ip != NULL
                              ? self->expected_ip : ""));
-    event_data = g_variant_builder_end(&builder);
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
 

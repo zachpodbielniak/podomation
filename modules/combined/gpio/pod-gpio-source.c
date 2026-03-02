@@ -45,11 +45,13 @@ gpio_poll_callback(gpointer user_data)
 
         self->last_value = (gboolean)current_value;
 
-        event_data = g_variant_new("(ub)", self->pin, (gboolean)current_value);
+        event_data = g_variant_ref_sink(
+            g_variant_new("(ub)", self->pin, (gboolean)current_value));
 
         event_name = current_value ? "on_high" : "on_low";
         g_signal_emit_by_name(self, "event-fired", event_name, event_data);
         g_signal_emit_by_name(self, "event-fired", "on_change",  event_data);
+        g_variant_unref(event_data);
     }
 
     return G_SOURCE_CONTINUE;

@@ -265,7 +265,7 @@ emit:
         g_variant_new_string(current_result != NULL ? current_result : ""));
     g_variant_builder_add(&builder, "{sv}", "previous",
         g_variant_new_string(self->last_result != NULL ? self->last_result : ""));
-    event_data = g_variant_builder_end(&builder);
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
 

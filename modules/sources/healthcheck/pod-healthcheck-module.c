@@ -137,8 +137,9 @@ check_success(PodHealthcheckModule *self,
         if (self->consecutive_successes >= 2)
         {
             self->current_state = HEALTH_STATE_HEALTHY;
-            event_data = build_health_event_data(self, status_code,
-                                                  response_time_ms, NULL);
+            event_data = g_variant_ref_sink(
+                build_health_event_data(self, status_code,
+                                        response_time_ms, NULL));
             g_signal_emit_by_name(self, "event-fired", "on_recovered",
                                   event_data);
             g_variant_unref(event_data);
@@ -148,8 +149,9 @@ check_success(PodHealthcheckModule *self,
 
     if (self->current_state == HEALTH_STATE_HEALTHY)
     {
-        event_data = build_health_event_data(self, status_code,
-                                              response_time_ms, NULL);
+        event_data = g_variant_ref_sink(
+            build_health_event_data(self, status_code,
+                                    response_time_ms, NULL));
         g_signal_emit_by_name(self, "event-fired", "on_healthy", event_data);
         g_variant_unref(event_data);
     }
@@ -170,8 +172,9 @@ check_failure(PodHealthcheckModule *self,
         self->current_state == HEALTH_STATE_HEALTHY)
     {
         self->current_state = HEALTH_STATE_DEGRADED;
-        event_data = build_health_event_data(self, status_code,
-                                              response_time_ms, error_msg);
+        event_data = g_variant_ref_sink(
+            build_health_event_data(self, status_code,
+                                    response_time_ms, error_msg));
         g_signal_emit_by_name(self, "event-fired", "on_degraded", event_data);
         g_variant_unref(event_data);
     }
@@ -180,8 +183,9 @@ check_failure(PodHealthcheckModule *self,
         if (self->current_state != HEALTH_STATE_UNHEALTHY)
         {
             self->current_state = HEALTH_STATE_UNHEALTHY;
-            event_data = build_health_event_data(self, status_code,
-                                                  response_time_ms, error_msg);
+            event_data = g_variant_ref_sink(
+                build_health_event_data(self, status_code,
+                                        response_time_ms, error_msg));
             g_signal_emit_by_name(self, "event-fired", "on_unhealthy",
                                   event_data);
             g_variant_unref(event_data);

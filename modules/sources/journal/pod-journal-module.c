@@ -129,7 +129,7 @@ pod_journal_module_process_line(PodJournalModule *self,
     g_variant_builder_add(&builder, "{sv}", "pid",
         g_variant_new_string(pid != NULL ? pid : ""));
 
-    event_data = g_variant_builder_end(&builder);
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", "on_entry", event_data);
 

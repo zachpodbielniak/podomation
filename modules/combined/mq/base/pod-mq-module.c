@@ -71,9 +71,10 @@ on_broker_message_received(PodMessageBroker *broker,
     g_variant_builder_add(&builder, "{sv}", "payload",
                           g_variant_new_string(payload != NULL ? payload : ""));
 
-    event_data = g_variant_builder_end(&builder);
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
+    g_variant_unref(event_data);
 }
 
 /* --- PodEventSource interface --- */

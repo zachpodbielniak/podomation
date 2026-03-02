@@ -165,7 +165,7 @@ process_room_events(PodChatModule *self,
                               g_variant_new_string(event_id != NULL ? event_id : ""));
         g_variant_builder_add(&builder, "{sv}", "msgtype",
                               g_variant_new_string(msgtype));
-        event_data = g_variant_builder_end(&builder);
+        event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
 

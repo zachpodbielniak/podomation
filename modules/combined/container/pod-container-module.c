@@ -175,8 +175,9 @@ parse_and_emit_event(PodContainerModule *self,
     event_name = map_action_to_event(action);
     if (event_name != NULL)
     {
-        event_data = build_container_event_data(container_id, container_name,
-                                                 image, action, status);
+        event_data = g_variant_ref_sink(
+            build_container_event_data(container_id, container_name,
+                                       image, action, status));
         g_signal_emit_by_name(self, "event-fired", event_name, event_data);
         g_variant_unref(event_data);
     }

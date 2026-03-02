@@ -219,7 +219,8 @@ pod_http_module_request_handler(SoupServer        *server,
 
     method     = soup_server_message_get_method(msg);
     event_name = g_strdup_printf("On%s-%s", method, path);
-    event_data = build_request_data(msg, path, self->enable_body_parsing);
+    event_data = g_variant_ref_sink(
+        build_request_data(msg, path, self->enable_body_parsing));
 
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
 

@@ -79,7 +79,7 @@ pod_exec_pipe_module_fire_exit(PodExecPipeModule *self)
     g_variant_builder_add(&builder, "{sv}", "total_lines",
         g_variant_new_uint32(self->line_count));
 
-    event_data = g_variant_builder_end(&builder);
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", "on_exit", event_data);
 
@@ -131,7 +131,7 @@ pod_exec_pipe_module_line_ready(GObject      *source,
     g_variant_builder_add(&builder, "{sv}", "line_number",
         g_variant_new_uint32(self->line_count));
 
-    event_data = g_variant_builder_end(&builder);
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", "on_line", event_data);
 

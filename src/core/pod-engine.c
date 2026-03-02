@@ -811,6 +811,11 @@ on_event_fired_cb(PodEventSource *source,
                                               g_free,
                                               (GDestroyNotify)g_variant_unref);
 
+        /* Inject event data so handler args can use {event->field} */
+        if (event_data != NULL)
+            g_hash_table_insert(result_scope, g_strdup("event"),
+                                g_variant_ref(event_data));
+
         dispatch_statements(self, self->program_stmts, event_name,
                             event_data, source, result_scope);
 
@@ -839,6 +844,11 @@ on_event_fired_cb(PodEventSource *source,
         result_scope = g_hash_table_new_full(g_str_hash, g_str_equal,
                                               g_free,
                                               (GDestroyNotify)g_variant_unref);
+
+        /* Inject event data so handler args can use {event->field} */
+        if (event_data != NULL)
+            g_hash_table_insert(result_scope, g_strdup("event"),
+                                g_variant_ref(event_data));
 
         {
             GPtrArray *bindings = pod_pod_get_bindings(pod);

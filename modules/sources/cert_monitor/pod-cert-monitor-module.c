@@ -36,6 +36,7 @@ struct _PodCertMonitorModule
     guint   warning_days;
     guint   check_interval_seconds;
     guint   source_id;
+    GMainContext *context;   /* saved for rescheduling after first check */
 };
 
 static void pod_cert_monitor_module_event_source_init(PodEventSourceInterface *iface);
@@ -92,7 +93,7 @@ pod_cert_monitor_module_check(gpointer user_data)
             g_variant_new_uint32(self->port));
         g_variant_builder_add(&builder, "{sv}", "error",
             g_variant_new_string(error != NULL ? error->message : "connection failed"));
-        event_data = g_variant_builder_end(&builder);
+        event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_error", event_data);
 
@@ -121,7 +122,7 @@ pod_cert_monitor_module_check(gpointer user_data)
             g_variant_new_uint32(self->port));
         g_variant_builder_add(&builder, "{sv}", "error",
             g_variant_new_string("could not retrieve peer certificate"));
-        event_data = g_variant_builder_end(&builder);
+        event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_error", event_data);
 
@@ -178,7 +179,7 @@ pod_cert_monitor_module_check(gpointer user_data)
             g_variant_new_string(issuer_str != NULL ? issuer_str : ""));
         g_variant_builder_add(&builder, "{sv}", "subject",
             g_variant_new_string(subject_str != NULL ? subject_str : ""));
-        event_data = g_variant_builder_end(&builder);
+        event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", event_name, event_data);
 
@@ -201,6 +202,36 @@ pod_cert_monitor_module_check(gpointer user_data)
 
 /* --- PodEventSource interface --- */
 
+/*
+ * pod_cert_monitor_module_first_check:
+ *
+ * Fires once (after a 1-second delay) to perform the initial certificate
+ * check, then reschedules itself as a periodic timer at the configured
+ * interval.  Returns %G_SOURCE_REMOVE so the one-shot source is destroyed.
+ */
+static gboolean
+pod_cert_monitor_module_first_check(gpointer user_data)
+{
+    PodCertMonitorModule *self = POD_CERT_MONITOR_MODULE(user_data);
+    GSource *gsource;
+
+    /* Run the first check */
+    pod_cert_monitor_module_check(self);
+
+    /* Now replace the one-shot source with the periodic timer */
+    gsource = g_timeout_source_new_seconds(self->check_interval_seconds > 0
+                                           ? self->check_interval_seconds
+                                           : DEFAULT_CHECK_INTERVAL_SECS);
+    g_source_set_callback(gsource, pod_cert_monitor_module_check, self, NULL);
+    self->source_id = g_source_attach(gsource,
+                                      self->context != NULL
+                                          ? self->context
+                                          : g_main_context_default());
+    g_source_unref(gsource);
+
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean
 pod_cert_monitor_module_start(PodEventSource  *source,
                                GMainContext    *context,
@@ -214,14 +245,13 @@ pod_cert_monitor_module_start(PodEventSource  *source,
     if (self->source_id != 0)
         return TRUE;
 
-    /* Do an immediate check */
-    pod_cert_monitor_module_check(self);
+    self->context = context;
 
-    /* Then schedule periodic checks */
-    gsource = g_timeout_source_new_seconds(self->check_interval_seconds > 0
-                                           ? self->check_interval_seconds
-                                           : DEFAULT_CHECK_INTERVAL_SECS);
-    g_source_set_callback(gsource, pod_cert_monitor_module_check, self, NULL);
+    /* Schedule the first check after 1 second so it runs inside the main
+     * loop rather than blocking startup. */
+    gsource = g_timeout_source_new_seconds(1);
+    g_source_set_callback(gsource, pod_cert_monitor_module_first_check,
+                          self, NULL);
     self->source_id = g_source_attach(gsource,
                                       context != NULL ? context
                                                       : g_main_context_default());

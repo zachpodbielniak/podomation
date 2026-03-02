@@ -122,6 +122,7 @@ pod_process_module_wait_cb(GObject      *source_object,
         event_data = build_completion_data(exit_code, stdout_buf, stderr_buf);
     }
 
+    event_data = g_variant_ref_sink(event_data);
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
 
     g_variant_unref(event_data);

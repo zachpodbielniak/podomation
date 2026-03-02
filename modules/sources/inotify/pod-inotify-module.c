@@ -115,7 +115,7 @@ pod_inotify_module_changed(GFileMonitor      *monitor,
         g_free(other_path);
     }
 
-    event_data = g_variant_builder_end(&builder);
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
 
