@@ -444,6 +444,155 @@ test_interp_nonstrict_backward_compat(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: env var basic expansion                                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_env_var_basic(void)
+{
+    gchar *result;
+
+    g_setenv("POD_TEST_VAR", "hello_world", TRUE);
+
+    result = pod_interpolate_string("val=${POD_TEST_VAR}", NULL);
+    g_assert_cmpstr(result, ==, "val=hello_world");
+    g_free(result);
+
+    g_unsetenv("POD_TEST_VAR");
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: env var missing (non-strict) — warning + empty                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_env_var_missing(void)
+{
+    gchar *result;
+
+    g_unsetenv("POD_NONEXISTENT_VAR");
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*environment variable 'POD_NONEXISTENT_VAR' "
+                          "not set*");
+    result = pod_interpolate_string("val=${POD_NONEXISTENT_VAR}", NULL);
+    g_test_assert_expected_messages();
+    g_assert_cmpstr(result, ==, "val=");
+    g_free(result);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: env var missing (strict) — GError + NULL                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_env_var_strict_missing(void)
+{
+    GError *error = NULL;
+    gchar  *result;
+
+    g_unsetenv("POD_NONEXISTENT_VAR");
+
+    result = pod_interpolate_string_strict("val=${POD_NONEXISTENT_VAR}",
+                                            NULL, &error);
+    g_assert_null(result);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_INTERPOLATION_MISSING_ENV);
+    g_assert_nonnull(g_strstr_len(error->message, -1,
+                                   "POD_NONEXISTENT_VAR"));
+    g_error_free(error);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: env var mixed with result var                                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_env_var_mixed(void)
+{
+    GHashTable *scope;
+    GVariant   *variant;
+    gchar      *result;
+
+    g_setenv("POD_TEST_HOST", "example.com", TRUE);
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    variant = make_result_dict("200", "OK");
+    g_hash_table_insert(scope, g_strdup("r"), variant);
+
+    result = pod_interpolate_string(
+        "host=${POD_TEST_HOST} status={r->status_code}", scope);
+    g_assert_cmpstr(result, ==, "host=example.com status=200");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+    g_unsetenv("POD_TEST_HOST");
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: dollar literal ($ not followed by {)                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_dollar_literal(void)
+{
+    gchar *result;
+
+    result = pod_interpolate_string("price=$100", NULL);
+    g_assert_cmpstr(result, ==, "price=$100");
+    g_free(result);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: dollar at end of string                                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_dollar_at_end(void)
+{
+    gchar *result;
+
+    result = pod_interpolate_string("end$", NULL);
+    g_assert_cmpstr(result, ==, "end$");
+    g_free(result);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: env var unclosed brace                                        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_env_var_unclosed(void)
+{
+    gchar *result;
+
+    result = pod_interpolate_string("val=${UNCLOSED", NULL);
+    g_assert_cmpstr(result, ==, "val=${UNCLOSED");
+    g_free(result);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: env var with NULL scope                                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_env_var_null_scope(void)
+{
+    gchar *result;
+
+    g_setenv("POD_TEST_NULL_SCOPE", "works", TRUE);
+
+    result = pod_interpolate_string("v=${POD_TEST_NULL_SCOPE}", NULL);
+    g_assert_cmpstr(result, ==, "v=works");
+    g_free(result);
+
+    g_unsetenv("POD_TEST_NULL_SCOPE");
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -478,6 +627,22 @@ main(int   argc,
                     test_interp_strict_success);
     g_test_add_func("/interpolation/nonstrict-backward-compat",
                     test_interp_nonstrict_backward_compat);
+    g_test_add_func("/interpolation/env-var-basic",
+                    test_interp_env_var_basic);
+    g_test_add_func("/interpolation/env-var-missing",
+                    test_interp_env_var_missing);
+    g_test_add_func("/interpolation/env-var-strict-missing",
+                    test_interp_env_var_strict_missing);
+    g_test_add_func("/interpolation/env-var-mixed",
+                    test_interp_env_var_mixed);
+    g_test_add_func("/interpolation/dollar-literal",
+                    test_interp_dollar_literal);
+    g_test_add_func("/interpolation/dollar-at-end",
+                    test_interp_dollar_at_end);
+    g_test_add_func("/interpolation/env-var-unclosed",
+                    test_interp_env_var_unclosed);
+    g_test_add_func("/interpolation/env-var-null-scope",
+                    test_interp_env_var_null_scope);
 
     return g_test_run();
 }

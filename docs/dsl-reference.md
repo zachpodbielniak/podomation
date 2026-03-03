@@ -259,25 +259,55 @@ For nested dictionaries (like HTTP response headers), use bracket notation:
 healthcheck->on_tick => log->write_info("type: {r->response_header[Content-Type]}");
 ```
 
+### Environment Variable Interpolation
+
+Environment variables can be referenced using `${VAR_NAME}` syntax:
+
+```
+pod ticker = timer_event->new(5000);
+ticker->on_tick => network->http_get("${API_BASE_URL}/health");
+ticker->on_tick => email->send("${ALERT_FROM}", "${ALERT_TO}", "tick", "heartbeat");
+```
+
+This is useful for injecting secrets (API keys, credentials) or environment-specific
+configuration (hostnames, ports) without hardcoding them in the DSL.
+
+- `${VAR_NAME}` resolves to the value of the environment variable at runtime
+- In non-strict mode: missing variables produce a warning and resolve to empty string
+- In strict mode: missing variables abort the binding chain with an error
+- A literal `$` not followed by `{` is treated as a regular character
+- `${` without a closing `}` is treated literally (same as unclosed `{`)
+
+Environment variables and result variables can be mixed in the same string:
+
+```
+res r := healthcheck->on_tick => network->http_get("${API_BASE_URL}/health");
+healthcheck->on_tick => log->write_info("host=${API_BASE_URL} status={r->status_code}");
+```
+
 ### Strict Interpolation Mode
 
-By default, unknown `{result->property}` references silently resolve to an empty string. Enable strict mode in the engine config to abort the binding chain instead:
+By default, unknown `{result->property}` references and missing `${VAR}` environment variables silently resolve to an empty string. Enable strict mode in the engine config to abort the binding chain instead:
 
 ```yaml
 engine:
   interpolation_strict: true
 ```
 
-In strict mode, a reference to an undefined result variable or a missing property produces an error and stops processing the remaining bindings for that event.
+In strict mode, a reference to an undefined result variable, a missing property, or an unset environment variable produces an error and stops processing the remaining bindings for that event.
 
 ### Interpolation Rules
 
 - Expressions are resolved at runtime, not parse time
-- In non-strict mode: missing result names or properties produce a warning and resolve to empty string
+- `{name->property}` resolves result variables captured with `res`
+- `{name->property[key]}` indexes into nested dicts within a result
+- `${VAR_NAME}` resolves environment variables via the process environment
+- A bare `$` not followed by `{` is treated literally
+- In non-strict mode: missing result names, properties, or env vars produce a warning and resolve to empty string
 - In strict mode: missing references abort the current binding chain with an error
 - Expressions without `->` produce a warning and resolve to empty string
-- Unclosed braces (`{`) are treated literally
-- If a string contains no `{` characters, interpolation is skipped entirely (fast path)
+- Unclosed braces (`{` or `${`) are treated literally
+- If a string contains no `{` or `$` characters, interpolation is skipped entirely (fast path)
 
 ### Result Capture Example
 

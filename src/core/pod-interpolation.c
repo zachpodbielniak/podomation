@@ -21,6 +21,10 @@
  * `{name->prop[key]}` expressions are resolved against a hash table of
  * captured results (GVariant values keyed by name).
  *
+ * Environment variables can be referenced with `${VAR_NAME}` syntax.
+ * These are resolved via g_getenv() at runtime and do not require a
+ * result scope.
+ *
  * The interpolation engine handles three result shapes:
  * - Plain string GVariant — used directly as the value
  * - `a{sv}` dict — property name is looked up in the dict
@@ -256,8 +260,8 @@ pod_interpolate_string(const gchar *input,
     if (strchr(input, '{') == NULL)
         return g_strdup(input);
 
-    /* No scope provided — can't resolve anything */
-    if (result_scope == NULL)
+    /* No scope and no env-var markers — can't resolve anything */
+    if (result_scope == NULL && strchr(input, '$') == NULL)
         return g_strdup(input);
 
     output = g_string_new(NULL);
@@ -265,11 +269,11 @@ pod_interpolate_string(const gchar *input,
 
     while (*p != '\0')
     {
-        if (*p == '{')
+        if (*p == '$' && *(p + 1) == '{')
         {
-            /* Find matching closing brace */
-            expr_start = p + 1;
-            const gchar *close = strchr(expr_start, '}');
+            /* Environment variable interpolation: ${VAR_NAME} */
+            const gchar *env_start = p + 2;
+            const gchar *close     = strchr(env_start, '}');
 
             if (close == NULL)
             {
@@ -278,18 +282,63 @@ pod_interpolate_string(const gchar *input,
                 break;
             }
 
-            /* Resolve the expression */
             {
-                gchar *resolved;
+                gchar       *var_name = g_strndup(env_start,
+                                                   (gsize)(close - env_start));
+                const gchar *env_val  = g_getenv(var_name);
 
-                resolved = resolve_expression(expr_start,
-                                              (gsize)(close - expr_start),
-                                              result_scope);
-                g_string_append(output, resolved);
-                g_free(resolved);
+                if (env_val != NULL)
+                {
+                    g_string_append(output, env_val);
+                }
+                else
+                {
+                    g_warning("pod-interpolation: environment variable '%s' "
+                              "not set", var_name);
+                }
+
+                g_free(var_name);
             }
 
             p = close + 1;
+        }
+        else if (*p == '{')
+        {
+            if (result_scope == NULL)
+            {
+                /* No scope — treat brace literally */
+                g_string_append_c(output, *p);
+                p++;
+            }
+            else
+            {
+                /* Find matching closing brace */
+                expr_start = p + 1;
+                {
+                    const gchar *close = strchr(expr_start, '}');
+
+                    if (close == NULL)
+                    {
+                        /* No closing brace — append rest literally */
+                        g_string_append(output, p);
+                        break;
+                    }
+
+                    /* Resolve the expression */
+                    {
+                        gchar *resolved;
+
+                        resolved = resolve_expression(
+                            expr_start,
+                            (gsize)(close - expr_start),
+                            result_scope);
+                        g_string_append(output, resolved);
+                        g_free(resolved);
+                    }
+
+                    p = close + 1;
+                }
+            }
         }
         else
         {
@@ -481,8 +530,8 @@ pod_interpolate_string_strict(const gchar *input,
     if (strchr(input, '{') == NULL)
         return g_strdup(input);
 
-    /* No scope provided — can't resolve anything */
-    if (result_scope == NULL)
+    /* No scope and no env-var markers — can't resolve anything */
+    if (result_scope == NULL && strchr(input, '$') == NULL)
         return g_strdup(input);
 
     output = g_string_new(NULL);
@@ -490,38 +539,85 @@ pod_interpolate_string_strict(const gchar *input,
 
     while (*p != '\0')
     {
-        if (*p == '{')
+        if (*p == '$' && *(p + 1) == '{')
         {
-            /* Find matching closing brace */
-            expr_start = p + 1;
+            /* Environment variable interpolation: ${VAR_NAME} */
+            const gchar *env_start = p + 2;
+            const gchar *close     = strchr(env_start, '}');
+
+            if (close == NULL)
             {
-                const gchar *close = strchr(expr_start, '}');
-                gchar       *resolved;
+                /* No closing brace — append rest literally */
+                g_string_append(output, p);
+                break;
+            }
 
-                if (close == NULL)
+            {
+                gchar       *var_name = g_strndup(env_start,
+                                                   (gsize)(close - env_start));
+                const gchar *env_val  = g_getenv(var_name);
+
+                if (env_val != NULL)
                 {
-                    /* No closing brace — append rest literally */
-                    g_string_append(output, p);
-                    break;
+                    g_string_append(output, env_val);
                 }
-
-                /* Resolve the expression strictly */
-                resolved = resolve_expression_strict(
-                    expr_start,
-                    (gsize)(close - expr_start),
-                    result_scope,
-                    error);
-
-                if (resolved == NULL)
+                else
                 {
+                    g_set_error(error, POD_ERROR,
+                                POD_ERROR_INTERPOLATION_MISSING_ENV,
+                                "environment variable '%s' not set",
+                                var_name);
+                    g_free(var_name);
                     g_string_free(output, TRUE);
                     return NULL;
                 }
 
-                g_string_append(output, resolved);
-                g_free(resolved);
+                g_free(var_name);
+            }
 
-                p = close + 1;
+            p = close + 1;
+        }
+        else if (*p == '{')
+        {
+            if (result_scope == NULL)
+            {
+                /* No scope — treat brace literally */
+                g_string_append_c(output, *p);
+                p++;
+            }
+            else
+            {
+                /* Find matching closing brace */
+                expr_start = p + 1;
+                {
+                    const gchar *close = strchr(expr_start, '}');
+                    gchar       *resolved;
+
+                    if (close == NULL)
+                    {
+                        /* No closing brace — append rest literally */
+                        g_string_append(output, p);
+                        break;
+                    }
+
+                    /* Resolve the expression strictly */
+                    resolved = resolve_expression_strict(
+                        expr_start,
+                        (gsize)(close - expr_start),
+                        result_scope,
+                        error);
+
+                    if (resolved == NULL)
+                    {
+                        g_string_free(output, TRUE);
+                        return NULL;
+                    }
+
+                    g_string_append(output, resolved);
+                    g_free(resolved);
+
+                    p = close + 1;
+                }
             }
         }
         else
