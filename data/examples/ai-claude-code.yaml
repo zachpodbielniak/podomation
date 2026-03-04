@@ -6,6 +6,11 @@
 # - Session resume via constructor arguments
 # - Cost tracking and error handling
 
+module_paths:
+  - /usr/lib64/podomation/modules
+  - ./build/debug/modules
+  - ./build/release/modules
+
 engine:
   log_level: info
   graceful_shutdown_timeout: 30

@@ -4,6 +4,11 @@
 # Incoming POST requests are processed by an AI provider and
 # the response is logged and returned.
 
+module_paths:
+  - /usr/lib64/podomation/modules
+  - ./build/debug/modules
+  - ./build/release/modules
+
 engine:
   log_level: info
   graceful_shutdown_timeout: 5

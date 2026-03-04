@@ -3,6 +3,12 @@
 # The simplest possible test: ask Claude Code a question when
 # the engine starts, log the response, then exit.
 
+# For dev builds, add ./build/debug/modules to module_paths
+module_paths:
+  - /usr/lib64/podomation/modules
+  - ./build/debug/modules
+  - ./build/release/modules
+
 engine:
   log_level: info
   graceful_shutdown_timeout: 10
