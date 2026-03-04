@@ -1536,15 +1536,28 @@ pod_engine_parse_dsl(PodEngine   *self,
         }
 
         pod_pod_set_source(pod, source_module);
+    }
 
-        /* Resolve handler modules for each binding.
-         *
-         * Resolution order:
-         *   1. Pod instance by pod name (e.g. "agent" in `agent->complete()`)
-         *   2. Pod instance by module type (e.g. "ai_claude_code" finds the
-         *      pod whose source module is named "ai_claude_code")
-         *   3. Template module from module manager (stateless handlers like log)
-         */
+    /* Step 4b: Resolve handler modules for each binding.
+     *
+     * This runs as a SEPARATE pass after all pod instances have been
+     * created and set_source'd, so that forward references work (e.g.
+     * a binding on pod[0] targeting a module type instantiated by pod[1]).
+     *
+     * Resolution order:
+     *   1. Pod instance by pod name (e.g. "agent" in `agent->complete()`)
+     *   2. Pod instance by module type (e.g. "ai_claude_code" finds the
+     *      pod whose source module is named "ai_claude_code")
+     *   3. Template module from module manager (stateless handlers like log)
+     */
+    for (i = 0; i < self->pods->len; i++)
+    {
+        PodPod    *pod;
+        GPtrArray *bindings;
+        guint      j;
+
+        pod = g_ptr_array_index(self->pods, i);
+
         bindings = pod_pod_get_bindings(pod);
         for (j = 0; j < bindings->len; j++)
         {
