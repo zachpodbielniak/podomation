@@ -21,8 +21,8 @@ pods: |
   startup->on_startup => ai_claude_code->complete("What is 2+2?");
 
   # Log the response
-  agent->on_response => log->write_info("Claude: {text}");
-  agent->on_error => log->write_error("Error: {error}");
+  agent->on_response => log->write_info("Claude: {event->text}");
+  agent->on_error => log->write_error("Error: {event->error}");
 
 modules:
   ai_claude_code:

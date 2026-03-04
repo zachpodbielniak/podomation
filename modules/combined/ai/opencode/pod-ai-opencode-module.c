@@ -166,7 +166,7 @@ pod_ai_opencode_module_create_instance(PodModule   *module,
     PodAiOpenCodeModule *tmpl = POD_AI_OPENCODE_MODULE(module);
     PodAiOpenCodeModule *inst;
 
-    (void)constructor_args;
+    (void)constructor_name;
 
     inst = g_object_new(POD_TYPE_AI_OPENCODE_MODULE, NULL);
 
@@ -176,13 +176,21 @@ pod_ai_opencode_module_create_instance(PodModule   *module,
     inst->skip_permissions  = tmpl->skip_permissions;
     inst->working_directory = g_strdup(tmpl->working_directory);
 
-    /* Constructor name is the session ID for resume, but skip the
-     * default "new" constructor which is not a session ID. */
-    if (constructor_name != NULL && constructor_name[0] != '\0' &&
-        g_strcmp0(constructor_name, "new") != 0)
-        inst->session_id = g_strdup(constructor_name);
+    /* First constructor arg is the session ID for resume:
+     *   ai_opencode->new("550e8400-...")  → resume session
+     *   ai_opencode->new()                → fresh session */
+    if (constructor_args != NULL && constructor_args->len > 0)
+    {
+        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+        if (arg != NULL && arg[0] != '\0')
+            inst->session_id = g_strdup(arg);
+        else
+            inst->session_id = g_strdup(tmpl->session_id);
+    }
     else
+    {
         inst->session_id = g_strdup(tmpl->session_id);
+    }
 
     /* Copy base class fields */
     pod_ai_module_set_system_prompt(
