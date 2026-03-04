@@ -108,12 +108,14 @@ typedef struct
     gchar       *event_name;
     gboolean     is_stateful;  /* TRUE for "chat", FALSE for "complete" */
     AiMessage   *user_msg;     /* owned ref for "chat" mode */
+    GTask       *task;         /* engine completion task — must be completed */
 } AiChatCallbackData;
 
 static void
 ai_chat_callback_data_free(AiChatCallbackData *data)
 {
     g_clear_object(&data->user_msg);
+    g_clear_object(&data->task);
     g_free(data->event_name);
     g_free(data);
 }
@@ -147,6 +149,8 @@ on_chat_complete(GObject      *source,
         g_signal_emit_by_name(self, "event-fired", "on_error", event_data);
         g_variant_unref(event_data);
 
+        /* Unblock the engine's dispatch loop */
+        g_task_return_boolean(data->task, FALSE);
         ai_chat_callback_data_free(data);
         return;
     }
@@ -168,6 +172,9 @@ on_chat_complete(GObject      *source,
     g_variant_unref(event_data);
 
     g_object_unref(response);
+
+    /* Unblock the engine's dispatch loop */
+    g_task_return_boolean(data->task, TRUE);
     ai_chat_callback_data_free(data);
 }
 
@@ -238,11 +245,14 @@ pod_ai_module_handle_event_async(PodEventHandler     *handler,
     GTask              *task;
     gint                max_tokens;
 
-    (void)callback;
-    (void)user_data;
-
     if (priv->provider == NULL)
+    {
+        /* Still need to complete the task so the engine doesn't hang */
+        task = g_task_new(handler, cancellable, callback, user_data);
+        g_task_return_boolean(task, FALSE);
+        g_object_unref(task);
         return;
+    }
 
     /* Handle "reset" — synchronous, just clear history */
     if (g_strcmp0(event_name, "reset") == 0)
@@ -252,7 +262,7 @@ pod_ai_module_handle_event_async(PodEventHandler     *handler,
 
         /* Complete the async operation immediately */
         task = g_task_new(handler, cancellable, callback, user_data);
-        g_task_return_pointer(task, NULL, NULL);
+        g_task_return_boolean(task, TRUE);
         g_object_unref(task);
         return;
     }
@@ -268,6 +278,9 @@ pod_ai_module_handle_event_async(PodEventHandler     *handler,
     if (prompt == NULL || prompt[0] == '\0')
     {
         g_warning("PodAiModule: %s event missing prompt", event_name);
+        task = g_task_new(handler, cancellable, callback, user_data);
+        g_task_return_boolean(task, FALSE);
+        g_object_unref(task);
         return;
     }
 
@@ -275,9 +288,13 @@ pod_ai_module_handle_event_async(PodEventHandler     *handler,
     if (max_tokens <= 0)
         max_tokens = 4096;
 
+    /* Create the GTask that will unblock the engine's dispatch loop */
+    task = g_task_new(handler, cancellable, callback, user_data);
+
     cb_data = g_new0(AiChatCallbackData, 1);
     cb_data->module     = self;
     cb_data->event_name = g_strdup(event_name);
+    cb_data->task       = task;  /* cb_data takes ownership */
 
     if (g_strcmp0(event_name, "chat") == 0)
     {
@@ -322,14 +339,12 @@ pod_ai_module_handle_event_finish(PodEventHandler  *handler,
                                   GError          **error)
 {
     (void)handler;
-    (void)error;
 
     if (out_result != NULL)
         *out_result = NULL;
 
-    /* For reset, the task is completed via g_task */
     if (G_IS_TASK(result))
-        return g_task_propagate_pointer(G_TASK(result), error) == NULL;
+        return g_task_propagate_boolean(G_TASK(result), error);
 
     return TRUE;
 }
