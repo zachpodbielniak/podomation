@@ -158,7 +158,15 @@ pod_module_manager_load_module(PodModuleManager  *self,
     g_return_val_if_fail(path != NULL, NULL);
 
     /* Open the shared object */
-    gmodule = g_module_open(path, G_MODULE_BIND_LOCAL);
+    /*
+     * Use default (global) binding so that base-class GType registrations
+     * from one module .so are visible to sibling .so files that derive
+     * from the same parent (e.g. ai_chat, ai_claude_code, ai_opencode
+     * all share PodAiModule).  BIND_LOCAL would isolate each .so's
+     * symbols, causing "cannot register existing type" when the second
+     * module in a family is loaded.
+     */
+    gmodule = g_module_open(path, G_MODULE_BIND_LAZY);
     if (gmodule == NULL)
     {
         g_set_error(error,

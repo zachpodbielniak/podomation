@@ -6,10 +6,10 @@
 # - Session resume via constructor arguments
 # - Cost tracking and error handling
 
+# For dev builds, point to your build output (debug or release, not both)
 module_paths:
   - /usr/lib64/podomation/modules
   - ./build/debug/modules
-  - ./build/release/modules
 
 engine:
   log_level: info

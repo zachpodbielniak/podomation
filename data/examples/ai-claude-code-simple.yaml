@@ -3,11 +3,10 @@
 # The simplest possible test: ask Claude Code a question when
 # the engine starts, log the response, then exit.
 
-# For dev builds, add ./build/debug/modules to module_paths
+# For dev builds, point to your build output (debug or release, not both)
 module_paths:
   - /usr/lib64/podomation/modules
   - ./build/debug/modules
-  - ./build/release/modules
 
 engine:
   log_level: info

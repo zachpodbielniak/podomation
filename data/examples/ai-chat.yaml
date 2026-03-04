@@ -4,10 +4,10 @@
 # Incoming POST requests are processed by an AI provider and
 # the response is logged and returned.
 
+# For dev builds, point to your build output (debug or release, not both)
 module_paths:
   - /usr/lib64/podomation/modules
   - ./build/debug/modules
-  - ./build/release/modules
 
 engine:
   log_level: info
