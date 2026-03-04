@@ -571,6 +571,28 @@ Modules that implement `PodEventHandler` and can be used in event bindings:
 | `ai_opencode` | `chat(message)` | Stateful chat with OpenCode agent |
 | `ai_opencode` | `reset()` | Clear conversation history |
 
+## Environment Variables in Config
+
+All string values in the `modules:` YAML section support environment variable expansion
+using `${VAR_NAME}` syntax. Variables are resolved at config load time via the process
+environment. Unset variables expand to an empty string.
+
+```yaml
+modules:
+  ai_chat:
+    enabled: true
+    api_key: "${ANTHROPIC_API_KEY}"
+    model: "claude-sonnet-4-20250514"
+  email:
+    enabled: true
+    smtp_pass: "${SMTP_PASSWORD}"
+  chat:
+    enabled: true
+    access_token: "${MATRIX_ACCESS_TOKEN}"
+```
+
+This works for **any** module's string config fields — not just AI modules.
+
 ## Complete Example
 
 ```

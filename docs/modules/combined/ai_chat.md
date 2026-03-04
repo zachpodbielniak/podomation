@@ -33,7 +33,7 @@ modules:
   ai_chat:
     enabled: true
     provider: "claude"           # claude, openai, gemini, grok, ollama
-    api_key: "sk-..."            # API key (not needed for ollama)
+    api_key: "${ANTHROPIC_API_KEY}" # supports ${ENV_VAR} expansion
     model: "claude-sonnet-4-20250514"
     system_prompt: "You are a helpful assistant."
     max_tokens: 4096             # 0 = provider default

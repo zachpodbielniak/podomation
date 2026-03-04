@@ -35,7 +35,9 @@ modules:
   ai_chat:
     enabled: true
     provider: "claude"
-    api_key: "sk-ant-api03-..."
+    # Environment variables are expanded in all string config values.
+    # Use ${VAR_NAME} syntax to reference them. Unset vars become empty.
+    api_key: "${ANTHROPIC_API_KEY}"
     model: "claude-sonnet-4-20250514"
     system_prompt: "You are a helpful assistant. Be concise."
     max_tokens: 1024
@@ -46,7 +48,7 @@ modules:
   chat:
     enabled: true
     homeserver: "https://matrix.example.com"
-    access_token: "syt_..."
+    access_token: "${MATRIX_ACCESS_TOKEN}"
     user_id: "@bot:matrix.example.com"
   log:
     enabled: true

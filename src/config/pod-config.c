@@ -874,6 +874,58 @@ pod_config_populate_from_root(PodConfig    *self,
  *
  * If @key exists in @map, replace the target gchar** field.
  */
+/**
+ * pod_config_expand_env_vars:
+ *
+ * Expand `${VAR_NAME}` references in @input using g_getenv().
+ * Unset variables expand to empty string. Returns a newly allocated
+ * string that the caller must free with g_free().
+ */
+static gchar *
+pod_config_expand_env_vars(const gchar *input)
+{
+	GString     *result;
+	const gchar *p;
+	const gchar *start;
+
+	if (input == NULL)
+		return NULL;
+
+	/* Fast path: no env vars */
+	if (strstr(input, "${") == NULL)
+		return g_strdup(input);
+
+	result = g_string_new(NULL);
+	p = input;
+
+	while (*p != '\0') {
+		if (p[0] == '$' && p[1] == '{') {
+			const gchar *close;
+			const gchar *env_val;
+
+			start = p + 2;
+			close = strchr(start, '}');
+			if (close != NULL && close > start) {
+				g_autofree gchar *var_name = NULL;
+
+				var_name = g_strndup(start, (gsize)(close - start));
+				env_val  = g_getenv(var_name);
+				if (env_val != NULL)
+					g_string_append(result, env_val);
+				p = close + 1;
+			} else {
+				g_string_append_c(result, *p);
+				p++;
+			}
+		} else {
+			g_string_append_c(result, *p);
+			p++;
+		}
+	}
+
+	return g_string_free(result, FALSE);
+}
+
 static void
 pod_config_read_module_string(YamlMapping  *map,
                               const gchar  *key,
@@ -884,7 +936,7 @@ pod_config_read_module_string(YamlMapping  *map,
 	val = yaml_mapping_get_string_member(map, key);
 	if (val != NULL) {
 		g_free(*field);
-		*field = g_strdup(val);
+		*field = pod_config_expand_env_vars(val);
 	}
 }
 
