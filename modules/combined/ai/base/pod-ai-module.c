@@ -267,9 +267,22 @@ pod_ai_module_handle_event_async(PodEventHandler     *handler,
         return;
     }
 
-    /* Extract prompt from params or event_data */
-    if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-        g_variant_lookup(params, "prompt", "&s", &prompt);
+    /* Extract prompt from params or event_data.
+     * The engine packs DSL handler args as a string tuple, e.g.
+     * complete("What is 2+2?") → ("What is 2+2?",).  API callers
+     * may pass a dict with a "prompt" key instead. */
+    if (params != NULL)
+    {
+        if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+        {
+            g_variant_lookup(params, "prompt", "&s", &prompt);
+        }
+        else if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
+                 g_variant_n_children(params) > 0)
+        {
+            g_variant_get_child(params, 0, "&s", &prompt);
+        }
+    }
 
     if (prompt == NULL && event_data != NULL &&
         g_variant_is_of_type(event_data, G_VARIANT_TYPE("a{sv}")))
