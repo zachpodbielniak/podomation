@@ -1,0 +1,63 @@
+# ai-agent.yaml - AI agent automation with Claude Code
+#
+# Demonstrates using Claude Code and OpenCode CLI agents for
+# automated code tasks triggered by events. Supports session
+# resume via DSL constructor arguments.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 30
+
+pods: |
+  # Claude Code agent — new session
+  pod claude = ai_claude_code->new();
+
+  # Trigger code review on file changes
+  pod watcher = inotify_event->new("/path/to/project/src");
+  watcher->on_modify => ai_claude_code->complete("Review the modified file: {path}");
+
+  # Log agent responses with cost tracking
+  claude->on_response => log->write_info(
+      "Claude [{session_id}] (${cost_usd}): {text}"
+  );
+  claude->on_error => log->write_error("Claude error: {error}");
+
+  # Nightly code review with OpenCode
+  pod opencode_agent = ai_opencode->new();
+  pod nightly = cron_event->new("0 2 * * *");
+  nightly->on_schedule => ai_opencode->complete(
+      "Run a code quality review on /path/to/project"
+  );
+
+  opencode_agent->on_response => log->write_info(
+      "OpenCode [{session_id}]: {text}"
+  );
+
+  # Send critical AI errors to chat
+  claude->on_error => chat_event->send_message("Agent error: {error}");
+  opencode_agent->on_error => chat_event->send_message("OpenCode error: {error}");
+
+modules:
+  ai_claude_code:
+    enabled: true
+    model: "sonnet"
+    session_persist: true
+    skip_permissions: true
+    working_directory: "/path/to/project"
+  ai_opencode:
+    enabled: true
+    model: "anthropic/claude-sonnet-4-20250514"
+    session_persist: true
+    skip_permissions: true
+    working_directory: "/path/to/project"
+  inotify:
+    enabled: true
+  cron:
+    enabled: true
+  chat:
+    enabled: true
+    homeserver: "https://matrix.example.com"
+    access_token: "syt_..."
+    user_id: "@bot:matrix.example.com"
+  log:
+    enabled: true

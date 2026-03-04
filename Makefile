@@ -68,7 +68,7 @@ all: deps version shared static binary modules
 # Force DEBUG=0 for deps so they always build to build/release/ regardless
 # of the top-level DEBUG setting.
 .PHONY: deps
-deps: $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(MCP_GLIB_STATIC)
+deps: $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(MCP_GLIB_STATIC) $(AI_GLIB_STATIC)
 
 $(YAML_GLIB_STATIC):
 	@echo "Building yaml-glib..."
@@ -82,6 +82,10 @@ $(CRISPY_STATIC):
 $(MCP_GLIB_STATIC):
 	@echo "Building mcp-glib..."
 	$(MAKE) -C $(MCP_GLIB_DIR) DEBUG=0
+
+$(AI_GLIB_STATIC):
+	@echo "Building ai-glib..."
+	$(MAKE) -C $(AI_GLIB_DIR) static DEBUG=0
 
 # Generate pod-version.h from template
 .PHONY: version
@@ -154,6 +158,9 @@ modules: $(LIB_STATIC)
 				MODULE_CFLAGS="$(CFLAGS_BASE) $(CFLAGS_OPT) $(PKG_CFLAGS) -DPOD_COMPILATION -I$(CURDIR)/$(SRCDIR) -I$(CURDIR)/$(OUTDIR)" \
 				MODULE_LDFLAGS="$(MODULE_LDFLAGS)" \
 				SRCDIR=$(CURDIR)/$(SRCDIR) \
+				AI_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_STATIC) \
+				AI_GLIB_CFLAGS="-I$(CURDIR)/$(AI_GLIB_DIR)/src -I$(CURDIR)/$(AI_GLIB_DIR)/build" \
+				AI_GLIB_YAML_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_DIR)/deps/yaml-glib/build/libyaml-glib.a \
 				|| exit 1; \
 		fi; \
 	done

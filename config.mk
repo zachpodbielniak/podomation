@@ -38,6 +38,12 @@ MCP_GLIB_DIR = deps/mcp-glib
 MCP_GLIB_STATIC = $(MCP_GLIB_DIR)/build/libmcp-glib-1.0.a
 MCP_GLIB_CFLAGS = -I$(MCP_GLIB_DIR)/src -I$(MCP_GLIB_DIR)/build
 
+# ai-glib (bundled under deps/ai-glib, built as static lib)
+# NOTE: ai-glib is NOT linked into libpodomation — only AI module .so files use it
+AI_GLIB_DIR = deps/ai-glib
+AI_GLIB_STATIC = $(AI_GLIB_DIR)/build/libai-glib-1.0.a
+AI_GLIB_CFLAGS = -I$(AI_GLIB_DIR)/src -I$(AI_GLIB_DIR)/build
+
 # Build directories
 BUILDDIR := build
 OBJDIR_DEBUG := $(BUILDDIR)/debug/obj

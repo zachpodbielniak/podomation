@@ -527,6 +527,9 @@ Modules that implement `PodEventSource` and can be used in pod declarations:
 | `mq_mqtt` | `new(topic)` | `on_message` | MQTT topic to subscribe to |
 | `mq_fifo` | `new(fifo_dir)` | `on_message` | FIFO directory (overrides config) |
 | `mq_mqueue` | `new(queue_prefix)` | `on_message` | Queue prefix (overrides config) |
+| `ai_chat` | `new()` | `on_response`, `on_chunk`, `on_error` | (no args; configure provider in YAML) |
+| `ai_claude_code` | `new()` or `new(session_id)` | `on_response`, `on_chunk`, `on_error` | Optional session ID for resume |
+| `ai_opencode` | `new()` or `new(session_id)` | `on_response`, `on_chunk`, `on_error` | Optional session ID for resume |
 
 ## Available Handlers
 
@@ -558,6 +561,15 @@ Modules that implement `PodEventHandler` and can be used in event bindings:
 | `mq_mqtt` | `publish(topic, payload)` | MQTT topic and message payload |
 | `mq_fifo` | `publish(topic, payload)` | FIFO topic and message payload |
 | `mq_mqueue` | `publish(topic, payload)` | Queue topic and message payload |
+| `ai_chat` | `complete(prompt)` | One-shot completion (no history) |
+| `ai_chat` | `chat(message)` | Stateful chat (appends to history) |
+| `ai_chat` | `reset()` | Clear conversation history |
+| `ai_claude_code` | `complete(prompt)` | One-shot prompt to Claude Code agent |
+| `ai_claude_code` | `chat(message)` | Stateful chat with Claude Code agent |
+| `ai_claude_code` | `reset()` | Clear conversation history |
+| `ai_opencode` | `complete(prompt)` | One-shot prompt to OpenCode agent |
+| `ai_opencode` | `chat(message)` | Stateful chat with OpenCode agent |
+| `ai_opencode` | `reset()` | Clear conversation history |
 
 ## Complete Example
 

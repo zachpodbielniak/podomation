@@ -131,6 +131,25 @@ pod_config_clear_strings(PodConfig *self)
 
 	/* mqueue */
 	g_clear_pointer(&m->mq_mqueue.queue_prefix, g_free);
+
+	/* ai_chat */
+	g_clear_pointer(&m->ai_chat.provider, g_free);
+	g_clear_pointer(&m->ai_chat.api_key, g_free);
+	g_clear_pointer(&m->ai_chat.model, g_free);
+	g_clear_pointer(&m->ai_chat.system_prompt, g_free);
+	g_clear_pointer(&m->ai_chat.base_url, g_free);
+
+	/* ai_claude_code */
+	g_clear_pointer(&m->ai_claude_code.model, g_free);
+	g_clear_pointer(&m->ai_claude_code.system_prompt, g_free);
+	g_clear_pointer(&m->ai_claude_code.session_id, g_free);
+	g_clear_pointer(&m->ai_claude_code.working_directory, g_free);
+
+	/* ai_opencode */
+	g_clear_pointer(&m->ai_opencode.model, g_free);
+	g_clear_pointer(&m->ai_opencode.system_prompt, g_free);
+	g_clear_pointer(&m->ai_opencode.session_id, g_free);
+	g_clear_pointer(&m->ai_opencode.working_directory, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -247,6 +266,36 @@ pod_config_set_defaults(PodConfig *self)
 	m->mq_mqueue.max_msg_size        = 4096;
 	m->mq_mqueue.max_msgs            = 10;
 	m->mq_mqueue.create_on_subscribe = TRUE;
+
+	/* ai_chat (disabled by default) */
+	m->ai_chat.enabled       = FALSE;
+	m->ai_chat.provider      = g_strdup("claude");
+	m->ai_chat.api_key       = g_strdup("");
+	m->ai_chat.model         = g_strdup("");
+	m->ai_chat.system_prompt = g_strdup("");
+	m->ai_chat.max_tokens    = 0;
+	m->ai_chat.stream        = FALSE;
+	m->ai_chat.base_url      = g_strdup("");
+
+	/* ai_claude_code (disabled by default) */
+	m->ai_claude_code.enabled           = FALSE;
+	m->ai_claude_code.model             = g_strdup("sonnet");
+	m->ai_claude_code.system_prompt     = g_strdup("");
+	m->ai_claude_code.max_tokens        = 0;
+	m->ai_claude_code.session_id        = g_strdup("");
+	m->ai_claude_code.session_persist   = TRUE;
+	m->ai_claude_code.skip_permissions  = TRUE;
+	m->ai_claude_code.working_directory = g_strdup("");
+
+	/* ai_opencode (disabled by default) */
+	m->ai_opencode.enabled           = FALSE;
+	m->ai_opencode.model             = g_strdup("anthropic/claude-sonnet-4-20250514");
+	m->ai_opencode.system_prompt     = g_strdup("");
+	m->ai_opencode.max_tokens        = 0;
+	m->ai_opencode.session_id        = g_strdup("");
+	m->ai_opencode.session_persist   = TRUE;
+	m->ai_opencode.skip_permissions  = TRUE;
+	m->ai_opencode.working_directory = g_strdup("");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1167,5 +1216,65 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->mq_mqueue.max_msgs);
 		pod_config_read_module_bool(mod, "create_on_subscribe",
 		                            &m->mq_mqueue.create_on_subscribe);
+	}
+
+	/* ai_chat */
+	mod = yaml_mapping_get_mapping_member(modules_map, "ai_chat");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->ai_chat.enabled);
+		pod_config_read_module_string(mod, "provider",
+		                              &m->ai_chat.provider);
+		pod_config_read_module_string(mod, "api_key",
+		                              &m->ai_chat.api_key);
+		pod_config_read_module_string(mod, "model", &m->ai_chat.model);
+		pod_config_read_module_string(mod, "system_prompt",
+		                              &m->ai_chat.system_prompt);
+		pod_config_read_module_uint(mod, "max_tokens",
+		                            &m->ai_chat.max_tokens);
+		pod_config_read_module_bool(mod, "stream", &m->ai_chat.stream);
+		pod_config_read_module_string(mod, "base_url",
+		                              &m->ai_chat.base_url);
+	}
+
+	/* ai_claude_code */
+	mod = yaml_mapping_get_mapping_member(modules_map, "ai_claude_code");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->ai_claude_code.enabled);
+		pod_config_read_module_string(mod, "model",
+		                              &m->ai_claude_code.model);
+		pod_config_read_module_string(mod, "system_prompt",
+		                              &m->ai_claude_code.system_prompt);
+		pod_config_read_module_uint(mod, "max_tokens",
+		                            &m->ai_claude_code.max_tokens);
+		pod_config_read_module_string(mod, "session_id",
+		                              &m->ai_claude_code.session_id);
+		pod_config_read_module_bool(mod, "session_persist",
+		                            &m->ai_claude_code.session_persist);
+		pod_config_read_module_bool(mod, "skip_permissions",
+		                            &m->ai_claude_code.skip_permissions);
+		pod_config_read_module_string(mod, "working_directory",
+		                              &m->ai_claude_code.working_directory);
+	}
+
+	/* ai_opencode */
+	mod = yaml_mapping_get_mapping_member(modules_map, "ai_opencode");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->ai_opencode.enabled);
+		pod_config_read_module_string(mod, "model",
+		                              &m->ai_opencode.model);
+		pod_config_read_module_string(mod, "system_prompt",
+		                              &m->ai_opencode.system_prompt);
+		pod_config_read_module_uint(mod, "max_tokens",
+		                            &m->ai_opencode.max_tokens);
+		pod_config_read_module_string(mod, "session_id",
+		                              &m->ai_opencode.session_id);
+		pod_config_read_module_bool(mod, "session_persist",
+		                            &m->ai_opencode.session_persist);
+		pod_config_read_module_bool(mod, "skip_permissions",
+		                            &m->ai_opencode.skip_permissions);
+		pod_config_read_module_string(mod, "working_directory",
+		                              &m->ai_opencode.working_directory);
 	}
 }

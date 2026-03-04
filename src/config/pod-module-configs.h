@@ -395,6 +395,78 @@ typedef struct _PodMqueueConfig {
 	gboolean  create_on_subscribe;
 } PodMqueueConfig;
 
+/**
+ * PodAiChatConfig:
+ * @enabled: whether the ai_chat module is loaded
+ * @provider: AI provider name ("claude", "openai", "gemini", "grok", "ollama")
+ * @api_key: API key for the provider
+ * @model: model identifier (provider-specific)
+ * @system_prompt: default system prompt
+ * @max_tokens: maximum response tokens (0 = provider default)
+ * @stream: enable streaming responses
+ * @base_url: custom API base URL (empty = provider default)
+ *
+ * Configuration for the AI chat (HTTP API) module.
+ */
+typedef struct _PodAiChatConfig {
+	gboolean  enabled;
+	gchar    *provider;
+	gchar    *api_key;
+	gchar    *model;
+	gchar    *system_prompt;
+	guint     max_tokens;
+	gboolean  stream;
+	gchar    *base_url;
+} PodAiChatConfig;
+
+/**
+ * PodAiClaudeCodeConfig:
+ * @enabled: whether the ai_claude_code module is loaded
+ * @model: Claude Code model ("opus", "sonnet", "haiku")
+ * @system_prompt: system prompt for conversations
+ * @max_tokens: maximum response tokens (0 = default)
+ * @session_id: session ID for resume (empty = new session)
+ * @session_persist: persist sessions across invocations
+ * @skip_permissions: skip interactive permission prompts
+ * @working_directory: working directory for Claude Code
+ *
+ * Configuration for the Claude Code CLI agent module.
+ */
+typedef struct _PodAiClaudeCodeConfig {
+	gboolean  enabled;
+	gchar    *model;
+	gchar    *system_prompt;
+	guint     max_tokens;
+	gchar    *session_id;
+	gboolean  session_persist;
+	gboolean  skip_permissions;
+	gchar    *working_directory;
+} PodAiClaudeCodeConfig;
+
+/**
+ * PodAiOpenCodeConfig:
+ * @enabled: whether the ai_opencode module is loaded
+ * @model: OpenCode model (e.g. "anthropic/claude-sonnet-4-20250514")
+ * @system_prompt: system prompt for conversations
+ * @max_tokens: maximum response tokens (0 = default)
+ * @session_id: session ID for resume (empty = new session)
+ * @session_persist: persist sessions across invocations
+ * @skip_permissions: skip interactive permission prompts
+ * @working_directory: working directory for OpenCode
+ *
+ * Configuration for the OpenCode CLI agent module.
+ */
+typedef struct _PodAiOpenCodeConfig {
+	gboolean  enabled;
+	gchar    *model;
+	gchar    *system_prompt;
+	guint     max_tokens;
+	gchar    *session_id;
+	gboolean  session_persist;
+	gboolean  skip_permissions;
+	gchar    *working_directory;
+} PodAiOpenCodeConfig;
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -442,6 +514,9 @@ typedef struct _PodModuleConfigs {
 	PodPostgresConfig     db_postgres;
 	PodFifoConfig         mq_fifo;
 	PodMqueueConfig       mq_mqueue;
+	PodAiChatConfig       ai_chat;
+	PodAiClaudeCodeConfig ai_claude_code;
+	PodAiOpenCodeConfig   ai_opencode;
 } PodModuleConfigs;
 
 G_END_DECLS

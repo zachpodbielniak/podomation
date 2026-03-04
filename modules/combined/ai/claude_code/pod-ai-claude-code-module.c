@@ -1,0 +1,254 @@
+/*
+ * pod-ai-claude-code-module.c - Claude Code CLI agent module
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ *
+ * Concrete AI module for the Claude Code CLI agent. Creates an
+ * AiClaudeCodeClient provider with optional session resume support.
+ * The DSL constructor argument is the session ID for resume:
+ *
+ *   pod fresh  = ai_claude_code->new();
+ *   pod resume = ai_claude_code->new("session-abc123");
+ */
+
+#include <podomation.h>
+#include <ai-glib.h>
+
+#include "pod-ai-claude-code-module.h"
+
+struct _PodAiClaudeCodeModule
+{
+    PodAiModule  parent_instance;
+
+    gchar       *model;
+    gchar       *session_id;
+    gboolean     session_persist;
+    gboolean     skip_permissions;
+    gchar       *working_directory;
+};
+
+G_DEFINE_FINAL_TYPE(PodAiClaudeCodeModule, pod_ai_claude_code_module,
+                    POD_TYPE_AI_MODULE)
+
+/* --- PodAiModule::create_provider --- */
+
+static AiProvider *
+pod_ai_claude_code_module_create_provider(PodAiModule *ai_module)
+{
+    PodAiClaudeCodeModule *self = POD_AI_CLAUDE_CODE_MODULE(ai_module);
+    AiClaudeCodeClient    *client;
+
+    client = ai_claude_code_client_new();
+
+    if (self->model != NULL && self->model[0] != '\0')
+        ai_cli_client_set_model(AI_CLI_CLIENT(client), self->model);
+
+    if (self->session_id != NULL && self->session_id[0] != '\0')
+        ai_cli_client_set_session_id(AI_CLI_CLIENT(client), self->session_id);
+
+    ai_cli_client_set_session_persistence(AI_CLI_CLIENT(client),
+                                          self->session_persist);
+    ai_claude_code_client_set_skip_permissions(client, self->skip_permissions);
+
+    if (self->working_directory != NULL && self->working_directory[0] != '\0')
+        ai_cli_client_set_working_directory(AI_CLI_CLIENT(client),
+                                            self->working_directory);
+
+    {
+        const gchar *sys_prompt;
+        guint max_tok;
+
+        sys_prompt = pod_ai_module_get_system_prompt(ai_module);
+        if (sys_prompt != NULL && sys_prompt[0] != '\0')
+            ai_cli_client_set_system_prompt(AI_CLI_CLIENT(client), sys_prompt);
+
+        max_tok = pod_ai_module_get_max_tokens(ai_module);
+        if (max_tok > 0)
+            ai_cli_client_set_max_tokens(AI_CLI_CLIENT(client), (gint)max_tok);
+    }
+
+    return AI_PROVIDER(client);
+}
+
+/* --- PodAiModule::build_result --- */
+
+static void
+pod_ai_claude_code_module_build_result(PodAiModule     *ai_module,
+                                       AiResponse      *response,
+                                       GVariantBuilder *builder)
+{
+    PodAiClaudeCodeModule *self = POD_AI_CLAUDE_CODE_MODULE(ai_module);
+    AiProvider            *provider;
+    const gchar           *sid;
+    gdouble                cost;
+
+    (void)response;
+
+    provider = pod_ai_module_get_provider(ai_module);
+    if (provider == NULL)
+        return;
+
+    /* Add session_id from the CLI client */
+    sid = ai_cli_client_get_session_id(AI_CLI_CLIENT(provider));
+    if (sid != NULL)
+    {
+        g_variant_builder_add(builder, "{sv}", "session_id",
+                              g_variant_new_string(sid));
+
+        /* Update our local copy if it changed (new session was created) */
+        if (g_strcmp0(sid, self->session_id) != 0)
+        {
+            g_free(self->session_id);
+            self->session_id = g_strdup(sid);
+        }
+    }
+
+    /* Add cost_usd */
+    cost = ai_claude_code_client_get_total_cost(
+               AI_CLAUDE_CODE_CLIENT(provider));
+    if (cost > 0.0)
+        g_variant_builder_add(builder, "{sv}", "cost_usd",
+                              g_variant_new_double(cost));
+}
+
+/* --- PodModule::configure --- */
+
+static void
+pod_ai_claude_code_module_configure(PodModule *module,
+                                    gpointer   config)
+{
+    PodAiClaudeCodeModule *self = POD_AI_CLAUDE_CODE_MODULE(module);
+    PodConfig             *cfg;
+    PodAiClaudeCodeConfig *cc_config;
+
+    if (config == NULL)
+        return;
+
+    cfg       = POD_CONFIG(config);
+    cc_config = &cfg->modules.ai_claude_code;
+
+    g_free(self->model);
+    self->model = g_strdup(cc_config->model);
+
+    g_free(self->session_id);
+    self->session_id = g_strdup(cc_config->session_id);
+
+    self->session_persist  = cc_config->session_persist;
+    self->skip_permissions = cc_config->skip_permissions;
+
+    g_free(self->working_directory);
+    self->working_directory = g_strdup(cc_config->working_directory);
+
+    pod_ai_module_set_system_prompt(POD_AI_MODULE(self),
+                                    cc_config->system_prompt);
+    pod_ai_module_set_max_tokens(POD_AI_MODULE(self),
+                                 cc_config->max_tokens);
+}
+
+/* --- PodModule::get_name / get_description --- */
+
+static const gchar *
+pod_ai_claude_code_module_get_name(PodModule *module)
+{
+    (void)module;
+    return "ai_claude_code";
+}
+
+static const gchar *
+pod_ai_claude_code_module_get_description(PodModule *module)
+{
+    (void)module;
+    return "Claude Code CLI agent module";
+}
+
+/* --- PodModule::create_instance --- */
+
+static PodModule *
+pod_ai_claude_code_module_create_instance(PodModule   *module,
+                                          const gchar *constructor_name,
+                                          GPtrArray   *constructor_args)
+{
+    PodAiClaudeCodeModule *tmpl = POD_AI_CLAUDE_CODE_MODULE(module);
+    PodAiClaudeCodeModule *inst;
+
+    (void)constructor_args;
+
+    inst = g_object_new(POD_TYPE_AI_CLAUDE_CODE_MODULE, NULL);
+
+    /* Copy config from template */
+    inst->model             = g_strdup(tmpl->model);
+    inst->session_persist   = tmpl->session_persist;
+    inst->skip_permissions  = tmpl->skip_permissions;
+    inst->working_directory = g_strdup(tmpl->working_directory);
+
+    /* Constructor name is the session ID for resume */
+    if (constructor_name != NULL && constructor_name[0] != '\0')
+        inst->session_id = g_strdup(constructor_name);
+    else
+        inst->session_id = g_strdup(tmpl->session_id);
+
+    /* Copy base class fields */
+    pod_ai_module_set_system_prompt(
+        POD_AI_MODULE(inst),
+        pod_ai_module_get_system_prompt(POD_AI_MODULE(tmpl)));
+    pod_ai_module_set_max_tokens(
+        POD_AI_MODULE(inst),
+        pod_ai_module_get_max_tokens(POD_AI_MODULE(tmpl)));
+
+    return POD_MODULE(inst);
+}
+
+/* --- GObject lifecycle --- */
+
+static void
+pod_ai_claude_code_module_finalize(GObject *object)
+{
+    PodAiClaudeCodeModule *self = POD_AI_CLAUDE_CODE_MODULE(object);
+
+    g_free(self->model);
+    g_free(self->session_id);
+    g_free(self->working_directory);
+
+    G_OBJECT_CLASS(pod_ai_claude_code_module_parent_class)->finalize(object);
+}
+
+/* --- Class and instance init --- */
+
+static void
+pod_ai_claude_code_module_class_init(PodAiClaudeCodeModuleClass *klass)
+{
+    GObjectClass      *object_class = G_OBJECT_CLASS(klass);
+    PodModuleClass    *module_class = POD_MODULE_CLASS(klass);
+    PodAiModuleClass  *ai_class    = POD_AI_MODULE_CLASS(klass);
+
+    object_class->finalize = pod_ai_claude_code_module_finalize;
+
+    module_class->configure       = pod_ai_claude_code_module_configure;
+    module_class->get_name        = pod_ai_claude_code_module_get_name;
+    module_class->get_description = pod_ai_claude_code_module_get_description;
+    module_class->create_instance = pod_ai_claude_code_module_create_instance;
+
+    ai_class->create_provider = pod_ai_claude_code_module_create_provider;
+    ai_class->build_result    = pod_ai_claude_code_module_build_result;
+}
+
+static void
+pod_ai_claude_code_module_init(PodAiClaudeCodeModule *self)
+{
+    self->model             = NULL;
+    self->session_id        = NULL;
+    self->session_persist   = TRUE;
+    self->skip_permissions  = TRUE;
+    self->working_directory = NULL;
+}
+
+/* --- Module entry point --- */
+
+G_MODULE_EXPORT GType
+pod_module_register(void)
+{
+    return POD_TYPE_AI_CLAUDE_CODE_MODULE;
+}

@@ -140,3 +140,30 @@ modules:
     default_interval_seconds: 30
     default_timeout_seconds: 10
     consecutive_failures: 3
+  ai_chat:
+    enabled: false
+    provider: "claude"
+    api_key: ""
+    model: ""
+    system_prompt: ""
+    max_tokens: 0
+    stream: false
+    base_url: ""
+  ai_claude_code:
+    enabled: false
+    model: "sonnet"
+    system_prompt: ""
+    max_tokens: 0
+    session_id: ""
+    session_persist: true
+    skip_permissions: true
+    working_directory: ""
+  ai_opencode:
+    enabled: false
+    model: "anthropic/claude-sonnet-4-20250514"
+    system_prompt: ""
+    max_tokens: 0
+    session_id: ""
+    session_persist: true
+    skip_permissions: true
+    working_directory: ""

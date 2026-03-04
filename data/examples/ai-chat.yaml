@@ -1,0 +1,52 @@
+# ai-chat.yaml - AI-powered HTTP API chatbot
+#
+# Demonstrates using the ai_chat module with HTTP triggers.
+# Incoming POST requests are processed by an AI provider and
+# the response is logged and returned.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+pods: |
+  # Create an AI chat instance
+  pod ai = ai_chat->new();
+
+  # HTTP API endpoint for one-shot completions
+  pod api = http_event->new("/api/complete", "POST");
+  api->on_post => ai_chat->complete("{body}");
+
+  # Log all AI responses
+  ai->on_response => log->write_info("AI [{model}]: {text}");
+  ai->on_error => log->write_error("AI error: {error}");
+
+  # Stateful conversation via a second endpoint
+  pod chat_api = http_event->new("/api/chat", "POST");
+  chat_api->on_post => ai_chat->chat("{body}");
+
+  # Reset endpoint
+  pod reset_api = http_event->new("/api/reset", "POST");
+  reset_api->on_post => ai_chat->reset();
+
+  # Forward AI responses to a Matrix room
+  ai->on_response => chat_event->send_message("AI response: {text}");
+
+modules:
+  ai_chat:
+    enabled: true
+    provider: "claude"
+    api_key: "sk-ant-api03-..."
+    model: "claude-sonnet-4-20250514"
+    system_prompt: "You are a helpful assistant. Be concise."
+    max_tokens: 1024
+  http:
+    enabled: true
+    default_port: 8080
+    bind_address: "127.0.0.1"
+  chat:
+    enabled: true
+    homeserver: "https://matrix.example.com"
+    access_token: "syt_..."
+    user_id: "@bot:matrix.example.com"
+  log:
+    enabled: true
