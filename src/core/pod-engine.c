@@ -1537,18 +1537,64 @@ pod_engine_parse_dsl(PodEngine   *self,
 
         pod_pod_set_source(pod, source_module);
 
-        /* Resolve handler modules for each binding */
+        /* Resolve handler modules for each binding.
+         *
+         * Resolution order:
+         *   1. Pod instance by pod name (e.g. "agent" in `agent->complete()`)
+         *   2. Pod instance by module type (e.g. "ai_claude_code" finds the
+         *      pod whose source module is named "ai_claude_code")
+         *   3. Template module from module manager (stateless handlers like log)
+         */
         bindings = pod_pod_get_bindings(pod);
         for (j = 0; j < bindings->len; j++)
         {
-            PodBinding *binding;
-            PodModule  *handler_module;
+            PodBinding  *binding;
+            PodModule   *handler_module;
+            const gchar *handler_name;
 
             binding = g_ptr_array_index(bindings, j);
+            handler_name = pod_binding_get_handler_module_name(binding);
+            handler_module = NULL;
 
-            handler_module = pod_module_manager_get_module(
-                self->module_manager,
-                pod_binding_get_handler_module_name(binding));
+            /* 1. Try exact pod name match */
+            {
+                PodPod *handler_pod;
+
+                handler_pod = g_hash_table_lookup(self->pods_by_name,
+                                                  handler_name);
+                if (handler_pod != NULL)
+                    handler_module = pod_pod_get_source(handler_pod);
+            }
+
+            /* 2. Try pod instance by module type name */
+            if (handler_module == NULL)
+            {
+                guint k;
+
+                for (k = 0; k < self->pods->len; k++)
+                {
+                    PodPod    *candidate;
+                    PodModule *candidate_src;
+
+                    candidate = g_ptr_array_index(self->pods, k);
+                    candidate_src = pod_pod_get_source(candidate);
+
+                    if (candidate_src != NULL &&
+                        g_strcmp0(pod_module_get_name(candidate_src),
+                                  handler_name) == 0)
+                    {
+                        handler_module = candidate_src;
+                        break;
+                    }
+                }
+            }
+
+            /* 3. Fall back to template from module manager */
+            if (handler_module == NULL)
+            {
+                handler_module = pod_module_manager_get_module(
+                    self->module_manager, handler_name);
+            }
 
             if (handler_module == NULL)
             {
@@ -1558,7 +1604,7 @@ pod_engine_parse_dsl(PodEngine   *self,
                             "Binding in pod '%s' references unknown "
                             "handler module '%s'",
                             pod_pod_get_name(pod),
-                            pod_binding_get_handler_module_name(binding));
+                            handler_name);
                 pod_dsl_program_free(program);
                 return FALSE;
             }
@@ -1676,6 +1722,18 @@ pod_engine_start(PodEngine  *self,
 
     /* Call lifecycle hooks: on_engine_start */
     pod_engine_call_lifecycle_hooks_start(self);
+
+    /* Activate all pod instances (creates providers, opens connections, etc.) */
+    for (i = 0; i < self->pod_instances->len; i++)
+    {
+        PodModule *instance = g_ptr_array_index(self->pod_instances, i);
+
+        if (!pod_module_activate(instance))
+        {
+            g_warning("pod-engine: failed to activate instance '%s'",
+                      pod_module_get_name(instance));
+        }
+    }
 
     /* Start all event sources and connect event dispatch */
     context = g_main_context_default();
