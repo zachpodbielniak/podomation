@@ -24,7 +24,7 @@ modules:
     enabled: true
     model: "sonnet"
     skip_permissions: true
-  engine:
+  engine_event:
     enabled: true
   log:
     enabled: true
