@@ -1,0 +1,64 @@
+# ai-claude-code.yaml - Claude Code agent automation
+#
+# Focused example of the ai_claude_code module. Demonstrates:
+# - One-shot completions triggered by events
+# - Stateful multi-turn conversations
+# - Session resume via constructor arguments
+# - Cost tracking and error handling
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 30
+
+pods: |
+  # --- One-shot: review code on file changes ---
+  pod reviewer = ai_claude_code->new();
+  pod watcher = inotify_event->new("/path/to/project/src");
+  watcher->on_modify => ai_claude_code->complete("Review {path} for bugs and suggest fixes");
+
+  # Track responses and costs
+  reviewer->on_response => log->write_info("[{session_id}] ${cost_usd}: {text}");
+  reviewer->on_error => log->write_error("Review failed: {error}");
+
+  # --- Stateful: multi-turn conversation via HTTP API ---
+  pod agent = ai_claude_code->new();
+  pod chat_ep = http_event->new("/api/agent/chat", "POST");
+  pod reset_ep = http_event->new("/api/agent/reset", "POST");
+
+  chat_ep->on_post => ai_claude_code->chat("{body}");
+  reset_ep->on_post => ai_claude_code->reset();
+
+  agent->on_response => http_event->serve_text("{text}");
+  agent->on_error => http_event->serve_text("Error: {error}");
+
+  # --- Session resume: pick up where you left off ---
+  # Pass a session ID as the constructor argument to resume
+  # pod resumed = ai_claude_code->new("prev-session-id-here");
+  # resumed->chat("Continue where we left off");
+
+  # --- Scheduled: nightly project maintenance ---
+  pod maintainer = ai_claude_code->new();
+  pod nightly = cron_event->new("0 3 * * *");
+  nightly->on_schedule => ai_claude_code->complete(
+      "Check for outdated dependencies and open issues in /path/to/project"
+  );
+  maintainer->on_response => log->write_info("Nightly: {text}");
+
+modules:
+  ai_claude_code:
+    enabled: true
+    model: "sonnet"
+    system_prompt: "You are a code review assistant. Be thorough but concise."
+    session_persist: true
+    skip_permissions: true
+    working_directory: "/path/to/project"
+  inotify:
+    enabled: true
+  http:
+    enabled: true
+    default_port: 8080
+    bind_address: "127.0.0.1"
+  cron:
+    enabled: true
+  log:
+    enabled: true
