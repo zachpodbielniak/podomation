@@ -37,6 +37,7 @@ G_BEGIN_DECLS
  * @POD_EVENT_KIND_CONTAINER: container lifecycle event
  * @POD_EVENT_KIND_CHAT: chat message received
  * @POD_EVENT_KIND_HEALTH_STATE: healthcheck state transition
+ * @POD_EVENT_KIND_DATABASE: database change notification
  * @POD_EVENT_KIND_CUSTOM: user-defined custom event
  *
  * Enumeration of event kinds that can trigger pod bindings.
@@ -61,6 +62,7 @@ typedef enum
     POD_EVENT_KIND_CONTAINER,
     POD_EVENT_KIND_CHAT,
     POD_EVENT_KIND_HEALTH_STATE,
+    POD_EVENT_KIND_DATABASE,
     POD_EVENT_KIND_CUSTOM
 } PodEventKind;
 

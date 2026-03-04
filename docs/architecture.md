@@ -503,7 +503,7 @@ podomation/
     gpio/                  Gpio -- GPIO pins (source + handler)
     mq/
       base/                PodMqModule -- abstract MQ base
-      mqtt/                MqttEvent -- MQTT 3.1.1
+      mqtt/                mq_mqtt -- MQTT 3.1.1
     print/                 Print -- stdout output handler
     log/                   Log -- structured logging handler
     email/                 Email -- SMTP sender handler

@@ -58,15 +58,36 @@ typedef struct _PodDslCondition {
 } PodDslCondition;
 
 /**
+ * PodDslVarDecl:
+ * @name: the variable name
+ * @value: the string value
+ * @is_global: %TRUE if declared with "global var"
+ *
+ * Represents a parsed variable declaration of the form:
+ *   var name = "value";
+ * Or:
+ *   global var name = "value";
+ *
+ * Free with pod_dsl_var_decl_free().
+ */
+typedef struct _PodDslVarDecl {
+	gchar    *name;
+	gchar    *value;
+	gboolean  is_global;
+} PodDslVarDecl;
+
+/**
  * PodDslStmtKind:
  * @POD_DSL_STMT_BINDING: a regular event binding statement
  * @POD_DSL_STMT_CONDITIONAL: an if/else conditional statement
+ * @POD_DSL_STMT_VAR_DECL: a variable declaration statement
  *
  * Discriminator for #PodDslStatement.
  */
 typedef enum {
 	POD_DSL_STMT_BINDING = 0,
-	POD_DSL_STMT_CONDITIONAL
+	POD_DSL_STMT_CONDITIONAL,
+	POD_DSL_STMT_VAR_DECL
 } PodDslStmtKind;
 
 typedef struct _PodDslStatement PodDslStatement;
@@ -88,7 +109,7 @@ typedef struct _PodDslConditional {
 
 /**
  * PodDslStatement:
- * @kind: discriminator indicating binding or conditional
+ * @kind: discriminator indicating binding, conditional, or var decl
  *
  * A tagged union representing a single statement in the DSL program.
  */
@@ -97,6 +118,7 @@ struct _PodDslStatement {
 	union {
 		PodDslBinding     *binding;
 		PodDslConditional *conditional;
+		PodDslVarDecl     *var_decl;
 	};
 };
 
@@ -150,6 +172,8 @@ struct _PodDslBinding {
  * PodDslProgram:
  * @pod_decls: (element-type PodDslPodDecl): array of pod declarations
  * @bindings: (element-type PodDslBinding): array of event bindings
+ * @statements: (element-type PodDslStatement): ordered statement list
+ * @var_decls: (element-type PodDslVarDecl): all variable declarations
  *
  * The complete result of parsing a podomation DSL source file.
  * Free with pod_dsl_program_free().
@@ -158,6 +182,7 @@ typedef struct _PodDslProgram {
     GPtrArray *pod_decls;   /* GPtrArray of PodDslPodDecl* */
     GPtrArray *bindings;    /* GPtrArray of PodDslBinding* */
     GPtrArray *statements;  /* GPtrArray of PodDslStatement* */
+    GPtrArray *var_decls;   /* GPtrArray of PodDslVarDecl* */
 } PodDslProgram;
 
 /**
@@ -192,6 +217,14 @@ PodDslProgram *pod_dsl_parser_parse(PodDslParser  *self,
  * Frees a pod declaration and all its owned strings.
  */
 void pod_dsl_pod_decl_free(PodDslPodDecl *decl);
+
+/**
+ * pod_dsl_var_decl_free:
+ * @decl: (nullable): a #PodDslVarDecl to free
+ *
+ * Frees a variable declaration and its owned strings.
+ */
+void pod_dsl_var_decl_free(PodDslVarDecl *decl);
 
 /**
  * pod_dsl_binding_free:

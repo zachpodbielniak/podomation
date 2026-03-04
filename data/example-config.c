@@ -35,8 +35,8 @@ pod_config_init(void)
 	POD_CONFIG_SET_STRING(config->modules.email.smtp_server, "smtp.gmail.com");
 	POD_CONFIG_SET_STRING(config->modules.email.smtp_protocol, "ssl");
 
-	config->modules.mqtt.enabled = TRUE;
-	POD_CONFIG_SET_STRING(config->modules.mqtt.broker_uri,
+	config->modules.mq_mqtt.enabled = TRUE;
+	POD_CONFIG_SET_STRING(config->modules.mq_mqtt.broker_uri,
 	                      "mqtt://192.168.1.100:1883");
 
 	/* Append additional DSL programmatically */

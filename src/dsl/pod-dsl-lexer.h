@@ -42,6 +42,8 @@ G_DECLARE_FINAL_TYPE(PodDslLexer, pod_dsl_lexer, POD, DSL_LEXER, GObject)
  * @POD_TOKEN_KEYWORD_RES: the keyword "res"
  * @POD_TOKEN_KEYWORD_IF: the keyword "if"
  * @POD_TOKEN_KEYWORD_ELSE: the keyword "else"
+ * @POD_TOKEN_KEYWORD_VAR: the keyword "var"
+ * @POD_TOKEN_KEYWORD_GLOBAL: the keyword "global"
  * @POD_TOKEN_LBRACE: '{' character
  * @POD_TOKEN_RBRACE: '}' character
  * @POD_TOKEN_OP_EQ: '==' operator
@@ -74,6 +76,8 @@ typedef enum {
     POD_TOKEN_KEYWORD_RES,
     POD_TOKEN_KEYWORD_IF,
     POD_TOKEN_KEYWORD_ELSE,
+    POD_TOKEN_KEYWORD_VAR,
+    POD_TOKEN_KEYWORD_GLOBAL,
     POD_TOKEN_LBRACE,
     POD_TOKEN_RBRACE,
     POD_TOKEN_OP_EQ,

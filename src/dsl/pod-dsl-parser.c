@@ -67,6 +67,8 @@ token_type_name(PodTokenType type)
     case POD_TOKEN_KEYWORD_RES:  return "'res'";
     case POD_TOKEN_KEYWORD_IF:   return "'if'";
     case POD_TOKEN_KEYWORD_ELSE: return "'else'";
+    case POD_TOKEN_KEYWORD_VAR:    return "'var'";
+    case POD_TOKEN_KEYWORD_GLOBAL: return "'global'";
     case POD_TOKEN_LBRACE:       return "'{'";
     case POD_TOKEN_RBRACE:       return "'}'";
     case POD_TOKEN_OP_EQ:        return "'=='";
@@ -159,11 +161,18 @@ static GPtrArray *parse_arg_list(PodDslParser *self, GError **error);
 static gboolean
 is_path_token(PodTokenType type)
 {
-    return (type == POD_TOKEN_SLASH  ||
+    return (type == POD_TOKEN_SLASH      ||
             type == POD_TOKEN_IDENTIFIER ||
-            type == POD_TOKEN_DOT    ||
-            type == POD_TOKEN_DASH   ||
-            type == POD_TOKEN_NUMBER);
+            type == POD_TOKEN_DOT        ||
+            type == POD_TOKEN_DASH       ||
+            type == POD_TOKEN_NUMBER     ||
+            /* Keywords are valid path components (e.g. /var/log) */
+            type == POD_TOKEN_KEYWORD_POD    ||
+            type == POD_TOKEN_KEYWORD_RES    ||
+            type == POD_TOKEN_KEYWORD_IF     ||
+            type == POD_TOKEN_KEYWORD_ELSE   ||
+            type == POD_TOKEN_KEYWORD_VAR    ||
+            type == POD_TOKEN_KEYWORD_GLOBAL);
 }
 
 /* --- Parse: event name --- */
@@ -886,12 +895,80 @@ parse_conditional(PodDslParser  *self,
     return cond_block;
 }
 
+/* --- Parse: variable declaration --- */
+
+/*
+ * parse_var_decl:
+ *   var_decl = "var" IDENT "=" STRING ";"
+ *
+ * The KEYWORD_VAR token has NOT been consumed yet.
+ * @is_global: TRUE if preceded by "global" keyword.
+ * @program: the program to add the var_decl to (nullable for block-level).
+ *
+ * Returns a PodDslVarDecl, or NULL on error.
+ */
+static PodDslVarDecl *
+parse_var_decl(PodDslParser   *self,
+               gboolean        is_global,
+               PodDslProgram  *program,
+               GError        **error)
+{
+    PodToken      *tok;
+    PodDslVarDecl *decl;
+
+    /* Consume "var" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_VAR, error);
+    if (!tok)
+        return NULL;
+    pod_token_free(tok);
+
+    decl = g_new0(PodDslVarDecl, 1);
+    decl->is_global = is_global;
+
+    /* variable name */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    decl->name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* = */
+    tok = parser_expect(self, POD_TOKEN_EQUALS, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* value (string literal) */
+    tok = parser_expect(self, POD_TOKEN_STRING, error);
+    if (!tok)
+        goto fail;
+    decl->value = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* Add to program's var_decls collection if available */
+    if (program != NULL)
+        g_ptr_array_add(program->var_decls, decl);
+
+    return decl;
+
+fail:
+    pod_dsl_var_decl_free(decl);
+    return NULL;
+}
+
 /* --- Parse: single statement (used inside blocks and at top level) --- */
 
 /*
  * parse_single_statement:
  *
- * Parses a single statement: res_binding, binding, or conditional.
+ * Parses a single statement: res_binding, binding, conditional,
+ * or var declaration.
  * Pod declarations are only allowed at the top level (not inside blocks).
  * Returns a PodDslStatement, or NULL on error.
  */
@@ -935,6 +1012,36 @@ parse_single_statement(PodDslParser  *self,
         return stmt;
     }
 
+    if (peek->type == POD_TOKEN_KEYWORD_GLOBAL)
+    {
+        PodToken *global_tok = pod_dsl_lexer_next_token(self->lexer);
+        PodDslVarDecl *var_decl;
+
+        pod_token_free(global_tok);
+        var_decl = parse_var_decl(self, TRUE, NULL, error);
+        if (!var_decl)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_VAR_DECL;
+        stmt->var_decl = var_decl;
+        return stmt;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_VAR)
+    {
+        PodDslVarDecl *var_decl = parse_var_decl(self, FALSE, NULL, error);
+        if (!var_decl)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_VAR_DECL;
+        stmt->var_decl = var_decl;
+        return stmt;
+    }
+
     if (peek->type == POD_TOKEN_KEYWORD_RES)
     {
         PodDslBinding *binding = parse_res_binding(self, error);
@@ -971,7 +1078,8 @@ parse_single_statement(PodDslParser  *self,
     {
         PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
         parser_error(error, tok,
-                     "expected 'if', 'res', or binding statement, got %s",
+                     "expected 'if', 'var', 'global', 'res', or binding "
+                     "statement, got %s",
                      token_type_name(tok->type));
         pod_token_free(tok);
         g_free(stmt);
@@ -1025,6 +1133,42 @@ parse_statement(PodDslParser   *self,
         if (!decl)
             return FALSE;
         g_ptr_array_add(program->pod_decls, decl);
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_GLOBAL)
+    {
+        PodToken        *global_tok;
+        PodDslVarDecl   *var_decl;
+        PodDslStatement *stmt;
+
+        global_tok = pod_dsl_lexer_next_token(self->lexer);
+        pod_token_free(global_tok);
+
+        var_decl = parse_var_decl(self, TRUE, program, error);
+        if (!var_decl)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_VAR_DECL;
+        stmt->var_decl = var_decl;  /* shared pointer, owned by var_decls */
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_VAR)
+    {
+        PodDslVarDecl   *var_decl;
+        PodDslStatement *stmt;
+
+        var_decl = parse_var_decl(self, FALSE, program, error);
+        if (!var_decl)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_VAR_DECL;
+        stmt->var_decl = var_decl;  /* shared pointer, owned by var_decls */
+        g_ptr_array_add(program->statements, stmt);
         return TRUE;
     }
 
@@ -1090,7 +1234,8 @@ parse_statement(PodDslParser   *self,
     {
         PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
         parser_error(error, tok,
-                     "expected 'pod' declaration, 'res' binding, 'if', or binding, got %s",
+                     "expected 'pod', 'var', 'global', 'res', 'if', or "
+                     "binding, got %s",
                      token_type_name(tok->type));
         pod_token_free(tok);
         return FALSE;
@@ -1112,9 +1257,12 @@ parse_program(PodDslParser  *self,
     program->bindings = g_ptr_array_new_with_free_func(
         (GDestroyNotify)pod_dsl_binding_free);
     program->statements = g_ptr_array_new_with_free_func(NULL);
+    program->var_decls = g_ptr_array_new_with_free_func(
+        (GDestroyNotify)pod_dsl_var_decl_free);
     /*
-     * NOTE: statements array uses NULL free_func because bindings in
-     * program->statements are shared pointers owned by program->bindings.
+     * NOTE: statements array uses NULL free_func because bindings and
+     * var_decls in program->statements are shared pointers owned by
+     * program->bindings and program->var_decls respectively.
      * Only conditional statements own their data and must be freed
      * separately.  pod_dsl_program_free() handles this.
      */
@@ -1230,6 +1378,23 @@ pod_dsl_pod_decl_free(PodDslPodDecl *decl)
 }
 
 /**
+ * pod_dsl_var_decl_free:
+ * @decl: (nullable): a #PodDslVarDecl
+ *
+ * Frees a variable declaration.
+ */
+void
+pod_dsl_var_decl_free(PodDslVarDecl *decl)
+{
+    if (decl == NULL)
+        return;
+
+    g_free(decl->name);
+    g_free(decl->value);
+    g_free(decl);
+}
+
+/**
  * pod_dsl_binding_free:
  * @binding: (nullable): a #PodDslBinding
  *
@@ -1285,7 +1450,11 @@ pod_dsl_program_free(PodDslProgram *program)
             }
             else
             {
-                /* Binding wrapper — binding is owned by program->bindings */
+                /*
+                 * Binding wrapper — binding is owned by program->bindings.
+                 * Var decl wrapper — var_decl is owned by program->var_decls.
+                 * Just free the statement shell in both cases.
+                 */
                 g_free(stmt);
             }
         }
@@ -1297,6 +1466,9 @@ pod_dsl_program_free(PodDslProgram *program)
 
     if (program->bindings)
         g_ptr_array_unref(program->bindings);
+
+    if (program->var_decls)
+        g_ptr_array_unref(program->var_decls);
 
     g_free(program);
 }
@@ -1362,6 +1534,9 @@ pod_dsl_statement_free(PodDslStatement *stmt)
         break;
     case POD_DSL_STMT_CONDITIONAL:
         pod_dsl_conditional_free(stmt->conditional);
+        break;
+    case POD_DSL_STMT_VAR_DECL:
+        pod_dsl_var_decl_free(stmt->var_decl);
         break;
     }
 

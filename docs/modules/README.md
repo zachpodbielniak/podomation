@@ -47,7 +47,9 @@ Each module implements one or more roles:
 | [GPIO](combined/gpio.md) | `gpio` | `on_high`, `on_low`, `on_change` | `set_high`, `set_low`, `toggle` |
 | [HTTP Server](combined/http.md) | `http_event` | `on_get`, `on_post`, `on_put`, … | `serve_text`, `serve_file`, `serve_directory` |
 | [Process](combined/process.md) | `process_event` | `on_success`, `on_error` | `execute`, `execute_and_capture` |
-| [MQTT](combined/mqtt.md) | `mqtt_event` | `on_message` | `publish` |
+| [MQTT](combined/mq_mqtt.md) | `mq_mqtt` | `on_message` | `publish` |
+| [FIFO](combined/mq_fifo.md) | `mq_fifo` | `on_message` | `publish` |
+| [POSIX Mqueue](combined/mq_mqueue.md) | `mq_mqueue` | `on_message` | `publish` |
 | [Socket](combined/socket.md) | `socket_event` | `on_connect`, `on_message`, `on_disconnect` | `send` |
 | [Aggregate](combined/aggregate.md) | `aggregate` | `on_flush` | `buffer`, `flush`, `debounce` |
 | [Container](combined/container.md) | `container_event` | `on_start`, `on_stop`, `on_die`, `on_health` | `start`, `stop`, `restart` |

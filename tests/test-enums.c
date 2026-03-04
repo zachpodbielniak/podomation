@@ -94,7 +94,8 @@ test_enum_event_kind_values(void)
     g_assert_cmpint(POD_EVENT_KIND_CONTAINER, ==, 15);
     g_assert_cmpint(POD_EVENT_KIND_CHAT, ==, 16);
     g_assert_cmpint(POD_EVENT_KIND_HEALTH_STATE, ==, 17);
-    g_assert_cmpint(POD_EVENT_KIND_CUSTOM, ==, 18);
+    g_assert_cmpint(POD_EVENT_KIND_DATABASE, ==, 18);
+    g_assert_cmpint(POD_EVENT_KIND_CUSTOM, ==, 19);
 }
 
 /* ------------------------------------------------------------------ */

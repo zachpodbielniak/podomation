@@ -280,6 +280,18 @@ lexer_read_identifier(PodDslLexer *self)
                                   start_line, start_column);
     }
 
+    if (g_strcmp0(text, "var") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_VAR, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "global") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_GLOBAL, text,
+                                  start_line, start_column);
+    }
+
     return pod_token_new_take(POD_TOKEN_IDENTIFIER, text,
                               start_line, start_column);
 }

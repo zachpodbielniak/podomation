@@ -938,6 +938,117 @@ test_parser_simple_conditional(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: variable declaration                                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_var_decl(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+    const gchar   *dsl = "var greeting = \"hello world\";\n";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->var_decls->len, ==, 1);
+
+    {
+        PodDslVarDecl *decl = g_ptr_array_index(program->var_decls, 0);
+        g_assert_cmpstr(decl->name, ==, "greeting");
+        g_assert_cmpstr(decl->value, ==, "hello world");
+        g_assert_false(decl->is_global);
+    }
+
+    /* var decl should appear in statements array */
+    g_assert_cmpuint(program->statements->len, ==, 1);
+    {
+        PodDslStatement *stmt = g_ptr_array_index(program->statements, 0);
+        g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_VAR_DECL);
+        g_assert_cmpstr(stmt->var_decl->name, ==, "greeting");
+    }
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: global variable declaration                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_global_var_decl(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+    const gchar   *dsl = "global var api_key = \"secret123\";\n";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->var_decls->len, ==, 1);
+
+    {
+        PodDslVarDecl *decl = g_ptr_array_index(program->var_decls, 0);
+        g_assert_cmpstr(decl->name, ==, "api_key");
+        g_assert_cmpstr(decl->value, ==, "secret123");
+        g_assert_true(decl->is_global);
+    }
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: multiple variable declarations mixed with bindings            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_multiple_vars(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+    const gchar   *dsl =
+        "global var host = \"example.com\";\n"
+        "var port = \"8080\";\n"
+        "pod t = timer_event->new(\"1000\");\n"
+        "t->on_tick => print->string_line(\"tick\");\n";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->var_decls->len, ==, 2);
+
+    {
+        PodDslVarDecl *d0 = g_ptr_array_index(program->var_decls, 0);
+        g_assert_cmpstr(d0->name, ==, "host");
+        g_assert_true(d0->is_global);
+
+        PodDslVarDecl *d1 = g_ptr_array_index(program->var_decls, 1);
+        g_assert_cmpstr(d1->name, ==, "port");
+        g_assert_false(d1->is_global);
+    }
+
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    /* Statements: 2 var decls + 1 binding = 3 */
+    g_assert_cmpuint(program->statements->len, ==, 3);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1001,6 +1112,10 @@ main(int   argc,
                     test_parser_statements_array);
     g_test_add_func("/dsl/parser/simple-conditional",
                     test_parser_simple_conditional);
+    g_test_add_func("/dsl/parser/var-decl", test_parser_var_decl);
+    g_test_add_func("/dsl/parser/global-var-decl",
+                    test_parser_global_var_decl);
+    g_test_add_func("/dsl/parser/multiple-vars", test_parser_multiple_vars);
 
     return g_test_run();
 }

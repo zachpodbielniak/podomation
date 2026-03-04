@@ -1,0 +1,55 @@
+# mqueue-ipc.yaml - Inter-process communication via POSIX message queues
+#
+# Uses POSIX mqueues for reliable local messaging between processes.
+# Messages persist in the queue until consumed, with configurable depth
+# and size limits. Ideal for structured IPC between daemons.
+#
+# Send a message from another process:
+#   python3 -c "
+#   import posix_ipc
+#   mq = posix_ipc.MessageQueue('/myapp_jobs', posix_ipc.O_WRONLY)
+#   mq.send('{\"action\": \"backup\", \"target\": \"/data\"}')
+#   mq.close()
+#   "
+#
+# Or from C:
+#   mqd_t mq = mq_open("/myapp_jobs", O_WRONLY);
+#   mq_send(mq, "{\"action\":\"backup\"}", 20, 0);
+#   mq_close(mq);
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Job queue — other processes submit work, podomation dispatches
+  pod jobs = mq_mqueue->new("/myapp");
+  jobs->on_message => log->write_info("job received on {topic}: {payload}");
+  jobs->on_message => print->string_line("[JOB] {payload}");
+
+  # Status queue — podomation publishes status updates
+  pod ticker = timer_event->new(60000);
+  ticker->on_tick => jobs->publish({"topic": "status", "payload": "healthy"});
+
+  # Forward job events to a webhook for external tracking
+  jobs->on_message => webhook->post("https://api.example.com/jobs");
+
+modules:
+  mq_mqueue:
+    enabled: true
+    queue_prefix: "/myapp"
+    max_msg_size: 8192
+    max_msgs: 64
+    create_on_subscribe: true
+  timer:
+    enabled: true
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true
+  print:
+    enabled: true

@@ -51,7 +51,7 @@ test_config_default_module_states(void)
     g_assert_true(m->timer.enabled);
 
     /* MQTT should be disabled by default */
-    g_assert_false(m->mqtt.enabled);
+    g_assert_false(m->mq_mqtt.enabled);
 
     /* GPIO should be disabled by default */
     g_assert_false(m->gpio.enabled);
@@ -266,7 +266,7 @@ test_config_load_from_string(void)
         "  http:\n"
         "    default_port: 9090\n"
         "    bind_address: \"127.0.0.1\"\n"
-        "  mqtt:\n"
+        "  mq_mqtt:\n"
         "    enabled: true\n"
         "    broker_uri: \"mqtt://myhost:1883\"\n"
         "pods: |\n"
@@ -283,8 +283,8 @@ test_config_load_from_string(void)
     g_assert_cmpuint(pod_config_get_graceful_shutdown_timeout(cfg), ==, 10);
     g_assert_cmpuint(cfg->modules.http.default_port, ==, 9090);
     g_assert_cmpstr(cfg->modules.http.bind_address, ==, "127.0.0.1");
-    g_assert_true(cfg->modules.mqtt.enabled);
-    g_assert_cmpstr(cfg->modules.mqtt.broker_uri, ==, "mqtt://myhost:1883");
+    g_assert_true(cfg->modules.mq_mqtt.enabled);
+    g_assert_cmpstr(cfg->modules.mq_mqtt.broker_uri, ==, "mqtt://myhost:1883");
     g_assert_nonnull(pod_config_get_pods_dsl(cfg));
 
     g_object_unref(cfg);

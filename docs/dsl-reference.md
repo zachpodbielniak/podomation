@@ -4,7 +4,7 @@ The POD DSL is a lightweight declarative language for wiring event sources to ev
 
 ## Overview
 
-A POD DSL program consists of **pod declarations**, **event bindings**, and optionally **conditionals**. A pod declaration creates a named instance of an event source module. Event bindings attach handler modules to specific events emitted by that source. Conditionals branch the dispatch logic based on captured handler results.
+A POD DSL program consists of **pod declarations**, **event bindings**, **variable declarations**, and optionally **conditionals**. A pod declaration creates a named instance of an event source module. Event bindings attach handler modules to specific events emitted by that source. Conditionals branch the dispatch logic based on captured handler results.
 
 ```
 # Declare a timer that fires every 2 seconds
@@ -22,8 +22,9 @@ The engine parses this DSL at startup, resolves module references against loaded
 
 ```
 program       = { statement } EOF
-statement     = pod_decl | res_binding | binding | conditional
+statement     = pod_decl | res_binding | binding | conditional | var_decl
 pod_decl      = "pod" IDENTIFIER "=" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
+var_decl      = [ "global" ] "var" IDENTIFIER "=" STRING ";"
 res_binding   = "res" IDENTIFIER ":=" IDENTIFIER "->" EVENT_NAME "=>" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
 binding       = IDENTIFIER "->" EVENT_NAME "=>" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
 conditional   = "if" IDENTIFIER "->" IDENTIFIER compare_op value "{" { statement } "}" [ "else" "{" { statement } "}" ]
@@ -42,6 +43,8 @@ FUNC_NAME     = IDENTIFIER
 | Construct | Syntax | Example |
 |-----------|--------|---------|
 | Pod declaration | `pod name = module->constructor(args);` | `pod t = timer_event->new(1000);` |
+| Variable | `var name = "value";` | `var host = "example.com";` |
+| Global variable | `global var name = "value";` | `global var api_key = "secret";` |
 | Event binding | `name->event => module->handler(args);` | `t->on_tick => print->string_line("hi");` |
 | Result capture | `res name := pod->event => module->handler(args);` | `res r := t->on_tick => network->http_get("url");` |
 | Conditional | `if result->prop op value { ... }` | `if r->status_code == "200" { ... }` |
@@ -89,6 +92,90 @@ pod ipcheck = public_ip_event->new();
 
 # GPIO pin 17 event source
 pod button = gpio->new(17);
+```
+
+## Variables
+
+Variable declarations create named constants that can be interpolated into handler arguments using `{varname}` syntax (no `->` separator, distinguishing them from result captures like `{name->prop}`).
+
+```
+var <name> = "<value>";
+global var <name> = "<value>";
+```
+
+- `var` is a keyword (case-sensitive, lowercase)
+- `global` is an optional modifier that marks the variable as global scope
+- `<name>` is an identifier for the variable
+- `<value>` is a string literal
+
+### Scoping
+
+Variables have two scope levels:
+
+- **Global variables** (`global var`) — accessible everywhere, lowest priority among DSL vars
+- **Program-wide variables** (`var`) — accessible everywhere, higher priority than globals
+
+Per-pod scoping is available via YAML config (see below). The resolution order from lowest to highest priority is:
+
+1. YAML global variables
+2. DSL global variables (`global var`)
+3. YAML pod-scoped variables
+4. DSL program-wide variables (`var`)
+5. Event data (`{event->field}`)
+6. Handler results (`{result->prop}`)
+
+### DSL Syntax
+
+```
+# Global variable — shared baseline
+global var api_host = "https://api.example.com";
+global var alert_email = "ops@example.com";
+
+# Program-wide variable — overrides globals
+var timeout = "5000";
+var greeting = "hello world";
+```
+
+### YAML Config
+
+Variables can also be declared in the YAML config file under the `variables` section:
+
+```yaml
+variables:
+  global:
+    api_host: "https://api.example.com"
+    alert_email: "ops@example.com"
+  pods:
+    my_timer:
+      interval: "5000"
+    healthcheck:
+      timeout: "30000"
+```
+
+YAML global variables have the lowest priority. YAML pod-scoped variables override globals but are overridden by DSL variables.
+
+### Interpolation
+
+Use `{varname}` (no `->`) in handler arguments to reference a variable:
+
+```
+global var host = "https://example.com";
+var path = "/api/v1/health";
+
+pod checker = timer_event->new(30000);
+checker->on_tick => network->http_get("{host}{path}");
+checker->on_tick => log->write_info("checking {host}{path}");
+```
+
+Variables can be mixed with result captures and environment variables:
+
+```
+global var base_url = "${API_BASE_URL}";
+var endpoint = "/health";
+
+pod mon = timer_event->new(60000);
+res r := mon->on_tick => network->http_get("{base_url}{endpoint}");
+mon->on_tick => log->write_info("url={base_url}{endpoint} status={r->status_code}");
 ```
 
 ## Event Bindings
@@ -299,13 +386,13 @@ In strict mode, a reference to an undefined result variable, a missing property,
 ### Interpolation Rules
 
 - Expressions are resolved at runtime, not parse time
+- `{varname}` (no `->`) resolves DSL/YAML variables from the scope
 - `{name->property}` resolves result variables captured with `res`
 - `{name->property[key]}` indexes into nested dicts within a result
 - `${VAR_NAME}` resolves environment variables via the process environment
 - A bare `$` not followed by `{` is treated literally
-- In non-strict mode: missing result names, properties, or env vars produce a warning and resolve to empty string
+- In non-strict mode: missing variables, result names, properties, or env vars produce a warning and resolve to empty string
 - In strict mode: missing references abort the current binding chain with an error
-- Expressions without `->` produce a warning and resolve to empty string
 - Unclosed braces (`{` or `${`) are treated literally
 - If a string contains no `{` or `$` characters, interpolation is skipped entirely (fast path)
 
@@ -385,12 +472,16 @@ if job->exit_code == "0" {
 
 **Nested conditional — check alert delivery after send:**
 ```
+var ping_url = "https://example.com/ping";
+global var alert_from = "alerts@example.com";
+global var alert_to = "pager@example.com";
+
 pod monitor = timer_event->new(30000);
-res ping := monitor->on_tick => network->http_get("https://example.com/ping");
+res ping := monitor->on_tick => network->http_get("{ping_url}");
 if ping->status_code != "200" {
-    res alert := monitor->on_tick => email->send("alerts@example.com", "pager@example.com", "DOWN", "status={ping->status_code}");
+    res alert := monitor->on_tick => email->send("{alert_from}", "{alert_to}", "DOWN", "status={ping->status_code}");
     if alert->success == "true" {
-        monitor->on_tick => log->write_warning("DOWN, alert sent to {alert->to}");
+        monitor->on_tick => log->write_warning("DOWN, alert sent to {alert_to}");
     } else {
         monitor->on_tick => log->write_error("DOWN and alert FAILED: {alert->error}");
     }
@@ -433,7 +524,9 @@ Modules that implement `PodEventSource` and can be used in pod declarations:
 | `process_event` | `new(command, ...)` | `on_success`, `on_error` | Command and optional arguments |
 | `public_ip_event` | `new()` | `on_same`, `on_different` | (no args; configure interval in YAML) |
 | `gpio` | `new(pin)` | `on_high`, `on_low`, `on_change` | GPIO pin number |
-| `mqtt_event` | `new(topic)` | `on_message` | MQTT topic to subscribe to |
+| `mq_mqtt` | `new(topic)` | `on_message` | MQTT topic to subscribe to |
+| `mq_fifo` | `new(fifo_dir)` | `on_message` | FIFO directory (overrides config) |
+| `mq_mqueue` | `new(queue_prefix)` | `on_message` | Queue prefix (overrides config) |
 
 ## Available Handlers
 
@@ -462,7 +555,9 @@ Modules that implement `PodEventHandler` and can be used in event bindings:
 | `gpio` | `set_high(pin)` | GPIO pin number |
 | `gpio` | `set_low(pin)` | GPIO pin number |
 | `gpio` | `toggle(pin)` | GPIO pin number |
-| `mqtt` | `publish(topic, payload)` | MQTT topic and message payload |
+| `mq_mqtt` | `publish(topic, payload)` | MQTT topic and message payload |
+| `mq_fifo` | `publish(topic, payload)` | FIFO topic and message payload |
+| `mq_mqueue` | `publish(topic, payload)` | Queue topic and message payload |
 
 ## Complete Example
 
@@ -471,13 +566,18 @@ Modules that implement `PodEventHandler` and can be used in event bindings:
 # Home automation config
 # ================================================================
 
+# Shared variables — avoid repeating URLs and emails everywhere
+global var alert_from = "bot@example.com";
+global var alert_to = "ops@example.com";
+var health_url = "http://localhost/health";
+
 # Periodic health check with conditional alerting
 pod healthcheck = timer_event->new(30000);
-res health := healthcheck->on_tick => network->http_get("http://localhost/health");
+res health := healthcheck->on_tick => network->http_get("{health_url}");
 if health->status_code == "200" {
     healthcheck->on_tick => log->write_debug("health OK");
 } else {
-    healthcheck->on_tick => email->send("bot@example.com", "ops@example.com", "Health check DOWN", "Status: {health->status_code}");
+    healthcheck->on_tick => email->send("{alert_from}", "{alert_to}", "Health check DOWN", "Status: {health->status_code}");
     healthcheck->on_tick => log->write_warning("health DOWN: {health->status_code}");
 }
 
@@ -488,6 +588,7 @@ if bk->exit_code == "0" {
     backup->on_schedule => log->write_info("backup OK");
 } else {
     backup->on_schedule => log->write_error("backup FAILED: {bk->stderr}");
+    backup->on_schedule => email->send("{alert_from}", "{alert_to}", "Backup failed", "{bk->stderr}");
 }
 
 # Watch config directory for changes
@@ -503,9 +604,9 @@ api->on_post("/api/reload") => system->execute("systemctl reload myapp");
 
 # Public IP monitor with alert delivery check
 pod ipmon = public_ip_event->new();
-res mail := ipmon->on_different => email->send("alerts@example.com", "admin@example.com", "IP Changed", "Update DNS");
+res mail := ipmon->on_different => email->send("{alert_from}", "{alert_to}", "IP Changed", "Update DNS");
 if mail->success == "true" {
-    ipmon->on_different => log->write_warning("IP changed, alert sent to {mail->to}");
+    ipmon->on_different => log->write_warning("IP changed, alert sent to {alert_to}");
 } else {
     ipmon->on_different => log->write_error("IP changed, alert FAILED: {mail->error}");
 }

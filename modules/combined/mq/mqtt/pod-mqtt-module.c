@@ -69,7 +69,7 @@ pod_mqtt_module_configure(PodModule *module, gpointer config)
         return;
 
     cfg         = POD_CONFIG(config);
-    mqtt_config = &cfg->modules.mqtt;
+    mqtt_config = &cfg->modules.mq_mqtt;
 
     g_free(self->broker_uri);
     self->broker_uri = g_strdup(mqtt_config->broker_uri);
@@ -86,7 +86,7 @@ static const gchar *
 pod_mqtt_module_get_name(PodModule *module)
 {
     (void)module;
-    return "mqtt_event";
+    return "mq_mqtt";
 }
 
 static const gchar *

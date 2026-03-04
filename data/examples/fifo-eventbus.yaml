@@ -1,0 +1,47 @@
+# fifo-eventbus.yaml - Local event bus using Unix FIFOs
+#
+# Accepts messages from shell scripts and local processes via named pipes.
+# Great for integrating legacy tools, cron jobs, and ad-hoc scripts with
+# podomation's automation engine.
+#
+# Usage from bash:
+#   echo "deploy web-v2.1" > /tmp/podomation-fifo/commands
+#   echo "disk_usage 92" > /tmp/podomation-fifo/alerts
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Command bus — scripts send commands, podomation acts on them
+  pod cmdbus = mq_fifo->new();
+  cmdbus->on_message => log->write_info("command received: {payload}");
+  cmdbus->on_message => print->string_line("[CMD] {topic}: {payload}");
+
+  # Alert bus — forward alerts to a webhook
+  pod alertbus = mq_fifo->new();
+  alertbus->on_message => webhook->post("https://hooks.example.com/alerts");
+  alertbus->on_message => log->write_warning("alert: {payload}");
+
+  # Heartbeat — publish a keepalive every 30 seconds
+  pod ticker = timer_event->new(30000);
+  ticker->on_tick => cmdbus->publish({"topic": "heartbeat", "payload": "alive"});
+
+modules:
+  mq_fifo:
+    enabled: true
+    fifo_dir: "/tmp/podomation-fifo"
+    line_delimited: true
+    create_on_subscribe: true
+  timer:
+    enabled: true
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true
+  print:
+    enabled: true

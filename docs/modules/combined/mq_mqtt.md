@@ -1,7 +1,7 @@
-# mqtt_event — MQTT Message Queue
+# mq_mqtt — MQTT Message Queue
 
 **Role:** Combined (Source + Handler)
-**DSL name:** `mqtt_event`
+**DSL name:** `mq_mqtt`
 
 Connects to an MQTT 3.1.1 broker for pub/sub messaging. As a source, it fires
 `on_message` for every received message. As a handler, it publishes messages
@@ -51,7 +51,7 @@ Publish a message to a topic.
 
 ```yaml
 modules:
-  mqtt:
+  mq_mqtt:
     broker_uri: "mqtt://broker.example.com:1883"
     client_id: "podomation"
     keepalive_seconds: 60
@@ -68,7 +68,7 @@ modules:
 ## Example
 
 ```
-mq = mqtt_event->new();
+mq = mq_mqtt->new();
 
 # Forward sensor readings to a webhook
 mq->on_message => webhook->post("https://api.example.com/sensor");

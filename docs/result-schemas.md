@@ -151,7 +151,7 @@ pod->on_tick => print->string_line("logged at level: {logged->level}");
 
 ---
 
-## mq (mqtt)
+## mq_mqtt
 
 ### `publish`
 

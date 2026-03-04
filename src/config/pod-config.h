@@ -58,6 +58,9 @@ struct _PodConfig
 
 	gboolean          interpolation_strict;
 	guint             handler_timeout_seconds;
+
+	GHashTable       *global_vars;  /* (element-type utf8 utf8) — global variables */
+	GHashTable       *pod_vars;     /* (element-type utf8 GHashTable) — pod_name -> {name -> value} */
 };
 
 /* ------------------------------------------------------------------ */
@@ -319,5 +322,29 @@ guint pod_config_get_handler_timeout_seconds(PodConfig *self);
  * to run before being considered timed out.
  */
 void pod_config_set_handler_timeout_seconds(PodConfig *self, guint seconds);
+
+/* ------------------------------------------------------------------ */
+/* Variables                                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * pod_config_get_global_vars:
+ * @self: a #PodConfig
+ *
+ * Returns: (transfer none) (nullable): the global variables hash table
+ *   (element-type utf8 utf8), or %NULL if none set.
+ */
+GHashTable *pod_config_get_global_vars(PodConfig *self);
+
+/**
+ * pod_config_get_pod_vars:
+ * @self: a #PodConfig
+ * @pod_name: the pod name to look up
+ *
+ * Returns: (transfer none) (nullable): the per-pod variables hash table
+ *   (element-type utf8 utf8), or %NULL if none set for this pod.
+ */
+GHashTable *pod_config_get_pod_vars(PodConfig   *self,
+                                    const gchar *pod_name);
 
 G_END_DECLS

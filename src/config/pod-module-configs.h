@@ -319,6 +319,82 @@ typedef struct _PodHealthcheckConfig {
 	guint     consecutive_failures;
 } PodHealthcheckConfig;
 
+/**
+ * PodSqliteConfig:
+ * @enabled: whether the SQLite database module is loaded
+ * @db_path: path to the SQLite database file
+ * @wal_mode: enable WAL journal mode for concurrent reads
+ * @busy_timeout_ms: milliseconds to wait on a locked database
+ * @foreign_keys: enable PRAGMA foreign_keys enforcement
+ *
+ * Configuration for the SQLite database module.
+ */
+typedef struct _PodSqliteConfig {
+	gboolean  enabled;
+	gchar    *db_path;
+	gboolean  wal_mode;
+	guint     busy_timeout_ms;
+	gboolean  foreign_keys;
+} PodSqliteConfig;
+
+/**
+ * PodPostgresConfig:
+ * @enabled: whether the PostgreSQL database module is loaded
+ * @connection_string: full libpq connection string (overrides individual fields)
+ * @host: PostgreSQL server hostname
+ * @port: PostgreSQL server port
+ * @dbname: database name
+ * @user: authentication username
+ * @password: authentication password
+ * @sslmode: SSL connection mode (e.g. "prefer", "require", "disable")
+ *
+ * Configuration for the PostgreSQL database module.
+ */
+typedef struct _PodPostgresConfig {
+	gboolean  enabled;
+	gchar    *connection_string;
+	gchar    *host;
+	guint     port;
+	gchar    *dbname;
+	gchar    *user;
+	gchar    *password;
+	gchar    *sslmode;
+} PodPostgresConfig;
+
+/**
+ * PodFifoConfig:
+ * @enabled: whether the FIFO message queue module is loaded
+ * @fifo_dir: directory where named pipes are created
+ * @line_delimited: treat each line as a separate message
+ * @create_on_subscribe: create the FIFO if it does not exist
+ *
+ * Configuration for the Unix FIFO (named pipe) message queue module.
+ */
+typedef struct _PodFifoConfig {
+	gboolean  enabled;
+	gchar    *fifo_dir;
+	gboolean  line_delimited;
+	gboolean  create_on_subscribe;
+} PodFifoConfig;
+
+/**
+ * PodMqueueConfig:
+ * @enabled: whether the POSIX mqueue module is loaded
+ * @queue_prefix: prefix for mqueue names (e.g. "/podomation")
+ * @max_msg_size: maximum message size in bytes
+ * @max_msgs: maximum number of messages in the queue
+ * @create_on_subscribe: create the queue if it does not exist
+ *
+ * Configuration for the POSIX message queue module.
+ */
+typedef struct _PodMqueueConfig {
+	gboolean  enabled;
+	gchar    *queue_prefix;
+	guint     max_msg_size;
+	guint     max_msgs;
+	gboolean  create_on_subscribe;
+} PodMqueueConfig;
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -340,7 +416,7 @@ typedef struct _PodModuleConfigs {
 	PodProcessConfig   process;
 	PodEmailConfig     email;
 	PodNetworkConfig   network;
-	PodMqttConfig      mqtt;
+	PodMqttConfig      mq_mqtt;
 	PodGpioConfig      gpio;
 	PodPublicIpConfig  public_ip;
 	PodWebhookConfig   webhook;
@@ -362,6 +438,10 @@ typedef struct _PodModuleConfigs {
 	PodChatConfig         chat;
 	PodMetricsConfig      metrics;
 	PodHealthcheckConfig  healthcheck;
+	PodSqliteConfig       db_sqlite;
+	PodPostgresConfig     db_postgres;
+	PodFifoConfig         mq_fifo;
+	PodMqueueConfig       mq_mqueue;
 } PodModuleConfigs;
 
 G_END_DECLS

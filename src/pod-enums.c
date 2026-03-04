@@ -40,6 +40,7 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_CONTAINER, "POD_EVENT_KIND_CONTAINER", "container" },
             { POD_EVENT_KIND_CHAT, "POD_EVENT_KIND_CHAT", "chat" },
             { POD_EVENT_KIND_HEALTH_STATE, "POD_EVENT_KIND_HEALTH_STATE", "health-state" },
+            { POD_EVENT_KIND_DATABASE, "POD_EVENT_KIND_DATABASE", "database" },
             { POD_EVENT_KIND_CUSTOM, "POD_EVENT_KIND_CUSTOM", "custom" },
             { 0, NULL, NULL }
         };

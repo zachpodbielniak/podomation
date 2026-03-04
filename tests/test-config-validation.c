@@ -97,9 +97,9 @@ test_validate_mqtt_null_broker(void)
 
 	cfg = pod_config_new();
 
-	cfg->modules.mqtt.enabled = TRUE;
-	g_free(cfg->modules.mqtt.broker_uri);
-	cfg->modules.mqtt.broker_uri = NULL;
+	cfg->modules.mq_mqtt.enabled = TRUE;
+	g_free(cfg->modules.mq_mqtt.broker_uri);
+	cfg->modules.mq_mqtt.broker_uri = NULL;
 
 	ok = pod_config_validate(cfg, &error);
 	g_assert_false(ok);
@@ -159,9 +159,9 @@ test_validate_all_disabled_pass(void)
 	cfg->modules.http.enabled = FALSE;
 	cfg->modules.http.default_port = 0;
 
-	cfg->modules.mqtt.enabled = FALSE;
-	g_free(cfg->modules.mqtt.broker_uri);
-	cfg->modules.mqtt.broker_uri = NULL;
+	cfg->modules.mq_mqtt.enabled = FALSE;
+	g_free(cfg->modules.mq_mqtt.broker_uri);
+	cfg->modules.mq_mqtt.broker_uri = NULL;
 
 	cfg->modules.gpio.enabled = FALSE;
 	g_free(cfg->modules.gpio.chip_path);

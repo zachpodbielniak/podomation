@@ -70,6 +70,8 @@ pod_config_dispose(GObject *object)
 	g_clear_pointer(&self->log_level, g_free);
 	g_clear_pointer(&self->module_paths, g_strfreev);
 	g_clear_pointer(&self->pods_dsl, g_free);
+	g_clear_pointer(&self->global_vars, g_hash_table_unref);
+	g_clear_pointer(&self->pod_vars, g_hash_table_unref);
 
 	G_OBJECT_CLASS(pod_config_parent_class)->dispose(object);
 }
@@ -112,8 +114,8 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->email.smtp_pass, g_free);
 
 	/* mqtt */
-	g_clear_pointer(&m->mqtt.broker_uri, g_free);
-	g_clear_pointer(&m->mqtt.client_id, g_free);
+	g_clear_pointer(&m->mq_mqtt.broker_uri, g_free);
+	g_clear_pointer(&m->mq_mqtt.client_id, g_free);
 
 	/* gpio */
 	g_clear_pointer(&m->gpio.chip_path, g_free);
@@ -123,6 +125,12 @@ pod_config_clear_strings(PodConfig *self)
 
 	/* log */
 	g_clear_pointer(&m->log.log_file, g_free);
+
+	/* fifo */
+	g_clear_pointer(&m->mq_fifo.fifo_dir, g_free);
+
+	/* mqueue */
+	g_clear_pointer(&m->mq_mqueue.queue_prefix, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -150,6 +158,11 @@ pod_config_set_defaults(PodConfig *self)
 	self->pods_dsl                 = NULL;
 	self->interpolation_strict     = FALSE;
 	self->handler_timeout_seconds  = 30;
+	self->global_vars = g_hash_table_new_full(g_str_hash, g_str_equal,
+	                                           g_free, g_free);
+	self->pod_vars = g_hash_table_new_full(g_str_hash, g_str_equal,
+	                                        g_free,
+	                                        (GDestroyNotify)g_hash_table_unref);
 
 	/* Zero the whole modules struct first */
 	memset(m, 0, sizeof(PodModuleConfigs));
@@ -190,10 +203,10 @@ pod_config_set_defaults(PodConfig *self)
 	m->network.timeout_seconds = 30;
 
 	/* mqtt (disabled by default) */
-	m->mqtt.enabled           = FALSE;
-	m->mqtt.broker_uri        = g_strdup("mqtt://localhost:1883");
-	m->mqtt.client_id         = g_strdup("podomation");
-	m->mqtt.keepalive_seconds = 60;
+	m->mq_mqtt.enabled           = FALSE;
+	m->mq_mqtt.broker_uri        = g_strdup("mqtt://localhost:1883");
+	m->mq_mqtt.client_id         = g_strdup("podomation");
+	m->mq_mqtt.keepalive_seconds = 60;
 
 	/* gpio (disabled by default) */
 	m->gpio.enabled   = FALSE;
@@ -221,6 +234,19 @@ pod_config_set_defaults(PodConfig *self)
 
 	/* engine_event */
 	m->engine_event.enabled = TRUE;
+
+	/* fifo (disabled by default) */
+	m->mq_fifo.enabled             = FALSE;
+	m->mq_fifo.fifo_dir            = g_strdup("/tmp/podomation-fifo");
+	m->mq_fifo.line_delimited      = TRUE;
+	m->mq_fifo.create_on_subscribe = TRUE;
+
+	/* mqueue (disabled by default) */
+	m->mq_mqueue.enabled             = FALSE;
+	m->mq_mqueue.queue_prefix        = g_strdup("/podomation");
+	m->mq_mqueue.max_msg_size        = 4096;
+	m->mq_mqueue.max_msgs            = 10;
+	m->mq_mqueue.create_on_subscribe = TRUE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -345,6 +371,8 @@ pod_config_reload(PodConfig  *self,
 	g_clear_pointer(&self->log_level, g_free);
 	g_clear_pointer(&self->module_paths, g_strfreev);
 	g_clear_pointer(&self->pods_dsl, g_free);
+	g_clear_pointer(&self->global_vars, g_hash_table_unref);
+	g_clear_pointer(&self->pod_vars, g_hash_table_unref);
 
 	pod_config_set_defaults(self);
 
@@ -528,7 +556,7 @@ pod_config_validate(PodConfig *self, GError **error)
 	}
 
 	/* MQTT: enabled + NULL broker_uri */
-	if (m->mqtt.enabled && m->mqtt.broker_uri == NULL)
+	if (m->mq_mqtt.enabled && m->mq_mqtt.broker_uri == NULL)
 	{
 		g_set_error_literal(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
 		                    "mqtt module is enabled but broker_uri is NULL");
@@ -576,6 +604,86 @@ pod_config_set_handler_timeout_seconds(PodConfig *self, guint seconds)
 {
 	g_return_if_fail(POD_IS_CONFIG(self));
 	self->handler_timeout_seconds = seconds;
+}
+
+/* ------------------------------------------------------------------ */
+/* Variables                                                           */
+/* ------------------------------------------------------------------ */
+
+GHashTable *
+pod_config_get_global_vars(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	return self->global_vars;
+}
+
+GHashTable *
+pod_config_get_pod_vars(PodConfig   *self,
+                        const gchar *pod_name)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	g_return_val_if_fail(pod_name != NULL, NULL);
+
+	if (self->pod_vars == NULL)
+		return NULL;
+
+	return g_hash_table_lookup(self->pod_vars, pod_name);
+}
+
+/* ------------------------------------------------------------------ */
+/* Internal: foreach callbacks for YAML variables parsing              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Callback for iterating variables.global: inserts each scalar
+ * member as a string key-value pair into the GHashTable at user_data.
+ */
+static void
+pod_config_load_vars_foreach(YamlMapping *mapping,
+                             const gchar *member_name,
+                             YamlNode    *member_node,
+                             gpointer     user_data)
+{
+	GHashTable  *vars = (GHashTable *)user_data;
+	const gchar *str_val;
+
+	(void)mapping;
+
+	str_val = yaml_node_get_string(member_node);
+	if (str_val != NULL)
+	{
+		g_hash_table_insert(vars, g_strdup(member_name),
+		                    g_strdup(str_val));
+	}
+}
+
+/*
+ * Callback for iterating variables.pods: each member is a pod name
+ * whose value is a mapping of variable key-value pairs.
+ */
+static void
+pod_config_load_pod_vars_foreach(YamlMapping *mapping,
+                                 const gchar *member_name,
+                                 YamlNode    *member_node,
+                                 gpointer     user_data)
+{
+	GHashTable  *pod_vars = (GHashTable *)user_data;
+	YamlMapping *pod_map;
+
+	(void)mapping;
+
+	pod_map = yaml_node_get_mapping(member_node);
+	if (pod_map != NULL)
+	{
+		GHashTable *vars;
+
+		vars = g_hash_table_new_full(g_str_hash, g_str_equal,
+		                              g_free, g_free);
+		yaml_mapping_foreach_member(pod_map,
+		                             pod_config_load_vars_foreach,
+		                             vars);
+		g_hash_table_insert(pod_vars, g_strdup(member_name), vars);
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -664,6 +772,40 @@ pod_config_populate_from_root(PodConfig    *self,
 	if (str_val != NULL) {
 		g_free(self->pods_dsl);
 		self->pods_dsl = g_strdup(str_val);
+	}
+
+	/* ---- variables section ---- */
+	{
+		YamlMapping *vars_map;
+
+		vars_map = yaml_mapping_get_mapping_member(root, "variables");
+		if (vars_map != NULL)
+		{
+			YamlMapping *global_map;
+			YamlMapping *pods_map;
+
+			/* variables.global: flat key->value */
+			global_map = yaml_mapping_get_mapping_member(vars_map,
+			                                              "global");
+			if (global_map != NULL)
+			{
+				yaml_mapping_foreach_member(
+				    global_map,
+				    pod_config_load_vars_foreach,
+				    self->global_vars);
+			}
+
+			/* variables.pods: pod_name -> {key->value} */
+			pods_map = yaml_mapping_get_mapping_member(vars_map,
+			                                            "pods");
+			if (pods_map != NULL)
+			{
+				yaml_mapping_foreach_member(
+				    pods_map,
+				    pod_config_load_pod_vars_foreach,
+				    self->pod_vars);
+			}
+		}
 	}
 
 	/* ---- modules section ---- */
@@ -803,15 +945,15 @@ pod_config_load_module_configs(PodConfig   *self,
 	}
 
 	/* mqtt */
-	mod = yaml_mapping_get_mapping_member(modules_map, "mqtt");
+	mod = yaml_mapping_get_mapping_member(modules_map, "mq_mqtt");
 	if (mod != NULL) {
-		pod_config_read_module_bool(mod, "enabled", &m->mqtt.enabled);
+		pod_config_read_module_bool(mod, "enabled", &m->mq_mqtt.enabled);
 		pod_config_read_module_string(mod, "broker_uri",
-		                              &m->mqtt.broker_uri);
+		                              &m->mq_mqtt.broker_uri);
 		pod_config_read_module_string(mod, "client_id",
-		                              &m->mqtt.client_id);
+		                              &m->mq_mqtt.client_id);
 		pod_config_read_module_uint(mod, "keepalive_seconds",
-		                            &m->mqtt.keepalive_seconds);
+		                            &m->mq_mqtt.keepalive_seconds);
 	}
 
 	/* gpio */
@@ -999,5 +1141,31 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->healthcheck.default_timeout_seconds);
 		pod_config_read_module_uint(mod, "consecutive_failures",
 		                            &m->healthcheck.consecutive_failures);
+	}
+
+	/* mq_fifo */
+	mod = yaml_mapping_get_mapping_member(modules_map, "mq_fifo");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->mq_fifo.enabled);
+		pod_config_read_module_string(mod, "fifo_dir",
+		                              &m->mq_fifo.fifo_dir);
+		pod_config_read_module_bool(mod, "line_delimited",
+		                            &m->mq_fifo.line_delimited);
+		pod_config_read_module_bool(mod, "create_on_subscribe",
+		                            &m->mq_fifo.create_on_subscribe);
+	}
+
+	/* mq_mqueue */
+	mod = yaml_mapping_get_mapping_member(modules_map, "mq_mqueue");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->mq_mqueue.enabled);
+		pod_config_read_module_string(mod, "queue_prefix",
+		                              &m->mq_mqueue.queue_prefix);
+		pod_config_read_module_uint(mod, "max_msg_size",
+		                            &m->mq_mqueue.max_msg_size);
+		pod_config_read_module_uint(mod, "max_msgs",
+		                            &m->mq_mqueue.max_msgs);
+		pod_config_read_module_bool(mod, "create_on_subscribe",
+		                            &m->mq_mqueue.create_on_subscribe);
 	}
 }

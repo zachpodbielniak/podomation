@@ -106,7 +106,7 @@ modules:
     timeout_seconds: 30         # Default request timeout
 
   # --- MQTT ---
-  mqtt:
+  mq_mqtt:
     enabled: false                          # Disabled by default
     broker_uri: "mqtt://localhost:1883"      # MQTT broker URI (required when enabled)
     client_id: "podomation"                 # MQTT client identifier
@@ -234,8 +234,8 @@ pod_config_init(void)
     POD_CONFIG_SET_STRING(config->modules.email.smtp_pass, "app-password");
 
     /* MQTT: enable and point at local broker */
-    config->modules.mqtt.enabled => TRUE;
-    POD_CONFIG_SET_STRING(config->modules.mqtt.broker_uri, "mqtt://192.168.1.100:1883");
+    config->modules.mq_mqtt.enabled => TRUE;
+    POD_CONFIG_SET_STRING(config->modules.mq_mqtt.broker_uri, "mqtt://192.168.1.100:1883");
 
     /* Append additional DSL programmatically */
     pod_config_append_pods_dsl(config,
@@ -323,7 +323,7 @@ The engine validates module configurations at startup, before any modules are lo
 |--------|-----------|-------|
 | `email` | `enabled: true` but `smtp_server` is empty | `CONFIG_INVALID: smtp_server is required` |
 | `http` | `enabled: true` but `default_port` is 0 | `CONFIG_INVALID: default_port must be > 0` |
-| `mqtt` | `enabled: true` but `broker_uri` is empty | `CONFIG_INVALID: broker_uri is required` |
+| `mq_mqtt` | `enabled: true` but `broker_uri` is empty | `CONFIG_INVALID: broker_uri is required` |
 | `gpio` | `enabled: true` but `chip_path` is empty | `CONFIG_INVALID: chip_path is required` |
 
 This catches misconfiguration at startup rather than at 3 AM when a cron job first tries to send email.
@@ -361,10 +361,10 @@ This catches misconfiguration at startup rather than at 3 AM when a cron job fir
 | `modules.email.smtp_protocol` | `starttls` |
 | `modules.network.enabled` | `true` |
 | `modules.network.timeout_seconds` | `30` |
-| `modules.mqtt.enabled` | `false` |
-| `modules.mqtt.broker_uri` | `mqtt://localhost:1883` |
-| `modules.mqtt.client_id` | `podomation` |
-| `modules.mqtt.keepalive_seconds` | `60` |
+| `modules.mq_mqtt.enabled` | `false` |
+| `modules.mq_mqtt.broker_uri` | `mqtt://localhost:1883` |
+| `modules.mq_mqtt.client_id` | `podomation` |
+| `modules.mq_mqtt.keepalive_seconds` | `60` |
 | `modules.gpio.enabled` | `false` |
 | `modules.gpio.chip_path` | `/dev/gpiochip0` |
 | `modules.public_ip.enabled` | `true` |

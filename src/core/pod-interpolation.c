@@ -203,7 +203,16 @@ resolve_expression(const gchar *expr,
     arrow = strstr(expr_copy, "->");
     if (arrow == NULL)
     {
-        g_warning("pod-interpolation: expression '{%s}' missing '->' separator",
+        /* No arrow — treat as a simple variable lookup (e.g. {x}) */
+        variant = g_hash_table_lookup(result_scope, expr_copy);
+        if (variant != NULL)
+        {
+            resolved = variant_to_string(variant);
+            g_free(expr_copy);
+            return resolved;
+        }
+
+        g_warning("pod-interpolation: variable '{%s}' not found in scope",
                   expr_copy);
         g_free(expr_copy);
         return g_strdup("");
@@ -473,8 +482,17 @@ resolve_expression_strict(const gchar *expr,
     arrow = strstr(expr_copy, "->");
     if (arrow == NULL)
     {
+        /* No arrow — treat as a simple variable lookup (e.g. {x}) */
+        variant = g_hash_table_lookup(result_scope, expr_copy);
+        if (variant != NULL)
+        {
+            resolved = variant_to_string(variant);
+            g_free(expr_copy);
+            return resolved;
+        }
+
         g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_RESULT,
-                    "expression '{%s}' missing '->' separator", expr_copy);
+                    "variable '{%s}' not found in scope", expr_copy);
         g_free(expr_copy);
         return NULL;
     }

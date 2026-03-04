@@ -73,6 +73,7 @@ struct _PodEngine
     GPtrArray        *pod_instances;       /* per-pod source module instances (owned) */
     GPtrArray        *program_stmts;      /* GPtrArray of PodDslStatement* (nullable) */
     GPtrArray        *dsl_bindings_owned; /* GPtrArray of PodDslBinding* (nullable) */
+    GPtrArray        *var_decls;         /* GPtrArray of PodDslVarDecl* (nullable) */
     PodEngineStats   *stats;             /* runtime observability counters */
 };
 
@@ -773,6 +774,19 @@ dispatch_statements(PodEngine      *self,
                 }
             }
             break;
+
+        case POD_DSL_STMT_VAR_DECL:
+            {
+                /* Runtime re-declaration: inject the variable into the
+                 * shared scope so later bindings/conditions can use it. */
+                PodDslVarDecl *decl = stmt->var_decl;
+
+                g_hash_table_insert(result_scope,
+                                    g_strdup(decl->name),
+                                    g_variant_ref_sink(
+                                        g_variant_new_string(decl->value)));
+            }
+            break;
         }
     }
 
@@ -780,12 +794,114 @@ dispatch_statements(PodEngine      *self,
 }
 
 /**
+ * inject_variables:
+ *
+ * Populates @scope with DSL and YAML variables as plain string GVariants.
+ * Resolution order (later wins): YAML global -> DSL global -> YAML pod ->
+ * DSL non-global.  Called before event data injection so that event data
+ * takes precedence over variables.
+ */
+static void
+inject_variables(GHashTable  *scope,
+                 PodConfig   *config,
+                 GPtrArray   *var_decls,
+                 const gchar *pod_name)
+{
+    /* 1. YAML global variables (lowest priority) */
+    if (config != NULL)
+    {
+        GHashTable     *yaml_globals;
+        GHashTableIter  iter;
+        gpointer        key;
+        gpointer        value;
+
+        yaml_globals = pod_config_get_global_vars(config);
+        if (yaml_globals != NULL)
+        {
+            g_hash_table_iter_init(&iter, yaml_globals);
+            while (g_hash_table_iter_next(&iter, &key, &value))
+            {
+                g_hash_table_insert(scope,
+                                    g_strdup((const gchar *)key),
+                                    g_variant_ref_sink(
+                                        g_variant_new_string(
+                                            (const gchar *)value)));
+            }
+        }
+    }
+
+    /* 2. DSL global var declarations */
+    if (var_decls != NULL)
+    {
+        guint i;
+
+        for (i = 0; i < var_decls->len; i++)
+        {
+            PodDslVarDecl *decl;
+
+            decl = g_ptr_array_index(var_decls, i);
+            if (decl->is_global)
+            {
+                g_hash_table_insert(scope,
+                                    g_strdup(decl->name),
+                                    g_variant_ref_sink(
+                                        g_variant_new_string(decl->value)));
+            }
+        }
+    }
+
+    /* 3. YAML pod-scoped variables */
+    if (config != NULL && pod_name != NULL)
+    {
+        GHashTable *yaml_pod_vars;
+
+        yaml_pod_vars = pod_config_get_pod_vars(config, pod_name);
+        if (yaml_pod_vars != NULL)
+        {
+            GHashTableIter iter;
+            gpointer       key;
+            gpointer       value;
+
+            g_hash_table_iter_init(&iter, yaml_pod_vars);
+            while (g_hash_table_iter_next(&iter, &key, &value))
+            {
+                g_hash_table_insert(scope,
+                                    g_strdup((const gchar *)key),
+                                    g_variant_ref_sink(
+                                        g_variant_new_string(
+                                            (const gchar *)value)));
+            }
+        }
+    }
+
+    /* 4. DSL non-global (program-wide) var declarations */
+    if (var_decls != NULL)
+    {
+        guint i;
+
+        for (i = 0; i < var_decls->len; i++)
+        {
+            PodDslVarDecl *decl;
+
+            decl = g_ptr_array_index(var_decls, i);
+            if (!decl->is_global)
+            {
+                g_hash_table_insert(scope,
+                                    g_strdup(decl->name),
+                                    g_variant_ref_sink(
+                                        g_variant_new_string(decl->value)));
+            }
+        }
+    }
+}
+
+/**
  * on_event_fired_cb:
  *
  * Signal handler connected to each PodEventSource's "event-fired" signal.
- * If the engine has a program_stmts array (i.e. the DSL contains conditionals),
- * dispatches using statement-based execution with a shared result scope.
- * Otherwise, falls back to per-pod flat binding dispatch.
+ * If the engine has a program_stmts array (i.e. the DSL contains conditionals
+ * or variable declarations), dispatches using statement-based execution with
+ * a shared result scope. Otherwise, falls back to per-pod flat binding dispatch.
  */
 static void
 on_event_fired_cb(PodEventSource *source,
@@ -810,6 +926,11 @@ on_event_fired_cb(PodEventSource *source,
         result_scope = g_hash_table_new_full(g_str_hash, g_str_equal,
                                               g_free,
                                               (GDestroyNotify)g_variant_unref);
+
+        /* Inject variables (YAML + DSL) before event data so that
+         * event data can shadow variable names if they collide. */
+        inject_variables(result_scope, self->config, self->var_decls,
+                         NULL);
 
         /* Inject event data so handler args can use {event->field} */
         if (event_data != NULL)
@@ -844,6 +965,10 @@ on_event_fired_cb(PodEventSource *source,
         result_scope = g_hash_table_new_full(g_str_hash, g_str_equal,
                                               g_free,
                                               (GDestroyNotify)g_variant_unref);
+
+        /* Inject variables with pod-scoped overrides */
+        inject_variables(result_scope, self->config, self->var_decls,
+                         pod_pod_get_name(pod));
 
         /* Inject event data so handler args can use {event->field} */
         if (event_data != NULL)
@@ -957,6 +1082,7 @@ pod_engine_dispose(GObject *object)
         self->program_stmts = NULL;
     }
     g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
+    g_clear_pointer(&self->var_decls, g_ptr_array_unref);
 
     g_clear_pointer(&self->stats, pod_engine_stats_free);
 
@@ -1442,14 +1568,26 @@ pod_engine_parse_dsl(PodEngine   *self,
     }
 
     /*
-     * Step 5: If the program has statements containing conditionals,
-     * steal both the statements and bindings arrays from the program
-     * so the engine owns them for runtime dispatch. We set the program's
-     * arrays to NULL so pod_dsl_program_free() won't free them.
+     * Step 5: Steal var_decls from the program so variables are
+     * available for injection at event dispatch time.
+     */
+    if (program->var_decls != NULL && program->var_decls->len > 0)
+    {
+        g_clear_pointer(&self->var_decls, g_ptr_array_unref);
+        self->var_decls = program->var_decls;
+        program->var_decls = NULL;
+    }
+
+    /*
+     * Step 6: If the program has statements containing conditionals or
+     * variable declarations, steal both the statements and bindings
+     * arrays from the program so the engine owns them for runtime
+     * dispatch. We set the program's arrays to NULL so
+     * pod_dsl_program_free() won't free them.
      */
     if (program->statements != NULL && program->statements->len > 0)
     {
-        gboolean has_conditionals = FALSE;
+        gboolean needs_stmt_dispatch = FALSE;
         guint    s;
 
         for (s = 0; s < program->statements->len; s++)
@@ -1457,20 +1595,23 @@ pod_engine_parse_dsl(PodEngine   *self,
             PodDslStatement *stmt;
 
             stmt = g_ptr_array_index(program->statements, s);
-            if (stmt->kind == POD_DSL_STMT_CONDITIONAL)
+            if (stmt->kind == POD_DSL_STMT_CONDITIONAL ||
+                stmt->kind == POD_DSL_STMT_VAR_DECL)
             {
-                has_conditionals = TRUE;
+                needs_stmt_dispatch = TRUE;
                 break;
             }
         }
 
-        if (has_conditionals)
+        if (needs_stmt_dispatch)
         {
             /*
              * Steal statements from program. The statements array uses
-             * NULL as its free_func because binding statements share
-             * pointers with program->bindings. We also steal the bindings
-             * array so those shared pointers remain valid.
+             * NULL as its free_func because binding and var_decl
+             * statements share pointers with program->bindings and
+             * program->var_decls (now owned by the engine). We also
+             * steal the bindings array so those shared pointers remain
+             * valid.
              *
              * We set program->statements = NULL and program->bindings = NULL
              * so pod_dsl_program_free() skips them.

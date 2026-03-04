@@ -50,11 +50,22 @@ modules:
   network:
     enabled: true
     timeout_seconds: 30
-  mqtt:
+  mq_mqtt:
     enabled: false
     broker_uri: "mqtt://localhost:1883"
     client_id: "podomation"
     keepalive_seconds: 60
+  mq_fifo:
+    enabled: false
+    fifo_dir: "/tmp/podomation-fifo"
+    line_delimited: true
+    create_on_subscribe: true
+  mq_mqueue:
+    enabled: false
+    queue_prefix: "/podomation"
+    max_msg_size: 4096
+    max_msgs: 10
+    create_on_subscribe: true
   gpio:
     enabled: false
     chip_path: "/dev/gpiochip0"

@@ -1,0 +1,98 @@
+# postgres-orders.yaml - PostgreSQL order processing with LISTEN/NOTIFY
+#
+# Demonstrates the db_postgres module using environment variables for
+# connection credentials. Uses PostgreSQL's LISTEN/NOTIFY for real-time
+# event-driven order processing — no polling required.
+#
+# Required environment variables:
+#   PGHOST     - PostgreSQL hostname (e.g. "db.example.com")
+#   PGUSER     - Database username
+#   PGPASSWORD - Database password
+#   PGDATABASE - Database name (e.g. "orders_db")
+#
+# Features shown:
+#   - Connection via env vars (${VAR} syntax)
+#   - LISTEN/NOTIFY for real-time change events
+#   - HTTP API backed by PostgreSQL queries
+#   - Prepared statements for repeated queries
+#   - Hourly reporting via cron + query
+#   - Webhook integration for order notifications
+
+engine:
+  log_level: info
+  strict_mode: true
+  graceful_shutdown_timeout: 10
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Database connection — credentials from environment variables
+  pod pg = db_postgres->new();
+
+  # Subscribe to the "new_order" notification channel
+  # (Trigger in PostgreSQL: PERFORM pg_notify('new_order', NEW.id::text))
+  pod boot = engine_event->new();
+  boot->on_start => pg->subscribe({"channel": "new_order"});
+  boot->on_start => pg->subscribe({"channel": "order_status"});
+
+  # Prepare statements for repeated queries (avoids re-parsing)
+  boot->on_start => pg->prepare({"name": "get_order", "sql": "SELECT id, customer, total, status, created_at FROM orders WHERE id = $1"});
+  boot->on_start => pg->prepare({"name": "list_recent", "sql": "SELECT id, customer, total, status FROM orders ORDER BY created_at DESC LIMIT $1"});
+
+  # React to new orders in real-time via LISTEN/NOTIFY
+  pg->on_change => log->write_info("notification: channel={channel} payload={payload}");
+
+  # Forward new order notifications to fulfillment webhook
+  pg->on_change => webhook->post("https://fulfillment.example.com/hook");
+
+  # HTTP API — get a single order by ID
+  pod api = http_event->new(8080);
+  res order := api->on_get("/order") => pg->execute_prepared({"name": "get_order", "params": ["{query_params->id}"]});
+  api->on_get("/order") => http_event->serve_text("{order->rows}");
+
+  # HTTP API — list recent orders (default 20)
+  res recent := api->on_get("/orders") => pg->execute_prepared({"name": "list_recent", "params": ["20"]});
+  api->on_get("/orders") => http_event->serve_text("{recent->rows}");
+
+  # HTTP API — create a new order
+  api->on_post("/orders") => pg->execute({"sql": "INSERT INTO orders (customer, total) VALUES ('{query_params->customer}', '{query_params->total}')"});
+  api->on_post("/orders") => http_event->serve_text("order created");
+
+  # HTTP API — update order status + notify
+  api->on_post("/orders/status") => pg->execute({"sql": "UPDATE orders SET status = '{query_params->status}' WHERE id = '{query_params->id}'"});
+  api->on_post("/orders/status") => pg->notify({"channel": "order_status", "payload": "{query_params->id}"});
+  api->on_post("/orders/status") => http_event->serve_text("status updated");
+
+  # Hourly revenue report
+  pod hourly = cron_event->new("0 * * * *");
+  res stats := hourly->on_schedule => pg->query({"sql": "SELECT COUNT(*) AS orders, COALESCE(SUM(total), 0) AS revenue FROM orders WHERE created_at > NOW() - INTERVAL '1 hour'"});
+  hourly->on_schedule => log->write_info("hourly report: {stats->rows}");
+
+  # Daily summary at midnight — email ops team
+  pod daily = cron_event->new("0 0 * * *");
+  res summary := daily->on_schedule => pg->query({"sql": "SELECT status, COUNT(*) AS cnt, SUM(total) AS total FROM orders WHERE created_at > NOW() - INTERVAL '1 day' GROUP BY status"});
+  daily->on_schedule => log->write_info("daily summary: {summary->rows}");
+
+modules:
+  db_postgres:
+    enabled: true
+    host: "${PGHOST}"
+    port: 5432
+    dbname: "${PGDATABASE}"
+    user: "${PGUSER}"
+    password: "${PGPASSWORD}"
+    sslmode: "prefer"
+  http:
+    enabled: true
+    default_port: 8080
+    bind_address: "0.0.0.0"
+  cron:
+    enabled: true
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true
+  engine_event:
+    enabled: true

@@ -277,8 +277,10 @@ test_interp_no_arrow(void)
                                    g_free,
                                    (GDestroyNotify)g_variant_unref);
 
+    /* With no -> separator, this is now treated as a variable lookup.
+     * Since "badexpression" is not in scope, we get a warning. */
     g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
-                          "*missing '->' separator*");
+                          "*variable*badexpression*not found*");
     result = pod_interpolate_string("{badexpression}", scope);
     g_test_assert_expected_messages();
     g_assert_cmpstr(result, ==, "");
@@ -323,10 +325,10 @@ test_interp_empty_braces(void)
                                    (GDestroyNotify)g_variant_unref);
 
     g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
-                          "*missing '->' separator*");
+                          "*variable*not found*");
     result = pod_interpolate_string("val={}", scope);
     g_test_assert_expected_messages();
-    /* Empty expression has no ->, resolves to empty */
+    /* Empty expression has no ->, treated as empty variable name lookup */
     g_assert_cmpstr(result, ==, "val=");
     g_free(result);
 
@@ -593,6 +595,112 @@ test_interp_env_var_null_scope(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: simple variable lookup via {x}                                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_simple_var(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("greeting"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("hello world")));
+
+    result = pod_interpolate_string("say: {greeting}", scope);
+    g_assert_cmpstr(result, ==, "say: hello world");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: variable missing in non-strict mode                           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_var_missing(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*variable*nosuch*not found*");
+    result = pod_interpolate_string("{nosuch}", scope);
+    g_test_assert_expected_messages();
+    g_assert_cmpstr(result, ==, "");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: variable missing in strict mode — GError + NULL               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_var_strict_missing(void)
+{
+    GHashTable *scope;
+    GError     *error = NULL;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    result = pod_interpolate_string_strict("{nosuch}", scope, &error);
+    g_assert_null(result);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_INTERPOLATION_MISSING_RESULT);
+    g_assert_nonnull(g_strstr_len(error->message, -1, "nosuch"));
+    g_error_free(error);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: variable mixed with result capture in same string             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_var_mixed_with_result(void)
+{
+    GHashTable *scope;
+    GVariant   *variant;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    /* Add a plain variable */
+    g_hash_table_insert(scope, g_strdup("host"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("example.com")));
+
+    /* Add a result dict */
+    variant = make_result_dict("200", "OK");
+    g_hash_table_insert(scope, g_strdup("r"), variant);
+
+    result = pod_interpolate_string(
+        "host={host} status={r->status_code}", scope);
+    g_assert_cmpstr(result, ==, "host=example.com status=200");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -643,6 +751,12 @@ main(int   argc,
                     test_interp_env_var_unclosed);
     g_test_add_func("/interpolation/env-var-null-scope",
                     test_interp_env_var_null_scope);
+    g_test_add_func("/interpolation/simple-var", test_interp_simple_var);
+    g_test_add_func("/interpolation/var-missing", test_interp_var_missing);
+    g_test_add_func("/interpolation/var-strict-missing",
+                    test_interp_var_strict_missing);
+    g_test_add_func("/interpolation/var-mixed-with-result",
+                    test_interp_var_mixed_with_result);
 
     return g_test_run();
 }
