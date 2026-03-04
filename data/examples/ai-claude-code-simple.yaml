@@ -1,0 +1,30 @@
+# ai-claude-code-simple.yaml - Minimal Claude Code example
+#
+# The simplest possible test: ask Claude Code a question when
+# the engine starts, log the response, then exit.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 10
+
+pods: |
+  # Trigger on engine startup
+  pod startup = engine_event->new();
+
+  # Ask Claude a simple question
+  pod agent = ai_claude_code->new();
+  startup->on_startup => ai_claude_code->complete("What is 2+2?");
+
+  # Log the response
+  agent->on_response => log->write_info("Claude: {text}");
+  agent->on_error => log->write_error("Error: {error}");
+
+modules:
+  ai_claude_code:
+    enabled: true
+    model: "sonnet"
+    skip_permissions: true
+  engine:
+    enabled: true
+  log:
+    enabled: true
