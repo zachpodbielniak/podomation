@@ -184,8 +184,10 @@ pod_ai_claude_code_module_create_instance(PodModule   *module,
     inst->skip_permissions  = tmpl->skip_permissions;
     inst->working_directory = g_strdup(tmpl->working_directory);
 
-    /* Constructor name is the session ID for resume */
-    if (constructor_name != NULL && constructor_name[0] != '\0')
+    /* Constructor name is the session ID for resume, but skip the
+     * default "new" constructor which is not a session ID. */
+    if (constructor_name != NULL && constructor_name[0] != '\0' &&
+        g_strcmp0(constructor_name, "new") != 0)
         inst->session_id = g_strdup(constructor_name);
     else
         inst->session_id = g_strdup(tmpl->session_id);
