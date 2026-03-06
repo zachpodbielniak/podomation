@@ -146,8 +146,8 @@ test_chat_event_count(void)
 	while (events[count] != NULL)
 		count++;
 
-	/* on_message, on_mention */
-	g_assert_cmpuint(count, ==, 2);
+	/* on_message, on_mention, on_image, on_reaction, on_redaction, on_edit */
+	g_assert_cmpuint(count, ==, 6);
 
 	g_object_unref(m);
 }
@@ -203,8 +203,9 @@ test_chat_handler_count(void)
 	while (handlers[count] != NULL)
 		count++;
 
-	/* send_message, send_reaction */
-	g_assert_cmpuint(count, ==, 2);
+	/* send_message, send_formatted, send_image, send_reaction,
+	 * redact, read_history, get_members */
+	g_assert_cmpuint(count, ==, 7);
 
 	g_object_unref(m);
 }

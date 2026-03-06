@@ -160,6 +160,12 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->ai_opencode.system_prompt, g_free);
 	g_clear_pointer(&m->ai_opencode.session_id, g_free);
 	g_clear_pointer(&m->ai_opencode.working_directory, g_free);
+
+	/* dlq */
+	g_clear_pointer(&m->dlq.store_path, g_free);
+
+	/* event_store */
+	g_clear_pointer(&m->event_store.store_path, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -317,6 +323,15 @@ pod_config_set_defaults(PodConfig *self)
 	m->ai_opencode.session_persist   = TRUE;
 	m->ai_opencode.skip_permissions  = TRUE;
 	m->ai_opencode.working_directory = g_strdup("");
+
+	/* dlq (disabled by default) */
+	m->dlq.enabled    = FALSE;
+	m->dlq.store_path = g_strdup("/var/lib/podomation/dlq.jsonl");
+
+	/* event_store (disabled by default) */
+	m->event_store.enabled    = FALSE;
+	m->event_store.store_path = g_strdup("/var/lib/podomation/events.jsonl");
+	m->event_store.recording  = FALSE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1606,5 +1621,25 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->ai_opencode.skip_permissions);
 		pod_config_read_module_string(mod, "working_directory",
 		                              &m->ai_opencode.working_directory);
+	}
+
+	/* dlq */
+	mod = yaml_mapping_get_mapping_member(modules_map, "dlq");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->dlq.enabled);
+		pod_config_read_module_string(mod, "store_path",
+		                              &m->dlq.store_path);
+	}
+
+	/* event_store */
+	mod = yaml_mapping_get_mapping_member(modules_map, "event_store");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->event_store.enabled);
+		pod_config_read_module_string(mod, "store_path",
+		                              &m->event_store.store_path);
+		pod_config_read_module_bool(mod, "recording",
+		                            &m->event_store.recording);
 	}
 }

@@ -84,6 +84,9 @@ struct _PodEngine
     /* Hot reload */
     GFileMonitor     *config_monitor;    /* GFileMonitor for config file watching */
     guint             sighup_source_id;  /* SIGHUP handler source ID */
+
+    /* Event store (recording) */
+    FILE             *event_store_fp;    /* JSONL file for event recording */
 };
 
 G_DEFINE_FINAL_TYPE(PodEngine, pod_engine, G_TYPE_OBJECT)
@@ -1556,6 +1559,27 @@ on_event_fired_cb(PodEventSource *source,
 
     self->stats->events_dispatched++;
 
+    /* Record event to event store if enabled */
+    if (self->event_store_fp != NULL)
+    {
+        GDateTime *now = g_date_time_new_now_utc();
+        gchar     *ts  = g_date_time_format_iso8601(now);
+        const gchar *source_name;
+
+        source_name = pod_module_get_name(POD_MODULE(source));
+
+        fprintf(self->event_store_fp,
+                "{\"timestamp\":\"%s\",\"event_name\":\"%s\","
+                "\"source_name\":\"%s\"}\n",
+                ts != NULL ? ts : "",
+                event_name != NULL ? event_name : "",
+                source_name != NULL ? source_name : "");
+        fflush(self->event_store_fp);
+
+        g_free(ts);
+        g_date_time_unref(now);
+    }
+
     /*
      * If the program has statements (conditionals are present), use the
      * statement-based dispatch path with a shared result scope across all
@@ -1844,6 +1868,13 @@ pod_engine_dispose(GObject *object)
     g_clear_pointer(&self->persistent_scope, g_hash_table_unref);
     g_clear_pointer(&self->circuit_breakers, g_hash_table_unref);
 
+    /* Close event store file if open */
+    if (self->event_store_fp != NULL)
+    {
+        fclose(self->event_store_fp);
+        self->event_store_fp = NULL;
+    }
+
     g_clear_pointer(&self->stats, pod_engine_stats_free);
 
     G_OBJECT_CLASS(pod_engine_parent_class)->dispose(object);
@@ -1955,6 +1986,7 @@ pod_engine_init(PodEngine *self)
     self->stats               = pod_engine_stats_new();
     self->config_monitor      = NULL;
     self->sighup_source_id    = 0;
+    self->event_store_fp      = NULL;
 }
 
 /* --- Public API --- */
@@ -2740,6 +2772,22 @@ pod_engine_start(PodEngine  *self,
                     "Engine is not in IDLE state (current: %d)",
                     self->state);
         return FALSE;
+    }
+
+    /* Open event store file if configured */
+    if (self->config != NULL &&
+        self->config->modules.event_store.enabled &&
+        self->config->modules.event_store.recording &&
+        self->config->modules.event_store.store_path != NULL)
+    {
+        self->event_store_fp = fopen(
+            self->config->modules.event_store.store_path, "a");
+        if (self->event_store_fp == NULL)
+        {
+            g_warning("pod-engine: cannot open event store '%s': %s",
+                      self->config->modules.event_store.store_path,
+                      g_strerror(errno));
+        }
     }
 
     /* Transition to RUNNING */

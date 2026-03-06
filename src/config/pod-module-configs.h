@@ -467,6 +467,32 @@ typedef struct _PodAiOpenCodeConfig {
 	gchar    *working_directory;
 } PodAiOpenCodeConfig;
 
+/**
+ * PodDlqConfig:
+ * @enabled: whether the dead letter queue module is loaded
+ * @store_path: path to the JSONL file for failed events
+ *
+ * Configuration for the dead letter queue module.
+ */
+typedef struct _PodDlqConfig {
+	gboolean  enabled;
+	gchar    *store_path;
+} PodDlqConfig;
+
+/**
+ * PodEventStoreConfig:
+ * @enabled: whether the event store module is loaded
+ * @store_path: path to the JSONL file for event recording
+ * @recording: whether recording is enabled at startup
+ *
+ * Configuration for the event store (recording/replay) module.
+ */
+typedef struct _PodEventStoreConfig {
+	gboolean  enabled;
+	gchar    *store_path;
+	gboolean  recording;
+} PodEventStoreConfig;
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -517,6 +543,8 @@ typedef struct _PodModuleConfigs {
 	PodAiChatConfig       ai_chat;
 	PodAiClaudeCodeConfig ai_claude_code;
 	PodAiOpenCodeConfig   ai_opencode;
+	PodDlqConfig          dlq;
+	PodEventStoreConfig   event_store;
 } PodModuleConfigs;
 
 G_END_DECLS

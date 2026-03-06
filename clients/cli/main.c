@@ -26,6 +26,7 @@
 #include <glib-unix.h>
 #include <gio/gio.h>
 #include <gio/gunixsocketaddress.h>
+#include <json-glib/json-glib.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,7 +53,8 @@ typedef enum {
     SUBCMD_RUN = 0,
     SUBCMD_VALIDATE,
     SUBCMD_LIST_MODULES,
-    SUBCMD_ADMIN
+    SUBCMD_ADMIN,
+    SUBCMD_REPLAY
 } SubCommand;
 
 /* global engine pointer for signal handler */
@@ -68,6 +70,9 @@ static gboolean  opt_gen_config    = FALSE;
 static gboolean  opt_version       = FALSE;
 static gboolean  opt_license       = FALSE;
 static gchar    *opt_admin_socket  = NULL;
+static gchar    *opt_replay_from  = NULL;
+static gchar    *opt_replay_to    = NULL;
+static gchar    *opt_replay_file  = NULL;
 
 static GOptionEntry entries[] =
 {
@@ -107,6 +112,18 @@ static GOptionEntry entries[] =
         "admin-socket", 0, 0, G_OPTION_ARG_FILENAME, &opt_admin_socket,
         "Admin Unix socket path (default: /tmp/podomation-admin.sock)",
         "PATH"
+    },
+    {
+        "from", 0, 0, G_OPTION_ARG_STRING, &opt_replay_from,
+        "Replay events starting from ISO 8601 timestamp", "TIMESTAMP"
+    },
+    {
+        "to", 0, 0, G_OPTION_ARG_STRING, &opt_replay_to,
+        "Replay events up to ISO 8601 timestamp", "TIMESTAMP"
+    },
+    {
+        "store", 0, 0, G_OPTION_ARG_FILENAME, &opt_replay_file,
+        "Path to JSONL event store file (overrides config)", "PATH"
     },
     { NULL }
 };
@@ -150,6 +167,8 @@ parse_subcommand(const gchar *name)
         return SUBCMD_LIST_MODULES;
     if (strcmp(name, "admin") == 0)
         return SUBCMD_ADMIN;
+    if (strcmp(name, "replay") == 0)
+        return SUBCMD_REPLAY;
     return -1;
 }
 
@@ -540,6 +559,117 @@ cmd_admin(gint     argc,
     return 0;
 }
 
+/*
+ * cmd_replay:
+ * @error: return location for a #GError
+ *
+ * Implements the "replay" subcommand: reads JSONL events from the
+ * event store file and prints them, optionally filtered by --from
+ * and --to timestamps.
+ *
+ * Returns: exit code (0 on success)
+ */
+static gint
+cmd_replay(GError **error)
+{
+    const gchar *store_path;
+    const gchar *from_ts;
+    const gchar *to_ts;
+    FILE        *fp;
+    gchar       *line   = NULL;
+    size_t       len    = 0;
+    gint         total  = 0;
+    gint         shown  = 0;
+
+    /* Determine store path: --store flag, or load from config */
+    store_path = opt_replay_file;
+
+    if (store_path == NULL)
+    {
+        g_autoptr(PodEngine) engine = NULL;
+        PodConfig *cfg;
+
+        engine = pod_engine_new();
+
+        if (!do_load_config(engine, error))
+            return 1;
+
+        cfg = pod_engine_get_config(engine);
+
+        if (cfg->modules.event_store.store_path != NULL)
+            store_path = cfg->modules.event_store.store_path;
+        else
+            store_path = "/var/lib/podomation/events.jsonl";
+    }
+
+    from_ts = opt_replay_from;
+    to_ts   = opt_replay_to;
+
+    fp = fopen(store_path, "r");
+    if (fp == NULL)
+    {
+        g_set_error(error, G_FILE_ERROR,
+                    g_file_error_from_errno(errno),
+                    "Cannot open event store '%s': %s",
+                    store_path, g_strerror(errno));
+        return 1;
+    }
+
+    while (getline(&line, &len, fp) != -1)
+    {
+        JsonParser  *parser;
+        JsonNode    *root;
+        JsonObject  *obj;
+        const gchar *ts;
+
+        total++;
+
+        parser = json_parser_new();
+        if (!json_parser_load_from_data(parser, line, -1, NULL))
+        {
+            g_object_unref(parser);
+            continue;
+        }
+
+        root = json_parser_get_root(parser);
+        if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+        {
+            g_object_unref(parser);
+            continue;
+        }
+
+        obj = json_node_get_object(root);
+        ts  = json_object_has_member(obj, "timestamp")
+                ? json_object_get_string_member(obj, "timestamp")
+                : "";
+
+        /* Apply time range filter */
+        if (from_ts != NULL && ts[0] != '\0' && g_strcmp0(ts, from_ts) < 0)
+        {
+            g_object_unref(parser);
+            continue;
+        }
+        if (to_ts != NULL && ts[0] != '\0' && g_strcmp0(ts, to_ts) > 0)
+        {
+            g_object_unref(parser);
+            continue;
+        }
+
+        /* Print the raw JSONL line (already has newline) */
+        g_print("%s", line);
+        shown++;
+
+        g_object_unref(parser);
+    }
+
+    free(line);
+    fclose(fp);
+
+    g_printerr("Replayed %d of %d events from %s\n", shown, total, store_path);
+
+    return 0;
+}
+
 gint
 main(gint    argc,
      gchar **argv)
@@ -558,7 +688,8 @@ main(gint    argc,
         "  run             Start the automation engine (default)\n"
         "  validate        Validate config and DSL without starting\n"
         "  list-modules    List available modules\n"
-        "  admin           Send commands to a running engine");
+        "  admin           Send commands to a running engine\n"
+        "  replay          Replay recorded events from the event store");
 
     g_option_context_set_description(context,
         "Configuration search order:\n"
@@ -580,7 +711,9 @@ main(gint    argc,
         "  podomation list-modules -M /extra/modules\n"
         "  podomation --generate-config > config.yaml\n"
         "  podomation admin status\n"
-        "  podomation admin stats\n");
+        "  podomation admin stats\n"
+        "  podomation replay --from 2026-01-01 --to 2026-01-02\n"
+        "  podomation replay --store /path/to/events.jsonl\n");
 
     g_option_context_add_main_entries(context, entries, NULL);
 
@@ -662,6 +795,9 @@ main(gint    argc,
     case SUBCMD_ADMIN:
         exit_code = cmd_admin(argc, argv, &error);
         break;
+    case SUBCMD_REPLAY:
+        exit_code = cmd_replay(&error);
+        break;
     default:
         g_assert_not_reached();
     }
@@ -674,6 +810,9 @@ main(gint    argc,
     g_strfreev(opt_module_paths);
     g_free(opt_log_level);
     g_free(opt_admin_socket);
+    g_free(opt_replay_from);
+    g_free(opt_replay_to);
+    g_free(opt_replay_file);
 
     return exit_code;
 }
