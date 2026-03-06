@@ -167,6 +167,12 @@ pod_config_clear_strings(PodConfig *self)
 
 	/* event_store */
 	g_clear_pointer(&m->event_store.store_path, g_free);
+
+	/* homeassistant */
+	g_clear_pointer(&m->homeassistant.url, g_free);
+	g_clear_pointer(&m->homeassistant.access_token, g_free);
+	g_strfreev(m->homeassistant.event_filters);
+	m->homeassistant.event_filters = NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -338,6 +344,14 @@ pod_config_set_defaults(PodConfig *self)
 	m->event_store.enabled    = FALSE;
 	m->event_store.store_path = g_strdup("/var/lib/podomation/events.jsonl");
 	m->event_store.recording  = FALSE;
+
+	/* homeassistant (disabled by default) */
+	m->homeassistant.enabled              = FALSE;
+	m->homeassistant.url                  = g_strdup("ws://localhost:8123/api/websocket");
+	m->homeassistant.access_token         = NULL;
+	m->homeassistant.auto_reconnect       = TRUE;
+	m->homeassistant.reconnect_interval_s = 10;
+	m->homeassistant.event_filters        = NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1762,5 +1776,44 @@ pod_config_load_module_configs(PodConfig   *self,
 		                              &m->event_store.store_path);
 		pod_config_read_module_bool(mod, "recording",
 		                            &m->event_store.recording);
+	}
+
+	/* homeassistant */
+	mod = yaml_mapping_get_mapping_member(modules_map, "homeassistant");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->homeassistant.enabled);
+		pod_config_read_module_string(mod, "url",
+		                              &m->homeassistant.url);
+		pod_config_read_module_string(mod, "access_token",
+		                              &m->homeassistant.access_token);
+		pod_config_read_module_bool(mod, "auto_reconnect",
+		                            &m->homeassistant.auto_reconnect);
+		pod_config_read_module_uint(mod, "reconnect_interval_s",
+		                            &m->homeassistant.reconnect_interval_s);
+
+		{
+			YamlSequence *filters;
+
+			filters = yaml_mapping_get_sequence_member(mod, "event_filters");
+			if (filters != NULL) {
+				guint i;
+				guint len;
+				GPtrArray *arr;
+
+				len = yaml_sequence_get_length(filters);
+				arr = g_ptr_array_new();
+				for (i = 0; i < len; i++) {
+					const gchar *val;
+
+					val = yaml_sequence_get_string_element(filters, i);
+					if (val != NULL)
+						g_ptr_array_add(arr, g_strdup(val));
+				}
+				g_ptr_array_add(arr, NULL);
+				g_strfreev(m->homeassistant.event_filters);
+				m->homeassistant.event_filters = (GStrv)g_ptr_array_free(arr, FALSE);
+			}
+		}
 	}
 }

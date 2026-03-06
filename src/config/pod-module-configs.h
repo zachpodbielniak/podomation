@@ -493,6 +493,26 @@ typedef struct _PodEventStoreConfig {
 	gboolean  recording;
 } PodEventStoreConfig;
 
+/**
+ * PodHomeassistantConfig:
+ * @enabled: whether the homeassistant module is loaded
+ * @url: WebSocket URL (e.g. "ws://192.168.1.100:8123")
+ * @access_token: long-lived access token for authentication
+ * @auto_reconnect: reconnect on connection loss
+ * @reconnect_interval_s: seconds between reconnect attempts
+ * @event_filters: NULL-terminated list of HA event types to subscribe
+ *
+ * Configuration for the Home Assistant event source / handler module.
+ */
+typedef struct _PodHomeassistantConfig {
+	gboolean  enabled;
+	gchar    *url;
+	gchar    *access_token;
+	gboolean  auto_reconnect;
+	guint     reconnect_interval_s;
+	GStrv     event_filters;
+} PodHomeassistantConfig;
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -545,6 +565,7 @@ typedef struct _PodModuleConfigs {
 	PodAiOpenCodeConfig   ai_opencode;
 	PodDlqConfig          dlq;
 	PodEventStoreConfig   event_store;
+	PodHomeassistantConfig homeassistant;
 } PodModuleConfigs;
 
 G_END_DECLS

@@ -1,0 +1,117 @@
+# homeassistant.yaml - Home Assistant integration examples
+#
+# Connects to a Home Assistant instance via WebSocket for real-time
+# events and the REST API for service calls and entity control.
+#
+# Demonstrates:
+#   - State change monitoring (lights, sensors, switches, climate)
+#   - Service calls (turn_on, turn_off, toggle)
+#   - Automation and script event handling
+#   - Device tracker and presence detection
+#   - Notification dispatch
+#   - Conditional logic based on entity states
+#   - Chained automations (sensor -> action -> notification)
+
+engine:
+  log_level: info
+  handler_timeout_seconds: 30
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # --- Light automation based on motion sensor ---
+  pod motion_light = homeassistant->new();
+  res state := motion_light->on_state_changed
+    => homeassistant->get_state("binary_sensor.hallway_motion");
+  if state->state == "on" {
+    motion_light->on_state_changed
+      => homeassistant->turn_on("light.hallway", "brightness: 255");
+    motion_light->on_state_changed
+      => log->write_info("Motion detected — hallway light on");
+  }
+
+  # --- Turn off lights when motion clears ---
+  pod motion_off = homeassistant->new();
+  res cleared := motion_off->on_state_changed
+    => homeassistant->get_state("binary_sensor.hallway_motion");
+  if cleared->state == "off" {
+    motion_off->on_state_changed
+      => homeassistant->turn_off("light.hallway");
+  }
+
+  # --- Temperature alert ---
+  pod temp_alert = homeassistant->new();
+  res temp := temp_alert->on_state_changed
+    => homeassistant->get_state("sensor.outdoor_temperature");
+  if temp->state > "35" {
+    temp_alert->on_state_changed
+      => homeassistant->notify("High temperature: {temp->state}C outside");
+    temp_alert->on_state_changed
+      => log->write_warning("High temp alert: {temp->state}C");
+  }
+
+  # --- Toggle a switch via webhook trigger ---
+  pod webhook_toggle = http_event->new(8080);
+  webhook_toggle->on_post("/toggle/garage")
+    => homeassistant->toggle("switch.garage_door");
+  webhook_toggle->on_post("/toggle/garage")
+    => http_event->serve_text("Garage door toggled");
+
+  # --- Track who's home ---
+  pod presence = homeassistant->new();
+  presence->on_device_tracker
+    => log->write_info("Device tracker update: {event->entity_id} is {event->new_state}");
+
+  # --- Log all automation triggers ---
+  pod auto_log = homeassistant->new();
+  auto_log->on_automation_triggered
+    => log->write_info("Automation triggered: {event->entity_id}");
+
+  # --- Scene activation logging ---
+  pod scene_log = homeassistant->new();
+  scene_log->on_scene_activated
+    => log->write_info("Scene activated: {event->entity_id}");
+
+  # --- Fire a custom HA event from a cron schedule ---
+  pod nightly = cron->new("0 22 * * *");
+  nightly->on_tick => homeassistant->call_service(
+    "light", "turn_off", "entity_id: group.all_lights");
+  nightly->on_tick => log->write_info("Nightly lights-off executed");
+
+  # --- NFC tag scan handler ---
+  pod nfc = homeassistant->new();
+  nfc->on_tag_scanned
+    => log->write_info("NFC tag scanned: {event->tag_id}");
+
+  # --- Connection status monitoring ---
+  pod ha_status = homeassistant->new();
+  ha_status->on_connected
+    => log->write_info("Home Assistant WebSocket connected");
+  ha_status->on_disconnected
+    => log->write_warning("Home Assistant WebSocket disconnected");
+
+modules:
+  homeassistant:
+    enabled: true
+    url: "ws://192.168.1.100:8123/api/websocket"
+    access_token: "${secret:homeassistant/api_token}"
+    auto_reconnect: true
+    reconnect_interval_s: 10
+    event_filters:
+      - state_changed
+      - automation_triggered
+      - script_started
+      - tag_scanned
+      - device_tracker
+      - scene_activated
+  http:
+    enabled: true
+    default_port: 8080
+    bind_address: "127.0.0.1"
+  cron:
+    enabled: true
+  log:
+    enabled: true
+  secrets:
+    provider: "pass"

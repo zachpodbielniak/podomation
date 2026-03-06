@@ -1,0 +1,370 @@
+/*
+ * pod-homeassistant-module.c - GObject boilerplate, properties, registration
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+#include "pod-homeassistant-private.h"
+
+/* --- Properties --- */
+
+enum
+{
+    PROP_0,
+    PROP_URL,
+    PROP_ACCESS_TOKEN,
+    PROP_AUTO_RECONNECT,
+    PROP_RECONNECT_INTERVAL,
+    N_PROPS
+};
+
+static GParamSpec *props[N_PROPS];
+
+/* --- GObject type definition --- */
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(
+    PodHomeassistantModule, pod_homeassistant_module, POD_TYPE_MODULE,
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_SOURCE,
+                          pod_homeassistant_module_event_source_init)
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER,
+                          pod_homeassistant_module_event_handler_init))
+
+/* --- Shared helpers --- */
+
+guint
+ha_next_msg_id(PodHomeassistantModule *self)
+{
+    return ++self->msg_id;
+}
+
+void
+ha_ws_send_json(PodHomeassistantModule *self,
+                JsonNode               *root)
+{
+    JsonGenerator *gen;
+    gchar         *text;
+
+    if (self->ws == NULL)
+        return;
+
+    gen = json_generator_new();
+    json_generator_set_root(gen, root);
+    text = json_generator_to_data(gen, NULL);
+    g_object_unref(gen);
+
+    soup_websocket_connection_send_text(self->ws, text);
+    g_free(text);
+}
+
+void
+ha_subscribe_event(PodHomeassistantModule *self,
+                   const gchar            *event_type)
+{
+    JsonBuilder *b;
+    JsonNode    *root;
+    guint        id;
+
+    id = ha_next_msg_id(self);
+
+    b = json_builder_new();
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "id");
+    json_builder_add_int_value(b, (gint64)id);
+    json_builder_set_member_name(b, "type");
+    json_builder_add_string_value(b, "subscribe_events");
+
+    if (event_type != NULL && *event_type != '\0')
+    {
+        json_builder_set_member_name(b, "event_type");
+        json_builder_add_string_value(b, event_type);
+    }
+
+    json_builder_end_object(b);
+    root = json_builder_get_root(b);
+
+    ha_ws_send_json(self, root);
+
+    /* Track the subscription */
+    g_hash_table_insert(self->subscriptions,
+                        GUINT_TO_POINTER(id),
+                        g_strdup(event_type != NULL ? event_type : "*"));
+
+    json_node_unref(root);
+    g_object_unref(b);
+
+    g_debug("homeassistant: subscribed to event '%s' (id=%u)",
+            event_type != NULL ? event_type : "*", id);
+}
+
+/* --- PodModule virtual methods --- */
+
+static const gchar *
+pod_homeassistant_module_get_name(PodModule *module)
+{
+    (void)module;
+    return "homeassistant";
+}
+
+static const gchar *
+pod_homeassistant_module_get_description(PodModule *module)
+{
+    (void)module;
+    return "Home Assistant event source and handler via WebSocket/REST API";
+}
+
+static gboolean
+pod_homeassistant_module_activate(PodModule *module)
+{
+    (void)module;
+    return TRUE;
+}
+
+static void
+pod_homeassistant_module_deactivate(PodModule *module)
+{
+    PodHomeassistantModule *self = POD_HOMEASSISTANT_MODULE(module);
+
+    if (self->listening)
+        pod_event_source_stop(POD_EVENT_SOURCE(self));
+}
+
+static void
+pod_homeassistant_module_configure_impl(PodModule *module,
+                                        gpointer   config)
+{
+    PodHomeassistantModule *self;
+    PodConfig              *cfg;
+
+    if (config == NULL)
+        return;
+
+    self = POD_HOMEASSISTANT_MODULE(module);
+    cfg = POD_CONFIG(config);
+
+    if (cfg->modules.homeassistant.url != NULL)
+    {
+        g_free(self->url);
+        self->url = g_strdup(cfg->modules.homeassistant.url);
+    }
+
+    if (cfg->modules.homeassistant.access_token != NULL)
+    {
+        g_free(self->access_token);
+        self->access_token = g_strdup(
+            cfg->modules.homeassistant.access_token);
+    }
+
+    self->auto_reconnect = cfg->modules.homeassistant.auto_reconnect;
+    self->reconnect_interval_s =
+        cfg->modules.homeassistant.reconnect_interval_s;
+
+    /* Event filters */
+    if (cfg->modules.homeassistant.event_filters != NULL)
+    {
+        g_strfreev(self->event_filters);
+        self->event_filters = g_strdupv(
+            cfg->modules.homeassistant.event_filters);
+    }
+}
+
+/* --- GObject lifecycle --- */
+
+static void
+pod_homeassistant_module_get_property(GObject    *object,
+                                     guint       prop_id,
+                                     GValue     *value,
+                                     GParamSpec *pspec)
+{
+    PodHomeassistantModule *self = POD_HOMEASSISTANT_MODULE(object);
+
+    switch (prop_id)
+    {
+    case PROP_URL:
+        g_value_set_string(value, self->url);
+        break;
+    case PROP_ACCESS_TOKEN:
+        g_value_set_string(value, self->access_token);
+        break;
+    case PROP_AUTO_RECONNECT:
+        g_value_set_boolean(value, self->auto_reconnect);
+        break;
+    case PROP_RECONNECT_INTERVAL:
+        g_value_set_uint(value, self->reconnect_interval_s);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+        break;
+    }
+}
+
+static void
+pod_homeassistant_module_set_property(GObject      *object,
+                                     guint         prop_id,
+                                     const GValue *value,
+                                     GParamSpec   *pspec)
+{
+    PodHomeassistantModule *self = POD_HOMEASSISTANT_MODULE(object);
+
+    switch (prop_id)
+    {
+    case PROP_URL:
+        g_free(self->url);
+        self->url = g_value_dup_string(value);
+        break;
+    case PROP_ACCESS_TOKEN:
+        g_free(self->access_token);
+        self->access_token = g_value_dup_string(value);
+        break;
+    case PROP_AUTO_RECONNECT:
+        self->auto_reconnect = g_value_get_boolean(value);
+        break;
+    case PROP_RECONNECT_INTERVAL:
+        self->reconnect_interval_s = g_value_get_uint(value);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+        break;
+    }
+}
+
+static void
+pod_homeassistant_module_dispose(GObject *object)
+{
+    PodHomeassistantModule *self = POD_HOMEASSISTANT_MODULE(object);
+
+    if (self->reconnect_timer > 0)
+    {
+        g_source_remove(self->reconnect_timer);
+        self->reconnect_timer = 0;
+    }
+
+    if (self->ws != NULL)
+    {
+        if (soup_websocket_connection_get_state(self->ws) ==
+            SOUP_WEBSOCKET_STATE_OPEN)
+        {
+            soup_websocket_connection_close(self->ws,
+                SOUP_WEBSOCKET_CLOSE_GOING_AWAY, "shutdown");
+        }
+        g_clear_object(&self->ws);
+    }
+
+    g_clear_object(&self->session);
+
+    if (self->subscriptions != NULL)
+    {
+        g_hash_table_unref(self->subscriptions);
+        self->subscriptions = NULL;
+    }
+
+    if (self->entity_cache != NULL)
+    {
+        g_hash_table_unref(self->entity_cache);
+        self->entity_cache = NULL;
+    }
+
+    G_OBJECT_CLASS(pod_homeassistant_module_parent_class)->dispose(object);
+}
+
+static void
+pod_homeassistant_module_finalize(GObject *object)
+{
+    PodHomeassistantModule *self = POD_HOMEASSISTANT_MODULE(object);
+
+    g_free(self->url);
+    g_free(self->access_token);
+    g_strfreev(self->event_filters);
+
+    G_OBJECT_CLASS(pod_homeassistant_module_parent_class)->finalize(object);
+}
+
+/* --- Class and instance init --- */
+
+static void
+pod_homeassistant_module_class_init(PodHomeassistantModuleClass *klass)
+{
+    GObjectClass   *obj_class = G_OBJECT_CLASS(klass);
+    PodModuleClass *mod_class = POD_MODULE_CLASS(klass);
+
+    obj_class->get_property = pod_homeassistant_module_get_property;
+    obj_class->set_property = pod_homeassistant_module_set_property;
+    obj_class->dispose      = pod_homeassistant_module_dispose;
+    obj_class->finalize     = pod_homeassistant_module_finalize;
+
+    mod_class->get_name        = pod_homeassistant_module_get_name;
+    mod_class->get_description = pod_homeassistant_module_get_description;
+    mod_class->activate        = pod_homeassistant_module_activate;
+    mod_class->deactivate      = pod_homeassistant_module_deactivate;
+    mod_class->configure       = pod_homeassistant_module_configure_impl;
+
+    props[PROP_URL] =
+        g_param_spec_string("url", "URL",
+                            "Home Assistant WebSocket URL",
+                            "ws://localhost:8123/api/websocket",
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_ACCESS_TOKEN] =
+        g_param_spec_string("access-token", "Access Token",
+                            "Long-lived access token",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_AUTO_RECONNECT] =
+        g_param_spec_boolean("auto-reconnect", "Auto Reconnect",
+                             "Reconnect on connection loss",
+                             TRUE,
+                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_RECONNECT_INTERVAL] =
+        g_param_spec_uint("reconnect-interval", "Reconnect Interval",
+                          "Seconds between reconnect attempts",
+                          1, 3600, 10,
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    g_object_class_install_properties(obj_class, N_PROPS, props);
+}
+
+static void
+pod_homeassistant_module_init(PodHomeassistantModule *self)
+{
+    self->url                  = g_strdup("ws://localhost:8123/api/websocket");
+    self->access_token         = NULL;
+    self->auto_reconnect       = TRUE;
+    self->reconnect_interval_s = 10;
+    self->msg_id               = 0;
+    self->authenticated        = FALSE;
+    self->listening            = FALSE;
+    self->reconnect_timer      = 0;
+    self->event_filters        = NULL;
+    self->ws                   = NULL;
+    self->session              = NULL;
+
+    self->subscriptions = g_hash_table_new_full(
+        g_direct_hash, g_direct_equal, NULL, g_free);
+
+    self->entity_cache = g_hash_table_new_full(
+        g_str_hash, g_str_equal, g_free,
+        (GDestroyNotify)g_variant_unref);
+}
+
+/* --- Public API --- */
+
+PodHomeassistantModule *
+pod_homeassistant_module_new(void)
+{
+    return g_object_new(POD_TYPE_HOMEASSISTANT_MODULE, NULL);
+}
+
+/* --- Module entry point --- */
+
+G_MODULE_EXPORT GType
+pod_module_register(void)
+{
+    return POD_TYPE_HOMEASSISTANT_MODULE;
+}
