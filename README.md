@@ -1,14 +1,22 @@
 # Podomation -- Modular Event-Based Automation Framework
 
-Podomation is a modular, event-driven automation engine written in C on top of GLib/GObject. It connects **event sources** (timers, cron schedules, filesystem watchers, HTTP servers, GPIO pins, MQTT brokers, public IP monitors) to **event handlers** (print, log, email, webhooks, HTTP client, subprocess execution, system commands) through a declarative DSL. Configuration lives in YAML with optional compiled C overrides for type-safe, programmatic control.
+Podomation is a modular, event-driven automation engine written in C on top of GLib/GObject. It connects **event sources** (timers, cron, filesystem watchers, HTTP servers, GPIO pins, D-Bus, systemd journal, DNS monitors, certificate monitors, health checks) to **event handlers** (print, log, email, webhooks, HTTP client, subprocess execution, state storage, rate limiting, metrics) through a declarative DSL. Combined modules act as both source and handler (HTTP server, databases, AI/LLM, MQTT, containers, sockets, processes). Configuration lives in YAML with optional compiled C overrides for type-safe, programmatic control.
 
 ## Key Features
 
-- **Declarative DSL** -- wire event sources to handlers in a simple `POD name = Module:Constructor(args);` syntax
-- **14 built-in modules** -- timer, cron, HTTP server, inotify, process, email, network (HTTP client), MQTT, GPIO, public IP monitor, webhook, print, log, system
+- **Declarative DSL** -- wire event sources to handlers in a simple `pod name = module->constructor(args);` syntax
+- **36 built-in modules** -- timers, cron, HTTP, inotify, GPIO, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, chat), MQTT, containers, sockets, metrics, and more
+- **Pipe operator** -- chain handler outputs: `fetch->get("url") | transform->json("{pipe->body}") | log->write("{pipe->result}")`
+- **Conditionals** -- branch on captured results: `if result->status == "200" { ... } else { ... }`
+- **Retry and parallel blocks** -- resilient execution with configurable backoff and fan-out
+- **Circuit breakers** -- automatic failure detection with threshold and reset
+- **Where clauses** -- filter events: `pod->event where result->prop == "value" => ...`
+- **Result capture** -- capture handler output for use in later bindings: `res r := pod->event => handler(...);`
+- **Interpolation** -- reference results, variables, and pipe stages: `{result->prop}`, `{varname}`, `{pipe->field}`, `{pipe[N]->field}`
 - **Dual configuration** -- YAML for declarative settings, compiled C for programmatic overrides with SHA-256 content-hash caching
 - **GObject type system** -- clean interfaces (`PodEventSource`, `PodEventHandler`, `PodLifecycleHook`), GObject properties, signals
 - **Loadable modules** -- modules are `.so` shared objects loaded at runtime; drop in custom modules without recompiling the engine
+- **Admin interface** -- Unix socket for runtime status, stats, and control
 - **Graceful shutdown** -- SIGINT/SIGTERM handling with configurable timeout
 - **Embeddable library** -- `libpodomation-1.0` can be linked into other applications; the CLI binary is a thin wrapper
 
@@ -20,11 +28,6 @@ make
 
 # Generate a default config file
 ./build/release/podomation --generate-config > config.yaml
-
-# Edit config.yaml -- add a pod in the `pods:` section:
-#   pods: |
-#     POD heartbeat = TimerEvent:New(5000);
-#     heartbeat->OnTick => Print:StringLine("alive");
 
 # Run
 ./build/release/podomation run --config config.yaml
@@ -41,8 +44,8 @@ module_paths:
   - ./build/release/modules
 
 pods: |
-  POD heartbeat = TimerEvent:New(5000);
-  heartbeat->OnTick => Print:StringLine("alive");
+  pod heartbeat = timer_event->new(5000);
+  heartbeat->on_tick => print->string_line("alive");
 
 modules:
   timer:
@@ -52,6 +55,30 @@ modules:
 ```
 
 This creates a timer that fires every 5 seconds and prints "alive" to stdout.
+
+### Pipe Operator Example
+
+```yaml
+pods: |
+  pod ipmon = timer_event->new(60000);
+  ipmon->on_tick => network->http_get("https://icanhazip.com")
+      | print->string_line("Public IP: {pipe->message_body}");
+```
+
+Chain handler outputs through pipes. Each stage receives the previous stage's result via `{pipe->field}`. Use `{pipe[0]->field}` for indexed access or `{pipe[-1]->field}` for relative lookups.
+
+### Conditional Example
+
+```yaml
+pods: |
+  pod checker = timer_event->new(30000);
+  res health := checker->on_tick => network->http_get("https://example.com/health");
+  if health->status_code == "200" {
+    checker->on_tick => log->write_debug("OK: {health->message_body}");
+  } else {
+    checker->on_tick => email->send("ops@example.com", "alerts@example.com", "DOWN", "Got {health->status_code}");
+  }
+```
 
 ## Building from Source
 
@@ -113,6 +140,7 @@ Output lands in `build/release/` (or `build/debug/` with `DEBUG=1`).
 | yaml-glib | GLib-friendly YAML parser/generator built on libyaml |
 | crispy | C config file compilation with GCC + SHA-256 content caching |
 | mcp-glib | Model Context Protocol client/server (GLib-based) |
+| ai-glib | AI/LLM integration library (GLib-based) |
 
 ### Build Requirements
 
@@ -145,17 +173,42 @@ Commands:
   run             Start the automation engine (default)
   validate        Validate config and DSL without starting
   list-modules    List available modules
+  admin           Send commands to a running engine
 
 Options:
-  --config PATH       Path to YAML configuration file
-  --c-config PATH     Path to C configuration file
-  --no-c-config       Skip C config compilation
-  -M, --module-path DIR   Extra module search directory (repeatable)
-  -l, --log-level LEVEL   Override log level (debug, info, warning, error)
-  --generate-config   Print default YAML config to stdout and exit
-  -v, --version       Show version information
-  --license           Show license (AGPLv3)
+  --config PATH         Path to YAML configuration file
+  --c-config PATH       Path to C configuration file
+  --no-c-config         Skip C config compilation
+  -M, --module-path DIR Extra module search directory (repeatable)
+  -l, --log-level LEVEL Override log level (debug, info, warning, error)
+  --generate-config     Print default YAML config to stdout and exit
+  --admin-socket PATH   Admin Unix socket path (default: /tmp/podomation-admin.sock)
+  -v, --version         Show version information
+  --license             Show license (AGPLv3)
 ```
+
+### Configuration Search Order
+
+1. `--config PATH` argument
+2. `$XDG_CONFIG_HOME/podomation/config.yaml`
+3. `/etc/podomation/config.yaml`
+4. `/usr/share/podomation/config.yaml`
+
+## Modules
+
+### Event Sources (11)
+
+timer, cron, inotify, D-Bus, journal, DNS monitor, certificate monitor, health check, public IP monitor, exec pipe, engine event
+
+### Event Handlers (10)
+
+print, log, email, network (HTTP client), webhook, system, transform, metrics, state store, rate limiter
+
+### Combined (Source + Handler) (15)
+
+HTTP server, GPIO, process, MQTT, container, socket, PostgreSQL, SQLite, FIFO event bus, POSIX message queue, aggregate, AI chat, AI Claude Code, AI OpenCode, chat
+
+See [docs/modules/](docs/modules/) for per-module documentation.
 
 ## Documentation
 
@@ -165,6 +218,7 @@ See the [docs/](docs/) directory for detailed documentation:
 - [DSL Reference](docs/dsl-reference.md) -- POD DSL language specification
 - [Module Development](docs/module-development.md) -- how to write custom modules
 - [Architecture Overview](docs/architecture.md) -- system design and component descriptions
+- [Result Schemas](docs/result-schemas.md) -- handler result property reference
 
 ## License
 
