@@ -19,24 +19,44 @@ static const gchar *handler_events[] = { "execute", "execute_and_capture", NULL 
 static gchar **
 build_argv_from_params(GVariant *params)
 {
-    GPtrArray   *a;
-    const gchar *cmd = NULL;
-    GVariant    *v;
+    GPtrArray *a;
+    gchar     *cmd = NULL;
+    GVariant  *v;
 
-    /* Positional tuple: first arg is the command string */
+    /* Positional tuple: first arg is command, rest are arguments */
     if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
     {
-        if (g_variant_n_children(params) > 0)
+        gsize n = g_variant_n_children(params);
+        gsize i;
+
+        if (n == 0)
+            return NULL;
+
+        v = g_variant_get_child_value(params, 0);
+        if (g_variant_is_of_type(v, G_VARIANT_TYPE_STRING))
+            cmd = g_strdup(g_variant_get_string(v, NULL));
+        g_variant_unref(v);
+
+        if (cmd == NULL)
+            return NULL;
+
+        a = g_ptr_array_new();
+        g_ptr_array_add(a, cmd);
+
+        for (i = 1; i < n; i++)
         {
-            v = g_variant_get_child_value(params, 0);
+            v = g_variant_get_child_value(params, i);
             if (g_variant_is_of_type(v, G_VARIANT_TYPE_STRING))
-                cmd = g_variant_get_string(v, NULL);
+                g_ptr_array_add(a, g_strdup(g_variant_get_string(v, NULL)));
             g_variant_unref(v);
         }
+
+        g_ptr_array_add(a, NULL);
+        return (gchar **)g_ptr_array_free(a, FALSE);
     }
     else if (g_variant_is_of_type(params, G_VARIANT_TYPE_STRING))
     {
-        cmd = g_variant_get_string(params, NULL);
+        cmd = g_strdup(g_variant_get_string(params, NULL));
     }
     else if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
     {
@@ -44,7 +64,7 @@ build_argv_from_params(GVariant *params)
         v = g_variant_lookup_value(params, "command", G_VARIANT_TYPE_STRING);
         if (v != NULL)
         {
-            cmd = g_variant_get_string(v, NULL);
+            cmd = g_strdup(g_variant_get_string(v, NULL));
             g_variant_unref(v);
         }
     }
@@ -53,7 +73,23 @@ build_argv_from_params(GVariant *params)
         return NULL;
 
     a = g_ptr_array_new();
-    g_ptr_array_add(a, g_strdup(cmd));
+    g_ptr_array_add(a, cmd);
+
+    /* Legacy dict: append args array if present */
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        v = g_variant_lookup_value(params, "args", G_VARIANT_TYPE_STRING_ARRAY);
+        if (v != NULL)
+        {
+            gsize        n, i;
+            const gchar **strs = g_variant_get_strv(v, &n);
+            for (i = 0; i < n; i++)
+                g_ptr_array_add(a, g_strdup(strs[i]));
+            g_free(strs);
+            g_variant_unref(v);
+        }
+    }
+
     g_ptr_array_add(a, NULL);
     return (gchar **)g_ptr_array_free(a, FALSE);
 }
