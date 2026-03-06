@@ -68,6 +68,11 @@ The central orchestrator. Owns the configuration, module manager, DSL parser, po
 - Start event sources and run the main loop
 - Handle SIGINT/SIGTERM for graceful shutdown
 - Stop event sources and deactivate modules on shutdown
+- Track pod health and manage error recovery timers
+- Inject application context into dispatch scopes
+- Save/restore persistent state across restarts
+- Emit observability signals (event-dispatched, handler-completed, handler-failed, trace)
+- Hot-reload DSL definitions without process restart
 
 **Key API:**
 ```c
@@ -77,12 +82,23 @@ gboolean   pod_engine_load_modules(engine, &error);
 gboolean   pod_engine_parse_dsl(engine, dsl_text, &error);
 gboolean   pod_engine_start(engine, &error);
 void       pod_engine_stop(engine);
+gboolean   pod_engine_reload_config(engine, &error);
+void       pod_engine_set_context(engine, gvariant_dict);
+GVariant  *pod_engine_get_context(engine);
+gboolean   pod_engine_save_state(engine, &error);
+gboolean   pod_engine_load_state(engine, &error);
 ```
 
 **State machine:**
 ```
 IDLE --> RUNNING --> SHUTTING_DOWN --> STOPPED
 ```
+
+**Signals:** `engine-started`, `engine-stopped`, `pod-created`, `event-dispatched`, `handler-completed`, `handler-failed`, `trace`
+
+**Properties:** `state` (PodEngineState), `pod-count` (guint)
+
+See [Engine Production Features](engine-features.md) for detailed documentation on error recovery, context injection, state persistence, hot reload, and execution tracing.
 
 ### PodConfig
 
@@ -197,11 +213,17 @@ A named automation unit declared in the DSL. Each pod has:
 - A source module reference (the event producer)
 - A constructor name and arguments
 - Zero or more bindings (event-to-handler connections)
+- Health tracking (HEALTHY/DEGRADED/FAILED/RECOVERING state machine)
+- Event dispatch counter
 
 ```c
 PodPod *pod_pod_new(name, source_module_name, constructor_name, constructor_args);
 void    pod_pod_add_binding(pod, binding);
 ```
+
+**Signals:** `health-changed` (PodPodHealth old, PodPodHealth new), `event-received` (gchar *event_name, GVariant *data)
+
+**Properties:** `health` (PodPodHealth, read), `events-dispatched` (guint64, read)
 
 ### PodBinding
 
@@ -290,20 +312,30 @@ The event dispatch path from source to handler:
        v
 3. Engine looks up PodPod that owns this source
        |
-       | Iterates pod's bindings
+       | Check pod health — skip if FAILED
        v
-4. For each PodBinding matching event_name:
+4. Inject application context into result_scope (if set)
+       |
+       | Emit "event-received" on pod, "event-dispatched" on engine
+       v
+5. For each PodBinding matching event_name:
        |
        | Resolves handler module and function name
+       | Start timing (g_get_monotonic_time)
        v
-5. pod_event_handler_handle_event(handler, func_name, event_data, params, &result)
+6. pod_event_handler_handle_event(handler, func_name, event_data, params, &result)
        |
        | Handler processes the event
        v
-6. Handler returns TRUE/FALSE (success/failure)
+7. Record success/failure on pod health tracker
+       |
+       | Emit "handler-completed" or "handler-failed" signal
+       | Emit "trace" signal (if tracing enabled)
+       v
+8. Handler returns TRUE/FALSE (success/failure)
 ```
 
-**Signal connection:** During `pod_engine_start()`, the engine connects to each event source's `"event-fired"` signal. The signal handler inspects the event name, finds matching bindings in the pod, and dispatches to the appropriate handler.
+**Signal connection:** During `pod_engine_start()`, the engine connects to each event source's `"event-fired"` signal and each pod's `"health-changed"` signal. The event handler inspects the event name, finds matching bindings in the pod, and dispatches to the appropriate handler. Recovery timers are managed via the health-changed signal.
 
 ## Config Loading Sequence
 
@@ -417,25 +449,31 @@ The event dispatch path from source to handler:
 2. Transition to SHUTTING_DOWN state
        |
        v
-3. For each PodPod: pod_event_source_stop() on the source module
+3. Save persistent state (if state_persistence_enabled)
        |
        v
 4. Call PodLifecycleHook::on_engine_stop() on all hook modules
        |
        v
-5. pod_module_manager_deactivate_all() (ascending priority = reverse order)
+5. Cancel all recovery timers and disconnect health-changed handlers
        |
        v
-6. g_main_loop_quit() -- unblocks the main loop
+6. For each PodPod: disconnect event-fired, stop event source
        |
        v
-7. Transition to STOPPED state
+7. pod_module_manager_deactivate_all() (ascending priority = reverse order)
        |
        v
-8. Emit "engine-stopped" signal
+8. g_main_loop_quit() -- unblocks the main loop
        |
        v
-9. GObject dispose/finalize cleans up all objects
+9. Transition to STOPPED state
+       |
+       v
+10. Emit "engine-stopped" signal
+       |
+       v
+11. GObject dispose/finalize cleans up all objects
 ```
 
 ## File Layout

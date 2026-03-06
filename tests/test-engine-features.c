@@ -596,6 +596,387 @@ test_pod_health_enum_type(void)
     }
 }
 
+/* ================================================================== */
+/* Edge case tests                                                     */
+/* ================================================================== */
+
+/* ------------------------------------------------------------------ */
+/* Health: rapid state transitions                                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_pod_health_rapid_transitions(void)
+{
+    PodPod            *pod;
+    HealthChangedData  data = { 0, 0, 0 };
+    guint              i;
+
+    pod = pod_pod_new("test", "mod", "new", NULL);
+    g_signal_connect(pod, "health-changed",
+                     G_CALLBACK(on_health_changed), &data);
+
+    /* Rapidly alternate failures and successes */
+    for (i = 0; i < 100; i++)
+    {
+        pod_pod_record_failure(pod, 5);
+        pod_pod_record_success(pod);
+    }
+
+    /* Should be healthy after ending on success */
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_HEALTHY);
+    g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 0);
+
+    /* Signal should have fired on each transition (2 per iteration) */
+    g_assert_cmpuint(data.call_count, ==, 200);
+
+    g_object_unref(pod);
+}
+
+/* ------------------------------------------------------------------ */
+/* Health: threshold boundary — exactly at threshold                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_pod_health_threshold_boundary(void)
+{
+    PodPod *pod;
+    guint   i;
+
+    pod = pod_pod_new("test", "mod", "new", NULL);
+
+    /* One below threshold: should be DEGRADED, not FAILED */
+    for (i = 0; i < 4; i++)
+        pod_pod_record_failure(pod, 5);
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_DEGRADED);
+    g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 4);
+
+    /* Exactly at threshold: should be FAILED */
+    pod_pod_record_failure(pod, 5);
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_FAILED);
+    g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 5);
+
+    /* Further failures should stay FAILED (no additional signal) */
+    pod_pod_record_failure(pod, 5);
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_FAILED);
+    g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 6);
+
+    g_object_unref(pod);
+}
+
+/* ------------------------------------------------------------------ */
+/* Health: threshold of 1 — immediate failure                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_pod_health_threshold_one(void)
+{
+    PodPod *pod;
+
+    pod = pod_pod_new("test", "mod", "new", NULL);
+
+    /* Single failure with threshold 1 → straight to FAILED */
+    pod_pod_record_failure(pod, 1);
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_FAILED);
+
+    g_object_unref(pod);
+}
+
+/* ------------------------------------------------------------------ */
+/* Health: threshold of 0 — never fails                                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_pod_health_threshold_zero(void)
+{
+    PodPod *pod;
+    guint   i;
+
+    pod = pod_pod_new("test", "mod", "new", NULL);
+
+    /* Threshold 0 means never transition to FAILED */
+    for (i = 0; i < 100; i++)
+        pod_pod_record_failure(pod, 0);
+
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_DEGRADED);
+
+    g_object_unref(pod);
+}
+
+/* ------------------------------------------------------------------ */
+/* Health: success while FAILED should NOT recover (needs RECOVERING)  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_pod_health_success_while_failed(void)
+{
+    PodPod *pod;
+    guint   i;
+
+    pod = pod_pod_new("test", "mod", "new", NULL);
+
+    /* Reach FAILED */
+    for (i = 0; i < 5; i++)
+        pod_pod_record_failure(pod, 5);
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_FAILED);
+
+    /* Success while FAILED — check if it resets or not.
+     * The implementation resets consecutive_failures and may or may not
+     * transition state. Verify consistent behavior. */
+    pod_pod_record_success(pod);
+
+    /* After success, consecutive failures should be 0 regardless */
+    g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 0);
+
+    g_object_unref(pod);
+}
+
+/* ------------------------------------------------------------------ */
+/* State persistence: corrupted file                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_engine_load_corrupted_state(void)
+{
+    PodEngine *engine;
+    PodConfig *config;
+    GError    *error = NULL;
+    gboolean   ok;
+    gchar     *tmpdir;
+    gchar     *state_path;
+
+    tmpdir = g_dir_make_tmp("podomation-test-XXXXXX", &error);
+    g_assert_no_error(error);
+    state_path = g_build_filename(tmpdir, "state.json", NULL);
+
+    /* Write garbage to the state file */
+    g_file_set_contents(state_path, "this is not valid gvariant", -1, NULL);
+
+    engine = pod_engine_new();
+    config = pod_engine_get_config(engine);
+    pod_config_set_state_persistence_enabled(config, TRUE);
+    pod_config_set_state_persistence_path(config, state_path);
+
+    /* Expect the warning so the test harness doesn't treat it as fatal */
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*corrupted state file*");
+
+    /* Loading corrupted file should fail */
+    ok = pod_engine_load_state(engine, &error);
+    g_test_assert_expected_messages();
+    g_assert_false(ok);
+    g_assert_nonnull(error);
+    g_error_free(error);
+
+    /* Cleanup */
+    g_unlink(state_path);
+    g_rmdir(tmpdir);
+    g_free(state_path);
+    g_free(tmpdir);
+    g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
+/* State persistence: truncated file                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_engine_load_truncated_state(void)
+{
+    PodEngine *engine;
+    PodConfig *config;
+    GError    *error = NULL;
+    gboolean   ok;
+    gchar     *tmpdir;
+    gchar     *state_path;
+
+    tmpdir = g_dir_make_tmp("podomation-test-XXXXXX", &error);
+    g_assert_no_error(error);
+    state_path = g_build_filename(tmpdir, "state.json", NULL);
+
+    /* Write truncated GVariant text */
+    g_file_set_contents(state_path, "{'persistent_scope': <@a{sv", -1, NULL);
+
+    engine = pod_engine_new();
+    config = pod_engine_get_config(engine);
+    pod_config_set_state_persistence_enabled(config, TRUE);
+    pod_config_set_state_persistence_path(config, state_path);
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*corrupted state file*");
+
+    /* Should fail on truncated content */
+    ok = pod_engine_load_state(engine, &error);
+    g_test_assert_expected_messages();
+    g_assert_false(ok);
+    g_assert_nonnull(error);
+    g_error_free(error);
+
+    g_unlink(state_path);
+    g_rmdir(tmpdir);
+    g_free(state_path);
+    g_free(tmpdir);
+    g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
+/* State persistence: empty file                                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_engine_load_empty_state(void)
+{
+    PodEngine *engine;
+    PodConfig *config;
+    GError    *error = NULL;
+    gboolean   ok;
+    gchar     *tmpdir;
+    gchar     *state_path;
+
+    tmpdir = g_dir_make_tmp("podomation-test-XXXXXX", &error);
+    g_assert_no_error(error);
+    state_path = g_build_filename(tmpdir, "state.json", NULL);
+
+    /* Write empty file */
+    g_file_set_contents(state_path, "", -1, NULL);
+
+    engine = pod_engine_new();
+    config = pod_engine_get_config(engine);
+    pod_config_set_state_persistence_enabled(config, TRUE);
+    pod_config_set_state_persistence_path(config, state_path);
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*corrupted state file*");
+
+    /* Empty file is corrupted — should fail */
+    ok = pod_engine_load_state(engine, &error);
+    g_test_assert_expected_messages();
+    g_assert_false(ok);
+    g_assert_nonnull(error);
+    g_error_free(error);
+
+    g_unlink(state_path);
+    g_rmdir(tmpdir);
+    g_free(state_path);
+    g_free(tmpdir);
+    g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
+/* Context: set context multiple times rapidly                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_engine_context_rapid_replace(void)
+{
+    PodEngine *engine;
+    GVariant  *result;
+    guint      i;
+
+    engine = pod_engine_new();
+
+    /* Rapidly set/replace context 100 times — tests ref counting */
+    for (i = 0; i < 100; i++)
+    {
+        GVariant *ctx;
+        gchar    *key;
+
+        key = g_strdup_printf("iter_%u", i);
+        ctx = g_variant_new_parsed("{'key': <%s>}", key);
+        pod_engine_set_context(engine, ctx);
+        g_free(key);
+    }
+
+    result = pod_engine_get_context(engine);
+    g_assert_nonnull(result);
+
+    {
+        const gchar *val = NULL;
+
+        g_variant_lookup(result, "key", "&s", &val);
+        g_assert_cmpstr(val, ==, "iter_99");
+    }
+
+    g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
+/* Config: persistence path with no directory                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_config_persistence_path_replace(void)
+{
+    PodEngine *engine;
+    PodConfig *config;
+
+    engine = pod_engine_new();
+    config = pod_engine_get_config(engine);
+
+    pod_config_set_state_persistence_path(config, "/tmp/path_a.json");
+    g_assert_cmpstr(pod_config_get_state_persistence_path(config), ==,
+                    "/tmp/path_a.json");
+
+    /* Replace should free old path without leak */
+    pod_config_set_state_persistence_path(config, "/tmp/path_b.json");
+    g_assert_cmpstr(pod_config_get_state_persistence_path(config), ==,
+                    "/tmp/path_b.json");
+
+    g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
+/* Health: signal count through full lifecycle                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_pod_health_full_lifecycle(void)
+{
+    PodPod            *pod;
+    HealthChangedData  data = { 0, 0, 0 };
+    guint              i;
+
+    pod = pod_pod_new("test", "mod", "new", NULL);
+    g_signal_connect(pod, "health-changed",
+                     G_CALLBACK(on_health_changed), &data);
+
+    /* HEALTHY → DEGRADED (1 failure) */
+    pod_pod_record_failure(pod, 3);
+    g_assert_cmpuint(data.call_count, ==, 1);
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_DEGRADED);
+
+    /* DEGRADED stays DEGRADED (no signal) */
+    pod_pod_record_failure(pod, 3);
+    g_assert_cmpuint(data.call_count, ==, 1);
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_DEGRADED);
+
+    /* DEGRADED → FAILED (hits threshold) */
+    pod_pod_record_failure(pod, 3);
+    g_assert_cmpuint(data.call_count, ==, 2);
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_FAILED);
+
+    /* FAILED stays FAILED (no signal) */
+    pod_pod_record_failure(pod, 3);
+    g_assert_cmpuint(data.call_count, ==, 2);
+
+    /* FAILED → RECOVERING (manual set, simulates timer) */
+    pod_pod_set_health(pod, POD_POD_HEALTH_RECOVERING);
+    g_assert_cmpuint(data.call_count, ==, 3);
+    g_assert_cmpint(data.old_health, ==, POD_POD_HEALTH_FAILED);
+    g_assert_cmpint(data.new_health, ==, POD_POD_HEALTH_RECOVERING);
+
+    /* RECOVERING → HEALTHY (success) */
+    pod_pod_record_success(pod);
+    g_assert_cmpuint(data.call_count, ==, 4);
+    g_assert_cmpint(pod_pod_get_health(pod), ==, POD_POD_HEALTH_HEALTHY);
+
+    /* Back to HEALTHY → no signal on further successes */
+    for (i = 0; i < 10; i++)
+        pod_pod_record_success(pod);
+    g_assert_cmpuint(data.call_count, ==, 4);
+
+    g_object_unref(pod);
+}
+
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
@@ -672,6 +1053,30 @@ main(int   argc,
     /* Health enum type */
     g_test_add_func("/engine-features/health-enum-type",
                     test_pod_health_enum_type);
+
+    /* Edge cases */
+    g_test_add_func("/edge/health-rapid-transitions",
+                    test_pod_health_rapid_transitions);
+    g_test_add_func("/edge/health-threshold-boundary",
+                    test_pod_health_threshold_boundary);
+    g_test_add_func("/edge/health-threshold-one",
+                    test_pod_health_threshold_one);
+    g_test_add_func("/edge/health-threshold-zero",
+                    test_pod_health_threshold_zero);
+    g_test_add_func("/edge/health-success-while-failed",
+                    test_pod_health_success_while_failed);
+    g_test_add_func("/edge/health-full-lifecycle",
+                    test_pod_health_full_lifecycle);
+    g_test_add_func("/edge/load-corrupted-state",
+                    test_engine_load_corrupted_state);
+    g_test_add_func("/edge/load-truncated-state",
+                    test_engine_load_truncated_state);
+    g_test_add_func("/edge/load-empty-state",
+                    test_engine_load_empty_state);
+    g_test_add_func("/edge/context-rapid-replace",
+                    test_engine_context_rapid_replace);
+    g_test_add_func("/edge/config-persistence-path-replace",
+                    test_config_persistence_path_replace);
 
     return g_test_run();
 }

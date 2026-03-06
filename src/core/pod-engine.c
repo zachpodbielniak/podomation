@@ -2092,7 +2092,18 @@ pod_engine_dispose(GObject *object)
     /* Clear application context */
     g_clear_pointer(&self->app_context, g_variant_unref);
 
-    /* Clear recovery timers */
+    /* Cancel and clear recovery timers — must remove GSource IDs
+     * before unreffing the table to prevent timer callbacks from
+     * firing on already-disposed pods/engine. */
+    {
+        GHashTableIter timer_iter;
+        gpointer       timer_key;
+        gpointer       timer_val;
+
+        g_hash_table_iter_init(&timer_iter, self->recovery_timers);
+        while (g_hash_table_iter_next(&timer_iter, &timer_key, &timer_val))
+            g_source_remove(GPOINTER_TO_UINT(timer_val));
+    }
     g_clear_pointer(&self->recovery_timers, g_hash_table_unref);
 
     G_OBJECT_CLASS(pod_engine_parent_class)->dispose(object);
@@ -3272,6 +3283,19 @@ pod_engine_stop(PodEngine *self)
      */
     pod_engine_call_lifecycle_hooks_stop(self);
 
+    /* Cancel recovery timers before stopping sources — prevents timer
+     * callbacks from firing during or after shutdown. */
+    {
+        GHashTableIter timer_iter;
+        gpointer       timer_key;
+        gpointer       timer_val;
+
+        g_hash_table_iter_init(&timer_iter, self->recovery_timers);
+        while (g_hash_table_iter_next(&timer_iter, &timer_key, &timer_val))
+            g_source_remove(GPOINTER_TO_UINT(timer_val));
+        g_hash_table_remove_all(self->recovery_timers);
+    }
+
     /* Stop all event sources and disconnect signals */
     for (i = 0; i < self->pods->len; i++)
     {
@@ -3279,6 +3303,12 @@ pod_engine_stop(PodEngine *self)
         PodModule *source;
 
         pod = g_ptr_array_index(self->pods, i);
+
+        /* Disconnect health-changed handler */
+        g_signal_handlers_disconnect_by_func(pod,
+                                              on_pod_health_changed,
+                                              self);
+
         source = pod_pod_get_source(pod);
 
         if (source == NULL)
@@ -3365,13 +3395,19 @@ pod_engine_reload_config(PodEngine  *self,
 
         g_message("pod-engine: hot-reloading DSL definitions");
 
-        /* 1. Stop all event sources and disconnect signals */
+        /* 1. Stop all event sources and disconnect ALL signals */
         for (j = 0; j < self->pods->len; j++)
         {
             PodPod    *pod;
             PodModule *src;
 
             pod = g_ptr_array_index(self->pods, j);
+
+            /* Disconnect health-changed handler before clearing pod */
+            g_signal_handlers_disconnect_by_func(pod,
+                                                  on_pod_health_changed,
+                                                  self);
+
             src = pod_pod_get_source(pod);
 
             if (src == NULL || !POD_IS_EVENT_SOURCE(src))
@@ -3381,6 +3417,22 @@ pod_engine_reload_config(PodEngine  *self,
                                                   on_event_fired_cb,
                                                   self);
             pod_event_source_stop(POD_EVENT_SOURCE(src));
+        }
+
+        /* Cancel all recovery timers before clearing pods —
+         * prevents timer callbacks from accessing freed PodPod objects */
+        {
+            GHashTableIter timer_iter;
+            gpointer       timer_key;
+            gpointer       timer_val;
+
+            g_hash_table_iter_init(&timer_iter, self->recovery_timers);
+            while (g_hash_table_iter_next(&timer_iter, &timer_key,
+                                           &timer_val))
+            {
+                g_source_remove(GPOINTER_TO_UINT(timer_val));
+            }
+            g_hash_table_remove_all(self->recovery_timers);
         }
 
         /* 2. Clear old pods and instances */
@@ -3673,14 +3725,19 @@ pod_engine_load_state(PodEngine  *self,
     if (!g_file_get_contents(path, &contents, &length, error))
         return FALSE;
 
-    /* Parse the JSON and restore persistent_scope.
-     * We use a minimal approach: parse with GVariant. */
+    /* Parse the GVariant text and restore persistent_scope. */
     {
         GVariant *root;
 
         root = g_variant_parse(G_VARIANT_TYPE_VARDICT,
                                contents, NULL, NULL, error);
-        if (root != NULL)
+        if (root == NULL)
+        {
+            g_warning("pod-engine: corrupted state file at '%s'", path);
+            g_free(contents);
+            return FALSE;
+        }
+
         {
             GVariant *scope_dict;
 
@@ -3693,7 +3750,8 @@ pod_engine_load_state(PodEngine  *self,
                 GVariant    *value;
 
                 g_variant_iter_init(&dict_iter, scope_dict);
-                while (g_variant_iter_loop(&dict_iter, "{&sv}", &key, &value))
+                while (g_variant_iter_loop(&dict_iter, "{&sv}", &key,
+                                            &value))
                 {
                     g_hash_table_insert(self->persistent_scope,
                                         g_strdup(key),
@@ -3701,10 +3759,10 @@ pod_engine_load_state(PodEngine  *self,
                 }
                 g_variant_unref(scope_dict);
             }
-
-            g_variant_unref(root);
-            g_debug("pod-engine: state restored from '%s'", path);
         }
+
+        g_variant_unref(root);
+        g_debug("pod-engine: state restored from '%s'", path);
     }
 
     g_free(contents);
