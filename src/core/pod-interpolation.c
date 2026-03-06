@@ -236,6 +236,86 @@ resolve_expression(const gchar *expr,
         }
     }
 
+    /* Check for indexed name syntax: name[N]->prop (e.g. pipe[0]->value)
+     * Also supports negative indices: pipe[-1]->value resolves relative
+     * to __pipe_count in the scope. */
+    {
+        gchar *name_bracket = strchr(name, '[');
+        if (name_bracket != NULL)
+        {
+            gchar *name_close = strchr(name_bracket, ']');
+            if (name_close != NULL)
+            {
+                gchar       *lookup_key;
+                const gchar *idx_str;
+
+                *name_bracket = '\0';
+                *name_close = '\0';
+                idx_str = name_bracket + 1;
+
+                if (*idx_str == '-')
+                {
+                    /* Negative index: resolve via __pipe_count */
+                    gchar    *count_key;
+                    GVariant *count_var;
+                    gint      neg_idx;
+                    gint      abs_idx;
+                    guint     count;
+
+                    neg_idx = atoi(idx_str);  /* e.g. -1 */
+                    count_key = g_strdup_printf("__%s_count", name);
+                    count_var = g_hash_table_lookup(result_scope, count_key);
+                    g_free(count_key);
+
+                    if (count_var == NULL)
+                    {
+                        g_warning("pod-interpolation: negative index '%s[%s]'"
+                                  " used but no pipe count in scope",
+                                  name, idx_str);
+                        g_free(expr_copy);
+                        return g_strdup("");
+                    }
+
+                    count = (guint)g_ascii_strtoull(
+                        g_variant_get_string(count_var, NULL), NULL, 10);
+                    abs_idx = (gint)count + neg_idx;
+
+                    if (abs_idx < 0)
+                    {
+                        g_warning("pod-interpolation: negative index '%s[%s]'"
+                                  " resolves to %d (out of range, count=%u)",
+                                  name, idx_str, abs_idx, count);
+                        g_free(expr_copy);
+                        return g_strdup("");
+                    }
+
+                    lookup_key = g_strdup_printf("%s__%d", name, abs_idx);
+                }
+                else
+                {
+                    /* Positive index: direct lookup */
+                    lookup_key = g_strdup_printf("%s__%s", name, idx_str);
+                }
+
+                variant = g_hash_table_lookup(result_scope, lookup_key);
+                g_free(lookup_key);
+
+                if (variant == NULL)
+                {
+                    g_warning("pod-interpolation: indexed result '%s[%s]' "
+                              "not found in scope",
+                              name, idx_str);
+                    g_free(expr_copy);
+                    return g_strdup("");
+                }
+
+                resolved = extract_property(variant, prop, dict_key);
+                g_free(expr_copy);
+                return resolved != NULL ? resolved : g_strdup("");
+            }
+        }
+    }
+
     /* Look up the result in scope */
     variant = g_hash_table_lookup(result_scope, name);
     if (variant == NULL)
@@ -512,6 +592,91 @@ resolve_expression_strict(const gchar *expr,
             *bracket = '\0';
             dict_key = bracket + 1;
             *close_bracket = '\0';
+        }
+    }
+
+    /* Check for indexed name syntax: name[N]->prop (e.g. pipe[0]->value)
+     * Also supports negative indices: pipe[-1]->value resolves relative
+     * to __pipe_count in the scope. */
+    {
+        gchar *name_bracket = strchr(name, '[');
+        if (name_bracket != NULL)
+        {
+            gchar *name_close = strchr(name_bracket, ']');
+            if (name_close != NULL)
+            {
+                gchar       *lookup_key;
+                const gchar *idx_str;
+
+                *name_bracket = '\0';
+                *name_close = '\0';
+                idx_str = name_bracket + 1;
+
+                if (*idx_str == '-')
+                {
+                    /* Negative index: resolve via __pipe_count */
+                    gchar    *count_key;
+                    GVariant *count_var;
+                    gint      neg_idx;
+                    gint      abs_idx;
+                    guint     count;
+
+                    neg_idx = atoi(idx_str);
+                    count_key = g_strdup_printf("__%s_count", name);
+                    count_var = g_hash_table_lookup(result_scope, count_key);
+                    g_free(count_key);
+
+                    if (count_var == NULL)
+                    {
+                        g_set_error(error, POD_ERROR,
+                                    POD_ERROR_INTERPOLATION_MISSING_RESULT,
+                                    "negative index '%s[%s]' used but no "
+                                    "pipe count in scope", name, idx_str);
+                        g_free(expr_copy);
+                        return NULL;
+                    }
+
+                    count = (guint)g_ascii_strtoull(
+                        g_variant_get_string(count_var, NULL), NULL, 10);
+                    abs_idx = (gint)count + neg_idx;
+
+                    if (abs_idx < 0)
+                    {
+                        g_set_error(error, POD_ERROR,
+                                    POD_ERROR_INTERPOLATION_MISSING_RESULT,
+                                    "negative index '%s[%s]' resolves to "
+                                    "%d (out of range, count=%u)",
+                                    name, idx_str, abs_idx, count);
+                        g_free(expr_copy);
+                        return NULL;
+                    }
+
+                    lookup_key = g_strdup_printf("%s__%d", name, abs_idx);
+                }
+                else
+                {
+                    lookup_key = g_strdup_printf("%s__%s", name, idx_str);
+                }
+
+                variant = g_hash_table_lookup(result_scope, lookup_key);
+
+                if (variant == NULL)
+                {
+                    g_set_error(error, POD_ERROR,
+                                POD_ERROR_INTERPOLATION_MISSING_RESULT,
+                                "indexed result '%s[%s]' not found in scope",
+                                name, idx_str);
+                    g_free(lookup_key);
+                    g_free(expr_copy);
+                    return NULL;
+                }
+
+                resolved = extract_property_strict(variant, lookup_key,
+                                                    prop, dict_key, error);
+                g_free(lookup_key);
+                g_free(expr_copy);
+                return resolved;
+            }
         }
     }
 

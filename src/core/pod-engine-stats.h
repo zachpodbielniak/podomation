@@ -41,6 +41,7 @@ typedef struct _PodEngineStats {
 	guint64 includes_resolved;
 	guint64 config_reloads;
 	guint64 handler_duration_total_us;
+	guint64 pipe_chains_executed;
 	gint64  start_time_us;     /* g_get_monotonic_time() at creation */
 } PodEngineStats;
 

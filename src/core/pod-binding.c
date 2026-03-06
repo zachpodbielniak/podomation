@@ -38,6 +38,7 @@ struct _PodBinding
     PodModule       *handler;         /* weak ref to handler module instance */
     PodDslCondition *guard;           /* NULL if no where clause */
     gboolean         persistent;      /* TRUE if binding is persistent */
+    GPtrArray       *pipe_stages;    /* GPtrArray of PodBinding* (nullable) */
 };
 
 G_DEFINE_FINAL_TYPE(PodBinding, pod_binding, G_TYPE_OBJECT)
@@ -57,6 +58,7 @@ pod_binding_dispose(GObject *object)
     }
 
     g_clear_pointer(&self->handler_args, g_ptr_array_unref);
+    g_clear_pointer(&self->pipe_stages, g_ptr_array_unref);
 
     if (self->guard != NULL)
     {
@@ -102,6 +104,7 @@ pod_binding_init(PodBinding *self)
     self->handler             = NULL;
     self->guard               = NULL;
     self->persistent          = FALSE;
+    self->pipe_stages         = NULL;
 }
 
 /* --- Public API --- */
@@ -247,4 +250,22 @@ pod_binding_get_persistent(PodBinding *self)
 {
     g_return_val_if_fail(POD_IS_BINDING(self), FALSE);
     return self->persistent;
+}
+
+void
+pod_binding_set_pipe_stages(PodBinding *self,
+                            GPtrArray  *stages)
+{
+    g_return_if_fail(POD_IS_BINDING(self));
+
+    g_clear_pointer(&self->pipe_stages, g_ptr_array_unref);
+    if (stages != NULL)
+        self->pipe_stages = g_ptr_array_ref(stages);
+}
+
+GPtrArray *
+pod_binding_get_pipe_stages(PodBinding *self)
+{
+    g_return_val_if_fail(POD_IS_BINDING(self), NULL);
+    return self->pipe_stages;
 }

@@ -28,8 +28,8 @@ include_stmt  = "include" STRING ";"
 pod_decl      = "pod" IDENTIFIER "=" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
 var_decl      = [ "global" ] "var" IDENTIFIER "=" STRING ";"
 res_binding   = "res" [ "persist" ] IDENTIFIER ":=" IDENTIFIER "->" EVENT_NAME
-                [ where_clause ] "=>" handler_ref [ circuit_breaker ] ";"
-binding       = IDENTIFIER "->" EVENT_NAME [ where_clause ] "=>" handler_ref [ circuit_breaker ] ";"
+                [ where_clause ] "=>" handler_ref [ circuit_breaker ] { "|" handler_ref } ";"
+binding       = IDENTIFIER "->" EVENT_NAME [ where_clause ] "=>" handler_ref [ circuit_breaker ] { "|" handler_ref } ";"
 retry_stmt    = IDENTIFIER "->" EVENT_NAME "=>" "retry" "(" NUMBER [ "," "backoff" ":" STRING ] ")"
                 "{" { statement } "}" [ "on_failure" "=>" handler_ref ";" ]
 parallel_stmt = IDENTIFIER "->" EVENT_NAME "=>" "parallel" "{" { statement } "}" ";"
@@ -58,6 +58,7 @@ FUNC_NAME     = IDENTIFIER
 | Result capture | `res name := pod->event => module->handler(args);` | `res r := t->on_tick => network->http_get("url");` |
 | Persistent result | `res persist name := ...` | `res persist sess := startup->on_startup => ...;` |
 | Where clause | `pod->event where result->prop op value => ...` | `t->on_tick where r->code != "200" => ...;` |
+| Pipe chain | `=> handler1() \| handler2("{pipe->x}");` | `=> fetch->get("url") \| log->write("{pipe->body}");` |
 | Circuit breaker | `=> handler() circuit_breaker(...);` | `=> net->fetch("url") circuit_breaker(threshold: 5, reset: "30s");` |
 | Retry block | `=> retry(N, backoff: "strategy") { ... }` | see Retry Block section |
 | Parallel block | `=> parallel { ... };` | see Parallel Block section |
@@ -404,6 +405,9 @@ In strict mode, a reference to an undefined result variable, a missing property,
 - `{varname}` (no `->`) resolves DSL/YAML variables from the scope
 - `{name->property}` resolves result variables captured with `res`
 - `{name->property[key]}` indexes into nested dicts within a result
+- `{pipe->property}` resolves to the previous pipe stage result (in pipe chains)
+- `{pipe[N]->property}` resolves to the Nth pipe stage result (0-indexed)
+- `{pipe[-N]->property}` resolves to the Nth-from-last pipe stage (e.g. `pipe[-1]` = previous)
 - `${VAR_NAME}` resolves environment variables via the process environment
 - A bare `$` not followed by `{` is treated literally
 - In non-strict mode: missing variables, result names, properties, or env vars produce a warning and resolve to empty string
@@ -592,6 +596,92 @@ The `circuit_breaker` modifier protects a binding from cascading failures using 
 ```
 pod checker = timer_event->new(5000);
 checker->on_tick => network->http_get("https://flaky.example.com/data") circuit_breaker(threshold: 5, reset: "30s");
+```
+
+## Pipe Operator
+
+The pipe operator (`|`) chains handler outputs into subsequent handler inputs, creating a data pipeline. Each handler's result becomes available to the next handler via `{pipe->field}` interpolation.
+
+```
+<pod>-><event> => <handler1>(<args>) | <handler2>(<args>) | <handler3>(<args>);
+```
+
+- Handlers execute sequentially left to right
+- Each handler's result is stored as `pipe` in the interpolation scope, overwriting the previous
+- Indexed access is available via `{pipe[N]->field}` where N is the zero-based stage index (0 = primary handler)
+- `{pipe->field}` always resolves to the most recent pipe stage's result
+- `{event->field}` always references the original event data, unaffected by piping
+- Regular result capture (`res name :=`) works with pipes -- captures the primary handler's result
+- If any stage fails, the pipe chain stops and the binding reports failure
+
+### Pipe Scope
+
+| Reference | Resolves To |
+|-----------|-------------|
+| `{pipe->field}` | Previous stage result (same as `pipe[-1]`) |
+| `{pipe[0]->field}` | Primary handler result (stage 0) |
+| `{pipe[1]->field}` | First pipe stage result (stage 1) |
+| `{pipe[N]->field}` | Nth pipe stage result (0-indexed) |
+| `{pipe[-1]->field}` | Previous stage result (same as `pipe`) |
+| `{pipe[-2]->field}` | Two stages back |
+| `{pipe[-N]->field}` | Nth stage from the end |
+| `{event->field}` | Original event data (unchanged) |
+
+### Examples
+
+**Simple two-stage pipe:**
+```
+pod api = http_event->new(8080);
+api->on_post("/webhook") => transform->json_extract("{event->body}") | log->write("{pipe->data}");
+```
+
+**Multi-stage data pipeline:**
+```
+pod fetcher = timer_event->new(60000);
+fetcher->on_tick => network->http_get("https://api.example.com/data")
+    | transform->json_extract("{pipe->message_body}")
+    | db->insert("{pipe->data}", "metrics")
+    | log->write("stored record {pipe->id}");
+```
+
+**Using indexed pipe access:**
+```
+pod monitor = timer_event->new(30000);
+monitor->on_tick => network->http_get("https://example.com/health")
+    | transform->json_extract("{pipe->message_body}")
+    | log->write("raw status: {pipe[0]->status_code}, parsed: {pipe[1]->data}");
+```
+
+**Pipe with result capture:**
+```
+pod webhook = http_event->new(8080);
+res raw := webhook->on_post("/ingest") => transform->json_extract("{event->body}")
+    | db->insert("{pipe->data}", "events")
+    | log->write("ingested from {event->source}: {pipe->id}");
+```
+
+**Pipe with where clause:**
+```
+pod api = http_event->new(8080);
+api->on_post("/hook") where event->source == "github"
+    => transform->json_extract("{event->body}")
+    | webhook->post("https://ci.example.com/trigger");
+```
+
+**Pipe with circuit breaker on primary handler:**
+```
+pod fetcher = timer_event->new(5000);
+fetcher->on_tick => network->http_get("https://flaky.example.com/data")
+    circuit_breaker(threshold: 5, reset: "30s")
+    | transform->json_extract("{pipe->message_body}")
+    | log->write("fetched: {pipe->data}");
+```
+
+**Pipe with persist:**
+```
+pod startup = timer_event->new(0);
+res persist config := startup->on_tick => network->http_get("https://config.example.com/settings")
+    | transform->json_extract("{pipe->message_body}");
 ```
 
 ## Retry Block

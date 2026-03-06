@@ -155,4 +155,25 @@ void pod_binding_set_persistent(PodBinding *self, gboolean persistent);
  */
 gboolean pod_binding_get_persistent(PodBinding *self);
 
+/**
+ * pod_binding_set_pipe_stages:
+ * @self: a #PodBinding
+ * @stages: (nullable) (element-type PodBinding): array of pipe stage bindings
+ *
+ * Sets the pipe chain stages for this binding. Each stage is a #PodBinding
+ * that will be dispatched sequentially after the primary handler, with
+ * results chained via `{pipe->field}` and `{pipe[N]->field}` interpolation.
+ * The binding takes ownership of the array reference.
+ */
+void pod_binding_set_pipe_stages(PodBinding *self, GPtrArray *stages);
+
+/**
+ * pod_binding_get_pipe_stages:
+ * @self: a #PodBinding
+ *
+ * Returns: (transfer none) (element-type PodBinding) (nullable): the pipe
+ *   chain stages, or %NULL if this binding has no pipe chain
+ */
+GPtrArray *pod_binding_get_pipe_stages(PodBinding *self);
+
 G_END_DECLS

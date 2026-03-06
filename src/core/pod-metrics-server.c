@@ -212,6 +212,14 @@ pod_metrics_format_prometheus(const PodEngineStats *stats)
         "%" G_GUINT64_FORMAT "\n",
         stats->handler_duration_total_us);
 
+    g_string_append(buf,
+        "# HELP podomation_pipe_chains_executed_total "
+        "Pipe chains executed.\n"
+        "# TYPE podomation_pipe_chains_executed_total counter\n");
+    g_string_append_printf(buf,
+        "podomation_pipe_chains_executed_total %" G_GUINT64_FORMAT "\n",
+        stats->pipe_chains_executed);
+
     return g_string_free(buf, FALSE);
 }
 

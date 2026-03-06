@@ -929,6 +929,211 @@ dispatch_binding(PodEngine   *self,
                                     g_variant_ref(val));
             }
         }
+
+        /* Execute pipe chain if present */
+        {
+            GPtrArray *pipe_stages;
+
+            pipe_stages = pod_binding_get_pipe_stages(binding);
+            if (pipe_stages != NULL && pipe_stages->len > 0)
+            {
+                GVariant *primary_result = NULL;
+                guint     stage_idx;
+
+                self->stats->pipe_chains_executed++;
+
+                /* Grab the primary handler's result to seed the pipe.
+                 * Use the result_name if set, otherwise fall back to
+                 * the auto-generated __pipe_primary key. */
+                if (result_name != NULL)
+                    primary_result = g_hash_table_lookup(result_scope,
+                                                         result_name);
+
+                /* Seed pipe scope: "pipe" = latest, "pipe__0" = stage 0 */
+                if (primary_result != NULL)
+                {
+                    g_hash_table_insert(result_scope,
+                                        g_strdup("pipe"),
+                                        g_variant_ref(primary_result));
+                    g_hash_table_insert(result_scope,
+                                        g_strdup("pipe__0"),
+                                        g_variant_ref(primary_result));
+                }
+
+                /* Inject pipe count for negative index resolution.
+                 * Count = 1 because the primary handler (stage 0)
+                 * has completed. Updated after each pipe stage. */
+                g_hash_table_insert(result_scope,
+                                    g_strdup("__pipe_count"),
+                                    g_variant_ref_sink(
+                                        g_variant_new_string("1")));
+
+                for (stage_idx = 0;
+                     stage_idx < pipe_stages->len;
+                     stage_idx++)
+                {
+                    PodBinding  *stage_binding;
+                    PodModule   *stage_handler;
+                    const gchar *stage_result_name;
+                    GVariant    *stage_params = NULL;
+                    gboolean     stage_ok;
+
+                    stage_binding = g_ptr_array_index(pipe_stages,
+                                                       stage_idx);
+                    stage_handler = pod_binding_get_handler(stage_binding);
+
+                    if (stage_handler == NULL ||
+                        !POD_IS_EVENT_HANDLER(stage_handler))
+                    {
+                        g_warning("pod-engine: pipe stage %u has no "
+                                  "resolved handler", stage_idx + 1);
+                        ok = FALSE;
+                        break;
+                    }
+
+                    self->stats->handlers_called++;
+
+                    /* Interpolate stage handler args (can use {pipe->x}) */
+                    {
+                        GPtrArray *stage_args;
+
+                        stage_args = pod_binding_get_handler_args(
+                            stage_binding);
+
+                        if (stage_args != NULL && stage_args->len > 0)
+                        {
+                            GVariant **children;
+                            guint      k;
+                            gboolean   interp_ok = TRUE;
+
+                            children = g_new(GVariant *, stage_args->len);
+                            for (k = 0; k < stage_args->len; k++)
+                            {
+                                const gchar *raw;
+                                gchar       *interpolated;
+
+                                raw = g_ptr_array_index(stage_args, k);
+
+                                if (self->config->interpolation_strict)
+                                {
+                                    GError *ie = NULL;
+
+                                    interpolated =
+                                        pod_interpolate_string_strict(
+                                            raw, result_scope, &ie);
+                                    if (interpolated == NULL)
+                                    {
+                                        self->stats->interpolation_errors++;
+                                        g_warning("pod-engine: pipe stage "
+                                                  "%u interpolation failed:"
+                                                  " %s",
+                                                  stage_idx + 1,
+                                                  ie->message);
+                                        g_error_free(ie);
+                                        {
+                                            guint m;
+                                            for (m = 0; m < k; m++)
+                                                g_variant_unref(children[m]);
+                                        }
+                                        g_free(children);
+                                        interp_ok = FALSE;
+                                        break;
+                                    }
+                                    self->stats->interpolations_performed++;
+                                }
+                                else
+                                {
+                                    interpolated =
+                                        pod_interpolate_string(
+                                            raw, result_scope);
+                                    self->stats->interpolations_performed++;
+                                }
+
+                                children[k] =
+                                    g_variant_new_string(interpolated);
+                                g_free(interpolated);
+                            }
+
+                            if (!interp_ok)
+                            {
+                                self->stats->handlers_failed++;
+                                ok = FALSE;
+                                break;
+                            }
+
+                            stage_params = g_variant_new_tuple(
+                                children, stage_args->len);
+                            g_free(children);
+                        }
+                    }
+
+                    stage_result_name =
+                        pod_binding_get_result_name(stage_binding);
+
+                    stage_ok = dispatch_binding_with_timeout(
+                        self,
+                        POD_EVENT_HANDLER(stage_handler),
+                        pod_binding_get_handler_func_name(stage_binding),
+                        event_name,
+                        event_data,
+                        stage_params,
+                        stage_result_name,
+                        result_scope);
+
+                    if (stage_params != NULL)
+                        g_variant_unref(stage_params);
+
+                    if (stage_ok)
+                    {
+                        GVariant *stage_result = NULL;
+
+                        self->stats->handlers_succeeded++;
+
+                        /* Fetch the stage result from scope */
+                        if (stage_result_name != NULL)
+                            stage_result = g_hash_table_lookup(
+                                result_scope, stage_result_name);
+
+                        if (stage_result != NULL)
+                        {
+                            gchar *idx_key;
+                            gchar *count_str;
+
+                            /* Update "pipe" to point to latest result */
+                            g_hash_table_insert(
+                                result_scope,
+                                g_strdup("pipe"),
+                                g_variant_ref(stage_result));
+
+                            /* Store indexed: pipe__N (N = stage_idx + 1
+                             * because stage 0 is the primary handler) */
+                            idx_key = g_strdup_printf(
+                                "pipe__%u", stage_idx + 1);
+                            g_hash_table_insert(
+                                result_scope,
+                                idx_key,
+                                g_variant_ref(stage_result));
+
+                            /* Update __pipe_count for negative indexing */
+                            count_str = g_strdup_printf(
+                                "%u", stage_idx + 2);
+                            g_hash_table_insert(
+                                result_scope,
+                                g_strdup("__pipe_count"),
+                                g_variant_ref_sink(
+                                    g_variant_new_string(count_str)));
+                            g_free(count_str);
+                        }
+                    }
+                    else
+                    {
+                        self->stats->handlers_failed++;
+                        ok = FALSE;
+                        break;
+                    }
+                }
+            }
+        }
     }
     else
     {
@@ -1928,6 +2133,58 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                     if (dsl_b->is_persistent)
                         pod_binding_set_persistent(binding, TRUE);
 
+                    /* Create runtime bindings for pipe stages */
+                    if (dsl_b->pipe_stages != NULL &&
+                        dsl_b->pipe_stages->len > 0)
+                    {
+                        GPtrArray *rt_stages;
+                        guint      p;
+
+                        if (dsl_b->result_name == NULL)
+                        {
+                            gchar *auto_name;
+
+                            auto_name = g_strdup_printf(
+                                "__pipe_primary_s%u", i);
+                            dsl_b->result_name = auto_name;
+                            pod_binding_set_result_name(binding,
+                                                        auto_name);
+                        }
+
+                        rt_stages = g_ptr_array_new_with_free_func(
+                            g_object_unref);
+
+                        for (p = 0; p < dsl_b->pipe_stages->len; p++)
+                        {
+                            PodDslHandlerRef *href;
+                            PodBinding       *stage_b;
+                            gchar            *sname;
+
+                            href = g_ptr_array_index(
+                                dsl_b->pipe_stages, p);
+
+                            sname = g_strdup_printf(
+                                "__pipe_stage_s%u_%u", i, p);
+
+                            stage_b = pod_binding_new(
+                                "__pipe_internal",
+                                href->module_name,
+                                href->handler_name,
+                                href->args);
+                            pod_binding_set_result_name(stage_b, sname);
+                            g_free(sname);
+
+                            pod_pod_add_binding(pod, stage_b);
+                            href->rt_binding = stage_b;
+                            g_ptr_array_add(rt_stages,
+                                            g_object_ref(stage_b));
+                            g_object_unref(stage_b);
+                        }
+
+                        pod_binding_set_pipe_stages(binding, rt_stages);
+                        g_ptr_array_unref(rt_stages);
+                    }
+
                     pod_pod_add_binding(pod, binding);
                     dsl_b->rt_binding = binding;
                     g_object_unref(binding);
@@ -2121,6 +2378,59 @@ pod_engine_parse_dsl(PodEngine   *self,
         /* Propagate persistent flag */
         if (dsl_binding->is_persistent)
             pod_binding_set_persistent(binding, TRUE);
+
+        /* Create runtime bindings for pipe stages */
+        if (dsl_binding->pipe_stages != NULL &&
+            dsl_binding->pipe_stages->len > 0)
+        {
+            GPtrArray *rt_stages;
+            guint      p;
+
+            /* Ensure the primary handler has a result name so its output
+             * is captured into the scope for pipe chaining. */
+            if (dsl_binding->result_name == NULL)
+            {
+                gchar *auto_name;
+
+                auto_name = g_strdup_printf("__pipe_primary_%u", i);
+                dsl_binding->result_name = auto_name;
+                pod_binding_set_result_name(binding, auto_name);
+            }
+
+            rt_stages = g_ptr_array_new_with_free_func(g_object_unref);
+
+            for (p = 0; p < dsl_binding->pipe_stages->len; p++)
+            {
+                PodDslHandlerRef *href;
+                PodBinding       *stage_binding;
+                gchar            *stage_result_name;
+
+                href = g_ptr_array_index(dsl_binding->pipe_stages, p);
+
+                stage_result_name = g_strdup_printf(
+                    "__pipe_stage_%u_%u", i, p);
+
+                stage_binding = pod_binding_new(
+                    "__pipe_internal",
+                    href->module_name,
+                    href->handler_name,
+                    href->args);
+                pod_binding_set_result_name(stage_binding,
+                                            stage_result_name);
+                g_free(stage_result_name);
+
+                /* Add to pod for handler resolution in Step 4b,
+                 * but uses synthetic event name so it won't match
+                 * any real events in flat dispatch. */
+                pod_pod_add_binding(pod, stage_binding);
+                href->rt_binding = stage_binding;
+                g_ptr_array_add(rt_stages, g_object_ref(stage_binding));
+                g_object_unref(stage_binding);
+            }
+
+            pod_binding_set_pipe_stages(binding, rt_stages);
+            g_ptr_array_unref(rt_stages);
+        }
 
         pod_pod_add_binding(pod, binding);
 
@@ -2348,6 +2658,16 @@ pod_engine_parse_dsl(PodEngine   *self,
                 stmt->kind == POD_DSL_STMT_VAR_DECL ||
                 stmt->kind == POD_DSL_STMT_RETRY ||
                 stmt->kind == POD_DSL_STMT_PARALLEL)
+            {
+                needs_stmt_dispatch = TRUE;
+                break;
+            }
+
+            /* Pipe chains also require statement dispatch so the
+             * engine can access pipe_stages on the DSL binding. */
+            if (stmt->kind == POD_DSL_STMT_BINDING &&
+                stmt->binding->pipe_stages != NULL &&
+                stmt->binding->pipe_stages->len > 0)
             {
                 needs_stmt_dispatch = TRUE;
                 break;

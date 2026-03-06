@@ -184,6 +184,22 @@ typedef struct _PodDslPodDecl {
 } PodDslPodDecl;
 
 /**
+ * PodDslHandlerRef:
+ * @module_name: the module that provides the handler
+ * @handler_name: the handler function name within the module
+ * @args: (element-type utf8): argument list passed to the handler
+ *
+ * Represents a single handler invocation in a pipe chain.
+ * Free with pod_dsl_handler_ref_free().
+ */
+typedef struct _PodDslHandlerRef {
+    gchar     *module_name;
+    gchar     *handler_name;
+    GPtrArray *args;         /* GPtrArray of gchar* */
+    gpointer   rt_binding;  /* Runtime PodBinding*, set by engine init */
+} PodDslHandlerRef;
+
+/**
  * PodDslBinding:
  * @pod_name: the pod instance this binding attaches to
  * @event_name: the event name, possibly including a path suffix (e.g. "OnGet-/api/v1")
@@ -192,11 +208,15 @@ typedef struct _PodDslPodDecl {
  * @args: (element-type utf8): argument list passed to the handler
  * @result_name: (nullable): if non-%NULL, the handler's result is captured
  *   under this name for use in string interpolation by later bindings
+ * @pipe_stages: (nullable): pipe chain stages after the primary handler.
+ *   Each element is a #PodDslHandlerRef. %NULL if no pipe operators used.
  *
  * Represents a parsed event binding of the form:
  *   pod_name -> EventName = Module->Handler(arg1, arg2);
  * Or with result capture:
  *   res result_var := pod_name -> EventName = Module->Handler(arg1, arg2);
+ * Or with pipe chain:
+ *   pod_name -> EventName => Handler1(arg1) | Handler2("{pipe->x}");
  *
  * Free with pod_dsl_binding_free().
  */
@@ -212,6 +232,7 @@ struct _PodDslBinding {
     guint            cb_threshold;       /* 0 = no circuit breaker */
     gchar           *cb_reset_interval;  /* duration string like "30s" */
     gpointer         rt_binding;   /* Runtime PodBinding*, set by engine init */
+    GPtrArray       *pipe_stages;  /* GPtrArray of PodDslHandlerRef* (nullable) */
 };
 
 /**
@@ -335,5 +356,13 @@ void pod_dsl_retry_block_free(PodDslRetryBlock *block);
  * Frees a parallel block including its body statements.
  */
 void pod_dsl_parallel_block_free(PodDslParallelBlock *block);
+
+/**
+ * pod_dsl_handler_ref_free:
+ * @ref: (nullable): a #PodDslHandlerRef to free
+ *
+ * Frees a handler reference and its owned strings.
+ */
+void pod_dsl_handler_ref_free(PodDslHandlerRef *ref);
 
 G_END_DECLS

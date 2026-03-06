@@ -85,6 +85,7 @@ token_type_name(PodTokenType type)
     case POD_TOKEN_KEYWORD_ON_FAILURE:     return "'on_failure'";
     case POD_TOKEN_KEYWORD_PARALLEL:       return "'parallel'";
     case POD_TOKEN_KEYWORD_CIRCUIT_BREAKER: return "'circuit_breaker'";
+    case POD_TOKEN_PIPE:                    return "'|'";
     case POD_TOKEN_ERROR:        return "error";
     default:                     return "unknown";
     }
@@ -672,6 +673,85 @@ parse_binding(PodDslParser  *self,
             if (!tok)
                 goto fail;
             pod_token_free(tok);
+        }
+    }
+
+    /* Optional: pipe chain (handler1() | handler2() | ...) */
+    {
+        PodToken *pipe_peek = pod_dsl_lexer_peek_token(self->lexer);
+        while (pipe_peek && pipe_peek->type == POD_TOKEN_PIPE)
+        {
+            PodDslHandlerRef *stage;
+
+            /* Consume '|' */
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(tok);
+
+            /* Parse the next handler ref: module->handler(args) */
+            stage = g_new0(PodDslHandlerRef, 1);
+
+            /* module_name */
+            tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+            if (!tok)
+            {
+                pod_dsl_handler_ref_free(stage);
+                goto fail;
+            }
+            stage->module_name = g_strdup(tok->value);
+            pod_token_free(tok);
+
+            /* -> */
+            tok = parser_expect(self, POD_TOKEN_ARROW, error);
+            if (!tok)
+            {
+                pod_dsl_handler_ref_free(stage);
+                goto fail;
+            }
+            pod_token_free(tok);
+
+            /* handler_name */
+            tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+            if (!tok)
+            {
+                pod_dsl_handler_ref_free(stage);
+                goto fail;
+            }
+            stage->handler_name = g_strdup(tok->value);
+            pod_token_free(tok);
+
+            /* ( */
+            tok = parser_expect(self, POD_TOKEN_LPAREN, error);
+            if (!tok)
+            {
+                pod_dsl_handler_ref_free(stage);
+                goto fail;
+            }
+            pod_token_free(tok);
+
+            /* arg_list */
+            stage->args = parse_arg_list(self, error);
+            if (!stage->args)
+            {
+                pod_dsl_handler_ref_free(stage);
+                goto fail;
+            }
+
+            /* ) */
+            tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+            if (!tok)
+            {
+                pod_dsl_handler_ref_free(stage);
+                goto fail;
+            }
+            pod_token_free(tok);
+
+            if (binding->pipe_stages == NULL)
+                binding->pipe_stages = g_ptr_array_new_with_free_func(
+                    (GDestroyNotify)pod_dsl_handler_ref_free);
+
+            g_ptr_array_add(binding->pipe_stages, stage);
+
+            pipe_peek = pod_dsl_lexer_peek_token(self->lexer);
         }
     }
 
@@ -1881,7 +1961,25 @@ pod_dsl_binding_free(PodDslBinding *binding)
     if (binding->args)
         g_ptr_array_unref(binding->args);
 
+    if (binding->pipe_stages)
+        g_ptr_array_unref(binding->pipe_stages);
+
     g_free(binding);
+}
+
+void
+pod_dsl_handler_ref_free(PodDslHandlerRef *ref)
+{
+    if (ref == NULL)
+        return;
+
+    g_free(ref->module_name);
+    g_free(ref->handler_name);
+
+    if (ref->args)
+        g_ptr_array_unref(ref->args);
+
+    g_free(ref);
 }
 
 /**

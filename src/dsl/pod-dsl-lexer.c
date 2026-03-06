@@ -403,6 +403,9 @@ lexer_produce_token(PodDslLexer *self)
                                  tok_line, tok_column);
         }
         return pod_token_new(POD_TOKEN_COLON, ":", tok_line, tok_column);
+    case '|':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_PIPE, "|", tok_line, tok_column);
     case '{':
         lexer_advance(self);
         return pod_token_new(POD_TOKEN_LBRACE, "{", tok_line, tok_column);
