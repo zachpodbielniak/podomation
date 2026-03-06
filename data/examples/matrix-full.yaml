@@ -1,0 +1,148 @@
+# matrix-full.yaml - Full-featured Matrix bot with all chat module capabilities
+#
+# Demonstrates all 6 source events and 7 handler actions of the enriched
+# chat_event module:
+#
+# Source events:
+#   on_message    - New message in the room
+#   on_mention    - Message that mentions the bot's user ID
+#   on_image      - Image message received
+#   on_reaction   - Emoji reaction received
+#   on_redaction  - Message redacted/deleted
+#   on_edit       - Message edited
+#
+# Handler actions:
+#   send_message(text)                      - Send plain text
+#   send_formatted(room_id, html, mentions) - Send HTML with m.mentions
+#   send_image(room_id, file_path)          - Upload and send an image
+#   send_reaction(event_id, emoji)          - React to a message
+#   redact(room_id, event_id, reason)       - Redact/delete a message
+#   read_history(room_id, limit)            - Fetch recent messages
+#   get_members(room_id)                    - List room members
+#
+# Also demonstrates DLQ and event recording integration.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 10
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # ---------------------------------------------------------------
+  # Core: Monitor a Matrix room
+  # ---------------------------------------------------------------
+  pod room = chat_event->new("!ops-room:matrix.example.com");
+
+  # ---------------------------------------------------------------
+  # on_message: Log all incoming messages
+  # ---------------------------------------------------------------
+  room->on_message => log->write_info("[{room_id}] {sender}: {body}");
+
+  # ---------------------------------------------------------------
+  # on_mention: Respond to mentions with formatted HTML + reaction
+  # ---------------------------------------------------------------
+  room->on_mention => chat_event->send_reaction("{event_id}", "👀");
+  room->on_mention => chat_event->send_formatted(
+    "{room_id}",
+    "Hello <b>{sender}</b>! I'm here to help. Try <code>!help</code> for commands.",
+    "{sender}"
+  );
+
+  # ---------------------------------------------------------------
+  # on_image: Log image messages and acknowledge receipt
+  # ---------------------------------------------------------------
+  room->on_image => log->write_info("Image from {sender}: {body} (type: {msgtype})");
+  room->on_image => chat_event->send_reaction("{event_id}", "📷");
+
+  # ---------------------------------------------------------------
+  # on_reaction: Track reactions for analytics
+  # ---------------------------------------------------------------
+  room->on_reaction => log->write_info("Reaction: {sender} reacted {reaction_key} to {relates_to}");
+
+  # ---------------------------------------------------------------
+  # on_edit: Log edits for audit trail
+  # ---------------------------------------------------------------
+  room->on_edit => log->write_info("Edit: {sender} edited {relates_to}: {body}");
+
+  # ---------------------------------------------------------------
+  # on_redaction: Log redactions for compliance
+  # ---------------------------------------------------------------
+  room->on_redaction => log->write_info("Redaction: {sender} redacted {redacts} (reason: {reason})");
+
+  # ---------------------------------------------------------------
+  # Command handling with pipes and conditionals
+  # ---------------------------------------------------------------
+
+  # !help command
+  res is_help := room->on_message => transform->filter("body", "starts_with", "!help");
+  if is_help->passed == "true" {
+    room->on_message => chat_event->send_formatted(
+      "{room_id}",
+      "<h4>Available Commands</h4><ul><li><code>!help</code> - Show this help</li><li><code>!status</code> - Check service health</li><li><code>!members</code> - List room members</li><li><code>!history</code> - Show recent messages</li></ul>",
+      ""
+    );
+  }
+
+  # !members command
+  res is_members := room->on_message => transform->filter("body", "starts_with", "!members");
+  if is_members->passed == "true" {
+    room->on_message => chat_event->get_members("{room_id}");
+  }
+
+  # !history command
+  res is_history := room->on_message => transform->filter("body", "starts_with", "!history");
+  if is_history->passed == "true" {
+    room->on_message => chat_event->read_history("{room_id}", "20");
+  }
+
+  # ---------------------------------------------------------------
+  # Health check alerts with retry and DLQ fallback
+  # ---------------------------------------------------------------
+  pod api = healthcheck->new("https://api.example.com/health", 60);
+
+  retry 3 backoff exponential {
+    api->on_unhealthy => chat_event->send_formatted(
+      "!ops-room:matrix.example.com",
+      "🚨 <b>Alert:</b> API is <font color=\"red\">DOWN</font> ({consecutive_failures} consecutive failures)",
+      "@oncall:matrix.example.com"
+    );
+  } on_failure {
+    api->on_unhealthy => dlq->store("on_unhealthy", "send_formatted", "{error}", "");
+  }
+
+  api->on_recovered => chat_event->send_formatted(
+    "!ops-room:matrix.example.com",
+    "✅ <b>Resolved:</b> API has <font color=\"green\">recovered</font>",
+    "@oncall:matrix.example.com"
+  );
+
+  # ---------------------------------------------------------------
+  # Moderation: auto-redact messages matching a pattern
+  # ---------------------------------------------------------------
+  res is_spam := room->on_message => transform->filter("body", "contains", "buy now click here");
+  if is_spam->passed == "true" {
+    room->on_message => chat_event->redact("{room_id}", "{event_id}", "Automated spam removal");
+    room->on_message => log->write_warning("Auto-redacted spam from {sender}: {body}");
+  }
+
+modules:
+  chat:
+    enabled: true
+    homeserver: "https://matrix.example.com"
+    access_token: "syt_bot_token_here"
+    user_id: "@bot:matrix.example.com"
+  dlq:
+    enabled: true
+    store_path: "/var/lib/podomation/dlq.jsonl"
+  event_store:
+    enabled: true
+    recording: true
+    store_path: "/var/lib/podomation/events.jsonl"
+  healthcheck:
+    enabled: true
+  transform:
+    enabled: true
+  log:
+    enabled: true

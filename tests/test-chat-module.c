@@ -319,6 +319,292 @@ test_chat_unref(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: new source events are present in supported events             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_supported_events_new(void)
+{
+	PodChatModule *m;
+	const gchar *const *events;
+	gboolean found_on_image = FALSE;
+	gboolean found_on_reaction = FALSE;
+	gboolean found_on_redaction = FALSE;
+	gboolean found_on_edit = FALSE;
+	guint i;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	events = pod_event_source_get_supported_events(
+		POD_EVENT_SOURCE(m));
+	g_assert_nonnull(events);
+
+	for (i = 0; events[i] != NULL; i++)
+	{
+		if (g_strcmp0(events[i], "on_image") == 0)
+			found_on_image = TRUE;
+		else if (g_strcmp0(events[i], "on_reaction") == 0)
+			found_on_reaction = TRUE;
+		else if (g_strcmp0(events[i], "on_redaction") == 0)
+			found_on_redaction = TRUE;
+		else if (g_strcmp0(events[i], "on_edit") == 0)
+			found_on_edit = TRUE;
+	}
+
+	g_assert_true(found_on_image);
+	g_assert_true(found_on_reaction);
+	g_assert_true(found_on_redaction);
+	g_assert_true(found_on_edit);
+
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: new handler events are present in supported handlers          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_supported_handlers_new(void)
+{
+	PodChatModule *m;
+	const gchar *const *handlers;
+	gboolean found_send_formatted = FALSE;
+	gboolean found_send_image = FALSE;
+	gboolean found_redact = FALSE;
+	gboolean found_read_history = FALSE;
+	gboolean found_get_members = FALSE;
+	guint i;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	handlers = pod_event_handler_get_supported_handlers(
+		POD_EVENT_HANDLER(m));
+	g_assert_nonnull(handlers);
+
+	for (i = 0; handlers[i] != NULL; i++)
+	{
+		if (g_strcmp0(handlers[i], "send_formatted") == 0)
+			found_send_formatted = TRUE;
+		else if (g_strcmp0(handlers[i], "send_image") == 0)
+			found_send_image = TRUE;
+		else if (g_strcmp0(handlers[i], "redact") == 0)
+			found_redact = TRUE;
+		else if (g_strcmp0(handlers[i], "read_history") == 0)
+			found_read_history = TRUE;
+		else if (g_strcmp0(handlers[i], "get_members") == 0)
+			found_get_members = TRUE;
+	}
+
+	g_assert_true(found_send_formatted);
+	g_assert_true(found_send_image);
+	g_assert_true(found_redact);
+	g_assert_true(found_read_history);
+	g_assert_true(found_get_members);
+
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handle send_formatted with no config returns FALSE            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_handle_send_formatted_no_config(void)
+{
+	PodChatModule *m;
+	gboolean ret;
+	GVariant *result = NULL;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	g_test_expect_message("Podomation",
+	                      G_LOG_LEVEL_WARNING,
+	                      "*not configured*");
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "send_formatted",
+		NULL, NULL, &result);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handle send_image with no config returns FALSE                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_handle_send_image_no_config(void)
+{
+	PodChatModule *m;
+	gboolean ret;
+	GVariant *result = NULL;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	g_test_expect_message("Podomation",
+	                      G_LOG_LEVEL_WARNING,
+	                      "*not configured*");
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "send_image",
+		NULL, NULL, &result);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handle redact with no config returns FALSE                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_handle_redact_no_config(void)
+{
+	PodChatModule *m;
+	gboolean ret;
+	GVariant *result = NULL;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	g_test_expect_message("Podomation",
+	                      G_LOG_LEVEL_WARNING,
+	                      "*not configured*");
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "redact",
+		NULL, NULL, &result);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handle read_history with no config returns FALSE              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_handle_read_history_no_config(void)
+{
+	PodChatModule *m;
+	gboolean ret;
+	GVariant *result = NULL;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	g_test_expect_message("Podomation",
+	                      G_LOG_LEVEL_WARNING,
+	                      "*not configured*");
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "read_history",
+		NULL, NULL, &result);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handle get_members with no config returns FALSE               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_handle_get_members_no_config(void)
+{
+	PodChatModule *m;
+	gboolean ret;
+	GVariant *result = NULL;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	g_test_expect_message("Podomation",
+	                      G_LOG_LEVEL_WARNING,
+	                      "*not configured*");
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "get_members",
+		NULL, NULL, &result);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handle send_message with no config returns FALSE              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_handle_send_message_no_config(void)
+{
+	PodChatModule *m;
+	gboolean ret;
+	GVariant *result = NULL;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	g_test_expect_message("Podomation",
+	                      G_LOG_LEVEL_WARNING,
+	                      "*not configured*");
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "send_message",
+		NULL, NULL, &result);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handle send_reaction with no config returns FALSE             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_handle_send_reaction_no_config(void)
+{
+	PodChatModule *m;
+	gboolean ret;
+	GVariant *result = NULL;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	g_test_expect_message("Podomation",
+	                      G_LOG_LEVEL_WARNING,
+	                      "*not configured*");
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "send_reaction",
+		NULL, NULL, &result);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handle unknown event returns FALSE                            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_handle_unknown_event(void)
+{
+	PodChatModule *m;
+	gboolean ret;
+	GVariant *result = NULL;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	g_test_expect_message("Podomation",
+	                      G_LOG_LEVEL_WARNING,
+	                      "*not configured*");
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "nonexistent_event",
+		NULL, NULL, &result);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: create_instance returns a valid PodChatModule                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_chat_create_instance(void)
+{
+	PodChatModule *m;
+	PodModule *instance;
+
+	m = pod_chat_module_new("!test:matrix.org");
+	instance = pod_module_create_instance(POD_MODULE(m), NULL, NULL);
+	g_assert_nonnull(instance);
+	g_assert_true(POD_IS_CHAT_MODULE(instance));
+	g_object_unref(instance);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -358,6 +644,28 @@ main(int   argc,
 	                test_chat_multiple_instances);
 	g_test_add_func("/chat/unref",
 	                test_chat_unref);
+	g_test_add_func("/chat/supported-events-new",
+	                test_chat_supported_events_new);
+	g_test_add_func("/chat/supported-handlers-new",
+	                test_chat_supported_handlers_new);
+	g_test_add_func("/chat/handle-send-formatted-no-config",
+	                test_chat_handle_send_formatted_no_config);
+	g_test_add_func("/chat/handle-send-image-no-config",
+	                test_chat_handle_send_image_no_config);
+	g_test_add_func("/chat/handle-redact-no-config",
+	                test_chat_handle_redact_no_config);
+	g_test_add_func("/chat/handle-read-history-no-config",
+	                test_chat_handle_read_history_no_config);
+	g_test_add_func("/chat/handle-get-members-no-config",
+	                test_chat_handle_get_members_no_config);
+	g_test_add_func("/chat/handle-send-message-no-config",
+	                test_chat_handle_send_message_no_config);
+	g_test_add_func("/chat/handle-send-reaction-no-config",
+	                test_chat_handle_send_reaction_no_config);
+	g_test_add_func("/chat/handle-unknown-event",
+	                test_chat_handle_unknown_event);
+	g_test_add_func("/chat/create-instance",
+	                test_chat_create_instance);
 
 	return g_test_run();
 }

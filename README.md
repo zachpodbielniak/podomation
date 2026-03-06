@@ -5,7 +5,7 @@ Podomation is a modular, event-driven automation engine written in C on top of G
 ## Key Features
 
 - **Declarative DSL** -- wire event sources to handlers in a simple `pod name = module->constructor(args);` syntax
-- **36 built-in modules** -- timers, cron, HTTP, inotify, GPIO, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, chat), MQTT, containers, sockets, metrics, and more
+- **38 built-in modules** -- timers, cron, HTTP, inotify, GPIO, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, chat), MQTT, containers, sockets, metrics, dead letter queue, event store, and more
 - **Pipe operator** -- chain handler outputs: `fetch->get("url") | transform->json("{pipe->body}") | log->write("{pipe->result}")`
 - **Conditionals** -- branch on captured results: `if result->status == "200" { ... } else { ... }`
 - **Retry and parallel blocks** -- resilient execution with configurable backoff and fan-out
@@ -78,6 +78,135 @@ pods: |
   } else {
     checker->on_tick => email->send("ops@example.com", "alerts@example.com", "DOWN", "Got {health->status_code}");
   }
+```
+
+### Matrix Chat Bot Example
+
+```yaml
+pods: |
+  # Monitor a Matrix room for messages, mentions, reactions, and edits
+  pod room = chat_event->new("!ops-room:matrix.example.com");
+
+  # Log all incoming messages
+  room->on_message => log->write_info("[{room_id}] {sender}: {body}");
+
+  # Acknowledge mentions with a reaction and respond with formatted HTML
+  room->on_mention => chat_event->send_reaction("{event_id}", "👀");
+  room->on_mention => chat_event->send_formatted(
+    "{room_id}",
+    "I heard you, <b>{sender}</b>! How can I help?",
+    "@fai:matrix.example.com"
+  );
+
+  # Log reactions and edits for audit trail
+  room->on_reaction => log->write_info("Reaction from {sender}: {reaction_key} on {relates_to}");
+  room->on_edit => log->write_info("Edit from {sender}: {body}");
+  room->on_redaction => log->write_info("Redaction by {sender}: {redacts}");
+
+  # Upload an image when a command is received
+  res cmd := room->on_message => transform->filter("body", "starts_with", "!screenshot");
+  if cmd->passed == "true" {
+    room->on_message => chat_event->send_image("{room_id}", "/tmp/screenshot.png");
+  }
+
+  # Read recent history on startup and list members
+  pod startup = timer_event->new_oneshot(1000);
+  startup->on_tick => chat_event->read_history("{room_id}", "10");
+  startup->on_tick => chat_event->get_members("{room_id}");
+
+  # Forward alerts from health checks to the chat room
+  pod api = healthcheck->new("https://api.example.com/health", 60);
+  api->on_unhealthy => chat_event->send_message("Alert: API is DOWN ({consecutive_failures} failures)");
+  api->on_recovered => chat_event->send_message("Resolved: API has recovered");
+
+modules:
+  chat:
+    enabled: true
+    homeserver: "https://matrix.example.com"
+    access_token: "syt_bot_token_here"
+    user_id: "@bot:matrix.example.com"
+```
+
+### Dead Letter Queue Example
+
+Failed events can be captured and replayed later using the `dlq` module:
+
+```yaml
+pods: |
+  pod monitor = timer_event->new(60000);
+
+  # Normal handler with retry and DLQ fallback
+  retry 3 backoff exponential {
+    monitor->on_tick => network->http_get("https://api.example.com/data");
+  } on_failure {
+    # Store the failed event in the dead letter queue
+    monitor->on_tick => dlq->store("{event_name}", "http_get", "{error}", "{params}");
+  }
+
+  # Replay all dead-lettered events on demand via admin command
+  pod admin_trigger = http_event->new(9090);
+  admin_trigger->on_request where result->path == "/dlq/replay" =>
+    dlq->replay();
+
+  # List DLQ contents
+  admin_trigger->on_request where result->path == "/dlq/list" =>
+    dlq->list();
+
+  # Clear the DLQ
+  admin_trigger->on_request where result->path == "/dlq/clear" =>
+    dlq->clear();
+
+modules:
+  dlq:
+    enabled: true
+    store_path: "/var/lib/podomation/dlq.jsonl"
+```
+
+### Event Recording and Replay
+
+The engine can automatically record all events to a JSONL file for debugging and replay:
+
+```yaml
+engine:
+  log_level: info
+
+modules:
+  event_store:
+    enabled: true
+    recording: true
+    store_path: "/var/lib/podomation/events.jsonl"
+```
+
+Replay recorded events from the CLI with optional time range filtering:
+
+```bash
+# Replay all recorded events
+podomation replay --store /var/lib/podomation/events.jsonl
+
+# Replay events from a specific time range
+podomation replay --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z
+
+# Pipe to jq for analysis
+podomation replay --from 2026-03-06 | jq '.event_name' | sort | uniq -c | sort -rn
+```
+
+The event store module can also be used in DSL for programmatic control:
+
+```yaml
+pods: |
+  pod recorder = event_store->new();
+
+  # Start/stop recording via HTTP API
+  pod api = http_event->new(9090);
+  api->on_request where result->path == "/recording/start" =>
+    event_store->start_recording();
+  api->on_request where result->path == "/recording/stop" =>
+    event_store->stop_recording();
+
+  # Replay events and handle them via on_replay source event
+  api->on_request where result->path == "/replay" =>
+    event_store->replay();
+  recorder->on_replay => log->write_info("Replayed: {original_event_name} from {original_source}");
 ```
 
 ## Building from Source
@@ -174,6 +303,7 @@ Commands:
   validate        Validate config and DSL without starting
   list-modules    List available modules
   admin           Send commands to a running engine
+  replay          Replay recorded events from the event store
 
 Options:
   --config PATH         Path to YAML configuration file
@@ -183,6 +313,9 @@ Options:
   -l, --log-level LEVEL Override log level (debug, info, warning, error)
   --generate-config     Print default YAML config to stdout and exit
   --admin-socket PATH   Admin Unix socket path (default: /tmp/podomation-admin.sock)
+  --from TIMESTAMP      Replay events starting from ISO 8601 timestamp
+  --to TIMESTAMP        Replay events up to ISO 8601 timestamp
+  --store PATH          Path to JSONL event store file (overrides config)
   -v, --version         Show version information
   --license             Show license (AGPLv3)
 ```
@@ -204,9 +337,9 @@ timer, cron, inotify, D-Bus, journal, DNS monitor, certificate monitor, health c
 
 print, log, email, network (HTTP client), webhook, system, transform, metrics, state store, rate limiter
 
-### Combined (Source + Handler) (15)
+### Combined (Source + Handler) (17)
 
-HTTP server, GPIO, process, MQTT, container, socket, PostgreSQL, SQLite, FIFO event bus, POSIX message queue, aggregate, AI chat, AI Claude Code, AI OpenCode, chat
+HTTP server, GPIO, process, MQTT, container, socket, PostgreSQL, SQLite, FIFO event bus, POSIX message queue, aggregate, AI chat, AI Claude Code, AI OpenCode, chat, dead letter queue, event store
 
 See [docs/modules/](docs/modules/) for per-module documentation.
 

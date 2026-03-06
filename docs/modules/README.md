@@ -53,7 +53,9 @@ Each module implements one or more roles:
 | [Socket](combined/socket.md) | `socket_event` | `on_connect`, `on_message`, `on_disconnect` | `send` |
 | [Aggregate](combined/aggregate.md) | `aggregate` | `on_flush` | `buffer`, `flush`, `debounce` |
 | [Container](combined/container.md) | `container_event` | `on_start`, `on_stop`, `on_die`, `on_health` | `start`, `stop`, `restart` |
-| [Chat](combined/chat.md) | `chat_event` | `on_message`, `on_mention` | `send_message`, `send_reaction` |
+| [Chat](combined/chat.md) | `chat_event` | `on_message`, `on_mention`, `on_image`, `on_reaction`, `on_redaction`, `on_edit` | `send_message`, `send_formatted`, `send_image`, `send_reaction`, `redact`, `read_history`, `get_members` |
+| [DLQ](combined/dlq.md) | `dlq` | `on_failed_event` | `store`, `replay`, `list`, `clear` |
+| [Event Store](combined/event_store.md) | `event_store` | `on_replay` | `record`, `start_recording`, `stop_recording`, `replay`, `count`, `clear` |
 | [AI Chat](combined/ai_chat.md) | `ai_chat` | `on_response`, `on_chunk`, `on_error` | `complete`, `chat`, `reset` |
 | [AI Claude Code](combined/ai_claude_code.md) | `ai_claude_code` | `on_response`, `on_chunk`, `on_error` | `complete`, `chat`, `reset` |
 | [AI OpenCode](combined/ai_opencode.md) | `ai_opencode` | `on_response`, `on_chunk`, `on_error` | `complete`, `chat`, `reset` |

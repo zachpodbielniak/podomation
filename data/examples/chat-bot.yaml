@@ -5,12 +5,21 @@
 # back via the Matrix client-server API.
 #
 # Source events:
-#   on_message - New message in the room (sender, body, room_id, event_id, msgtype)
-#   on_mention - Message that mentions the bot's user ID
+#   on_message    - New message in the room (sender, body, room_id, event_id, msgtype)
+#   on_mention    - Message that mentions the bot's user ID
+#   on_image      - Image message received
+#   on_reaction   - Emoji reaction received
+#   on_redaction  - Message redacted/deleted
+#   on_edit       - Message edited
 #
 # Handler actions:
-#   send_message(text)              - Send a text message to the configured room
-#   send_reaction(event_id, emoji)  - React to a message with an emoji
+#   send_message(text)                      - Send a text message
+#   send_formatted(room_id, html, mentions) - Send formatted HTML with m.mentions
+#   send_image(room_id, file_path)          - Upload and send an image
+#   send_reaction(event_id, emoji)          - React to a message with an emoji
+#   redact(room_id, event_id, reason)       - Redact/delete a message
+#   read_history(room_id, limit)            - Fetch recent messages
+#   get_members(room_id)                    - List room members
 
 engine:
   log_level: info
@@ -26,8 +35,18 @@ pods: |
   # Log all incoming messages
   room->on_message => log->write_info("[{room_id}] {sender}: {body}");
 
-  # When the bot is mentioned, acknowledge with a reaction
+  # When the bot is mentioned, acknowledge with a reaction and respond
   room->on_mention => chat_event->send_reaction("{event_id}", "👀");
+  room->on_mention => chat_event->send_formatted(
+    "{room_id}",
+    "Hello <b>{sender}</b>! How can I help?",
+    "{sender}"
+  );
+
+  # Log reactions, edits, and redactions for audit trail
+  room->on_reaction => log->write_info("Reaction: {sender} {reaction_key} on {relates_to}");
+  room->on_edit => log->write_info("Edit by {sender}: {body}");
+  room->on_redaction => log->write_info("Redacted by {sender}: {redacts}");
 
   # Forward mentions to a webhook for external processing (e.g. an LLM)
   room->on_mention => webhook->post("https://hooks.example.com/chat-mention");
@@ -40,7 +59,11 @@ pods: |
 
   # Send healthcheck status updates to the chat room
   pod api_health = healthcheck->new("https://api.example.com/health", 60);
-  api_health->on_unhealthy => chat_event->send_message("Alert: API is unhealthy ({consecutive_failures} failures)");
+  api_health->on_unhealthy => chat_event->send_formatted(
+    "!abcdef123456:matrix.example.com",
+    "🚨 <b>Alert:</b> API is DOWN ({consecutive_failures} failures)",
+    "@oncall:matrix.example.com"
+  );
   api_health->on_recovered => chat_event->send_message("Resolved: API has recovered");
 
 modules:
