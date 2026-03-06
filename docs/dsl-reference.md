@@ -684,6 +684,13 @@ res persist config := startup->on_tick => network->http_get("https://config.exam
     | transform->json_extract("{pipe->message_body}");
 ```
 
+**Simple IP monitor with pipeline to stdout:**
+```
+pod ipmon = timer_event->new(60000);
+ipmon->on_tick => network->http_get("https://ifconfig.me")
+    | print->string_line("Public IP: {pipe->message_body}");
+```
+
 ## Retry Block
 
 A retry block wraps one or more statements with automatic retry logic.
