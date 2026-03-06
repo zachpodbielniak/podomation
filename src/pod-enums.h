@@ -108,6 +108,26 @@ GType pod_engine_state_get_type(void);
 #define POD_TYPE_ENGINE_STATE (pod_engine_state_get_type())
 
 /**
+ * PodPodHealth:
+ * @POD_POD_HEALTH_HEALTHY: pod is operating normally
+ * @POD_POD_HEALTH_DEGRADED: pod has encountered failures but is still running
+ * @POD_POD_HEALTH_FAILED: pod has exceeded failure threshold
+ * @POD_POD_HEALTH_RECOVERING: pod is attempting recovery after failure
+ *
+ * Health state of a pod, used for error recovery tracking.
+ */
+typedef enum
+{
+    POD_POD_HEALTH_HEALTHY = 0,
+    POD_POD_HEALTH_DEGRADED,
+    POD_POD_HEALTH_FAILED,
+    POD_POD_HEALTH_RECOVERING
+} PodPodHealth;
+
+GType pod_pod_health_get_type(void);
+#define POD_TYPE_POD_HEALTH (pod_pod_health_get_type())
+
+/**
  * PodLogLevel:
  * @POD_LOG_LEVEL_DEBUG: verbose debug output
  * @POD_LOG_LEVEL_INFO: informational messages

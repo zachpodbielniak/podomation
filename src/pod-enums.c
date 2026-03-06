@@ -104,6 +104,32 @@ pod_engine_state_get_type(void)
 }
 
 /*
+ * GType registration for PodPodHealth.
+ * Registers the enumeration values with the GLib type system for introspection.
+ */
+GType
+pod_pod_health_get_type(void)
+{
+    static GType pod_health_type = 0;
+
+    if (g_once_init_enter(&pod_health_type))
+    {
+        static const GEnumValue values[] = {
+            { POD_POD_HEALTH_HEALTHY, "POD_POD_HEALTH_HEALTHY", "healthy" },
+            { POD_POD_HEALTH_DEGRADED, "POD_POD_HEALTH_DEGRADED", "degraded" },
+            { POD_POD_HEALTH_FAILED, "POD_POD_HEALTH_FAILED", "failed" },
+            { POD_POD_HEALTH_RECOVERING, "POD_POD_HEALTH_RECOVERING", "recovering" },
+            { 0, NULL, NULL }
+        };
+
+        GType type = g_enum_register_static("PodPodHealth", values);
+        g_once_init_leave(&pod_health_type, type);
+    }
+
+    return pod_health_type;
+}
+
+/*
  * GType registration for PodLogLevel.
  * Registers the enumeration values with the GLib type system for introspection.
  */

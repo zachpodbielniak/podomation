@@ -37,6 +37,11 @@ struct _PodPod
     GPtrArray *bindings;            /* GPtrArray of PodBinding* */
     GPtrArray *statements;          /* GPtrArray of PodDslStatement* (nullable) */
     PodModule *source;              /* weak ref to source module instance */
+
+    /* Health tracking */
+    PodPodHealth  health;
+    guint64       events_dispatched;
+    guint         consecutive_failures;
 };
 
 G_DEFINE_FINAL_TYPE(PodPod, pod_pod, G_TYPE_OBJECT)
@@ -45,10 +50,21 @@ enum
 {
     PROP_0,
     PROP_NAME,
+    PROP_HEALTH,
+    PROP_EVENTS_DISPATCHED,
     N_PROPERTIES
 };
 
 static GParamSpec *pod_properties[N_PROPERTIES] = { NULL };
+
+enum
+{
+    SIGNAL_EVENT_RECEIVED,
+    SIGNAL_HEALTH_CHANGED,
+    N_POD_SIGNALS
+};
+
+static guint pod_signals[N_POD_SIGNALS] = { 0 };
 
 /* --- GObject overrides --- */
 
@@ -64,6 +80,12 @@ pod_pod_get_property(GObject    *object,
     {
     case PROP_NAME:
         g_value_set_string(value, self->name);
+        break;
+    case PROP_HEALTH:
+        g_value_set_enum(value, self->health);
+        break;
+    case PROP_EVENTS_DISPATCHED:
+        g_value_set_uint64(value, self->events_dispatched);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -149,8 +171,76 @@ pod_pod_class_init(PodPodClass *klass)
                             G_PARAM_CONSTRUCT_ONLY |
                             G_PARAM_STATIC_STRINGS);
 
+    /**
+     * PodPod:health:
+     *
+     * The current health state of this pod.
+     */
+    pod_properties[PROP_HEALTH] =
+        g_param_spec_enum("health",
+                          "Health",
+                          "The current health state of this pod",
+                          POD_TYPE_POD_HEALTH,
+                          POD_POD_HEALTH_HEALTHY,
+                          G_PARAM_READABLE |
+                          G_PARAM_STATIC_STRINGS);
+
+    /**
+     * PodPod:events-dispatched:
+     *
+     * The number of events dispatched through this pod.
+     */
+    pod_properties[PROP_EVENTS_DISPATCHED] =
+        g_param_spec_uint64("events-dispatched",
+                            "Events Dispatched",
+                            "The number of events dispatched through this pod",
+                            0, G_MAXUINT64, 0,
+                            G_PARAM_READABLE |
+                            G_PARAM_STATIC_STRINGS);
+
     g_object_class_install_properties(object_class, N_PROPERTIES,
                                       pod_properties);
+
+    /**
+     * PodPod::event-received:
+     * @pod: the #PodPod that received the event
+     * @event_name: the name of the event
+     * @event_data: (nullable): the event payload as a #GVariant
+     *
+     * Emitted when an event is dispatched to this pod. Embedders can
+     * connect to this signal to observe pod activity.
+     */
+    pod_signals[SIGNAL_EVENT_RECEIVED] =
+        g_signal_new("event-received",
+                     G_TYPE_FROM_CLASS(klass),
+                     G_SIGNAL_RUN_LAST,
+                     0,
+                     NULL, NULL,
+                     NULL,
+                     G_TYPE_NONE,
+                     2,
+                     G_TYPE_STRING,
+                     G_TYPE_VARIANT);
+
+    /**
+     * PodPod::health-changed:
+     * @pod: the #PodPod whose health changed
+     * @old_health: the previous #PodPodHealth state
+     * @new_health: the new #PodPodHealth state
+     *
+     * Emitted when the pod's health state transitions.
+     */
+    pod_signals[SIGNAL_HEALTH_CHANGED] =
+        g_signal_new("health-changed",
+                     G_TYPE_FROM_CLASS(klass),
+                     G_SIGNAL_RUN_LAST,
+                     0,
+                     NULL, NULL,
+                     NULL,
+                     G_TYPE_NONE,
+                     2,
+                     POD_TYPE_POD_HEALTH,
+                     POD_TYPE_POD_HEALTH);
 }
 
 static void
@@ -163,6 +253,9 @@ pod_pod_init(PodPod *self)
     self->bindings           = g_ptr_array_new_with_free_func(g_object_unref);
     self->statements         = NULL;
     self->source             = NULL;
+    self->health                = POD_POD_HEALTH_HEALTHY;
+    self->events_dispatched     = 0;
+    self->consecutive_failures  = 0;
 }
 
 /* --- Public API --- */
@@ -297,4 +390,87 @@ pod_pod_get_source(PodPod *self)
 {
     g_return_val_if_fail(POD_IS_POD(self), NULL);
     return self->source;
+}
+
+/* --- Health tracking --- */
+
+PodPodHealth
+pod_pod_get_health(PodPod *self)
+{
+    g_return_val_if_fail(POD_IS_POD(self), POD_POD_HEALTH_HEALTHY);
+    return self->health;
+}
+
+void
+pod_pod_set_health(PodPod       *self,
+                   PodPodHealth  health)
+{
+    PodPodHealth old_health;
+
+    g_return_if_fail(POD_IS_POD(self));
+
+    old_health = self->health;
+    if (old_health == health)
+        return;
+
+    self->health = health;
+    g_object_notify_by_pspec(G_OBJECT(self), pod_properties[PROP_HEALTH]);
+    g_signal_emit(self, pod_signals[SIGNAL_HEALTH_CHANGED], 0,
+                  old_health, health);
+}
+
+guint64
+pod_pod_get_events_dispatched(PodPod *self)
+{
+    g_return_val_if_fail(POD_IS_POD(self), 0);
+    return self->events_dispatched;
+}
+
+void
+pod_pod_increment_events_dispatched(PodPod *self)
+{
+    g_return_if_fail(POD_IS_POD(self));
+    self->events_dispatched++;
+}
+
+guint
+pod_pod_get_consecutive_failures(PodPod *self)
+{
+    g_return_val_if_fail(POD_IS_POD(self), 0);
+    return self->consecutive_failures;
+}
+
+void
+pod_pod_record_success(PodPod *self)
+{
+    g_return_if_fail(POD_IS_POD(self));
+
+    self->consecutive_failures = 0;
+
+    if (self->health == POD_POD_HEALTH_DEGRADED ||
+        self->health == POD_POD_HEALTH_RECOVERING)
+    {
+        pod_pod_set_health(self, POD_POD_HEALTH_HEALTHY);
+    }
+}
+
+void
+pod_pod_record_failure(PodPod *self,
+                       guint   failure_threshold)
+{
+    g_return_if_fail(POD_IS_POD(self));
+
+    self->consecutive_failures++;
+
+    if (failure_threshold > 0 &&
+        self->consecutive_failures >= failure_threshold)
+    {
+        if (self->health != POD_POD_HEALTH_FAILED)
+            pod_pod_set_health(self, POD_POD_HEALTH_FAILED);
+    }
+    else if (self->consecutive_failures > 0 &&
+             self->health == POD_POD_HEALTH_HEALTHY)
+    {
+        pod_pod_set_health(self, POD_POD_HEALTH_DEGRADED);
+    }
 }

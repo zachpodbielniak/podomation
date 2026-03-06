@@ -87,6 +87,12 @@ struct _PodEngine
 
     /* Event store (recording) */
     FILE             *event_store_fp;    /* JSONL file for event recording */
+
+    /* Context injection */
+    GVariant         *app_context;       /* application context dict (nullable) */
+
+    /* Error recovery */
+    GHashTable       *recovery_timers;   /* PodPod* -> guint (GSource ID) */
 };
 
 G_DEFINE_FINAL_TYPE(PodEngine, pod_engine, G_TYPE_OBJECT)
@@ -95,6 +101,7 @@ enum
 {
     PROP_0,
     PROP_STATE,
+    PROP_POD_COUNT,
     N_PROPERTIES
 };
 
@@ -105,6 +112,10 @@ enum
     SIGNAL_POD_CREATED,
     SIGNAL_ENGINE_STARTED,
     SIGNAL_ENGINE_STOPPED,
+    SIGNAL_EVENT_DISPATCHED,
+    SIGNAL_HANDLER_COMPLETED,
+    SIGNAL_HANDLER_FAILED,
+    SIGNAL_TRACE,
     N_SIGNALS
 };
 
@@ -1218,6 +1229,14 @@ dispatch_statements(PodEngine      *self,
                 if (pod == NULL)
                     continue;
 
+                /* Skip pods in FAILED state */
+                if (pod_pod_get_health(pod) == POD_POD_HEALTH_FAILED)
+                {
+                    g_debug("pod-engine: skipping pod '%s' (FAILED state)",
+                            dsl_b->pod_name);
+                    continue;
+                }
+
                 /* Skip bindings for pods that don't own the firing source */
                 pod_source = pod_pod_get_source(pod);
                 if (pod_source == NULL ||
@@ -1234,12 +1253,43 @@ dispatch_statements(PodEngine      *self,
                     continue;
                 }
 
-                if (!dispatch_binding(self,
-                                      POD_BINDING(dsl_b->rt_binding),
-                                      event_name, event_data,
-                                      result_scope))
                 {
-                    return FALSE;
+                    gint64   start_us;
+                    gint64   duration_us;
+                    gboolean ok;
+
+                    start_us = g_get_monotonic_time();
+                    ok = dispatch_binding(self,
+                                          POD_BINDING(dsl_b->rt_binding),
+                                          event_name, event_data,
+                                          result_scope);
+                    duration_us = g_get_monotonic_time() - start_us;
+
+                    /* Emit handler signals and track pod health */
+                    if (ok)
+                    {
+                        g_signal_emit(self,
+                            engine_signals[SIGNAL_HANDLER_COMPLETED], 0,
+                            dsl_b->pod_name,
+                            dsl_b->handler_name,
+                            duration_us);
+                        pod_pod_record_success(pod);
+                    }
+                    else
+                    {
+                        g_signal_emit(self,
+                            engine_signals[SIGNAL_HANDLER_FAILED], 0,
+                            dsl_b->pod_name,
+                            dsl_b->handler_name,
+                            "handler dispatch failed");
+                        pod_pod_record_failure(pod,
+                            self->config->pod_failure_threshold);
+                    }
+
+                    self->stats->handler_duration_total_us += duration_us;
+
+                    if (!ok)
+                        return FALSE;
                 }
             }
             break;
@@ -1540,6 +1590,91 @@ inject_variables(GHashTable  *scope,
     }
 }
 
+/* Forward declaration */
+static gboolean on_pod_recovery_timeout(gpointer user_data);
+
+/**
+ * on_pod_health_changed:
+ *
+ * Signal handler connected to each PodPod's "health-changed" signal.
+ * When a pod transitions to FAILED, installs a recovery timer.
+ */
+static void
+on_pod_health_changed(PodPod       *pod,
+                      PodPodHealth  old_health,
+                      PodPodHealth  new_health,
+                      gpointer      user_data)
+{
+    PodEngine *self = POD_ENGINE(user_data);
+    guint      interval;
+
+    (void)old_health;
+
+    if (new_health == POD_POD_HEALTH_FAILED)
+    {
+        interval = self->config->pod_recovery_interval_seconds;
+        if (interval > 0)
+        {
+            guint timer_id;
+
+            /* Remove any existing recovery timer for this pod */
+            if (g_hash_table_contains(self->recovery_timers, pod))
+            {
+                guint old_id;
+
+                old_id = GPOINTER_TO_UINT(
+                    g_hash_table_lookup(self->recovery_timers, pod));
+                g_source_remove(old_id);
+            }
+
+            timer_id = g_timeout_add_seconds(interval,
+                                              on_pod_recovery_timeout,
+                                              pod);
+            g_hash_table_insert(self->recovery_timers, pod,
+                                GUINT_TO_POINTER(timer_id));
+
+            g_message("pod-engine: pod '%s' FAILED — recovery in %us",
+                      pod_pod_get_name(pod), interval);
+        }
+    }
+    else if (new_health == POD_POD_HEALTH_HEALTHY)
+    {
+        /* Remove recovery timer if pod recovered */
+        if (g_hash_table_contains(self->recovery_timers, pod))
+        {
+            guint old_id;
+
+            old_id = GPOINTER_TO_UINT(
+                g_hash_table_lookup(self->recovery_timers, pod));
+            g_source_remove(old_id);
+            g_hash_table_remove(self->recovery_timers, pod);
+        }
+    }
+}
+
+/**
+ * on_pod_recovery_timeout:
+ *
+ * Timer callback that fires after a pod has been in FAILED state for
+ * the configured recovery interval. Transitions the pod to RECOVERING,
+ * which allows it to process events again. A successful dispatch will
+ * then move it to HEALTHY; another failure moves it back to FAILED.
+ */
+static gboolean
+on_pod_recovery_timeout(gpointer user_data)
+{
+    PodPod *pod = POD_POD(user_data);
+
+    if (pod_pod_get_health(pod) == POD_POD_HEALTH_FAILED)
+    {
+        g_message("pod-engine: attempting recovery for pod '%s'",
+                  pod_pod_get_name(pod));
+        pod_pod_set_health(pod, POD_POD_HEALTH_RECOVERING);
+    }
+
+    return G_SOURCE_REMOVE;
+}
+
 /**
  * on_event_fired_cb:
  *
@@ -1608,6 +1743,11 @@ on_event_fired_cb(PodEventSource *source,
             }
         }
 
+        /* Inject application context if set */
+        if (self->app_context != NULL)
+            g_hash_table_insert(result_scope, g_strdup("context"),
+                                g_variant_ref(self->app_context));
+
         /* Inject variables (YAML + DSL) before event data so that
          * event data can shadow variable names if they collide. */
         inject_variables(result_scope, self->config, self->var_decls,
@@ -1631,6 +1771,7 @@ on_event_fired_cb(PodEventSource *source,
         PodPod     *pod;
         PodModule  *pod_source;
         GHashTable *result_scope;
+        const gchar *pod_name;
 
         pod = g_ptr_array_index(self->pods, i);
         pod_source = pod_pod_get_source(pod);
@@ -1641,6 +1782,23 @@ on_event_fired_cb(PodEventSource *source,
         {
             continue;
         }
+
+        pod_name = pod_pod_get_name(pod);
+
+        /* Skip pods in FAILED state (error recovery) */
+        if (pod_pod_get_health(pod) == POD_POD_HEALTH_FAILED)
+        {
+            g_debug("pod-engine: skipping pod '%s' (FAILED state)",
+                    pod_name);
+            continue;
+        }
+
+        /* Emit event-received on the pod and event-dispatched on engine */
+        pod_pod_increment_events_dispatched(pod);
+        g_signal_emit(pod, g_signal_lookup("event-received", POD_TYPE_POD),
+                      0, event_name, event_data);
+        g_signal_emit(self, engine_signals[SIGNAL_EVENT_DISPATCHED], 0,
+                      pod_name, event_name, event_data);
 
         /* Create per-pod result scope for this event dispatch */
         result_scope = g_hash_table_new_full(g_str_hash, g_str_equal,
@@ -1662,9 +1820,14 @@ on_event_fired_cb(PodEventSource *source,
             }
         }
 
+        /* Inject application context if set */
+        if (self->app_context != NULL)
+            g_hash_table_insert(result_scope, g_strdup("context"),
+                                g_variant_ref(self->app_context));
+
         /* Inject variables with pod-scoped overrides */
         inject_variables(result_scope, self->config, self->var_decls,
-                         pod_pod_get_name(pod));
+                         pod_name);
 
         /* Inject event data so handler args can use {event->field} */
         if (event_data != NULL)
@@ -1677,15 +1840,61 @@ on_event_fired_cb(PodEventSource *source,
 
             for (j = 0; j < bindings->len; j++)
             {
-                PodBinding *binding;
+                PodBinding  *binding;
+                gint64       start_us;
+                gboolean     ok;
+                const gchar *handler_func;
 
                 binding = g_ptr_array_index(bindings, j);
+                handler_func = pod_binding_get_handler_func_name(binding);
+                start_us = g_get_monotonic_time();
 
-                if (!dispatch_binding(self, binding, event_name,
-                                       event_data, result_scope))
+                ok = dispatch_binding(self, binding, event_name,
+                                      event_data, result_scope);
+
+                /* Emit handler signals and track health */
+                if (g_strcmp0(pod_binding_get_event_name(binding),
+                              event_name) == 0)
                 {
-                    break;
+                    gint64 duration_us;
+
+                    duration_us = g_get_monotonic_time() - start_us;
+
+                    if (ok)
+                    {
+                        g_signal_emit(self,
+                                      engine_signals[SIGNAL_HANDLER_COMPLETED],
+                                      0, pod_name, handler_func, duration_us);
+                        pod_pod_record_success(pod);
+                    }
+                    else
+                    {
+                        g_signal_emit(self,
+                                      engine_signals[SIGNAL_HANDLER_FAILED],
+                                      0, pod_name, handler_func,
+                                      "handler dispatch failed");
+                        pod_pod_record_failure(pod,
+                            self->config->pod_failure_threshold);
+                    }
+
+                    /* Emit trace if tracing is enabled */
+                    if (self->config->tracing_enabled)
+                    {
+                        g_autofree gchar *trace = g_strdup_printf(
+                            "{\"pod\":\"%s\",\"event\":\"%s\","
+                            "\"handler\":\"%s\",\"duration_us\":%" G_GINT64_FORMAT ","
+                            "\"success\":%s}",
+                            pod_name, event_name,
+                            handler_func != NULL ? handler_func : "",
+                            duration_us,
+                            ok ? "true" : "false");
+                        g_signal_emit(self, engine_signals[SIGNAL_TRACE],
+                                      0, trace);
+                    }
                 }
+
+                if (!ok)
+                    break;
             }
         }
 
@@ -1788,6 +1997,9 @@ pod_engine_get_property(GObject    *object,
     case PROP_STATE:
         g_value_set_enum(value, self->state);
         break;
+    case PROP_POD_COUNT:
+        g_value_set_uint(value, self->pods != NULL ? self->pods->len : 0);
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
         break;
@@ -1877,6 +2089,12 @@ pod_engine_dispose(GObject *object)
 
     g_clear_pointer(&self->stats, pod_engine_stats_free);
 
+    /* Clear application context */
+    g_clear_pointer(&self->app_context, g_variant_unref);
+
+    /* Clear recovery timers */
+    g_clear_pointer(&self->recovery_timers, g_hash_table_unref);
+
     G_OBJECT_CLASS(pod_engine_parent_class)->dispose(object);
 }
 
@@ -1901,6 +2119,14 @@ pod_engine_class_init(PodEngineClass *klass)
                           "The current engine lifecycle state",
                           POD_TYPE_ENGINE_STATE,
                           POD_ENGINE_STATE_IDLE,
+                          G_PARAM_READABLE |
+                          G_PARAM_STATIC_STRINGS);
+
+    engine_properties[PROP_POD_COUNT] =
+        g_param_spec_uint("pod-count",
+                          "Pod Count",
+                          "The number of pods in the engine",
+                          0, G_MAXUINT, 0,
                           G_PARAM_READABLE |
                           G_PARAM_STATIC_STRINGS);
 
@@ -1958,6 +2184,93 @@ pod_engine_class_init(PodEngineClass *klass)
                      NULL,
                      G_TYPE_NONE,
                      0);
+
+    /**
+     * PodEngine::event-dispatched:
+     * @engine: the #PodEngine
+     * @pod_name: the name of the pod receiving the event
+     * @event_name: the name of the event
+     * @event_data: (nullable): the event payload as a #GVariant
+     *
+     * Emitted when an event is dispatched to a pod. Embedders can
+     * connect to this signal to observe all event traffic.
+     */
+    engine_signals[SIGNAL_EVENT_DISPATCHED] =
+        g_signal_new("event-dispatched",
+                     G_TYPE_FROM_CLASS(klass),
+                     G_SIGNAL_RUN_LAST,
+                     0,
+                     NULL, NULL,
+                     NULL,
+                     G_TYPE_NONE,
+                     3,
+                     G_TYPE_STRING,
+                     G_TYPE_STRING,
+                     G_TYPE_VARIANT);
+
+    /**
+     * PodEngine::handler-completed:
+     * @engine: the #PodEngine
+     * @pod_name: the name of the pod
+     * @handler_name: the handler function name
+     * @duration_us: handler execution duration in microseconds
+     *
+     * Emitted after a handler completes successfully.
+     */
+    engine_signals[SIGNAL_HANDLER_COMPLETED] =
+        g_signal_new("handler-completed",
+                     G_TYPE_FROM_CLASS(klass),
+                     G_SIGNAL_RUN_LAST,
+                     0,
+                     NULL, NULL,
+                     NULL,
+                     G_TYPE_NONE,
+                     3,
+                     G_TYPE_STRING,
+                     G_TYPE_STRING,
+                     G_TYPE_INT64);
+
+    /**
+     * PodEngine::handler-failed:
+     * @engine: the #PodEngine
+     * @pod_name: the name of the pod
+     * @handler_name: the handler function name
+     * @error_message: description of the failure
+     *
+     * Emitted when a handler fails or times out.
+     */
+    engine_signals[SIGNAL_HANDLER_FAILED] =
+        g_signal_new("handler-failed",
+                     G_TYPE_FROM_CLASS(klass),
+                     G_SIGNAL_RUN_LAST,
+                     0,
+                     NULL, NULL,
+                     NULL,
+                     G_TYPE_NONE,
+                     3,
+                     G_TYPE_STRING,
+                     G_TYPE_STRING,
+                     G_TYPE_STRING);
+
+    /**
+     * PodEngine::trace:
+     * @engine: the #PodEngine
+     * @trace_json: a JSON string with trace entry details
+     *
+     * Emitted for each dispatch step when tracing is enabled.
+     * The JSON string contains: timestamp, pod_name, event_name,
+     * handler_name, duration_us, success, and error (if any).
+     */
+    engine_signals[SIGNAL_TRACE] =
+        g_signal_new("trace",
+                     G_TYPE_FROM_CLASS(klass),
+                     G_SIGNAL_RUN_LAST,
+                     0,
+                     NULL, NULL,
+                     NULL,
+                     G_TYPE_NONE,
+                     1,
+                     G_TYPE_STRING);
 }
 
 static void
@@ -1987,6 +2300,9 @@ pod_engine_init(PodEngine *self)
     self->config_monitor      = NULL;
     self->sighup_source_id    = 0;
     self->event_store_fp      = NULL;
+    self->app_context         = NULL;
+    self->recovery_timers     = g_hash_table_new(g_direct_hash,
+                                                  g_direct_equal);
 }
 
 /* --- Public API --- */
@@ -2353,6 +2669,10 @@ pod_engine_parse_dsl(PodEngine   *self,
         g_hash_table_insert(self->pods_by_name,
                             (gchar *)pod_pod_get_name(pod),
                             pod);
+
+        /* Connect health-changed signal for error recovery */
+        g_signal_connect(pod, "health-changed",
+                         G_CALLBACK(on_pod_health_changed), self);
 
         /* Emit the pod-created signal */
         g_signal_emit(self, engine_signals[SIGNAL_POD_CREATED], 0, pod);
@@ -2896,6 +3216,19 @@ pod_engine_start(PodEngine  *self,
         }
     }
 
+    /* Restore state from persistence if enabled */
+    if (self->config->state_persistence_enabled)
+    {
+        GError *state_error = NULL;
+
+        if (!pod_engine_load_state(self, &state_error))
+        {
+            g_warning("pod-engine: failed to restore state: %s",
+                      state_error->message);
+            g_error_free(state_error);
+        }
+    }
+
     /* Emit engine-started */
     g_signal_emit(self, engine_signals[SIGNAL_ENGINE_STARTED], 0);
 
@@ -2918,6 +3251,19 @@ pod_engine_stop(PodEngine *self)
 
     /* Transition to SHUTTING_DOWN */
     pod_engine_set_state(self, POD_ENGINE_STATE_SHUTTING_DOWN);
+
+    /* Save state before shutdown if persistence is enabled */
+    if (self->config != NULL && self->config->state_persistence_enabled)
+    {
+        GError *state_error = NULL;
+
+        if (!pod_engine_save_state(self, &state_error))
+        {
+            g_warning("pod-engine: failed to save state on shutdown: %s",
+                      state_error->message);
+            g_error_free(state_error);
+        }
+    }
 
     /*
      * Call lifecycle hooks BEFORE disconnecting event-fired signals.
@@ -3011,15 +3357,128 @@ pod_engine_reload_config(PodEngine  *self,
     /* Reconfigure all modules with updated config */
     pod_module_manager_configure_all(self->module_manager, config);
 
-    /* Re-parse DSL if present */
+    /* Re-parse DSL if present — full hot reload */
     dsl_text = pod_config_get_pods_dsl(config);
     if (dsl_text != NULL && *dsl_text != '\0')
     {
-        g_debug("pod-engine: re-parsing DSL after reload");
-        /* Note: full DSL re-parse would require stopping/restarting
-         * event sources. For now, just reconfigure modules with
-         * the updated config values. DSL structural changes require
-         * a full restart. */
+        guint  j;
+
+        g_message("pod-engine: hot-reloading DSL definitions");
+
+        /* 1. Stop all event sources and disconnect signals */
+        for (j = 0; j < self->pods->len; j++)
+        {
+            PodPod    *pod;
+            PodModule *src;
+
+            pod = g_ptr_array_index(self->pods, j);
+            src = pod_pod_get_source(pod);
+
+            if (src == NULL || !POD_IS_EVENT_SOURCE(src))
+                continue;
+
+            g_signal_handlers_disconnect_by_func(src,
+                                                  on_event_fired_cb,
+                                                  self);
+            pod_event_source_stop(POD_EVENT_SOURCE(src));
+        }
+
+        /* 2. Clear old pods and instances */
+        g_ptr_array_set_size(self->pods, 0);
+        g_hash_table_remove_all(self->pods_by_name);
+        g_ptr_array_set_size(self->pod_instances, 0);
+
+        /* 3. Clear old statements and bindings */
+        if (self->program_stmts != NULL)
+        {
+            guint s;
+            for (s = 0; s < self->program_stmts->len; s++)
+            {
+                PodDslStatement *stmt;
+
+                stmt = g_ptr_array_index(self->program_stmts, s);
+                if (stmt->kind == POD_DSL_STMT_CONDITIONAL)
+                    pod_dsl_conditional_free(stmt->conditional);
+                else if (stmt->kind == POD_DSL_STMT_RETRY)
+                    pod_dsl_retry_block_free(stmt->retry_block);
+                else if (stmt->kind == POD_DSL_STMT_PARALLEL)
+                    pod_dsl_parallel_block_free(stmt->parallel_block);
+                g_free(stmt);
+            }
+            g_ptr_array_unref(self->program_stmts);
+            self->program_stmts = NULL;
+        }
+        g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
+        g_clear_pointer(&self->var_decls, g_ptr_array_unref);
+        g_hash_table_remove_all(self->circuit_breakers);
+
+        /* 4. Re-parse DSL and create new pods */
+        {
+            GError *dsl_error = NULL;
+
+            if (!pod_engine_parse_dsl(self, dsl_text, &dsl_error))
+            {
+                g_warning("pod-engine: DSL re-parse failed: %s",
+                          dsl_error->message);
+                g_error_free(dsl_error);
+                /* Engine continues running with no pods */
+            }
+        }
+
+        /* 5. Activate and start new pod instances */
+        {
+            GMainContext *ctx;
+
+            ctx = g_main_context_default();
+
+            for (j = 0; j < self->pod_instances->len; j++)
+            {
+                PodModule *inst;
+
+                inst = g_ptr_array_index(self->pod_instances, j);
+                pod_module_configure(inst, config);
+                if (!pod_module_activate(inst))
+                {
+                    g_warning("pod-engine: failed to activate "
+                              "reloaded instance '%s'",
+                              pod_module_get_name(inst));
+                }
+            }
+
+            for (j = 0; j < self->pods->len; j++)
+            {
+                PodPod    *pod;
+                PodModule *src;
+
+                pod = g_ptr_array_index(self->pods, j);
+                src = pod_pod_get_source(pod);
+
+                if (src == NULL || !POD_IS_EVENT_SOURCE(src))
+                    continue;
+
+                {
+                    GError *src_error = NULL;
+
+                    if (!pod_event_source_start(POD_EVENT_SOURCE(src),
+                                                 ctx, &src_error))
+                    {
+                        g_warning("pod-engine: failed to start "
+                                  "reloaded source for pod '%s': %s",
+                                  pod_pod_get_name(pod),
+                                  src_error->message);
+                        g_error_free(src_error);
+                        continue;
+                    }
+                }
+
+                g_signal_connect(src, "event-fired",
+                                 G_CALLBACK(on_event_fired_cb),
+                                 self);
+            }
+        }
+
+        g_message("pod-engine: hot-reload complete — %u pods active",
+                  self->pods->len);
     }
 
     self->stats->config_reloads++;
@@ -3041,4 +3500,213 @@ pod_engine_reset_stats(PodEngine *self)
 {
     g_return_if_fail(POD_IS_ENGINE(self));
     pod_engine_stats_reset(self->stats);
+}
+
+/* --- Context injection --- */
+
+void
+pod_engine_set_context(PodEngine *self,
+                       GVariant  *context)
+{
+    g_return_if_fail(POD_IS_ENGINE(self));
+
+    g_clear_pointer(&self->app_context, g_variant_unref);
+
+    if (context != NULL)
+        self->app_context = g_variant_ref_sink(context);
+}
+
+GVariant *
+pod_engine_get_context(PodEngine *self)
+{
+    g_return_val_if_fail(POD_IS_ENGINE(self), NULL);
+    return self->app_context;
+}
+
+/* --- State persistence --- */
+
+static gboolean
+pod_engine_ensure_state_dir(const gchar *path)
+{
+    g_autofree gchar *dir = g_path_get_dirname(path);
+
+    if (g_mkdir_with_parents(dir, 0755) != 0)
+    {
+        g_warning("pod-engine: cannot create state directory '%s'", dir);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+gboolean
+pod_engine_save_state(PodEngine  *self,
+                      GError    **error)
+{
+    const gchar *path;
+    GString     *json;
+    gboolean     ok;
+
+    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
+
+    if (!self->config->state_persistence_enabled)
+        return TRUE;
+
+    path = self->config->state_persistence_path;
+    if (path == NULL)
+    {
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+                            "State persistence enabled but no path configured");
+        return FALSE;
+    }
+
+    if (!pod_engine_ensure_state_dir(path))
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_CONFIG_IO,
+                    "Cannot create state directory for '%s'", path);
+        return FALSE;
+    }
+
+    /* Build GVariant dict and serialize as GVariant text format,
+     * which g_variant_parse() can read back directly. */
+    {
+        GVariantBuilder scope_builder;
+        GVariantBuilder cb_builder;
+        GVariant       *root;
+
+        g_variant_builder_init(&scope_builder, G_VARIANT_TYPE_VARDICT);
+
+        {
+            GHashTableIter iter;
+            gpointer       key;
+            gpointer       value;
+
+            g_hash_table_iter_init(&iter, self->persistent_scope);
+            while (g_hash_table_iter_next(&iter, &key, &value))
+            {
+                g_variant_builder_add(&scope_builder, "{sv}",
+                                      (const gchar *)key,
+                                      (GVariant *)value);
+            }
+        }
+
+        g_variant_builder_init(&cb_builder, G_VARIANT_TYPE_VARDICT);
+
+        {
+            GHashTableIter iter;
+            gpointer       key;
+            gpointer       value;
+            guint          cb_idx = 0;
+
+            g_hash_table_iter_init(&iter, self->circuit_breakers);
+            while (g_hash_table_iter_next(&iter, &key, &value))
+            {
+                PodCircuitBreakerCtx *cb;
+                gchar                 cb_key[32];
+                GVariant             *cb_val;
+
+                cb = (PodCircuitBreakerCtx *)value;
+                g_snprintf(cb_key, sizeof(cb_key), "cb_%u", cb_idx++);
+                cb_val = g_variant_new("(iu)",
+                                       (gint32)cb->state,
+                                       cb->failure_count);
+                g_variant_builder_add(&cb_builder, "{sv}",
+                                      cb_key, cb_val);
+            }
+        }
+
+        {
+            GVariantBuilder root_builder;
+
+            g_variant_builder_init(&root_builder, G_VARIANT_TYPE_VARDICT);
+            g_variant_builder_add(&root_builder, "{sv}",
+                                  "persistent_scope",
+                                  g_variant_builder_end(&scope_builder));
+            g_variant_builder_add(&root_builder, "{sv}",
+                                  "circuit_breakers",
+                                  g_variant_builder_end(&cb_builder));
+            root = g_variant_builder_end(&root_builder);
+        }
+
+        json = g_string_new(NULL);
+        {
+            gchar *text = g_variant_print(root, TRUE);
+            g_string_assign(json, text);
+            g_free(text);
+        }
+        g_string_append_c(json, '\n');
+
+        g_variant_unref(root);
+    }
+
+    ok = g_file_set_contents(path, json->str, (gssize)json->len, error);
+    g_string_free(json, TRUE);
+
+    if (ok)
+        g_debug("pod-engine: state saved to '%s'", path);
+
+    return ok;
+}
+
+gboolean
+pod_engine_load_state(PodEngine  *self,
+                      GError    **error)
+{
+    const gchar  *path;
+    gchar        *contents;
+    gsize         length;
+
+    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
+
+    if (!self->config->state_persistence_enabled)
+        return TRUE;
+
+    path = self->config->state_persistence_path;
+    if (path == NULL)
+        return TRUE;
+
+    if (!g_file_test(path, G_FILE_TEST_EXISTS))
+    {
+        g_debug("pod-engine: no state file at '%s', starting fresh", path);
+        return TRUE;
+    }
+
+    if (!g_file_get_contents(path, &contents, &length, error))
+        return FALSE;
+
+    /* Parse the JSON and restore persistent_scope.
+     * We use a minimal approach: parse with GVariant. */
+    {
+        GVariant *root;
+
+        root = g_variant_parse(G_VARIANT_TYPE_VARDICT,
+                               contents, NULL, NULL, error);
+        if (root != NULL)
+        {
+            GVariant *scope_dict;
+
+            scope_dict = g_variant_lookup_value(root, "persistent_scope",
+                                                 G_VARIANT_TYPE_VARDICT);
+            if (scope_dict != NULL)
+            {
+                GVariantIter dict_iter;
+                const gchar *key;
+                GVariant    *value;
+
+                g_variant_iter_init(&dict_iter, scope_dict);
+                while (g_variant_iter_loop(&dict_iter, "{&sv}", &key, &value))
+                {
+                    g_hash_table_insert(self->persistent_scope,
+                                        g_strdup(key),
+                                        g_variant_ref(value));
+                }
+                g_variant_unref(scope_dict);
+            }
+
+            g_variant_unref(root);
+            g_debug("pod-engine: state restored from '%s'", path);
+        }
+    }
+
+    g_free(contents);
+    return TRUE;
 }

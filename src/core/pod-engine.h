@@ -212,4 +212,58 @@ const PodEngineStats *pod_engine_get_stats(PodEngine *self);
  */
 void pod_engine_reset_stats(PodEngine *self);
 
+/* --- Context injection --- */
+
+/**
+ * pod_engine_set_context:
+ * @self: a #PodEngine
+ * @context: (nullable): a #GVariant dictionary to inject as application
+ *   context, or %NULL to clear
+ *
+ * Sets the application context that is injected into every event dispatch
+ * scope as the "context" variable. Handlers can reference context values
+ * via `{context->key}` in their arguments.
+ *
+ * The engine takes a reference on @context.
+ */
+void pod_engine_set_context(PodEngine *self,
+                            GVariant  *context);
+
+/**
+ * pod_engine_get_context:
+ * @self: a #PodEngine
+ *
+ * Returns: (transfer none) (nullable): the current application context,
+ *   or %NULL if not set
+ */
+GVariant *pod_engine_get_context(PodEngine *self);
+
+/* --- State persistence --- */
+
+/**
+ * pod_engine_save_state:
+ * @self: a #PodEngine
+ * @error: return location for a #GError, or %NULL
+ *
+ * Saves the engine's runtime state (persistent scope, circuit breaker
+ * states) to the configured state file.
+ *
+ * Returns: %TRUE on success, %FALSE on error
+ */
+gboolean pod_engine_save_state(PodEngine  *self,
+                               GError    **error);
+
+/**
+ * pod_engine_load_state:
+ * @self: a #PodEngine
+ * @error: return location for a #GError, or %NULL
+ *
+ * Restores the engine's runtime state from the configured state file.
+ * Should be called after pods are created but before the engine starts.
+ *
+ * Returns: %TRUE on success, %FALSE on error
+ */
+gboolean pod_engine_load_state(PodEngine  *self,
+                               GError    **error);
+
 G_END_DECLS

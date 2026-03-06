@@ -80,6 +80,17 @@ struct _PodConfig
 	gboolean          secrets_enabled;          /* enable secrets management (default: FALSE) */
 	gchar            *secrets_provider;         /* provider: "env", "pass", "keyring", "vault" (default: "env") */
 
+	/* Execution tracing */
+	gboolean          tracing_enabled;          /* emit trace signals on dispatch (default: FALSE) */
+
+	/* State persistence */
+	gboolean          state_persistence_enabled;    /* save/restore pod state (default: FALSE) */
+	gchar            *state_persistence_path;       /* JSON state file path (default: /var/lib/podomation/state.json) */
+
+	/* Error recovery */
+	guint             pod_failure_threshold;         /* consecutive failures before FAILED state (default: 5, 0 = disabled) */
+	guint             pod_recovery_interval_seconds; /* seconds to wait before attempting recovery (default: 60) */
+
 	GHashTable       *global_vars;  /* (element-type utf8 utf8) — global variables */
 	GHashTable       *pod_vars;     /* (element-type utf8 GHashTable) — pod_name -> {name -> value} */
 };
@@ -557,5 +568,30 @@ GHashTable *pod_config_get_global_vars(PodConfig *self);
  */
 GHashTable *pod_config_get_pod_vars(PodConfig   *self,
                                     const gchar *pod_name);
+
+/* ------------------------------------------------------------------ */
+/* Execution tracing                                                   */
+/* ------------------------------------------------------------------ */
+
+gboolean pod_config_get_tracing_enabled(PodConfig *self);
+void     pod_config_set_tracing_enabled(PodConfig *self, gboolean enabled);
+
+/* ------------------------------------------------------------------ */
+/* State persistence                                                   */
+/* ------------------------------------------------------------------ */
+
+gboolean     pod_config_get_state_persistence_enabled(PodConfig *self);
+void         pod_config_set_state_persistence_enabled(PodConfig *self, gboolean enabled);
+const gchar *pod_config_get_state_persistence_path(PodConfig *self);
+void         pod_config_set_state_persistence_path(PodConfig *self, const gchar *path);
+
+/* ------------------------------------------------------------------ */
+/* Error recovery                                                      */
+/* ------------------------------------------------------------------ */
+
+guint pod_config_get_pod_failure_threshold(PodConfig *self);
+void  pod_config_set_pod_failure_threshold(PodConfig *self, guint threshold);
+guint pod_config_get_pod_recovery_interval_seconds(PodConfig *self);
+void  pod_config_set_pod_recovery_interval_seconds(PodConfig *self, guint seconds);
 
 G_END_DECLS

@@ -20,6 +20,7 @@
 #include <glib-object.h>
 
 #include "pod-types.h"
+#include "pod-enums.h"
 
 G_BEGIN_DECLS
 
@@ -138,5 +139,70 @@ void pod_pod_set_source(PodPod    *self,
  *   %NULL if not yet resolved
  */
 PodModule *pod_pod_get_source(PodPod *self);
+
+/* --- Health tracking --- */
+
+/**
+ * pod_pod_get_health:
+ * @self: a #PodPod
+ *
+ * Returns: the current #PodPodHealth state
+ */
+PodPodHealth pod_pod_get_health(PodPod *self);
+
+/**
+ * pod_pod_set_health:
+ * @self: a #PodPod
+ * @health: the new health state
+ *
+ * Sets the health state of this pod. Emits the "health-changed" signal
+ * if the state changes.
+ */
+void pod_pod_set_health(PodPod       *self,
+                        PodPodHealth  health);
+
+/**
+ * pod_pod_get_events_dispatched:
+ * @self: a #PodPod
+ *
+ * Returns: the number of events dispatched through this pod
+ */
+guint64 pod_pod_get_events_dispatched(PodPod *self);
+
+/**
+ * pod_pod_increment_events_dispatched:
+ * @self: a #PodPod
+ *
+ * Increments the events-dispatched counter by one.
+ */
+void pod_pod_increment_events_dispatched(PodPod *self);
+
+/**
+ * pod_pod_get_consecutive_failures:
+ * @self: a #PodPod
+ *
+ * Returns: the number of consecutive handler failures
+ */
+guint pod_pod_get_consecutive_failures(PodPod *self);
+
+/**
+ * pod_pod_record_success:
+ * @self: a #PodPod
+ *
+ * Records a successful handler execution. Resets the consecutive
+ * failure counter and may transition health from DEGRADED to HEALTHY.
+ */
+void pod_pod_record_success(PodPod *self);
+
+/**
+ * pod_pod_record_failure:
+ * @self: a #PodPod
+ * @failure_threshold: number of consecutive failures before FAILED state
+ *
+ * Records a handler failure. Increments the consecutive failure counter
+ * and may transition health to DEGRADED or FAILED based on threshold.
+ */
+void pod_pod_record_failure(PodPod *self,
+                            guint   failure_threshold);
 
 G_END_DECLS

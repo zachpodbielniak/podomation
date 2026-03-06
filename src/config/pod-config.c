@@ -80,6 +80,7 @@ pod_config_dispose(GObject *object)
 	g_clear_pointer(&self->metrics_bind_address, g_free);
 	g_clear_pointer(&self->admin_socket_path, g_free);
 	g_clear_pointer(&self->secrets_provider, g_free);
+	g_clear_pointer(&self->state_persistence_path, g_free);
 	g_clear_pointer(&self->global_vars, g_hash_table_unref);
 	g_clear_pointer(&self->pod_vars, g_hash_table_unref);
 
@@ -204,6 +205,11 @@ pod_config_set_defaults(PodConfig *self)
 	self->admin_socket_path      = g_strdup("/tmp/podomation-admin.sock");
 	self->secrets_enabled        = FALSE;
 	self->secrets_provider       = g_strdup("env");
+	self->tracing_enabled        = FALSE;
+	self->state_persistence_enabled    = FALSE;
+	self->state_persistence_path       = g_strdup("/var/lib/podomation/state.json");
+	self->pod_failure_threshold         = 5;
+	self->pod_recovery_interval_seconds = 60;
 	self->global_vars = g_hash_table_new_full(g_str_hash, g_str_equal,
 	                                           g_free, g_free);
 	self->pod_vars = g_hash_table_new_full(g_str_hash, g_str_equal,
@@ -902,6 +908,89 @@ pod_config_get_pod_vars(PodConfig   *self,
 }
 
 /* ------------------------------------------------------------------ */
+/* Execution tracing                                                   */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_get_tracing_enabled(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	return self->tracing_enabled;
+}
+
+void
+pod_config_set_tracing_enabled(PodConfig *self, gboolean enabled)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->tracing_enabled = enabled;
+}
+
+/* ------------------------------------------------------------------ */
+/* State persistence                                                   */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_get_state_persistence_enabled(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	return self->state_persistence_enabled;
+}
+
+void
+pod_config_set_state_persistence_enabled(PodConfig *self, gboolean enabled)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->state_persistence_enabled = enabled;
+}
+
+const gchar *
+pod_config_get_state_persistence_path(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	return self->state_persistence_path;
+}
+
+void
+pod_config_set_state_persistence_path(PodConfig *self, const gchar *path)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	g_free(self->state_persistence_path);
+	self->state_persistence_path = g_strdup(path);
+}
+
+/* ------------------------------------------------------------------ */
+/* Error recovery                                                      */
+/* ------------------------------------------------------------------ */
+
+guint
+pod_config_get_pod_failure_threshold(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), 0);
+	return self->pod_failure_threshold;
+}
+
+void
+pod_config_set_pod_failure_threshold(PodConfig *self, guint threshold)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->pod_failure_threshold = threshold;
+}
+
+guint
+pod_config_get_pod_recovery_interval_seconds(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), 0);
+	return self->pod_recovery_interval_seconds;
+}
+
+void
+pod_config_set_pod_recovery_interval_seconds(PodConfig *self, guint seconds)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->pod_recovery_interval_seconds = seconds;
+}
+
+/* ------------------------------------------------------------------ */
 /* Internal: foreach callbacks for YAML variables parsing              */
 /* ------------------------------------------------------------------ */
 
@@ -1066,6 +1155,38 @@ pod_config_populate_from_root(PodConfig    *self,
 				                            &self->secrets_enabled);
 				pod_config_read_module_string(sec_map, "provider",
 				                              &self->secrets_provider);
+			}
+		}
+
+		/* tracing sub-section */
+		pod_config_read_module_bool(engine_map, "tracing_enabled",
+		                            &self->tracing_enabled);
+
+		/* state_persistence sub-section */
+		{
+			YamlMapping *sp_map;
+
+			sp_map = yaml_mapping_get_mapping_member(engine_map,
+			                                         "state_persistence");
+			if (sp_map != NULL) {
+				pod_config_read_module_bool(sp_map, "enabled",
+				                            &self->state_persistence_enabled);
+				pod_config_read_module_string(sp_map, "path",
+				                              &self->state_persistence_path);
+			}
+		}
+
+		/* error_recovery sub-section */
+		{
+			YamlMapping *er_map;
+
+			er_map = yaml_mapping_get_mapping_member(engine_map,
+			                                         "error_recovery");
+			if (er_map != NULL) {
+				pod_config_read_module_uint(er_map, "failure_threshold",
+				                            &self->pod_failure_threshold);
+				pod_config_read_module_uint(er_map, "recovery_interval_seconds",
+				                            &self->pod_recovery_interval_seconds);
 			}
 		}
 	}
