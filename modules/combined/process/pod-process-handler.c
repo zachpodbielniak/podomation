@@ -19,30 +19,41 @@ static const gchar *handler_events[] = { "execute", "execute_and_capture", NULL 
 static gchar **
 build_argv_from_params(GVariant *params)
 {
-    GVariant  *v;
-    GPtrArray *a;
-    const gchar *cmd;
+    GPtrArray   *a;
+    const gchar *cmd = NULL;
+    GVariant    *v;
 
-    v = g_variant_lookup_value(params, "command", G_VARIANT_TYPE_STRING);
-    if (v == NULL)
-        return NULL;
-
-    cmd = g_variant_get_string(v, NULL);
-    a   = g_ptr_array_new();
-    g_ptr_array_add(a, g_strdup(cmd));
-    g_variant_unref(v);
-
-    v = g_variant_lookup_value(params, "args", G_VARIANT_TYPE_STRING_ARRAY);
-    if (v != NULL)
+    /* Positional tuple: first arg is the command string */
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
     {
-        gsize        n, i;
-        const gchar **strs = g_variant_get_strv(v, &n);
-        for (i = 0; i < n; i++)
-            g_ptr_array_add(a, g_strdup(strs[i]));
-        g_free(strs);
-        g_variant_unref(v);
+        if (g_variant_n_children(params) > 0)
+        {
+            v = g_variant_get_child_value(params, 0);
+            if (g_variant_is_of_type(v, G_VARIANT_TYPE_STRING))
+                cmd = g_variant_get_string(v, NULL);
+            g_variant_unref(v);
+        }
+    }
+    else if (g_variant_is_of_type(params, G_VARIANT_TYPE_STRING))
+    {
+        cmd = g_variant_get_string(params, NULL);
+    }
+    else if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        /* Legacy dict form: {command: "...", args: [...]} */
+        v = g_variant_lookup_value(params, "command", G_VARIANT_TYPE_STRING);
+        if (v != NULL)
+        {
+            cmd = g_variant_get_string(v, NULL);
+            g_variant_unref(v);
+        }
     }
 
+    if (cmd == NULL)
+        return NULL;
+
+    a = g_ptr_array_new();
+    g_ptr_array_add(a, g_strdup(cmd));
     g_ptr_array_add(a, NULL);
     return (gchar **)g_ptr_array_free(a, FALSE);
 }
