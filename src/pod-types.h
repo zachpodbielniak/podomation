@@ -69,6 +69,12 @@ typedef struct _PodPod  PodPod;
 typedef struct _PodBinding  PodBinding;
 /* PodBinding is final */
 
+typedef struct _PodMetricsServer  PodMetricsServer;
+/* PodMetricsServer is final */
+
+typedef struct _PodAdminServer  PodAdminServer;
+/* PodAdminServer is final */
+
 /* dsl/ */
 typedef struct _PodDslParser  PodDslParser;
 /* PodDslParser is final */

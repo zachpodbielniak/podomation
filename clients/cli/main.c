@@ -24,6 +24,8 @@
 
 #include <glib.h>
 #include <glib-unix.h>
+#include <gio/gio.h>
+#include <gio/gunixsocketaddress.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -49,7 +51,8 @@
 typedef enum {
     SUBCMD_RUN = 0,
     SUBCMD_VALIDATE,
-    SUBCMD_LIST_MODULES
+    SUBCMD_LIST_MODULES,
+    SUBCMD_ADMIN
 } SubCommand;
 
 /* global engine pointer for signal handler */
@@ -64,6 +67,7 @@ static gchar    *opt_log_level     = NULL;
 static gboolean  opt_gen_config    = FALSE;
 static gboolean  opt_version       = FALSE;
 static gboolean  opt_license       = FALSE;
+static gchar    *opt_admin_socket  = NULL;
 
 static GOptionEntry entries[] =
 {
@@ -98,6 +102,11 @@ static GOptionEntry entries[] =
     {
         "license", 0, 0, G_OPTION_ARG_NONE, &opt_license,
         "Show license (AGPLv3)", NULL
+    },
+    {
+        "admin-socket", 0, 0, G_OPTION_ARG_FILENAME, &opt_admin_socket,
+        "Admin Unix socket path (default: /tmp/podomation-admin.sock)",
+        "PATH"
     },
     { NULL }
 };
@@ -139,6 +148,8 @@ parse_subcommand(const gchar *name)
         return SUBCMD_VALIDATE;
     if (strcmp(name, "list-modules") == 0)
         return SUBCMD_LIST_MODULES;
+    if (strcmp(name, "admin") == 0)
+        return SUBCMD_ADMIN;
     return -1;
 }
 
@@ -393,6 +404,142 @@ cmd_list_modules(GError **error)
     return 0;
 }
 
+/*
+ * cmd_admin:
+ * @argc: remaining argument count (after GOption parsing)
+ * @argv: remaining argument vector
+ * @error: return location for a #GError
+ *
+ * Implements the "admin" subcommand: connects to the admin Unix socket
+ * and sends a JSON-RPC 2.0 request.  Usage:
+ *
+ *   podomation admin status
+ *   podomation admin stats
+ *   podomation admin reload
+ *   podomation admin stop
+ *
+ * Returns: exit code (0 on success)
+ */
+static gint
+cmd_admin(gint     argc,
+          gchar  **argv,
+          GError **error)
+{
+    const gchar *method_arg;
+    const gchar *socket_path;
+    const gchar *rpc_method;
+    g_autoptr(GSocketClient) client = NULL;
+    g_autoptr(GSocketAddress) address = NULL;
+    g_autoptr(GSocketConnection) conn = NULL;
+    g_autoptr(GDataInputStream) data_in = NULL;
+    GInputStream  *in;
+    GOutputStream *out;
+    g_autofree gchar *request = NULL;
+    g_autofree gchar *response_line = NULL;
+    gsize line_len;
+
+    /* Expect: argv[0]="podomation", argv[1]="admin", argv[2]=<method> */
+    if (argc < 3) {
+        g_printerr("Usage: podomation admin <command>\n"
+                    "\n"
+                    "Commands:\n"
+                    "  status   Show engine state and uptime\n"
+                    "  stats    Show engine statistics\n"
+                    "  reload   Trigger configuration reload\n"
+                    "  stop     Trigger graceful shutdown\n"
+                    "  pods     List pod names\n"
+                    "  reset    Reset statistics counters\n");
+        return 1;
+    }
+
+    method_arg = argv[2];
+
+    /* Map user-facing names to JSON-RPC methods */
+    if (strcmp(method_arg, "status") == 0)
+        rpc_method = "engine.status";
+    else if (strcmp(method_arg, "stats") == 0)
+        rpc_method = "engine.stats";
+    else if (strcmp(method_arg, "reload") == 0)
+        rpc_method = "engine.reload";
+    else if (strcmp(method_arg, "stop") == 0)
+        rpc_method = "engine.stop";
+    else if (strcmp(method_arg, "pods") == 0)
+        rpc_method = "pods.list";
+    else if (strcmp(method_arg, "reset") == 0)
+        rpc_method = "stats.reset";
+    else {
+        g_printerr("Error: Unknown admin command '%s'.\n"
+                    "Try 'podomation admin' for usage.\n",
+                    method_arg);
+        return 1;
+    }
+
+    /* Determine socket path */
+    socket_path = opt_admin_socket;
+    if (socket_path == NULL)
+        socket_path = g_getenv("PODOMATION_ADMIN_SOCKET");
+    if (socket_path == NULL)
+        socket_path = "/tmp/podomation-admin.sock";
+
+    /* Connect to Unix socket */
+    address = g_unix_socket_address_new(socket_path);
+    client = g_socket_client_new();
+
+    conn = g_socket_client_connect(client,
+                                   G_SOCKET_CONNECTABLE(address),
+                                   NULL, error);
+    if (conn == NULL) {
+        g_prefix_error(error,
+                       "Cannot connect to admin socket '%s': ",
+                       socket_path);
+        return 1;
+    }
+
+    in  = g_io_stream_get_input_stream(G_IO_STREAM(conn));
+    out = g_io_stream_get_output_stream(G_IO_STREAM(conn));
+
+    /* Build and send JSON-RPC 2.0 request */
+    request = g_strdup_printf(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"%s\",\"id\":1}\n",
+        rpc_method);
+
+    if (!g_output_stream_write_all(out, request, strlen(request),
+                                   NULL, NULL, error))
+    {
+        return 1;
+    }
+
+    /* Shutdown the write side to signal end of input */
+    g_io_stream_get_output_stream(G_IO_STREAM(conn));
+    {
+        GSocket *raw_sock;
+
+        raw_sock = g_socket_connection_get_socket(conn);
+        g_socket_shutdown(raw_sock, FALSE, TRUE, NULL);
+    }
+
+    /* Read the response */
+    data_in = g_data_input_stream_new(in);
+    g_data_input_stream_set_newline_type(data_in,
+                                         G_DATA_STREAM_NEWLINE_TYPE_LF);
+
+    response_line = g_data_input_stream_read_line(data_in, &line_len,
+                                                  NULL, error);
+    if (response_line == NULL) {
+        if (*error == NULL) {
+            g_set_error_literal(error, G_IO_ERROR,
+                                G_IO_ERROR_CONNECTION_CLOSED,
+                                "No response from admin server");
+        }
+        return 1;
+    }
+
+    /* Print the raw JSON response */
+    g_print("%s\n", response_line);
+
+    return 0;
+}
+
 gint
 main(gint    argc,
      gchar **argv)
@@ -410,7 +557,8 @@ main(gint    argc,
         "Commands:\n"
         "  run             Start the automation engine (default)\n"
         "  validate        Validate config and DSL without starting\n"
-        "  list-modules    List available modules");
+        "  list-modules    List available modules\n"
+        "  admin           Send commands to a running engine");
 
     g_option_context_set_description(context,
         "Configuration search order:\n"
@@ -430,7 +578,9 @@ main(gint    argc,
         "  podomation run --config /path/to/config.yaml\n"
         "  podomation validate --log-level debug\n"
         "  podomation list-modules -M /extra/modules\n"
-        "  podomation --generate-config > config.yaml\n");
+        "  podomation --generate-config > config.yaml\n"
+        "  podomation admin status\n"
+        "  podomation admin stats\n");
 
     g_option_context_add_main_entries(context, entries, NULL);
 
@@ -509,6 +659,9 @@ main(gint    argc,
     case SUBCMD_LIST_MODULES:
         exit_code = cmd_list_modules(&error);
         break;
+    case SUBCMD_ADMIN:
+        exit_code = cmd_admin(argc, argv, &error);
+        break;
     default:
         g_assert_not_reached();
     }
@@ -520,6 +673,7 @@ main(gint    argc,
     g_free(opt_c_config);
     g_strfreev(opt_module_paths);
     g_free(opt_log_level);
+    g_free(opt_admin_socket);
 
     return exit_code;
 }

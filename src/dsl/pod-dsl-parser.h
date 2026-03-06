@@ -87,7 +87,9 @@ typedef struct _PodDslVarDecl {
 typedef enum {
 	POD_DSL_STMT_BINDING = 0,
 	POD_DSL_STMT_CONDITIONAL,
-	POD_DSL_STMT_VAR_DECL
+	POD_DSL_STMT_VAR_DECL,
+	POD_DSL_STMT_RETRY,
+	POD_DSL_STMT_PARALLEL
 } PodDslStmtKind;
 
 typedef struct _PodDslStatement PodDslStatement;
@@ -108,17 +110,57 @@ typedef struct _PodDslConditional {
 } PodDslConditional;
 
 /**
+ * PodDslRetryPolicy:
+ * @max_retries: maximum number of retry attempts
+ * @backoff_strategy: "none", "linear", or "exponential"
+ * @initial_delay_ms: initial delay between retries in milliseconds
+ *
+ * Configuration for a retry block's backoff behaviour.
+ */
+typedef struct _PodDslRetryPolicy {
+	guint   max_retries;
+	gchar  *backoff_strategy;  /* "none", "linear", "exponential" */
+	guint   initial_delay_ms;  /* default: 1000 */
+} PodDslRetryPolicy;
+
+/**
+ * PodDslRetryBlock:
+ * @policy: the retry policy (owned)
+ * @body_stmts: (element-type PodDslStatement): statements inside the retry block
+ * @on_failure: (nullable): binding to invoke on exhaustion
+ *
+ * A retry block wrapping a set of statements with automatic retry logic.
+ */
+typedef struct _PodDslRetryBlock {
+	PodDslRetryPolicy  *policy;
+	GPtrArray          *body_stmts;       /* GPtrArray of PodDslStatement* */
+	PodDslBinding      *on_failure;       /* nullable */
+} PodDslRetryBlock;
+
+/**
+ * PodDslParallelBlock:
+ * @body_stmts: (element-type PodDslStatement): statements to execute in parallel
+ *
+ * A parallel block that runs its body statements concurrently.
+ */
+typedef struct _PodDslParallelBlock {
+	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
+} PodDslParallelBlock;
+
+/**
  * PodDslStatement:
- * @kind: discriminator indicating binding, conditional, or var decl
+ * @kind: discriminator indicating the statement type
  *
  * A tagged union representing a single statement in the DSL program.
  */
 struct _PodDslStatement {
 	PodDslStmtKind kind;
 	union {
-		PodDslBinding     *binding;
-		PodDslConditional *conditional;
-		PodDslVarDecl     *var_decl;
+		PodDslBinding       *binding;
+		PodDslConditional   *conditional;
+		PodDslVarDecl       *var_decl;
+		PodDslRetryBlock    *retry_block;
+		PodDslParallelBlock *parallel_block;
 	};
 };
 
@@ -159,13 +201,17 @@ typedef struct _PodDslPodDecl {
  * Free with pod_dsl_binding_free().
  */
 struct _PodDslBinding {
-    gchar     *pod_name;
-    gchar     *event_name;   /* e.g. "on_tick" or "on_get(/api/v1)" */
-    gchar     *module_name;
-    gchar     *handler_name;
-    GPtrArray *args;         /* GPtrArray of gchar* */
-    gchar     *result_name;  /* NULL if no result capture */
-    gpointer   rt_binding;   /* Runtime PodBinding*, set by engine init */
+    gchar           *pod_name;
+    gchar           *event_name;   /* e.g. "on_tick" or "on_get(/api/v1)" */
+    gchar           *module_name;
+    gchar           *handler_name;
+    GPtrArray       *args;         /* GPtrArray of gchar* */
+    gchar           *result_name;  /* NULL if no result capture */
+    PodDslCondition *guard;        /* NULL if no where clause */
+    gboolean         is_persistent; /* TRUE if declared with persist */
+    guint            cb_threshold;       /* 0 = no circuit breaker */
+    gchar           *cb_reset_interval;  /* duration string like "30s" */
+    gpointer         rt_binding;   /* Runtime PodBinding*, set by engine init */
 };
 
 /**
@@ -265,5 +311,29 @@ void pod_dsl_conditional_free(PodDslConditional *cond);
  * Frees a statement and its contained binding or conditional.
  */
 void pod_dsl_statement_free(PodDslStatement *stmt);
+
+/**
+ * pod_dsl_retry_policy_free:
+ * @policy: (nullable): a #PodDslRetryPolicy to free
+ *
+ * Frees a retry policy and its owned strings.
+ */
+void pod_dsl_retry_policy_free(PodDslRetryPolicy *policy);
+
+/**
+ * pod_dsl_retry_block_free:
+ * @block: (nullable): a #PodDslRetryBlock to free
+ *
+ * Frees a retry block including its policy, body, and on_failure binding.
+ */
+void pod_dsl_retry_block_free(PodDslRetryBlock *block);
+
+/**
+ * pod_dsl_parallel_block_free:
+ * @block: (nullable): a #PodDslParallelBlock to free
+ *
+ * Frees a parallel block including its body statements.
+ */
+void pod_dsl_parallel_block_free(PodDslParallelBlock *block);
 
 G_END_DECLS

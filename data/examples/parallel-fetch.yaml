@@ -1,0 +1,20 @@
+# parallel-fetch.yaml - Parallel execution of multiple handlers
+#
+# Demonstrates the parallel block for concurrent handler dispatch.
+
+engine:
+  log_level: info
+  handler_timeout_seconds: 30
+
+pods: |
+  pod aggregator = timer_event->new(30000);
+
+  # Fetch from multiple APIs concurrently
+  aggregator->on_tick => parallel {
+      res api1 := network->http_get("https://api1.example.com/status");
+      res api2 := network->http_get("https://api2.example.com/status");
+      res api3 := network->http_get("https://api3.example.com/status");
+  };
+
+  # Log all results (available after parallel block completes)
+  aggregator->on_tick => log->write_info("api1={api1->status_code} api2={api2->status_code} api3={api3->status_code}");

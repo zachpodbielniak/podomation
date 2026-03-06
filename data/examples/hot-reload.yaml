@@ -1,0 +1,16 @@
+# hot-reload.yaml - Hot reload configuration
+#
+# Demonstrates SIGHUP-based and file-watching config reload.
+
+engine:
+  log_level: info
+
+  hot_reload:
+    # Reload config when SIGHUP is received (default: true)
+    sighup: true
+    # Watch the config file for changes and auto-reload (default: false)
+    watch_config: true
+
+pods: |
+  pod heartbeat = timer_event->new(5000);
+  heartbeat->on_tick => print->string_line("alive (send SIGHUP to reload config)");

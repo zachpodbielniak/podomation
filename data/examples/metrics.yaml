@@ -1,0 +1,21 @@
+# metrics.yaml - Prometheus metrics export
+#
+# Demonstrates structured logging and metrics endpoint.
+
+engine:
+  log_level: info
+
+  structured_logging:
+    enabled: true
+    format: "json"
+
+  metrics:
+    enabled: true
+    bind_address: "127.0.0.1"
+    port: 9090
+
+pods: |
+  pod heartbeat = timer_event->new(5000);
+  heartbeat->on_tick => print->string_line("alive");
+
+  # curl http://127.0.0.1:9090/metrics to see Prometheus metrics

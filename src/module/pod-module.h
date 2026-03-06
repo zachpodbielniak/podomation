@@ -67,8 +67,23 @@ struct _PodModuleClass
                                      const gchar *constructor_name,
                                      GPtrArray   *constructor_args);
 
+    /**
+     * get_dependencies: (virtual)
+     * @self: a #PodModule
+     *
+     * Returns a %NULL-terminated array of module names that this module
+     * depends on. The module manager will validate that all declared
+     * dependencies are present after loading.
+     *
+     * The default implementation returns %NULL (no dependencies).
+     *
+     * Returns: (transfer none) (nullable) (array zero-terminated=1):
+     *   a static array of module name strings, or %NULL
+     */
+    const gchar *const *(*get_dependencies) (PodModule *self);
+
     /* ABI stability padding */
-    gpointer padding[7];
+    gpointer padding[6];
 };
 
 /* Public API */
@@ -170,5 +185,16 @@ gboolean     pod_module_is_active       (PodModule *self);
 PodModule   *pod_module_create_instance (PodModule   *self,
                                          const gchar *constructor_name,
                                          GPtrArray   *constructor_args);
+
+/**
+ * pod_module_get_dependencies:
+ * @self: a #PodModule
+ *
+ * Returns the list of module names that this module depends on.
+ *
+ * Returns: (transfer none) (nullable) (array zero-terminated=1):
+ *   a static array of module name strings, or %NULL if none
+ */
+const gchar *const *pod_module_get_dependencies (PodModule *self);
 
 G_END_DECLS

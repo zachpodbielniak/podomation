@@ -50,6 +50,16 @@
 #include "core/pod-pod.h"
 #include "core/pod-binding.h"
 #include "core/pod-interpolation.h"
+#include "core/pod-circuit-breaker.h"
+#include "core/pod-structured-log.h"
+#include "core/pod-metrics-server.h"
+#include "core/pod-admin-server.h"
+
+/* secrets/ */
+#include "secrets/pod-secret-provider.h"
+#include "secrets/pod-secret-env.h"
+#include "secrets/pod-secret-pass.h"
+#include "secrets/pod-secret-manager.h"
 
 /* dsl/ */
 #include "dsl/pod-dsl-parser.h"

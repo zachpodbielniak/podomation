@@ -1,0 +1,55 @@
+# all-features.yaml - Comprehensive example using all new features
+#
+# Demonstrates include, where, persist, circuit_breaker, retry,
+# parallel, hot reload, structured logging, metrics, secrets, and admin.
+
+engine:
+  log_level: info
+  handler_timeout_seconds: 30
+
+  hot_reload:
+    sighup: true
+    watch_config: true
+
+  structured_logging:
+    enabled: true
+    format: "json"
+
+  metrics:
+    enabled: true
+    bind_address: "127.0.0.1"
+    port: 9090
+
+  admin:
+    enabled: true
+    socket_path: "/tmp/podomation-admin.sock"
+
+  secrets:
+    enabled: true
+    provider: "env"
+
+modules:
+  network:
+    enabled: true
+    timeout_seconds: 10
+
+pods: |
+  # Persistent session that survives across events
+  pod startup = timer_event->new(0);
+  res persist session := startup->on_tick => print->string_line("session started");
+
+  # Health check with where clause, retry, and circuit breaker
+  pod checker = timer_event->new(30000);
+  checker->on_tick => retry(3, backoff: "exponential") {
+      res r := network->http_get("https://example.com/health") circuit_breaker(threshold: 5, reset: "1m");
+  } on_failure => log->write_error("health check failed: {error}");
+
+  checker->on_tick where r->status_code != "200" => log->write_warning("unhealthy: {r->status_code}");
+
+  # Parallel data aggregation
+  pod aggregator = timer_event->new(60000);
+  aggregator->on_tick => parallel {
+      res a := network->http_get("https://api1.example.com/data");
+      res b := network->http_get("https://api2.example.com/data");
+  };
+  aggregator->on_tick => log->write_info("a={a->status_code} b={b->status_code}");

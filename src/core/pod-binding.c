@@ -10,6 +10,7 @@
 
 #include "pod-binding.h"
 #include "module/pod-module.h"
+#include "dsl/pod-dsl-parser.h"
 
 /**
  * SECTION:pod-binding
@@ -27,14 +28,16 @@
 
 struct _PodBinding
 {
-    GObject    parent_instance;
+    GObject          parent_instance;
 
-    gchar     *event_name;
-    gchar     *handler_module_name;
-    gchar     *handler_func_name;
-    GPtrArray *handler_args;    /* GPtrArray of gchar* */
-    gchar     *result_name;     /* NULL if no result capture */
-    PodModule *handler;         /* weak ref to handler module instance */
+    gchar           *event_name;
+    gchar           *handler_module_name;
+    gchar           *handler_func_name;
+    GPtrArray       *handler_args;    /* GPtrArray of gchar* */
+    gchar           *result_name;     /* NULL if no result capture */
+    PodModule       *handler;         /* weak ref to handler module instance */
+    PodDslCondition *guard;           /* NULL if no where clause */
+    gboolean         persistent;      /* TRUE if binding is persistent */
 };
 
 G_DEFINE_FINAL_TYPE(PodBinding, pod_binding, G_TYPE_OBJECT)
@@ -54,6 +57,12 @@ pod_binding_dispose(GObject *object)
     }
 
     g_clear_pointer(&self->handler_args, g_ptr_array_unref);
+
+    if (self->guard != NULL)
+    {
+        pod_dsl_condition_free(self->guard);
+        self->guard = NULL;
+    }
 
     G_OBJECT_CLASS(pod_binding_parent_class)->dispose(object);
 }
@@ -91,6 +100,8 @@ pod_binding_init(PodBinding *self)
     self->handler_args        = NULL;
     self->result_name         = NULL;
     self->handler             = NULL;
+    self->guard               = NULL;
+    self->persistent          = FALSE;
 }
 
 /* --- Public API --- */
@@ -202,4 +213,38 @@ pod_binding_get_handler(PodBinding *self)
 {
     g_return_val_if_fail(POD_IS_BINDING(self), NULL);
     return self->handler;
+}
+
+void
+pod_binding_set_guard(PodBinding *self,
+                      gpointer    guard)
+{
+    g_return_if_fail(POD_IS_BINDING(self));
+
+    if (self->guard != NULL)
+        pod_dsl_condition_free(self->guard);
+
+    self->guard = (PodDslCondition *)guard;
+}
+
+gpointer
+pod_binding_get_guard(PodBinding *self)
+{
+    g_return_val_if_fail(POD_IS_BINDING(self), NULL);
+    return self->guard;
+}
+
+void
+pod_binding_set_persistent(PodBinding *self,
+                           gboolean    persistent)
+{
+    g_return_if_fail(POD_IS_BINDING(self));
+    self->persistent = persistent;
+}
+
+gboolean
+pod_binding_get_persistent(PodBinding *self)
+{
+    g_return_val_if_fail(POD_IS_BINDING(self), FALSE);
+    return self->persistent;
 }

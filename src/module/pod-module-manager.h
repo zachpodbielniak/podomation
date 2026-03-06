@@ -143,6 +143,19 @@ GPtrArray        *pod_module_manager_get_event_sources    (PodModuleManager *sel
  */
 GPtrArray        *pod_module_manager_get_event_handlers   (PodModuleManager *self);
 
+/* --- Dependency validation --- */
+
+/**
+ * pod_module_manager_validate_dependencies:
+ * @self: a #PodModuleManager
+ *
+ * Checks that all modules' declared dependencies are present in the
+ * manager. Logs a warning for each missing dependency.
+ *
+ * Returns: %TRUE if all dependencies are satisfied
+ */
+gboolean          pod_module_manager_validate_dependencies (PodModuleManager *self);
+
 /* --- Lifecycle --- */
 
 /**

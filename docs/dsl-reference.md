@@ -23,10 +23,19 @@ The engine parses this DSL at startup, resolves module references against loaded
 ```
 program       = { statement } EOF
 statement     = pod_decl | res_binding | binding | conditional | var_decl
+                | include_stmt | retry_stmt | parallel_stmt
+include_stmt  = "include" STRING ";"
 pod_decl      = "pod" IDENTIFIER "=" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
 var_decl      = [ "global" ] "var" IDENTIFIER "=" STRING ";"
-res_binding   = "res" IDENTIFIER ":=" IDENTIFIER "->" EVENT_NAME "=>" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
-binding       = IDENTIFIER "->" EVENT_NAME "=>" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
+res_binding   = "res" [ "persist" ] IDENTIFIER ":=" IDENTIFIER "->" EVENT_NAME
+                [ where_clause ] "=>" handler_ref [ circuit_breaker ] ";"
+binding       = IDENTIFIER "->" EVENT_NAME [ where_clause ] "=>" handler_ref [ circuit_breaker ] ";"
+retry_stmt    = IDENTIFIER "->" EVENT_NAME "=>" "retry" "(" NUMBER [ "," "backoff" ":" STRING ] ")"
+                "{" { statement } "}" [ "on_failure" "=>" handler_ref ";" ]
+parallel_stmt = IDENTIFIER "->" EVENT_NAME "=>" "parallel" "{" { statement } "}" ";"
+handler_ref   = MODULE_NAME "->" FUNC_NAME "(" arg_list ")"
+where_clause  = "where" IDENTIFIER "->" IDENTIFIER compare_op value
+circuit_breaker = "circuit_breaker" "(" "threshold" ":" NUMBER "," "reset" ":" STRING ")"
 conditional   = "if" IDENTIFIER "->" IDENTIFIER compare_op value "{" { statement } "}" [ "else" "{" { statement } "}" ]
 compare_op    = "==" | "!=" | "<" | ">" | "<=" | ">="
 value         = STRING | NUMBER
@@ -47,6 +56,12 @@ FUNC_NAME     = IDENTIFIER
 | Global variable | `global var name = "value";` | `global var api_key = "secret";` |
 | Event binding | `name->event => module->handler(args);` | `t->on_tick => print->string_line("hi");` |
 | Result capture | `res name := pod->event => module->handler(args);` | `res r := t->on_tick => network->http_get("url");` |
+| Persistent result | `res persist name := ...` | `res persist sess := startup->on_startup => ...;` |
+| Where clause | `pod->event where result->prop op value => ...` | `t->on_tick where r->code != "200" => ...;` |
+| Circuit breaker | `=> handler() circuit_breaker(...);` | `=> net->fetch("url") circuit_breaker(threshold: 5, reset: "30s");` |
+| Retry block | `=> retry(N, backoff: "strategy") { ... }` | see Retry Block section |
+| Parallel block | `=> parallel { ... };` | see Parallel Block section |
+| Include | `include "path";` | `include "common.pod";` |
 | Conditional | `if result->prop op value { ... }` | `if r->status_code == "200" { ... }` |
 | Conditional with else | `if result->prop op value { ... } else { ... }` | see Conditionals section |
 | Comment | `# text` | `# This is a comment` |
@@ -486,6 +501,152 @@ if ping->status_code != "200" {
         monitor->on_tick => log->write_error("DOWN and alert FAILED: {alert->error}");
     }
 }
+```
+
+## Include Directive
+
+The `include` directive allows splitting DSL programs across multiple files. It is processed at parse time as text substitution before the main parser runs.
+
+```
+include "path/to/file.pod";
+```
+
+- Paths are resolved relative to the directory of the config file
+- Absolute paths are also supported
+- Includes can be nested (up to 32 levels deep)
+- Circular includes are detected and produce an error
+- Missing files produce an error
+
+### Example
+
+**main config (config.yaml):**
+```yaml
+pods: |
+  include "common-handlers.pod";
+
+  pod api = http_event->new(8080);
+  api->on_get("/status") => http_event->serve_text("ok");
+```
+
+**common-handlers.pod:**
+```
+pod heartbeat = timer_event->new(5000);
+heartbeat->on_tick => print->string_line("alive");
+```
+
+## Where Clause (Event Guards)
+
+The `where` clause filters event dispatch based on a condition. When present, the binding only fires if the condition evaluates to true.
+
+```
+<pod>-><event> where <result>-><property> <op> <value> => <module>-><handler>(<args>);
+```
+
+- The condition is evaluated at runtime before handler dispatch
+- Uses the same comparison operators as conditionals (==, !=, <, >, <=, >=)
+- Can be combined with result capture (`res`)
+
+### Examples
+
+```
+# Only handle events from GitHub
+api->on_post("/webhook") where event->source == "github" => webhook->post("https://ci.example.com/trigger");
+
+# Only log warnings for non-200 status codes
+res r := healthcheck->on_tick => network->http_get("https://example.com/health");
+healthcheck->on_tick where r->status_code != "200" => log->write_warning("unhealthy: {r->status_code}");
+```
+
+## Persistent Results
+
+The `persist` keyword on a `res` binding makes the captured result survive across event dispatches. Without `persist`, results are scoped to a single event firing.
+
+```
+res persist <name> := <pod>-><event> => <module>-><handler>(<args>);
+```
+
+### Example
+
+```
+res persist session := startup->on_startup => ai_claude_code->complete("initialize");
+
+# Later ticks can reference the session result
+ticker->on_tick => ai_claude_code->chat("{session->session_id}: new tick");
+```
+
+## Circuit Breaker
+
+The `circuit_breaker` modifier protects a binding from cascading failures using a three-state state machine (CLOSED -> OPEN -> HALF_OPEN).
+
+```
+<pod>-><event> => <module>-><handler>(<args>) circuit_breaker(threshold: <N>, reset: "<duration>");
+```
+
+- `threshold`: number of consecutive failures before the circuit opens
+- `reset`: duration string (e.g. `"30s"`, `"5m"`, `"100ms"`) before OPEN transitions to HALF_OPEN
+- When OPEN, handler dispatch is skipped entirely
+- In HALF_OPEN, one request is allowed through -- success closes the circuit, failure re-opens it
+
+### Example
+
+```
+pod checker = timer_event->new(5000);
+checker->on_tick => network->http_get("https://flaky.example.com/data") circuit_breaker(threshold: 5, reset: "30s");
+```
+
+## Retry Block
+
+A retry block wraps one or more statements with automatic retry logic.
+
+```
+<pod>-><event> => retry(<max_retries> [, backoff: "<strategy>"]) {
+    <statements>;
+} [on_failure => <module>-><handler>(<args>);]
+```
+
+- `max_retries`: maximum number of retry attempts
+- `backoff`: optional -- `"none"` (default), `"linear"`, or `"exponential"`
+- `on_failure`: optional handler invoked when all retries are exhausted; `{error}` contains the last error
+
+| Strategy | Delay between attempts |
+|----------|----------------------|
+| `none` | Constant (1000ms) |
+| `linear` | delay x attempt (1s, 2s, 3s, ...) |
+| `exponential` | delay x 2^(attempt-1) (1s, 2s, 4s, 8s, ...) |
+
+### Example
+
+```
+pod fetcher = timer_event->new(60000);
+fetcher->on_tick => retry(3, backoff: "exponential") {
+    network->http_get("https://flaky.example.com/data");
+} on_failure => log->write_error("gave up: {error}");
+```
+
+## Parallel Block
+
+A parallel block executes multiple statements concurrently using GLib thread pools.
+
+```
+<pod>-><event> => parallel {
+    <statement>;
+    <statement>;
+};
+```
+
+- All statements inside the block run in parallel
+- Results from all branches are merged (last-write-wins for same result name)
+- The handler timeout applies to the entire parallel block
+
+### Example
+
+```
+pod startup = timer_event->new(0);
+startup->on_tick => parallel {
+    network->http_get("https://api1.example.com/data");
+    network->http_get("https://api2.example.com/data");
+    network->http_get("https://api3.example.com/data");
+};
 ```
 
 ## Error Messages

@@ -739,7 +739,7 @@ test_lexer_colon_equals(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: bare colon produces ERROR                                     */
+/* Test: bare colon produces COLON token                               */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -748,13 +748,19 @@ test_lexer_bare_colon_error(void)
     PodDslLexer *lexer;
     PodToken    *tok;
 
-    /* Bare colon not followed by '=' */
+    /* Bare colon is now a valid token (used for named params) */
     lexer = pod_dsl_lexer_new(": x");
     tok = pod_dsl_lexer_next_token(lexer);
     g_assert_nonnull(tok);
-    g_assert_cmpint(tok->type, ==, POD_TOKEN_ERROR);
-    g_assert_nonnull(tok->value);
+    g_assert_cmpint(tok->type, ==, POD_TOKEN_COLON);
+    g_assert_cmpstr(tok->value, ==, ":");
     pod_token_free(tok);
+
+    tok = pod_dsl_lexer_next_token(lexer);
+    g_assert_cmpint(tok->type, ==, POD_TOKEN_IDENTIFIER);
+    g_assert_cmpstr(tok->value, ==, "x");
+    pod_token_free(tok);
+
     g_object_unref(lexer);
 }
 

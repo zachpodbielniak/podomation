@@ -54,6 +54,12 @@ static void pod_config_load_module_configs(PodConfig   *self,
 static void pod_config_read_module_bool(YamlMapping *map,
                                         const gchar *key,
                                         gboolean    *field);
+static void pod_config_read_module_string(YamlMapping  *map,
+                                          const gchar  *key,
+                                          gchar       **field);
+static void pod_config_read_module_uint(YamlMapping *map,
+                                        const gchar *key,
+                                        guint       *field);
 
 /* ------------------------------------------------------------------ */
 /* GObject lifecycle                                                   */
@@ -70,6 +76,10 @@ pod_config_dispose(GObject *object)
 	g_clear_pointer(&self->log_level, g_free);
 	g_clear_pointer(&self->module_paths, g_strfreev);
 	g_clear_pointer(&self->pods_dsl, g_free);
+	g_clear_pointer(&self->structured_logging_format, g_free);
+	g_clear_pointer(&self->metrics_bind_address, g_free);
+	g_clear_pointer(&self->admin_socket_path, g_free);
+	g_clear_pointer(&self->secrets_provider, g_free);
 	g_clear_pointer(&self->global_vars, g_hash_table_unref);
 	g_clear_pointer(&self->pod_vars, g_hash_table_unref);
 
@@ -177,6 +187,17 @@ pod_config_set_defaults(PodConfig *self)
 	self->pods_dsl                 = NULL;
 	self->interpolation_strict     = FALSE;
 	self->handler_timeout_seconds  = 30;
+	self->hot_reload_sighup        = TRUE;
+	self->hot_reload_watch_config  = FALSE;
+	self->structured_logging_enabled = FALSE;
+	self->structured_logging_format  = g_strdup("json");
+	self->metrics_enabled        = FALSE;
+	self->metrics_bind_address   = g_strdup("127.0.0.1");
+	self->metrics_port           = 9090;
+	self->admin_enabled          = FALSE;
+	self->admin_socket_path      = g_strdup("/tmp/podomation-admin.sock");
+	self->secrets_enabled        = FALSE;
+	self->secrets_provider       = g_strdup("env");
 	self->global_vars = g_hash_table_new_full(g_str_hash, g_str_equal,
 	                                           g_free, g_free);
 	self->pod_vars = g_hash_table_new_full(g_str_hash, g_str_equal,
@@ -420,6 +441,10 @@ pod_config_reload(PodConfig  *self,
 	g_clear_pointer(&self->log_level, g_free);
 	g_clear_pointer(&self->module_paths, g_strfreev);
 	g_clear_pointer(&self->pods_dsl, g_free);
+	g_clear_pointer(&self->structured_logging_format, g_free);
+	g_clear_pointer(&self->metrics_bind_address, g_free);
+	g_clear_pointer(&self->admin_socket_path, g_free);
+	g_clear_pointer(&self->secrets_provider, g_free);
 	g_clear_pointer(&self->global_vars, g_hash_table_unref);
 	g_clear_pointer(&self->pod_vars, g_hash_table_unref);
 
@@ -656,6 +681,188 @@ pod_config_set_handler_timeout_seconds(PodConfig *self, guint seconds)
 }
 
 /* ------------------------------------------------------------------ */
+/* Hot reload                                                          */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_get_hot_reload_sighup(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), TRUE);
+	return self->hot_reload_sighup;
+}
+
+void
+pod_config_set_hot_reload_sighup(PodConfig *self, gboolean enabled)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->hot_reload_sighup = enabled;
+}
+
+gboolean
+pod_config_get_hot_reload_watch_config(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	return self->hot_reload_watch_config;
+}
+
+void
+pod_config_set_hot_reload_watch_config(PodConfig *self, gboolean enabled)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->hot_reload_watch_config = enabled;
+}
+
+/* ------------------------------------------------------------------ */
+/* Structured logging                                                  */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_get_structured_logging_enabled(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	return self->structured_logging_enabled;
+}
+
+void
+pod_config_set_structured_logging_enabled(PodConfig *self, gboolean enabled)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->structured_logging_enabled = enabled;
+}
+
+const gchar *
+pod_config_get_structured_logging_format(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), "json");
+	return self->structured_logging_format;
+}
+
+void
+pod_config_set_structured_logging_format(PodConfig   *self,
+                                         const gchar *format)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	g_free(self->structured_logging_format);
+	self->structured_logging_format = g_strdup(format);
+}
+
+/* ------------------------------------------------------------------ */
+/* Metrics export                                                      */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_get_metrics_enabled(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	return self->metrics_enabled;
+}
+
+void
+pod_config_set_metrics_enabled(PodConfig *self, gboolean enabled)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->metrics_enabled = enabled;
+}
+
+const gchar *
+pod_config_get_metrics_bind_address(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), "127.0.0.1");
+	return self->metrics_bind_address;
+}
+
+void
+pod_config_set_metrics_bind_address(PodConfig   *self,
+                                    const gchar *address)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	g_free(self->metrics_bind_address);
+	self->metrics_bind_address = g_strdup(address);
+}
+
+guint16
+pod_config_get_metrics_port(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), 9090);
+	return self->metrics_port;
+}
+
+void
+pod_config_set_metrics_port(PodConfig *self, guint16 port)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->metrics_port = port;
+}
+
+/* ------------------------------------------------------------------ */
+/* Admin API                                                           */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_get_admin_enabled(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	return self->admin_enabled;
+}
+
+void
+pod_config_set_admin_enabled(PodConfig *self, gboolean enabled)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->admin_enabled = enabled;
+}
+
+const gchar *
+pod_config_get_admin_socket_path(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), "/tmp/podomation-admin.sock");
+	return self->admin_socket_path;
+}
+
+void
+pod_config_set_admin_socket_path(PodConfig   *self,
+                                 const gchar *path)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	g_free(self->admin_socket_path);
+	self->admin_socket_path = g_strdup(path);
+}
+
+/* ------------------------------------------------------------------ */
+/* Secrets management                                                  */
+/* ------------------------------------------------------------------ */
+
+gboolean
+pod_config_get_secrets_enabled(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	return self->secrets_enabled;
+}
+
+void
+pod_config_set_secrets_enabled(PodConfig *self, gboolean enabled)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	self->secrets_enabled = enabled;
+}
+
+const gchar *
+pod_config_get_secrets_provider(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), "env");
+	return self->secrets_provider;
+}
+
+void
+pod_config_set_secrets_provider(PodConfig   *self,
+                                const gchar *provider)
+{
+	g_return_if_fail(POD_IS_CONFIG(self));
+	g_free(self->secrets_provider);
+	self->secrets_provider = g_strdup(provider);
+}
+
+/* ------------------------------------------------------------------ */
 /* Variables                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -774,6 +981,77 @@ pod_config_populate_from_root(PodConfig    *self,
 			self->handler_timeout_seconds =
 				(guint)yaml_mapping_get_int_member(engine_map,
 				                                   "handler_timeout_seconds");
+		}
+
+		/* hot_reload sub-section */
+		{
+			YamlMapping *hr_map;
+
+			hr_map = yaml_mapping_get_mapping_member(engine_map, "hot_reload");
+			if (hr_map != NULL) {
+				pod_config_read_module_bool(hr_map, "sighup",
+				                            &self->hot_reload_sighup);
+				pod_config_read_module_bool(hr_map, "watch_config",
+				                            &self->hot_reload_watch_config);
+			}
+		}
+
+		/* structured_logging sub-section */
+		{
+			YamlMapping *sl_map;
+
+			sl_map = yaml_mapping_get_mapping_member(engine_map,
+			                                         "structured_logging");
+			if (sl_map != NULL) {
+				pod_config_read_module_bool(sl_map, "enabled",
+				                            &self->structured_logging_enabled);
+				pod_config_read_module_string(sl_map, "format",
+				                              &self->structured_logging_format);
+			}
+		}
+
+		/* metrics sub-section */
+		{
+			YamlMapping *mt_map;
+
+			mt_map = yaml_mapping_get_mapping_member(engine_map, "metrics");
+			if (mt_map != NULL) {
+				pod_config_read_module_bool(mt_map, "enabled",
+				                            &self->metrics_enabled);
+				pod_config_read_module_string(mt_map, "bind_address",
+				                              &self->metrics_bind_address);
+				if (yaml_mapping_has_member(mt_map, "port")) {
+					self->metrics_port =
+						(guint16)yaml_mapping_get_int_member(mt_map,
+						                                     "port");
+				}
+			}
+		}
+
+		/* admin sub-section */
+		{
+			YamlMapping *adm_map;
+
+			adm_map = yaml_mapping_get_mapping_member(engine_map, "admin");
+			if (adm_map != NULL) {
+				pod_config_read_module_bool(adm_map, "enabled",
+				                            &self->admin_enabled);
+				pod_config_read_module_string(adm_map, "socket_path",
+				                              &self->admin_socket_path);
+			}
+		}
+
+		/* secrets sub-section */
+		{
+			YamlMapping *sec_map;
+
+			sec_map = yaml_mapping_get_mapping_member(engine_map, "secrets");
+			if (sec_map != NULL) {
+				pod_config_read_module_bool(sec_map, "enabled",
+				                            &self->secrets_enabled);
+				pod_config_read_module_string(sec_map, "provider",
+				                              &self->secrets_provider);
+			}
 		}
 	}
 

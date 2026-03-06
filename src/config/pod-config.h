@@ -59,6 +59,27 @@ struct _PodConfig
 	gboolean          interpolation_strict;
 	guint             handler_timeout_seconds;
 
+	/* Hot reload settings */
+	gboolean          hot_reload_sighup;        /* reload on SIGHUP (default: TRUE) */
+	gboolean          hot_reload_watch_config;  /* watch config file for changes (default: FALSE) */
+
+	/* Structured logging settings */
+	gboolean          structured_logging_enabled;  /* emit JSON log lines (default: FALSE) */
+	gchar            *structured_logging_format;   /* "json" or "text" (default: "json") */
+
+	/* Metrics export settings */
+	gboolean          metrics_enabled;        /* serve /metrics endpoint (default: FALSE) */
+	gchar            *metrics_bind_address;   /* bind address (default: "127.0.0.1") */
+	guint16           metrics_port;            /* listen port (default: 9090) */
+
+	/* Admin API settings */
+	gboolean          admin_enabled;            /* enable admin API (default: FALSE) */
+	gchar            *admin_socket_path;        /* Unix socket path (default: /tmp/podomation-admin.sock) */
+
+	/* Secrets management settings */
+	gboolean          secrets_enabled;          /* enable secrets management (default: FALSE) */
+	gchar            *secrets_provider;         /* provider: "env", "pass", "keyring", "vault" (default: "env") */
+
 	GHashTable       *global_vars;  /* (element-type utf8 utf8) — global variables */
 	GHashTable       *pod_vars;     /* (element-type utf8 GHashTable) — pod_name -> {name -> value} */
 };
@@ -322,6 +343,196 @@ guint pod_config_get_handler_timeout_seconds(PodConfig *self);
  * to run before being considered timed out.
  */
 void pod_config_set_handler_timeout_seconds(PodConfig *self, guint seconds);
+
+/* ------------------------------------------------------------------ */
+/* Hot reload                                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * pod_config_get_hot_reload_sighup:
+ * @self: a #PodConfig
+ *
+ * Returns: whether SIGHUP triggers a config reload
+ */
+gboolean pod_config_get_hot_reload_sighup(PodConfig *self);
+
+/**
+ * pod_config_set_hot_reload_sighup:
+ * @self: a #PodConfig
+ * @enabled: %TRUE to enable SIGHUP reload
+ */
+void pod_config_set_hot_reload_sighup(PodConfig *self, gboolean enabled);
+
+/**
+ * pod_config_get_hot_reload_watch_config:
+ * @self: a #PodConfig
+ *
+ * Returns: whether the config file is watched for changes
+ */
+gboolean pod_config_get_hot_reload_watch_config(PodConfig *self);
+
+/**
+ * pod_config_set_hot_reload_watch_config:
+ * @self: a #PodConfig
+ * @enabled: %TRUE to enable config file watching
+ */
+void pod_config_set_hot_reload_watch_config(PodConfig *self, gboolean enabled);
+
+/* ------------------------------------------------------------------ */
+/* Structured logging                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * pod_config_get_structured_logging_enabled:
+ * @self: a #PodConfig
+ *
+ * Returns: whether structured (JSON) logging is enabled
+ */
+gboolean pod_config_get_structured_logging_enabled(PodConfig *self);
+
+/**
+ * pod_config_set_structured_logging_enabled:
+ * @self: a #PodConfig
+ * @enabled: %TRUE to enable structured logging
+ */
+void pod_config_set_structured_logging_enabled(PodConfig *self, gboolean enabled);
+
+/**
+ * pod_config_get_structured_logging_format:
+ * @self: a #PodConfig
+ *
+ * Returns: (transfer none): the structured logging format ("json" or "text")
+ */
+const gchar *pod_config_get_structured_logging_format(PodConfig *self);
+
+/**
+ * pod_config_set_structured_logging_format:
+ * @self: a #PodConfig
+ * @format: the format string (e.g. "json", "text")
+ */
+void pod_config_set_structured_logging_format(PodConfig   *self,
+                                              const gchar *format);
+
+/* ------------------------------------------------------------------ */
+/* Metrics export                                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * pod_config_get_metrics_enabled:
+ * @self: a #PodConfig
+ *
+ * Returns: whether the Prometheus metrics endpoint is enabled
+ */
+gboolean pod_config_get_metrics_enabled(PodConfig *self);
+
+/**
+ * pod_config_set_metrics_enabled:
+ * @self: a #PodConfig
+ * @enabled: %TRUE to enable the metrics endpoint
+ */
+void pod_config_set_metrics_enabled(PodConfig *self, gboolean enabled);
+
+/**
+ * pod_config_get_metrics_bind_address:
+ * @self: a #PodConfig
+ *
+ * Returns: (transfer none): the metrics bind address
+ */
+const gchar *pod_config_get_metrics_bind_address(PodConfig *self);
+
+/**
+ * pod_config_set_metrics_bind_address:
+ * @self: a #PodConfig
+ * @address: the bind address string
+ */
+void pod_config_set_metrics_bind_address(PodConfig   *self,
+                                         const gchar *address);
+
+/**
+ * pod_config_get_metrics_port:
+ * @self: a #PodConfig
+ *
+ * Returns: the metrics listen port
+ */
+guint16 pod_config_get_metrics_port(PodConfig *self);
+
+/**
+ * pod_config_set_metrics_port:
+ * @self: a #PodConfig
+ * @port: the port number
+ */
+void pod_config_set_metrics_port(PodConfig *self, guint16 port);
+
+/* ------------------------------------------------------------------ */
+/* Admin API                                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * pod_config_get_admin_enabled:
+ * @self: a #PodConfig
+ *
+ * Returns: whether the admin API is enabled
+ */
+gboolean pod_config_get_admin_enabled(PodConfig *self);
+
+/**
+ * pod_config_set_admin_enabled:
+ * @self: a #PodConfig
+ * @enabled: %TRUE to enable the admin API
+ */
+void pod_config_set_admin_enabled(PodConfig *self, gboolean enabled);
+
+/**
+ * pod_config_get_admin_socket_path:
+ * @self: a #PodConfig
+ *
+ * Returns: (transfer none): the admin Unix socket path
+ */
+const gchar *pod_config_get_admin_socket_path(PodConfig *self);
+
+/**
+ * pod_config_set_admin_socket_path:
+ * @self: a #PodConfig
+ * @path: the Unix socket path
+ */
+void pod_config_set_admin_socket_path(PodConfig   *self,
+                                      const gchar *path);
+
+/* ------------------------------------------------------------------ */
+/* Secrets management                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * pod_config_get_secrets_enabled:
+ * @self: a #PodConfig
+ *
+ * Returns: whether secrets management is enabled
+ */
+gboolean pod_config_get_secrets_enabled(PodConfig *self);
+
+/**
+ * pod_config_set_secrets_enabled:
+ * @self: a #PodConfig
+ * @enabled: %TRUE to enable secrets management
+ */
+void pod_config_set_secrets_enabled(PodConfig *self, gboolean enabled);
+
+/**
+ * pod_config_get_secrets_provider:
+ * @self: a #PodConfig
+ *
+ * Returns: (transfer none): the secrets provider name
+ *   ("env", "pass", "keyring", or "vault")
+ */
+const gchar *pod_config_get_secrets_provider(PodConfig *self);
+
+/**
+ * pod_config_set_secrets_provider:
+ * @self: a #PodConfig
+ * @provider: the provider name (e.g. "env", "pass", "keyring", "vault")
+ */
+void pod_config_set_secrets_provider(PodConfig   *self,
+                                     const gchar *provider);
 
 /* ------------------------------------------------------------------ */
 /* Variables                                                           */

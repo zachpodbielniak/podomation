@@ -1,0 +1,18 @@
+# circuit-breaker.yaml - Circuit breaker pattern
+#
+# Demonstrates circuit_breaker to prevent cascading failures.
+
+engine:
+  log_level: info
+
+pods: |
+  pod checker = timer_event->new(5000);
+
+  # After 5 consecutive failures, stop trying for 30 seconds
+  checker->on_tick => network->http_get("https://flaky.example.com/api") circuit_breaker(threshold: 5, reset: "30s");
+
+  # Circuit breaker with retry for extra resilience
+  pod fetcher = timer_event->new(60000);
+  fetcher->on_tick => retry(2, backoff: "exponential") {
+      network->http_get("https://unreliable.example.com/data") circuit_breaker(threshold: 3, reset: "1m");
+  } on_failure => log->write_error("service unavailable: {error}");

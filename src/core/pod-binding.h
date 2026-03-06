@@ -119,4 +119,40 @@ void pod_binding_set_handler(PodBinding *self,
  */
 PodModule *pod_binding_get_handler(PodBinding *self);
 
+/**
+ * pod_binding_set_guard:
+ * @self: a #PodBinding
+ * @guard: (nullable): a #PodDslCondition to use as a where-clause guard
+ *
+ * Sets a guard condition on this binding. The binding takes ownership
+ * of @guard and will free it on dispose.
+ */
+void pod_binding_set_guard(PodBinding *self, gpointer guard);
+
+/**
+ * pod_binding_get_guard:
+ * @self: a #PodBinding
+ *
+ * Returns: (transfer none) (nullable): the guard condition, or %NULL
+ */
+gpointer pod_binding_get_guard(PodBinding *self);
+
+/**
+ * pod_binding_set_persistent:
+ * @self: a #PodBinding
+ * @persistent: whether the binding is persistent
+ *
+ * Marks this binding as persistent — results will be stored in the
+ * engine's persistent scope across events.
+ */
+void pod_binding_set_persistent(PodBinding *self, gboolean persistent);
+
+/**
+ * pod_binding_get_persistent:
+ * @self: a #PodBinding
+ *
+ * Returns: %TRUE if this binding is persistent
+ */
+gboolean pod_binding_get_persistent(PodBinding *self);
+
 G_END_DECLS

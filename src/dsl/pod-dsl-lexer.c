@@ -292,6 +292,48 @@ lexer_read_identifier(PodDslLexer *self)
                                   start_line, start_column);
     }
 
+    if (g_strcmp0(text, "include") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_INCLUDE, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "persist") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_PERSIST, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "where") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_WHERE, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "retry") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_RETRY, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "on_failure") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_ON_FAILURE, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "parallel") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_PARALLEL, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "circuit_breaker") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_CIRCUIT_BREAKER, text,
+                                  start_line, start_column);
+    }
+
     return pod_token_new_take(POD_TOKEN_IDENTIFIER, text,
                               start_line, start_column);
 }
@@ -360,12 +402,7 @@ lexer_produce_token(PodDslLexer *self)
             return pod_token_new(POD_TOKEN_COLON_EQUALS, ":=",
                                  tok_line, tok_column);
         }
-        {
-            gchar msg[64];
-            g_snprintf(msg, sizeof(msg),
-                       "unexpected character ':' (expected ':=' operator)");
-            return pod_token_new(POD_TOKEN_ERROR, msg, tok_line, tok_column);
-        }
+        return pod_token_new(POD_TOKEN_COLON, ":", tok_line, tok_column);
     case '{':
         lexer_advance(self);
         return pod_token_new(POD_TOKEN_LBRACE, "{", tok_line, tok_column);

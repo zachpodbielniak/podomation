@@ -53,6 +53,7 @@ G_BEGIN_DECLS
  * @POD_ERROR_HANDLER_TIMEOUT: event handler exceeded timeout
  * @POD_ERROR_HANDLER_ASYNC_FAILED: async handler invocation failed
  * @POD_ERROR_CONDITION_EVAL_FAILED: DSL conditional evaluation failed
+ * @POD_ERROR_ADMIN_SOCKET: admin API socket error
  *
  * Error codes for libpodomation operations.
  */
@@ -83,7 +84,16 @@ typedef enum {
     POD_ERROR_INTERPOLATION_MISSING_ENV,
     POD_ERROR_HANDLER_TIMEOUT,
     POD_ERROR_HANDLER_ASYNC_FAILED,
-    POD_ERROR_CONDITION_EVAL_FAILED
+    POD_ERROR_CONDITION_EVAL_FAILED,
+    POD_ERROR_INCLUDE_CYCLE,
+    POD_ERROR_INCLUDE_IO,
+    POD_ERROR_RETRY_EXHAUSTED,
+    POD_ERROR_CIRCUIT_BREAKER_OPEN,
+    POD_ERROR_PARALLEL_FAILED,
+    POD_ERROR_RELOAD_FAILED,
+    POD_ERROR_SECRET_RETRIEVE,
+    POD_ERROR_SECRET_PROVIDER,
+    POD_ERROR_ADMIN_SOCKET      /* admin API socket error */
 } PodError;
 
 GQuark pod_error_quark(void);

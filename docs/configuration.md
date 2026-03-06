@@ -38,6 +38,34 @@ engine:
   # Default: 0 (disabled)
   handler_timeout_seconds: 0
 
+  # Hot reload settings
+  hot_reload:
+    # Reload configuration on SIGHUP signal
+    sighup: true
+    # Watch config file for changes and auto-reload
+    watch_config: false
+
+  # Structured logging (JSON format)
+  structured_logging:
+    enabled: false
+    format: "json"        # "json" or "text"
+
+  # Prometheus metrics export
+  metrics:
+    enabled: false
+    bind_address: "127.0.0.1"
+    port: 9090
+
+  # Admin API (JSON-RPC 2.0 over Unix socket)
+  admin:
+    enabled: false
+    socket_path: "/tmp/podomation-admin.sock"
+
+  # Secrets management
+  secrets:
+    enabled: false
+    provider: "env"       # "env" or "pass"
+
 # ------------------------------------------------------------------
 # Module search paths
 # ------------------------------------------------------------------
@@ -343,6 +371,17 @@ This catches misconfiguration at startup rather than at 3 AM when a cron job fir
 | `engine.graceful_shutdown_timeout` | `5` |
 | `engine.interpolation_strict` | `false` |
 | `engine.handler_timeout_seconds` | `0` (disabled) |
+| `engine.hot_reload.sighup` | `true` |
+| `engine.hot_reload.watch_config` | `false` |
+| `engine.structured_logging.enabled` | `false` |
+| `engine.structured_logging.format` | `json` |
+| `engine.metrics.enabled` | `false` |
+| `engine.metrics.bind_address` | `127.0.0.1` |
+| `engine.metrics.port` | `9090` |
+| `engine.admin.enabled` | `false` |
+| `engine.admin.socket_path` | `/tmp/podomation-admin.sock` |
+| `engine.secrets.enabled` | `false` |
+| `engine.secrets.provider` | `env` |
 | `modules.timer.enabled` | `true` |
 | `modules.cron.enabled` | `true` |
 | `modules.http.enabled` | `true` |

@@ -1,0 +1,23 @@
+# event-filtering.yaml - Where clause for event filtering
+#
+# Demonstrates the where clause to conditionally dispatch handlers.
+
+engine:
+  log_level: info
+
+modules:
+  http:
+    enabled: true
+    default_port: 8080
+    enable_body_parsing: true
+
+pods: |
+  pod api = http_event->new(8080);
+
+  # Only process webhooks from GitHub
+  api->on_post("/webhook") where event->source == "github" => log->write_info("GitHub webhook received");
+
+  # Health check with alert only on failure
+  pod checker = timer_event->new(30000);
+  res r := checker->on_tick => network->http_get("https://example.com/health");
+  checker->on_tick where r->status_code != "200" => email->send("alerts@example.com", "ops@example.com", "DOWN", "Status: {r->status_code}");

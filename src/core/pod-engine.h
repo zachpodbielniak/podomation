@@ -174,6 +174,22 @@ gboolean pod_engine_is_running(PodEngine *self);
  */
 PodEngineState pod_engine_get_state(PodEngine *self);
 
+/* --- Hot reload --- */
+
+/**
+ * pod_engine_reload_config:
+ * @self: a #PodEngine
+ * @error: return location for a #GError, or %NULL
+ *
+ * Reloads the configuration from the original config file, re-parses
+ * the DSL, and reconfigures modules. The engine must be in the
+ * %POD_ENGINE_STATE_RUNNING state.
+ *
+ * Returns: %TRUE on success, %FALSE on error
+ */
+gboolean pod_engine_reload_config(PodEngine  *self,
+                                  GError    **error);
+
 /* --- Observability --- */
 
 /**

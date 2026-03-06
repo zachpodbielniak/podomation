@@ -77,6 +77,14 @@ token_type_name(PodTokenType type)
     case POD_TOKEN_OP_GT:        return "'>'";
     case POD_TOKEN_OP_LTE:       return "'<='";
     case POD_TOKEN_OP_GTE:       return "'>='";
+    case POD_TOKEN_COLON:        return "':'";
+    case POD_TOKEN_KEYWORD_INCLUDE:        return "'include'";
+    case POD_TOKEN_KEYWORD_PERSIST:        return "'persist'";
+    case POD_TOKEN_KEYWORD_WHERE:          return "'where'";
+    case POD_TOKEN_KEYWORD_RETRY:          return "'retry'";
+    case POD_TOKEN_KEYWORD_ON_FAILURE:     return "'on_failure'";
+    case POD_TOKEN_KEYWORD_PARALLEL:       return "'parallel'";
+    case POD_TOKEN_KEYWORD_CIRCUIT_BREAKER: return "'circuit_breaker'";
     case POD_TOKEN_ERROR:        return "error";
     default:                     return "unknown";
     }
@@ -151,6 +159,7 @@ parser_expect(PodDslParser  *self,
 /* --- Forward declarations --- */
 
 static GPtrArray *parse_arg_list(PodDslParser *self, GError **error);
+static PodDslCondition *parse_condition(PodDslParser *self, GError **error);
 
 /* --- Path accumulation --- */
 
@@ -172,7 +181,14 @@ is_path_token(PodTokenType type)
             type == POD_TOKEN_KEYWORD_IF     ||
             type == POD_TOKEN_KEYWORD_ELSE   ||
             type == POD_TOKEN_KEYWORD_VAR    ||
-            type == POD_TOKEN_KEYWORD_GLOBAL);
+            type == POD_TOKEN_KEYWORD_GLOBAL ||
+            type == POD_TOKEN_KEYWORD_INCLUDE  ||
+            type == POD_TOKEN_KEYWORD_PERSIST  ||
+            type == POD_TOKEN_KEYWORD_WHERE    ||
+            type == POD_TOKEN_KEYWORD_RETRY    ||
+            type == POD_TOKEN_KEYWORD_ON_FAILURE    ||
+            type == POD_TOKEN_KEYWORD_PARALLEL      ||
+            type == POD_TOKEN_KEYWORD_CIRCUIT_BREAKER);
 }
 
 /* --- Parse: event name --- */
@@ -510,6 +526,21 @@ parse_binding(PodDslParser  *self,
     if (!binding->event_name)
         goto fail;
 
+    /* Optional: where clause (guard condition) */
+    {
+        PodToken *where_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (where_peek && where_peek->type == POD_TOKEN_KEYWORD_WHERE)
+        {
+            /* Consume "where" */
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(tok);
+
+            binding->guard = parse_condition(self, error);
+            if (!binding->guard)
+                goto fail;
+        }
+    }
+
     /* => */
     tok = parser_expect(self, POD_TOKEN_BIND, error);
     if (!tok)
@@ -553,6 +584,97 @@ parse_binding(PodDslParser  *self,
         goto fail;
     pod_token_free(tok);
 
+    /* Optional: circuit_breaker(threshold: N, reset: "duration") */
+    {
+        PodToken *cb_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (cb_peek && cb_peek->type == POD_TOKEN_KEYWORD_CIRCUIT_BREAKER)
+        {
+            PodToken *param_tok;
+
+            /* Consume "circuit_breaker" */
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(tok);
+
+            /* ( */
+            tok = parser_expect(self, POD_TOKEN_LPAREN, error);
+            if (!tok)
+                goto fail;
+            pod_token_free(tok);
+
+            /* Parse named params: threshold: NUMBER, reset: STRING */
+            while (TRUE)
+            {
+                PodToken *name_tok;
+                PodToken *colon_tok;
+
+                name_tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+                if (!name_tok)
+                    goto fail;
+
+                colon_tok = parser_expect(self, POD_TOKEN_COLON, error);
+                if (!colon_tok)
+                {
+                    pod_token_free(name_tok);
+                    goto fail;
+                }
+                pod_token_free(colon_tok);
+
+                if (g_strcmp0(name_tok->value, "threshold") == 0)
+                {
+                    param_tok = parser_expect(self, POD_TOKEN_NUMBER, error);
+                    if (!param_tok)
+                    {
+                        pod_token_free(name_tok);
+                        goto fail;
+                    }
+                    binding->cb_threshold = (guint)g_ascii_strtoull(
+                        param_tok->value, NULL, 10);
+                    pod_token_free(param_tok);
+                }
+                else if (g_strcmp0(name_tok->value, "reset") == 0)
+                {
+                    param_tok = parser_expect(self, POD_TOKEN_STRING, error);
+                    if (!param_tok)
+                    {
+                        pod_token_free(name_tok);
+                        goto fail;
+                    }
+                    g_free(binding->cb_reset_interval);
+                    binding->cb_reset_interval = g_strdup(param_tok->value);
+                    pod_token_free(param_tok);
+                }
+                else
+                {
+                    parser_error(error, name_tok,
+                                 "unknown circuit_breaker parameter '%s'",
+                                 name_tok->value);
+                    pod_token_free(name_tok);
+                    goto fail;
+                }
+
+                pod_token_free(name_tok);
+
+                /* Check for comma or closing paren */
+                {
+                    PodToken *sep_peek = pod_dsl_lexer_peek_token(self->lexer);
+                    if (sep_peek && sep_peek->type == POD_TOKEN_COMMA)
+                    {
+                        tok = pod_dsl_lexer_next_token(self->lexer);
+                        pod_token_free(tok);
+                        continue;
+                    }
+                    break;
+                }
+            }
+
+            /* ) */
+            tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+            if (!tok)
+                goto fail;
+            pod_token_free(tok);
+        }
+    }
+
     /* ; */
     tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
     if (!tok)
@@ -585,6 +707,7 @@ parse_res_binding(PodDslParser  *self,
     PodToken      *name_tok;
     PodDslBinding *binding;
     gchar         *result_name;
+    gboolean       is_persistent = FALSE;
 
     /* Consume "res" */
     tok = parser_expect(self, POD_TOKEN_KEYWORD_RES, error);
@@ -608,6 +731,18 @@ parse_res_binding(PodDslParser  *self,
     }
     pod_token_free(tok);
 
+    /* Optional: persist keyword */
+    {
+        PodToken *persist_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (persist_peek &&
+            persist_peek->type == POD_TOKEN_KEYWORD_PERSIST)
+        {
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(tok);
+            is_persistent = TRUE;
+        }
+    }
+
     /* Pod name identifier — consume it for parse_binding() */
     name_tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
     if (!name_tok)
@@ -627,6 +762,7 @@ parse_res_binding(PodDslParser  *self,
     }
 
     binding->result_name = result_name;  /* takes ownership */
+    binding->is_persistent = is_persistent;
     return binding;
 }
 
@@ -962,13 +1098,282 @@ fail:
     return NULL;
 }
 
+/* --- Parse: retry block --- */
+
+/*
+ * parse_retry_block:
+ *   retry_block = "retry" "(" NUMBER [ "," named_params ] ")" "{"
+ *                 { statement } "}" [ "on_failure" "=>" binding ] ";"
+ *
+ * The POD_TOKEN_KEYWORD_RETRY has NOT been consumed yet.
+ * Returns a PodDslRetryBlock, or NULL on error.
+ */
+static PodDslRetryBlock *
+parse_retry_block(PodDslParser  *self,
+                  GError       **error)
+{
+    PodToken         *tok;
+    PodDslRetryBlock *block;
+
+    block = g_new0(PodDslRetryBlock, 1);
+    block->policy = g_new0(PodDslRetryPolicy, 1);
+    block->policy->backoff_strategy = g_strdup("none");
+    block->policy->initial_delay_ms = 1000;
+
+    /* Consume "retry" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_RETRY, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* ( */
+    tok = parser_expect(self, POD_TOKEN_LPAREN, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* First argument: max retries (NUMBER) */
+    tok = parser_expect(self, POD_TOKEN_NUMBER, error);
+    if (!tok)
+        goto fail;
+    block->policy->max_retries = (guint)g_ascii_strtoull(tok->value, NULL, 10);
+    pod_token_free(tok);
+
+    /* Optional named parameters: backoff: "strategy", delay: NUMBER */
+    while (TRUE)
+    {
+        PodToken *comma_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (!comma_peek || comma_peek->type != POD_TOKEN_COMMA)
+            break;
+
+        /* Consume comma */
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        pod_token_free(tok);
+
+        {
+            PodToken *name_tok;
+            PodToken *colon_tok;
+            PodToken *val_tok;
+
+            name_tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+            if (!name_tok)
+                goto fail;
+
+            colon_tok = parser_expect(self, POD_TOKEN_COLON, error);
+            if (!colon_tok)
+            {
+                pod_token_free(name_tok);
+                goto fail;
+            }
+            pod_token_free(colon_tok);
+
+            if (g_strcmp0(name_tok->value, "backoff") == 0)
+            {
+                val_tok = parser_expect(self, POD_TOKEN_STRING, error);
+                if (!val_tok)
+                {
+                    pod_token_free(name_tok);
+                    goto fail;
+                }
+                g_free(block->policy->backoff_strategy);
+                block->policy->backoff_strategy = g_strdup(val_tok->value);
+                pod_token_free(val_tok);
+            }
+            else if (g_strcmp0(name_tok->value, "delay") == 0)
+            {
+                val_tok = parser_expect(self, POD_TOKEN_NUMBER, error);
+                if (!val_tok)
+                {
+                    pod_token_free(name_tok);
+                    goto fail;
+                }
+                block->policy->initial_delay_ms =
+                    (guint)g_ascii_strtoull(val_tok->value, NULL, 10);
+                pod_token_free(val_tok);
+            }
+            else
+            {
+                parser_error(error, name_tok,
+                             "unknown retry parameter '%s'",
+                             name_tok->value);
+                pod_token_free(name_tok);
+                goto fail;
+            }
+
+            pod_token_free(name_tok);
+        }
+    }
+
+    /* ) */
+    tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* { */
+    tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* body statements */
+    block->body_stmts = parse_block_statements(self, error);
+    if (!block->body_stmts)
+        goto fail;
+
+    /* } */
+    tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* Optional: on_failure => module->handler(args); */
+    {
+        PodToken *of_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (of_peek && of_peek->type == POD_TOKEN_KEYWORD_ON_FAILURE)
+        {
+            PodToken *bind_tok;
+            PodToken *mod_tok;
+            PodToken *arrow_tok;
+            PodToken *handler_tok;
+            PodToken *lparen_tok;
+            PodToken *rparen_tok;
+            PodToken *semi_tok;
+
+            /* Consume "on_failure" */
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(tok);
+
+            /* => */
+            bind_tok = parser_expect(self, POD_TOKEN_BIND, error);
+            if (!bind_tok)
+                goto fail;
+            pod_token_free(bind_tok);
+
+            /* Build a PodDslBinding for the failure handler */
+            block->on_failure = g_new0(PodDslBinding, 1);
+
+            /* module_name */
+            mod_tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+            if (!mod_tok)
+                goto fail;
+            block->on_failure->module_name = g_strdup(mod_tok->value);
+            pod_token_free(mod_tok);
+
+            /* -> */
+            arrow_tok = parser_expect(self, POD_TOKEN_ARROW, error);
+            if (!arrow_tok)
+                goto fail;
+            pod_token_free(arrow_tok);
+
+            /* handler_name */
+            handler_tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+            if (!handler_tok)
+                goto fail;
+            block->on_failure->handler_name = g_strdup(handler_tok->value);
+            pod_token_free(handler_tok);
+
+            /* ( */
+            lparen_tok = parser_expect(self, POD_TOKEN_LPAREN, error);
+            if (!lparen_tok)
+                goto fail;
+            pod_token_free(lparen_tok);
+
+            /* arg_list */
+            block->on_failure->args = parse_arg_list(self, error);
+            if (!block->on_failure->args)
+                goto fail;
+
+            /* ) */
+            rparen_tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+            if (!rparen_tok)
+                goto fail;
+            pod_token_free(rparen_tok);
+
+            /* ; */
+            semi_tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+            if (!semi_tok)
+                goto fail;
+            pod_token_free(semi_tok);
+
+            return block;
+        }
+    }
+
+    /* ; (when no on_failure) */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return block;
+
+fail:
+    pod_dsl_retry_block_free(block);
+    return NULL;
+}
+
+/* --- Parse: parallel block --- */
+
+/*
+ * parse_parallel_block:
+ *   parallel_block = "parallel" "{" { statement } "}" ";"
+ *
+ * The POD_TOKEN_KEYWORD_PARALLEL has NOT been consumed yet.
+ * Returns a PodDslParallelBlock, or NULL on error.
+ */
+static PodDslParallelBlock *
+parse_parallel_block(PodDslParser  *self,
+                     GError       **error)
+{
+    PodToken            *tok;
+    PodDslParallelBlock *block;
+
+    block = g_new0(PodDslParallelBlock, 1);
+
+    /* Consume "parallel" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_PARALLEL, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* { */
+    tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* body statements */
+    block->body_stmts = parse_block_statements(self, error);
+    if (!block->body_stmts)
+        goto fail;
+
+    /* } */
+    tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return block;
+
+fail:
+    pod_dsl_parallel_block_free(block);
+    return NULL;
+}
+
 /* --- Parse: single statement (used inside blocks and at top level) --- */
 
 /*
  * parse_single_statement:
  *
  * Parses a single statement: res_binding, binding, conditional,
- * or var declaration.
+ * retry block, parallel block, or var declaration.
  * Pod declarations are only allowed at the top level (not inside blocks).
  * Returns a PodDslStatement, or NULL on error.
  */
@@ -1055,6 +1460,32 @@ parse_single_statement(PodDslParser  *self,
         return stmt;
     }
 
+    if (peek->type == POD_TOKEN_KEYWORD_RETRY)
+    {
+        PodDslRetryBlock *retry = parse_retry_block(self, error);
+        if (!retry)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_RETRY;
+        stmt->retry_block = retry;
+        return stmt;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_PARALLEL)
+    {
+        PodDslParallelBlock *parallel = parse_parallel_block(self, error);
+        if (!parallel)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_PARALLEL;
+        stmt->parallel_block = parallel;
+        return stmt;
+    }
+
     if (peek->type == POD_TOKEN_IDENTIFIER)
     {
         PodToken      *name_tok;
@@ -1078,8 +1509,8 @@ parse_single_statement(PodDslParser  *self,
     {
         PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
         parser_error(error, tok,
-                     "expected 'if', 'var', 'global', 'res', or binding "
-                     "statement, got %s",
+                     "expected 'if', 'var', 'global', 'res', 'retry', "
+                     "'parallel', or binding statement, got %s",
                      token_type_name(tok->type));
         pod_token_free(tok);
         g_free(stmt);
@@ -1205,6 +1636,38 @@ parse_statement(PodDslParser   *self,
         return TRUE;
     }
 
+    if (peek->type == POD_TOKEN_KEYWORD_RETRY)
+    {
+        PodDslRetryBlock *retry;
+        PodDslStatement  *stmt;
+
+        retry = parse_retry_block(self, error);
+        if (!retry)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_RETRY;
+        stmt->retry_block = retry;
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_PARALLEL)
+    {
+        PodDslParallelBlock *parallel;
+        PodDslStatement     *stmt;
+
+        parallel = parse_parallel_block(self, error);
+        if (!parallel)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_PARALLEL;
+        stmt->parallel_block = parallel;
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
     if (peek->type == POD_TOKEN_IDENTIFIER)
     {
         PodToken        *name_tok;
@@ -1234,8 +1697,8 @@ parse_statement(PodDslParser   *self,
     {
         PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
         parser_error(error, tok,
-                     "expected 'pod', 'var', 'global', 'res', 'if', or "
-                     "binding, got %s",
+                     "expected 'pod', 'var', 'global', 'res', 'if', "
+                     "'retry', 'parallel', or binding, got %s",
                      token_type_name(tok->type));
         pod_token_free(tok);
         return FALSE;
@@ -1411,6 +1874,9 @@ pod_dsl_binding_free(PodDslBinding *binding)
     g_free(binding->module_name);
     g_free(binding->handler_name);
     g_free(binding->result_name);
+    g_free(binding->cb_reset_interval);
+
+    pod_dsl_condition_free(binding->guard);
 
     if (binding->args)
         g_ptr_array_unref(binding->args);
@@ -1446,6 +1912,16 @@ pod_dsl_program_free(PodDslProgram *program)
             if (stmt->kind == POD_DSL_STMT_CONDITIONAL)
             {
                 pod_dsl_conditional_free(stmt->conditional);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_RETRY)
+            {
+                pod_dsl_retry_block_free(stmt->retry_block);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_PARALLEL)
+            {
+                pod_dsl_parallel_block_free(stmt->parallel_block);
                 g_free(stmt);
             }
             else
@@ -1538,7 +2014,69 @@ pod_dsl_statement_free(PodDslStatement *stmt)
     case POD_DSL_STMT_VAR_DECL:
         pod_dsl_var_decl_free(stmt->var_decl);
         break;
+    case POD_DSL_STMT_RETRY:
+        pod_dsl_retry_block_free(stmt->retry_block);
+        break;
+    case POD_DSL_STMT_PARALLEL:
+        pod_dsl_parallel_block_free(stmt->parallel_block);
+        break;
     }
 
     g_free(stmt);
+}
+
+/**
+ * pod_dsl_retry_policy_free:
+ * @policy: (nullable): a #PodDslRetryPolicy
+ *
+ * Frees a retry policy.
+ */
+void
+pod_dsl_retry_policy_free(PodDslRetryPolicy *policy)
+{
+    if (policy == NULL)
+        return;
+
+    g_free(policy->backoff_strategy);
+    g_free(policy);
+}
+
+/**
+ * pod_dsl_retry_block_free:
+ * @block: (nullable): a #PodDslRetryBlock
+ *
+ * Frees a retry block.
+ */
+void
+pod_dsl_retry_block_free(PodDslRetryBlock *block)
+{
+    if (block == NULL)
+        return;
+
+    pod_dsl_retry_policy_free(block->policy);
+
+    if (block->body_stmts)
+        g_ptr_array_unref(block->body_stmts);
+
+    pod_dsl_binding_free(block->on_failure);
+
+    g_free(block);
+}
+
+/**
+ * pod_dsl_parallel_block_free:
+ * @block: (nullable): a #PodDslParallelBlock
+ *
+ * Frees a parallel block.
+ */
+void
+pod_dsl_parallel_block_free(PodDslParallelBlock *block)
+{
+    if (block == NULL)
+        return;
+
+    if (block->body_stmts)
+        g_ptr_array_unref(block->body_stmts);
+
+    g_free(block);
 }

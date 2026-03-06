@@ -1,0 +1,21 @@
+# admin-api.yaml - Admin API server
+#
+# Demonstrates the JSON-RPC 2.0 admin socket.
+
+engine:
+  log_level: info
+
+  admin:
+    enabled: true
+    socket_path: "/tmp/podomation-admin.sock"
+
+pods: |
+  pod heartbeat = timer_event->new(5000);
+  heartbeat->on_tick => print->string_line("alive");
+
+  # Usage:
+  #   podomation admin status --socket /tmp/podomation-admin.sock
+  #   podomation admin stats
+  #   podomation admin reload
+  #   podomation admin stop
+  #   podomation admin pods

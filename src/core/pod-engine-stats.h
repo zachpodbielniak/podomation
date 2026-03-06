@@ -32,6 +32,15 @@ typedef struct _PodEngineStats {
 	guint64 conditionals_evaluated;
 	guint64 interpolations_performed;
 	guint64 interpolation_errors;
+	guint64 retries_attempted;
+	guint64 retry_blocks_exhausted;
+	guint64 parallel_blocks_executed;
+	guint64 circuit_breaker_rejections;
+	guint64 guards_evaluated;
+	guint64 guards_filtered;
+	guint64 includes_resolved;
+	guint64 config_reloads;
+	guint64 handler_duration_total_us;
 	gint64  start_time_us;     /* g_get_monotonic_time() at creation */
 } PodEngineStats;
 

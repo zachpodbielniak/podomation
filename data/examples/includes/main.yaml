@@ -1,0 +1,13 @@
+# includes/main.yaml - Include directive example
+#
+# Demonstrates splitting DSL across multiple files.
+
+engine:
+  log_level: info
+
+pods: |
+  include "common.pod";
+
+  pod api = http_event->new(8080);
+  api->on_get("/status") => http_event->serve_text("ok");
+  api->on_get("/health") => http_event->serve_text("healthy");

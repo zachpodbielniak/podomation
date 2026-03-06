@@ -413,6 +413,45 @@ pod_module_manager_get_event_handlers(PodModuleManager *self)
     return self->event_handlers;
 }
 
+gboolean
+pod_module_manager_validate_dependencies(PodModuleManager *self)
+{
+    GHashTableIter  iter;
+    gpointer        value;
+    gboolean        all_ok = TRUE;
+
+    g_return_val_if_fail(POD_IS_MODULE_MANAGER(self), FALSE);
+
+    g_hash_table_iter_init(&iter, self->modules);
+    while (g_hash_table_iter_next(&iter, NULL, &value))
+    {
+        PodModule            *module;
+        const gchar *const   *deps;
+        const gchar          *name;
+        guint                 d;
+
+        module = POD_MODULE(value);
+        name   = pod_module_get_name(module);
+        deps   = pod_module_get_dependencies(module);
+
+        if (deps == NULL)
+            continue;
+
+        for (d = 0; deps[d] != NULL; d++)
+        {
+            if (!g_hash_table_contains(self->modules, deps[d]))
+            {
+                g_warning("pod-module-manager: module '%s' depends on "
+                          "'%s' which is not loaded",
+                          name ? name : "(unnamed)", deps[d]);
+                all_ok = FALSE;
+            }
+        }
+    }
+
+    return all_ok;
+}
+
 void
 pod_module_manager_configure_all(PodModuleManager *self,
                                   gpointer          config)
