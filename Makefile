@@ -293,4 +293,14 @@ container-manifest:
 	$(BUILDER) manifest push --all $(IMAGE):$(TAG) docker://$(IMAGE):$(TAG)
 	$(BUILDER) manifest push --all $(IMAGE):$(TAG) docker://$(IMAGE):latest
 
+.PHONY: container-clean
+container-clean:
+	@echo "Removing container images for $(IMAGE)..."
+	-$(BUILDER) rmi --force $(IMAGE):$(TAG) 2>/dev/null || true
+	-$(BUILDER) rmi --force $(IMAGE):latest 2>/dev/null || true
+	@echo "Container images removed."
+
+.PHONY: container-rmi
+container-rmi: container-clean
+
 endif # ifndef __MIXED
