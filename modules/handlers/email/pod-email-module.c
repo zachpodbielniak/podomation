@@ -364,6 +364,20 @@ pod_email_module_get_description(PodModule *module)
     return "Email sender handler via libetpan SMTP";
 }
 
+static const gchar *
+pod_email_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  email:\n"
+        "    enabled: true\n"
+        "    smtp_server: \"\"\n"
+        "    smtp_port: 587\n"
+        "    smtp_protocol: \"starttls\"\n"
+        "    smtp_user: \"\"\n"
+        "    smtp_pass: \"\"\n";
+}
+
 static gboolean
 pod_email_module_activate(PodModule *module)
 {
@@ -432,8 +446,9 @@ pod_email_module_class_init(PodEmailModuleClass *klass)
     object_class->finalize = pod_email_module_finalize;
 
     module_class->get_name        = pod_email_module_get_name;
-    module_class->get_description = pod_email_module_get_description;
-    module_class->activate        = pod_email_module_activate;
+    module_class->get_description    = pod_email_module_get_description;
+    module_class->get_config_example = pod_email_module_get_config_example;
+    module_class->activate           = pod_email_module_activate;
     module_class->deactivate      = pod_email_module_deactivate;
     module_class->configure       = pod_email_module_configure;
 }

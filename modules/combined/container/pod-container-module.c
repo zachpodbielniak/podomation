@@ -548,6 +548,17 @@ pod_container_module_get_description(PodModule *module)
     return "Container lifecycle event source and management handler";
 }
 
+static const gchar *
+pod_container_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  container:\n"
+        "    enabled: false\n"
+        "    runtime: \"podman\"\n"
+        "    socket_path: \"\"\n";
+}
+
 static gboolean
 pod_container_module_activate(PodModule *module)
 {
@@ -692,8 +703,9 @@ pod_container_module_class_init(PodContainerModuleClass *klass)
     object_class->finalize     = pod_container_module_finalize;
 
     module_class->get_name        = pod_container_module_get_name;
-    module_class->get_description = pod_container_module_get_description;
-    module_class->activate        = pod_container_module_activate;
+    module_class->get_description    = pod_container_module_get_description;
+    module_class->get_config_example = pod_container_module_get_config_example;
+    module_class->activate           = pod_container_module_activate;
     module_class->deactivate      = pod_container_module_deactivate;
     module_class->configure       = pod_container_module_configure_impl;
     module_class->create_instance = pod_container_module_create_instance;

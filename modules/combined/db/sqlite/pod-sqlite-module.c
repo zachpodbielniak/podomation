@@ -820,6 +820,16 @@ pod_sqlite_module_get_description(PodModule *module)
     return "SQLite database module with WAL support and change tracking";
 }
 
+static const gchar *
+pod_sqlite_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  db_sqlite:\n"
+        "    enabled: false\n"
+        "    db_path: \"\"\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -885,8 +895,9 @@ pod_sqlite_module_class_init(PodSqliteModuleClass *klass)
 
     module_class->configure       = pod_sqlite_module_configure;
     module_class->get_name        = pod_sqlite_module_get_name;
-    module_class->get_description = pod_sqlite_module_get_description;
-    module_class->create_instance = pod_sqlite_module_create_instance;
+    module_class->get_description    = pod_sqlite_module_get_description;
+    module_class->get_config_example = pod_sqlite_module_get_config_example;
+    module_class->create_instance    = pod_sqlite_module_create_instance;
 
     db_class->db_open        = pod_sqlite_module_db_open;
     db_class->db_close       = pod_sqlite_module_db_close;

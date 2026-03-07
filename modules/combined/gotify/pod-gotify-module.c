@@ -113,6 +113,21 @@ pod_gotify_module_get_description(PodModule *module)
     return "Gotify push notification source and handler via WebSocket/REST";
 }
 
+static const gchar *
+pod_gotify_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  gotify:\n"
+        "    enabled: true\n"
+        "    url: \"http://localhost:8080\"\n"
+        "    client_token: \"\"       # Client token for WebSocket streaming (receiving)\n"
+        "    app_token: \"\"          # Application token for REST API (sending)\n"
+        "    auto_reconnect: true\n"
+        "    reconnect_interval_s: 10\n"
+        "    default_priority: 5    # 0-10, higher = more urgent\n";
+}
+
 static gboolean
 pod_gotify_module_activate(PodModule *module)
 {
@@ -290,9 +305,10 @@ pod_gotify_module_class_init(PodGotifyModuleClass *klass)
     obj_class->dispose      = pod_gotify_module_dispose;
     obj_class->finalize     = pod_gotify_module_finalize;
 
-    mod_class->get_name        = pod_gotify_module_get_name;
-    mod_class->get_description = pod_gotify_module_get_description;
-    mod_class->activate        = pod_gotify_module_activate;
+    mod_class->get_name           = pod_gotify_module_get_name;
+    mod_class->get_description    = pod_gotify_module_get_description;
+    mod_class->get_config_example = pod_gotify_module_get_config_example;
+    mod_class->activate           = pod_gotify_module_activate;
     mod_class->deactivate      = pod_gotify_module_deactivate;
     mod_class->configure       = pod_gotify_module_configure_impl;
 

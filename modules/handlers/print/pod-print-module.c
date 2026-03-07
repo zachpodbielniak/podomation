@@ -157,6 +157,16 @@ pod_print_module_get_description(PodModule *module)
     return "Console output handler for printing strings to stdout";
 }
 
+static const gchar *
+pod_print_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  print:\n"
+        "    enabled: true\n"
+        "    colorize: true\n";
+}
+
 static gboolean
 pod_print_module_activate(PodModule *module)
 {
@@ -184,8 +194,9 @@ pod_print_module_class_init(PodPrintModuleClass *klass)
     PodModuleClass *module_class = POD_MODULE_CLASS(klass);
 
     module_class->get_name        = pod_print_module_get_name;
-    module_class->get_description = pod_print_module_get_description;
-    module_class->activate        = pod_print_module_activate;
+    module_class->get_description    = pod_print_module_get_description;
+    module_class->get_config_example = pod_print_module_get_config_example;
+    module_class->activate           = pod_print_module_activate;
     module_class->deactivate      = pod_print_module_deactivate;
 }
 

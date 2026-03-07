@@ -102,6 +102,13 @@ pod_module_real_get_dependencies(PodModule *self)
     return NULL;
 }
 
+static const gchar *
+pod_module_real_get_config_example(PodModule *self)
+{
+    (void)self;
+    return NULL;
+}
+
 /* --- GObject overrides --- */
 
 static void
@@ -177,8 +184,9 @@ pod_module_class_init(PodModuleClass *klass)
     klass->get_name         = pod_module_real_get_name;
     klass->get_description  = pod_module_real_get_description;
     klass->configure        = pod_module_real_configure;
-    klass->create_instance   = pod_module_real_create_instance;
-    klass->get_dependencies  = pod_module_real_get_dependencies;
+    klass->create_instance    = pod_module_real_create_instance;
+    klass->get_dependencies   = pod_module_real_get_dependencies;
+    klass->get_config_example = pod_module_real_get_config_example;
 
     /**
      * PodModule:priority:
@@ -356,4 +364,12 @@ pod_module_get_dependencies(PodModule *self)
     g_return_val_if_fail(POD_IS_MODULE(self), NULL);
 
     return POD_MODULE_GET_CLASS(self)->get_dependencies(self);
+}
+
+const gchar *
+pod_module_get_config_example(PodModule *self)
+{
+    g_return_val_if_fail(POD_IS_MODULE(self), NULL);
+
+    return POD_MODULE_GET_CLASS(self)->get_config_example(self);
 }

@@ -230,6 +230,15 @@ pod_cron_module_get_description(PodModule *module)
     return "Cron-scheduled event source";
 }
 
+static const gchar *
+pod_cron_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  cron:\n"
+        "    enabled: true\n";
+}
+
 static gboolean
 pod_cron_module_activate(PodModule *module)
 {
@@ -345,9 +354,10 @@ pod_cron_module_class_init(PodCronModuleClass *klass)
     object_class->dispose      = pod_cron_module_dispose;
     object_class->finalize     = pod_cron_module_finalize;
 
-    module_class->get_name        = pod_cron_module_get_name;
-    module_class->get_description = pod_cron_module_get_description;
-    module_class->activate        = pod_cron_module_activate;
+    module_class->get_name           = pod_cron_module_get_name;
+    module_class->get_description    = pod_cron_module_get_description;
+    module_class->get_config_example = pod_cron_module_get_config_example;
+    module_class->activate           = pod_cron_module_activate;
     module_class->deactivate      = pod_cron_module_deactivate;
     module_class->configure       = pod_cron_module_configure_impl;
 

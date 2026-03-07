@@ -133,6 +133,15 @@ pod_timer_module_get_description(PodModule *module)
     return "Periodic timer event source";
 }
 
+static const gchar *
+pod_timer_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  timer:\n"
+        "    enabled: true\n";
+}
+
 static gboolean
 pod_timer_module_activate(PodModule *module)
 {
@@ -250,9 +259,10 @@ pod_timer_module_class_init(PodTimerModuleClass *klass)
     object_class->set_property = pod_timer_module_set_property;
     object_class->dispose      = pod_timer_module_dispose;
 
-    module_class->get_name         = pod_timer_module_get_name;
-    module_class->get_description  = pod_timer_module_get_description;
-    module_class->activate         = pod_timer_module_activate;
+    module_class->get_name           = pod_timer_module_get_name;
+    module_class->get_description    = pod_timer_module_get_description;
+    module_class->get_config_example = pod_timer_module_get_config_example;
+    module_class->activate           = pod_timer_module_activate;
     module_class->deactivate       = pod_timer_module_deactivate;
     module_class->configure        = pod_timer_module_configure_impl;
     module_class->create_instance  = pod_timer_module_create_instance;

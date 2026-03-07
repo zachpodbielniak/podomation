@@ -331,6 +331,18 @@ pod_healthcheck_module_get_description(PodModule *module)
     return "Smart health check with state machine event source";
 }
 
+static const gchar *
+pod_healthcheck_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  healthcheck:\n"
+        "    enabled: true\n"
+        "    default_interval_seconds: 30\n"
+        "    default_timeout_seconds: 10\n"
+        "    consecutive_failures: 3\n";
+}
+
 static gboolean
 pod_healthcheck_module_activate(PodModule *module)
 {
@@ -487,9 +499,10 @@ pod_healthcheck_module_class_init(PodHealthcheckModuleClass *klass)
     object_class->dispose      = pod_healthcheck_module_dispose;
     object_class->finalize     = pod_healthcheck_module_finalize;
 
-    module_class->get_name        = pod_healthcheck_module_get_name;
-    module_class->get_description = pod_healthcheck_module_get_description;
-    module_class->activate        = pod_healthcheck_module_activate;
+    module_class->get_name           = pod_healthcheck_module_get_name;
+    module_class->get_description    = pod_healthcheck_module_get_description;
+    module_class->get_config_example = pod_healthcheck_module_get_config_example;
+    module_class->activate           = pod_healthcheck_module_activate;
     module_class->deactivate      = pod_healthcheck_module_deactivate;
     module_class->configure       = pod_healthcheck_module_configure_impl;
     module_class->create_instance = pod_healthcheck_module_create_instance;

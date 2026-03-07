@@ -599,6 +599,15 @@ engine_event_get_description(PodModule *module)
     return "Engine lifecycle and process signal events";
 }
 
+static const gchar *
+engine_event_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  engine_event:\n"
+        "    enabled: true\n";
+}
+
 static gboolean
 engine_event_activate(PodModule *module)
 {
@@ -703,9 +712,10 @@ pod_engine_event_module_class_init(PodEngineEventModuleClass *klass)
     object_class->dispose  = pod_engine_event_module_dispose;
     object_class->finalize = pod_engine_event_module_finalize;
 
-    module_class->get_name        = engine_event_get_name;
-    module_class->get_description = engine_event_get_description;
-    module_class->activate        = engine_event_activate;
+    module_class->get_name           = engine_event_get_name;
+    module_class->get_description    = engine_event_get_description;
+    module_class->get_config_example = engine_event_get_config_example;
+    module_class->activate           = engine_event_activate;
     module_class->deactivate      = engine_event_deactivate;
     module_class->configure       = engine_event_configure_impl;
     module_class->create_instance = engine_event_create_instance;

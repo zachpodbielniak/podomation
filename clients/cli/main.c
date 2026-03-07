@@ -67,6 +67,7 @@ static gboolean  opt_no_c_config   = FALSE;
 static gchar   **opt_module_paths  = NULL;
 static gchar    *opt_log_level     = NULL;
 static gboolean  opt_gen_config    = FALSE;
+static gchar    *opt_gen_modules   = NULL;
 static gboolean  opt_version       = FALSE;
 static gboolean  opt_license       = FALSE;
 static gchar    *opt_admin_socket  = NULL;
@@ -99,6 +100,11 @@ static GOptionEntry entries[] =
     {
         "generate-config", 0, 0, G_OPTION_ARG_NONE, &opt_gen_config,
         "Print default YAML config to stdout and exit", NULL
+    },
+    {
+        "modules", 0, 0, G_OPTION_ARG_STRING, &opt_gen_modules,
+        "Comma-separated module names to include in generated config",
+        "MODULES"
     },
     {
         "version", 'v', 0, G_OPTION_ARG_NONE, &opt_version,
@@ -710,6 +716,7 @@ main(gint    argc,
         "  podomation validate --log-level debug\n"
         "  podomation list-modules -M /extra/modules\n"
         "  podomation --generate-config > config.yaml\n"
+        "  podomation --generate-config --modules gotify,homeassistant > config.yaml\n"
         "  podomation admin status\n"
         "  podomation admin stats\n"
         "  podomation replay --from 2026-01-01 --to 2026-01-02\n"
@@ -739,6 +746,80 @@ main(gint    argc,
     if (opt_gen_config)
     {
         g_print("%s", default_config_yaml);
+
+        /* If --modules was specified, load modules and append their
+         * config examples to the output. */
+        if (opt_gen_modules != NULL)
+        {
+            g_autoptr(PodEngine) engine = NULL;
+            PodModuleManager    *mgr;
+            gchar              **mod_names;
+            guint                i;
+
+            engine = pod_engine_new();
+
+            /* Apply module paths so custom directories are searched */
+            if (opt_module_paths != NULL)
+            {
+                PodConfig *cfg;
+
+                cfg = pod_engine_get_config(engine);
+                pod_config_set_module_paths(
+                    cfg,
+                    (const gchar *const *)opt_module_paths);
+            }
+
+            {
+                GError *load_err = NULL;
+                if (!pod_engine_load_modules(engine, &load_err))
+                {
+                    g_printerr("Warning: %s\n", load_err->message);
+                    g_error_free(load_err);
+                }
+            }
+
+            mgr = pod_engine_get_module_manager(engine);
+            mod_names = g_strsplit(opt_gen_modules, ",", -1);
+
+            g_print("\n  # --- Additional module configurations ---\n");
+
+            for (i = 0; mod_names[i] != NULL; i++)
+            {
+                const gchar *name;
+                PodModule   *mod;
+                const gchar *example;
+
+                name = g_strstrip(mod_names[i]);
+                if (*name == '\0')
+                    continue;
+
+                mod = pod_module_manager_get_module(mgr, name);
+                if (mod == NULL)
+                {
+                    g_printerr("Warning: module '%s' not found "
+                               "(not loaded or not in module paths)\n",
+                               name);
+                    /* Generate a minimal stub anyway */
+                    g_print("  %s:\n    enabled: true\n", name);
+                    continue;
+                }
+
+                example = pod_module_get_config_example(mod);
+                if (example != NULL)
+                {
+                    g_print("%s", example);
+                }
+                else
+                {
+                    /* Module exists but has no config example —
+                     * generate a minimal stub */
+                    g_print("  %s:\n    enabled: true\n", name);
+                }
+            }
+
+            g_strfreev(mod_names);
+        }
+
         return 0;
     }
 
@@ -809,6 +890,7 @@ main(gint    argc,
     g_free(opt_c_config);
     g_strfreev(opt_module_paths);
     g_free(opt_log_level);
+    g_free(opt_gen_modules);
     g_free(opt_admin_socket);
     g_free(opt_replay_from);
     g_free(opt_replay_to);

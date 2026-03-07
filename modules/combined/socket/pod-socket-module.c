@@ -44,6 +44,18 @@ pod_socket_module_get_description(PodModule *module)
     return "TCP/Unix socket event source and message handler";
 }
 
+static const gchar *
+pod_socket_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  socket:\n"
+        "    enabled: true\n"
+        "    default_address: \"127.0.0.1\"\n"
+        "    default_port: 0\n"
+        "    socket_type: \"tcp\"\n";
+}
+
 static gboolean
 pod_socket_module_activate(PodModule *module)
 {
@@ -216,8 +228,9 @@ pod_socket_module_class_init(PodSocketModuleClass *klass)
     object_class->finalize     = pod_socket_module_finalize;
 
     module_class->get_name        = pod_socket_module_get_name;
-    module_class->get_description = pod_socket_module_get_description;
-    module_class->activate        = pod_socket_module_activate;
+    module_class->get_description    = pod_socket_module_get_description;
+    module_class->get_config_example = pod_socket_module_get_config_example;
+    module_class->activate           = pod_socket_module_activate;
     module_class->deactivate      = pod_socket_module_deactivate;
     module_class->configure       = pod_socket_module_configure_impl;
     module_class->create_instance = pod_socket_module_create_instance;

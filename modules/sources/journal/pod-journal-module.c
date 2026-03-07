@@ -314,6 +314,18 @@ pod_journal_module_get_description(PodModule *module)
     return "Systemd journal watcher event source";
 }
 
+static const gchar *
+pod_journal_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  journal:\n"
+        "    enabled: true\n"
+        "    match_unit: \"\"\n"
+        "    match_pattern: \"\"\n"
+        "    poll_interval_ms: 500\n";
+}
+
 static gboolean
 pod_journal_module_activate(PodModule *module)
 {
@@ -441,9 +453,10 @@ pod_journal_module_class_init(PodJournalModuleClass *klass)
     object_class->dispose      = pod_journal_module_dispose;
     object_class->finalize     = pod_journal_module_finalize;
 
-    module_class->get_name        = pod_journal_module_get_name;
-    module_class->get_description = pod_journal_module_get_description;
-    module_class->activate        = pod_journal_module_activate;
+    module_class->get_name           = pod_journal_module_get_name;
+    module_class->get_description    = pod_journal_module_get_description;
+    module_class->get_config_example = pod_journal_module_get_config_example;
+    module_class->activate           = pod_journal_module_activate;
     module_class->deactivate      = pod_journal_module_deactivate;
     module_class->configure       = pod_journal_module_configure_impl;
     module_class->create_instance = pod_journal_module_create_instance;

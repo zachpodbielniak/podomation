@@ -335,6 +335,16 @@ pod_state_store_module_get_description(PodModule *module)
     return "Persistent key-value store handler (SQLite-backed)";
 }
 
+static const gchar *
+pod_state_store_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  state_store:\n"
+        "    enabled: true\n"
+        "    db_path: \"\"\n";
+}
+
 static gboolean
 pod_state_store_module_activate(PodModule *module)
 {
@@ -405,8 +415,9 @@ pod_state_store_module_class_init(PodStateStoreModuleClass *klass)
     object_class->finalize = pod_state_store_module_finalize;
 
     module_class->get_name        = pod_state_store_module_get_name;
-    module_class->get_description = pod_state_store_module_get_description;
-    module_class->activate        = pod_state_store_module_activate;
+    module_class->get_description    = pod_state_store_module_get_description;
+    module_class->get_config_example = pod_state_store_module_get_config_example;
+    module_class->activate           = pod_state_store_module_activate;
     module_class->deactivate      = pod_state_store_module_deactivate;
     module_class->configure       = pod_state_store_module_configure_impl;
 }

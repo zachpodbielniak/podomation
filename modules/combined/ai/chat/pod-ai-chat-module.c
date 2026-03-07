@@ -170,6 +170,22 @@ pod_ai_chat_module_get_description(PodModule *module)
     return "AI chat module (HTTP API: Claude, OpenAI, Gemini, Grok, Ollama)";
 }
 
+static const gchar *
+pod_ai_chat_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  ai_chat:\n"
+        "    enabled: false\n"
+        "    provider: \"claude\"\n"
+        "    api_key: \"\"\n"
+        "    model: \"\"\n"
+        "    system_prompt: \"\"\n"
+        "    max_tokens: 0\n"
+        "    stream: false\n"
+        "    base_url: \"\"\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -231,8 +247,9 @@ pod_ai_chat_module_class_init(PodAiChatModuleClass *klass)
 
     module_class->configure       = pod_ai_chat_module_configure;
     module_class->get_name        = pod_ai_chat_module_get_name;
-    module_class->get_description = pod_ai_chat_module_get_description;
-    module_class->create_instance = pod_ai_chat_module_create_instance;
+    module_class->get_description    = pod_ai_chat_module_get_description;
+    module_class->get_config_example = pod_ai_chat_module_get_config_example;
+    module_class->create_instance    = pod_ai_chat_module_create_instance;
 
     ai_class->create_provider = pod_ai_chat_module_create_provider;
 }

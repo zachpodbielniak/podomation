@@ -118,6 +118,22 @@ pod_homeassistant_module_get_description(PodModule *module)
     return "Home Assistant event source and handler via WebSocket/REST API";
 }
 
+static const gchar *
+pod_homeassistant_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  homeassistant:\n"
+        "    enabled: true\n"
+        "    url: \"ws://localhost:8123/api/websocket\"\n"
+        "    access_token: \"\"     # Long-lived access token\n"
+        "    auto_reconnect: true\n"
+        "    reconnect_interval_s: 10\n"
+        "    event_filters:        # Leave empty to subscribe to all events\n"
+        "      - state_changed\n"
+        "      - automation_triggered\n";
+}
+
 static gboolean
 pod_homeassistant_module_activate(PodModule *module)
 {
@@ -297,9 +313,10 @@ pod_homeassistant_module_class_init(PodHomeassistantModuleClass *klass)
     obj_class->dispose      = pod_homeassistant_module_dispose;
     obj_class->finalize     = pod_homeassistant_module_finalize;
 
-    mod_class->get_name        = pod_homeassistant_module_get_name;
-    mod_class->get_description = pod_homeassistant_module_get_description;
-    mod_class->activate        = pod_homeassistant_module_activate;
+    mod_class->get_name           = pod_homeassistant_module_get_name;
+    mod_class->get_description    = pod_homeassistant_module_get_description;
+    mod_class->get_config_example = pod_homeassistant_module_get_config_example;
+    mod_class->activate           = pod_homeassistant_module_activate;
     mod_class->deactivate      = pod_homeassistant_module_deactivate;
     mod_class->configure       = pod_homeassistant_module_configure_impl;
 

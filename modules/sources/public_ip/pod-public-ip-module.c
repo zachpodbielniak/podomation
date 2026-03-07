@@ -223,6 +223,17 @@ pod_public_ip_module_get_description(PodModule *module)
     return "Public IP change detection event source";
 }
 
+static const gchar *
+pod_public_ip_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  public_ip:\n"
+        "    enabled: true\n"
+        "    check_url: \"https://api.ipify.org\"\n"
+        "    interval_seconds: 300\n";
+}
+
 static gboolean
 pod_public_ip_module_activate(PodModule *module)
 {
@@ -342,9 +353,10 @@ pod_public_ip_module_class_init(PodPublicIpModuleClass *klass)
     object_class->dispose      = pod_public_ip_module_dispose;
     object_class->finalize     = pod_public_ip_module_finalize;
 
-    module_class->get_name        = pod_public_ip_module_get_name;
-    module_class->get_description = pod_public_ip_module_get_description;
-    module_class->activate        = pod_public_ip_module_activate;
+    module_class->get_name           = pod_public_ip_module_get_name;
+    module_class->get_description    = pod_public_ip_module_get_description;
+    module_class->get_config_example = pod_public_ip_module_get_config_example;
+    module_class->activate           = pod_public_ip_module_activate;
     module_class->deactivate      = pod_public_ip_module_deactivate;
     module_class->configure       = pod_public_ip_module_configure_impl;
 

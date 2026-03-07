@@ -611,6 +611,18 @@ pod_metrics_module_get_description(PodModule *module)
     return "StatsD/Prometheus metrics emission handler";
 }
 
+static const gchar *
+pod_metrics_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  metrics:\n"
+        "    enabled: false\n"
+        "    endpoint: \"\"\n"
+        "    protocol: \"statsd\"\n"
+        "    flush_interval_seconds: 10\n";
+}
+
 static gboolean
 pod_metrics_module_activate(PodModule *module)
 {
@@ -693,8 +705,9 @@ pod_metrics_module_class_init(PodMetricsModuleClass *klass)
     object_class->finalize = pod_metrics_module_finalize;
 
     module_class->get_name        = pod_metrics_module_get_name;
-    module_class->get_description = pod_metrics_module_get_description;
-    module_class->activate        = pod_metrics_module_activate;
+    module_class->get_description    = pod_metrics_module_get_description;
+    module_class->get_config_example = pod_metrics_module_get_config_example;
+    module_class->activate           = pod_metrics_module_activate;
     module_class->deactivate      = pod_metrics_module_deactivate;
     module_class->configure       = pod_metrics_module_configure_impl;
 }

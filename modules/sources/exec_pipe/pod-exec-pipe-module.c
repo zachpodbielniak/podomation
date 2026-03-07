@@ -270,6 +270,16 @@ pod_exec_pipe_module_get_description(PodModule *module)
     return "Streaming process stdout event source";
 }
 
+static const gchar *
+pod_exec_pipe_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  exec_pipe:\n"
+        "    enabled: true\n"
+        "    max_line_length: 65536\n";
+}
+
 static gboolean
 pod_exec_pipe_module_activate(PodModule *module)
 {
@@ -389,9 +399,10 @@ pod_exec_pipe_module_class_init(PodExecPipeModuleClass *klass)
     object_class->dispose      = pod_exec_pipe_module_dispose;
     object_class->finalize     = pod_exec_pipe_module_finalize;
 
-    module_class->get_name        = pod_exec_pipe_module_get_name;
-    module_class->get_description = pod_exec_pipe_module_get_description;
-    module_class->activate        = pod_exec_pipe_module_activate;
+    module_class->get_name           = pod_exec_pipe_module_get_name;
+    module_class->get_description    = pod_exec_pipe_module_get_description;
+    module_class->get_config_example = pod_exec_pipe_module_get_config_example;
+    module_class->activate           = pod_exec_pipe_module_activate;
     module_class->deactivate      = pod_exec_pipe_module_deactivate;
     module_class->configure       = pod_exec_pipe_module_configure_impl;
     module_class->create_instance = pod_exec_pipe_module_create_instance;

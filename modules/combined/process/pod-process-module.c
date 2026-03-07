@@ -43,6 +43,17 @@ pod_process_module_get_description(PodModule *module)
     return "Subprocess execution event source and handler";
 }
 
+static const gchar *
+pod_process_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  process:\n"
+        "    enabled: true\n"
+        "    default_shell: \"/bin/sh\"\n"
+        "    timeout_seconds: 30\n";
+}
+
 static gboolean
 pod_process_module_activate(PodModule *module)
 {
@@ -155,8 +166,9 @@ pod_process_module_class_init(PodProcessModuleClass *klass)
     object_class->finalize     = pod_process_module_finalize;
 
     module_class->get_name        = pod_process_module_get_name;
-    module_class->get_description = pod_process_module_get_description;
-    module_class->activate        = pod_process_module_activate;
+    module_class->get_description    = pod_process_module_get_description;
+    module_class->get_config_example = pod_process_module_get_config_example;
+    module_class->activate           = pod_process_module_activate;
     module_class->deactivate      = pod_process_module_deactivate;
     module_class->configure       = pod_process_module_configure_impl;
 

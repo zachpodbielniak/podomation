@@ -159,6 +159,16 @@ pod_log_module_get_description(PodModule *module)
     return "Structured logging handler using GLib log functions";
 }
 
+static const gchar *
+pod_log_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  log:\n"
+        "    enabled: true\n"
+        "    log_file: \"\"\n";
+}
+
 static gboolean
 pod_log_module_activate(PodModule *module)
 {
@@ -186,8 +196,9 @@ pod_log_module_class_init(PodLogModuleClass *klass)
     PodModuleClass *module_class = POD_MODULE_CLASS(klass);
 
     module_class->get_name        = pod_log_module_get_name;
-    module_class->get_description = pod_log_module_get_description;
-    module_class->activate        = pod_log_module_activate;
+    module_class->get_description    = pod_log_module_get_description;
+    module_class->get_config_example = pod_log_module_get_config_example;
+    module_class->activate           = pod_log_module_activate;
     module_class->deactivate      = pod_log_module_deactivate;
 }
 

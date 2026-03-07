@@ -164,6 +164,22 @@ pod_ai_claude_code_module_get_description(PodModule *module)
     return "Claude Code CLI agent module";
 }
 
+static const gchar *
+pod_ai_claude_code_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  ai_claude_code:\n"
+        "    enabled: false\n"
+        "    model: \"sonnet\"\n"
+        "    system_prompt: \"\"\n"
+        "    max_tokens: 0\n"
+        "    session_id: \"\"\n"
+        "    session_persist: true\n"
+        "    skip_permissions: true\n"
+        "    working_directory: \"\"\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -238,8 +254,9 @@ pod_ai_claude_code_module_class_init(PodAiClaudeCodeModuleClass *klass)
 
     module_class->configure       = pod_ai_claude_code_module_configure;
     module_class->get_name        = pod_ai_claude_code_module_get_name;
-    module_class->get_description = pod_ai_claude_code_module_get_description;
-    module_class->create_instance = pod_ai_claude_code_module_create_instance;
+    module_class->get_description    = pod_ai_claude_code_module_get_description;
+    module_class->get_config_example = pod_ai_claude_code_module_get_config_example;
+    module_class->create_instance    = pod_ai_claude_code_module_create_instance;
 
     ai_class->create_provider = pod_ai_claude_code_module_create_provider;
     ai_class->build_result    = pod_ai_claude_code_module_build_result;

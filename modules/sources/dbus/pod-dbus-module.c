@@ -189,6 +189,16 @@ pod_dbus_module_get_description(PodModule *module)
     return "D-Bus signal subscription event source";
 }
 
+static const gchar *
+pod_dbus_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  dbus:\n"
+        "    enabled: true\n"
+        "    use_system_bus: false\n";
+}
+
 static gboolean
 pod_dbus_module_activate(PodModule *module)
 {
@@ -330,9 +340,10 @@ pod_dbus_module_class_init(PodDbusModuleClass *klass)
     object_class->dispose      = pod_dbus_module_dispose;
     object_class->finalize     = pod_dbus_module_finalize;
 
-    module_class->get_name        = pod_dbus_module_get_name;
-    module_class->get_description = pod_dbus_module_get_description;
-    module_class->activate        = pod_dbus_module_activate;
+    module_class->get_name           = pod_dbus_module_get_name;
+    module_class->get_description    = pod_dbus_module_get_description;
+    module_class->get_config_example = pod_dbus_module_get_config_example;
+    module_class->activate           = pod_dbus_module_activate;
     module_class->deactivate      = pod_dbus_module_deactivate;
     module_class->configure       = pod_dbus_module_configure_impl;
     module_class->create_instance = pod_dbus_module_create_instance;

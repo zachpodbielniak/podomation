@@ -82,8 +82,25 @@ struct _PodModuleClass
      */
     const gchar *const *(*get_dependencies) (PodModule *self);
 
+    /**
+     * get_config_example: (virtual)
+     * @self: a #PodModule
+     *
+     * Returns a YAML snippet showing example configuration for this
+     * module. Used by --generate-config --modules to produce a config
+     * file with module-specific sections. The returned string should
+     * be indented for placement under the top-level `modules:` key
+     * (i.e. two spaces of leading indent for the module name, four
+     * for its keys).
+     *
+     * The default implementation returns %NULL (no config example).
+     *
+     * Returns: (transfer none) (nullable): a static YAML string
+     */
+    const gchar *(*get_config_example) (PodModule *self);
+
     /* ABI stability padding */
-    gpointer padding[6];
+    gpointer padding[5];
 };
 
 /* Public API */
@@ -196,5 +213,16 @@ PodModule   *pod_module_create_instance (PodModule   *self,
  *   a static array of module name strings, or %NULL if none
  */
 const gchar *const *pod_module_get_dependencies (PodModule *self);
+
+/**
+ * pod_module_get_config_example:
+ * @self: a #PodModule
+ *
+ * Returns a YAML snippet showing example configuration for this module,
+ * suitable for appending under the `modules:` key in a config file.
+ *
+ * Returns: (transfer none) (nullable): a static YAML string, or %NULL
+ */
+const gchar *pod_module_get_config_example (PodModule *self);
 
 G_END_DECLS

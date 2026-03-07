@@ -249,6 +249,17 @@ pod_rate_limiter_module_get_description(PodModule *module)
     return "Event rate limiting and throttling handler";
 }
 
+static const gchar *
+pod_rate_limiter_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  rate_limiter:\n"
+        "    enabled: true\n"
+        "    default_max_events: 1\n"
+        "    default_window_seconds: 60\n";
+}
+
 static gboolean
 pod_rate_limiter_module_activate(PodModule *module)
 {
@@ -307,8 +318,9 @@ pod_rate_limiter_module_class_init(PodRateLimiterModuleClass *klass)
     object_class->dispose = pod_rate_limiter_module_dispose;
 
     module_class->get_name        = pod_rate_limiter_module_get_name;
-    module_class->get_description = pod_rate_limiter_module_get_description;
-    module_class->activate        = pod_rate_limiter_module_activate;
+    module_class->get_description    = pod_rate_limiter_module_get_description;
+    module_class->get_config_example = pod_rate_limiter_module_get_config_example;
+    module_class->activate           = pod_rate_limiter_module_activate;
     module_class->deactivate      = pod_rate_limiter_module_deactivate;
     module_class->configure       = pod_rate_limiter_module_configure_impl;
 }

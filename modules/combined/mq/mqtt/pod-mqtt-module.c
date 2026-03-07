@@ -96,6 +96,18 @@ pod_mqtt_module_get_description(PodModule *module)
     return "MQTT 3.1.1 message queue module";
 }
 
+static const gchar *
+pod_mqtt_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  mq_mqtt:\n"
+        "    enabled: false\n"
+        "    broker_uri: \"mqtt://localhost:1883\"\n"
+        "    client_id: \"podomation\"\n"
+        "    keepalive_seconds: 60\n";
+}
+
 /* --- GObject lifecycle --- */
 
 static void
@@ -122,7 +134,8 @@ pod_mqtt_module_class_init(PodMqttModuleClass *klass)
 
     module_class->configure       = pod_mqtt_module_configure;
     module_class->get_name        = pod_mqtt_module_get_name;
-    module_class->get_description = pod_mqtt_module_get_description;
+    module_class->get_description    = pod_mqtt_module_get_description;
+    module_class->get_config_example = pod_mqtt_module_get_config_example;
 
     mq_class->create_broker = pod_mqtt_module_create_broker;
 }

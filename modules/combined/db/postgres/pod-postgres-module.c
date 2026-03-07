@@ -983,6 +983,17 @@ pod_postgres_module_get_description(PodModule *module)
     return "PostgreSQL database module with LISTEN/NOTIFY support";
 }
 
+static const gchar *
+pod_postgres_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  db_postgres:\n"
+        "    enabled: false\n"
+        "    connection_string: \"\"\n"
+        "    listen_channels: \"\"\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -1061,8 +1072,9 @@ pod_postgres_module_class_init(PodPostgresModuleClass *klass)
 
     module_class->configure       = pod_postgres_module_configure;
     module_class->get_name        = pod_postgres_module_get_name;
-    module_class->get_description = pod_postgres_module_get_description;
-    module_class->create_instance = pod_postgres_module_create_instance;
+    module_class->get_description    = pod_postgres_module_get_description;
+    module_class->get_config_example = pod_postgres_module_get_config_example;
+    module_class->create_instance    = pod_postgres_module_create_instance;
 
     db_class->db_open        = pod_postgres_module_db_open;
     db_class->db_close       = pod_postgres_module_db_close;

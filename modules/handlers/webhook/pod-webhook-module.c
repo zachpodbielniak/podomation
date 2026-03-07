@@ -365,6 +365,16 @@ pod_webhook_module_get_description(PodModule *module)
     return "Outbound webhook handler posting event data as JSON via HTTP POST";
 }
 
+static const gchar *
+pod_webhook_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  webhook:\n"
+        "    enabled: true\n"
+        "    timeout_seconds: 30\n";
+}
+
 static gboolean
 pod_webhook_module_activate(PodModule *module)
 {
@@ -424,8 +434,9 @@ pod_webhook_module_class_init(PodWebhookModuleClass *klass)
     object_class->dispose = pod_webhook_module_dispose;
 
     module_class->get_name        = pod_webhook_module_get_name;
-    module_class->get_description = pod_webhook_module_get_description;
-    module_class->activate        = pod_webhook_module_activate;
+    module_class->get_description    = pod_webhook_module_get_description;
+    module_class->get_config_example = pod_webhook_module_get_config_example;
+    module_class->activate           = pod_webhook_module_activate;
     module_class->deactivate      = pod_webhook_module_deactivate;
     module_class->configure       = pod_webhook_module_configure;
 }

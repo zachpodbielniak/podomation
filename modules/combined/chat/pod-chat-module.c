@@ -1342,6 +1342,18 @@ pod_chat_module_get_description(PodModule *module)
     return "Matrix chat event source and message handler";
 }
 
+static const gchar *
+pod_chat_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  chat:\n"
+        "    enabled: false\n"
+        "    homeserver: \"\"\n"
+        "    access_token: \"\"\n"
+        "    user_id: \"\"\n";
+}
+
 static gboolean
 pod_chat_module_activate(PodModule *module)
 {
@@ -1496,8 +1508,9 @@ pod_chat_module_class_init(PodChatModuleClass *klass)
     object_class->finalize     = pod_chat_module_finalize;
 
     module_class->get_name        = pod_chat_module_get_name;
-    module_class->get_description = pod_chat_module_get_description;
-    module_class->activate        = pod_chat_module_activate;
+    module_class->get_description    = pod_chat_module_get_description;
+    module_class->get_config_example = pod_chat_module_get_config_example;
+    module_class->activate           = pod_chat_module_activate;
     module_class->deactivate      = pod_chat_module_deactivate;
     module_class->configure       = pod_chat_module_configure_impl;
     module_class->create_instance = pod_chat_module_create_instance;
