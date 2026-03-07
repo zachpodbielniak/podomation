@@ -84,6 +84,41 @@ make test                           # Run all
 - Error handling via `GError` out-parameters
 - No `exit()` or `abort()` in library code -- propagate errors up
 
+## PodModuleClass Virtual Methods
+
+| Method | Purpose | ABI slot |
+|--------|---------|----------|
+| `activate` | Activate the module | core |
+| `deactivate` | Deactivate the module | core |
+| `get_name` | Return module name (e.g., "timer_event") | core |
+| `get_description` | One-line description | core |
+| `configure` | Apply runtime config | core |
+| `create_instance` | DSL constructor (`module->new(args)`) | core |
+| `get_dependencies` | NULL-terminated array of dependency names | added |
+| `get_config_example` | YAML config snippet for `--generate-config --modules` | added |
+| `get_help` | Full help text for `help-module` subcommand | added |
+| padding[4] | Reserved for future ABI-compatible additions | remaining |
+
+When adding a new virtual method, consume one padding slot and update this table.
+
+## CLI Subcommands
+
+| Command | Purpose |
+|---------|---------|
+| `run` | Start the engine (default) |
+| `validate` | Check config + DSL without starting |
+| `list-modules` | Show all loaded modules with role and description |
+| `help-module <name>` | Print detailed help for a specific module |
+| `admin <cmd>` | Send JSON-RPC to running engine |
+| `replay` | Replay events from event store |
+
+## Writing DSL Examples
+
+**CRITICAL: Always verify DSL syntax against `data/examples/*.yaml` files.** Never write DSL from memory. The example files are tested and correct. Common mistakes to avoid:
+- Using PascalCase (wrong: `TimerEvent.New()`) instead of lowercase (`timer_event->new()`)
+- Using `.` instead of `->` for member access
+- Inventing syntax that doesn't exist (e.g., `pod "name":` blocks)
+
 ## Git Commits
 
 Use Conventional Commits: `feat:`, `fix:`, `docs:`, `test:`, `chore:`, `refactor:`
