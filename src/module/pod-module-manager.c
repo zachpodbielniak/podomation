@@ -312,9 +312,9 @@ pod_module_manager_load_from_directory(PodModuleManager *self,
         }
         else
         {
-            g_warning("pod_module_manager_load_from_directory: "
-                      "skipping '%s': %s",
-                      full_path, error->message);
+            g_debug("pod_module_manager_load_from_directory: "
+                    "skipping '%s': %s",
+                    full_path, error->message);
             g_error_free(error);
         }
 
