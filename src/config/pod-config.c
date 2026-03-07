@@ -173,6 +173,11 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->homeassistant.access_token, g_free);
 	g_strfreev(m->homeassistant.event_filters);
 	m->homeassistant.event_filters = NULL;
+
+	/* gotify */
+	g_clear_pointer(&m->gotify.url, g_free);
+	g_clear_pointer(&m->gotify.client_token, g_free);
+	g_clear_pointer(&m->gotify.app_token, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -352,6 +357,15 @@ pod_config_set_defaults(PodConfig *self)
 	m->homeassistant.auto_reconnect       = TRUE;
 	m->homeassistant.reconnect_interval_s = 10;
 	m->homeassistant.event_filters        = NULL;
+
+	/* gotify (disabled by default) */
+	m->gotify.enabled              = FALSE;
+	m->gotify.url                  = g_strdup("http://localhost:8080");
+	m->gotify.client_token         = NULL;
+	m->gotify.app_token            = NULL;
+	m->gotify.auto_reconnect       = TRUE;
+	m->gotify.reconnect_interval_s = 10;
+	m->gotify.default_priority     = 5;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1814,6 +1828,33 @@ pod_config_load_module_configs(PodConfig   *self,
 				g_strfreev(m->homeassistant.event_filters);
 				m->homeassistant.event_filters = (GStrv)g_ptr_array_free(arr, FALSE);
 			}
+		}
+	}
+
+	/* gotify */
+	mod = yaml_mapping_get_mapping_member(modules_map, "gotify");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->gotify.enabled);
+		pod_config_read_module_string(mod, "url",
+		                              &m->gotify.url);
+		pod_config_read_module_string(mod, "client_token",
+		                              &m->gotify.client_token);
+		pod_config_read_module_string(mod, "app_token",
+		                              &m->gotify.app_token);
+		pod_config_read_module_bool(mod, "auto_reconnect",
+		                            &m->gotify.auto_reconnect);
+		pod_config_read_module_uint(mod, "reconnect_interval_s",
+		                            &m->gotify.reconnect_interval_s);
+
+		{
+			const gchar *prio_str;
+
+			prio_str = yaml_mapping_get_string_member(mod,
+			                                          "default_priority");
+			if (prio_str != NULL)
+				m->gotify.default_priority = g_ascii_strtoll(
+				    prio_str, NULL, 10);
 		}
 	}
 }

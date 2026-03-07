@@ -513,6 +513,28 @@ typedef struct _PodHomeassistantConfig {
 	GStrv     event_filters;
 } PodHomeassistantConfig;
 
+/**
+ * PodGotifyConfig:
+ * @enabled: whether the gotify module is loaded
+ * @url: Gotify server URL (e.g. "http://gotify.local:8080")
+ * @client_token: client token for receiving messages via /stream
+ * @app_token: application token for sending messages
+ * @auto_reconnect: reconnect on connection loss
+ * @reconnect_interval_s: seconds between reconnect attempts
+ * @default_priority: default message priority (0-10)
+ *
+ * Configuration for the Gotify push notification module.
+ */
+typedef struct _PodGotifyConfig {
+	gboolean  enabled;
+	gchar    *url;
+	gchar    *client_token;
+	gchar    *app_token;
+	gboolean  auto_reconnect;
+	guint     reconnect_interval_s;
+	gint64    default_priority;
+} PodGotifyConfig;
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -566,6 +588,7 @@ typedef struct _PodModuleConfigs {
 	PodDlqConfig          dlq;
 	PodEventStoreConfig   event_store;
 	PodHomeassistantConfig homeassistant;
+	PodGotifyConfig       gotify;
 } PodModuleConfigs;
 
 G_END_DECLS

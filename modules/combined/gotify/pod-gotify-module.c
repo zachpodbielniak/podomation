@@ -1,0 +1,368 @@
+/*
+ * pod-gotify-module.c - GObject boilerplate, properties, registration
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+#include "pod-gotify-private.h"
+
+/* --- Properties --- */
+
+enum
+{
+    PROP_0,
+    PROP_URL,
+    PROP_CLIENT_TOKEN,
+    PROP_APP_TOKEN,
+    PROP_AUTO_RECONNECT,
+    PROP_RECONNECT_INTERVAL,
+    PROP_DEFAULT_PRIORITY,
+    N_PROPS
+};
+
+static GParamSpec *props[N_PROPS];
+
+/* --- GObject type definition --- */
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(
+    PodGotifyModule, pod_gotify_module, POD_TYPE_MODULE,
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_SOURCE,
+                          pod_gotify_module_event_source_init)
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER,
+                          pod_gotify_module_event_handler_init))
+
+/* --- Shared helpers --- */
+
+gchar *
+gotify_build_ws_url(PodGotifyModule *self)
+{
+    const gchar *base;
+    const gchar *scheme;
+    const gchar *rest;
+
+    base = self->url;
+    if (base == NULL)
+        return NULL;
+
+    /* Convert http(s):// to ws(s):// */
+    if (g_str_has_prefix(base, "https://"))
+    {
+        scheme = "wss://";
+        rest = base + 8;
+    }
+    else if (g_str_has_prefix(base, "http://"))
+    {
+        scheme = "ws://";
+        rest = base + 7;
+    }
+    else if (g_str_has_prefix(base, "ws://") ||
+             g_str_has_prefix(base, "wss://"))
+    {
+        /* Already a WebSocket URL */
+        return g_strdup_printf("%s/stream?token=%s",
+                               base, self->client_token);
+    }
+    else
+    {
+        scheme = "ws://";
+        rest = base;
+    }
+
+    return g_strdup_printf("%s%s/stream?token=%s",
+                           scheme, rest, self->client_token);
+}
+
+gchar *
+gotify_build_rest_url(PodGotifyModule *self,
+                      const gchar     *path)
+{
+    const gchar *base;
+    gsize        len;
+
+    base = self->url;
+    if (base == NULL)
+        return NULL;
+
+    /* Strip trailing slash if present */
+    len = strlen(base);
+    if (len > 0 && base[len - 1] == '/')
+        return g_strdup_printf("%.*s/%s", (int)(len - 1), base, path);
+
+    return g_strdup_printf("%s/%s", base, path);
+}
+
+/* --- PodModule virtual methods --- */
+
+static const gchar *
+pod_gotify_module_get_name(PodModule *module)
+{
+    (void)module;
+    return "gotify";
+}
+
+static const gchar *
+pod_gotify_module_get_description(PodModule *module)
+{
+    (void)module;
+    return "Gotify push notification source and handler via WebSocket/REST";
+}
+
+static gboolean
+pod_gotify_module_activate(PodModule *module)
+{
+    (void)module;
+    return TRUE;
+}
+
+static void
+pod_gotify_module_deactivate(PodModule *module)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(module);
+
+    if (self->listening)
+        pod_event_source_stop(POD_EVENT_SOURCE(self));
+}
+
+static void
+pod_gotify_module_configure_impl(PodModule *module,
+                                 gpointer   config)
+{
+    PodGotifyModule *self;
+    PodConfig       *cfg;
+
+    if (config == NULL)
+        return;
+
+    self = POD_GOTIFY_MODULE(module);
+    cfg = POD_CONFIG(config);
+
+    if (cfg->modules.gotify.url != NULL)
+    {
+        g_free(self->url);
+        self->url = g_strdup(cfg->modules.gotify.url);
+    }
+
+    if (cfg->modules.gotify.client_token != NULL)
+    {
+        g_free(self->client_token);
+        self->client_token = g_strdup(cfg->modules.gotify.client_token);
+    }
+
+    if (cfg->modules.gotify.app_token != NULL)
+    {
+        g_free(self->app_token);
+        self->app_token = g_strdup(cfg->modules.gotify.app_token);
+    }
+
+    self->auto_reconnect = cfg->modules.gotify.auto_reconnect;
+    self->reconnect_interval_s = cfg->modules.gotify.reconnect_interval_s;
+    self->default_priority = cfg->modules.gotify.default_priority;
+}
+
+/* --- GObject lifecycle --- */
+
+static void
+pod_gotify_module_get_property(GObject    *object,
+                               guint       prop_id,
+                               GValue     *value,
+                               GParamSpec *pspec)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(object);
+
+    switch (prop_id)
+    {
+    case PROP_URL:
+        g_value_set_string(value, self->url);
+        break;
+    case PROP_CLIENT_TOKEN:
+        g_value_set_string(value, self->client_token);
+        break;
+    case PROP_APP_TOKEN:
+        g_value_set_string(value, self->app_token);
+        break;
+    case PROP_AUTO_RECONNECT:
+        g_value_set_boolean(value, self->auto_reconnect);
+        break;
+    case PROP_RECONNECT_INTERVAL:
+        g_value_set_uint(value, self->reconnect_interval_s);
+        break;
+    case PROP_DEFAULT_PRIORITY:
+        g_value_set_int64(value, self->default_priority);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+        break;
+    }
+}
+
+static void
+pod_gotify_module_set_property(GObject      *object,
+                               guint         prop_id,
+                               const GValue *value,
+                               GParamSpec   *pspec)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(object);
+
+    switch (prop_id)
+    {
+    case PROP_URL:
+        g_free(self->url);
+        self->url = g_value_dup_string(value);
+        break;
+    case PROP_CLIENT_TOKEN:
+        g_free(self->client_token);
+        self->client_token = g_value_dup_string(value);
+        break;
+    case PROP_APP_TOKEN:
+        g_free(self->app_token);
+        self->app_token = g_value_dup_string(value);
+        break;
+    case PROP_AUTO_RECONNECT:
+        self->auto_reconnect = g_value_get_boolean(value);
+        break;
+    case PROP_RECONNECT_INTERVAL:
+        self->reconnect_interval_s = g_value_get_uint(value);
+        break;
+    case PROP_DEFAULT_PRIORITY:
+        self->default_priority = g_value_get_int64(value);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+        break;
+    }
+}
+
+static void
+pod_gotify_module_dispose(GObject *object)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(object);
+
+    if (self->reconnect_timer > 0)
+    {
+        g_source_remove(self->reconnect_timer);
+        self->reconnect_timer = 0;
+    }
+
+    if (self->ws != NULL)
+    {
+        if (soup_websocket_connection_get_state(self->ws) ==
+            SOUP_WEBSOCKET_STATE_OPEN)
+        {
+            soup_websocket_connection_close(self->ws,
+                SOUP_WEBSOCKET_CLOSE_GOING_AWAY, "shutdown");
+        }
+        g_clear_object(&self->ws);
+    }
+
+    g_clear_object(&self->session);
+
+    G_OBJECT_CLASS(pod_gotify_module_parent_class)->dispose(object);
+}
+
+static void
+pod_gotify_module_finalize(GObject *object)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(object);
+
+    g_free(self->url);
+    g_free(self->client_token);
+    g_free(self->app_token);
+
+    G_OBJECT_CLASS(pod_gotify_module_parent_class)->finalize(object);
+}
+
+/* --- Class and instance init --- */
+
+static void
+pod_gotify_module_class_init(PodGotifyModuleClass *klass)
+{
+    GObjectClass   *obj_class = G_OBJECT_CLASS(klass);
+    PodModuleClass *mod_class = POD_MODULE_CLASS(klass);
+
+    obj_class->get_property = pod_gotify_module_get_property;
+    obj_class->set_property = pod_gotify_module_set_property;
+    obj_class->dispose      = pod_gotify_module_dispose;
+    obj_class->finalize     = pod_gotify_module_finalize;
+
+    mod_class->get_name        = pod_gotify_module_get_name;
+    mod_class->get_description = pod_gotify_module_get_description;
+    mod_class->activate        = pod_gotify_module_activate;
+    mod_class->deactivate      = pod_gotify_module_deactivate;
+    mod_class->configure       = pod_gotify_module_configure_impl;
+
+    props[PROP_URL] =
+        g_param_spec_string("url", "URL",
+                            "Gotify server URL",
+                            "http://localhost:8080",
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_CLIENT_TOKEN] =
+        g_param_spec_string("client-token", "Client Token",
+                            "Client token for receiving messages",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_APP_TOKEN] =
+        g_param_spec_string("app-token", "App Token",
+                            "Application token for sending messages",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_AUTO_RECONNECT] =
+        g_param_spec_boolean("auto-reconnect", "Auto Reconnect",
+                             "Reconnect on connection loss",
+                             TRUE,
+                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_RECONNECT_INTERVAL] =
+        g_param_spec_uint("reconnect-interval", "Reconnect Interval",
+                          "Seconds between reconnect attempts",
+                          1, 3600, 10,
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_DEFAULT_PRIORITY] =
+        g_param_spec_int64("default-priority", "Default Priority",
+                           "Default message priority (0-10)",
+                           0, 10, 5,
+                           G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    g_object_class_install_properties(obj_class, N_PROPS, props);
+}
+
+static void
+pod_gotify_module_init(PodGotifyModule *self)
+{
+    self->url                  = g_strdup("http://localhost:8080");
+    self->client_token         = NULL;
+    self->app_token            = NULL;
+    self->auto_reconnect       = TRUE;
+    self->reconnect_interval_s = 10;
+    self->default_priority     = 5;
+    self->listening            = FALSE;
+    self->reconnect_timer      = 0;
+    self->last_message_id      = 0;
+    self->ws                   = NULL;
+    self->session              = NULL;
+}
+
+/* --- Public API --- */
+
+PodGotifyModule *
+pod_gotify_module_new(void)
+{
+    return g_object_new(POD_TYPE_GOTIFY_MODULE, NULL);
+}
+
+/* --- Module entry point --- */
+
+G_MODULE_EXPORT GType
+pod_module_register(void)
+{
+    return POD_TYPE_GOTIFY_MODULE;
+}

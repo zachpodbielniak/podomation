@@ -1,0 +1,495 @@
+/*
+ * pod-gotify-source.c - WebSocket event source for Gotify /stream
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Connects to the Gotify WebSocket /stream endpoint to receive real-time
+ * push notifications. Supports auto-reconnect and message backfill.
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+#include "pod-gotify-private.h"
+
+/* --- Supported event names --- */
+
+static const gchar *source_events[] = {
+    "on_message",        /* new message received */
+    "on_connected",      /* WebSocket connected */
+    "on_disconnected",   /* WebSocket disconnected */
+    NULL
+};
+
+/* Forward declarations */
+static void gotify_connect  (PodGotifyModule *self);
+static void on_ws_message   (SoupWebsocketConnection *ws,
+                              SoupWebsocketDataType    type,
+                              GBytes                  *message,
+                              gpointer                 user_data);
+static void on_ws_closed    (SoupWebsocketConnection *ws,
+                              gpointer                 user_data);
+static void on_ws_error     (SoupWebsocketConnection *ws,
+                              GError                  *error,
+                              gpointer                 user_data);
+
+static gboolean
+gotify_reconnect_timer_cb(gpointer user_data)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(user_data);
+
+    self->reconnect_timer = 0;
+    gotify_connect(self);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_reconnect(PodGotifyModule *self)
+{
+    if (!self->auto_reconnect || !self->listening)
+        return;
+
+    if (self->reconnect_timer > 0)
+        return;
+
+    g_message("gotify: reconnecting in %us...", self->reconnect_interval_s);
+    self->reconnect_timer = g_timeout_add_seconds(
+        self->reconnect_interval_s,
+        gotify_reconnect_timer_cb,
+        self);
+}
+
+/* --- Parse a Gotify message JSON into GVariant event data --- */
+
+static GVariant *
+parse_gotify_message(JsonObject *obj, gint64 *out_id)
+{
+    GVariantBuilder builder;
+    gint64          id;
+    gint64          appid;
+    gint64          priority;
+    const gchar    *message;
+    const gchar    *title;
+    const gchar    *date;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+
+    id = json_object_get_int_member_with_default(obj, "id", 0);
+    appid = json_object_get_int_member_with_default(obj, "appid", 0);
+    priority = json_object_get_int_member_with_default(obj, "priority", 0);
+    message = json_object_get_string_member_with_default(
+        obj, "message", "");
+    title = json_object_get_string_member_with_default(
+        obj, "title", "");
+    date = json_object_get_string_member_with_default(
+        obj, "date", "");
+
+    g_variant_builder_add(&builder, "{sv}", "id",
+                          g_variant_new_int64(id));
+    g_variant_builder_add(&builder, "{sv}", "appid",
+                          g_variant_new_int64(appid));
+    g_variant_builder_add(&builder, "{sv}", "priority",
+                          g_variant_new_int64(priority));
+    g_variant_builder_add(&builder, "{sv}", "message",
+                          g_variant_new_string(message));
+    g_variant_builder_add(&builder, "{sv}", "title",
+                          g_variant_new_string(title));
+    g_variant_builder_add(&builder, "{sv}", "date",
+                          g_variant_new_string(date));
+
+    /* Include extras if present */
+    if (json_object_has_member(obj, "extras") &&
+        !json_object_get_null_member(obj, "extras"))
+    {
+        JsonObject  *extras;
+        GList       *members;
+        GList       *l;
+        GVariantBuilder extras_builder;
+
+        extras = json_object_get_object_member(obj, "extras");
+        members = json_object_get_members(extras);
+
+        g_variant_builder_init(&extras_builder, G_VARIANT_TYPE("a{sv}"));
+        for (l = members; l != NULL; l = l->next)
+        {
+            const gchar *key = (const gchar *)l->data;
+            JsonNode    *val_node;
+            const gchar *val_str;
+
+            val_node = json_object_get_member(extras, key);
+            if (JSON_NODE_HOLDS_VALUE(val_node))
+            {
+                val_str = json_node_get_string(val_node);
+                if (val_str != NULL)
+                    g_variant_builder_add(&extras_builder, "{sv}", key,
+                                          g_variant_new_string(val_str));
+            }
+        }
+        g_list_free(members);
+
+        g_variant_builder_add(&builder, "{sv}", "extras",
+                              g_variant_builder_end(&extras_builder));
+    }
+
+    if (out_id != NULL)
+        *out_id = id;
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* --- WebSocket message handler --- */
+
+static void
+on_ws_message(SoupWebsocketConnection *ws,
+              SoupWebsocketDataType    type,
+              GBytes                  *message,
+              gpointer                 user_data)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(user_data);
+    const gchar     *text;
+    gsize            len;
+    JsonParser      *parser;
+    JsonObject      *root;
+    GVariant        *event_data;
+    gint64           msg_id = 0;
+
+    (void)ws;
+
+    if (type != SOUP_WEBSOCKET_DATA_TEXT)
+        return;
+
+    text = g_bytes_get_data(message, &len);
+
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, text, (gssize)len, NULL))
+    {
+        g_warning("gotify: failed to parse WebSocket message");
+        g_object_unref(parser);
+        return;
+    }
+
+    root = json_node_get_object(json_parser_get_root(parser));
+    if (root == NULL)
+    {
+        g_object_unref(parser);
+        return;
+    }
+
+    event_data = parse_gotify_message(root, &msg_id);
+
+    /* Track last message ID for backfill */
+    if (msg_id > self->last_message_id)
+        self->last_message_id = msg_id;
+
+    g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
+    g_variant_unref(event_data);
+    g_object_unref(parser);
+}
+
+/* --- WebSocket lifecycle handlers --- */
+
+static void
+on_ws_closed(SoupWebsocketConnection *ws,
+             gpointer                 user_data)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(user_data);
+    GVariant        *event_data;
+
+    (void)ws;
+
+    g_message("gotify: WebSocket disconnected");
+    g_clear_object(&self->ws);
+
+    event_data = g_variant_ref_sink(
+        g_variant_new_parsed("{'event_type': <'disconnected'>}"));
+    g_signal_emit_by_name(self, "event-fired", "on_disconnected", event_data);
+    g_variant_unref(event_data);
+
+    schedule_reconnect(self);
+}
+
+static void
+on_ws_error(SoupWebsocketConnection *ws,
+            GError                  *error,
+            gpointer                 user_data)
+{
+    (void)ws;
+    (void)user_data;
+    g_warning("gotify: WebSocket error: %s", error->message);
+}
+
+/* --- Backfill missed messages after reconnect --- */
+
+static void
+gotify_backfill(PodGotifyModule *self)
+{
+    gchar      *url;
+    SoupMessage *msg;
+    GBytes      *response;
+    GError      *error = NULL;
+
+    if (self->last_message_id <= 0)
+        return;
+
+    url = gotify_build_rest_url(self, "message");
+    if (url == NULL)
+        return;
+
+    {
+        gchar *full_url;
+
+        full_url = g_strdup_printf("%s?since=%ld", url,
+                                   (long)self->last_message_id);
+        g_free(url);
+        url = full_url;
+    }
+
+    msg = soup_message_new("GET", url);
+    g_free(url);
+
+    if (msg == NULL)
+        return;
+
+    soup_message_headers_append(
+        soup_message_get_request_headers(msg),
+        "X-Gotify-Key", self->client_token);
+
+    response = soup_session_send_and_read(self->session, msg, NULL, &error);
+
+    if (response != NULL && error == NULL)
+    {
+        const gchar *data;
+        gsize        data_len;
+        JsonParser  *parser;
+
+        data = g_bytes_get_data(response, &data_len);
+        parser = json_parser_new();
+
+        if (json_parser_load_from_data(parser, data, (gssize)data_len, NULL))
+        {
+            JsonNode *root_node;
+
+            root_node = json_parser_get_root(parser);
+
+            /* Gotify returns {"messages": [...], "paging": {...}} */
+            if (JSON_NODE_HOLDS_OBJECT(root_node))
+            {
+                JsonObject *root_obj;
+                JsonArray  *msgs;
+
+                root_obj = json_node_get_object(root_node);
+                if (json_object_has_member(root_obj, "messages"))
+                {
+                    guint i;
+                    guint n;
+
+                    msgs = json_object_get_array_member(
+                        root_obj, "messages");
+                    n = json_array_get_length(msgs);
+
+                    for (i = 0; i < n; i++)
+                    {
+                        JsonObject *msg_obj;
+                        GVariant   *event_data;
+                        gint64      msg_id = 0;
+
+                        msg_obj = json_array_get_object_element(msgs, i);
+                        event_data = parse_gotify_message(msg_obj, &msg_id);
+
+                        if (msg_id > self->last_message_id)
+                            self->last_message_id = msg_id;
+
+                        g_signal_emit_by_name(self, "event-fired",
+                                              "on_message", event_data);
+                        g_variant_unref(event_data);
+                    }
+
+                    g_debug("gotify: backfilled %u missed messages", n);
+                }
+            }
+        }
+        g_object_unref(parser);
+        g_bytes_unref(response);
+    }
+    else
+    {
+        if (error != NULL)
+        {
+            g_warning("gotify: backfill failed: %s", error->message);
+            g_error_free(error);
+        }
+    }
+
+    g_object_unref(msg);
+}
+
+/* --- WebSocket connection callback --- */
+
+static void
+on_ws_connected(GObject      *source,
+                GAsyncResult *result,
+                gpointer      user_data)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(user_data);
+    GError          *error = NULL;
+    GVariant        *event_data;
+
+    self->ws = soup_session_websocket_connect_finish(
+        SOUP_SESSION(source), result, &error);
+
+    if (self->ws == NULL)
+    {
+        g_warning("gotify: connection failed: %s", error->message);
+        g_error_free(error);
+        schedule_reconnect(self);
+        return;
+    }
+
+    g_message("gotify: WebSocket connected to %s", self->url);
+
+    g_signal_connect(self->ws, "message",
+                     G_CALLBACK(on_ws_message), self);
+    g_signal_connect(self->ws, "closed",
+                     G_CALLBACK(on_ws_closed), self);
+    g_signal_connect(self->ws, "error",
+                     G_CALLBACK(on_ws_error), self);
+
+    /* Fire connected event */
+    event_data = g_variant_ref_sink(
+        g_variant_new_parsed("{'event_type': <'connected'>}"));
+    g_signal_emit_by_name(self, "event-fired", "on_connected", event_data);
+    g_variant_unref(event_data);
+
+    /* Backfill missed messages if we have a last_message_id */
+    if (self->last_message_id > 0)
+        gotify_backfill(self);
+}
+
+/* --- Connect to Gotify WebSocket --- */
+
+static void
+gotify_connect(PodGotifyModule *self)
+{
+    SoupMessage *msg;
+    gchar       *ws_url;
+
+    if (self->client_token == NULL || self->client_token[0] == '\0')
+    {
+        g_warning("gotify: no client_token configured, cannot connect");
+        return;
+    }
+
+    if (self->session == NULL)
+        self->session = soup_session_new();
+
+    ws_url = gotify_build_ws_url(self);
+    if (ws_url == NULL)
+    {
+        g_warning("gotify: failed to build WebSocket URL");
+        return;
+    }
+
+    msg = soup_message_new("GET", ws_url);
+    g_free(ws_url);
+
+    if (msg == NULL)
+    {
+        g_warning("gotify: invalid WebSocket URL");
+        schedule_reconnect(self);
+        return;
+    }
+
+    g_message("gotify: connecting to %s...", self->url);
+
+    soup_session_websocket_connect_async(
+        self->session, msg,
+        NULL,    /* origin */
+        NULL,    /* protocols */
+        G_PRIORITY_DEFAULT,
+        NULL,    /* cancellable */
+        on_ws_connected,
+        self);
+
+    g_object_unref(msg);
+}
+
+/* --- PodEventSource interface --- */
+
+static gboolean
+pod_gotify_module_start(PodEventSource  *source,
+                        GMainContext    *context,
+                        GError         **error)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(source);
+
+    (void)context;
+    (void)error;
+
+    if (self->listening)
+        return TRUE;
+
+    self->listening = TRUE;
+
+    if (self->client_token == NULL || self->client_token[0] == '\0')
+    {
+        g_warning("gotify: no client_token configured, cannot connect");
+        return TRUE;
+    }
+
+    g_message("gotify: event source started");
+    gotify_connect(self);
+    return TRUE;
+}
+
+static void
+pod_gotify_module_stop(PodEventSource *source)
+{
+    PodGotifyModule *self = POD_GOTIFY_MODULE(source);
+
+    self->listening = FALSE;
+
+    if (self->reconnect_timer > 0)
+    {
+        g_source_remove(self->reconnect_timer);
+        self->reconnect_timer = 0;
+    }
+
+    if (self->ws != NULL)
+    {
+        if (soup_websocket_connection_get_state(self->ws) ==
+            SOUP_WEBSOCKET_STATE_OPEN)
+        {
+            soup_websocket_connection_close(self->ws,
+                SOUP_WEBSOCKET_CLOSE_NORMAL, "stopped");
+        }
+        g_clear_object(&self->ws);
+    }
+
+    g_message("gotify: event source stopped");
+}
+
+static PodEventKind
+pod_gotify_module_get_event_kind(PodEventSource *source)
+{
+    (void)source;
+    return POD_EVENT_KIND_CUSTOM;
+}
+
+static const gchar * const *
+pod_gotify_module_get_supported_events(PodEventSource *source)
+{
+    (void)source;
+    return (const gchar * const *)source_events;
+}
+
+/* --- Interface init --- */
+
+void
+pod_gotify_module_event_source_init(PodEventSourceInterface *iface)
+{
+    iface->start                = pod_gotify_module_start;
+    iface->stop                 = pod_gotify_module_stop;
+    iface->get_event_kind       = pod_gotify_module_get_event_kind;
+    iface->get_supported_events = pod_gotify_module_get_supported_events;
+}

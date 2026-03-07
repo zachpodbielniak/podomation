@@ -1,0 +1,834 @@
+/*
+ * test-gotify-module.c - Unit tests for PodGotifyModule
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+/*
+ * Include module sources directly so we can test without separate
+ * Makefile rules — single translation unit approach.
+ */
+#include "../modules/combined/gotify/pod-gotify-module.c"
+#include "../modules/combined/gotify/pod-gotify-source.c"
+#include "../modules/combined/gotify/pod-gotify-handler.c"
+
+/* ================================================================== */
+/* GType registration tests                                           */
+/* ================================================================== */
+
+static void
+test_gotify_type_registration(void)
+{
+    GType type;
+
+    type = pod_gotify_module_get_type();
+    g_assert_true(type != G_TYPE_INVALID);
+    g_assert_cmpstr(g_type_name(type), ==, "PodGotifyModule");
+}
+
+static void
+test_gotify_type_stable(void)
+{
+    GType a, b;
+
+    a = pod_gotify_module_get_type();
+    b = pod_gotify_module_get_type();
+    g_assert_true(a == b);
+}
+
+/* ================================================================== */
+/* Instance and type hierarchy tests                                  */
+/* ================================================================== */
+
+static void
+test_gotify_instance_type(void)
+{
+    PodGotifyModule *m;
+
+    m = pod_gotify_module_new();
+    g_assert_nonnull(m);
+    g_assert_true(POD_IS_GOTIFY_MODULE(m));
+    g_assert_true(POD_IS_MODULE(m));
+    g_assert_true(POD_IS_EVENT_SOURCE(m));
+    g_assert_true(POD_IS_EVENT_HANDLER(m));
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Module name and description                                        */
+/* ================================================================== */
+
+static void
+test_gotify_get_name(void)
+{
+    PodGotifyModule *m;
+    const gchar     *name;
+
+    m = pod_gotify_module_new();
+    name = pod_module_get_name(POD_MODULE(m));
+    g_assert_cmpstr(name, ==, "gotify");
+    g_object_unref(m);
+}
+
+static void
+test_gotify_get_description(void)
+{
+    PodGotifyModule *m;
+    const gchar     *desc;
+
+    m = pod_gotify_module_new();
+    desc = pod_module_get_description(POD_MODULE(m));
+    g_assert_nonnull(desc);
+    g_assert_true(strlen(desc) > 0);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Supported events and handlers                                      */
+/* ================================================================== */
+
+static void
+test_gotify_supported_events(void)
+{
+    PodGotifyModule     *m;
+    const gchar * const *events;
+    gboolean             found_message;
+    gboolean             found_connected;
+    gboolean             found_disconnected;
+    guint                i;
+
+    m = pod_gotify_module_new();
+    events = pod_event_source_get_supported_events(POD_EVENT_SOURCE(m));
+    g_assert_nonnull(events);
+
+    found_message = FALSE;
+    found_connected = FALSE;
+    found_disconnected = FALSE;
+    for (i = 0; events[i] != NULL; i++)
+    {
+        if (g_strcmp0(events[i], "on_message") == 0)
+            found_message = TRUE;
+        else if (g_strcmp0(events[i], "on_connected") == 0)
+            found_connected = TRUE;
+        else if (g_strcmp0(events[i], "on_disconnected") == 0)
+            found_disconnected = TRUE;
+    }
+
+    g_assert_true(found_message);
+    g_assert_true(found_connected);
+    g_assert_true(found_disconnected);
+    g_object_unref(m);
+}
+
+static void
+test_gotify_supported_handlers(void)
+{
+    PodGotifyModule     *m;
+    const gchar * const *handlers;
+    gboolean             found_send;
+    gboolean             found_delete;
+    gboolean             found_health;
+    guint                i;
+
+    m = pod_gotify_module_new();
+    handlers = pod_event_handler_get_supported_handlers(
+        POD_EVENT_HANDLER(m));
+    g_assert_nonnull(handlers);
+
+    found_send = FALSE;
+    found_delete = FALSE;
+    found_health = FALSE;
+    for (i = 0; handlers[i] != NULL; i++)
+    {
+        if (g_strcmp0(handlers[i], "send_message") == 0)
+            found_send = TRUE;
+        else if (g_strcmp0(handlers[i], "delete_message") == 0)
+            found_delete = TRUE;
+        else if (g_strcmp0(handlers[i], "health") == 0)
+            found_health = TRUE;
+    }
+
+    g_assert_true(found_send);
+    g_assert_true(found_delete);
+    g_assert_true(found_health);
+    g_object_unref(m);
+}
+
+static void
+test_gotify_handler_count(void)
+{
+    PodGotifyModule     *m;
+    const gchar * const *handlers;
+    guint                count = 0;
+
+    m = pod_gotify_module_new();
+    handlers = pod_event_handler_get_supported_handlers(
+        POD_EVENT_HANDLER(m));
+
+    while (handlers[count] != NULL)
+        count++;
+
+    g_assert_cmpuint(count, ==, 5);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Property tests                                                     */
+/* ================================================================== */
+
+static void
+test_gotify_default_properties(void)
+{
+    PodGotifyModule *m;
+    gchar           *url = NULL;
+    gchar           *client_token = NULL;
+    gchar           *app_token = NULL;
+    gboolean         auto_reconnect;
+    guint            reconnect_interval;
+    gint64           priority;
+
+    m = pod_gotify_module_new();
+
+    g_object_get(m,
+                 "url", &url,
+                 "client-token", &client_token,
+                 "app-token", &app_token,
+                 "auto-reconnect", &auto_reconnect,
+                 "reconnect-interval", &reconnect_interval,
+                 "default-priority", &priority,
+                 NULL);
+
+    g_assert_cmpstr(url, ==, "http://localhost:8080");
+    g_assert_null(client_token);
+    g_assert_null(app_token);
+    g_assert_true(auto_reconnect);
+    g_assert_cmpuint(reconnect_interval, ==, 10);
+    g_assert_cmpint(priority, ==, 5);
+
+    g_free(url);
+    g_free(client_token);
+    g_free(app_token);
+    g_object_unref(m);
+}
+
+static void
+test_gotify_set_properties(void)
+{
+    PodGotifyModule *m;
+    gchar           *url = NULL;
+    gchar           *client_token = NULL;
+    gchar           *app_token = NULL;
+
+    m = pod_gotify_module_new();
+
+    g_object_set(m,
+                 "url", "https://gotify.example.com",
+                 "client-token", "ctest123",
+                 "app-token", "atest456",
+                 "auto-reconnect", FALSE,
+                 "reconnect-interval", 30U,
+                 "default-priority", (gint64)8,
+                 NULL);
+
+    g_object_get(m,
+                 "url", &url,
+                 "client-token", &client_token,
+                 "app-token", &app_token,
+                 NULL);
+
+    g_assert_cmpstr(url, ==, "https://gotify.example.com");
+    g_assert_cmpstr(client_token, ==, "ctest123");
+    g_assert_cmpstr(app_token, ==, "atest456");
+
+    g_free(url);
+    g_free(client_token);
+    g_free(app_token);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Module activation                                                  */
+/* ================================================================== */
+
+static void
+test_gotify_activate(void)
+{
+    PodGotifyModule *m;
+    gboolean         ok;
+
+    m = pod_gotify_module_new();
+    ok = pod_module_activate(POD_MODULE(m));
+    g_assert_true(ok);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* URL builder tests                                                  */
+/* ================================================================== */
+
+static void
+test_gotify_ws_url_from_http(void)
+{
+    PodGotifyModule *m;
+    gchar           *ws_url;
+
+    m = pod_gotify_module_new();
+    g_object_set(m,
+                 "url", "http://gotify.local:8080",
+                 "client-token", "tok123",
+                 NULL);
+
+    ws_url = gotify_build_ws_url(m);
+    g_assert_cmpstr(ws_url, ==,
+                    "ws://gotify.local:8080/stream?token=tok123");
+    g_free(ws_url);
+    g_object_unref(m);
+}
+
+static void
+test_gotify_ws_url_from_https(void)
+{
+    PodGotifyModule *m;
+    gchar           *ws_url;
+
+    m = pod_gotify_module_new();
+    g_object_set(m,
+                 "url", "https://gotify.example.com",
+                 "client-token", "securetoken",
+                 NULL);
+
+    ws_url = gotify_build_ws_url(m);
+    g_assert_cmpstr(ws_url, ==,
+                    "wss://gotify.example.com/stream?token=securetoken");
+    g_free(ws_url);
+    g_object_unref(m);
+}
+
+static void
+test_gotify_ws_url_already_ws(void)
+{
+    PodGotifyModule *m;
+    gchar           *ws_url;
+
+    m = pod_gotify_module_new();
+    g_object_set(m,
+                 "url", "ws://gotify:8080",
+                 "client-token", "t1",
+                 NULL);
+
+    ws_url = gotify_build_ws_url(m);
+    g_assert_cmpstr(ws_url, ==,
+                    "ws://gotify:8080/stream?token=t1");
+    g_free(ws_url);
+    g_object_unref(m);
+}
+
+static void
+test_gotify_rest_url(void)
+{
+    PodGotifyModule *m;
+    gchar           *url;
+
+    m = pod_gotify_module_new();
+    g_object_set(m, "url", "http://gotify.local:8080", NULL);
+
+    url = gotify_build_rest_url(m, "message");
+    g_assert_cmpstr(url, ==, "http://gotify.local:8080/message");
+    g_free(url);
+
+    g_object_unref(m);
+}
+
+static void
+test_gotify_rest_url_trailing_slash(void)
+{
+    PodGotifyModule *m;
+    gchar           *url;
+
+    m = pod_gotify_module_new();
+    g_object_set(m, "url", "http://gotify.local:8080/", NULL);
+
+    url = gotify_build_rest_url(m, "message");
+    g_assert_cmpstr(url, ==, "http://gotify.local:8080/message");
+    g_free(url);
+
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Message parsing tests                                              */
+/* ================================================================== */
+
+static void
+test_gotify_parse_message_basic(void)
+{
+    JsonParser *parser;
+    JsonObject *obj;
+    GVariant   *v;
+    gint64      msg_id = 0;
+    const gchar *msg;
+    const gchar *title;
+    gint64       priority;
+
+    parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser,
+        "{\"id\":42,\"appid\":1,\"message\":\"hello\","
+        "\"title\":\"Test\",\"priority\":7,\"date\":\"2026-03-07T12:00:00Z\"}",
+        -1, NULL));
+
+    obj = json_node_get_object(json_parser_get_root(parser));
+    v = parse_gotify_message(obj, &msg_id);
+    g_assert_nonnull(v);
+    g_assert_cmpint(msg_id, ==, 42);
+
+    g_assert_true(g_variant_lookup(v, "message", "&s", &msg));
+    g_assert_cmpstr(msg, ==, "hello");
+
+    g_assert_true(g_variant_lookup(v, "title", "&s", &title));
+    g_assert_cmpstr(title, ==, "Test");
+
+    g_assert_true(g_variant_lookup(v, "priority", "x", &priority));
+    g_assert_cmpint(priority, ==, 7);
+
+    g_variant_unref(v);
+    g_object_unref(parser);
+}
+
+static void
+test_gotify_parse_message_empty_fields(void)
+{
+    JsonParser  *parser;
+    JsonObject  *obj;
+    GVariant    *v;
+    gint64       msg_id = 0;
+    const gchar *msg;
+    const gchar *title;
+    gint64       priority;
+
+    parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser,
+        "{\"id\":0,\"appid\":0,\"message\":\"\","
+        "\"title\":\"\",\"priority\":0,\"date\":\"\"}",
+        -1, NULL));
+
+    obj = json_node_get_object(json_parser_get_root(parser));
+    v = parse_gotify_message(obj, &msg_id);
+    g_assert_nonnull(v);
+    g_assert_cmpint(msg_id, ==, 0);
+
+    g_assert_true(g_variant_lookup(v, "message", "&s", &msg));
+    g_assert_cmpstr(msg, ==, "");
+
+    g_assert_true(g_variant_lookup(v, "title", "&s", &title));
+    g_assert_cmpstr(title, ==, "");
+
+    g_assert_true(g_variant_lookup(v, "priority", "x", &priority));
+    g_assert_cmpint(priority, ==, 0);
+
+    g_variant_unref(v);
+    g_object_unref(parser);
+}
+
+static void
+test_gotify_parse_message_missing_fields(void)
+{
+    JsonParser  *parser;
+    JsonObject  *obj;
+    GVariant    *v;
+    gint64       msg_id = 0;
+    const gchar *msg;
+
+    parser = json_parser_new();
+    /* Minimal JSON with only required fields */
+    g_assert_true(json_parser_load_from_data(parser,
+        "{\"id\":99}", -1, NULL));
+
+    obj = json_node_get_object(json_parser_get_root(parser));
+    v = parse_gotify_message(obj, &msg_id);
+    g_assert_nonnull(v);
+    g_assert_cmpint(msg_id, ==, 99);
+
+    /* Missing message defaults to "" */
+    g_assert_true(g_variant_lookup(v, "message", "&s", &msg));
+    g_assert_cmpstr(msg, ==, "");
+
+    g_variant_unref(v);
+    g_object_unref(parser);
+}
+
+static void
+test_gotify_parse_message_with_extras(void)
+{
+    JsonParser  *parser;
+    JsonObject  *obj;
+    GVariant    *v;
+    GVariant    *extras;
+    gint64       msg_id = 0;
+
+    parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser,
+        "{\"id\":5,\"appid\":2,\"message\":\"md test\","
+        "\"title\":\"MD\",\"priority\":3,\"date\":\"\","
+        "\"extras\":{\"contentType\":\"text/markdown\"}}",
+        -1, NULL));
+
+    obj = json_node_get_object(json_parser_get_root(parser));
+    v = parse_gotify_message(obj, &msg_id);
+    g_assert_nonnull(v);
+    g_assert_cmpint(msg_id, ==, 5);
+
+    /* Extras should be present as a nested dict */
+    extras = g_variant_lookup_value(v, "extras", G_VARIANT_TYPE("a{sv}"));
+    g_assert_nonnull(extras);
+    g_variant_unref(extras);
+
+    g_variant_unref(v);
+    g_object_unref(parser);
+}
+
+static void
+test_gotify_parse_message_null_extras(void)
+{
+    JsonParser  *parser;
+    JsonObject  *obj;
+    GVariant    *v;
+    GVariant    *extras;
+    gint64       msg_id = 0;
+
+    parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser,
+        "{\"id\":10,\"appid\":1,\"message\":\"no extras\","
+        "\"title\":\"\",\"priority\":0,\"date\":\"\","
+        "\"extras\":null}",
+        -1, NULL));
+
+    obj = json_node_get_object(json_parser_get_root(parser));
+    v = parse_gotify_message(obj, &msg_id);
+    g_assert_nonnull(v);
+
+    /* Null extras should not be included */
+    extras = g_variant_lookup_value(v, "extras", G_VARIANT_TYPE("a{sv}"));
+    g_assert_null(extras);
+
+    g_variant_unref(v);
+    g_object_unref(parser);
+}
+
+/* ================================================================== */
+/* Edge case: unknown handler event                                   */
+/* ================================================================== */
+
+static void
+test_gotify_unknown_handler(void)
+{
+    PodGotifyModule *m;
+    gboolean         ok;
+
+    m = pod_gotify_module_new();
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*unknown handler*");
+    ok = pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "nonexistent", NULL, NULL, NULL);
+    g_test_assert_expected_messages();
+
+    g_assert_false(ok);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Edge case: send_message without app_token                          */
+/* ================================================================== */
+
+static void
+test_gotify_send_no_token(void)
+{
+    PodGotifyModule *m;
+    GVariant        *params;
+    gboolean         ok;
+
+    m = pod_gotify_module_new();
+    /* app_token is NULL by default */
+
+    params = g_variant_ref_sink(
+        g_variant_new_parsed("{'message': <'test'>}"));
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*app_token*");
+    ok = pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "send_message", NULL, params, NULL);
+    g_test_assert_expected_messages();
+
+    g_assert_false(ok);
+    g_variant_unref(params);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Edge case: send_message without message param                      */
+/* ================================================================== */
+
+static void
+test_gotify_send_no_message(void)
+{
+    PodGotifyModule *m;
+    GVariant        *params;
+    gboolean         ok;
+
+    m = pod_gotify_module_new();
+    g_object_set(m, "app-token", "test-token", NULL);
+
+    params = g_variant_ref_sink(
+        g_variant_new_parsed("{'title': <'only title'>}"));
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*message*");
+    ok = pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "send_message", NULL, params, NULL);
+    g_test_assert_expected_messages();
+
+    g_assert_false(ok);
+    g_variant_unref(params);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Edge case: delete_message without id                               */
+/* ================================================================== */
+
+static void
+test_gotify_delete_no_id(void)
+{
+    PodGotifyModule *m;
+    gboolean         ok;
+
+    m = pod_gotify_module_new();
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*delete_message*id*");
+    ok = pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "delete_message", NULL, NULL, NULL);
+    g_test_assert_expected_messages();
+
+    g_assert_false(ok);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Edge case: multiple instances should be independent                */
+/* ================================================================== */
+
+static void
+test_gotify_multiple_instances(void)
+{
+    PodGotifyModule *a, *b;
+    gchar *url_a = NULL, *url_b = NULL;
+
+    a = pod_gotify_module_new();
+    b = pod_gotify_module_new();
+
+    g_object_set(a, "url", "http://server-a:8080", NULL);
+    g_object_set(b, "url", "http://server-b:9090", NULL);
+
+    g_object_get(a, "url", &url_a, NULL);
+    g_object_get(b, "url", &url_b, NULL);
+
+    g_assert_cmpstr(url_a, ==, "http://server-a:8080");
+    g_assert_cmpstr(url_b, ==, "http://server-b:9090");
+
+    g_free(url_a);
+    g_free(url_b);
+    g_object_unref(a);
+    g_object_unref(b);
+}
+
+/* ================================================================== */
+/* Edge case: unref without start/stop should not crash               */
+/* ================================================================== */
+
+static void
+test_gotify_unref_without_start(void)
+{
+    PodGotifyModule *m;
+
+    m = pod_gotify_module_new();
+    g_assert_nonnull(m);
+    /* Immediate unref — should dispose cleanly without
+     * ever starting the WebSocket */
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Edge case: start without client_token warns                        */
+/* ================================================================== */
+
+static void
+test_gotify_start_no_token(void)
+{
+    PodGotifyModule *m;
+
+    m = pod_gotify_module_new();
+    /* client_token is NULL by default */
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*client_token*");
+    pod_event_source_start(POD_EVENT_SOURCE(m), NULL, NULL);
+    g_test_assert_expected_messages();
+
+    /* Should still mark as listening (it will retry on reconnect) */
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Edge case: property set then re-set replaces value                 */
+/* ================================================================== */
+
+static void
+test_gotify_property_replace(void)
+{
+    PodGotifyModule *m;
+    gchar *val = NULL;
+
+    m = pod_gotify_module_new();
+    g_object_set(m, "url", "http://first:8080", NULL);
+    g_object_set(m, "url", "http://second:9090", NULL);
+
+    g_object_get(m, "url", &val, NULL);
+    g_assert_cmpstr(val, ==, "http://second:9090");
+
+    g_free(val);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Edge case: ws_url with NULL url returns NULL                       */
+/* ================================================================== */
+
+static void
+test_gotify_ws_url_null(void)
+{
+    PodGotifyModule *m;
+    gchar           *ws_url;
+
+    m = pod_gotify_module_new();
+    g_free(m->url);
+    m->url = NULL;
+
+    ws_url = gotify_build_ws_url(m);
+    g_assert_null(ws_url);
+
+    m->url = g_strdup("http://localhost:8080");
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Edge case: rest_url with NULL url returns NULL                     */
+/* ================================================================== */
+
+static void
+test_gotify_rest_url_null(void)
+{
+    PodGotifyModule *m;
+    gchar           *url;
+
+    m = pod_gotify_module_new();
+    g_free(m->url);
+    m->url = NULL;
+
+    url = gotify_build_rest_url(m, "health");
+    g_assert_null(url);
+
+    m->url = g_strdup("http://localhost:8080");
+    g_object_unref(m);
+}
+
+/* ================================================================== */
+/* main                                                               */
+/* ================================================================== */
+
+int
+main(int argc, char *argv[])
+{
+    g_test_init(&argc, &argv, NULL);
+
+    /* Type and hierarchy */
+    g_test_add_func("/gotify/type-registration",
+                    test_gotify_type_registration);
+    g_test_add_func("/gotify/type-stable",
+                    test_gotify_type_stable);
+    g_test_add_func("/gotify/instance-type",
+                    test_gotify_instance_type);
+
+    /* Module metadata */
+    g_test_add_func("/gotify/get-name",
+                    test_gotify_get_name);
+    g_test_add_func("/gotify/get-description",
+                    test_gotify_get_description);
+    g_test_add_func("/gotify/supported-events",
+                    test_gotify_supported_events);
+    g_test_add_func("/gotify/supported-handlers",
+                    test_gotify_supported_handlers);
+    g_test_add_func("/gotify/handler-count",
+                    test_gotify_handler_count);
+    g_test_add_func("/gotify/activate",
+                    test_gotify_activate);
+
+    /* Properties */
+    g_test_add_func("/gotify/default-properties",
+                    test_gotify_default_properties);
+    g_test_add_func("/gotify/set-properties",
+                    test_gotify_set_properties);
+
+    /* URL builders */
+    g_test_add_func("/gotify/ws-url-from-http",
+                    test_gotify_ws_url_from_http);
+    g_test_add_func("/gotify/ws-url-from-https",
+                    test_gotify_ws_url_from_https);
+    g_test_add_func("/gotify/ws-url-already-ws",
+                    test_gotify_ws_url_already_ws);
+    g_test_add_func("/gotify/rest-url",
+                    test_gotify_rest_url);
+    g_test_add_func("/gotify/rest-url-trailing-slash",
+                    test_gotify_rest_url_trailing_slash);
+
+    /* Message parsing */
+    g_test_add_func("/gotify/parse-message-basic",
+                    test_gotify_parse_message_basic);
+    g_test_add_func("/gotify/parse-message-empty-fields",
+                    test_gotify_parse_message_empty_fields);
+    g_test_add_func("/gotify/parse-message-missing-fields",
+                    test_gotify_parse_message_missing_fields);
+    g_test_add_func("/gotify/parse-message-with-extras",
+                    test_gotify_parse_message_with_extras);
+    g_test_add_func("/gotify/parse-message-null-extras",
+                    test_gotify_parse_message_null_extras);
+
+    /* Edge cases */
+    g_test_add_func("/gotify/unknown-handler",
+                    test_gotify_unknown_handler);
+    g_test_add_func("/gotify/send-no-token",
+                    test_gotify_send_no_token);
+    g_test_add_func("/gotify/send-no-message",
+                    test_gotify_send_no_message);
+    g_test_add_func("/gotify/delete-no-id",
+                    test_gotify_delete_no_id);
+    g_test_add_func("/gotify/multiple-instances",
+                    test_gotify_multiple_instances);
+    g_test_add_func("/gotify/unref-without-start",
+                    test_gotify_unref_without_start);
+    g_test_add_func("/gotify/start-no-token",
+                    test_gotify_start_no_token);
+    g_test_add_func("/gotify/property-replace",
+                    test_gotify_property_replace);
+    g_test_add_func("/gotify/ws-url-null",
+                    test_gotify_ws_url_null);
+    g_test_add_func("/gotify/rest-url-null",
+                    test_gotify_rest_url_null);
+
+    return g_test_run();
+}

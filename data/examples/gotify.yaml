@@ -1,0 +1,104 @@
+# gotify.yaml - Gotify push notification integration examples
+#
+# Connects to a Gotify server for real-time message streaming via WebSocket
+# and message management via REST API.
+#
+# Demonstrates:
+#   - Real-time message monitoring and logging
+#   - Sending notifications with priority levels
+#   - Forwarding webhook alerts to Gotify
+#   - Message cleanup and management
+#   - Health checking
+#   - Connection status monitoring
+#   - High-priority message alerting
+
+engine:
+  log_level: info
+  handler_timeout_seconds: 30
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # --- Log all incoming Gotify messages ---
+  pod inbox = gotify->new();
+  inbox->on_message
+    => log->write_info("Gotify [{event->priority}]: {event->title} - {event->message}");
+
+  # --- High-priority alert handler ---
+  pod alerts = gotify->new();
+  res msg := alerts->on_message
+    => log->write_info("Checking priority for: {event->title}");
+  if msg->priority >= "8" {
+    alerts->on_message
+      => exec->run("notify-send", "URGENT: {event->title}", "{event->message}");
+  }
+
+  # --- Send daily status notification ---
+  pod daily = cron->new("0 9 * * *");
+  daily->on_tick => gotify->send_message(
+    "Systems operational", "title: Daily Status", "priority: 3");
+
+  # --- Forward webhook payloads to Gotify ---
+  pod webhook = http_event->new(8080);
+  webhook->on_post("/alert")
+    => gotify->send_message("{event->body}",
+                            "title: Webhook Alert", "priority: 7");
+  webhook->on_post("/alert")
+    => http_event->serve_text("Alert forwarded to Gotify");
+
+  # --- Critical alert via POST ---
+  webhook->on_post("/critical")
+    => gotify->send_message("{event->body}",
+                            "title: CRITICAL", "priority: 10");
+  webhook->on_post("/critical")
+    => http_event->serve_text("Critical alert sent");
+
+  # --- Admin: clear all messages ---
+  pod admin = http_event->new(8080);
+  admin->on_post("/gotify/clear")
+    => gotify->delete_all();
+  admin->on_post("/gotify/clear")
+    => http_event->serve_text("All Gotify messages cleared");
+
+  # --- Health check endpoint ---
+  pod health = http_event->new(9090);
+  health->on_get("/health/gotify")
+    => gotify->health();
+
+  # --- Connection lifecycle monitoring ---
+  pod status = gotify->new();
+  status->on_connected
+    => log->write_info("Gotify WebSocket connected");
+  status->on_disconnected
+    => log->write_warning("Gotify WebSocket disconnected — will reconnect");
+
+  # --- Send notification on file change ---
+  pod watcher = file_event->new("/var/log/app/errors.log");
+  watcher->on_modified
+    => gotify->send_message("Error log updated — check /var/log/app/errors.log",
+                            "title: Log Alert", "priority: 6");
+
+modules:
+  gotify:
+    enabled: true
+    url: "http://gotify.example.com:8080"
+    client_token: "${secret:gotify/client_token}"
+    app_token: "${secret:gotify/app_token}"
+    auto_reconnect: true
+    reconnect_interval_s: 10
+    default_priority: 5
+  http:
+    enabled: true
+    default_port: 8080
+    bind_address: "127.0.0.1"
+  cron:
+    enabled: true
+  exec:
+    enabled: true
+  file_event:
+    enabled: true
+  log:
+    enabled: true
+  secrets:
+    provider: "pass"
