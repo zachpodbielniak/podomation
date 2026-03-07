@@ -142,6 +142,42 @@ pod_timer_module_get_config_example(PodModule *module)
         "    enabled: true\n";
 }
 
+static const gchar *
+pod_timer_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  timer:\n"
+        "    enabled: true\n"
+        "\n"
+        "  No module-level configuration. The interval is set per-pod via\n"
+        "  the DSL constructor argument.\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_tick           Fired periodically at the configured interval\n"
+        "    Data: (none)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Log a heartbeat every 10 seconds\n"
+        "  pod \"heartbeat\":\n"
+        "    TimerEvent.New(10000) => Log.WriteInfo(\"heartbeat\")\n"
+        "\n"
+        "  # Check disk usage every 60 seconds\n"
+        "  pod \"disk-check\":\n"
+        "    TimerEvent.New(60000) => ExecPipe.New(\"df -h\")\n"
+        "\n"
+        "  # Poll a health endpoint every 5 minutes\n"
+        "  pod \"poll-health\":\n"
+        "    TimerEvent.New(300000) => Healthcheck.New(\"http://localhost:8080/health\")\n"
+        "\n"
+        "NOTES\n"
+        "  - The constructor argument is the interval in milliseconds.\n"
+        "  - Default interval is 1000 ms (1 second) if not specified.\n"
+        "  - Uses GLib main loop timeout sources; accuracy depends on\n"
+        "    main loop load.\n";
+}
+
 static gboolean
 pod_timer_module_activate(PodModule *module)
 {
@@ -262,6 +298,7 @@ pod_timer_module_class_init(PodTimerModuleClass *klass)
     module_class->get_name           = pod_timer_module_get_name;
     module_class->get_description    = pod_timer_module_get_description;
     module_class->get_config_example = pod_timer_module_get_config_example;
+    module_class->get_help           = pod_timer_module_get_help;
     module_class->activate           = pod_timer_module_activate;
     module_class->deactivate       = pod_timer_module_deactivate;
     module_class->configure        = pod_timer_module_configure_impl;

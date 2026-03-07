@@ -234,6 +234,47 @@ pod_public_ip_module_get_config_example(PodModule *module)
         "    interval_seconds: 300\n";
 }
 
+static const gchar *
+pod_public_ip_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  public_ip:\n"
+        "    enabled: true\n"
+        "    check_url: \"https://api.ipify.org\"    # URL that returns plain-text IP\n"
+        "    interval_seconds: 300                   # Seconds between checks\n"
+        "\n"
+        "  Uses libsoup to query an external service for the machine's public IP.\n"
+        "  Performs an immediate check on start, then periodic checks.\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_same            Public IP matches the expected IP\n"
+        "    Data: current_ip (string), expected_ip (string)\n"
+        "\n"
+        "  on_different       Public IP differs from the expected IP\n"
+        "    Data: current_ip (string), expected_ip (string)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Alert when public IP changes from expected\n"
+        "  pod \"ip-change\":\n"
+        "    PublicIpEvent.New(\"203.0.113.50\") =>\n"
+        "      Gotify.SendMessage(\"public IP changed!\", \"Network\", 8)\n"
+        "\n"
+        "  # Log IP check results every 5 minutes\n"
+        "  pod \"ip-monitor\":\n"
+        "    PublicIpEvent.New(\"10.0.0.1\") =>\n"
+        "      Log.WriteInfo(current_ip)\n"
+        "\n"
+        "NOTES\n"
+        "  - Constructor arg sets the expected IP address to compare against.\n"
+        "  - The check_url must return a plain-text IP (no JSON).\n"
+        "  - Default check_url is https://api.ipify.org.\n"
+        "  - Default interval is 300 seconds (5 minutes).\n"
+        "  - on_same fires on every check where the IPs match, not just\n"
+        "    on transitions.\n";
+}
+
 static gboolean
 pod_public_ip_module_activate(PodModule *module)
 {
@@ -356,6 +397,7 @@ pod_public_ip_module_class_init(PodPublicIpModuleClass *klass)
     module_class->get_name           = pod_public_ip_module_get_name;
     module_class->get_description    = pod_public_ip_module_get_description;
     module_class->get_config_example = pod_public_ip_module_get_config_example;
+    module_class->get_help           = pod_public_ip_module_get_help;
     module_class->activate           = pod_public_ip_module_activate;
     module_class->deactivate      = pod_public_ip_module_deactivate;
     module_class->configure       = pod_public_ip_module_configure_impl;

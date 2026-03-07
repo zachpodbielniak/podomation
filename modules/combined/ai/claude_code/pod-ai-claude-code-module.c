@@ -180,6 +180,69 @@ pod_ai_claude_code_module_get_config_example(PodModule *module)
         "    working_directory: \"\"\n";
 }
 
+static const gchar *
+pod_ai_claude_code_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  ai_claude_code:\n"
+        "    enabled: false\n"
+        "    model: \"sonnet\"               # Claude Code model\n"
+        "    system_prompt: \"\"             # System prompt\n"
+        "    max_tokens: 0                 # Max response tokens (0 = default)\n"
+        "    session_id: \"\"               # Resume a previous session\n"
+        "    session_persist: true         # Persist session across calls\n"
+        "    skip_permissions: true        # Skip tool permission prompts\n"
+        "    working_directory: \"\"         # Working directory for the agent\n"
+        "\n"
+        "EVENTS (source, inherited from PodAiModule)\n"
+        "  on_response       Agent response completed\n"
+        "    Data: text (string), model (string), stop_reason (string),\n"
+        "          input_tokens (int), output_tokens (int),\n"
+        "          session_id (string), cost_usd (double)\n"
+        "\n"
+        "  on_chunk           Streaming chunk received\n"
+        "    Data: text (string), index (int)\n"
+        "\n"
+        "  on_error           Agent request failed\n"
+        "    Data: error (string), event_name (string)\n"
+        "\n"
+        "HANDLERS (inherited from PodAiModule)\n"
+        "  complete          One-shot completion (no session history)\n"
+        "    Params: prompt (string, required)\n"
+        "\n"
+        "  chat              Stateful agent session (maintains history)\n"
+        "    Params: prompt (string, required)\n"
+        "\n"
+        "  reset             Clear session history\n"
+        "    Params: none\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Code review agent triggered via Matrix\n"
+        "  pod \"code-review\":\n"
+        "    ChatEvent.OnMention() => AiClaudeCode.Chat(body)\n"
+        "    AiClaudeCode.OnResponse() => Chat.SendMessage(text)\n"
+        "\n"
+        "  # Resume a specific session\n"
+        "  pod \"resume-session\":\n"
+        "    HttpEvent.OnPost(\"/agent/resume\") =>\n"
+        "      AiClaudeCode.Chat(body)\n"
+        "\n"
+        "  # Track costs\n"
+        "  pod \"cost-tracker\":\n"
+        "    AiClaudeCode.OnResponse() =>\n"
+        "      DbPostgres.Execute(\"INSERT INTO costs (usd) VALUES ($1)\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Runs Claude Code as a CLI subprocess.\n"
+        "  - Sessions persist by default; use session_id to resume.\n"
+        "  - Constructor arg sets the session ID for resume:\n"
+        "    ai_claude_code->new(\"session-abc123\")\n"
+        "  - skip_permissions bypasses tool approval prompts.\n"
+        "  - cost_usd is included in on_response data when available.\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -256,6 +319,7 @@ pod_ai_claude_code_module_class_init(PodAiClaudeCodeModuleClass *klass)
     module_class->get_name        = pod_ai_claude_code_module_get_name;
     module_class->get_description    = pod_ai_claude_code_module_get_description;
     module_class->get_config_example = pod_ai_claude_code_module_get_config_example;
+    module_class->get_help           = pod_ai_claude_code_module_get_help;
     module_class->create_instance    = pod_ai_claude_code_module_create_instance;
 
     ai_class->create_provider = pod_ai_claude_code_module_create_provider;

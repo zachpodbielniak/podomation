@@ -128,6 +128,78 @@ pod_gotify_module_get_config_example(PodModule *module)
         "    default_priority: 5    # 0-10, higher = more urgent\n";
 }
 
+static const gchar *
+pod_gotify_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  gotify:\n"
+        "    enabled: true\n"
+        "    url: \"http://localhost:8080\"    # Gotify server URL\n"
+        "    client_token: \"Cxxxxxxxxxx\"     # Client token (for receiving via WebSocket)\n"
+        "    app_token: \"Axxxxxxxxxx\"        # Application token (for sending via REST)\n"
+        "    auto_reconnect: true             # Reconnect on WebSocket disconnect\n"
+        "    reconnect_interval_s: 10         # Seconds between reconnect attempts\n"
+        "    default_priority: 5              # Default message priority (0-10)\n"
+        "\n"
+        "  Requires a Gotify server. Create a client (for receiving) and/or an\n"
+        "  application (for sending) in the Gotify web UI to get your tokens.\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_message       New push notification received via WebSocket\n"
+        "    Data: id (int), appid (int), priority (int), message (string),\n"
+        "          title (string), date (string), extras (dict, optional)\n"
+        "\n"
+        "  on_connected      WebSocket connection established\n"
+        "    Data: event_type = \"connected\"\n"
+        "\n"
+        "  on_disconnected   WebSocket connection lost\n"
+        "    Data: event_type = \"disconnected\"\n"
+        "\n"
+        "HANDLERS\n"
+        "  send_message      Send a push notification via REST API\n"
+        "    Params: message (string, required), title (string), priority (int)\n"
+        "    Requires: app_token\n"
+        "\n"
+        "  delete_message    Delete a specific message by ID\n"
+        "    Params: id (int, required)\n"
+        "    Requires: client_token\n"
+        "\n"
+        "  delete_all        Delete all messages, optionally for one app\n"
+        "    Params: appid (int, optional — omit to delete all)\n"
+        "    Requires: client_token\n"
+        "\n"
+        "  list_messages     List messages from the server\n"
+        "    Params: limit (int, default 100), since (int), appid (int)\n"
+        "    Requires: client_token\n"
+        "\n"
+        "  health            Check Gotify server health (no auth needed)\n"
+        "    Params: none\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Forward Gotify notifications to the log module\n"
+        "  pod \"gotify-logger\":\n"
+        "    GotifyEvent.New() => Log.WriteInfo(message)\n"
+        "\n"
+        "  # Send a Gotify notification when a file changes\n"
+        "  pod \"file-notifier\":\n"
+        "    InotifyEvent.New(\"/etc/nginx/nginx.conf\") =>\n"
+        "      Gotify.SendMessage(\"nginx config changed\", \"File Watch\", 7)\n"
+        "\n"
+        "  # Send a health check every 5 minutes\n"
+        "  pod \"gotify-health\":\n"
+        "    TimerEvent.New(300000) => Gotify.Health()\n"
+        "\n"
+        "NOTES\n"
+        "  - The client_token is only needed for receiving (WebSocket) and\n"
+        "    management operations (delete, list). The app_token is only\n"
+        "    needed for sending messages.\n"
+        "  - On reconnect, missed messages are automatically backfilled\n"
+        "    using the REST API if a last_message_id is tracked.\n"
+        "  - Priority levels: 0 = lowest, 10 = highest.\n";
+}
+
 static gboolean
 pod_gotify_module_activate(PodModule *module)
 {
@@ -308,6 +380,7 @@ pod_gotify_module_class_init(PodGotifyModuleClass *klass)
     mod_class->get_name           = pod_gotify_module_get_name;
     mod_class->get_description    = pod_gotify_module_get_description;
     mod_class->get_config_example = pod_gotify_module_get_config_example;
+    mod_class->get_help           = pod_gotify_module_get_help;
     mod_class->activate           = pod_gotify_module_activate;
     mod_class->deactivate      = pod_gotify_module_deactivate;
     mod_class->configure       = pod_gotify_module_configure_impl;

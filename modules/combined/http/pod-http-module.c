@@ -55,6 +55,66 @@ pod_http_module_get_config_example(PodModule *module)
         "    bind_address: \"0.0.0.0\"\n";
 }
 
+static const gchar *
+pod_http_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  http:\n"
+        "    enabled: true\n"
+        "    default_port: 8080          # TCP port to listen on\n"
+        "    bind_address: \"0.0.0.0\"     # Address to bind to\n"
+        "    auth_user: \"\"               # Basic auth username (optional)\n"
+        "    auth_pass: \"\"               # Basic auth password (optional)\n"
+        "    enable_body_parsing: true   # Auto-parse JSON request bodies\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_get            HTTP GET request received\n"
+        "  on_post           HTTP POST request received\n"
+        "  on_put            HTTP PUT request received\n"
+        "  on_delete         HTTP DELETE request received\n"
+        "  on_patch          HTTP PATCH request received\n"
+        "  on_head           HTTP HEAD request received\n"
+        "  on_options        HTTP OPTIONS request received\n"
+        "    Data: method (string), path (string), query (string),\n"
+        "          query_params (dict), headers (dict), body (string),\n"
+        "          json_body (dict, optional)\n"
+        "\n"
+        "  Dynamic path matching: on_get(\"/path\"), on_post(\"/api/data\")\n"
+        "\n"
+        "HANDLERS\n"
+        "  serve_text        Respond with text content\n"
+        "    Params: text (string, required), content_type (string, optional)\n"
+        "\n"
+        "  serve_file        Respond with a file\n"
+        "    Params: path (string, required — file path)\n"
+        "\n"
+        "  serve_directory   Serve files from a directory\n"
+        "    Params: path (string, required — directory path)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Simple webhook endpoint that triggers a process\n"
+        "  pod \"webhook\":\n"
+        "    HttpEvent.OnPost(\"/deploy\") => Process.Execute(\"deploy.sh\")\n"
+        "\n"
+        "  # JSON API that queries a database\n"
+        "  pod \"api\":\n"
+        "    HttpEvent.OnGet(\"/api/users\") =>\n"
+        "      DbPostgres.Query(\"SELECT * FROM users\")\n"
+        "\n"
+        "  # Health check endpoint\n"
+        "  pod \"health\":\n"
+        "    HttpEvent.OnGet(\"/health\") =>\n"
+        "      HttpEvent.ServeText(\"ok\", \"text/plain\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Built on libsoup; supports HTTP/1.1.\n"
+        "  - Path-specific events match before generic method events.\n"
+        "  - Basic auth is enforced globally when auth_user/auth_pass are set.\n"
+        "  - JSON body parsing is automatic when Content-Type is application/json.\n";
+}
+
 static gboolean
 pod_http_module_activate(PodModule *module)
 {
@@ -196,6 +256,7 @@ pod_http_module_class_init(PodHttpModuleClass *klass)
     module_class->get_name        = pod_http_module_get_name;
     module_class->get_description    = pod_http_module_get_description;
     module_class->get_config_example = pod_http_module_get_config_example;
+    module_class->get_help           = pod_http_module_get_help;
     module_class->activate           = pod_http_module_activate;
     module_class->deactivate      = pod_http_module_deactivate;
     module_class->configure       = pod_http_module_configure_impl;

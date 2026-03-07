@@ -108,6 +108,48 @@ pod_mqtt_module_get_config_example(PodModule *module)
         "    keepalive_seconds: 60\n";
 }
 
+static const gchar *
+pod_mqtt_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  mq_mqtt:\n"
+        "    enabled: false\n"
+        "    broker_uri: \"mqtt://localhost:1883\"   # MQTT broker URI\n"
+        "    client_id: \"podomation\"               # MQTT client identifier\n"
+        "    keepalive_seconds: 60                  # Keepalive interval\n"
+        "\n"
+        "EVENTS (source, inherited from PodMqModule)\n"
+        "  on_message        MQTT message received\n"
+        "    Data: topic (string), payload (string)\n"
+        "\n"
+        "HANDLERS (inherited from PodMqModule)\n"
+        "  publish           Publish an MQTT message\n"
+        "    Params: topic (string, required), payload (string, required)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Subscribe to sensor data and log it\n"
+        "  pod \"sensor-logger\":\n"
+        "    MqMqtt.OnMessage(\"sensors/#\") => Log.WriteInfo(payload)\n"
+        "\n"
+        "  # Forward MQTT messages to a database\n"
+        "  pod \"mqtt-to-db\":\n"
+        "    MqMqtt.OnMessage(\"devices/+/telemetry\") =>\n"
+        "      DbPostgres.Execute(\"INSERT INTO telemetry (data) VALUES ($1)\")\n"
+        "\n"
+        "  # Publish a notification on container events\n"
+        "  pod \"container-mqtt\":\n"
+        "    ContainerEvent.OnDie() =>\n"
+        "      MqMqtt.Publish(\"alerts/container\", container_name)\n"
+        "\n"
+        "NOTES\n"
+        "  - Uses Eclipse Mosquitto client library.\n"
+        "  - Supports MQTT wildcard subscriptions (+ and #).\n"
+        "  - broker_uri supports mqtt:// and mqtts:// schemes.\n"
+        "  - Client auto-reconnects on broker disconnect.\n";
+}
+
 /* --- GObject lifecycle --- */
 
 static void
@@ -136,6 +178,7 @@ pod_mqtt_module_class_init(PodMqttModuleClass *klass)
     module_class->get_name        = pod_mqtt_module_get_name;
     module_class->get_description    = pod_mqtt_module_get_description;
     module_class->get_config_example = pod_mqtt_module_get_config_example;
+    module_class->get_help           = pod_mqtt_module_get_help;
 
     mq_class->create_broker = pod_mqtt_module_create_broker;
 }

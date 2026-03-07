@@ -378,6 +378,45 @@ pod_email_module_get_config_example(PodModule *module)
         "    smtp_pass: \"\"\n";
 }
 
+static const gchar *
+pod_email_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  email:\n"
+        "    enabled: true\n"
+        "    smtp_server: \"smtp.example.com\"  # SMTP server hostname\n"
+        "    smtp_port: 587                    # SMTP server port\n"
+        "    smtp_protocol: \"starttls\"        # \"starttls\", \"ssl\", or \"\" for plain\n"
+        "    smtp_user: \"user@example.com\"    # SMTP auth username (optional)\n"
+        "    smtp_pass: \"secret\"              # SMTP auth password (optional)\n"
+        "\n"
+        "HANDLERS\n"
+        "  send    Send an email via SMTP\n"
+        "    Params: to (string, required), from (string, required),\n"
+        "            subject (string, required), body (string, required)\n"
+        "    Returns: {success (bool), to (string), from (string), subject (string)}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Send a notification email when a file changes\n"
+        "  pod \"file-alert\":\n"
+        "    FileWatcher.Changed(\"/var/log/app.log\") =>\n"
+        "      Email.Send(\"admin@example.com\", \"noreply@example.com\",\n"
+        "                 \"Log changed\", \"The application log was modified.\")\n"
+        "\n"
+        "  # Send an email on a timer\n"
+        "  pod \"daily-report\":\n"
+        "    TimerEvent.New(86400000) =>\n"
+        "      Email.Send(\"team@example.com\", \"bot@example.com\",\n"
+        "                 \"Daily Report\", \"All systems operational.\")\n"
+        "\n"
+        "NOTES\n"
+        "  - All four params (to, from, subject, body) are required.\n"
+        "  - Credentials are optional; omit smtp_user/smtp_pass for open relays.\n"
+        "  - Body is sent as plain text (Content-Type: text/plain; charset=UTF-8).\n";
+}
+
 static gboolean
 pod_email_module_activate(PodModule *module)
 {
@@ -448,6 +487,7 @@ pod_email_module_class_init(PodEmailModuleClass *klass)
     module_class->get_name        = pod_email_module_get_name;
     module_class->get_description    = pod_email_module_get_description;
     module_class->get_config_example = pod_email_module_get_config_example;
+    module_class->get_help           = pod_email_module_get_help;
     module_class->activate           = pod_email_module_activate;
     module_class->deactivate      = pod_email_module_deactivate;
     module_class->configure       = pod_email_module_configure;

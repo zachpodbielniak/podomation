@@ -375,6 +375,39 @@ pod_webhook_module_get_config_example(PodModule *module)
         "    timeout_seconds: 30\n";
 }
 
+static const gchar *
+pod_webhook_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  webhook:\n"
+        "    enabled: true\n"
+        "    timeout_seconds: 30  # HTTP request timeout\n"
+        "\n"
+        "HANDLERS\n"
+        "  post    POST event_data as JSON to a URL\n"
+        "    Params: url (string, required)\n"
+        "    Returns: {status_code (uint32), url (string), response_body (string)}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Forward file change events to a webhook\n"
+        "  pod \"notify-hook\":\n"
+        "    FileWatcher.Changed(\"/var/log/app.log\") =>\n"
+        "      Webhook.Post(\"https://hooks.example.com/file-changed\")\n"
+        "\n"
+        "  # Send a periodic heartbeat\n"
+        "  pod \"heartbeat\":\n"
+        "    TimerEvent.New(30000) =>\n"
+        "      Webhook.Post(\"https://status.example.com/heartbeat\")\n"
+        "\n"
+        "NOTES\n"
+        "  - The entire event_data is serialised to JSON and sent as the body.\n"
+        "  - Content-Type is set to application/json.\n"
+        "  - If event_data is NULL, an empty JSON object ({}) is sent.\n"
+        "  - The session is lazily created and reused across requests.\n";
+}
+
 static gboolean
 pod_webhook_module_activate(PodModule *module)
 {
@@ -436,6 +469,7 @@ pod_webhook_module_class_init(PodWebhookModuleClass *klass)
     module_class->get_name        = pod_webhook_module_get_name;
     module_class->get_description    = pod_webhook_module_get_description;
     module_class->get_config_example = pod_webhook_module_get_config_example;
+    module_class->get_help           = pod_webhook_module_get_help;
     module_class->activate           = pod_webhook_module_activate;
     module_class->deactivate      = pod_webhook_module_deactivate;
     module_class->configure       = pod_webhook_module_configure;

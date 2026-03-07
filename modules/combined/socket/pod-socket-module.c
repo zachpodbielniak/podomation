@@ -56,6 +56,55 @@ pod_socket_module_get_config_example(PodModule *module)
         "    socket_type: \"tcp\"\n";
 }
 
+static const gchar *
+pod_socket_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  socket:\n"
+        "    enabled: true\n"
+        "    default_address: \"127.0.0.1\"   # Bind address\n"
+        "    default_port: 0                # Port (0 = auto-assign)\n"
+        "    socket_type: \"tcp\"             # \"tcp\" or \"udp\"\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_message        Data received from a client\n"
+        "    Data: message (string), remote_address (string), remote_port (uint)\n"
+        "\n"
+        "  on_connect        Client connected\n"
+        "    Data: remote_address (string), remote_port (uint)\n"
+        "\n"
+        "  on_disconnect     Client disconnected\n"
+        "    Data: remote_address (string), remote_port (uint)\n"
+        "\n"
+        "HANDLERS\n"
+        "  send              Send a message to connected clients\n"
+        "    Params: message (string, required)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Simple TCP echo server\n"
+        "  pod \"echo-server\":\n"
+        "    SocketEvent.OnMessage() => SocketEvent.Send(message)\n"
+        "\n"
+        "  # Log all connections\n"
+        "  pod \"conn-logger\":\n"
+        "    SocketEvent.OnConnect() => Log.WriteInfo(remote_address)\n"
+        "    SocketEvent.OnDisconnect() => Log.WriteInfo(remote_address)\n"
+        "\n"
+        "  # Forward socket data to MQTT\n"
+        "  pod \"socket-to-mqtt\":\n"
+        "    SocketEvent.OnMessage() =>\n"
+        "      MqMqtt.Publish(\"sensors/raw\", message)\n"
+        "\n"
+        "NOTES\n"
+        "  - Supports TCP socket connections via GSocketService.\n"
+        "  - Constructor args override address and port:\n"
+        "    socket_event->new(\"0.0.0.0\", 9000)\n"
+        "  - Multiple clients can connect simultaneously.\n"
+        "  - Messages are newline-delimited by default.\n";
+}
+
 static gboolean
 pod_socket_module_activate(PodModule *module)
 {
@@ -230,6 +279,7 @@ pod_socket_module_class_init(PodSocketModuleClass *klass)
     module_class->get_name        = pod_socket_module_get_name;
     module_class->get_description    = pod_socket_module_get_description;
     module_class->get_config_example = pod_socket_module_get_config_example;
+    module_class->get_help           = pod_socket_module_get_help;
     module_class->activate           = pod_socket_module_activate;
     module_class->deactivate      = pod_socket_module_deactivate;
     module_class->configure       = pod_socket_module_configure_impl;

@@ -280,6 +280,46 @@ pod_exec_pipe_module_get_config_example(PodModule *module)
         "    max_line_length: 65536\n";
 }
 
+static const gchar *
+pod_exec_pipe_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  exec_pipe:\n"
+        "    enabled: true\n"
+        "    max_line_length: 65536    # Truncate lines exceeding this length (0=no limit)\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_line            New line read from the child process stdout\n"
+        "    Data: line (string), line_number (uint32)\n"
+        "\n"
+        "  on_exit            Child process has exited\n"
+        "    Data: exit_code (int32), total_lines (uint32)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Stream ping output to log\n"
+        "  pod \"ping-stream\":\n"
+        "    ExecPipe.New(\"ping -c 5 8.8.8.8\") => Log.WriteInfo(line)\n"
+        "\n"
+        "  # Watch a log file with tail -f\n"
+        "  pod \"tail-syslog\":\n"
+        "    ExecPipe.New(\"tail -f /var/log/syslog\") =>\n"
+        "      Log.WriteInfo(line)\n"
+        "\n"
+        "  # Run a script and alert on exit\n"
+        "  pod \"deploy-monitor\":\n"
+        "    ExecPipe.New(\"/opt/deploy.sh\") =>\n"
+        "      Gotify.SendMessage(\"deploy finished\", \"Deploy\", 5)\n"
+        "\n"
+        "NOTES\n"
+        "  - Constructor arg is a shell command string (parsed with\n"
+        "    g_shell_parse_argv, not executed via /bin/sh).\n"
+        "  - Reads stdout asynchronously; stderr is piped but not consumed.\n"
+        "  - on_exit fires after EOF on stdout and subprocess wait.\n"
+        "  - The subprocess is force-killed on stop/deactivate.\n";
+}
+
 static gboolean
 pod_exec_pipe_module_activate(PodModule *module)
 {
@@ -402,6 +442,7 @@ pod_exec_pipe_module_class_init(PodExecPipeModuleClass *klass)
     module_class->get_name           = pod_exec_pipe_module_get_name;
     module_class->get_description    = pod_exec_pipe_module_get_description;
     module_class->get_config_example = pod_exec_pipe_module_get_config_example;
+    module_class->get_help           = pod_exec_pipe_module_get_help;
     module_class->activate           = pod_exec_pipe_module_activate;
     module_class->deactivate      = pod_exec_pipe_module_deactivate;
     module_class->configure       = pod_exec_pipe_module_configure_impl;

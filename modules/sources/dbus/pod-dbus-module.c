@@ -199,6 +199,46 @@ pod_dbus_module_get_config_example(PodModule *module)
         "    use_system_bus: false\n";
 }
 
+static const gchar *
+pod_dbus_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  dbus:\n"
+        "    enabled: true\n"
+        "    use_system_bus: false    # true = system bus, false = session bus\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_signal          D-Bus signal received matching the subscription\n"
+        "    Data: sender (string), signal_name (string),\n"
+        "          interface (string), object_path (string),\n"
+        "          parameters (string, GVariant printed form)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Watch for NetworkManager state changes\n"
+        "  pod \"nm-watch\":\n"
+        "    DbusEvent.New(\"org.freedesktop.NetworkManager\",\n"
+        "      \"/org/freedesktop/NetworkManager\",\n"
+        "      \"org.freedesktop.NetworkManager\") =>\n"
+        "      Log.WriteInfo(\"network state changed\")\n"
+        "\n"
+        "  # Monitor systemd unit changes on the system bus\n"
+        "  pod \"systemd-watch\":\n"
+        "    DbusEvent.New(\"org.freedesktop.systemd1\",\n"
+        "      \"/org/freedesktop/systemd1\",\n"
+        "      \"org.freedesktop.systemd1.Manager\") =>\n"
+        "      Log.WriteInfo(\"systemd signal received\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Constructor takes 3 args: bus_name, object_path, interface_name.\n"
+        "  - Subscribes to ALL signals on the given interface (no per-signal\n"
+        "    filtering). Filter by signal_name in your handler if needed.\n"
+        "  - The use_system_bus config option controls which bus to connect\n"
+        "    to; the default is the session bus.\n"
+        "  - Parameters are serialized to a string via g_variant_print().\n";
+}
+
 static gboolean
 pod_dbus_module_activate(PodModule *module)
 {
@@ -343,6 +383,7 @@ pod_dbus_module_class_init(PodDbusModuleClass *klass)
     module_class->get_name           = pod_dbus_module_get_name;
     module_class->get_description    = pod_dbus_module_get_description;
     module_class->get_config_example = pod_dbus_module_get_config_example;
+    module_class->get_help           = pod_dbus_module_get_help;
     module_class->activate           = pod_dbus_module_activate;
     module_class->deactivate      = pod_dbus_module_deactivate;
     module_class->configure       = pod_dbus_module_configure_impl;

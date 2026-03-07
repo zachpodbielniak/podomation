@@ -54,6 +54,57 @@ pod_process_module_get_config_example(PodModule *module)
         "    timeout_seconds: 30\n";
 }
 
+static const gchar *
+pod_process_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  process:\n"
+        "    enabled: true\n"
+        "    default_shell: \"/bin/sh\"   # Shell used for command execution\n"
+        "    timeout_seconds: 30        # Max execution time per command\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_success        Process completed successfully (exit code 0)\n"
+        "    Data: exit_code (int), stdout (string), stderr (string)\n"
+        "\n"
+        "  on_error          Process failed (non-zero exit code)\n"
+        "    Data: exit_code (int), stdout (string), stderr (string)\n"
+        "\n"
+        "HANDLERS\n"
+        "  execute             Run a command (fire and forget)\n"
+        "    Params: command (string, required), args (string, variadic)\n"
+        "\n"
+        "  execute_and_capture Run a command and capture output\n"
+        "    Params: command (string, required), args (string, variadic)\n"
+        "    Result: exit_code (int), stdout (string), stderr (string)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Reload nginx when config changes\n"
+        "  pod \"nginx-reload\":\n"
+        "    InotifyEvent.New(\"/etc/nginx/nginx.conf\") =>\n"
+        "      ProcessEvent.Execute(\"systemctl reload nginx\")\n"
+        "\n"
+        "  # Run a backup script on schedule\n"
+        "  pod \"backup\":\n"
+        "    TimerEvent.New(86400000) =>\n"
+        "      ProcessEvent.ExecuteAndCapture(\"/opt/backup.sh\")\n"
+        "    ProcessEvent.OnError() =>\n"
+        "      Gotify.SendMessage(stderr, \"Backup Failed\", 9)\n"
+        "\n"
+        "  # Deploy via HTTP webhook\n"
+        "  pod \"deploy\":\n"
+        "    HttpEvent.OnPost(\"/deploy\") =>\n"
+        "      ProcessEvent.Execute(\"make deploy\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Commands run via GSubprocess, not through a shell by default.\n"
+        "  - execute is non-blocking; execute_and_capture waits for completion.\n"
+        "  - on_success/on_error fire after execute_and_capture completes.\n"
+        "  - Process timeout kills the subprocess with SIGKILL.\n";
+}
+
 static gboolean
 pod_process_module_activate(PodModule *module)
 {
@@ -168,6 +219,7 @@ pod_process_module_class_init(PodProcessModuleClass *klass)
     module_class->get_name        = pod_process_module_get_name;
     module_class->get_description    = pod_process_module_get_description;
     module_class->get_config_example = pod_process_module_get_config_example;
+    module_class->get_help           = pod_process_module_get_help;
     module_class->activate           = pod_process_module_activate;
     module_class->deactivate      = pod_process_module_deactivate;
     module_class->configure       = pod_process_module_configure_impl;

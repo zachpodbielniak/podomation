@@ -1354,6 +1354,86 @@ pod_chat_module_get_config_example(PodModule *module)
         "    user_id: \"\"\n";
 }
 
+static const gchar *
+pod_chat_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  chat:\n"
+        "    enabled: true\n"
+        "    homeserver: \"https://matrix.example.com\"   # Matrix homeserver URL\n"
+        "    access_token: \"syt_...\"                    # Matrix access token\n"
+        "    user_id: \"@bot:example.com\"                # Bot's Matrix user ID\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_message       Text message received\n"
+        "    Data: sender (string), body (string), room_id (string),\n"
+        "          event_id (string), msgtype (string), format (string, optional),\n"
+        "          formatted_body (string, optional), mentioned_users (string, optional)\n"
+        "\n"
+        "  on_mention        Message that mentions the bot\n"
+        "    Data: same as on_message\n"
+        "\n"
+        "  on_image          Image message received\n"
+        "    Data: same as on_message\n"
+        "\n"
+        "  on_reaction       Reaction added to a message\n"
+        "    Data: sender (string), event_id (string), target_event_id (string),\n"
+        "          key (string), room_id (string)\n"
+        "\n"
+        "  on_redaction       Message redacted\n"
+        "    Data: sender (string), event_id (string), redacted_event_id (string),\n"
+        "          reason (string), room_id (string)\n"
+        "\n"
+        "  on_edit            Message edited\n"
+        "    Data: sender (string), body (string), event_id (string),\n"
+        "          original_event_id (string), room_id (string)\n"
+        "\n"
+        "HANDLERS\n"
+        "  send_message      Send a plain text message\n"
+        "    Params: message_text (string, required)\n"
+        "\n"
+        "  send_formatted    Send a message with HTML formatting and mentions\n"
+        "    Params: plain_body (string, required), html_body (string, required),\n"
+        "            mention_user_ids (string, optional — comma-separated)\n"
+        "\n"
+        "  send_image        Upload and send an image\n"
+        "    Params: file_path (string, required), alt_text (string, optional)\n"
+        "\n"
+        "  send_reaction     React to a message with an emoji\n"
+        "    Params: target_event_id (string, required), emoji (string, required)\n"
+        "\n"
+        "  redact            Redact (delete) a message\n"
+        "    Params: target_event_id (string, required), reason (string, optional)\n"
+        "\n"
+        "  read_history      Read recent messages from the room\n"
+        "    Params: limit (int, optional — default 10, max 100)\n"
+        "\n"
+        "  get_members       List joined members of the room\n"
+        "    Params: none\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Echo bot — reply to every message\n"
+        "  pod \"echo-bot\":\n"
+        "    ChatEvent.OnMessage() => Chat.SendMessage(body)\n"
+        "\n"
+        "  # Forward mentions to Gotify\n"
+        "  pod \"mention-notifier\":\n"
+        "    ChatEvent.OnMention() =>\n"
+        "      Gotify.SendMessage(body, \"Matrix Mention\", 7)\n"
+        "\n"
+        "  # React to images with a camera emoji\n"
+        "  pod \"image-reactor\":\n"
+        "    ChatEvent.OnImage() => Chat.SendReaction(event_id, \"📷\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Uses the Matrix Client-Server API (v3) via long-polling /sync.\n"
+        "  - The bot's own messages are filtered out to prevent loops.\n"
+        "  - on_mention fires in addition to on_message when the bot is mentioned.\n"
+        "  - send_formatted supports m.mentions for proper Matrix mention pills.\n";
+}
+
 static gboolean
 pod_chat_module_activate(PodModule *module)
 {
@@ -1510,6 +1590,7 @@ pod_chat_module_class_init(PodChatModuleClass *klass)
     module_class->get_name        = pod_chat_module_get_name;
     module_class->get_description    = pod_chat_module_get_description;
     module_class->get_config_example = pod_chat_module_get_config_example;
+    module_class->get_help           = pod_chat_module_get_help;
     module_class->activate           = pod_chat_module_activate;
     module_class->deactivate      = pod_chat_module_deactivate;
     module_class->configure       = pod_chat_module_configure_impl;

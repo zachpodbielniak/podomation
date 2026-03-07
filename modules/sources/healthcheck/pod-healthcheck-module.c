@@ -343,6 +343,60 @@ pod_healthcheck_module_get_config_example(PodModule *module)
         "    consecutive_failures: 3\n";
 }
 
+static const gchar *
+pod_healthcheck_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  healthcheck:\n"
+        "    enabled: true\n"
+        "    default_interval_seconds: 30    # Seconds between checks\n"
+        "    default_timeout_seconds: 10     # HTTP request timeout\n"
+        "    consecutive_failures: 3         # Failures before UNHEALTHY state\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_healthy         HTTP 2xx received while in HEALTHY state\n"
+        "    Data: url (string), status_code (uint32), state (string),\n"
+        "          consecutive_failures (uint32), consecutive_successes (uint32),\n"
+        "          response_time_ms (uint32)\n"
+        "\n"
+        "  on_degraded        First failure from HEALTHY state\n"
+        "    Data: (same as on_healthy) + error (string, optional)\n"
+        "\n"
+        "  on_unhealthy       consecutive_failures >= threshold\n"
+        "    Data: (same as on_healthy) + error (string, optional)\n"
+        "\n"
+        "  on_recovered       Returned to HEALTHY after >= 2 consecutive successes\n"
+        "    Data: (same as on_healthy)\n"
+        "\n"
+        "  State machine: HEALTHY -> DEGRADED (1 failure) -> UNHEALTHY (N failures)\n"
+        "                 UNHEALTHY/DEGRADED -> RECOVERED -> HEALTHY (2 successes)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Basic health check with alerting\n"
+        "  pod \"api-health\":\n"
+        "    Healthcheck.New(\"http://localhost:8080/health\", 30) =>\n"
+        "      Gotify.SendMessage(\"API unhealthy!\", \"Health\", 9)\n"
+        "\n"
+        "  # Log all state transitions\n"
+        "  pod \"service-monitor\":\n"
+        "    Healthcheck.New(\"https://api.example.com/status\", 60) =>\n"
+        "      Log.WriteInfo(state)\n"
+        "\n"
+        "  # Fast polling for critical service\n"
+        "  pod \"db-health\":\n"
+        "    Healthcheck.New(\"http://localhost:5432/health\", 5) =>\n"
+        "      Log.WriteWarning(\"database health event\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Constructor args: url (string), interval_seconds (uint, default 30).\n"
+        "  - Uses libsoup synchronous HTTP GET (runs on main loop timer).\n"
+        "  - HTTP 2xx = success, anything else = failure.\n"
+        "  - on_healthy fires on EVERY successful check while healthy,\n"
+        "    not just on state transitions.\n";
+}
+
 static gboolean
 pod_healthcheck_module_activate(PodModule *module)
 {
@@ -502,6 +556,7 @@ pod_healthcheck_module_class_init(PodHealthcheckModuleClass *klass)
     module_class->get_name           = pod_healthcheck_module_get_name;
     module_class->get_description    = pod_healthcheck_module_get_description;
     module_class->get_config_example = pod_healthcheck_module_get_config_example;
+    module_class->get_help           = pod_healthcheck_module_get_help;
     module_class->activate           = pod_healthcheck_module_activate;
     module_class->deactivate      = pod_healthcheck_module_deactivate;
     module_class->configure       = pod_healthcheck_module_configure_impl;

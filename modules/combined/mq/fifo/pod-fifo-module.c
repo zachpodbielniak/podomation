@@ -101,6 +101,51 @@ pod_fifo_module_get_config_example(PodModule *module)
         "    create_on_subscribe: true\n";
 }
 
+static const gchar *
+pod_fifo_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  mq_fifo:\n"
+        "    enabled: false\n"
+        "    fifo_dir: \"/tmp/podomation-fifo\"   # Directory for FIFO pipes\n"
+        "    line_delimited: true                # Messages delimited by newlines\n"
+        "    create_on_subscribe: true           # Auto-create FIFOs on subscribe\n"
+        "\n"
+        "EVENTS (source, inherited from PodMqModule)\n"
+        "  on_message        Message received from a FIFO\n"
+        "    Data: topic (string — FIFO name), payload (string)\n"
+        "\n"
+        "HANDLERS (inherited from PodMqModule)\n"
+        "  publish           Write a message to a FIFO\n"
+        "    Params: topic (string, required — FIFO name),\n"
+        "            payload (string, required)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Read from a named pipe and log it\n"
+        "  pod \"fifo-reader\":\n"
+        "    MqFifo.OnMessage(\"input\") => Log.WriteInfo(payload)\n"
+        "\n"
+        "  # Forward FIFO messages to MQTT\n"
+        "  pod \"fifo-to-mqtt\":\n"
+        "    MqFifo.OnMessage(\"sensors\") =>\n"
+        "      MqMqtt.Publish(\"sensors/data\", payload)\n"
+        "\n"
+        "  # Write to a FIFO from an HTTP webhook\n"
+        "  pod \"http-to-fifo\":\n"
+        "    HttpEvent.OnPost(\"/fifo/send\") =>\n"
+        "      MqFifo.Publish(\"output\", body)\n"
+        "\n"
+        "NOTES\n"
+        "  - Uses POSIX named pipes (FIFOs) in the configured directory.\n"
+        "  - Each topic maps to a FIFO file: {fifo_dir}/{topic}\n"
+        "  - FIFOs are created automatically when create_on_subscribe is true.\n"
+        "  - Line-delimited mode splits input by newlines into separate messages.\n"
+        "  - Constructor arg overrides fifo_dir:\n"
+        "    mq_fifo->new(\"/var/spool/myapp\")\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -187,6 +232,7 @@ pod_fifo_module_class_init(PodFifoModuleClass *klass)
     module_class->get_name        = pod_fifo_module_get_name;
     module_class->get_description    = pod_fifo_module_get_description;
     module_class->get_config_example = pod_fifo_module_get_config_example;
+    module_class->get_help           = pod_fifo_module_get_help;
     module_class->create_instance    = pod_fifo_module_create_instance;
 
     mq_class->create_broker = pod_fifo_module_create_broker;

@@ -623,6 +623,56 @@ pod_metrics_module_get_config_example(PodModule *module)
         "    flush_interval_seconds: 10\n";
 }
 
+static const gchar *
+pod_metrics_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  metrics:\n"
+        "    enabled: false\n"
+        "    endpoint: \"\"              # StatsD host:port or Prometheus pushgateway URL\n"
+        "    protocol: \"statsd\"        # \"statsd\" or \"prometheus\"\n"
+        "    flush_interval_seconds: 10  # Auto-flush interval (used externally)\n"
+        "\n"
+        "HANDLERS\n"
+        "  counter      Increment a counter metric\n"
+        "    Params: metric_name (string, required), increment (double, optional, default 1.0)\n"
+        "    Returns: {metric (string), type (string), value (double)}\n"
+        "\n"
+        "  gauge        Set a gauge metric to an absolute value\n"
+        "    Params: metric_name (string, required), value (double, required)\n"
+        "    Returns: {metric (string), type (string), value (double)}\n"
+        "\n"
+        "  histogram    Record a histogram observation\n"
+        "    Params: metric_name (string, required), value (double, required)\n"
+        "    Returns: {metric (string), type (string), value (double)}\n"
+        "\n"
+        "  push         Flush all accumulated metrics to the configured endpoint\n"
+        "    Params: (none)\n"
+        "    Returns: {pushed (bool), metric_count (uint32)}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Count incoming webhook events\n"
+        "  pod \"count-hooks\":\n"
+        "    Webhook.Post(\"https://hooks.example.com\") =>\n"
+        "      Metrics.Counter(\"webhooks_sent\")\n"
+        "\n"
+        "  # Track request latency and flush\n"
+        "  pod \"track-latency\":\n"
+        "    TimerEvent.New(10000) => Metrics.Push()\n"
+        "\n"
+        "  # Set a gauge for active connections\n"
+        "  pod \"active-conns\":\n"
+        "    StateStore.Get(\"conn_count\") =>\n"
+        "      Metrics.Gauge(\"active_connections\", 42.0)\n"
+        "\n"
+        "NOTES\n"
+        "  - Metrics accumulate in memory until Push is called.\n"
+        "  - StatsD uses UDP; Prometheus uses HTTP POST to the pushgateway.\n"
+        "  - Remaining metrics are auto-flushed on module deactivation.\n";
+}
+
 static gboolean
 pod_metrics_module_activate(PodModule *module)
 {
@@ -707,6 +757,7 @@ pod_metrics_module_class_init(PodMetricsModuleClass *klass)
     module_class->get_name        = pod_metrics_module_get_name;
     module_class->get_description    = pod_metrics_module_get_description;
     module_class->get_config_example = pod_metrics_module_get_config_example;
+    module_class->get_help           = pod_metrics_module_get_help;
     module_class->activate           = pod_metrics_module_activate;
     module_class->deactivate      = pod_metrics_module_deactivate;
     module_class->configure       = pod_metrics_module_configure_impl;

@@ -994,6 +994,102 @@ pod_postgres_module_get_config_example(PodModule *module)
         "    listen_channels: \"\"\n";
 }
 
+static const gchar *
+pod_postgres_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  db_postgres:\n"
+        "    enabled: false\n"
+        "    connection_string: \"\"   # Full libpq connection string\n"
+        "    host: \"localhost\"       # Or specify individual fields\n"
+        "    port: 5432\n"
+        "    dbname: \"\"\n"
+        "    user: \"\"\n"
+        "    password: \"\"\n"
+        "    sslmode: \"prefer\"\n"
+        "    listen_channels: \"\"     # Comma-separated LISTEN channels\n"
+        "\n"
+        "EVENTS (source, inherited from PodDbModule)\n"
+        "  on_change          Notification received via LISTEN/NOTIFY\n"
+        "    Data: channel (string), payload (string), pid (int)\n"
+        "\n"
+        "HANDLERS (inherited from PodDbModule)\n"
+        "  query              Execute a SELECT query\n"
+        "    Params: sql (string, required)\n"
+        "\n"
+        "  execute            Execute a non-SELECT statement\n"
+        "    Params: sql (string, required)\n"
+        "\n"
+        "  execute_script     Execute multiple SQL statements\n"
+        "    Params: sql (string, required)\n"
+        "\n"
+        "  begin              Begin a transaction\n"
+        "    Params: none\n"
+        "\n"
+        "  commit             Commit current transaction\n"
+        "    Params: none\n"
+        "\n"
+        "  rollback           Rollback current transaction\n"
+        "    Params: none\n"
+        "\n"
+        "  subscribe          Subscribe to change notifications on a channel\n"
+        "    Params: channel (string, required)\n"
+        "\n"
+        "  unsubscribe        Unsubscribe from a channel\n"
+        "    Params: channel (string, required)\n"
+        "\n"
+        "HANDLERS (postgres-specific)\n"
+        "  listen             Start listening on a PostgreSQL NOTIFY channel\n"
+        "    Params: channel (string, required)\n"
+        "\n"
+        "  unlisten           Stop listening on a channel\n"
+        "    Params: channel (string, required)\n"
+        "\n"
+        "  notify             Send a NOTIFY on a channel\n"
+        "    Params: channel (string, required), payload (string, optional)\n"
+        "\n"
+        "  prepare            Prepare a named statement\n"
+        "    Params: name (string, required), sql (string, required)\n"
+        "\n"
+        "  execute_prepared   Execute a previously prepared statement\n"
+        "    Params: name (string, required)\n"
+        "\n"
+        "  table_info         Get column info for a table\n"
+        "    Params: table (string, required)\n"
+        "\n"
+        "  copy_from          COPY data into a table\n"
+        "    Params: sql (string, required), data (string, required)\n"
+        "\n"
+        "  copy_to            COPY data out of a table\n"
+        "    Params: sql (string, required)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Query users when an HTTP request arrives\n"
+        "  pod \"user-api\":\n"
+        "    HttpEvent.OnGet(\"/users\") =>\n"
+        "      DbPostgres.Query(\"SELECT * FROM users LIMIT 100\")\n"
+        "\n"
+        "  # React to PostgreSQL NOTIFY events\n"
+        "  pod \"pg-listener\":\n"
+        "    DbPostgres.OnChange() =>\n"
+        "      Gotify.SendMessage(payload, channel, 5)\n"
+        "\n"
+        "  # Insert data from MQTT messages\n"
+        "  pod \"mqtt-to-pg\":\n"
+        "    MqMqtt.OnMessage(\"sensors/#\") =>\n"
+        "      DbPostgres.Execute(\"INSERT INTO readings (data) VALUES ($1)\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Uses libpq for native PostgreSQL connectivity.\n"
+        "  - connection_string takes precedence over individual fields.\n"
+        "  - Constructor arg overrides connection_string:\n"
+        "    db_postgres->new(\"host=db dbname=myapp\")\n"
+        "  - LISTEN/NOTIFY provides real-time change notifications.\n"
+        "  - Prepared statements persist for the connection lifetime.\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -1074,6 +1170,7 @@ pod_postgres_module_class_init(PodPostgresModuleClass *klass)
     module_class->get_name        = pod_postgres_module_get_name;
     module_class->get_description    = pod_postgres_module_get_description;
     module_class->get_config_example = pod_postgres_module_get_config_example;
+    module_class->get_help           = pod_postgres_module_get_help;
     module_class->create_instance    = pod_postgres_module_create_instance;
 
     db_class->db_open        = pod_postgres_module_db_open;

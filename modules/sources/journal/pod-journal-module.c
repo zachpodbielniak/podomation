@@ -326,6 +326,50 @@ pod_journal_module_get_config_example(PodModule *module)
         "    poll_interval_ms: 500\n";
 }
 
+static const gchar *
+pod_journal_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  journal:\n"
+        "    enabled: true\n"
+        "    match_unit: \"\"        # Filter by systemd unit (e.g. \"sshd.service\")\n"
+        "    match_pattern: \"\"     # Regex filter applied to MESSAGE field\n"
+        "    poll_interval_ms: 500  # (reserved for future use)\n"
+        "\n"
+        "  Spawns 'journalctl --follow --output=json' and reads lines async.\n"
+        "  Requires journalctl available in PATH.\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_entry           New journal entry matching filters\n"
+        "    Data: message (string), unit (string), priority (string),\n"
+        "          identifier (string), pid (string)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Alert on sshd authentication failures\n"
+        "  pod \"ssh-alert\":\n"
+        "    JournalEvent.New(\"sshd.service\") =>\n"
+        "      Log.WriteWarning(\"sshd journal entry\")\n"
+        "\n"
+        "  # Watch all journal entries (no filter)\n"
+        "  pod \"journal-logger\":\n"
+        "    JournalEvent.New() => Log.WriteInfo(message)\n"
+        "\n"
+        "  # Monitor a custom service and notify on errors\n"
+        "  pod \"myapp-errors\":\n"
+        "    JournalEvent.New(\"myapp.service\") =>\n"
+        "      Gotify.SendMessage(message, \"Journal Alert\", 7)\n"
+        "\n"
+        "NOTES\n"
+        "  - Constructor arg sets match-filter (passed to journalctl --unit).\n"
+        "  - match_pattern (config) is a GRegex applied to the MESSAGE field;\n"
+        "    entries that don't match are silently dropped.\n"
+        "  - Both match_unit and match_pattern can be used together for\n"
+        "    precise filtering.\n"
+        "  - The subprocess is force-killed on stop/deactivate.\n";
+}
+
 static gboolean
 pod_journal_module_activate(PodModule *module)
 {
@@ -456,6 +500,7 @@ pod_journal_module_class_init(PodJournalModuleClass *klass)
     module_class->get_name           = pod_journal_module_get_name;
     module_class->get_description    = pod_journal_module_get_description;
     module_class->get_config_example = pod_journal_module_get_config_example;
+    module_class->get_help           = pod_journal_module_get_help;
     module_class->activate           = pod_journal_module_activate;
     module_class->deactivate      = pod_journal_module_deactivate;
     module_class->configure       = pod_journal_module_configure_impl;

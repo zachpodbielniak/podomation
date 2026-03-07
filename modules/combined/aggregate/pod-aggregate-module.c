@@ -63,6 +63,52 @@ pod_aggregate_module_get_config_example(PodModule *module)
         "    default_max_events: 100\n";
 }
 
+static const gchar *
+pod_aggregate_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  aggregate:\n"
+        "    enabled: true\n"
+        "    default_window_ms: 5000      # Default aggregation window\n"
+        "    default_max_events: 100      # Default max events per buffer\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_flush         Buffered events flushed after window expires\n"
+        "    Data: key (string), count (int), events (array of original event data)\n"
+        "\n"
+        "HANDLERS\n"
+        "  buffer           Buffer an event under a key with a time window\n"
+        "    Params: key (string, required), window_ms (int, required),\n"
+        "            max_events (int, optional)\n"
+        "\n"
+        "  flush            Force-flush all buffered events for a key\n"
+        "    Params: key (string, required)\n"
+        "\n"
+        "  debounce         Debounce events: only fire after silence for window_ms\n"
+        "    Params: key (string, required), window_ms (int, required)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Batch log events into 5-second windows\n"
+        "  pod \"log-batcher\":\n"
+        "    LogEvent.New() => Aggregate.Buffer(\"logs\", 5000)\n"
+        "    AggregateEvent.OnFlush() => Log.WriteInfo(message)\n"
+        "\n"
+        "  # Debounce file-change notifications\n"
+        "  pod \"file-debounce\":\n"
+        "    InotifyEvent.New(\"/etc/nginx\") =>\n"
+        "      Aggregate.Debounce(\"nginx-reload\", 2000)\n"
+        "    AggregateEvent.OnFlush() => Process.Execute(\"systemctl reload nginx\")\n"
+        "\n"
+        "NOTES\n"
+        "  - The buffer handler collects events and flushes them as a batch\n"
+        "    when the time window expires or max_events is reached.\n"
+        "  - The debounce handler resets the timer on each new event,\n"
+        "    only firing after no events arrive for window_ms.\n"
+        "  - Each key maintains its own independent buffer/timer.\n";
+}
+
 static gboolean
 pod_aggregate_module_activate(PodModule *module)
 {
@@ -130,6 +176,7 @@ pod_aggregate_module_class_init(PodAggregateModuleClass *klass)
     module_class->get_name           = pod_aggregate_module_get_name;
     module_class->get_description    = pod_aggregate_module_get_description;
     module_class->get_config_example = pod_aggregate_module_get_config_example;
+    module_class->get_help        = pod_aggregate_module_get_help;
     module_class->activate        = pod_aggregate_module_activate;
     module_class->deactivate      = pod_aggregate_module_deactivate;
     module_class->configure       = pod_aggregate_module_configure_impl;

@@ -692,6 +692,64 @@ pod_event_store_module_get_config_example(PodModule *module)
         "    store_path: \"/var/lib/podomation/events.jsonl\"\n";
 }
 
+static const gchar *
+pod_event_store_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  event_store:\n"
+        "    enabled: true\n"
+        "    store_path: \"/var/lib/podomation/events.jsonl\"   # Event log path\n"
+        "    recording: false                                  # Start recording on activate\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_replay         Replayed event from the store\n"
+        "    Data: original_event_name (string), original_source (string),\n"
+        "          timestamp (string), event_data (dict)\n"
+        "\n"
+        "HANDLERS\n"
+        "  record            Record an event to the store\n"
+        "    Params: event_name (string, required), source_name (string, required),\n"
+        "            event_data_json (string, optional)\n"
+        "\n"
+        "  start_recording   Start automatic event recording\n"
+        "    Params: none\n"
+        "\n"
+        "  stop_recording    Stop automatic event recording\n"
+        "    Params: none\n"
+        "\n"
+        "  replay            Replay stored events within a time range\n"
+        "    Params: from_iso (string, optional), to_iso (string, optional)\n"
+        "\n"
+        "  count             Count stored events\n"
+        "    Params: none\n"
+        "\n"
+        "  clear             Delete all stored events\n"
+        "    Params: none\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Record all Gotify messages for later replay\n"
+        "  pod \"event-recorder\":\n"
+        "    GotifyEvent.OnMessage() =>\n"
+        "      EventStore.Record(\"on_message\", \"gotify\")\n"
+        "\n"
+        "  # Replay events from the last hour via HTTP trigger\n"
+        "  pod \"event-replay\":\n"
+        "    HttpEvent.OnPost(\"/replay\") => EventStore.Replay(from_iso)\n"
+        "\n"
+        "  # Toggle recording on/off via HTTP\n"
+        "  pod \"recording-control\":\n"
+        "    HttpEvent.OnPost(\"/record/start\") => EventStore.StartRecording()\n"
+        "    HttpEvent.OnPost(\"/record/stop\") => EventStore.StopRecording()\n"
+        "\n"
+        "NOTES\n"
+        "  - Events are stored as newline-delimited JSON (JSONL).\n"
+        "  - Replay re-emits events through the on_replay source event,\n"
+        "    not through the original event pipeline.\n"
+        "  - Time range parameters use ISO 8601 format.\n";
+}
+
 static gboolean
 pod_event_store_module_activate(PodModule *module)
 {
@@ -785,6 +843,7 @@ pod_event_store_module_class_init(PodEventStoreModuleClass *klass)
     module_class->get_name        = pod_event_store_module_get_name;
     module_class->get_description    = pod_event_store_module_get_description;
     module_class->get_config_example = pod_event_store_module_get_config_example;
+    module_class->get_help           = pod_event_store_module_get_help;
     module_class->activate           = pod_event_store_module_activate;
     module_class->deactivate      = pod_event_store_module_deactivate;
     module_class->configure       = pod_event_store_module_configure_impl;

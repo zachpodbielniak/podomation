@@ -99,8 +99,22 @@ struct _PodModuleClass
      */
     const gchar *(*get_config_example) (PodModule *self);
 
+    /**
+     * get_help: (virtual)
+     * @self: a #PodModule
+     *
+     * Returns a human-readable help string describing the module's
+     * configuration, events, handlers, and usage examples. Intended for
+     * display via `--help-module <name>` on the CLI.
+     *
+     * The default implementation returns %NULL (no help available).
+     *
+     * Returns: (transfer none) (nullable): a static help string
+     */
+    const gchar *(*get_help) (PodModule *self);
+
     /* ABI stability padding */
-    gpointer padding[5];
+    gpointer padding[4];
 };
 
 /* Public API */
@@ -224,5 +238,16 @@ const gchar *const *pod_module_get_dependencies (PodModule *self);
  * Returns: (transfer none) (nullable): a static YAML string, or %NULL
  */
 const gchar *pod_module_get_config_example (PodModule *self);
+
+/**
+ * pod_module_get_help:
+ * @self: a #PodModule
+ *
+ * Returns a human-readable help string for the module, describing its
+ * configuration, events, handlers, and usage examples.
+ *
+ * Returns: (transfer none) (nullable): a static help string, or %NULL
+ */
+const gchar *pod_module_get_help (PodModule *self);
 
 G_END_DECLS

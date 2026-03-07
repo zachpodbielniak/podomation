@@ -608,6 +608,74 @@ engine_event_get_config_example(PodModule *module)
         "    enabled: true\n";
 }
 
+static const gchar *
+engine_event_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  engine_event:\n"
+        "    enabled: true\n"
+        "\n"
+        "  No module-level configuration. This module hooks into the engine\n"
+        "  lifecycle and Unix process signals automatically.\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_startup         Fired once when the engine main loop starts\n"
+        "    Data: (none)\n"
+        "\n"
+        "  on_shutdown        Fired when the engine is stopping\n"
+        "    Data: (none)\n"
+        "\n"
+        "  on_sigusr1         Process received SIGUSR1\n"
+        "    Data: signal_name (string), signal_number (int32)\n"
+        "\n"
+        "  on_sigusr2         Process received SIGUSR2\n"
+        "    Data: signal_name (string), signal_number (int32)\n"
+        "\n"
+        "  on_sighup          Process received SIGHUP\n"
+        "    Data: signal_name (string), signal_number (int32)\n"
+        "\n"
+        "HANDLERS\n"
+        "  set_log_level      Change the engine log verbosity\n"
+        "    Params: level (string: \"debug\", \"info\", \"warning\", \"error\")\n"
+        "\n"
+        "  get_log_level      Query the current log level\n"
+        "    Params: (none)\n"
+        "\n"
+        "  set_log_file       Redirect engine logs to a file\n"
+        "    Params: path (string, required)\n"
+        "\n"
+        "  set_shutdown_timeout   Set graceful shutdown timeout\n"
+        "    Params: seconds (string, parsed as uint)\n"
+        "\n"
+        "  reload_config      Request config reload (not yet implemented)\n"
+        "    Params: (none)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Enable debug logging on SIGUSR1\n"
+        "  pod \"debug-toggle\":\n"
+        "    EngineEvent.New() =>\n"
+        "      EngineEvent.SetLogLevel(\"debug\")\n"
+        "\n"
+        "  # Log when the engine starts up\n"
+        "  pod \"startup-log\":\n"
+        "    EngineEvent.New() => Log.WriteInfo(\"engine started\")\n"
+        "\n"
+        "  # Reload config on SIGHUP\n"
+        "  pod \"sighup-reload\":\n"
+        "    EngineEvent.New() => EngineEvent.ReloadConfig()\n"
+        "\n"
+        "NOTES\n"
+        "  - Constructor takes no arguments: EngineEvent.New().\n"
+        "  - Also implements PodLifecycleHook; on_shutdown is forwarded\n"
+        "    from the prototype to all per-pod instances.\n"
+        "  - Unix signal handlers (SIGUSR1, SIGUSR2, SIGHUP) are registered\n"
+        "    via g_unix_signal_add and fire repeatedly.\n"
+        "  - on_startup fires as a one-shot idle callback after the main\n"
+        "    loop enters.\n";
+}
+
 static gboolean
 engine_event_activate(PodModule *module)
 {
@@ -715,6 +783,7 @@ pod_engine_event_module_class_init(PodEngineEventModuleClass *klass)
     module_class->get_name           = engine_event_get_name;
     module_class->get_description    = engine_event_get_description;
     module_class->get_config_example = engine_event_get_config_example;
+    module_class->get_help           = engine_event_get_help;
     module_class->activate           = engine_event_activate;
     module_class->deactivate      = engine_event_deactivate;
     module_class->configure       = engine_event_configure_impl;

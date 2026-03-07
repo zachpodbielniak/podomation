@@ -186,6 +186,68 @@ pod_ai_chat_module_get_config_example(PodModule *module)
         "    base_url: \"\"\n";
 }
 
+static const gchar *
+pod_ai_chat_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  ai_chat:\n"
+        "    enabled: false\n"
+        "    provider: \"claude\"     # claude, openai, gemini, grok, ollama\n"
+        "    api_key: \"\"            # API key (not needed for ollama)\n"
+        "    model: \"\"              # Model name (provider-specific)\n"
+        "    system_prompt: \"\"      # System prompt for the conversation\n"
+        "    max_tokens: 0          # Max response tokens (0 = provider default)\n"
+        "    stream: false          # Enable streaming responses\n"
+        "    base_url: \"\"           # Custom API base URL (e.g., for proxies)\n"
+        "\n"
+        "EVENTS (source, inherited from PodAiModule)\n"
+        "  on_response       AI response completed\n"
+        "    Data: text (string), model (string), stop_reason (string),\n"
+        "          input_tokens (int), output_tokens (int)\n"
+        "\n"
+        "  on_chunk           Streaming chunk received (when stream=true)\n"
+        "    Data: text (string), index (int)\n"
+        "\n"
+        "  on_error           AI request failed\n"
+        "    Data: error (string), event_name (string)\n"
+        "\n"
+        "HANDLERS (inherited from PodAiModule)\n"
+        "  complete          One-shot completion (no history)\n"
+        "    Params: prompt (string, required)\n"
+        "\n"
+        "  chat              Stateful chat (maintains conversation history)\n"
+        "    Params: prompt (string, required)\n"
+        "\n"
+        "  reset             Clear conversation history\n"
+        "    Params: none\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # AI chatbot via Matrix\n"
+        "  pod \"ai-bot\":\n"
+        "    ChatEvent.OnMention() => AiChat.Chat(body)\n"
+        "    AiChat.OnResponse() => Chat.SendMessage(text)\n"
+        "\n"
+        "  # One-shot summarization via HTTP\n"
+        "  pod \"summarizer\":\n"
+        "    HttpEvent.OnPost(\"/summarize\") => AiChat.Complete(body)\n"
+        "    AiChat.OnResponse() => HttpEvent.ServeText(text)\n"
+        "\n"
+        "  # Error notification\n"
+        "  pod \"ai-errors\":\n"
+        "    AiChat.OnError() =>\n"
+        "      Gotify.SendMessage(error, \"AI Error\", 8)\n"
+        "\n"
+        "NOTES\n"
+        "  - Supports Claude, OpenAI, Gemini, Grok, and Ollama backends.\n"
+        "  - chat maintains per-instance conversation history.\n"
+        "  - complete is stateless — each call is independent.\n"
+        "  - reset clears chat history without changing config.\n"
+        "  - Ollama runs locally and does not need an API key.\n"
+        "  - base_url allows routing through API proxies.\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -249,6 +311,7 @@ pod_ai_chat_module_class_init(PodAiChatModuleClass *klass)
     module_class->get_name        = pod_ai_chat_module_get_name;
     module_class->get_description    = pod_ai_chat_module_get_description;
     module_class->get_config_example = pod_ai_chat_module_get_config_example;
+    module_class->get_help           = pod_ai_chat_module_get_help;
     module_class->create_instance    = pod_ai_chat_module_create_instance;
 
     ai_class->create_provider = pod_ai_chat_module_create_provider;

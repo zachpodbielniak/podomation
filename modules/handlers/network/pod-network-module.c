@@ -291,6 +291,50 @@ pod_network_module_get_config_example(PodModule *module)
         "    timeout_seconds: 30\n";
 }
 
+static const gchar *
+pod_network_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  network:\n"
+        "    enabled: true\n"
+        "    timeout_seconds: 30  # HTTP request timeout\n"
+        "\n"
+        "HANDLERS\n"
+        "  http_get     Perform an HTTP GET request\n"
+        "    Params: url (string, required)\n"
+        "    Returns: {status_code (uint32), message_body (string),\n"
+        "              response_header (dict of string->string)}\n"
+        "\n"
+        "  http_post    Perform an HTTP POST request\n"
+        "    Params: url (string, required), body (string, optional)\n"
+        "    Returns: {status_code (uint32), message_body (string),\n"
+        "              response_header (dict of string->string)}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Health check on a timer\n"
+        "  pod \"health-check\":\n"
+        "    TimerEvent.New(60000) =>\n"
+        "      Network.HttpGet(\"https://api.example.com/health\")\n"
+        "\n"
+        "  # POST data to an API\n"
+        "  pod \"submit-data\":\n"
+        "    FileWatcher.Changed(\"/tmp/data.json\") =>\n"
+        "      Network.HttpPost(\"https://api.example.com/ingest\",\n"
+        "                       '{\"key\": \"value\"}')\n"
+        "\n"
+        "  # Simple GET request\n"
+        "  pod \"fetch-page\":\n"
+        "    TimerEvent.New(300000) =>\n"
+        "      Network.HttpGet(\"https://example.com/status\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Uses libsoup-3.0 for HTTP; requests are synchronous.\n"
+        "  - POST body content type defaults to application/x-www-form-urlencoded.\n"
+        "  - The session is lazily created and reused across requests.\n";
+}
+
 static gboolean
 pod_network_module_activate(PodModule *module)
 {
@@ -352,6 +396,7 @@ pod_network_module_class_init(PodNetworkModuleClass *klass)
     module_class->get_name        = pod_network_module_get_name;
     module_class->get_description    = pod_network_module_get_description;
     module_class->get_config_example = pod_network_module_get_config_example;
+    module_class->get_help           = pod_network_module_get_help;
     module_class->activate           = pod_network_module_activate;
     module_class->deactivate      = pod_network_module_deactivate;
     module_class->configure       = pod_network_module_configure;

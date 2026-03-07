@@ -105,6 +105,52 @@ pod_mqueue_module_get_config_example(PodModule *module)
         "    create_on_subscribe: true\n";
 }
 
+static const gchar *
+pod_mqueue_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  mq_mqueue:\n"
+        "    enabled: false\n"
+        "    queue_prefix: \"/podomation\"    # POSIX mqueue name prefix\n"
+        "    max_msg_size: 4096             # Maximum message size in bytes\n"
+        "    max_msgs: 10                   # Maximum messages in queue\n"
+        "    create_on_subscribe: true      # Auto-create queues on subscribe\n"
+        "\n"
+        "EVENTS (source, inherited from PodMqModule)\n"
+        "  on_message        Message received from a POSIX message queue\n"
+        "    Data: topic (string — queue name), payload (string)\n"
+        "\n"
+        "HANDLERS (inherited from PodMqModule)\n"
+        "  publish           Send a message to a POSIX message queue\n"
+        "    Params: topic (string, required — queue name),\n"
+        "            payload (string, required)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Read from a POSIX message queue\n"
+        "  pod \"mqueue-reader\":\n"
+        "    MqMqueue.OnMessage(\"commands\") => Process.Execute(payload)\n"
+        "\n"
+        "  # Forward mqueue messages to Gotify\n"
+        "  pod \"mqueue-notify\":\n"
+        "    MqMqueue.OnMessage(\"alerts\") =>\n"
+        "      Gotify.SendMessage(payload, \"MQueue Alert\", 7)\n"
+        "\n"
+        "  # Write to a message queue from HTTP\n"
+        "  pod \"http-to-mqueue\":\n"
+        "    HttpEvent.OnPost(\"/queue/send\") =>\n"
+        "      MqMqueue.Publish(\"tasks\", body)\n"
+        "\n"
+        "NOTES\n"
+        "  - Uses POSIX message queues (mq_open, mq_send, mq_receive).\n"
+        "  - Queue names are prefixed: {queue_prefix}_{topic}\n"
+        "  - Queues are created automatically when create_on_subscribe is true.\n"
+        "  - Message size is limited by max_msg_size.\n"
+        "  - Constructor arg overrides queue_prefix:\n"
+        "    mq_mqueue->new(\"/myapp\")\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -192,6 +238,7 @@ pod_mqueue_module_class_init(PodMqueueModuleClass *klass)
     module_class->get_name        = pod_mqueue_module_get_name;
     module_class->get_description    = pod_mqueue_module_get_description;
     module_class->get_config_example = pod_mqueue_module_get_config_example;
+    module_class->get_help           = pod_mqueue_module_get_help;
     module_class->create_instance    = pod_mqueue_module_create_instance;
 
     mq_class->create_broker = pod_mqueue_module_create_broker;

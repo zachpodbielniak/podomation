@@ -300,6 +300,48 @@ pod_system_module_get_config_example(PodModule *module)
         "    enabled: true\n";
 }
 
+static const gchar *
+pod_system_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  system:\n"
+        "    enabled: true\n"
+        "\n"
+        "HANDLERS\n"
+        "  hostname    Get the system hostname\n"
+        "    Params: (none)\n"
+        "    Returns: {hostname (string)}\n"
+        "\n"
+        "  uptime      Get the system uptime from /proc/uptime\n"
+        "    Params: (none)\n"
+        "    Returns: {uptime (string, e.g. \"3d 2h 15m 42s\")}\n"
+        "\n"
+        "  execute     Run a shell command via /bin/sh -c and capture stdout\n"
+        "    Params: command (string, required)\n"
+        "    Returns: {stdout (string), command (string)}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Log the hostname on startup\n"
+        "  pod \"show-host\":\n"
+        "    TimerEvent.New(0) => System.Hostname()\n"
+        "\n"
+        "  # Check uptime periodically\n"
+        "  pod \"uptime-check\":\n"
+        "    TimerEvent.New(300000) => System.Uptime()\n"
+        "\n"
+        "  # Run a shell command\n"
+        "  pod \"disk-check\":\n"
+        "    TimerEvent.New(60000) =>\n"
+        "      System.Execute(\"df -h /\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Execute runs commands via GSubprocess with stdout+stderr merged.\n"
+        "  - Non-zero exit codes still return stdout (success = TRUE).\n"
+        "  - Uptime reads /proc/uptime; Linux only.\n";
+}
+
 static gboolean
 pod_system_module_activate(PodModule *module)
 {
@@ -329,6 +371,7 @@ pod_system_module_class_init(PodSystemModuleClass *klass)
     module_class->get_name        = pod_system_module_get_name;
     module_class->get_description    = pod_system_module_get_description;
     module_class->get_config_example = pod_system_module_get_config_example;
+    module_class->get_help           = pod_system_module_get_help;
     module_class->activate           = pod_system_module_activate;
     module_class->deactivate      = pod_system_module_deactivate;
 }

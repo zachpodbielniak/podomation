@@ -181,6 +181,56 @@ pod_gpio_module_get_config_example(PodModule *module)
         "    chip_path: \"/dev/gpiochip0\"\n";
 }
 
+static const gchar *
+pod_gpio_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  gpio:\n"
+        "    enabled: false\n"
+        "    chip_path: \"/dev/gpiochip0\"   # GPIO chip device path\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_high           GPIO pin went high\n"
+        "    Data: pin (uint), value (boolean)\n"
+        "\n"
+        "  on_low            GPIO pin went low\n"
+        "    Data: pin (uint), value (boolean)\n"
+        "\n"
+        "  on_change         GPIO pin value changed (either direction)\n"
+        "    Data: pin (uint), value (boolean)\n"
+        "\n"
+        "HANDLERS\n"
+        "  set_high          Set a GPIO pin high\n"
+        "    Params: pin (uint, optional — uses configured pin if omitted)\n"
+        "\n"
+        "  set_low           Set a GPIO pin low\n"
+        "    Params: pin (uint, optional — uses configured pin if omitted)\n"
+        "\n"
+        "  toggle            Toggle a GPIO pin\n"
+        "    Params: pin (uint, optional — uses configured pin if omitted)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Toggle an LED when a button is pressed\n"
+        "  pod \"button-led\":\n"
+        "    GpioEvent.OnHigh() => Gpio.Toggle(17)\n"
+        "\n"
+        "  # Log all GPIO changes\n"
+        "  pod \"gpio-logger\":\n"
+        "    GpioEvent.OnChange() => Log.WriteInfo(pin)\n"
+        "\n"
+        "  # Turn on a relay when temperature is high\n"
+        "  pod \"temp-relay\":\n"
+        "    MqMqtt.OnMessage(\"sensors/temp/high\") => Gpio.SetHigh(23)\n"
+        "\n"
+        "NOTES\n"
+        "  - Uses the Linux sysfs GPIO interface for pin access.\n"
+        "  - Pins must be exported before use; the module handles this.\n"
+        "  - on_change fires for both rising and falling edges.\n"
+        "  - on_high and on_low fire only for the respective edge.\n";
+}
+
 static gboolean
 pod_gpio_module_activate(PodModule *module)
 {
@@ -296,6 +346,7 @@ pod_gpio_module_class_init(PodGpioModuleClass *klass)
     module_class->get_name        = pod_gpio_module_get_name;
     module_class->get_description    = pod_gpio_module_get_description;
     module_class->get_config_example = pod_gpio_module_get_config_example;
+    module_class->get_help           = pod_gpio_module_get_help;
     module_class->activate           = pod_gpio_module_activate;
     module_class->deactivate      = pod_gpio_module_deactivate;
     module_class->configure       = pod_gpio_module_configure;

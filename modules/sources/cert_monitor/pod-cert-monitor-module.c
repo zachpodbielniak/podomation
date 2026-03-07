@@ -322,6 +322,54 @@ pod_cert_monitor_module_get_config_example(PodModule *module)
         "    check_interval_seconds: 86400\n";
 }
 
+static const gchar *
+pod_cert_monitor_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  cert_monitor:\n"
+        "    enabled: true\n"
+        "    warning_days: 30            # Fire on_expiring when <= this many days remain\n"
+        "    check_interval_seconds: 86400   # Seconds between checks (default: 1 day)\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_expiring        Certificate expires within warning_days\n"
+        "    Data: hostname (string), port (uint32), days_remaining (int32),\n"
+        "          expiry_date (string), issuer (string), subject (string)\n"
+        "\n"
+        "  on_valid            Certificate is valid and not expiring soon\n"
+        "    Data: hostname (string), port (uint32), days_remaining (int32),\n"
+        "          expiry_date (string), issuer (string), subject (string)\n"
+        "\n"
+        "  on_error            Could not connect or retrieve certificate\n"
+        "    Data: hostname (string), port (uint32), error (string)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Alert when a cert is expiring soon\n"
+        "  pod \"cert-alert\":\n"
+        "    CertMonitor.New(\"example.com\", 443) =>\n"
+        "      Gotify.SendMessage(\"cert expiring!\", \"TLS\", 9)\n"
+        "\n"
+        "  # Monitor multiple domains, log all results\n"
+        "  pod \"cert-log\":\n"
+        "    CertMonitor.New(\"api.example.com\", 443) =>\n"
+        "      Log.WriteInfo(\"cert check complete\")\n"
+        "\n"
+        "  # Check a non-standard port\n"
+        "  pod \"mail-cert\":\n"
+        "    CertMonitor.New(\"mail.example.com\", 993) =>\n"
+        "      Log.WriteInfo(\"IMAP cert status\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Constructor args: hostname (string), port (uint, default 443).\n"
+        "  - TLS validation is disabled so expired/self-signed certs can\n"
+        "    still be inspected.\n"
+        "  - First check runs after a 1-second delay (not blocking startup),\n"
+        "    then repeats at check_interval_seconds.\n"
+        "  - days_remaining is -1 if the expiry date could not be determined.\n";
+}
+
 static gboolean
 pod_cert_monitor_module_activate(PodModule *module)
 {
@@ -472,6 +520,7 @@ pod_cert_monitor_module_class_init(PodCertMonitorModuleClass *klass)
     module_class->get_name           = pod_cert_monitor_module_get_name;
     module_class->get_description    = pod_cert_monitor_module_get_description;
     module_class->get_config_example = pod_cert_monitor_module_get_config_example;
+    module_class->get_help           = pod_cert_monitor_module_get_help;
     module_class->activate           = pod_cert_monitor_module_activate;
     module_class->deactivate      = pod_cert_monitor_module_deactivate;
     module_class->configure       = pod_cert_monitor_module_configure_impl;

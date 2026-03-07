@@ -53,6 +53,7 @@ typedef enum {
     SUBCMD_RUN = 0,
     SUBCMD_VALIDATE,
     SUBCMD_LIST_MODULES,
+    SUBCMD_HELP_MODULE,
     SUBCMD_ADMIN,
     SUBCMD_REPLAY
 } SubCommand;
@@ -171,6 +172,8 @@ parse_subcommand(const gchar *name)
         return SUBCMD_VALIDATE;
     if (strcmp(name, "list-modules") == 0)
         return SUBCMD_LIST_MODULES;
+    if (strcmp(name, "help-module") == 0)
+        return SUBCMD_HELP_MODULE;
     if (strcmp(name, "admin") == 0)
         return SUBCMD_ADMIN;
     if (strcmp(name, "replay") == 0)
@@ -426,6 +429,95 @@ cmd_list_modules(GError **error)
     }
 
     g_list_free(modules);
+    return 0;
+}
+
+/*
+ * cmd_help_module:
+ * @argc: remaining argument count
+ * @argv: remaining argument vector
+ * @error: return location for a #GError
+ *
+ * Implements the "help-module" subcommand: loads modules and prints
+ * detailed help (config, events, handlers, examples) for a named module.
+ *
+ * Returns: exit code (0 on success)
+ */
+static gint
+cmd_help_module(gint     argc,
+                gchar  **argv,
+                GError **error)
+{
+    g_autoptr(PodEngine) engine = NULL;
+    PodModuleManager *mgr;
+    const gchar      *mod_name;
+    PodModule        *mod;
+    const gchar      *help;
+    const gchar      *desc;
+
+    if (argc < 3)
+    {
+        g_printerr("Usage: podomation help-module <module-name>\n"
+                    "\nUse 'podomation list-modules' to see available modules.\n");
+        return 1;
+    }
+
+    mod_name = argv[2];
+
+    engine = pod_engine_new();
+
+    if (!do_load_config(engine, error))
+        return 1;
+
+    if (!pod_engine_load_modules(engine, error))
+        return 1;
+
+    mgr = pod_engine_get_module_manager(engine);
+    mod = pod_module_manager_get_module(mgr, mod_name);
+
+    if (mod == NULL)
+    {
+        g_printerr("Error: module '%s' not found.\n"
+                    "Use 'podomation list-modules' to see available modules.\n",
+                    mod_name);
+        return 1;
+    }
+
+    /* Print header */
+    desc = pod_module_get_description(mod);
+    g_print("Module: %s\n", mod_name);
+    if (desc != NULL)
+        g_print("  %s\n", desc);
+
+    {
+        gboolean is_source;
+        gboolean is_handler;
+
+        is_source = POD_IS_EVENT_SOURCE(mod);
+        is_handler = POD_IS_EVENT_HANDLER(mod);
+
+        if (is_source && is_handler)
+            g_print("  Role: dual (event-source + event-handler)\n");
+        else if (is_source)
+            g_print("  Role: event-source\n");
+        else if (is_handler)
+            g_print("  Role: event-handler\n");
+    }
+
+    g_print("\n");
+
+    help = pod_module_get_help(mod);
+    if (help != NULL)
+    {
+        g_print("%s", help);
+    }
+    else
+    {
+        g_print("No detailed help available for this module.\n");
+        g_print("Use '--generate-config --modules %s' to see config options.\n",
+                mod_name);
+    }
+
     return 0;
 }
 
@@ -694,6 +786,7 @@ main(gint    argc,
         "  run             Start the automation engine (default)\n"
         "  validate        Validate config and DSL without starting\n"
         "  list-modules    List available modules\n"
+        "  help-module     Show detailed help for a specific module\n"
         "  admin           Send commands to a running engine\n"
         "  replay          Replay recorded events from the event store");
 
@@ -715,6 +808,7 @@ main(gint    argc,
         "  podomation run --config /path/to/config.yaml\n"
         "  podomation validate --log-level debug\n"
         "  podomation list-modules -M /extra/modules\n"
+        "  podomation help-module gotify\n"
         "  podomation --generate-config > config.yaml\n"
         "  podomation --generate-config --modules gotify,homeassistant > config.yaml\n"
         "  podomation admin status\n"
@@ -872,6 +966,9 @@ main(gint    argc,
         break;
     case SUBCMD_LIST_MODULES:
         exit_code = cmd_list_modules(&error);
+        break;
+    case SUBCMD_HELP_MODULE:
+        exit_code = cmd_help_module(argc, argv, &error);
         break;
     case SUBCMD_ADMIN:
         exit_code = cmd_admin(argc, argv, &error);

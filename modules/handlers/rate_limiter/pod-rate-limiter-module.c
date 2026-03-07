@@ -260,6 +260,52 @@ pod_rate_limiter_module_get_config_example(PodModule *module)
         "    default_window_seconds: 60\n";
 }
 
+static const gchar *
+pod_rate_limiter_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  rate_limiter:\n"
+        "    enabled: true\n"
+        "    default_max_events: 1    # Max events per window (default)\n"
+        "    default_window_seconds: 60  # Sliding window size in seconds\n"
+        "\n"
+        "HANDLERS\n"
+        "  check    Check if an event is allowed under the rate limit\n"
+        "    Params: key (string, required),\n"
+        "            max_events (uint32, optional, overrides config default),\n"
+        "            window_seconds (uint32, optional, overrides config default)\n"
+        "    Returns: {key (string), allowed (bool), count (uint32),\n"
+        "              remaining (uint32), window_reset (int32 seconds)}\n"
+        "\n"
+        "  reset    Reset the rate limit counter for a key\n"
+        "    Params: key (string, required)\n"
+        "    Returns: {key (string), reset (bool - true if key existed)}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Throttle API calls to 10 per minute\n"
+        "  pod \"api-throttle\":\n"
+        "    Network.HttpGet(\"https://api.example.com/data\") =>\n"
+        "      RateLimiter.Check(\"api-calls\", 10, 60)\n"
+        "\n"
+        "  # Simple dedup: allow once per 5 minutes\n"
+        "  pod \"dedup-alert\":\n"
+        "    FileWatcher.Changed(\"/var/log/errors\") =>\n"
+        "      RateLimiter.Check(\"error-alert\", 1, 300)\n"
+        "\n"
+        "  # Reset a rate limit bucket\n"
+        "  pod \"reset-limit\":\n"
+        "    TimerEvent.New(3600000) =>\n"
+        "      RateLimiter.Reset(\"api-calls\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Uses a sliding window based on monotonic time.\n"
+        "  - Each key gets an independent counter and window.\n"
+        "  - The check handler auto-increments the counter when allowed.\n"
+        "  - Per-call max_events/window_seconds override the config defaults.\n";
+}
+
 static gboolean
 pod_rate_limiter_module_activate(PodModule *module)
 {
@@ -320,6 +366,7 @@ pod_rate_limiter_module_class_init(PodRateLimiterModuleClass *klass)
     module_class->get_name        = pod_rate_limiter_module_get_name;
     module_class->get_description    = pod_rate_limiter_module_get_description;
     module_class->get_config_example = pod_rate_limiter_module_get_config_example;
+    module_class->get_help           = pod_rate_limiter_module_get_help;
     module_class->activate           = pod_rate_limiter_module_activate;
     module_class->deactivate      = pod_rate_limiter_module_deactivate;
     module_class->configure       = pod_rate_limiter_module_configure_impl;

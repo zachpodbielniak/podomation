@@ -134,6 +134,108 @@ pod_homeassistant_module_get_config_example(PodModule *module)
         "      - automation_triggered\n";
 }
 
+static const gchar *
+pod_homeassistant_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  homeassistant:\n"
+        "    enabled: true\n"
+        "    url: \"ws://localhost:8123/api/websocket\"   # HA WebSocket URL\n"
+        "    access_token: \"\"     # Long-lived access token from HA\n"
+        "    auto_reconnect: true\n"
+        "    reconnect_interval_s: 10\n"
+        "    event_filters:        # Leave empty to subscribe to all events\n"
+        "      - state_changed\n"
+        "      - automation_triggered\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_state_changed          Entity state changed\n"
+        "    Data: entity_id (string), old_state (string), new_state (string),\n"
+        "          attributes (dict)\n"
+        "\n"
+        "  on_call_service           Service call event\n"
+        "    Data: domain (string), service (string), entity_id (string)\n"
+        "\n"
+        "  on_automation_triggered   Automation was triggered\n"
+        "    Data: entity_id (string), name (string), source (string)\n"
+        "\n"
+        "  on_script_started         Script execution started\n"
+        "    Data: entity_id (string), name (string)\n"
+        "\n"
+        "  on_timer_finished         Timer completed\n"
+        "    Data: entity_id (string)\n"
+        "\n"
+        "  on_device_tracker         Device tracker update\n"
+        "    Data: entity_id (string), old_state (string), new_state (string)\n"
+        "\n"
+        "  on_scene_activated        Scene was activated\n"
+        "    Data: entity_id (string)\n"
+        "\n"
+        "  on_tag_scanned            NFC/RFID tag scanned\n"
+        "    Data: tag_id (string)\n"
+        "\n"
+        "  on_event                  Catch-all for any HA event type\n"
+        "    Data: event_type (string), data (dict)\n"
+        "\n"
+        "  on_connected              WebSocket connection established\n"
+        "    Data: event_type = \"connected\"\n"
+        "\n"
+        "  on_disconnected           WebSocket connection lost\n"
+        "    Data: event_type = \"disconnected\"\n"
+        "\n"
+        "HANDLERS\n"
+        "  call_service     Call a Home Assistant service\n"
+        "    Params: domain (string, required), service (string, required),\n"
+        "            entity_id (string, optional)\n"
+        "\n"
+        "  turn_on          Turn on an entity\n"
+        "    Params: entity_id (string, required)\n"
+        "\n"
+        "  turn_off         Turn off an entity\n"
+        "    Params: entity_id (string, required)\n"
+        "\n"
+        "  toggle           Toggle an entity\n"
+        "    Params: entity_id (string, required)\n"
+        "\n"
+        "  set_state        Set an entity's state\n"
+        "    Params: entity_id (string, required), state (string, required)\n"
+        "\n"
+        "  fire_event       Fire a custom event on the HA event bus\n"
+        "    Params: event_type (string, required)\n"
+        "\n"
+        "  get_state        Get current state of an entity\n"
+        "    Params: entity_id (string, required)\n"
+        "\n"
+        "  notify           Send a notification via HA\n"
+        "    Params: message (string, required), title (string, optional),\n"
+        "            target (string, optional)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Turn off lights when nobody is home\n"
+        "  pod \"auto-lights\":\n"
+        "    Homeassistant.OnStateChanged() =>\n"
+        "      Homeassistant.TurnOff(\"light.living_room\")\n"
+        "\n"
+        "  # Send a Gotify notification on motion\n"
+        "  pod \"motion-notify\":\n"
+        "    Homeassistant.OnStateChanged() =>\n"
+        "      Gotify.SendMessage(entity_id, \"Motion Detected\", 5)\n"
+        "\n"
+        "  # Toggle a switch via HTTP endpoint\n"
+        "  pod \"ha-http-toggle\":\n"
+        "    HttpEvent.OnPost(\"/ha/toggle\") =>\n"
+        "      Homeassistant.Toggle(\"switch.garage\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Connects to Home Assistant via WebSocket API.\n"
+        "  - Requires a long-lived access token from HA settings.\n"
+        "  - event_filters restricts which HA event types are subscribed.\n"
+        "  - An empty event_filters list subscribes to all events.\n"
+        "  - Auto-reconnect with configurable interval on disconnect.\n";
+}
+
 static gboolean
 pod_homeassistant_module_activate(PodModule *module)
 {
@@ -316,6 +418,7 @@ pod_homeassistant_module_class_init(PodHomeassistantModuleClass *klass)
     mod_class->get_name           = pod_homeassistant_module_get_name;
     mod_class->get_description    = pod_homeassistant_module_get_description;
     mod_class->get_config_example = pod_homeassistant_module_get_config_example;
+    mod_class->get_help           = pod_homeassistant_module_get_help;
     mod_class->activate           = pod_homeassistant_module_activate;
     mod_class->deactivate      = pod_homeassistant_module_deactivate;
     mod_class->configure       = pod_homeassistant_module_configure_impl;

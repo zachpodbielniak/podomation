@@ -245,6 +245,57 @@ pod_inotify_module_get_config_example(PodModule *module)
         "    recursive: false\n";
 }
 
+static const gchar *
+pod_inotify_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  inotify:\n"
+        "    enabled: true\n"
+        "    recursive: false    # Watch subdirectories (not yet implemented)\n"
+        "\n"
+        "  The watch path is set per-pod via the construct property.\n"
+        "  Uses GFileMonitor (gio) — works on files and directories.\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_modify         File content or attributes changed\n"
+        "    Data: path (string), event_type (string)\n"
+        "\n"
+        "  on_create         New file or directory created\n"
+        "    Data: path (string), event_type (string)\n"
+        "\n"
+        "  on_delete         File or directory deleted\n"
+        "    Data: path (string), event_type (string)\n"
+        "\n"
+        "  on_move           File or directory moved/renamed\n"
+        "    Data: path (string), event_type (string),\n"
+        "          other_path (string, destination path)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Log when nginx config changes\n"
+        "  pod \"nginx-watch\":\n"
+        "    InotifyEvent.New(\"/etc/nginx/nginx.conf\") =>\n"
+        "      Log.WriteInfo(\"nginx config modified\")\n"
+        "\n"
+        "  # Notify on new files in an uploads directory\n"
+        "  pod \"upload-watcher\":\n"
+        "    InotifyEvent.New(\"/var/uploads\") =>\n"
+        "      Gotify.SendMessage(\"new upload detected\", \"Uploads\", 5)\n"
+        "\n"
+        "  # React to file deletions\n"
+        "  pod \"delete-alert\":\n"
+        "    InotifyEvent.New(\"/data/important\") =>\n"
+        "      Log.WriteWarning(\"file deleted from important dir\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Automatically detects whether the path is a file or directory\n"
+        "    and uses the appropriate GFileMonitor type.\n"
+        "  - on_modify fires for CHANGED, CHANGES_DONE_HINT, and\n"
+        "    ATTRIBUTE_CHANGED GFileMonitorEvents.\n"
+        "  - on_move covers MOVED_IN, MOVED_OUT, and RENAMED events.\n";
+}
+
 static gboolean
 pod_inotify_module_activate(PodModule *module)
 {
@@ -351,6 +402,7 @@ pod_inotify_module_class_init(PodInotifyModuleClass *klass)
     module_class->get_name           = pod_inotify_module_get_name;
     module_class->get_description    = pod_inotify_module_get_description;
     module_class->get_config_example = pod_inotify_module_get_config_example;
+    module_class->get_help           = pod_inotify_module_get_help;
     module_class->activate           = pod_inotify_module_activate;
     module_class->deactivate      = pod_inotify_module_deactivate;
     module_class->configure       = pod_inotify_module_configure_impl;

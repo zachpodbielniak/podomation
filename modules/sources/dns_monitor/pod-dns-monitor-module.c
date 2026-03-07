@@ -373,6 +373,52 @@ pod_dns_monitor_module_get_config_example(PodModule *module)
         "    check_interval_seconds: 300\n";
 }
 
+static const gchar *
+pod_dns_monitor_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  dns_monitor:\n"
+        "    enabled: true\n"
+        "    dns_server: \"\"                  # (reserved, uses system resolver)\n"
+        "    check_interval_seconds: 300      # Seconds between DNS lookups\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_changed         DNS records differ from previous check\n"
+        "    Data: hostname (string), record_type (string),\n"
+        "          current (string), previous (string)\n"
+        "\n"
+        "  on_same            DNS records match the previous check\n"
+        "    Data: hostname (string), record_type (string),\n"
+        "          current (string), previous (string)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Alert when a domain's A record changes\n"
+        "  pod \"dns-change\":\n"
+        "    DnsMonitor.New(\"example.com\", \"A\") =>\n"
+        "      Gotify.SendMessage(\"DNS changed!\", \"DNS\", 8)\n"
+        "\n"
+        "  # Monitor MX record changes\n"
+        "  pod \"mx-watch\":\n"
+        "    DnsMonitor.New(\"example.com\", \"MX\") =>\n"
+        "      Log.WriteWarning(\"MX records changed\")\n"
+        "\n"
+        "  # Watch AAAA records for IPv6 migration\n"
+        "  pod \"ipv6-watch\":\n"
+        "    DnsMonitor.New(\"api.example.com\", \"AAAA\") =>\n"
+        "      Log.WriteInfo(\"IPv6 DNS check\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Constructor args: hostname (string), record_type (string,\n"
+        "    default \"A\"). Supported types: A, AAAA, MX, SRV, TXT, NS, SOA.\n"
+        "  - Uses GResolver (system resolver); the dns_server config field\n"
+        "    is reserved for future custom resolver support.\n"
+        "  - Addresses are sorted and comma-joined for stable comparison.\n"
+        "  - First check fires immediately on start, then periodically.\n"
+        "  - on_changed fires on the very first check (previous is empty).\n";
+}
+
 static gboolean
 pod_dns_monitor_module_activate(PodModule *module)
 {
@@ -517,6 +563,7 @@ pod_dns_monitor_module_class_init(PodDnsMonitorModuleClass *klass)
     module_class->get_name           = pod_dns_monitor_module_get_name;
     module_class->get_description    = pod_dns_monitor_module_get_description;
     module_class->get_config_example = pod_dns_monitor_module_get_config_example;
+    module_class->get_help           = pod_dns_monitor_module_get_help;
     module_class->activate           = pod_dns_monitor_module_activate;
     module_class->deactivate      = pod_dns_monitor_module_deactivate;
     module_class->configure       = pod_dns_monitor_module_configure_impl;

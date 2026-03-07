@@ -345,6 +345,59 @@ pod_state_store_module_get_config_example(PodModule *module)
         "    db_path: \"\"\n";
 }
 
+static const gchar *
+pod_state_store_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  state_store:\n"
+        "    enabled: true\n"
+        "    db_path: \"\"  # File path for flat-file persistence (empty = in-memory only)\n"
+        "\n"
+        "HANDLERS\n"
+        "  set          Store a key-value pair\n"
+        "    Params: key (string, required), value (string, required)\n"
+        "    Returns: {key (string), value (string), stored (bool)}\n"
+        "\n"
+        "  get          Retrieve a value by key\n"
+        "    Params: key (string, required)\n"
+        "    Returns: {key (string), value (string), found (bool)}\n"
+        "\n"
+        "  delete       Remove a key-value pair\n"
+        "    Params: key (string, required)\n"
+        "    Returns: {key (string), deleted (bool)}\n"
+        "\n"
+        "  increment    Increment a numeric value by 1 (creates key with value 1 if missing)\n"
+        "    Params: key (string, required)\n"
+        "    Returns: {key (string), value (string), new_value (int32)}\n"
+        "\n"
+        "  has          Check if a key exists\n"
+        "    Params: key (string, required)\n"
+        "    Returns: {key (string), exists (bool)}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Store a value and retrieve it later\n"
+        "  pod \"save-state\":\n"
+        "    TimerEvent.New(60000) =>\n"
+        "      StateStore.Set(\"last_check\", \"2026-03-07T12:00:00Z\")\n"
+        "\n"
+        "  # Count events with increment\n"
+        "  pod \"event-counter\":\n"
+        "    FileWatcher.Changed(\"/var/log/app.log\") =>\n"
+        "      StateStore.Increment(\"change_count\")\n"
+        "\n"
+        "  # Check if a key exists before acting\n"
+        "  pod \"check-flag\":\n"
+        "    TimerEvent.New(5000) =>\n"
+        "      StateStore.Has(\"initialized\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Values are stored as strings; increment parses as int64.\n"
+        "  - If db_path is set, state is loaded on activate and saved on deactivate.\n"
+        "  - Flat-file format is simple key=value lines (no escaping).\n";
+}
+
 static gboolean
 pod_state_store_module_activate(PodModule *module)
 {
@@ -417,6 +470,7 @@ pod_state_store_module_class_init(PodStateStoreModuleClass *klass)
     module_class->get_name        = pod_state_store_module_get_name;
     module_class->get_description    = pod_state_store_module_get_description;
     module_class->get_config_example = pod_state_store_module_get_config_example;
+    module_class->get_help           = pod_state_store_module_get_help;
     module_class->activate           = pod_state_store_module_activate;
     module_class->deactivate      = pod_state_store_module_deactivate;
     module_class->configure       = pod_state_store_module_configure_impl;

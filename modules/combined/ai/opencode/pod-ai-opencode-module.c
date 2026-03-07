@@ -172,6 +172,69 @@ pod_ai_opencode_module_get_config_example(PodModule *module)
         "    working_directory: \"\"\n";
 }
 
+static const gchar *
+pod_ai_opencode_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  ai_opencode:\n"
+        "    enabled: false\n"
+        "    model: \"anthropic/claude-sonnet-4-20250514\"   # Model identifier\n"
+        "    system_prompt: \"\"             # System prompt\n"
+        "    max_tokens: 0                 # Max response tokens (0 = default)\n"
+        "    session_id: \"\"               # Resume a previous session\n"
+        "    session_persist: true         # Persist session across calls\n"
+        "    skip_permissions: true        # Skip tool permission prompts\n"
+        "    working_directory: \"\"         # Working directory for the agent\n"
+        "\n"
+        "EVENTS (source, inherited from PodAiModule)\n"
+        "  on_response       Agent response completed\n"
+        "    Data: text (string), model (string), stop_reason (string),\n"
+        "          input_tokens (int), output_tokens (int),\n"
+        "          session_id (string)\n"
+        "\n"
+        "  on_chunk           Streaming chunk received\n"
+        "    Data: text (string), index (int)\n"
+        "\n"
+        "  on_error           Agent request failed\n"
+        "    Data: error (string), event_name (string)\n"
+        "\n"
+        "HANDLERS (inherited from PodAiModule)\n"
+        "  complete          One-shot completion (no session history)\n"
+        "    Params: prompt (string, required)\n"
+        "\n"
+        "  chat              Stateful agent session (maintains history)\n"
+        "    Params: prompt (string, required)\n"
+        "\n"
+        "  reset             Clear session history\n"
+        "    Params: none\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # OpenCode agent triggered via Matrix\n"
+        "  pod \"opencode-bot\":\n"
+        "    ChatEvent.OnMention() => AiOpencode.Chat(body)\n"
+        "    AiOpencode.OnResponse() => Chat.SendMessage(text)\n"
+        "\n"
+        "  # Resume a specific session\n"
+        "  pod \"resume-session\":\n"
+        "    HttpEvent.OnPost(\"/agent/resume\") =>\n"
+        "      AiOpencode.Chat(body)\n"
+        "\n"
+        "  # Log agent errors\n"
+        "  pod \"agent-errors\":\n"
+        "    AiOpencode.OnError() =>\n"
+        "      Gotify.SendMessage(error, \"OpenCode Error\", 8)\n"
+        "\n"
+        "NOTES\n"
+        "  - Runs OpenCode as a CLI subprocess.\n"
+        "  - Sessions persist by default; use session_id to resume.\n"
+        "  - Constructor arg sets the session ID for resume:\n"
+        "    ai_opencode->new(\"session-abc123\")\n"
+        "  - skip_permissions bypasses tool approval prompts.\n"
+        "  - session_id is included in on_response data.\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -248,6 +311,7 @@ pod_ai_opencode_module_class_init(PodAiOpenCodeModuleClass *klass)
     module_class->get_name        = pod_ai_opencode_module_get_name;
     module_class->get_description    = pod_ai_opencode_module_get_description;
     module_class->get_config_example = pod_ai_opencode_module_get_config_example;
+    module_class->get_help           = pod_ai_opencode_module_get_help;
     module_class->create_instance    = pod_ai_opencode_module_create_instance;
 
     ai_class->create_provider = pod_ai_opencode_module_create_provider;

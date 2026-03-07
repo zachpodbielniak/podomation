@@ -559,6 +559,64 @@ pod_container_module_get_config_example(PodModule *module)
         "    socket_path: \"\"\n";
 }
 
+static const gchar *
+pod_container_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  container_event:\n"
+        "    enabled: true\n"
+        "    runtime: \"podman\"           # \"podman\" or \"docker\"\n"
+        "    socket_path: \"\"             # Override default socket path\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_start          Container started\n"
+        "    Data: container_id (string), container_name (string),\n"
+        "          image (string), action (string), status (string)\n"
+        "\n"
+        "  on_stop           Container stopped\n"
+        "    Data: same as on_start\n"
+        "\n"
+        "  on_die            Container died (exited)\n"
+        "    Data: same as on_start\n"
+        "\n"
+        "  on_health         Container health check status change\n"
+        "    Data: same as on_start\n"
+        "\n"
+        "HANDLERS\n"
+        "  start             Start/create a container from an image\n"
+        "    Params: target (string, required — image name)\n"
+        "\n"
+        "  stop              Stop a running container\n"
+        "    Params: target (string, required — container name or ID)\n"
+        "\n"
+        "  restart           Restart a container\n"
+        "    Params: target (string, required — container name or ID)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Log container lifecycle events\n"
+        "  pod \"container-logger\":\n"
+        "    ContainerEvent.OnStart() => Log.WriteInfo(container_name)\n"
+        "    ContainerEvent.OnDie() => Log.WriteError(container_name)\n"
+        "\n"
+        "  # Auto-restart a critical container when it dies\n"
+        "  pod \"auto-restart\":\n"
+        "    ContainerEvent.OnDie() => ContainerEvent.Restart(container_name)\n"
+        "\n"
+        "  # Notify on health check failures\n"
+        "  pod \"health-alert\":\n"
+        "    ContainerEvent.OnHealth() =>\n"
+        "      Gotify.SendMessage(container_name, \"Health Alert\", 8)\n"
+        "\n"
+        "NOTES\n"
+        "  - Monitors container events via the Podman/Docker socket API.\n"
+        "  - Default socket: /run/podman/podman.sock (Podman) or\n"
+        "    /var/run/docker.sock (Docker).\n"
+        "  - Events are filtered to container lifecycle types only.\n"
+        "  - The start handler creates and runs a new container from an image.\n";
+}
+
 static gboolean
 pod_container_module_activate(PodModule *module)
 {
@@ -705,6 +763,7 @@ pod_container_module_class_init(PodContainerModuleClass *klass)
     module_class->get_name        = pod_container_module_get_name;
     module_class->get_description    = pod_container_module_get_description;
     module_class->get_config_example = pod_container_module_get_config_example;
+    module_class->get_help           = pod_container_module_get_help;
     module_class->activate           = pod_container_module_activate;
     module_class->deactivate      = pod_container_module_deactivate;
     module_class->configure       = pod_container_module_configure_impl;

@@ -727,6 +727,66 @@ pod_transform_module_get_config_example(PodModule *module)
         "    enabled: true\n";
 }
 
+static const gchar *
+pod_transform_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  transform:\n"
+        "    enabled: true\n"
+        "\n"
+        "HANDLERS\n"
+        "  json_extract     Extract a value from event_data by dot-notation path\n"
+        "    Params: path (string, required, e.g. \"headers.Content-Type\")\n"
+        "    Returns: {value (string), path (string), found (bool)}\n"
+        "\n"
+        "  regex_extract    Match a regex against the first string in event_data\n"
+        "    Params: pattern (string, required, GLib regex syntax)\n"
+        "    Returns: {match (string), groups (string array), matched (bool)}\n"
+        "\n"
+        "  to_upper         Convert a string to uppercase (UTF-8 aware)\n"
+        "    Params: text (string, required)\n"
+        "    Returns: {value (string)}\n"
+        "\n"
+        "  to_lower         Convert a string to lowercase (UTF-8 aware)\n"
+        "    Params: text (string, required)\n"
+        "    Returns: {value (string)}\n"
+        "\n"
+        "  template         Expand {key} placeholders using event_data dict values\n"
+        "    Params: template_string (string, required)\n"
+        "    Returns: {value (string)}\n"
+        "\n"
+        "  filter           Conditionally pass/fail based on a field comparison\n"
+        "    Params: field (string, required), operator (string, required),\n"
+        "            value (string, required)\n"
+        "    Operators: ==, !=, contains, starts_with, ends_with\n"
+        "    Returns: {passed (bool), field (string), value (string)}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Extract a JSON field from webhook data\n"
+        "  pod \"parse-hook\":\n"
+        "    Webhook.Post(\"https://hooks.example.com/in\") =>\n"
+        "      Transform.JsonExtract(\"payload.action\")\n"
+        "\n"
+        "  # Filter events by status\n"
+        "  pod \"error-filter\":\n"
+        "    Network.HttpGet(\"https://api.example.com/status\") =>\n"
+        "      Transform.Filter(\"status\", \"==\", \"error\")\n"
+        "\n"
+        "  # Template a notification message\n"
+        "  pod \"format-msg\":\n"
+        "    StateStore.Get(\"username\") =>\n"
+        "      Transform.Template(\"Hello {username}, welcome back!\")\n"
+        "\n"
+        "NOTES\n"
+        "  - json_extract walks nested a{sv} dicts using dot-separated keys.\n"
+        "  - regex_extract looks for a string in event_data keys: body, message,\n"
+        "    or the first string value found.\n"
+        "  - template leaves {key} placeholders intact if the key is not found.\n"
+        "  - filter compares field values as strings.\n";
+}
+
 static gboolean
 pod_transform_module_activate(PodModule *module)
 {
@@ -752,6 +812,7 @@ pod_transform_module_class_init(PodTransformModuleClass *klass)
     module_class->get_name        = pod_transform_module_get_name;
     module_class->get_description    = pod_transform_module_get_description;
     module_class->get_config_example = pod_transform_module_get_config_example;
+    module_class->get_help           = pod_transform_module_get_help;
     module_class->activate           = pod_transform_module_activate;
     module_class->deactivate      = pod_transform_module_deactivate;
 }

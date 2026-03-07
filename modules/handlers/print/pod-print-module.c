@@ -167,6 +167,40 @@ pod_print_module_get_config_example(PodModule *module)
         "    colorize: true\n";
 }
 
+static const gchar *
+pod_print_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  print:\n"
+        "    enabled: true\n"
+        "    colorize: true  # Enable colored output (reserved for future use)\n"
+        "\n"
+        "HANDLERS\n"
+        "  string_line    Print a string followed by a newline to stdout\n"
+        "    Params: message (string, required)\n"
+        "    Returns: {message (string)}\n"
+        "\n"
+        "  string         Print a string to stdout (no trailing newline)\n"
+        "    Params: message (string, required)\n"
+        "    Returns: {message (string)}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Print a line when a timer fires\n"
+        "  pod \"heartbeat\":\n"
+        "    TimerEvent.New(5000) =>\n"
+        "      Print.StringLine(\"heartbeat tick\")\n"
+        "\n"
+        "  # Print the result of a system command\n"
+        "  pod \"show-hostname\":\n"
+        "    System.Hostname() => Print.StringLine(\"got hostname\")\n"
+        "\n"
+        "NOTES\n"
+        "  - If no params are given, event_data is printed as a GVariant string.\n"
+        "  - Output goes directly to stdout via g_print().\n";
+}
+
 static gboolean
 pod_print_module_activate(PodModule *module)
 {
@@ -196,6 +230,7 @@ pod_print_module_class_init(PodPrintModuleClass *klass)
     module_class->get_name        = pod_print_module_get_name;
     module_class->get_description    = pod_print_module_get_description;
     module_class->get_config_example = pod_print_module_get_config_example;
+    module_class->get_help           = pod_print_module_get_help;
     module_class->activate           = pod_print_module_activate;
     module_class->deactivate      = pod_print_module_deactivate;
 }

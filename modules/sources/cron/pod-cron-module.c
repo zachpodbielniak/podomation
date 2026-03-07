@@ -239,6 +239,49 @@ pod_cron_module_get_config_example(PodModule *module)
         "    enabled: true\n";
 }
 
+static const gchar *
+pod_cron_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  cron:\n"
+        "    enabled: true\n"
+        "\n"
+        "  No module-level configuration. The cron expression is set per-pod\n"
+        "  via the GObject construct property (cron-expression).\n"
+        "  Requires a running GLib main loop (polls every second).\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_schedule       Fired when the current time matches the cron expression\n"
+        "    Data: (none)\n"
+        "\n"
+        "  Cron syntax: \"minute hour day_of_month month day_of_week\"\n"
+        "    - Each field: '*' (wildcard) or a single integer\n"
+        "    - minute (0-59), hour (0-23), day_of_month (1-31),\n"
+        "      month (1-12), day_of_week (0-6, Sun=0)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Run a backup script every day at 2:30 AM\n"
+        "  pod \"nightly-backup\":\n"
+        "    CronEvent.New(\"30 2 * * *\") => ExecPipe.New(\"backup.sh\")\n"
+        "\n"
+        "  # Send a report every Monday at 9 AM\n"
+        "  pod \"weekly-report\":\n"
+        "    CronEvent.New(\"0 9 * * 1\") => Log.WriteInfo(\"weekly report time\")\n"
+        "\n"
+        "  # Check cert expiry at midnight on the 1st of each month\n"
+        "  pod \"monthly-cert\":\n"
+        "    CronEvent.New(\"0 0 1 * *\") =>\n"
+        "      CertMonitor.New(\"example.com\", 443)\n"
+        "\n"
+        "NOTES\n"
+        "  - Only fires once per matched minute (dedup guard).\n"
+        "  - Checks every second, so there is up to 1s of jitter.\n"
+        "  - Does not support ranges, lists, or step values\n"
+        "    (e.g. '*/5' or '1,15' are NOT supported).\n";
+}
+
 static gboolean
 pod_cron_module_activate(PodModule *module)
 {
@@ -357,6 +400,7 @@ pod_cron_module_class_init(PodCronModuleClass *klass)
     module_class->get_name           = pod_cron_module_get_name;
     module_class->get_description    = pod_cron_module_get_description;
     module_class->get_config_example = pod_cron_module_get_config_example;
+    module_class->get_help           = pod_cron_module_get_help;
     module_class->activate           = pod_cron_module_activate;
     module_class->deactivate      = pod_cron_module_deactivate;
     module_class->configure       = pod_cron_module_configure_impl;

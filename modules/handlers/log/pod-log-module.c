@@ -169,6 +169,52 @@ pod_log_module_get_config_example(PodModule *module)
         "    log_file: \"\"\n";
 }
 
+static const gchar *
+pod_log_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  log:\n"
+        "    enabled: true\n"
+        "    log_file: \"\"  # Optional log file path (empty = stderr only)\n"
+        "\n"
+        "HANDLERS\n"
+        "  write_info       Log a message at INFO level (g_message)\n"
+        "    Params: message (string, required)\n"
+        "\n"
+        "  write_warning    Log a message at WARNING level (g_warning)\n"
+        "    Params: message (string, required)\n"
+        "\n"
+        "  write_error      Log a message at ERROR level (g_critical)\n"
+        "    Params: message (string, required)\n"
+        "\n"
+        "  write_debug      Log a message at DEBUG level (g_debug)\n"
+        "    Params: message (string, required)\n"
+        "\n"
+        "  Returns: {level (string), message (string)}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Log a message when an HTTP request completes\n"
+        "  pod \"request-log\":\n"
+        "    Network.HttpGet(\"https://example.com\") =>\n"
+        "      Log.WriteInfo(\"Health check completed\")\n"
+        "\n"
+        "  # Log a warning on rate limit hit\n"
+        "  pod \"rate-warn\":\n"
+        "    RateLimiter.Check(\"api-calls\") =>\n"
+        "      Log.WriteWarning(\"Rate limit reached for api-calls\")\n"
+        "\n"
+        "  # Debug logging for development\n"
+        "  pod \"debug-trace\":\n"
+        "    TimerEvent.New(1000) => Log.WriteDebug(\"heartbeat tick\")\n"
+        "\n"
+        "NOTES\n"
+        "  - All handlers take a single positional string param.\n"
+        "  - Output goes through GLib structured logging (respects G_MESSAGES_DEBUG).\n"
+        "  - write_error maps to g_critical, not g_error (which aborts).\n";
+}
+
 static gboolean
 pod_log_module_activate(PodModule *module)
 {
@@ -198,6 +244,7 @@ pod_log_module_class_init(PodLogModuleClass *klass)
     module_class->get_name        = pod_log_module_get_name;
     module_class->get_description    = pod_log_module_get_description;
     module_class->get_config_example = pod_log_module_get_config_example;
+    module_class->get_help           = pod_log_module_get_help;
     module_class->activate           = pod_log_module_activate;
     module_class->deactivate      = pod_log_module_deactivate;
 }

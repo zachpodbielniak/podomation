@@ -599,6 +599,57 @@ pod_dlq_module_get_config_example(PodModule *module)
         "    store_path: \"\"\n";
 }
 
+static const gchar *
+pod_dlq_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  dlq:\n"
+        "    enabled: true\n"
+        "    store_path: \"/var/lib/podomation/dlq.jsonl\"   # Path to DLQ file\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_failed_event   An event handler failed and was dead-lettered\n"
+        "    Data: event_name (string), handler_name (string), error (string),\n"
+        "          timestamp (string), params (string), attempt_count (int)\n"
+        "\n"
+        "HANDLERS\n"
+        "  store             Store a failed event in the dead letter queue\n"
+        "    Params: event_name (string, required), handler_name (string, required),\n"
+        "            error_msg (string, required), params_str (string, optional)\n"
+        "\n"
+        "  replay            Replay all stored dead-lettered events\n"
+        "    Params: none\n"
+        "\n"
+        "  list              List all entries in the dead letter queue\n"
+        "    Params: none\n"
+        "\n"
+        "  clear             Clear all entries from the dead letter queue\n"
+        "    Params: none\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Store failed events automatically\n"
+        "  pod \"error-capture\":\n"
+        "    AnyEvent.OnError() =>\n"
+        "      Dlq.Store(event_name, handler_name, error)\n"
+        "\n"
+        "  # Replay dead-lettered events on demand via HTTP\n"
+        "  pod \"dlq-replay\":\n"
+        "    HttpEvent.OnPost(\"/dlq/replay\") => Dlq.Replay()\n"
+        "\n"
+        "  # Notify when events are dead-lettered\n"
+        "  pod \"dlq-alert\":\n"
+        "    DlqEvent.OnFailedEvent() =>\n"
+        "      Gotify.SendMessage(error, \"DLQ Alert\", 9)\n"
+        "\n"
+        "NOTES\n"
+        "  - Events are stored as newline-delimited JSON (JSONL) for easy\n"
+        "    inspection and processing.\n"
+        "  - Replay re-emits stored events through the normal event pipeline.\n"
+        "  - The DLQ file is append-only; use clear to truncate it.\n";
+}
+
 static gboolean
 pod_dlq_module_activate(PodModule *module)
 {
@@ -697,6 +748,7 @@ pod_dlq_module_class_init(PodDlqModuleClass *klass)
     module_class->get_name        = pod_dlq_module_get_name;
     module_class->get_description    = pod_dlq_module_get_description;
     module_class->get_config_example = pod_dlq_module_get_config_example;
+    module_class->get_help           = pod_dlq_module_get_help;
     module_class->activate           = pod_dlq_module_activate;
     module_class->deactivate      = pod_dlq_module_deactivate;
     module_class->configure       = pod_dlq_module_configure_impl;

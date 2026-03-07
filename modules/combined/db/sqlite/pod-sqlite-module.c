@@ -830,6 +830,90 @@ pod_sqlite_module_get_config_example(PodModule *module)
         "    db_path: \"\"\n";
 }
 
+static const gchar *
+pod_sqlite_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  db_sqlite:\n"
+        "    enabled: false\n"
+        "    db_path: \"\"                  # Path to SQLite database file\n"
+        "    wal_mode: true               # Enable WAL journal mode\n"
+        "    busy_timeout_ms: 5000        # Busy timeout in milliseconds\n"
+        "    foreign_keys: true           # Enable foreign key constraints\n"
+        "\n"
+        "EVENTS (source, inherited from PodDbModule)\n"
+        "  on_change          Row changed via SQLite update hook\n"
+        "    Data: table (string), operation (string — INSERT/UPDATE/DELETE),\n"
+        "          rowid (int64)\n"
+        "\n"
+        "HANDLERS (inherited from PodDbModule)\n"
+        "  query              Execute a SELECT query\n"
+        "    Params: sql (string, required)\n"
+        "\n"
+        "  execute            Execute a non-SELECT statement\n"
+        "    Params: sql (string, required)\n"
+        "\n"
+        "  execute_script     Execute multiple SQL statements\n"
+        "    Params: sql (string, required)\n"
+        "\n"
+        "  begin              Begin a transaction\n"
+        "    Params: none\n"
+        "\n"
+        "  commit             Commit current transaction\n"
+        "    Params: none\n"
+        "\n"
+        "  rollback           Rollback current transaction\n"
+        "    Params: none\n"
+        "\n"
+        "  subscribe          Watch a table for changes\n"
+        "    Params: table (string, required)\n"
+        "\n"
+        "  unsubscribe        Stop watching a table\n"
+        "    Params: table (string, required)\n"
+        "\n"
+        "HANDLERS (sqlite-specific)\n"
+        "  pragma             Set or query a PRAGMA\n"
+        "    Params: name (string, required), value (string, optional)\n"
+        "\n"
+        "  table_info         Get column info for a table\n"
+        "    Params: table (string, required)\n"
+        "\n"
+        "  attach             Attach another database file\n"
+        "    Params: path (string, required), name (string, required)\n"
+        "\n"
+        "  detach             Detach an attached database\n"
+        "    Params: name (string, required)\n"
+        "\n"
+        "  backup             Backup the database to a file\n"
+        "    Params: path (string, required)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Log events to SQLite\n"
+        "  pod \"event-logger\":\n"
+        "    GotifyEvent.OnMessage() =>\n"
+        "      DbSqlite.Execute(\"INSERT INTO logs (msg) VALUES ($1)\")\n"
+        "\n"
+        "  # React to table changes\n"
+        "  pod \"change-watcher\":\n"
+        "    DbSqlite.OnChange() =>\n"
+        "      Gotify.SendMessage(table, \"DB Changed\", 3)\n"
+        "\n"
+        "  # Periodic backup\n"
+        "  pod \"db-backup\":\n"
+        "    TimerEvent.New(3600000) =>\n"
+        "      DbSqlite.Backup(\"/backup/app.db\")\n"
+        "\n"
+        "NOTES\n"
+        "  - Uses SQLite3 C API directly, not through a wrapper.\n"
+        "  - WAL mode is recommended for concurrent read/write access.\n"
+        "  - on_change uses sqlite3_update_hook for real-time notifications.\n"
+        "  - Constructor arg overrides db_path:\n"
+        "    db_sqlite->new(\"/data/myapp.db\")\n"
+        "  - subscribe/unsubscribe control which tables emit on_change.\n";
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -897,6 +981,7 @@ pod_sqlite_module_class_init(PodSqliteModuleClass *klass)
     module_class->get_name        = pod_sqlite_module_get_name;
     module_class->get_description    = pod_sqlite_module_get_description;
     module_class->get_config_example = pod_sqlite_module_get_config_example;
+    module_class->get_help           = pod_sqlite_module_get_help;
     module_class->create_instance    = pod_sqlite_module_create_instance;
 
     db_class->db_open        = pod_sqlite_module_db_open;

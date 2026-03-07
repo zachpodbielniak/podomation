@@ -109,6 +109,13 @@ pod_module_real_get_config_example(PodModule *self)
     return NULL;
 }
 
+static const gchar *
+pod_module_real_get_help(PodModule *self)
+{
+    (void)self;
+    return NULL;
+}
+
 /* --- GObject overrides --- */
 
 static void
@@ -187,6 +194,7 @@ pod_module_class_init(PodModuleClass *klass)
     klass->create_instance    = pod_module_real_create_instance;
     klass->get_dependencies   = pod_module_real_get_dependencies;
     klass->get_config_example = pod_module_real_get_config_example;
+    klass->get_help           = pod_module_real_get_help;
 
     /**
      * PodModule:priority:
@@ -372,4 +380,12 @@ pod_module_get_config_example(PodModule *self)
     g_return_val_if_fail(POD_IS_MODULE(self), NULL);
 
     return POD_MODULE_GET_CLASS(self)->get_config_example(self);
+}
+
+const gchar *
+pod_module_get_help(PodModule *self)
+{
+    g_return_val_if_fail(POD_IS_MODULE(self), NULL);
+
+    return POD_MODULE_GET_CLASS(self)->get_help(self);
 }
