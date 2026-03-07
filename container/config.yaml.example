@@ -1,0 +1,71 @@
+# config.yaml.example - Container-ready podomation configuration
+#
+# Mount this file into the container:
+#   podman run -v ./config.yaml:/etc/podomation/config.yaml:ro podomation
+#
+# Paths below are mapped to container volumes:
+#   /etc/podomation/          - config dir (read-only mount)
+#   /var/lib/podomation/      - persistent state (read-write volume)
+#   /var/log/podomation/      - log output (read-write mount)
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 10
+
+  # State persistence — writes to the /var/lib/podomation volume
+  state_persistence:
+    enabled: true
+    path: /var/lib/podomation/state.json
+
+  # Error recovery
+  error_recovery:
+    failure_threshold: 5
+    recovery_interval_seconds: 30
+
+module_paths:
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # Simple health check endpoint
+  pod health = http_event->new(8080);
+  health->on_get("/health") => http_event->serve_text("ok");
+
+  # Timer heartbeat (example)
+  pod heartbeat = timer_event->new(60000);
+  heartbeat->on_tick => log->write_info("heartbeat");
+
+modules:
+  timer:
+    enabled: true
+  cron:
+    enabled: true
+  http:
+    enabled: true
+    default_port: 8080
+    bind_address: "0.0.0.0"
+  inotify:
+    enabled: true
+  process:
+    enabled: true
+    default_shell: "/bin/sh"
+    timeout_seconds: 30
+  log:
+    enabled: true
+    log_file: "/var/log/podomation/podomation.log"
+  print:
+    enabled: true
+  system:
+    enabled: true
+  network:
+    enabled: true
+    timeout_seconds: 30
+  state_store:
+    enabled: true
+    db_path: "/var/lib/podomation/state.db"
+  healthcheck:
+    enabled: true
+  rate_limiter:
+    enabled: true
+  transform:
+    enabled: true

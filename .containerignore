@@ -1,0 +1,36 @@
+# Build artifacts
+build/
+*.o
+*.so
+*.so.*
+*.a
+*.pc
+
+# Generated files
+pod-version.h
+pod-default-config.h
+
+# Git
+.git/
+.gitignore
+.gitmodules
+
+# Editor / IDE
+*.swp
+*~
+.vscode/
+.idea/
+
+# Documentation (not needed at build time)
+docs/
+*.md
+!data/default-config.yaml
+
+# Test artifacts
+core
+core.*
+
+# Container build context exclusions
+container/
+Containerfile
+.containerignore

@@ -8,6 +8,7 @@
 #   make DEBUG=1         - Debug build to build/debug/
 #   make test            - Run tests
 #   make install         - Install to PREFIX
+#   make container       - Build container image
 #   make help            - Show all targets
 
 # When clean and build targets appear together (e.g. make clean all -j),
@@ -256,5 +257,40 @@ vars:
 	@echo "LIB_OBJECTS   = $(LIB_OBJECTS)"
 	@echo "TEST_SOURCES  = $(TEST_SOURCES)"
 	@echo "TEST_BINARIES = $(TEST_BINARIES)"
+
+# --- Container image ---
+#
+# Usage:
+#   make container                    - Build for linux/amd64, tag :latest + :YYYYMMDD
+#   make container TAG=v1.2.3         - Build with custom tag
+#   make container PLATFORM=linux/arm64
+#   make container-push               - Push to registry
+#
+IMAGE     ?= quay.io/zachpodbielniak/podomation
+TAG       ?= $(shell date +%Y%m%d)
+PLATFORM  ?= linux/amd64
+BUILDER   ?= buildah
+
+.PHONY: container
+container:
+	$(BUILDER) bud \
+		--platform $(PLATFORM) \
+		--layers \
+		--tag $(IMAGE):$(TAG) \
+		--tag $(IMAGE):latest \
+		-f Containerfile .
+
+.PHONY: container-push
+container-push:
+	$(BUILDER) push $(IMAGE):$(TAG)
+	$(BUILDER) push $(IMAGE):latest
+
+.PHONY: container-manifest
+container-manifest:
+	$(BUILDER) manifest create $(IMAGE):$(TAG) || true
+	$(BUILDER) bud --platform linux/amd64 --manifest $(IMAGE):$(TAG) -f Containerfile .
+	$(BUILDER) bud --platform linux/arm64 --manifest $(IMAGE):$(TAG) -f Containerfile .
+	$(BUILDER) manifest push --all $(IMAGE):$(TAG) docker://$(IMAGE):$(TAG)
+	$(BUILDER) manifest push --all $(IMAGE):$(TAG) docker://$(IMAGE):latest
 
 endif # ifndef __MIXED
