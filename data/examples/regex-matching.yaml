@@ -1,0 +1,144 @@
+# regex-matching.yaml - Regular expression matching, guards, and extraction
+#
+# Demonstrates regex features across the DSL: guard conditions with =~ and !~,
+# capture group access via rematch->, the regex handler module (match, replace,
+# split, find_all, extract_named), and the interpolation pipe filter
+# {field|regex("pattern","replacement")}.
+#
+# Demonstrates:
+#   - =~ operator in where clause guards
+#   - !~ operator for negated regex matching
+#   - (?i) case-insensitive flag
+#   - Capture groups and rematch-> access
+#   - Named capture groups with (?P<name>...)
+#   - The regex handler module (match, replace, split, find_all, extract_named)
+#   - Interpolation pipe filter {field|regex("pattern","replacement")}
+#   - Event name glob patterns (on_*)
+#   - Event name regex patterns (/pattern/)
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+  interpolation_strict: true
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # ──────────────────────────────────────────────────────────────
+  # 1. Where clause guards with =~ and !~
+  # ──────────────────────────────────────────────────────────────
+
+  # Watch incoming HTTP requests
+  pod api = http_event->new(8080);
+
+  # Only handle requests whose path matches an API version prefix.
+  # The =~ operator runs a GLib regex against the field value.
+  api->on_post("/webhook") where event->path =~ "^/api/v[0-9]+/" => log->write_info("versioned API call");
+
+  # Case-insensitive matching with (?i) flag
+  api->on_post("/webhook") where event->user_agent =~ "(?i)firefox" => log->write_info("request from Firefox");
+
+  # Negated match: reject requests with suspicious user agents
+  api->on_post("/webhook") where event->user_agent !~ "(?i)(bot|crawler|spider)" => log->write_info("human visitor");
+
+  # ──────────────────────────────────────────────────────────────
+  # 2. Capture groups and rematch-> access
+  # ──────────────────────────────────────────────────────────────
+
+  # When =~ matches, capture groups are stored in the rematch scope.
+  # rematch->0 is the full match, rematch->1 is the first group, etc.
+  res req := api->on_post("/webhook") where event->path =~ "^/api/v([0-9]+)/([a-z]+)" => log->write_info("api v{rematch->1} resource={rematch->2}");
+
+  # Named capture groups: (?P<name>...) are accessible as rematch->name
+  api->on_post("/webhook") where event->path =~ "^/api/v(?P<version>[0-9]+)/(?P<resource>[a-z]+)" => log->write_info("version={rematch->version} resource={rematch->resource}");
+
+  # ──────────────────────────────────────────────────────────────
+  # 3. Regex handler module: match, replace, split, find_all
+  # ──────────────────────────────────────────────────────────────
+
+  # match: check if request body contains an email address
+  res email_check := api->on_post("/contact") => regex->match("[\\w.+-]+@[\\w-]+\\.[\\w.]+");
+  if email_check->matched == "true" {
+    api->on_post("/contact") => log->write_info("found email: {email_check->match}");
+  }
+
+  # match with capture groups: extract version from User-Agent
+  res ua := api->on_post("/contact") => regex->match("MyApp/(\\d+\\.\\d+\\.\\d+)");
+  if ua->matched == "true" {
+    api->on_post("/contact") => log->write_info("client version: {ua->match}");
+  }
+
+  # replace: sanitise digits in request body before logging
+  res sanitised := api->on_post("/contact") => regex->replace("\\d", "X");
+  api->on_post("/contact") => log->write_info("sanitised: {sanitised->value} ({sanitised->count} replacements)");
+
+  # split: break a comma-separated value into parts
+  res csv := api->on_post("/data") => regex->split(",\\s*");
+  api->on_post("/data") => log->write_info("got {csv->count} fields");
+
+  # find_all: extract all hashtags from a message body
+  res tags := api->on_post("/message") => regex->find_all("#[a-zA-Z0-9_]+");
+  api->on_post("/message") => log->write_info("found {tags->count} hashtags");
+
+  # ──────────────────────────────────────────────────────────────
+  # 4. extract_named: structured extraction with named groups
+  # ──────────────────────────────────────────────────────────────
+
+  # Parse a structured log line from a file watcher
+  pod tail = inotify_event->new("/var/log/app");
+  res parsed := tail->on_modify => regex->extract_named("(?P<timestamp>\\S+) (?P<level>\\w+) (?P<msg>.*)");
+  if parsed->matched == "true" {
+    tail->on_modify => log->write_info("level={parsed->level} msg={parsed->msg}");
+  }
+
+  # ──────────────────────────────────────────────────────────────
+  # 5. Interpolation pipe filter: {field|regex("pattern","repl")}
+  # ──────────────────────────────────────────────────────────────
+
+  # With two args: search and replace inside the interpolated value
+  res health := api->on_get("/health") => network->http_get("https://example.com/health");
+  api->on_get("/health") => log->write_info("body: {health->message_body|regex(\"\\\\n\",\" \")}");
+
+  # With one arg: extract the first match from the interpolated value
+  api->on_get("/health") => log->write_info("status: {health->message_body|regex(\"status=([a-z]+)\")}");
+
+  # ──────────────────────────────────────────────────────────────
+  # 6. Event name glob patterns (on_*)
+  # ──────────────────────────────────────────────────────────────
+
+  # Catch all events from the API pod with a glob wildcard
+  api->on_* => log->write_debug("api event fired");
+
+  # ──────────────────────────────────────────────────────────────
+  # 7. Event name regex patterns (/pattern/)
+  # ──────────────────────────────────────────────────────────────
+
+  # Catch specific event patterns using regex delimiters
+  api->/on_(post|put|patch)/ => log->write_info("write request received");
+
+  # ──────────────────────────────────────────────────────────────
+  # 8. Log module parse handler: regex extraction on log lines
+  # ──────────────────────────────────────────────────────────────
+
+  pod syslog = journal_event->new("sshd");
+  res ssh := syslog->on_entry => log->parse("(?P<action>Accepted|Failed) (?P<method>\\w+) for (?P<user>\\w+)");
+  if ssh->matched == "true" {
+    syslog->on_entry => log->write_info("ssh {ssh->action} for {ssh->user} via {ssh->method}");
+  }
+
+modules:
+  regex:
+    enabled: true
+  http:
+    enabled: true
+    bind_address: "0.0.0.0"
+  inotify:
+    enabled: true
+  network:
+    enabled: true
+    timeout_seconds: 10
+  journal:
+    enabled: true
+  log:
+    enabled: true

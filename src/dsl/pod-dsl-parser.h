@@ -29,6 +29,8 @@ G_DECLARE_FINAL_TYPE(PodDslParser, pod_dsl_parser, POD, DSL_PARSER, GObject)
  * @POD_DSL_CMP_GT: greater than ('>')
  * @POD_DSL_CMP_LTE: less than or equal ('<=')
  * @POD_DSL_CMP_GTE: greater than or equal ('>=')
+ * @POD_DSL_CMP_MATCH: regex match ('=~')
+ * @POD_DSL_CMP_NMATCH: negated regex match ('!~')
  *
  * Comparison operators for DSL conditional expressions.
  */
@@ -38,7 +40,9 @@ typedef enum {
 	POD_DSL_CMP_LT,
 	POD_DSL_CMP_GT,
 	POD_DSL_CMP_LTE,
-	POD_DSL_CMP_GTE
+	POD_DSL_CMP_GTE,
+	POD_DSL_CMP_MATCH,
+	POD_DSL_CMP_NMATCH
 } PodDslCompareOp;
 
 /**

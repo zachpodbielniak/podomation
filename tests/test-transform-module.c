@@ -319,6 +319,180 @@ test_transform_unref(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Helper: create event_data dict with a field                         */
+/* ------------------------------------------------------------------ */
+
+static GVariant *
+make_event_data_with_field(const gchar *field_name,
+                           const gchar *field_value)
+{
+	GVariantBuilder builder;
+
+	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&builder, "{sv}", field_name,
+	                      g_variant_new_string(field_value));
+	return g_variant_builder_end(&builder);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: filter "matches" operator - regex match passes                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_transform_filter_matches_pass(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_TRANSFORM_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_event_data_with_field("path", "/api/v2/users");
+	params = g_variant_new("(sss)", "path", "matches", "^/api/v[0-9]+/");
+
+	ret = pod_event_handler_handle_event(handler, "filter",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *passed_val;
+
+		passed_val = g_variant_lookup_value(result, "passed",
+		                                    G_VARIANT_TYPE_BOOLEAN);
+		g_assert_nonnull(passed_val);
+		g_assert_true(g_variant_get_boolean(passed_val));
+		g_variant_unref(passed_val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: filter "matches" operator - regex doesn't match               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_transform_filter_matches_fail(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_TRANSFORM_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_event_data_with_field("path", "/web/static/index.html");
+	params = g_variant_new("(sss)", "path", "matches", "^/api/v[0-9]+/");
+
+	ret = pod_event_handler_handle_event(handler, "filter",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *passed_val;
+
+		passed_val = g_variant_lookup_value(result, "passed",
+		                                    G_VARIANT_TYPE_BOOLEAN);
+		g_assert_nonnull(passed_val);
+		g_assert_false(g_variant_get_boolean(passed_val));
+		g_variant_unref(passed_val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: filter "matches" operator - invalid regex                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_transform_filter_matches_invalid_regex(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_TRANSFORM_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_event_data_with_field("msg", "some text");
+	/* g_regex_match_simple returns FALSE for invalid regex */
+	params = g_variant_new("(sss)", "msg", "matches", "[invalid");
+
+	ret = pod_event_handler_handle_event(handler, "filter",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *passed_val;
+
+		passed_val = g_variant_lookup_value(result, "passed",
+		                                    G_VARIANT_TYPE_BOOLEAN);
+		g_assert_nonnull(passed_val);
+		/* Invalid regex should not match */
+		g_assert_false(g_variant_get_boolean(passed_val));
+		g_variant_unref(passed_val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: filter "matches" operator - case insensitive via (?i)         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_transform_filter_matches_case_insensitive(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_TRANSFORM_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_event_data_with_field("level", "ERROR");
+	params = g_variant_new("(sss)", "level", "matches", "(?i)error");
+
+	ret = pod_event_handler_handle_event(handler, "filter",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *passed_val;
+
+		passed_val = g_variant_lookup_value(result, "passed",
+		                                    G_VARIANT_TYPE_BOOLEAN);
+		g_assert_nonnull(passed_val);
+		g_assert_true(g_variant_get_boolean(passed_val));
+		g_variant_unref(passed_val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -354,6 +528,16 @@ main(int   argc,
 	                test_transform_multiple_instances);
 	g_test_add_func("/transform/unref",
 	                test_transform_unref);
+
+	/* filter "matches" regex operator */
+	g_test_add_func("/transform/filter-matches-pass",
+	                test_transform_filter_matches_pass);
+	g_test_add_func("/transform/filter-matches-fail",
+	                test_transform_filter_matches_fail);
+	g_test_add_func("/transform/filter-matches-invalid-regex",
+	                test_transform_filter_matches_invalid_regex);
+	g_test_add_func("/transform/filter-matches-case-insensitive",
+	                test_transform_filter_matches_case_insensitive);
 
 	return g_test_run();
 }

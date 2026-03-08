@@ -1,0 +1,1380 @@
+/*
+ * test-regex-module.c - Unit tests for PodRegexModule
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+/*
+ * Include the module source directly so the test compiles as a single
+ * translation unit without requiring a separate Makefile rule.
+ */
+#include "../modules/handlers/regex/pod-regex-module.c"
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+static GVariant *
+make_string_event_data(const gchar *input)
+{
+	GVariantBuilder builder;
+
+	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&builder, "{sv}", "body",
+	                      g_variant_new_string(input));
+	return g_variant_builder_end(&builder);
+}
+
+static GVariant *
+make_value_event_data(const gchar *input)
+{
+	GVariantBuilder builder;
+
+	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&builder, "{sv}", "value",
+	                      g_variant_new_string(input));
+	return g_variant_builder_end(&builder);
+}
+
+/* ------------------------------------------------------------------ */
+/* GType / boilerplate tests                                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_regex_type_registration(void)
+{
+	GType type;
+
+	type = pod_regex_module_get_type();
+	g_assert_true(type != G_TYPE_INVALID);
+	g_assert_cmpstr(g_type_name(type), ==, "PodRegexModule");
+}
+
+static void
+test_regex_instance_type(void)
+{
+	GObject *m;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	g_assert_nonnull(m);
+	g_assert_true(POD_IS_REGEX_MODULE(m));
+	g_assert_true(POD_IS_MODULE(m));
+	g_assert_true(POD_IS_EVENT_HANDLER(m));
+	g_object_unref(m);
+}
+
+static void
+test_regex_get_name(void)
+{
+	GObject *m;
+	const gchar *name;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	name = pod_module_get_name(POD_MODULE(m));
+	g_assert_cmpstr(name, ==, "regex");
+	g_object_unref(m);
+}
+
+static void
+test_regex_get_description(void)
+{
+	GObject *m;
+	const gchar *desc;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	desc = pod_module_get_description(POD_MODULE(m));
+	g_assert_nonnull(desc);
+	g_assert_cmpuint(strlen(desc), >, 0);
+	g_object_unref(m);
+}
+
+static void
+test_regex_supported_handlers(void)
+{
+	GObject *m;
+	const gchar *const *handlers;
+	gboolean found_match = FALSE;
+	gboolean found_replace = FALSE;
+	gboolean found_split = FALSE;
+	gboolean found_find_all = FALSE;
+	gboolean found_extract_named = FALSE;
+	guint i;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handlers = pod_event_handler_get_supported_handlers(
+		POD_EVENT_HANDLER(m));
+	g_assert_nonnull(handlers);
+
+	for (i = 0; handlers[i] != NULL; i++)
+	{
+		if (g_strcmp0(handlers[i], "match") == 0)
+			found_match = TRUE;
+		else if (g_strcmp0(handlers[i], "replace") == 0)
+			found_replace = TRUE;
+		else if (g_strcmp0(handlers[i], "split") == 0)
+			found_split = TRUE;
+		else if (g_strcmp0(handlers[i], "find_all") == 0)
+			found_find_all = TRUE;
+		else if (g_strcmp0(handlers[i], "extract_named") == 0)
+			found_extract_named = TRUE;
+	}
+
+	g_assert_true(found_match);
+	g_assert_true(found_replace);
+	g_assert_true(found_split);
+	g_assert_true(found_find_all);
+	g_assert_true(found_extract_named);
+
+	g_object_unref(m);
+}
+
+static void
+test_regex_handler_count(void)
+{
+	GObject *m;
+	const gchar *const *handlers;
+	guint count = 0;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handlers = pod_event_handler_get_supported_handlers(
+		POD_EVENT_HANDLER(m));
+	g_assert_nonnull(handlers);
+
+	while (handlers[count] != NULL)
+		count++;
+
+	g_assert_cmpuint(count, ==, 5);
+
+	g_object_unref(m);
+}
+
+static void
+test_regex_activate(void)
+{
+	GObject *m;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	ret = pod_module_activate(POD_MODULE(m));
+	g_assert_true(ret);
+	g_object_unref(m);
+}
+
+static void
+test_regex_unknown_event(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	g_test_expect_message("Podomation",
+	                      G_LOG_LEVEL_WARNING,
+	                      "*unsupported event*");
+	ret = pod_event_handler_handle_event(handler, "nonexistent",
+	                                     NULL, NULL, &result);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* match() handler tests                                              */
+/* ================================================================== */
+
+static void
+test_match_basic(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("hello world 42");
+	params = g_variant_new("(s)", "[0-9]+");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = FALSE;
+		GVariant *match_val;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_true(matched);
+
+		match_val = g_variant_lookup_value(result, "match",
+		                                   G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(match_val);
+		g_assert_cmpstr(g_variant_get_string(match_val, NULL), ==, "42");
+		g_variant_unref(match_val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_match_no_match(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("no numbers here");
+	params = g_variant_new("(s)", "[0-9]+");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = TRUE;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_false(matched);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_match_invalid_regex(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("test");
+	params = g_variant_new("(s)", "[invalid");
+
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*invalid pattern*");
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_test_assert_expected_messages();
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = TRUE;
+		GVariant *error_val;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_false(matched);
+
+		error_val = g_variant_lookup_value(result, "error",
+		                                   G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(error_val);
+		g_variant_unref(error_val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_match_empty_input(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("");
+	params = g_variant_new("(s)", ".*");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = FALSE;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_true(matched);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_match_no_capture_groups(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("abc");
+	params = g_variant_new("(s)", "abc");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gint32 count = -1;
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 0);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_match_with_capture_groups(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("version: 3.14.1");
+	params = g_variant_new("(s)", "(\\d+)\\.(\\d+)\\.(\\d+)");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *groups;
+		gsize n;
+		const gchar *g0, *g1, *g2;
+		gint32 count = -1;
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 3);
+
+		groups = g_variant_lookup_value(result, "groups",
+		                                G_VARIANT_TYPE_STRING_ARRAY);
+		g_assert_nonnull(groups);
+		n = g_variant_n_children(groups);
+		g_assert_cmpuint(n, ==, 3);
+
+		g0 = g_variant_get_string(g_variant_get_child_value(groups, 0), NULL);
+		g1 = g_variant_get_string(g_variant_get_child_value(groups, 1), NULL);
+		g2 = g_variant_get_string(g_variant_get_child_value(groups, 2), NULL);
+		g_assert_cmpstr(g0, ==, "3");
+		g_assert_cmpstr(g1, ==, "14");
+		g_assert_cmpstr(g2, ==, "1");
+
+		g_variant_unref(groups);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_match_named_capture_groups(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("ERROR: disk full");
+	params = g_variant_new("(s)", "(?P<level>\\w+): (?P<msg>.*)");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *level_val;
+		GVariant *msg_val;
+
+		level_val = g_variant_lookup_value(result, "level",
+		                                   G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(level_val);
+		g_assert_cmpstr(g_variant_get_string(level_val, NULL), ==, "ERROR");
+		g_variant_unref(level_val);
+
+		msg_val = g_variant_lookup_value(result, "msg",
+		                                 G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(msg_val);
+		g_assert_cmpstr(g_variant_get_string(msg_val, NULL), ==, "disk full");
+		g_variant_unref(msg_val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_match_unicode_input(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	/* UTF-8 string with accented chars */
+	event_data = make_string_event_data("caf\xc3\xa9 cr\xc3\xa8me");
+	params = g_variant_new("(s)", "caf\xc3\xa9");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = FALSE;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_true(matched);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_match_special_regex_chars(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("price is $42.00");
+	/* Escaped special chars in the pattern */
+	params = g_variant_new("(s)", "\\$\\d+\\.\\d+");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = FALSE;
+		GVariant *match_val;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_true(matched);
+
+		match_val = g_variant_lookup_value(result, "match",
+		                                   G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(match_val);
+		g_assert_cmpstr(g_variant_get_string(match_val, NULL), ==,
+		                "$42.00");
+		g_variant_unref(match_val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_match_case_insensitive(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("Hello WORLD");
+	params = g_variant_new("(s)", "(?i)hello world");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = FALSE;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_true(matched);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* replace() handler tests                                            */
+/* ================================================================== */
+
+static void
+test_replace_basic(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("hello world 123");
+	params = g_variant_new("(ss)", "[0-9]+", "NUM");
+
+	ret = pod_event_handler_handle_event(handler, "replace",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *val;
+
+		val = g_variant_lookup_value(result, "value",
+		                             G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(val);
+		g_assert_cmpstr(g_variant_get_string(val, NULL), ==,
+		                "hello world NUM");
+		g_variant_unref(val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_replace_backreferences(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("John Smith");
+	params = g_variant_new("(ss)", "(\\w+) (\\w+)", "\\2, \\1");
+
+	ret = pod_event_handler_handle_event(handler, "replace",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *val;
+
+		val = g_variant_lookup_value(result, "value",
+		                             G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(val);
+		g_assert_cmpstr(g_variant_get_string(val, NULL), ==,
+		                "Smith, John");
+		g_variant_unref(val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_replace_no_match(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("no numbers here");
+	params = g_variant_new("(ss)", "[0-9]+", "X");
+
+	ret = pod_event_handler_handle_event(handler, "replace",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *val;
+		gint32 count = -1;
+
+		val = g_variant_lookup_value(result, "value",
+		                             G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(val);
+		g_assert_cmpstr(g_variant_get_string(val, NULL), ==,
+		                "no numbers here");
+		g_variant_unref(val);
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 0);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_replace_empty_replacement(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("hello 42 world");
+	params = g_variant_new("(ss)", " \\d+ ", " ");
+
+	ret = pod_event_handler_handle_event(handler, "replace",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *val;
+
+		val = g_variant_lookup_value(result, "value",
+		                             G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(val);
+		g_assert_cmpstr(g_variant_get_string(val, NULL), ==,
+		                "hello world");
+		g_variant_unref(val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_replace_multiple_matches(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("a1 b2 c3");
+	params = g_variant_new("(ss)", "[0-9]", "X");
+
+	ret = pod_event_handler_handle_event(handler, "replace",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *val;
+		gint32 count = -1;
+
+		val = g_variant_lookup_value(result, "value",
+		                             G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(val);
+		g_assert_cmpstr(g_variant_get_string(val, NULL), ==, "aX bX cX");
+		g_variant_unref(val);
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 3);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_replace_invalid_regex(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("test");
+	params = g_variant_new("(ss)", "[invalid", "X");
+
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*invalid pattern*");
+	ret = pod_event_handler_handle_event(handler, "replace",
+	                                     event_data, params, &result);
+	g_test_assert_expected_messages();
+	/* Invalid regex causes replace to fail */
+	g_assert_false(ret);
+
+	g_object_unref(m);
+}
+
+static void
+test_replace_empty_input(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("");
+	params = g_variant_new("(ss)", ".*", "replaced");
+
+	ret = pod_event_handler_handle_event(handler, "replace",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *val;
+
+		val = g_variant_lookup_value(result, "value",
+		                             G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(val);
+		/* .* matches the empty string, so replacement happens */
+		g_assert_nonnull(g_variant_get_string(val, NULL));
+		g_variant_unref(val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* split() handler tests                                              */
+/* ================================================================== */
+
+static void
+test_split_basic(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("a,b,c");
+	params = g_variant_new("(s)", ",");
+
+	ret = pod_event_handler_handle_event(handler, "split",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *parts;
+		gint32 count = -1;
+
+		parts = g_variant_lookup_value(result, "parts",
+		                               G_VARIANT_TYPE_STRING_ARRAY);
+		g_assert_nonnull(parts);
+		g_assert_cmpuint(g_variant_n_children(parts), ==, 3);
+		g_variant_unref(parts);
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 3);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_split_no_match(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("noseparator");
+	params = g_variant_new("(s)", ",");
+
+	ret = pod_event_handler_handle_event(handler, "split",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *parts;
+		gint32 count = -1;
+
+		parts = g_variant_lookup_value(result, "parts",
+		                               G_VARIANT_TYPE_STRING_ARRAY);
+		g_assert_nonnull(parts);
+		g_assert_cmpuint(g_variant_n_children(parts), ==, 1);
+		g_variant_unref(parts);
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 1);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_split_single_char_delimiter(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("a-b-c");
+	/* Split on single character */
+	params = g_variant_new("(s)", "-");
+
+	ret = pod_event_handler_handle_event(handler, "split",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *parts;
+		gint32 count = -1;
+
+		parts = g_variant_lookup_value(result, "parts",
+		                               G_VARIANT_TYPE_STRING_ARRAY);
+		g_assert_nonnull(parts);
+		g_assert_cmpuint(g_variant_n_children(parts), ==, 3);
+		g_variant_unref(parts);
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 3);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_split_empty_input(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("");
+	params = g_variant_new("(s)", ",");
+
+	ret = pod_event_handler_handle_event(handler, "split",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_split_consecutive_delimiters(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("a,,b,,,c");
+	params = g_variant_new("(s)", ",");
+
+	ret = pod_event_handler_handle_event(handler, "split",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *parts;
+		gint32 count = -1;
+
+		parts = g_variant_lookup_value(result, "parts",
+		                               G_VARIANT_TYPE_STRING_ARRAY);
+		g_assert_nonnull(parts);
+		/* a, empty, b, empty, empty, c = 6 parts */
+		g_assert_cmpuint(g_variant_n_children(parts), ==, 6);
+		g_variant_unref(parts);
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 6);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* find_all() handler tests                                           */
+/* ================================================================== */
+
+static void
+test_find_all_multiple(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("abc 123 def 456 ghi");
+	params = g_variant_new("(s)", "[0-9]+");
+
+	ret = pod_event_handler_handle_event(handler, "find_all",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *matches;
+		gint32 count = -1;
+
+		matches = g_variant_lookup_value(result, "matches",
+		                                 G_VARIANT_TYPE_STRING_ARRAY);
+		g_assert_nonnull(matches);
+		g_assert_cmpuint(g_variant_n_children(matches), ==, 2);
+		g_variant_unref(matches);
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 2);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_find_all_no_matches(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("no numbers here");
+	params = g_variant_new("(s)", "[0-9]+");
+
+	ret = pod_event_handler_handle_event(handler, "find_all",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		GVariant *matches;
+		gint32 count = -1;
+
+		matches = g_variant_lookup_value(result, "matches",
+		                                 G_VARIANT_TYPE_STRING_ARRAY);
+		g_assert_nonnull(matches);
+		g_assert_cmpuint(g_variant_n_children(matches), ==, 0);
+		g_variant_unref(matches);
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 0);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_find_all_single_match(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("hello 42 world");
+	params = g_variant_new("(s)", "[0-9]+");
+
+	ret = pod_event_handler_handle_event(handler, "find_all",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gint32 count = -1;
+
+		g_variant_lookup(result, "count", "i", &count);
+		g_assert_cmpint(count, ==, 1);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* extract_named() handler tests                                      */
+/* ================================================================== */
+
+static void
+test_extract_named_basic(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("2026-03-07 ERROR disk full");
+	params = g_variant_new("(s)",
+	                       "(?P<date>\\S+) (?P<level>\\w+) (?P<msg>.*)");
+
+	ret = pod_event_handler_handle_event(handler, "extract_named",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = FALSE;
+		GVariant *v;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_true(matched);
+
+		v = g_variant_lookup_value(result, "date", G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(v);
+		g_assert_cmpstr(g_variant_get_string(v, NULL), ==, "2026-03-07");
+		g_variant_unref(v);
+
+		v = g_variant_lookup_value(result, "level", G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(v);
+		g_assert_cmpstr(g_variant_get_string(v, NULL), ==, "ERROR");
+		g_variant_unref(v);
+
+		v = g_variant_lookup_value(result, "msg", G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(v);
+		g_assert_cmpstr(g_variant_get_string(v, NULL), ==, "disk full");
+		g_variant_unref(v);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_extract_named_no_named_groups(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("abc 123");
+	/* Pattern with unnamed groups only */
+	params = g_variant_new("(s)", "(\\w+) (\\d+)");
+
+	ret = pod_event_handler_handle_event(handler, "extract_named",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = FALSE;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_true(matched);
+		/* No named keys to look up — just matched should be set */
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_extract_named_mixed_groups(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("version 3.14");
+	/* Mix of named and unnamed groups */
+	params = g_variant_new("(s)", "(\\w+) (?P<version>[\\d.]+)");
+
+	ret = pod_event_handler_handle_event(handler, "extract_named",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = FALSE;
+		GVariant *v;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_true(matched);
+
+		v = g_variant_lookup_value(result, "version",
+		                           G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(v);
+		g_assert_cmpstr(g_variant_get_string(v, NULL), ==, "3.14");
+		g_variant_unref(v);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+static void
+test_extract_named_no_match(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	event_data = make_string_event_data("no match here");
+	params = g_variant_new("(s)", "(?P<num>\\d+)");
+
+	ret = pod_event_handler_handle_event(handler, "extract_named",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = TRUE;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_false(matched);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* main                                                                */
+/* ================================================================== */
+
+int
+main(int   argc,
+     char *argv[])
+{
+	g_test_init(&argc, &argv, NULL);
+
+	/* GType / boilerplate */
+	g_test_add_func("/regex-module/type-registration",
+	                test_regex_type_registration);
+	g_test_add_func("/regex-module/instance-type",
+	                test_regex_instance_type);
+	g_test_add_func("/regex-module/get-name",
+	                test_regex_get_name);
+	g_test_add_func("/regex-module/get-description",
+	                test_regex_get_description);
+	g_test_add_func("/regex-module/supported-handlers",
+	                test_regex_supported_handlers);
+	g_test_add_func("/regex-module/handler-count",
+	                test_regex_handler_count);
+	g_test_add_func("/regex-module/activate",
+	                test_regex_activate);
+	g_test_add_func("/regex-module/unknown-event",
+	                test_regex_unknown_event);
+
+	/* match() handler */
+	g_test_add_func("/regex-module/match/basic",
+	                test_match_basic);
+	g_test_add_func("/regex-module/match/no-match",
+	                test_match_no_match);
+	g_test_add_func("/regex-module/match/invalid-regex",
+	                test_match_invalid_regex);
+	g_test_add_func("/regex-module/match/empty-input",
+	                test_match_empty_input);
+	g_test_add_func("/regex-module/match/no-capture-groups",
+	                test_match_no_capture_groups);
+	g_test_add_func("/regex-module/match/with-capture-groups",
+	                test_match_with_capture_groups);
+	g_test_add_func("/regex-module/match/named-capture-groups",
+	                test_match_named_capture_groups);
+	g_test_add_func("/regex-module/match/unicode-input",
+	                test_match_unicode_input);
+	g_test_add_func("/regex-module/match/special-regex-chars",
+	                test_match_special_regex_chars);
+	g_test_add_func("/regex-module/match/case-insensitive",
+	                test_match_case_insensitive);
+
+	/* replace() handler */
+	g_test_add_func("/regex-module/replace/basic",
+	                test_replace_basic);
+	g_test_add_func("/regex-module/replace/backreferences",
+	                test_replace_backreferences);
+	g_test_add_func("/regex-module/replace/no-match",
+	                test_replace_no_match);
+	g_test_add_func("/regex-module/replace/empty-replacement",
+	                test_replace_empty_replacement);
+	g_test_add_func("/regex-module/replace/multiple-matches",
+	                test_replace_multiple_matches);
+	g_test_add_func("/regex-module/replace/invalid-regex",
+	                test_replace_invalid_regex);
+	g_test_add_func("/regex-module/replace/empty-input",
+	                test_replace_empty_input);
+
+	/* split() handler */
+	g_test_add_func("/regex-module/split/basic",
+	                test_split_basic);
+	g_test_add_func("/regex-module/split/no-match",
+	                test_split_no_match);
+	g_test_add_func("/regex-module/split/single-char-delimiter",
+	                test_split_single_char_delimiter);
+	g_test_add_func("/regex-module/split/empty-input",
+	                test_split_empty_input);
+	g_test_add_func("/regex-module/split/consecutive-delimiters",
+	                test_split_consecutive_delimiters);
+
+	/* find_all() handler */
+	g_test_add_func("/regex-module/find-all/multiple",
+	                test_find_all_multiple);
+	g_test_add_func("/regex-module/find-all/no-matches",
+	                test_find_all_no_matches);
+	g_test_add_func("/regex-module/find-all/single-match",
+	                test_find_all_single_match);
+
+	/* extract_named() handler */
+	g_test_add_func("/regex-module/extract-named/basic",
+	                test_extract_named_basic);
+	g_test_add_func("/regex-module/extract-named/no-named-groups",
+	                test_extract_named_no_named_groups);
+	g_test_add_func("/regex-module/extract-named/mixed-groups",
+	                test_extract_named_mixed_groups);
+	g_test_add_func("/regex-module/extract-named/no-match",
+	                test_extract_named_no_match);
+
+	return g_test_run();
+}

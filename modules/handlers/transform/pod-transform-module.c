@@ -616,6 +616,10 @@ handle_filter(GVariant  *event_data,
     {
         passed = g_str_has_suffix(actual, expected);
     }
+    else if (g_strcmp0(operator, "matches") == 0)
+    {
+        passed = g_regex_match_simple(expected, actual, 0, 0);
+    }
     else
     {
         g_warning("Transform: filter unsupported operator '%s'", operator);
@@ -760,7 +764,7 @@ pod_transform_module_get_help(PodModule *module)
         "  filter           Conditionally pass/fail based on a field comparison\n"
         "    Params: field (string, required), operator (string, required),\n"
         "            value (string, required)\n"
-        "    Operators: ==, !=, contains, starts_with, ends_with\n"
+        "    Operators: ==, !=, contains, starts_with, ends_with, matches\n"
         "    Returns: {passed (bool), field (string), value (string)}\n"
         "\n"
         "EXAMPLES\n"
@@ -779,6 +783,9 @@ pod_transform_module_get_help(PodModule *module)
         "  res ua_match := api->on_request => transform->regex_extract(\"MyApp/([0-9.]+)\");\n"
         "  api->on_request => log->write_info(\"client version: {ua_match->match}\");\n"
         "\n"
+        "  # Filter: only process paths matching a regex pattern\n"
+        "  res path_check := api->on_request => transform->filter(\"path\", \"matches\", \"^/api/v[0-9]+/\");\n"
+        "\n"
         "  # Render a notification template using event data fields\n"
         "  res msg := api->on_request => transform->template(\"New {method} request to {path}\");\n"
         "  api->on_request => log->write_info(\"{msg->value}\");\n"
@@ -788,7 +795,8 @@ pod_transform_module_get_help(PodModule *module)
         "  - regex_extract looks for a string in event_data keys: body, message,\n"
         "    or the first string value found.\n"
         "  - template leaves {key} placeholders intact if the key is not found.\n"
-        "  - filter compares field values as strings.\n";
+        "  - filter compares field values as strings.\n"
+        "  - filter \"matches\" uses GLib regex (PCRE) for pattern matching.\n";
 }
 
 static gboolean

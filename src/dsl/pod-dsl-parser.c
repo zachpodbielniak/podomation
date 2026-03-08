@@ -86,6 +86,10 @@ token_type_name(PodTokenType type)
     case POD_TOKEN_KEYWORD_PARALLEL:       return "'parallel'";
     case POD_TOKEN_KEYWORD_CIRCUIT_BREAKER: return "'circuit_breaker'";
     case POD_TOKEN_PIPE:                    return "'|'";
+    case POD_TOKEN_OP_MATCH:                return "'=~'";
+    case POD_TOKEN_OP_NMATCH:               return "'!~'";
+    case POD_TOKEN_STAR:                    return "'*'";
+    case POD_TOKEN_QUESTION:                return "'?'";
     case POD_TOKEN_ERROR:        return "error";
     default:                     return "unknown";
     }
@@ -196,71 +200,148 @@ is_path_token(PodTokenType type)
 
 /*
  * parse_event_name:
- *   event_name = IDENTIFIER [ "(" arg_list ")" ]
+ *   event_name = IDENTIFIER [ glob_suffix ] [ "(" arg_list ")" ]
+ *              | "/" <regex body> "/"
+ *   glob_suffix = { "*" | "?" | IDENTIFIER }
  *
- * The initial IDENTIFIER has NOT been consumed yet.
+ * The initial token has NOT been consumed yet.
  *
- * If the event name has no parenthesised parameters the bare identifier
- * is returned (e.g. "on_tick").  With parameters, the canonical form
- * includes the parentheses: "on_get(/status)" or "on_get(/api/v1,extra)".
+ * Three forms are supported:
+ *
+ * 1. Plain identifier: "on_tick" — exact match at dispatch time.
+ * 2. Glob pattern: "on_*", "on_message?" — uses g_pattern_match_simple()
+ *    at dispatch time. Glob wildcards may appear anywhere after the
+ *    initial identifier segment (e.g. "on_*", "*_tick", "on_t?ck").
+ * 3. Regex pattern: /pattern/ — uses g_regex_match_simple() at dispatch
+ *    time. The '/' delimiters are included in the stored string so the
+ *    engine can distinguish regex from plain names.
+ *
+ * For forms 1 and 2, an optional parenthesised parameter list may
+ * follow, producing canonical names like "on_get(/status)".
  */
 static gchar *
 parse_event_name(PodDslParser  *self,
                  GError       **error)
 {
-    PodToken *tok;
     PodToken *peek;
-    GString  *name;
 
-    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
-    if (!tok)
-        return NULL;
-
-    name = g_string_new(tok->value);
-    pod_token_free(tok);
-
-    /* Check for optional parenthesised event parameters */
     peek = pod_dsl_lexer_peek_token(self->lexer);
-    if (peek && peek->type == POD_TOKEN_LPAREN)
-    {
-        GPtrArray *args;
-        PodToken  *rparen;
-        guint      i;
 
-        /* Consume '(' */
+    /* --- Regex pattern: /pattern/ --- */
+    if (peek && peek->type == POD_TOKEN_SLASH)
+    {
+        gchar   *body;
+        gchar   *result;
+
+        /* Consume opening '/' */
         pod_token_free(pod_dsl_lexer_next_token(self->lexer));
 
-        /* Reuse the standard arg parser */
-        args = parse_arg_list(self, error);
-        if (args == NULL)
+        /* Read raw regex body until closing '/' */
+        body = pod_dsl_lexer_read_regex(self->lexer);
+        if (body == NULL)
         {
-            g_string_free(name, TRUE);
+            g_set_error_literal(error, POD_ERROR, POD_ERROR_DSL_SYNTAX,
+                                "unterminated regex pattern");
             return NULL;
         }
 
-        rparen = parser_expect(self, POD_TOKEN_RPAREN, error);
-        if (!rparen)
-        {
-            g_ptr_array_unref(args);
-            g_string_free(name, TRUE);
-            return NULL;
-        }
-        pod_token_free(rparen);
-
-        /* Build canonical string: "on_get(/status,extra)" */
-        g_string_append_c(name, '(');
-        for (i = 0; i < args->len; i++)
-        {
-            if (i > 0)
-                g_string_append_c(name, ',');
-            g_string_append(name, (const gchar *)g_ptr_array_index(args, i));
-        }
-        g_string_append_c(name, ')');
-
-        g_ptr_array_unref(args);
+        /* Store as "/pattern/" so the engine knows it is a regex */
+        result = g_strdup_printf("/%s/", body);
+        g_free(body);
+        return result;
     }
 
-    return g_string_free(name, FALSE);
+    /* --- Glob pattern starting with '*' or '?' --- */
+    if (peek && (peek->type == POD_TOKEN_STAR ||
+                 peek->type == POD_TOKEN_QUESTION))
+    {
+        GString  *name;
+        PodToken *tok;
+
+        name = g_string_new(NULL);
+
+        /* Accumulate glob tokens */
+        while ((peek = pod_dsl_lexer_peek_token(self->lexer)) != NULL &&
+               (peek->type == POD_TOKEN_IDENTIFIER ||
+                peek->type == POD_TOKEN_STAR       ||
+                peek->type == POD_TOKEN_QUESTION))
+        {
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            g_string_append(name, tok->value);
+            pod_token_free(tok);
+        }
+
+        return g_string_free(name, FALSE);
+    }
+
+    /* --- Identifier, possibly followed by glob wildcards --- */
+    {
+        PodToken *tok;
+        GString  *name;
+
+        tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+        if (!tok)
+            return NULL;
+
+        name = g_string_new(tok->value);
+        pod_token_free(tok);
+
+        /* Accumulate any trailing glob wildcards or identifier segments
+         * that form a pattern like "on_*", "on_t?ck", "on_*_done" */
+        while ((peek = pod_dsl_lexer_peek_token(self->lexer)) != NULL &&
+               (peek->type == POD_TOKEN_STAR    ||
+                peek->type == POD_TOKEN_QUESTION ||
+                peek->type == POD_TOKEN_IDENTIFIER))
+        {
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            g_string_append(name, tok->value);
+            pod_token_free(tok);
+        }
+
+        /* Check for optional parenthesised event parameters */
+        peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (peek && peek->type == POD_TOKEN_LPAREN)
+        {
+            GPtrArray *args;
+            PodToken  *rparen;
+            guint      i;
+
+            /* Consume '(' */
+            pod_token_free(pod_dsl_lexer_next_token(self->lexer));
+
+            /* Reuse the standard arg parser */
+            args = parse_arg_list(self, error);
+            if (args == NULL)
+            {
+                g_string_free(name, TRUE);
+                return NULL;
+            }
+
+            rparen = parser_expect(self, POD_TOKEN_RPAREN, error);
+            if (!rparen)
+            {
+                g_ptr_array_unref(args);
+                g_string_free(name, TRUE);
+                return NULL;
+            }
+            pod_token_free(rparen);
+
+            /* Build canonical string: "on_get(/status,extra)" */
+            g_string_append_c(name, '(');
+            for (i = 0; i < args->len; i++)
+            {
+                if (i > 0)
+                    g_string_append_c(name, ',');
+                g_string_append(name,
+                                (const gchar *)g_ptr_array_index(args, i));
+            }
+            g_string_append_c(name, ')');
+
+            g_ptr_array_unref(args);
+        }
+
+        return g_string_free(name, FALSE);
+    }
 }
 
 /* --- Parse: single argument --- */
@@ -905,15 +986,17 @@ parse_condition(PodDslParser  *self,
 
     switch (tok->type)
     {
-    case POD_TOKEN_OP_EQ:  cond->op = POD_DSL_CMP_EQ;  break;
-    case POD_TOKEN_OP_NEQ: cond->op = POD_DSL_CMP_NEQ; break;
-    case POD_TOKEN_OP_LT:  cond->op = POD_DSL_CMP_LT;  break;
-    case POD_TOKEN_OP_GT:  cond->op = POD_DSL_CMP_GT;  break;
-    case POD_TOKEN_OP_LTE: cond->op = POD_DSL_CMP_LTE; break;
-    case POD_TOKEN_OP_GTE: cond->op = POD_DSL_CMP_GTE; break;
+    case POD_TOKEN_OP_EQ:     cond->op = POD_DSL_CMP_EQ;     break;
+    case POD_TOKEN_OP_NEQ:    cond->op = POD_DSL_CMP_NEQ;    break;
+    case POD_TOKEN_OP_LT:     cond->op = POD_DSL_CMP_LT;     break;
+    case POD_TOKEN_OP_GT:     cond->op = POD_DSL_CMP_GT;     break;
+    case POD_TOKEN_OP_LTE:    cond->op = POD_DSL_CMP_LTE;    break;
+    case POD_TOKEN_OP_GTE:    cond->op = POD_DSL_CMP_GTE;    break;
+    case POD_TOKEN_OP_MATCH:  cond->op = POD_DSL_CMP_MATCH;  break;
+    case POD_TOKEN_OP_NMATCH: cond->op = POD_DSL_CMP_NMATCH; break;
     default:
         parser_error(error, tok,
-                     "expected comparison operator (==, !=, <, >, <=, >=), "
+                     "expected comparison operator (==, !=, <, >, <=, >=, =~, !~), "
                      "got %s", token_type_name(tok->type));
         pod_token_free(tok);
         goto fail;

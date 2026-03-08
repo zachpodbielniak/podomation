@@ -222,6 +222,216 @@ test_where_clause_parse_error_missing_op(void)
     g_object_unref(parser);
 }
 
+/* ------------------------------------------------------------------ */
+/* Test: where clause with =~ regex match                              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_where_clause_regex_match(void)
+{
+    PodDslParser *parser;
+    PodDslProgram *program;
+    PodDslBinding *binding;
+    GError *error = NULL;
+    const gchar *src =
+        "timer1->on_tick where event->body =~ \"error|warn\" => print->write(\"matched\");";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, src, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_nonnull(binding->guard);
+    g_assert_cmpstr(binding->guard->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->property_name, ==, "body");
+    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpstr(binding->guard->value, ==, "error|warn");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: where clause with !~ negated regex match                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_where_clause_regex_nmatch(void)
+{
+    PodDslParser *parser;
+    PodDslProgram *program;
+    PodDslBinding *binding;
+    GError *error = NULL;
+    const gchar *src =
+        "timer1->on_tick where event->type !~ \"^(debug|trace)$\" => alert->fire(\"important\");";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, src, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_nonnull(binding->guard);
+    g_assert_cmpstr(binding->guard->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->property_name, ==, "type");
+    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_NMATCH);
+    g_assert_cmpstr(binding->guard->value, ==, "^(debug|trace)$");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: where clause =~ with capture groups in pattern                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_where_clause_regex_capture_groups(void)
+{
+    PodDslParser *parser;
+    PodDslProgram *program;
+    PodDslBinding *binding;
+    GError *error = NULL;
+    const gchar *src =
+        "timer1->on_tick where event->path =~ \"^/api/(v[0-9]+)/(.*)$\" => print->write(\"api\");";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, src, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_nonnull(binding->guard);
+    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpstr(binding->guard->value, ==, "^/api/(v[0-9]+)/(.*)$");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: where clause =~ with named groups (?P<name>...)               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_where_clause_regex_named_groups(void)
+{
+    PodDslParser *parser;
+    PodDslProgram *program;
+    PodDslBinding *binding;
+    GError *error = NULL;
+    /* In the DSL, backslashes must be escaped: \\w becomes \w in the
+     * stored pattern.  In C string literals that means \\\\w. */
+    const gchar *src =
+        "timer1->on_tick where event->line =~ \"(?P<level>\\\\w+): (?P<msg>.*)\" => log->write(\"parsed\");";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, src, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_nonnull(binding->guard);
+    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
+    /* The DSL lexer resolves \\ -> \, so the stored value has \w */
+    g_assert_cmpstr(binding->guard->value, ==, "(?P<level>\\w+): (?P<msg>.*)");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: where clause =~ with (?i) case-insensitive flag               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_where_clause_regex_case_insensitive(void)
+{
+    PodDslParser *parser;
+    PodDslProgram *program;
+    PodDslBinding *binding;
+    GError *error = NULL;
+    const gchar *src =
+        "timer1->on_tick where event->msg =~ \"(?i)error\" => alert->fire(\"err\");";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, src, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_nonnull(binding->guard);
+    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpstr(binding->guard->value, ==, "(?i)error");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: where clause =~ with empty pattern string                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_where_clause_regex_empty_pattern(void)
+{
+    PodDslParser *parser;
+    PodDslProgram *program;
+    PodDslBinding *binding;
+    GError *error = NULL;
+    const gchar *src =
+        "timer1->on_tick where event->body =~ \"\" => print->write(\"empty\");";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, src, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_nonnull(binding->guard);
+    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpstr(binding->guard->value, ==, "");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: where clause =~ with unicode in pattern                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_where_clause_regex_unicode(void)
+{
+    PodDslParser *parser;
+    PodDslProgram *program;
+    PodDslBinding *binding;
+    GError *error = NULL;
+    const gchar *src =
+        "timer1->on_tick where event->name =~ \"\xc3\xa9toile\" => print->write(\"star\");";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, src, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_nonnull(binding->guard);
+    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpstr(binding->guard->value, ==, "\xc3\xa9toile");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -235,6 +445,15 @@ main(int argc, char *argv[])
     g_test_add_func("/dsl/where/res-binding", test_where_clause_with_res_binding);
     g_test_add_func("/dsl/where/multiple-bindings-one-guarded", test_where_clause_multiple_bindings_only_one_guarded);
     g_test_add_func("/dsl/where/parse-error-missing-op", test_where_clause_parse_error_missing_op);
+
+    /* Regex match/nmatch where clause tests */
+    g_test_add_func("/dsl/where/regex-match", test_where_clause_regex_match);
+    g_test_add_func("/dsl/where/regex-nmatch", test_where_clause_regex_nmatch);
+    g_test_add_func("/dsl/where/regex-capture-groups", test_where_clause_regex_capture_groups);
+    g_test_add_func("/dsl/where/regex-named-groups", test_where_clause_regex_named_groups);
+    g_test_add_func("/dsl/where/regex-case-insensitive", test_where_clause_regex_case_insensitive);
+    g_test_add_func("/dsl/where/regex-empty-pattern", test_where_clause_regex_empty_pattern);
+    g_test_add_func("/dsl/where/regex-unicode", test_where_clause_regex_unicode);
 
     return g_test_run();
 }

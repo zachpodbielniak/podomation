@@ -77,6 +77,478 @@ variant_to_string(GVariant *variant)
     return g_variant_print(variant, FALSE);
 }
 
+/* --- Pipe filter infrastructure --- */
+
+/**
+ * find_closing_brace:
+ * @start: pointer to the character after the opening `{`
+ *
+ * Scans forward for the matching `}` while respecting quoted strings
+ * inside pipe filter arguments. A `"` begins a quoted region where `}`
+ * is not treated as the close of the interpolation expression. Escaped
+ * quotes (`\"`) inside quoted regions are skipped.
+ *
+ * Returns: pointer to the closing `}`, or %NULL if none was found.
+ */
+static const gchar *
+find_closing_brace(const gchar *start)
+{
+    const gchar *p;
+    gboolean     in_quotes = FALSE;
+
+    for (p = start; *p != '\0'; p++)
+    {
+        if (in_quotes)
+        {
+            if (*p == '\\' && *(p + 1) == '"')
+            {
+                p++;  /* skip escaped quote */
+                continue;
+            }
+            if (*p == '"')
+            {
+                in_quotes = FALSE;
+                continue;
+            }
+        }
+        else
+        {
+            if (*p == '"')
+            {
+                in_quotes = TRUE;
+                continue;
+            }
+            if (*p == '}')
+                return p;
+        }
+    }
+
+    return NULL;
+}
+
+/**
+ * find_pipe_outside_quotes:
+ * @expr: expression string (null-terminated)
+ *
+ * Finds the first `|` character that is not inside a quoted string
+ * or bracket notation. Returns pointer to the `|`, or %NULL if none.
+ */
+static const gchar *
+find_pipe_outside_quotes(const gchar *expr)
+{
+    const gchar *p;
+    gint         bracket_depth = 0;
+
+    for (p = expr; *p != '\0'; p++)
+    {
+        if (*p == '[')
+        {
+            bracket_depth++;
+            continue;
+        }
+        if (*p == ']' && bracket_depth > 0)
+        {
+            bracket_depth--;
+            continue;
+        }
+        if (*p == '"')
+        {
+            /* Skip quoted string */
+            p++;
+            while (*p != '\0' && *p != '"')
+            {
+                if (*p == '\\' && *(p + 1) == '"')
+                    p++;
+                p++;
+            }
+            if (*p == '\0')
+                return NULL;  /* unterminated quote */
+            continue;
+        }
+        if (*p == '|' && bracket_depth == 0)
+            return p;
+    }
+
+    return NULL;
+}
+
+/**
+ * parse_filter_arg:
+ * @p: (inout): pointer into the filter argument list, positioned at
+ *   the opening `"`. On return, advanced past the closing `"`.
+ *
+ * Parses a double-quoted filter argument, handling `\"` escapes.
+ *
+ * Returns: (transfer full) (nullable): the unescaped argument string,
+ *   or %NULL on parse error. Free with g_free().
+ */
+static gchar *
+parse_filter_arg(const gchar **p)
+{
+    GString     *arg;
+    const gchar *s;
+
+    s = *p;
+    if (*s != '"')
+        return NULL;
+    s++;  /* skip opening quote */
+
+    arg = g_string_new(NULL);
+
+    while (*s != '\0' && *s != '"')
+    {
+        if (*s == '\\' && *(s + 1) == '"')
+        {
+            g_string_append_c(arg, '"');
+            s += 2;
+            continue;
+        }
+        if (*s == '\\' && *(s + 1) == '\\')
+        {
+            g_string_append_c(arg, '\\');
+            s += 2;
+            continue;
+        }
+        g_string_append_c(arg, *s);
+        s++;
+    }
+
+    if (*s != '"')
+    {
+        /* Unterminated quote */
+        g_string_free(arg, TRUE);
+        return NULL;
+    }
+
+    s++;  /* skip closing quote */
+    *p = s;
+    return g_string_free(arg, FALSE);
+}
+
+/**
+ * apply_pipe_filter:
+ * @value: (transfer full): the resolved value to filter
+ * @filter_str: the filter expression after `|`, e.g.
+ *   `regex("pattern","replacement")`
+ *
+ * Parses and applies a pipe filter to the resolved value. Currently
+ * supports `regex(pattern)` and `regex(pattern, replacement)`.
+ *
+ * If the filter is malformed or the regex is invalid, a warning is
+ * logged and the original value is returned unchanged.
+ *
+ * Returns: (transfer full): the filtered string. Free with g_free().
+ */
+static gchar *
+apply_pipe_filter(gchar       *value,
+                  const gchar *filter_str)
+{
+    const gchar *p;
+    const gchar *paren;
+    gchar       *func_name;
+    gchar       *pattern = NULL;
+    gchar       *replacement = NULL;
+    gchar       *result;
+    GRegex      *regex;
+    GError      *err = NULL;
+
+    p = filter_str;
+
+    /* Skip leading whitespace */
+    while (*p == ' ')
+        p++;
+
+    /* Parse function name (everything up to '(') */
+    paren = strchr(p, '(');
+    if (paren == NULL)
+    {
+        g_warning("pod-interpolation: pipe filter has no '(': %s",
+                  filter_str);
+        return value;
+    }
+
+    func_name = g_strstrip(g_strndup(p, (gsize)(paren - p)));
+    p = paren + 1;
+
+    /* Skip whitespace after '(' */
+    while (*p == ' ')
+        p++;
+
+    /* Parse first argument */
+    pattern = parse_filter_arg(&p);
+    if (pattern == NULL)
+    {
+        g_warning("pod-interpolation: failed to parse filter argument: %s",
+                  filter_str);
+        g_free(func_name);
+        return value;
+    }
+
+    /* Check for comma (second argument) */
+    while (*p == ' ')
+        p++;
+
+    if (*p == ',')
+    {
+        p++;
+        while (*p == ' ')
+            p++;
+        replacement = parse_filter_arg(&p);
+        if (replacement == NULL)
+        {
+            g_warning("pod-interpolation: failed to parse second filter "
+                      "argument: %s", filter_str);
+            g_free(func_name);
+            g_free(pattern);
+            return value;
+        }
+    }
+
+    /* Skip whitespace and closing ')' */
+    while (*p == ' ')
+        p++;
+
+    if (*p != ')')
+    {
+        g_warning("pod-interpolation: filter missing closing ')': %s",
+                  filter_str);
+        g_free(func_name);
+        g_free(pattern);
+        g_free(replacement);
+        return value;
+    }
+
+    /* Dispatch by function name */
+    if (g_strcmp0(func_name, "regex") != 0)
+    {
+        g_warning("pod-interpolation: unknown filter function '%s'",
+                  func_name);
+        g_free(func_name);
+        g_free(pattern);
+        g_free(replacement);
+        return value;
+    }
+
+    g_free(func_name);
+
+    /* Compile the regex */
+    regex = g_regex_new(pattern, 0, 0, &err);
+    if (regex == NULL)
+    {
+        g_warning("pod-interpolation: invalid regex '%s': %s",
+                  pattern, err->message);
+        g_error_free(err);
+        g_free(pattern);
+        g_free(replacement);
+        return value;
+    }
+
+    if (replacement != NULL)
+    {
+        /* Two args: search and replace */
+        result = g_regex_replace(regex, value, -1, 0,
+                                 replacement, 0, &err);
+        if (result == NULL)
+        {
+            g_warning("pod-interpolation: regex replace failed: %s",
+                      err->message);
+            g_error_free(err);
+            g_regex_unref(regex);
+            g_free(pattern);
+            g_free(replacement);
+            return value;
+        }
+
+        g_free(value);
+    }
+    else
+    {
+        /* One arg: extract first match */
+        GMatchInfo *match_info;
+
+        if (g_regex_match(regex, value, 0, &match_info))
+        {
+            result = g_match_info_fetch(match_info, 0);
+            g_free(value);
+        }
+        else
+        {
+            result = g_strdup("");
+            g_free(value);
+        }
+
+        g_match_info_free(match_info);
+    }
+
+    g_regex_unref(regex);
+    g_free(pattern);
+    g_free(replacement);
+
+    return result;
+}
+
+/**
+ * apply_pipe_filter_strict:
+ * @value: (transfer full): the resolved value to filter
+ * @filter_str: the filter expression after `|`
+ * @error: (nullable): return location for a #GError
+ *
+ * Strict variant of apply_pipe_filter(). Sets @error on failure
+ * instead of logging warnings. On error, frees @value and returns
+ * %NULL.
+ *
+ * Returns: (transfer full) (nullable): the filtered string, or %NULL
+ *   on error. Free with g_free().
+ */
+static gchar *
+apply_pipe_filter_strict(gchar    *value,
+                         const gchar *filter_str,
+                         GError     **error)
+{
+    const gchar *p;
+    const gchar *paren;
+    gchar       *func_name;
+    gchar       *pattern = NULL;
+    gchar       *replacement = NULL;
+    gchar       *result;
+    GRegex      *regex;
+    GError      *regex_err = NULL;
+
+    p = filter_str;
+
+    /* Skip leading whitespace */
+    while (*p == ' ')
+        p++;
+
+    /* Parse function name */
+    paren = strchr(p, '(');
+    if (paren == NULL)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                    "pipe filter has no '(': %s", filter_str);
+        g_free(value);
+        return NULL;
+    }
+
+    func_name = g_strstrip(g_strndup(p, (gsize)(paren - p)));
+    p = paren + 1;
+
+    while (*p == ' ')
+        p++;
+
+    pattern = parse_filter_arg(&p);
+    if (pattern == NULL)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                    "failed to parse filter argument: %s", filter_str);
+        g_free(func_name);
+        g_free(value);
+        return NULL;
+    }
+
+    while (*p == ' ')
+        p++;
+
+    if (*p == ',')
+    {
+        p++;
+        while (*p == ' ')
+            p++;
+        replacement = parse_filter_arg(&p);
+        if (replacement == NULL)
+        {
+            g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                        "failed to parse second filter argument: %s",
+                        filter_str);
+            g_free(func_name);
+            g_free(pattern);
+            g_free(value);
+            return NULL;
+        }
+    }
+
+    while (*p == ' ')
+        p++;
+
+    if (*p != ')')
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                    "filter missing closing ')': %s", filter_str);
+        g_free(func_name);
+        g_free(pattern);
+        g_free(replacement);
+        g_free(value);
+        return NULL;
+    }
+
+    if (g_strcmp0(func_name, "regex") != 0)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                    "unknown filter function '%s'", func_name);
+        g_free(func_name);
+        g_free(pattern);
+        g_free(replacement);
+        g_free(value);
+        return NULL;
+    }
+
+    g_free(func_name);
+
+    regex = g_regex_new(pattern, 0, 0, &regex_err);
+    if (regex == NULL)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                    "invalid regex '%s': %s", pattern, regex_err->message);
+        g_error_free(regex_err);
+        g_free(pattern);
+        g_free(replacement);
+        g_free(value);
+        return NULL;
+    }
+
+    if (replacement != NULL)
+    {
+        result = g_regex_replace(regex, value, -1, 0,
+                                 replacement, 0, &regex_err);
+        if (result == NULL)
+        {
+            g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                        "regex replace failed: %s", regex_err->message);
+            g_error_free(regex_err);
+            g_regex_unref(regex);
+            g_free(pattern);
+            g_free(replacement);
+            g_free(value);
+            return NULL;
+        }
+
+        g_free(value);
+    }
+    else
+    {
+        GMatchInfo *match_info;
+
+        if (g_regex_match(regex, value, 0, &match_info))
+        {
+            result = g_match_info_fetch(match_info, 0);
+            g_free(value);
+        }
+        else
+        {
+            result = g_strdup("");
+            g_free(value);
+        }
+
+        g_match_info_free(match_info);
+    }
+
+    g_regex_unref(regex);
+    g_free(pattern);
+    g_free(replacement);
+
+    return result;
+}
+
 /**
  * extract_property:
  * @variant: the result GVariant (typically an `a{sv}` dict)
@@ -188,16 +660,29 @@ resolve_expression(const gchar *expr,
                    gsize        expr_len,
                    GHashTable  *result_scope)
 {
-    gchar    *expr_copy;
-    gchar    *arrow;
-    gchar    *name;
-    gchar    *prop;
-    gchar    *dict_key = NULL;
-    gchar    *bracket;
-    GVariant *variant;
-    gchar    *resolved;
+    gchar       *expr_copy;
+    gchar       *arrow;
+    gchar       *name;
+    gchar       *prop;
+    gchar       *dict_key = NULL;
+    gchar       *bracket;
+    GVariant    *variant;
+    gchar       *resolved;
+    const gchar *pipe_pos;
+    gchar       *filter_str = NULL;
 
     expr_copy = g_strndup(expr, expr_len);
+
+    /* Check for pipe filter: split at first unquoted '|' */
+    pipe_pos = find_pipe_outside_quotes(expr_copy);
+    if (pipe_pos != NULL)
+    {
+        filter_str = g_strdup(pipe_pos + 1);
+        expr_copy[(gsize)(pipe_pos - expr_copy)] = '\0';
+
+        /* Trim trailing whitespace from the expression part */
+        g_strchomp(expr_copy);
+    }
 
     /* Find '->' separator */
     arrow = strstr(expr_copy, "->");
@@ -208,12 +693,16 @@ resolve_expression(const gchar *expr,
         if (variant != NULL)
         {
             resolved = variant_to_string(variant);
+            if (filter_str != NULL)
+                resolved = apply_pipe_filter(resolved, filter_str);
+            g_free(filter_str);
             g_free(expr_copy);
             return resolved;
         }
 
         g_warning("pod-interpolation: variable '{%s}' not found in scope",
                   expr_copy);
+        g_free(filter_str);
         g_free(expr_copy);
         return g_strdup("");
     }
@@ -272,6 +761,7 @@ resolve_expression(const gchar *expr,
                         g_warning("pod-interpolation: negative index '%s[%s]'"
                                   " used but no pipe count in scope",
                                   name, idx_str);
+                        g_free(filter_str);
                         g_free(expr_copy);
                         return g_strdup("");
                     }
@@ -285,6 +775,7 @@ resolve_expression(const gchar *expr,
                         g_warning("pod-interpolation: negative index '%s[%s]'"
                                   " resolves to %d (out of range, count=%u)",
                                   name, idx_str, abs_idx, count);
+                        g_free(filter_str);
                         g_free(expr_copy);
                         return g_strdup("");
                     }
@@ -305,13 +796,19 @@ resolve_expression(const gchar *expr,
                     g_warning("pod-interpolation: indexed result '%s[%s]' "
                               "not found in scope",
                               name, idx_str);
+                    g_free(filter_str);
                     g_free(expr_copy);
                     return g_strdup("");
                 }
 
                 resolved = extract_property(variant, prop, dict_key);
+                if (resolved == NULL)
+                    resolved = g_strdup("");
+                if (filter_str != NULL)
+                    resolved = apply_pipe_filter(resolved, filter_str);
+                g_free(filter_str);
                 g_free(expr_copy);
-                return resolved != NULL ? resolved : g_strdup("");
+                return resolved;
             }
         }
     }
@@ -322,15 +819,21 @@ resolve_expression(const gchar *expr,
     {
         g_warning("pod-interpolation: result '%s' not found in scope",
                   name);
+        g_free(filter_str);
         g_free(expr_copy);
         return g_strdup("");
     }
 
     resolved = extract_property(variant, prop, dict_key);
+    if (resolved == NULL)
+        resolved = g_strdup("");
+    if (filter_str != NULL)
+        resolved = apply_pipe_filter(resolved, filter_str);
 
+    g_free(filter_str);
     g_free(expr_copy);
 
-    return resolved != NULL ? resolved : g_strdup("");
+    return resolved;
 }
 
 /* --- Public API --- */
@@ -401,10 +904,10 @@ pod_interpolate_string(const gchar *input,
             }
             else
             {
-                /* Find matching closing brace */
+                /* Find matching closing brace (quote-aware) */
                 expr_start = p + 1;
                 {
-                    const gchar *close = strchr(expr_start, '}');
+                    const gchar *close = find_closing_brace(expr_start);
 
                     if (close == NULL)
                     {
@@ -547,16 +1050,29 @@ resolve_expression_strict(const gchar *expr,
                           GHashTable  *result_scope,
                           GError     **error)
 {
-    gchar    *expr_copy;
-    gchar    *arrow;
-    gchar    *name;
-    gchar    *prop;
-    gchar    *dict_key = NULL;
-    gchar    *bracket;
-    GVariant *variant;
-    gchar    *resolved;
+    gchar       *expr_copy;
+    gchar       *arrow;
+    gchar       *name;
+    gchar       *prop;
+    gchar       *dict_key = NULL;
+    gchar       *bracket;
+    GVariant    *variant;
+    gchar       *resolved;
+    const gchar *pipe_pos;
+    gchar       *filter_str = NULL;
 
     expr_copy = g_strndup(expr, expr_len);
+
+    /* Check for pipe filter: split at first unquoted '|' */
+    pipe_pos = find_pipe_outside_quotes(expr_copy);
+    if (pipe_pos != NULL)
+    {
+        filter_str = g_strdup(pipe_pos + 1);
+        expr_copy[(gsize)(pipe_pos - expr_copy)] = '\0';
+
+        /* Trim trailing whitespace from the expression part */
+        g_strchomp(expr_copy);
+    }
 
     /* Find '->' separator */
     arrow = strstr(expr_copy, "->");
@@ -567,12 +1083,25 @@ resolve_expression_strict(const gchar *expr,
         if (variant != NULL)
         {
             resolved = variant_to_string(variant);
+            if (filter_str != NULL)
+            {
+                resolved = apply_pipe_filter_strict(resolved,
+                                                     filter_str, error);
+                if (resolved == NULL)
+                {
+                    g_free(filter_str);
+                    g_free(expr_copy);
+                    return NULL;
+                }
+            }
+            g_free(filter_str);
             g_free(expr_copy);
             return resolved;
         }
 
         g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_RESULT,
                     "variable '{%s}' not found in scope", expr_copy);
+        g_free(filter_str);
         g_free(expr_copy);
         return NULL;
     }
@@ -632,6 +1161,7 @@ resolve_expression_strict(const gchar *expr,
                                     POD_ERROR_INTERPOLATION_MISSING_RESULT,
                                     "negative index '%s[%s]' used but no "
                                     "pipe count in scope", name, idx_str);
+                        g_free(filter_str);
                         g_free(expr_copy);
                         return NULL;
                     }
@@ -647,6 +1177,7 @@ resolve_expression_strict(const gchar *expr,
                                     "negative index '%s[%s]' resolves to "
                                     "%d (out of range, count=%u)",
                                     name, idx_str, abs_idx, count);
+                        g_free(filter_str);
                         g_free(expr_copy);
                         return NULL;
                     }
@@ -667,6 +1198,7 @@ resolve_expression_strict(const gchar *expr,
                                 "indexed result '%s[%s]' not found in scope",
                                 name, idx_str);
                     g_free(lookup_key);
+                    g_free(filter_str);
                     g_free(expr_copy);
                     return NULL;
                 }
@@ -674,6 +1206,14 @@ resolve_expression_strict(const gchar *expr,
                 resolved = extract_property_strict(variant, lookup_key,
                                                     prop, dict_key, error);
                 g_free(lookup_key);
+
+                if (resolved != NULL && filter_str != NULL)
+                {
+                    resolved = apply_pipe_filter_strict(resolved,
+                                                         filter_str, error);
+                }
+
+                g_free(filter_str);
                 g_free(expr_copy);
                 return resolved;
             }
@@ -686,11 +1226,17 @@ resolve_expression_strict(const gchar *expr,
     {
         g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_RESULT,
                     "result '%s' not found in scope", name);
+        g_free(filter_str);
         g_free(expr_copy);
         return NULL;
     }
 
     resolved = extract_property_strict(variant, name, prop, dict_key, error);
+
+    if (resolved != NULL && filter_str != NULL)
+        resolved = apply_pipe_filter_strict(resolved, filter_str, error);
+
+    g_free(filter_str);
     g_free(expr_copy);
 
     return resolved;
@@ -770,10 +1316,10 @@ pod_interpolate_string_strict(const gchar *input,
             }
             else
             {
-                /* Find matching closing brace */
+                /* Find matching closing brace (quote-aware) */
                 expr_start = p + 1;
                 {
-                    const gchar *close = strchr(expr_start, '}');
+                    const gchar *close = find_closing_brace(expr_start);
                     gchar       *resolved;
 
                     if (close == NULL)

@@ -491,6 +491,30 @@ evaluate_condition(PodDslCondition *cond,
         return FALSE;
     }
 
+    /* Clear stale rematch scope before evaluating the condition.
+     * This prevents previous regex match data from leaking into
+     * subsequent conditions. */
+    {
+        GHashTableIter  rm_iter;
+        gpointer        rm_key;
+        GList          *rm_keys_to_remove = NULL;
+        GList          *l;
+
+        g_hash_table_iter_init(&rm_iter, result_scope);
+        while (g_hash_table_iter_next(&rm_iter, &rm_key, NULL))
+        {
+            if (g_str_has_prefix((const gchar *)rm_key, "rematch") ||
+                g_strcmp0((const gchar *)rm_key, "__rematch_count") == 0)
+            {
+                rm_keys_to_remove = g_list_prepend(rm_keys_to_remove,
+                                                    rm_key);
+            }
+        }
+        for (l = rm_keys_to_remove; l != NULL; l = l->next)
+            g_hash_table_remove(result_scope, l->data);
+        g_list_free(rm_keys_to_remove);
+    }
+
     /* Perform comparison */
     switch (cond->op)
     {
@@ -536,6 +560,129 @@ evaluate_condition(PodDslCondition *cond,
                 default: break;
                 }
             }
+        }
+        break;
+    case POD_DSL_CMP_MATCH:
+    case POD_DSL_CMP_NMATCH:
+        {
+            GError          *regex_err = NULL;
+            GRegex          *regex;
+            GMatchInfo      *match_info = NULL;
+            gboolean         matched;
+            GVariantBuilder  rb;
+            GVariant        *rematch_dict;
+
+            regex = g_regex_new(cond->value, 0, 0, &regex_err);
+            if (regex == NULL)
+            {
+                g_warning("evaluate_condition: invalid regex '%s': %s",
+                          cond->value, regex_err->message);
+                g_error_free(regex_err);
+                result = FALSE;
+                break;
+            }
+
+            matched = g_regex_match(regex, actual_str, 0, &match_info);
+
+            if (matched)
+            {
+                /* Populate rematch scope */
+                gint   match_count = g_match_info_get_match_count(match_info);
+                gchar *count_str;
+                gint   i;
+
+                /* Build rematch dict */
+                g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+
+                for (i = 0; i < match_count; i++)
+                {
+                    gchar *group     = g_match_info_fetch(match_info, i);
+                    gchar *key       = g_strdup_printf("%d", i);
+                    gchar *scope_key = g_strdup_printf("rematch__%d", i);
+
+                    g_variant_builder_add(&rb, "{sv}", key,
+                                          g_variant_new_string(
+                                              group ? group : ""));
+
+                    /* Also store as rematch__N for indexed access */
+                    g_hash_table_insert(
+                        result_scope, scope_key,
+                        g_variant_ref_sink(
+                            g_variant_new_string(group ? group : "")));
+
+                    g_free(key);
+                    g_free(group);
+                }
+
+                g_variant_builder_add(&rb, "{sv}", "count",
+                                      g_variant_new_int32(match_count));
+                g_variant_builder_add(&rb, "{sv}", "matched",
+                                      g_variant_new_boolean(TRUE));
+
+                rematch_dict = g_variant_builder_end(&rb);
+                g_hash_table_insert(result_scope, g_strdup("rematch"),
+                                    g_variant_ref_sink(rematch_dict));
+
+                /* Store count for negative indexing (string, like
+                 * __pipe_count) */
+                count_str = g_strdup_printf("%d", match_count);
+                g_hash_table_insert(
+                    result_scope,
+                    g_strdup("__rematch_count"),
+                    g_variant_ref_sink(
+                        g_variant_new_string(count_str)));
+                g_free(count_str);
+
+                /* Named capture groups — extract (?P<name>...) names
+                 * from the pattern and store as rematch__<name> */
+                {
+                    GRegex     *name_re;
+                    GMatchInfo *name_info = NULL;
+
+                    name_re = g_regex_new("\\(\\?P<([^>]+)>", 0, 0, NULL);
+                    if (g_regex_match(name_re, cond->value, 0, &name_info))
+                    {
+                        do {
+                            gchar *name =
+                                g_match_info_fetch(name_info, 1);
+                            gchar *value =
+                                g_match_info_fetch_named(match_info,
+                                                        name);
+                            if (value != NULL)
+                            {
+                                gchar *skey =
+                                    g_strdup_printf("rematch__%s",
+                                                    name);
+                                g_hash_table_insert(
+                                    result_scope, skey,
+                                    g_variant_ref_sink(
+                                        g_variant_new_string(value)));
+                                g_free(value);
+                            }
+                            g_free(name);
+                        } while (g_match_info_next(name_info, NULL));
+                    }
+                    g_match_info_free(name_info);
+                    g_regex_unref(name_re);
+                }
+            }
+            else
+            {
+                /* No match — store empty rematch */
+                g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+                g_variant_builder_add(&rb, "{sv}", "count",
+                                      g_variant_new_int32(0));
+                g_variant_builder_add(&rb, "{sv}", "matched",
+                                      g_variant_new_boolean(FALSE));
+                rematch_dict = g_variant_builder_end(&rb);
+                g_hash_table_insert(result_scope, g_strdup("rematch"),
+                                    g_variant_ref_sink(rematch_dict));
+            }
+
+            result = (cond->op == POD_DSL_CMP_MATCH) ? matched : !matched;
+
+            g_match_info_free(match_info);
+            g_regex_unref(regex);
         }
         break;
     }
@@ -755,6 +902,57 @@ dispatch_binding_with_timeout(PodEngine       *self,
     }
 }
 
+/* --- Event name pattern matching --- */
+
+/**
+ * event_name_matches:
+ * @pattern: the binding's event name pattern (may contain globs or be
+ *   a regex enclosed in '/' delimiters)
+ * @event_name: the actual event name fired by the source
+ *
+ * Checks whether @event_name matches @pattern. Three matching modes
+ * are supported, selected by the syntax of @pattern:
+ *
+ * 1. **Exact match** (fast path): plain identifier with no wildcards
+ * 2. **Regex match**: pattern enclosed in '/' delimiters, e.g.
+ *    "/on_(error|warning)/"
+ * 3. **Glob match**: pattern containing '*' or '?', matched with
+ *    g_pattern_match_simple(), e.g. "on_*"
+ *
+ * Returns: %TRUE if @event_name matches @pattern
+ */
+static gboolean
+event_name_matches(const gchar *pattern,
+                   const gchar *event_name)
+{
+    if (pattern == NULL || event_name == NULL)
+        return FALSE;
+
+    /* Exact match (fast path) */
+    if (g_strcmp0(pattern, event_name) == 0)
+        return TRUE;
+
+    /* Regex match: /pattern/ */
+    if (pattern[0] == '/' && g_str_has_suffix(pattern, "/"))
+    {
+        gsize        len;
+        g_autofree gchar *regex_str = NULL;
+
+        len = strlen(pattern);
+        if (len <= 2)
+            return FALSE;   /* empty regex "//" never matches */
+
+        regex_str = g_strndup(pattern + 1, len - 2);
+        return g_regex_match_simple(regex_str, event_name, 0, 0);
+    }
+
+    /* Glob match: contains '*' or '?' */
+    if (strchr(pattern, '*') != NULL || strchr(pattern, '?') != NULL)
+        return g_pattern_match_simple(pattern, event_name);
+
+    return FALSE;
+}
+
 /* --- Binding dispatch helper --- */
 
 /**
@@ -785,8 +983,8 @@ dispatch_binding(PodEngine   *self,
     const gchar *result_name;
     gboolean     ok;
 
-    /* Match on event name */
-    if (g_strcmp0(pod_binding_get_event_name(binding), event_name) != 0)
+    /* Match on event name (supports exact, glob, and regex patterns) */
+    if (!event_name_matches(pod_binding_get_event_name(binding), event_name))
         return TRUE;
 
     /* Evaluate guard condition (where clause) if present */
@@ -1853,8 +2051,8 @@ on_event_fired_cb(PodEventSource *source,
                                       event_data, result_scope);
 
                 /* Emit handler signals and track health */
-                if (g_strcmp0(pod_binding_get_event_name(binding),
-                              event_name) == 0)
+                if (event_name_matches(pod_binding_get_event_name(binding),
+                                       event_name))
                 {
                     gint64 duration_us;
 

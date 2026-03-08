@@ -733,6 +733,202 @@ test_parser_empty_block(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: regex match operators =~ and !~ in lexer                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lexer_regex_match_operators(void)
+{
+	PodDslLexer *lexer;
+	PodToken    *tok;
+
+	lexer = pod_dsl_lexer_new("=~ !~");
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	assert_token(tok, POD_TOKEN_OP_MATCH, "=~");
+	pod_token_free(tok);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	assert_token(tok, POD_TOKEN_OP_NMATCH, "!~");
+	pod_token_free(tok);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	assert_token(tok, POD_TOKEN_EOF, NULL);
+	pod_token_free(tok);
+
+	g_object_unref(lexer);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: =~ among other operators in lexer                             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lexer_regex_match_with_others(void)
+{
+	PodDslLexer *lexer;
+	PodToken    *tok;
+
+	/* Ensure =~ and !~ work alongside == and != */
+	lexer = pod_dsl_lexer_new("== =~ != !~");
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	assert_token(tok, POD_TOKEN_OP_EQ, "==");
+	pod_token_free(tok);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	assert_token(tok, POD_TOKEN_OP_MATCH, "=~");
+	pod_token_free(tok);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	assert_token(tok, POD_TOKEN_OP_NEQ, "!=");
+	pod_token_free(tok);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	assert_token(tok, POD_TOKEN_OP_NMATCH, "!~");
+	pod_token_free(tok);
+
+	g_object_unref(lexer);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parser condition with =~ produces CMP_MATCH                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_regex_match(void)
+{
+	PodDslParser    *parser;
+	PodDslProgram   *program;
+	PodDslStatement *stmt;
+	GError          *error = NULL;
+	const gchar     *dsl =
+		"if r->body =~ \"error.*timeout\" {\n"
+		"    t->on_tick => print->string_line(\"matched\");\n"
+		"}\n";
+
+	parser = pod_dsl_parser_new();
+	program = pod_dsl_parser_parse(parser, dsl, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(program);
+
+	g_assert_cmpuint(program->statements->len, ==, 1);
+	stmt = g_ptr_array_index(program->statements, 0);
+	g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONDITIONAL);
+	g_assert_nonnull(stmt->conditional->condition);
+	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->property_name, ==, "body");
+	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_MATCH);
+	g_assert_cmpstr(stmt->conditional->condition->value, ==,
+	                "error.*timeout");
+
+	g_assert_nonnull(stmt->conditional->then_stmts);
+	g_assert_cmpuint(stmt->conditional->then_stmts->len, ==, 1);
+	g_assert_null(stmt->conditional->else_stmts);
+
+	pod_dsl_program_free(program);
+	g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parser condition with !~ produces CMP_NMATCH                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_regex_nmatch(void)
+{
+	PodDslParser    *parser;
+	PodDslProgram   *program;
+	PodDslStatement *stmt;
+	GError          *error = NULL;
+	const gchar     *dsl =
+		"if r->status !~ \"^2[0-9]{2}$\" {\n"
+		"    t->on_tick => print->string_line(\"not 2xx\");\n"
+		"}\n";
+
+	parser = pod_dsl_parser_new();
+	program = pod_dsl_parser_parse(parser, dsl, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(program);
+
+	g_assert_cmpuint(program->statements->len, ==, 1);
+	stmt = g_ptr_array_index(program->statements, 0);
+	g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONDITIONAL);
+	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->property_name, ==, "status");
+	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_NMATCH);
+	g_assert_cmpstr(stmt->conditional->condition->value, ==, "^2[0-9]{2}$");
+
+	pod_dsl_program_free(program);
+	g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parser =~ with if/else branches                               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_regex_match_if_else(void)
+{
+	PodDslParser    *parser;
+	PodDslProgram   *program;
+	PodDslStatement *stmt;
+	GError          *error = NULL;
+	const gchar     *dsl =
+		"if r->body =~ \"ok|success\" {\n"
+		"    t->on_tick => print->string_line(\"pass\");\n"
+		"} else {\n"
+		"    t->on_tick => print->string_line(\"fail\");\n"
+		"}\n";
+
+	parser = pod_dsl_parser_new();
+	program = pod_dsl_parser_parse(parser, dsl, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(program);
+
+	stmt = g_ptr_array_index(program->statements, 0);
+	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_MATCH);
+	g_assert_nonnull(stmt->conditional->then_stmts);
+	g_assert_cmpuint(stmt->conditional->then_stmts->len, ==, 1);
+	g_assert_nonnull(stmt->conditional->else_stmts);
+	g_assert_cmpuint(stmt->conditional->else_stmts->len, ==, 1);
+
+	pod_dsl_program_free(program);
+	g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parser =~ without arrow syntax (space-separated)              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_regex_match_space_syntax(void)
+{
+	PodDslParser    *parser;
+	PodDslProgram   *program;
+	PodDslStatement *stmt;
+	GError          *error = NULL;
+	const gchar     *dsl =
+		"if r body =~ \"[0-9]+\" {\n"
+		"    t->on_tick => print->string_line(\"has digits\");\n"
+		"}\n";
+
+	parser = pod_dsl_parser_new();
+	program = pod_dsl_parser_parse(parser, dsl, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(program);
+
+	stmt = g_ptr_array_index(program->statements, 0);
+	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_MATCH);
+	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->property_name, ==, "body");
+	g_assert_cmpstr(stmt->conditional->condition->value, ==, "[0-9]+");
+
+	pod_dsl_program_free(program);
+	g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
 /* Test: free functions for conditional types with NULL are safe        */
 /* ------------------------------------------------------------------ */
 
@@ -797,6 +993,20 @@ main(int   argc,
 	                test_parser_error_missing_value);
 	g_test_add_func("/dsl/conditionals/parser/empty-block",
 	                test_parser_empty_block);
+
+	/* Regex match/nmatch operators */
+	g_test_add_func("/dsl/conditionals/lexer/regex-match-operators",
+	                test_lexer_regex_match_operators);
+	g_test_add_func("/dsl/conditionals/lexer/regex-match-with-others",
+	                test_lexer_regex_match_with_others);
+	g_test_add_func("/dsl/conditionals/parser/regex-match",
+	                test_parser_regex_match);
+	g_test_add_func("/dsl/conditionals/parser/regex-nmatch",
+	                test_parser_regex_nmatch);
+	g_test_add_func("/dsl/conditionals/parser/regex-match-if-else",
+	                test_parser_regex_match_if_else);
+	g_test_add_func("/dsl/conditionals/parser/regex-match-space-syntax",
+	                test_parser_regex_match_space_syntax);
 
 	g_test_add_func("/dsl/conditionals/free-null-safety",
 	                test_free_null_safety);

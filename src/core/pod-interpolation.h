@@ -31,6 +31,10 @@ G_BEGIN_DECLS
  *     @prop from the resulting `a{sv}` dict.
  *   - `{name->prop[key]}` — additionally indexes into a nested `a{ss}` dict
  *     stored under @prop with key @key.
+ *   - `{name->prop|regex("pattern","replacement")}` — resolves the value
+ *     then applies a regex substitution. With one argument, extracts the
+ *     first match. Malformed or invalid filters produce a warning and
+ *     return the original value unchanged.
  *   - `${ENV_VAR}` — looks up the environment variable @ENV_VAR via
  *     g_getenv(). Missing variables produce a warning and resolve to empty.
  *

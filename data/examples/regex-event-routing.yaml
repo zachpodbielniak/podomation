@@ -1,0 +1,113 @@
+# regex-event-routing.yaml - Pattern-based event routing
+#
+# Routes events to different handlers using exact names, glob patterns,
+# and regex patterns in event subscriptions. This lets a single pod
+# definition handle many event types through pattern matching rather
+# than listing each event individually.
+#
+# Demonstrates:
+#   - Exact event subscriptions (on_tick, on_create)
+#   - Glob event subscriptions (on_* catches all events)
+#   - Regex event subscriptions (/pattern/ catches specific patterns)
+#   - Mixing exact, glob, and regex patterns for the same pod
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # ──────────────────────────────────────────────────────────────
+  # 1. HTTP API with mixed routing strategies
+  # ──────────────────────────────────────────────────────────────
+
+  pod api = http_event->new(8080);
+
+  # Exact match: handle a specific endpoint
+  api->on_get("/health") => log->write_info("health check");
+
+  # Glob: catch all POST events regardless of path
+  api->on_post* => log->write_info("POST request received");
+
+  # Regex: catch error and warning events only
+  api->/on_(error|warning)/ => log->write_warning("api problem detected");
+
+  # Regex: match any write method (POST, PUT, PATCH, DELETE)
+  api->/on_(post|put|patch|delete)/ => log->write_info("write operation");
+
+  # Regex: match versioned API paths
+  api->/on_get.*v[0-9]+/ => log->write_debug("versioned API access");
+
+  # Glob: wildcard catch-all for audit logging (fires for every event)
+  api->on_* => log->write_debug("audit: api event fired");
+
+  # ──────────────────────────────────────────────────────────────
+  # 2. File watcher with selective event routing
+  # ──────────────────────────────────────────────────────────────
+
+  pod files = inotify_event->new("/var/data");
+
+  # Exact: handle file creation specifically
+  files->on_create => log->write_info("new file created");
+
+  # Exact: handle file deletion specifically
+  files->on_delete => log->write_warning("file deleted");
+
+  # Regex: catch both create and modify but not delete
+  files->/on_(create|modify)/ => log->write_debug("file content changed");
+
+  # Glob: catch everything for comprehensive audit trail
+  files->on_* => log->write_debug("audit: filesystem event");
+
+  # ──────────────────────────────────────────────────────────────
+  # 3. Journal monitor with severity routing
+  # ──────────────────────────────────────────────────────────────
+
+  pod journal = journal_event->new("myapp");
+
+  # Regex: route error-level events to an alert handler
+  journal->/on_(error|critical|alert|emergency)/ => email->send("ops@example.com", "alerts@example.com", "ALERT", "critical journal event");
+
+  # Regex: route informational events to a standard log
+  journal->/on_(info|notice|debug)/ => log->write_debug("informational journal event");
+
+  # Glob: catch all journal events for metrics
+  journal->on_* => webhook->post("https://metrics.example.com/journal");
+
+  # ──────────────────────────────────────────────────────────────
+  # 4. Timer-based monitoring with where guards and regex events
+  # ──────────────────────────────────────────────────────────────
+
+  pod monitor = timer_event->new(60000);
+
+  # Exact event with regex guard: only alert on non-200 status
+  res check := monitor->on_tick => network->http_get("https://example.com/api/status");
+  monitor->on_tick where check->status_code !~ "^2[0-9]{2}$" => log->write_warning("non-2xx status: {check->status_code}");
+  monitor->on_tick where check->status_code =~ "^2[0-9]{2}$" => log->write_debug("status OK");
+
+modules:
+  http:
+    enabled: true
+    bind_address: "0.0.0.0"
+  inotify:
+    enabled: true
+    recursive: false
+  journal:
+    enabled: true
+  network:
+    enabled: true
+    timeout_seconds: 10
+  email:
+    enabled: true
+    smtp_server: "smtp.example.com"
+    smtp_port: 587
+    smtp_protocol: "starttls"
+    smtp_user: "alerts@example.com"
+    smtp_pass: "your-password-here"
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

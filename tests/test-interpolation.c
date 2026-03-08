@@ -701,6 +701,413 @@ test_interp_var_mixed_with_result(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: pipe filter regex with two args (search and replace)           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_replace(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("hello world 123")));
+
+    result = pod_interpolate_string(
+        "{r->any|regex(\"[0-9]+\",\"NUM\")}", scope);
+    g_assert_cmpstr(result, ==, "hello world NUM");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter regex with one arg (extract match)                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_extract(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("version: 3.14.1")));
+
+    result = pod_interpolate_string(
+        "{r->any|regex(\"[0-9]+\\.[0-9]+\\.[0-9]+\")}", scope);
+    g_assert_cmpstr(result, ==, "3.14.1");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter regex no match returns empty string               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_no_match(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("no numbers here")));
+
+    result = pod_interpolate_string(
+        "{r->any|regex(\"[0-9]+\")}", scope);
+    g_assert_cmpstr(result, ==, "");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter regex with empty replacement                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_empty_replacement(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("hello 42 world")));
+
+    result = pod_interpolate_string(
+        "{r->any|regex(\"[0-9]+\",\"\")}", scope);
+    g_assert_cmpstr(result, ==, "hello  world");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter with arrow property notation                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_with_property(void)
+{
+    GHashTable *scope;
+    GVariant   *variant;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    variant = make_result_dict("200", "Error: connection refused");
+    g_hash_table_insert(scope, g_strdup("r"), variant);
+
+    result = pod_interpolate_string(
+        "{r->message_body|regex(\"Error: \",\"\")}", scope);
+    g_assert_cmpstr(result, ==, "connection refused");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter strict mode success                               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_strict_success(void)
+{
+    GHashTable *scope;
+    GError     *error = NULL;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("abc123def")));
+
+    result = pod_interpolate_string_strict(
+        "{r->any|regex(\"[a-z]+\",\"X\")}", scope, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(result, ==, "X123X");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter strict mode with invalid regex returns error       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_strict_invalid(void)
+{
+    GHashTable *scope;
+    GError     *error = NULL;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("test")));
+
+    result = pod_interpolate_string_strict(
+        "{r->any|regex(\"[invalid\")}", scope, &error);
+    g_assert_null(result);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->code, ==, POD_ERROR_INTERPOLATION_FILTER);
+    g_error_free(error);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter with unknown function (non-strict)                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_unknown_filter(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("unchanged")));
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*unknown filter function*");
+    result = pod_interpolate_string(
+        "{r->any|upper(\"x\")}", scope);
+    g_test_assert_expected_messages();
+    /* Unknown filter: original value returned */
+    g_assert_cmpstr(result, ==, "unchanged");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter with closing brace inside quoted pattern          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_brace_in_pattern(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("aaa bbb")));
+
+    /* The pattern contains }, which must not end the interpolation */
+    result = pod_interpolate_string(
+        "{r->any|regex(\"[a-z]{3}\",\"X\")}", scope);
+    g_assert_cmpstr(result, ==, "X X");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter with simple variable (no arrow)                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_simple_var(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("url"),
+                        g_variant_ref_sink(
+                            g_variant_new_string(
+                                "https://example.com/path?q=1")));
+
+    result = pod_interpolate_string(
+        "{url|regex(\"https?://([^/]+)\")}", scope);
+    g_assert_cmpstr(result, ==, "https://example.com");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter with escaped quotes in pattern                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_escaped_quotes(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("say \"hello\" ok")));
+
+    /* Replace quoted word with QUOTED */
+    result = pod_interpolate_string(
+        "{r->any|regex(\"\\\"[^\\\"]+\\\"\",\"QUOTED\")}", scope);
+    g_assert_cmpstr(result, ==, "say QUOTED ok");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: invalid regex in non-strict mode returns original value       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_invalid_nonstrict(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("keep me")));
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*invalid regex*");
+    result = pod_interpolate_string(
+        "{r->any|regex(\"[broken\")}", scope);
+    g_test_assert_expected_messages();
+    /* Invalid regex: original value returned unchanged */
+    g_assert_cmpstr(result, ==, "keep me");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter on value that doesn't exist in scope              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_missing_var(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*variable*nonexistent*not found*");
+    result = pod_interpolate_string(
+        "{nonexistent|regex(\"[0-9]+\")}", scope);
+    g_test_assert_expected_messages();
+    g_assert_cmpstr(result, ==, "");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter with empty regex pattern                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_empty_pattern(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("test data")));
+
+    /* Empty pattern matches the empty string at start of input */
+    result = pod_interpolate_string(
+        "{r->any|regex(\"\")}", scope);
+    g_assert_cmpstr(result, ==, "");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pipe filter regex replace all occurrences                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_pipe_regex_replace_all(void)
+{
+    GHashTable *scope;
+    gchar      *result;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free,
+                                   (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("r"),
+                        g_variant_ref_sink(
+                            g_variant_new_string("a1b2c3")));
+
+    /* Replace all digits */
+    result = pod_interpolate_string(
+        "{r->any|regex(\"[0-9]\",\"X\")}", scope);
+    g_assert_cmpstr(result, ==, "aXbXcX");
+    g_free(result);
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -757,6 +1164,36 @@ main(int   argc,
                     test_interp_var_strict_missing);
     g_test_add_func("/interpolation/var-mixed-with-result",
                     test_interp_var_mixed_with_result);
+    g_test_add_func("/interpolation/pipe-regex-replace",
+                    test_interp_pipe_regex_replace);
+    g_test_add_func("/interpolation/pipe-regex-extract",
+                    test_interp_pipe_regex_extract);
+    g_test_add_func("/interpolation/pipe-regex-no-match",
+                    test_interp_pipe_regex_no_match);
+    g_test_add_func("/interpolation/pipe-regex-empty-replacement",
+                    test_interp_pipe_regex_empty_replacement);
+    g_test_add_func("/interpolation/pipe-regex-with-property",
+                    test_interp_pipe_regex_with_property);
+    g_test_add_func("/interpolation/pipe-regex-strict-success",
+                    test_interp_pipe_regex_strict_success);
+    g_test_add_func("/interpolation/pipe-regex-strict-invalid",
+                    test_interp_pipe_regex_strict_invalid);
+    g_test_add_func("/interpolation/pipe-unknown-filter",
+                    test_interp_pipe_unknown_filter);
+    g_test_add_func("/interpolation/pipe-regex-brace-in-pattern",
+                    test_interp_pipe_regex_brace_in_pattern);
+    g_test_add_func("/interpolation/pipe-regex-simple-var",
+                    test_interp_pipe_regex_simple_var);
+    g_test_add_func("/interpolation/pipe-regex-escaped-quotes",
+                    test_interp_pipe_regex_escaped_quotes);
+    g_test_add_func("/interpolation/pipe-regex-invalid-nonstrict",
+                    test_interp_pipe_regex_invalid_nonstrict);
+    g_test_add_func("/interpolation/pipe-regex-missing-var",
+                    test_interp_pipe_regex_missing_var);
+    g_test_add_func("/interpolation/pipe-regex-empty-pattern",
+                    test_interp_pipe_regex_empty_pattern);
+    g_test_add_func("/interpolation/pipe-regex-replace-all",
+                    test_interp_pipe_regex_replace_all);
 
     return g_test_run();
 }

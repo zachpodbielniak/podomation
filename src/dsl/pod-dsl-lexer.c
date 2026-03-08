@@ -367,6 +367,11 @@ lexer_produce_token(PodDslLexer *self)
             lexer_advance(self);
             return pod_token_new(POD_TOKEN_BIND, "=>", tok_line, tok_column);
         }
+        if (!lexer_at_end(self) && lexer_current(self) == '~')
+        {
+            lexer_advance(self);
+            return pod_token_new(POD_TOKEN_OP_MATCH, "=~", tok_line, tok_column);
+        }
         return pod_token_new(POD_TOKEN_EQUALS, "=", tok_line, tok_column);
     case ';':
         lexer_advance(self);
@@ -406,6 +411,12 @@ lexer_produce_token(PodDslLexer *self)
     case '|':
         lexer_advance(self);
         return pod_token_new(POD_TOKEN_PIPE, "|", tok_line, tok_column);
+    case '*':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_STAR, "*", tok_line, tok_column);
+    case '?':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_QUESTION, "?", tok_line, tok_column);
     case '{':
         lexer_advance(self);
         return pod_token_new(POD_TOKEN_LBRACE, "{", tok_line, tok_column);
@@ -419,7 +430,12 @@ lexer_produce_token(PodDslLexer *self)
             lexer_advance(self);
             return pod_token_new(POD_TOKEN_OP_NEQ, "!=", tok_line, tok_column);
         }
-        return pod_token_new(POD_TOKEN_ERROR, "unexpected '!' (expected '!=')",
+        if (!lexer_at_end(self) && lexer_current(self) == '~')
+        {
+            lexer_advance(self);
+            return pod_token_new(POD_TOKEN_OP_NMATCH, "!~", tok_line, tok_column);
+        }
+        return pod_token_new(POD_TOKEN_ERROR, "unexpected '!' (expected '!=' or '!~')",
                              tok_line, tok_column);
     case '<':
         lexer_advance(self);
@@ -608,6 +624,70 @@ pod_dsl_lexer_get_column(PodDslLexer *self)
 {
     g_return_val_if_fail(POD_IS_DSL_LEXER(self), 0);
     return self->column;
+}
+
+/**
+ * pod_dsl_lexer_read_regex:
+ * @self: a #PodDslLexer
+ *
+ * Reads a regex literal from the current lexer position. The caller
+ * must have already consumed the opening '/' token. Characters are
+ * read verbatim until the closing '/' is found. Backslash escapes
+ * the next character (including '/').
+ *
+ * Any buffered peek token is discarded before reading, since this
+ * function reads raw characters outside the normal token stream.
+ *
+ * Returns: (transfer full) (nullable): the regex body without
+ *   delimiters, or %NULL if the regex is unterminated
+ */
+gchar *
+pod_dsl_lexer_read_regex(PodDslLexer *self)
+{
+    GString *body;
+
+    g_return_val_if_fail(POD_IS_DSL_LEXER(self), NULL);
+
+    /* Discard any buffered peek token — we are reading raw chars */
+    if (self->peeked)
+    {
+        pod_token_free(self->peeked);
+        self->peeked = NULL;
+    }
+
+    body = g_string_new(NULL);
+
+    while (!lexer_at_end(self))
+    {
+        gchar c = lexer_current(self);
+
+        if (c == '/')
+        {
+            /* Consume closing '/' */
+            lexer_advance(self);
+            return g_string_free(body, FALSE);
+        }
+
+        if (c == '\\' && !lexer_at_end(self))
+        {
+            /* Escape: include the backslash and the next char */
+            g_string_append_c(body, c);
+            lexer_advance(self);
+            if (!lexer_at_end(self))
+            {
+                g_string_append_c(body, lexer_current(self));
+                lexer_advance(self);
+            }
+            continue;
+        }
+
+        g_string_append_c(body, c);
+        lexer_advance(self);
+    }
+
+    /* Unterminated regex */
+    g_string_free(body, TRUE);
+    return NULL;
 }
 
 /**

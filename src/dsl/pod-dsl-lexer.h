@@ -52,6 +52,10 @@ G_DECLARE_FINAL_TYPE(PodDslLexer, pod_dsl_lexer, POD, DSL_LEXER, GObject)
  * @POD_TOKEN_OP_GT: '>' operator
  * @POD_TOKEN_OP_LTE: '<=' operator
  * @POD_TOKEN_OP_GTE: '>=' operator
+ * @POD_TOKEN_OP_MATCH: '=~' operator (regex match)
+ * @POD_TOKEN_OP_NMATCH: '!~' operator (negated regex match)
+ * @POD_TOKEN_STAR: '*' character (glob wildcard)
+ * @POD_TOKEN_QUESTION: '?' character (glob single-char wildcard)
  * @POD_TOKEN_ERROR: lexer error (message stored in value)
  *
  * Token types produced by the DSL lexer.
@@ -95,6 +99,10 @@ typedef enum {
     POD_TOKEN_KEYWORD_PARALLEL,
     POD_TOKEN_KEYWORD_CIRCUIT_BREAKER,
     POD_TOKEN_PIPE,
+    POD_TOKEN_OP_MATCH,
+    POD_TOKEN_OP_NMATCH,
+    POD_TOKEN_STAR,
+    POD_TOKEN_QUESTION,
     POD_TOKEN_ERROR
 } PodTokenType;
 
@@ -169,6 +177,21 @@ guint pod_dsl_lexer_get_line(PodDslLexer *self);
  * Returns: the current column number
  */
 guint pod_dsl_lexer_get_column(PodDslLexer *self);
+
+/**
+ * pod_dsl_lexer_read_regex:
+ * @self: a #PodDslLexer
+ *
+ * Reads a regex literal from the current position. The caller must
+ * have already consumed the opening '/' token. Characters are read
+ * verbatim until the closing '/' is found. Backslash escapes the
+ * next character (including '/') inside the pattern.
+ *
+ * Returns: (transfer full) (nullable): the regex body (without
+ *   delimiters) as a newly-allocated string, or %NULL on unterminated
+ *   regex
+ */
+gchar *pod_dsl_lexer_read_regex(PodDslLexer *self);
 
 /**
  * pod_token_free:
