@@ -41,17 +41,167 @@ tests/        - Unit tests (GLib test framework)
 deps/         - Bundled libraries (yaml-glib, crispy, mcp-glib, ai-glib)
 ```
 
-## DSL Syntax (Current)
+## DSL Syntax — Complete Reference
+
+**RULE #1: Always verify examples against `data/examples/*.yaml`. Never write DSL from memory alone.**
+
+### Core Constructs
 
 ```
-pod name = module->constructor(args);
-name->event => handler->function(args);
+/* Pod declaration */
+pod name = module_name->new(arg1, arg2);
+
+/* Binding */
+name->event_name => handler->function(args);
+
+/* Result capture */
 res result := name->event => handler->function(args);
-handler1->func(args) | handler2->func("{pipe->field}");
-if result->prop == "value" { ... } else { ... }
+
+/* Persistent result (survives across events) */
+res persist result := name->event => handler->function(args);
+
+/* Pipe chain */
+name->event => handler1->func(args) | handler2->func("{pipe->field}");
+
+/* Where clause guard */
+name->event where result->field == "value" => handler->func(args);
+
+/* Conditional */
+if result->field == "value" {
+    name->event => handler->func(args);
+} else {
+    name->event => handler->func(args);
+}
+
+/* Retry with circuit breaker */
+name->event => retry(3, backoff: "exponential") {
+    res r := handler->func(args) circuit_breaker(threshold: 5, reset: "1m");
+} on_failure => log->write_error("failed: {error}");
+
+/* Parallel block */
+name->event => parallel {
+    res a := handler1->func(args);
+    res b := handler2->func(args);
+};
 ```
 
-**Important:** The DSL uses `->` for member access and `=>` for binding. Module names are snake_case (e.g., `timer_event`, `http_event`, `public_ip_event`).
+### Operators
+
+| Operator | Use | Example |
+|----------|-----|---------|
+| `->` | Member access / method call | `timer_event->new(1000)` |
+| `=>` | Event binding | `tick->on_tick => log->write_info("hi")` |
+| `=` | Pod declaration only | `pod t = timer_event->new(1000);` |
+| `:=` | Result capture | `res r := source->event => handler->func();` |
+| `\|` | Pipe to next handler | `handler1->func() \| handler2->func("{pipe->field}")` |
+| `==`, `!=` | String equality guard | `where r->status_code == "200"` |
+| `<`, `>`, `<=`, `>=` | Numeric/string comparison | `where r->count > "5"` |
+| `=~` | Regex match (PCRE) guard | `where event->path =~ "^/api/v[0-9]+"` |
+| `!~` | Negated regex match guard | `where event->user_agent !~ "(?i)bot"` |
+
+### Interpolation
+
+```
+"{result->field}"                     /* property access on a result */
+"{result->field[key]}"                /* nested dict key lookup */
+"{pipe->field}"                       /* current pipe stage value */
+"{pipe[N]->field}"                    /* Nth pipe stage (0-based) */
+"{pipe[-1]->field}"                   /* last pipe stage */
+"${ENV_VAR}"                          /* environment variable */
+"{field|regex(\"pat\",\"rep\")}"      /* inline regex substitution */
+"{field|regex(\"pat\")}"              /* inline regex extraction (first match) */
+```
+
+### Regex Operators (=~ and !~)
+
+Uses GLib GRegex (PCRE). Supports inline flags: `(?i)` case-insensitive, `(?m)` multiline, etc.
+
+After a `=~` match, capture groups populate `rematch->` scope:
+
+```
+{rematch->0}          /* full match */
+{rematch->1}          /* first capture group */
+{rematch->name}       /* named group via (?P<name>...) */
+{rematch->count}      /* number of groups */
+{rematch->matched}    /* "true" or "false" */
+{rematch[-1]->value}  /* last group (negative indexing) */
+```
+
+The scope is cleared before every new condition evaluation — no stale leaks.
+
+Example:
+```
+syslog->on_entry
+    where event->message =~ "(?P<action>Accepted|Failed) .* for (?P<user>\\w+)"
+    => log->write_info("{rematch->action} for {rematch->user}");
+```
+
+### Event Name Patterns
+
+```
+name->on_*               /* glob: matches on_tick, on_message, ... */
+name->on_t?ck            /* glob: single wildcard char */
+name->/on_(get|post)/    /* regex: enclosed in /.../ delimiters */
+```
+
+### Module Names (must match get_name() exactly)
+
+**Sources:** `timer_event`, `cron_event`, `inotify_event`, `dbus_event`, `journal_event`,
+`public_ip_event`, `exec_pipe`, `cert_monitor`, `dns_monitor`, `healthcheck`, `engine_event`
+
+**Handlers:** `log`, `print`, `email`, `network`, `webhook`, `metrics`, `state_store`,
+`rate_limiter`, `system`, `transform`, `regex`
+
+**Combined (source+handler):** `http_event`, `chat_event`, `socket_event`, `container_event`,
+`process_event`, `aggregate`, `dlq`, `event_store`, `gotify`, `homeassistant`, `gpio`,
+`db_postgres`, `db_sqlite`, `mq_fifo`, `mq_mqtt`, `mq_mqueue`, `ai_chat`, `ai_claude_code`,
+`ai_opencode`
+
+### Regex Handler Module
+
+```
+res m := source->event => regex->match("pattern");
+/* returns: matched, match, groups[], count */
+
+res r := source->event => regex->replace("pattern", "replacement");
+/* returns: value, count */
+
+res s := source->event => regex->split("delimiter_pattern");
+/* returns: parts[], count */
+
+res f := source->event => regex->find_all("pattern");
+/* returns: matches[], count */
+
+res n := source->event => regex->extract_named("(?P<key>...)...");
+/* returns: matched, plus one field per named group */
+```
+
+### Log Module parse Handler
+
+```
+res parsed := source->event => log->parse("(?P<field>...)...");
+if parsed->matched == "true" {
+    source->event => log->write_info("field={parsed->field}");
+}
+```
+
+### Key Rules — Never Break These
+
+- **All identifiers are lowercase snake_case.** Never PascalCase, never dot notation.
+- **`->` for member access, `=>` for binding.** They are not interchangeable.
+- **`=` is pod declaration only** — not used for comparison.
+- **Always read `data/examples/*.yaml`** before writing DSL. The files are tested and correct.
+
+### Common Mistakes to Avoid
+
+| Wrong | Correct |
+|-------|---------|
+| `TimerEvent.New(1000)` | `timer_event->new(1000)` |
+| `pod "name":` | `pod name = module->new(...);` |
+| `Log.WriteInfo(...)` | `log->write_info(...)` |
+| `name->event -> handler->func()` | `name->event => handler->func()` |
+| `result.field` | `result->field` |
+| `timer->new(1000)` | `timer_event->new(1000)` |
 
 ## Testing
 
@@ -114,10 +264,7 @@ When adding a new virtual method, consume one padding slot and update this table
 
 ## Writing DSL Examples
 
-**CRITICAL: Always verify DSL syntax against `data/examples/*.yaml` files.** Never write DSL from memory. The example files are tested and correct. Common mistakes to avoid:
-- Using PascalCase (wrong: `TimerEvent.New()`) instead of lowercase (`timer_event->new()`)
-- Using `.` instead of `->` for member access
-- Inventing syntax that doesn't exist (e.g., `pod "name":` blocks)
+**CRITICAL: Always verify DSL syntax against `data/examples/*.yaml` files before writing or describing any DSL.** The example files are tested and correct. The DSL Syntax section above is the authoritative reference — do not invent syntax not listed there.
 
 ## Git Commits
 
