@@ -29,6 +29,7 @@
 #include "dsl/pod-dsl-parser.h"
 #include "pod-interpolation.h"
 #include "pod-circuit-breaker.h"
+#include "pod-tracer.h"
 
 /**
  * SECTION:pod-engine
@@ -93,6 +94,9 @@ struct _PodEngine
 
     /* Error recovery */
     GHashTable       *recovery_timers;   /* PodPod* -> guint (GSource ID) */
+
+    /* Pipeline tracer (nullable — owned reference) */
+    PodTracer        *tracer;
 };
 
 G_DEFINE_FINAL_TYPE(PodEngine, pod_engine, G_TYPE_OBJECT)
@@ -975,6 +979,7 @@ static gboolean
 dispatch_binding(PodEngine   *self,
                  PodBinding  *binding,
                  const gchar *event_name,
+                 const gchar *pod_name,
                  GVariant    *event_data,
                  GHashTable  *result_scope)
 {
@@ -982,10 +987,28 @@ dispatch_binding(PodEngine   *self,
     GVariant    *params;
     const gchar *result_name;
     gboolean     ok;
+    gboolean     should_trace;
 
     /* Match on event name (supports exact, glob, and regex patterns) */
     if (!event_name_matches(pod_binding_get_event_name(binding), event_name))
         return TRUE;
+
+    /* Determine whether to trace this binding.
+     * Trace if: global tracer is active at NORMAL+ level, OR the
+     * per-binding trace flag is set (even when global level is NONE). */
+    should_trace = (self->tracer != NULL) &&
+                   (pod_tracer_get_level(self->tracer) >= POD_TRACE_LEVEL_NORMAL ||
+                    pod_binding_get_trace(binding));
+
+    if (should_trace)
+    {
+        pod_tracer_trace_bind_match(
+            self->tracer,
+            pod_name,
+            event_name,
+            pod_binding_get_handler_module_name(binding),
+            pod_binding_get_handler_func_name(binding));
+    }
 
     /* Evaluate guard condition (where clause) if present */
     {
@@ -998,6 +1021,15 @@ dispatch_binding(PodEngine   *self,
             if (!evaluate_condition(guard, result_scope))
             {
                 self->stats->guards_filtered++;
+                if (should_trace)
+                {
+                    pod_tracer_trace_bind_skip(
+                        self->tracer,
+                        pod_name, event_name,
+                        pod_binding_get_handler_module_name(binding),
+                        pod_binding_get_handler_func_name(binding),
+                        "guard");
+                }
                 return TRUE;  /* guard rejected — skip binding */
             }
         }
@@ -1013,6 +1045,15 @@ dispatch_binding(PodEngine   *self,
             self->stats->circuit_breaker_rejections++;
             g_debug("pod-engine: circuit breaker OPEN for event '%s', "
                     "skipping handler", event_name);
+            if (should_trace)
+            {
+                pod_tracer_trace_bind_skip(
+                    self->tracer,
+                    pod_name, event_name,
+                    pod_binding_get_handler_module_name(binding),
+                    pod_binding_get_handler_func_name(binding),
+                    "circuit-breaker");
+            }
             return TRUE;
         }
     }
@@ -1100,15 +1141,57 @@ dispatch_binding(PodEngine   *self,
 
     result_name = pod_binding_get_result_name(binding);
 
-    ok = dispatch_binding_with_timeout(
-        self,
-        POD_EVENT_HANDLER(handler),
-        pod_binding_get_handler_func_name(binding),
-        event_name,
-        event_data,
-        params,
-        result_name,
-        result_scope);
+    /* Emit EXEC trace before handler call */
+    if (should_trace)
+    {
+        /* Dump scope before exec if at SCOPE_DUMP level */
+        if (pod_tracer_get_level(self->tracer) >= POD_TRACE_LEVEL_SCOPE_DUMP)
+            pod_tracer_trace_scope(self->tracer, pod_name, result_scope);
+
+        pod_tracer_trace_exec(
+            self->tracer,
+            pod_name,
+            pod_module_get_name(handler),
+            pod_binding_get_handler_func_name(binding),
+            params);
+    }
+
+    {
+        gint64 exec_start_us;
+        gint64 exec_duration_us;
+
+        exec_start_us = g_get_monotonic_time();
+
+        ok = dispatch_binding_with_timeout(
+            self,
+            POD_EVENT_HANDLER(handler),
+            pod_binding_get_handler_func_name(binding),
+            event_name,
+            event_data,
+            params,
+            result_name,
+            result_scope);
+
+        exec_duration_us = g_get_monotonic_time() - exec_start_us;
+
+        /* Emit DONE trace after handler call */
+        if (should_trace)
+        {
+            GVariant *trace_result = NULL;
+
+            if (result_name != NULL)
+                trace_result = g_hash_table_lookup(result_scope, result_name);
+
+            pod_tracer_trace_done(
+                self->tracer,
+                pod_name,
+                pod_module_get_name(handler),
+                pod_binding_get_handler_func_name(binding),
+                ok,
+                exec_duration_us,
+                trace_result);
+        }
+    }
 
     /* Record circuit breaker outcome */
     {
@@ -1459,7 +1542,9 @@ dispatch_statements(PodEngine      *self,
                     start_us = g_get_monotonic_time();
                     ok = dispatch_binding(self,
                                           POD_BINDING(dsl_b->rt_binding),
-                                          event_name, event_data,
+                                          event_name,
+                                          dsl_b->pod_name,
+                                          event_data,
                                           result_scope);
                     duration_us = g_get_monotonic_time() - start_us;
 
@@ -1595,7 +1680,9 @@ dispatch_statements(PodEngine      *self,
                         dispatch_binding(
                             self,
                             POD_BINDING(retry->on_failure->rt_binding),
-                            event_name, event_data, result_scope);
+                            event_name,
+                            retry->on_failure->pod_name,
+                            event_data, result_scope);
                     }
                 }
             }
@@ -1892,6 +1979,17 @@ on_event_fired_cb(PodEventSource *source,
 
     self->stats->events_dispatched++;
 
+    /* Emit trace for this event if a tracer is attached */
+    if (self->tracer != NULL &&
+        pod_tracer_get_level(self->tracer) >= POD_TRACE_LEVEL_NORMAL)
+    {
+        const gchar *src_name;
+
+        src_name = pod_module_get_name(POD_MODULE(source));
+        pod_tracer_trace_event(self->tracer, src_name, event_name,
+                               event_data);
+    }
+
     /* Record event to event store if enabled */
     if (self->event_store_fp != NULL)
     {
@@ -2048,7 +2146,7 @@ on_event_fired_cb(PodEventSource *source,
                 start_us = g_get_monotonic_time();
 
                 ok = dispatch_binding(self, binding, event_name,
-                                      event_data, result_scope);
+                                      pod_name, event_data, result_scope);
 
                 /* Emit handler signals and track health */
                 if (event_name_matches(pod_binding_get_event_name(binding),
@@ -2075,7 +2173,7 @@ on_event_fired_cb(PodEventSource *source,
                             self->config->pod_failure_threshold);
                     }
 
-                    /* Emit trace if tracing is enabled */
+                    /* Emit trace signal (legacy) */
                     if (self->config->tracing_enabled)
                     {
                         g_autofree gchar *trace = g_strdup_printf(
@@ -2304,6 +2402,8 @@ pod_engine_dispose(GObject *object)
     }
     g_clear_pointer(&self->recovery_timers, g_hash_table_unref);
 
+    g_clear_object(&self->tracer);
+
     G_OBJECT_CLASS(pod_engine_parent_class)->dispose(object);
 }
 
@@ -2512,6 +2612,7 @@ pod_engine_init(PodEngine *self)
     self->app_context         = NULL;
     self->recovery_timers     = g_hash_table_new(g_direct_hash,
                                                   g_direct_equal);
+    self->tracer              = NULL;
 }
 
 /* --- Public API --- */
@@ -2520,6 +2621,26 @@ PodEngine *
 pod_engine_new(void)
 {
     return g_object_new(POD_TYPE_ENGINE, NULL);
+}
+
+/* --- Tracing --- */
+
+void
+pod_engine_set_tracer(PodEngine *self,
+                      PodTracer *tracer)
+{
+    g_return_if_fail(POD_IS_ENGINE(self));
+
+    g_clear_object(&self->tracer);
+    if (tracer != NULL)
+        self->tracer = g_object_ref(tracer);
+}
+
+PodTracer *
+pod_engine_get_tracer(PodEngine *self)
+{
+    g_return_val_if_fail(POD_IS_ENGINE(self), NULL);
+    return self->tracer;
 }
 
 /* --- Configuration --- */

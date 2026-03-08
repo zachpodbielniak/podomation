@@ -80,6 +80,9 @@ pod_config_dispose(GObject *object)
 	g_clear_pointer(&self->metrics_bind_address, g_free);
 	g_clear_pointer(&self->admin_socket_path, g_free);
 	g_clear_pointer(&self->secrets_provider, g_free);
+	g_clear_pointer(&self->trace_level, g_free);
+	g_clear_pointer(&self->trace_format, g_free);
+	g_clear_pointer(&self->trace_filter, g_free);
 	g_clear_pointer(&self->state_persistence_path, g_free);
 	g_clear_pointer(&self->global_vars, g_hash_table_unref);
 	g_clear_pointer(&self->pod_vars, g_hash_table_unref);
@@ -322,6 +325,11 @@ pod_config_set_defaults(PodConfig *self)
 	self->secrets_enabled        = FALSE;
 	self->secrets_provider       = g_strdup("env");
 	self->tracing_enabled        = FALSE;
+	self->trace_level            = g_strdup("normal");
+	self->trace_format           = g_strdup("pretty");
+	self->trace_filter           = NULL;
+	self->trace_redact           = TRUE;
+	self->trace_max_payload      = 4096;
 	self->state_persistence_enabled    = FALSE;
 	self->state_persistence_path       = g_strdup("/var/lib/podomation/state.json");
 	self->pod_failure_threshold         = 5;
@@ -1465,6 +1473,20 @@ pod_config_populate_from_root(PodConfig    *self,
 		/* tracing sub-section */
 		pod_config_read_module_bool(engine_map, "tracing_enabled",
 		                            &self->tracing_enabled);
+		pod_config_read_module_string(engine_map, "trace_level",
+		                              &self->trace_level);
+		pod_config_read_module_string(engine_map, "trace_format",
+		                              &self->trace_format);
+		pod_config_read_module_string(engine_map, "trace_filter",
+		                              &self->trace_filter);
+		pod_config_read_module_bool(engine_map, "trace_redact",
+		                            &self->trace_redact);
+		{
+			guint max_payload_uint = (guint)self->trace_max_payload;
+			pod_config_read_module_uint(engine_map, "trace_max_payload",
+			                            &max_payload_uint);
+			self->trace_max_payload = (gsize)max_payload_uint;
+		}
 
 		/* state_persistence sub-section */
 		{

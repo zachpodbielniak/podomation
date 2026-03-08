@@ -54,6 +54,7 @@
 #include "core/pod-structured-log.h"
 #include "core/pod-metrics-server.h"
 #include "core/pod-admin-server.h"
+#include "core/pod-tracer.h"
 
 /* secrets/ */
 #include "secrets/pod-secret-provider.h"

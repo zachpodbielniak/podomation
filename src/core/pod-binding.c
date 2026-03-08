@@ -38,6 +38,7 @@ struct _PodBinding
     PodModule       *handler;         /* weak ref to handler module instance */
     PodDslCondition *guard;           /* NULL if no where clause */
     gboolean         persistent;      /* TRUE if binding is persistent */
+    gboolean         trace;           /* TRUE = force per-binding tracing */
     GPtrArray       *pipe_stages;    /* GPtrArray of PodBinding* (nullable) */
 };
 
@@ -104,6 +105,7 @@ pod_binding_init(PodBinding *self)
     self->handler             = NULL;
     self->guard               = NULL;
     self->persistent          = FALSE;
+    self->trace               = FALSE;
     self->pipe_stages         = NULL;
 }
 
@@ -250,6 +252,21 @@ pod_binding_get_persistent(PodBinding *self)
 {
     g_return_val_if_fail(POD_IS_BINDING(self), FALSE);
     return self->persistent;
+}
+
+void
+pod_binding_set_trace(PodBinding *self,
+                      gboolean    trace)
+{
+    g_return_if_fail(POD_IS_BINDING(self));
+    self->trace = trace;
+}
+
+gboolean
+pod_binding_get_trace(PodBinding *self)
+{
+    g_return_val_if_fail(POD_IS_BINDING(self), FALSE);
+    return self->trace;
 }
 
 void

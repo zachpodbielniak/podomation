@@ -258,6 +258,32 @@ void pod_engine_set_context(PodEngine *self,
  */
 GVariant *pod_engine_get_context(PodEngine *self);
 
+/* --- Tracing --- */
+
+/**
+ * pod_engine_set_tracer:
+ * @self: a #PodEngine
+ * @tracer: (nullable) (transfer none): a #PodTracer to attach, or %NULL
+ *   to detach the current tracer
+ *
+ * Attaches @tracer to the engine.  When attached, the engine calls the
+ * tracer's entry points at each stage of event dispatch.  The engine
+ * takes a strong reference on @tracer.
+ *
+ * Call with %NULL to disable tracing without destroying the tracer.
+ */
+void pod_engine_set_tracer(PodEngine *self,
+                           PodTracer *tracer);
+
+/**
+ * pod_engine_get_tracer:
+ * @self: a #PodEngine
+ *
+ * Returns: (transfer none) (nullable): the currently attached #PodTracer,
+ *   or %NULL if none is set
+ */
+PodTracer *pod_engine_get_tracer(PodEngine *self);
+
 /* --- State persistence --- */
 
 /**

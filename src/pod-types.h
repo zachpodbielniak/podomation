@@ -75,6 +75,9 @@ typedef struct _PodMetricsServer  PodMetricsServer;
 typedef struct _PodAdminServer  PodAdminServer;
 /* PodAdminServer is final */
 
+typedef struct _PodTracer  PodTracer;
+/* PodTracer is final */
+
 /* dsl/ */
 typedef struct _PodDslParser  PodDslParser;
 /* PodDslParser is final */

@@ -82,6 +82,11 @@ struct _PodConfig
 
 	/* Execution tracing */
 	gboolean          tracing_enabled;          /* emit trace signals on dispatch (default: FALSE) */
+	gchar            *trace_level;              /* "none","normal","verbose","scope-dump" (default: "normal") */
+	gchar            *trace_format;             /* "pretty","json","compact" (default: "pretty") */
+	gchar            *trace_filter;             /* source:event glob filter (default: NULL = all) */
+	gboolean          trace_redact;             /* redact sensitive values (default: TRUE) */
+	gsize             trace_max_payload;        /* max variant print bytes (default: 4096) */
 
 	/* State persistence */
 	gboolean          state_persistence_enabled;    /* save/restore pod state (default: FALSE) */

@@ -55,7 +55,8 @@ typedef enum {
     SUBCMD_LIST_MODULES,
     SUBCMD_HELP_MODULE,
     SUBCMD_ADMIN,
-    SUBCMD_REPLAY
+    SUBCMD_REPLAY,
+    SUBCMD_SIMULATE
 } SubCommand;
 
 /* global engine pointer for signal handler */
@@ -75,6 +76,13 @@ static gchar    *opt_admin_socket  = NULL;
 static gchar    *opt_replay_from  = NULL;
 static gchar    *opt_replay_to    = NULL;
 static gchar    *opt_replay_file  = NULL;
+/* tracing options */
+static gboolean  opt_trace             = FALSE;
+static gchar    *opt_trace_level       = NULL;
+static gchar    *opt_trace_format      = NULL;
+static gchar    *opt_trace_filter      = NULL;
+static gint      opt_trace_max_payload = 0;
+static gboolean  opt_no_redact         = FALSE;
 
 static GOptionEntry entries[] =
 {
@@ -132,6 +140,31 @@ static GOptionEntry entries[] =
         "store", 0, 0, G_OPTION_ARG_FILENAME, &opt_replay_file,
         "Path to JSONL event store file (overrides config)", "PATH"
     },
+    /* tracing options */
+    {
+        "trace", 0, 0, G_OPTION_ARG_NONE, &opt_trace,
+        "Enable pipeline tracing to stderr", NULL
+    },
+    {
+        "trace-level", 0, 0, G_OPTION_ARG_STRING, &opt_trace_level,
+        "Trace verbosity: none, normal, verbose, scope-dump", "LEVEL"
+    },
+    {
+        "trace-format", 0, 0, G_OPTION_ARG_STRING, &opt_trace_format,
+        "Trace output format: pretty, json, compact", "FORMAT"
+    },
+    {
+        "trace-filter", 0, 0, G_OPTION_ARG_STRING, &opt_trace_filter,
+        "Trace only matching events (source:event glob, e.g. timer:*)", "PATTERN"
+    },
+    {
+        "trace-max-payload", 0, 0, G_OPTION_ARG_INT, &opt_trace_max_payload,
+        "Max GVariant payload bytes in trace output (0=unlimited)", "BYTES"
+    },
+    {
+        "no-redact", 0, 0, G_OPTION_ARG_NONE, &opt_no_redact,
+        "Disable redaction of sensitive field values in trace output", NULL
+    },
     { NULL }
 };
 
@@ -178,6 +211,8 @@ parse_subcommand(const gchar *name)
         return SUBCMD_ADMIN;
     if (strcmp(name, "replay") == 0)
         return SUBCMD_REPLAY;
+    if (strcmp(name, "simulate") == 0)
+        return SUBCMD_SIMULATE;
     return -1;
 }
 
@@ -274,6 +309,76 @@ do_load_config(PodEngine  *engine,
  *
  * Returns: exit code (0 on success)
  */
+/*
+ * apply_tracer:
+ * @engine: the #PodEngine to attach a tracer to
+ *
+ * Creates and configures a #PodTracer based on CLI flags and config,
+ * then attaches it to @engine. Called by cmd_run() and cmd_simulate().
+ *
+ * Precedence: CLI flags override config file values.
+ */
+static void
+apply_tracer(PodEngine *engine)
+{
+    PodConfig   *cfg;
+    gboolean     want_trace;
+    PodTracer   *tracer;
+    PodTraceLevel level;
+    PodTraceFormat fmt;
+
+    cfg = pod_engine_get_config(engine);
+
+    /* --trace flag OR config tracing_enabled OR explicit --trace-level */
+    want_trace = opt_trace || cfg->tracing_enabled || (opt_trace_level != NULL);
+
+    if (!want_trace)
+        return;
+
+    tracer = pod_tracer_new();
+
+    /* level: CLI > config > default (normal) */
+    if (opt_trace_level != NULL)
+        level = pod_tracer_level_from_string(opt_trace_level);
+    else if (cfg->trace_level != NULL)
+        level = pod_tracer_level_from_string(cfg->trace_level);
+    else
+        level = POD_TRACE_LEVEL_NORMAL;
+
+    pod_tracer_set_level(tracer, level);
+
+    /* format: CLI > config > default (pretty) */
+    if (opt_trace_format != NULL)
+        fmt = pod_tracer_format_from_string(opt_trace_format);
+    else if (cfg->trace_format != NULL)
+        fmt = pod_tracer_format_from_string(cfg->trace_format);
+    else
+        fmt = POD_TRACE_FORMAT_PRETTY;
+
+    pod_tracer_set_format(tracer, fmt);
+
+    /* filter: CLI > config */
+    if (opt_trace_filter != NULL)
+        pod_tracer_set_filter(tracer, opt_trace_filter);
+    else if (cfg->trace_filter != NULL)
+        pod_tracer_set_filter(tracer, cfg->trace_filter);
+
+    /* redaction: --no-redact overrides config (default on) */
+    if (opt_no_redact)
+        pod_tracer_set_redact(tracer, FALSE);
+    else
+        pod_tracer_set_redact(tracer, cfg->trace_redact);
+
+    /* max payload: CLI > config */
+    if (opt_trace_max_payload > 0)
+        pod_tracer_set_max_payload(tracer, (gsize)opt_trace_max_payload);
+    else if (cfg->trace_max_payload > 0)
+        pod_tracer_set_max_payload(tracer, cfg->trace_max_payload);
+
+    pod_engine_set_tracer(engine, tracer);
+    g_object_unref(tracer);
+}
+
 static gint
 cmd_run(GError **error)
 {
@@ -297,6 +402,9 @@ cmd_run(GError **error)
         if (!pod_engine_parse_dsl(engine, dsl_text, error))
             return 1;
     }
+
+    /* attach tracer if requested */
+    apply_tracer(engine);
 
     /* install signal handlers for graceful shutdown */
     g_unix_signal_add(SIGINT, on_signal, NULL);
@@ -522,6 +630,119 @@ cmd_help_module(gint     argc,
 }
 
 /*
+ * cmd_simulate:
+ * @error: return location for a #GError
+ *
+ * Implements the "simulate" subcommand: loads config and DSL, attaches
+ * a VERBOSE tracer to stderr, prints the resolved binding topology, and
+ * exits without starting the engine.  Useful for dry-run verification.
+ *
+ * Returns: exit code (0 on success)
+ */
+static gint
+cmd_simulate(GError **error)
+{
+    g_autoptr(PodEngine) engine = NULL;
+    g_autoptr(PodTracer) tracer = NULL;
+    PodConfig   *cfg;
+    const gchar *dsl_text;
+    GPtrArray   *pods;
+    GPtrArray   *bindings;
+    guint        i;
+    guint        j;
+    PodTraceLevel level;
+    PodTraceFormat fmt;
+
+    engine = pod_engine_new();
+
+    if (!do_load_config(engine, error))
+        return 1;
+
+    if (!pod_engine_load_modules(engine, error))
+        return 1;
+
+    cfg = pod_engine_get_config(engine);
+    dsl_text = pod_config_get_pods_dsl(cfg);
+
+    if (dsl_text != NULL && *dsl_text != '\0')
+    {
+        if (!pod_engine_parse_dsl(engine, dsl_text, error))
+            return 1;
+    }
+
+    /* Attach a verbose tracer so any dry-run event firing is logged */
+    tracer = pod_tracer_new();
+
+    level = (opt_trace_level != NULL)
+                ? pod_tracer_level_from_string(opt_trace_level)
+                : POD_TRACE_LEVEL_VERBOSE;
+    pod_tracer_set_level(tracer, level);
+
+    fmt = (opt_trace_format != NULL)
+              ? pod_tracer_format_from_string(opt_trace_format)
+              : POD_TRACE_FORMAT_PRETTY;
+    pod_tracer_set_format(tracer, fmt);
+
+    if (opt_trace_filter != NULL)
+        pod_tracer_set_filter(tracer, opt_trace_filter);
+
+    pod_tracer_set_redact(tracer, !opt_no_redact);
+
+    if (opt_trace_max_payload > 0)
+        pod_tracer_set_max_payload(tracer, (gsize)opt_trace_max_payload);
+
+    pod_engine_set_tracer(engine, tracer);
+
+    /* Print resolved binding topology */
+    g_print("Simulate: binding topology\n");
+    g_print("%-24s %-24s %-24s %s\n",
+            "POD", "EVENT", "HANDLER MODULE", "FUNCTION");
+    g_print("%-24s %-24s %-24s %s\n",
+            "---", "-----", "--------------", "--------");
+
+    pods = pod_engine_get_pods(engine);
+    for (i = 0; i < pods->len; i++)
+    {
+        PodPod      *pod;
+        const gchar *pod_name;
+
+        pod      = POD_POD(g_ptr_array_index(pods, i));
+        pod_name = pod_pod_get_name(pod);
+        bindings = pod_pod_get_bindings(pod);
+
+        for (j = 0; j < bindings->len; j++)
+        {
+            PodBinding  *binding;
+            const gchar *evt;
+            const gchar *hmod;
+            const gchar *hfunc;
+            const gchar *guard_marker;
+            const gchar *persist_marker;
+            const gchar *trace_marker;
+
+            binding = POD_BINDING(g_ptr_array_index(bindings, j));
+            evt     = pod_binding_get_event_name(binding);
+            hmod    = pod_binding_get_handler_module_name(binding);
+            hfunc   = pod_binding_get_handler_func_name(binding);
+
+            guard_marker   = (pod_binding_get_guard(binding)      != NULL) ? " [where]"   : "";
+            persist_marker = (pod_binding_get_persistent(binding)) ? " [persist]" : "";
+            trace_marker   = (pod_binding_get_trace(binding))      ? " [trace]"   : "";
+
+            g_print("%-24s %-24s %-24s %s%s%s%s\n",
+                    pod_name ? pod_name : "(unnamed)",
+                    evt      ? evt      : "(any)",
+                    hmod     ? hmod     : "(none)",
+                    hfunc    ? hfunc    : "(none)",
+                    guard_marker, persist_marker, trace_marker);
+        }
+    }
+
+    g_print("\nConfiguration is valid. Engine NOT started.\n");
+    return 0;
+}
+
+/*
  * cmd_admin:
  * @argc: remaining argument count (after GOption parsing)
  * @argv: remaining argument vector
@@ -560,12 +781,20 @@ cmd_admin(gint     argc,
         g_printerr("Usage: podomation admin <command>\n"
                     "\n"
                     "Commands:\n"
-                    "  status   Show engine state and uptime\n"
-                    "  stats    Show engine statistics\n"
-                    "  reload   Trigger configuration reload\n"
-                    "  stop     Trigger graceful shutdown\n"
-                    "  pods     List pod names\n"
-                    "  reset    Reset statistics counters\n");
+                    "  status            Show engine state and uptime\n"
+                    "  stats             Show engine statistics\n"
+                    "  reload            Trigger configuration reload\n"
+                    "  stop              Trigger graceful shutdown\n"
+                    "  pods              List pod names\n"
+                    "  reset             Reset statistics counters\n"
+                    "\n"
+                    "Trace commands:\n"
+                    "  trace-enable      Enable pipeline tracing\n"
+                    "  trace-disable     Disable pipeline tracing\n"
+                    "  trace-status      Show current trace configuration\n"
+                    "  trace-level       Set trace level (normal/verbose/scope-dump)\n"
+                    "  trace-format      Set trace format (pretty/json/compact)\n"
+                    "  trace-filter      Set event filter glob (e.g. timer:*)\n");
         return 1;
     }
 
@@ -584,6 +813,18 @@ cmd_admin(gint     argc,
         rpc_method = "pods.list";
     else if (strcmp(method_arg, "reset") == 0)
         rpc_method = "stats.reset";
+    else if (strcmp(method_arg, "trace-enable") == 0)
+        rpc_method = "trace.enable";
+    else if (strcmp(method_arg, "trace-disable") == 0)
+        rpc_method = "trace.disable";
+    else if (strcmp(method_arg, "trace-status") == 0)
+        rpc_method = "trace.status";
+    else if (strcmp(method_arg, "trace-level") == 0)
+        rpc_method = "trace.set_level";
+    else if (strcmp(method_arg, "trace-format") == 0)
+        rpc_method = "trace.set_format";
+    else if (strcmp(method_arg, "trace-filter") == 0)
+        rpc_method = "trace.set_filter";
     else {
         g_printerr("Error: Unknown admin command '%s'.\n"
                     "Try 'podomation admin' for usage.\n",
@@ -615,10 +856,32 @@ cmd_admin(gint     argc,
     in  = g_io_stream_get_input_stream(G_IO_STREAM(conn));
     out = g_io_stream_get_output_stream(G_IO_STREAM(conn));
 
-    /* Build and send JSON-RPC 2.0 request */
-    request = g_strdup_printf(
-        "{\"jsonrpc\":\"2.0\",\"method\":\"%s\",\"id\":1}\n",
-        rpc_method);
+    /* Build and send JSON-RPC 2.0 request.
+     * Commands that require a value argument use argv[3]. */
+    if (strcmp(rpc_method, "trace.set_level") == 0  ||
+        strcmp(rpc_method, "trace.set_format") == 0 ||
+        strcmp(rpc_method, "trace.set_filter") == 0)
+    {
+        const gchar *value;
+
+        if (argc < 4)
+        {
+            g_printerr("Usage: podomation admin %s <value>\n", method_arg);
+            return 1;
+        }
+
+        value = argv[3];
+        request = g_strdup_printf(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"%s\","
+            "\"params\":{\"value\":\"%s\"},\"id\":1}\n",
+            rpc_method, value);
+    }
+    else
+    {
+        request = g_strdup_printf(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"%s\",\"id\":1}\n",
+            rpc_method);
+    }
 
     if (!g_output_stream_write_all(out, request, strlen(request),
                                    NULL, NULL, error))
@@ -785,6 +1048,7 @@ main(gint    argc,
         "Commands:\n"
         "  run             Start the automation engine (default)\n"
         "  validate        Validate config and DSL without starting\n"
+        "  simulate        Dry-run: show binding topology with verbose trace\n"
         "  list-modules    List available modules\n"
         "  help-module     Show detailed help for a specific module\n"
         "  admin           Send commands to a running engine\n"
@@ -813,6 +1077,10 @@ main(gint    argc,
         "  podomation --generate-config --modules gotify,homeassistant > config.yaml\n"
         "  podomation admin status\n"
         "  podomation admin stats\n"
+        "  podomation admin trace-enable\n"
+        "  podomation admin trace-level verbose\n"
+        "  podomation simulate --trace-format json\n"
+        "  podomation run --trace --trace-level verbose --trace-filter 'timer:*'\n"
         "  podomation replay --from 2026-01-01 --to 2026-01-02\n"
         "  podomation replay --store /path/to/events.jsonl\n");
 
@@ -976,6 +1244,9 @@ main(gint    argc,
     case SUBCMD_REPLAY:
         exit_code = cmd_replay(&error);
         break;
+    case SUBCMD_SIMULATE:
+        exit_code = cmd_simulate(&error);
+        break;
     default:
         g_assert_not_reached();
     }
@@ -992,6 +1263,9 @@ main(gint    argc,
     g_free(opt_replay_from);
     g_free(opt_replay_to);
     g_free(opt_replay_file);
+    g_free(opt_trace_level);
+    g_free(opt_trace_format);
+    g_free(opt_trace_filter);
 
     return exit_code;
 }

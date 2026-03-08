@@ -21,6 +21,7 @@
 #include "pod-enums.h"
 #include "config/pod-config.h"
 #include "pod-error.h"
+#include "pod-tracer.h"
 
 /**
  * SECTION:pod-admin-server
@@ -395,6 +396,232 @@ handle_stats_reset(PodAdminServer *self, const gchar *id_raw)
 }
 
 /* ------------------------------------------------------------------ */
+/* Internal: trace control handlers                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * ensure_tracer:
+ *
+ * Gets the current tracer from the engine, creating and attaching one
+ * if none exists yet.
+ *
+ * Returns: (transfer none): the engine's PodTracer (never NULL)
+ */
+static PodTracer *
+ensure_tracer(PodAdminServer *self)
+{
+    PodTracer *tracer;
+
+    tracer = pod_engine_get_tracer(self->engine);
+    if (tracer == NULL)
+    {
+        tracer = pod_tracer_new();
+        pod_engine_set_tracer(self->engine, tracer);
+        g_object_unref(tracer);
+        tracer = pod_engine_get_tracer(self->engine);
+    }
+
+    return tracer;
+}
+
+/*
+ * extract_json_string_param:
+ *
+ * Extracts a JSON string value for @key from the "params" object in
+ * the JSON-RPC request line.  Returns a newly allocated string or NULL.
+ */
+static gchar *
+extract_json_string_param(const gchar *line, const gchar *key)
+{
+    const gchar *params_start;
+    gchar        search_key[128];
+    const gchar *found;
+    const gchar *val_start;
+    const gchar *val_end;
+
+    if (line == NULL || key == NULL)
+        return NULL;
+
+    params_start = strstr(line, "\"params\"");
+    if (params_start == NULL)
+        return NULL;
+
+    g_snprintf(search_key, sizeof(search_key), "\"%s\"", key);
+    found = strstr(params_start, search_key);
+    if (found == NULL)
+        return NULL;
+
+    val_start = found + strlen(search_key);
+    while (*val_start == ' ' || *val_start == ':' || *val_start == ' ')
+        val_start++;
+
+    if (*val_start != '"')
+        return NULL;
+    val_start++;
+
+    val_end = strchr(val_start, '"');
+    if (val_end == NULL)
+        return NULL;
+
+    return g_strndup(val_start, val_end - val_start);
+}
+
+static gchar *
+handle_trace_enable(PodAdminServer *self, const gchar *id_raw,
+                    const gchar *line)
+{
+    PodTracer     *tracer;
+    gchar         *level_str;
+    gchar         *format_str;
+    gchar         *filter_str;
+    PodTraceLevel  level;
+    PodTraceFormat format;
+
+    tracer     = ensure_tracer(self);
+    level_str  = extract_json_string_param(line, "level");
+    format_str = extract_json_string_param(line, "format");
+    filter_str = extract_json_string_param(line, "filter");
+
+    level  = level_str  ? pod_tracer_level_from_string(level_str)   : POD_TRACE_LEVEL_NORMAL;
+    format = format_str ? pod_tracer_format_from_string(format_str) : pod_tracer_get_format(tracer);
+
+    if (level == POD_TRACE_LEVEL_NONE)
+        level = POD_TRACE_LEVEL_NORMAL;
+
+    pod_tracer_set_level(tracer, level);
+    pod_tracer_set_format(tracer, format);
+
+    if (filter_str != NULL)
+        pod_tracer_set_filter(tracer, filter_str);
+
+    g_free(level_str);
+    g_free(format_str);
+    g_free(filter_str);
+
+    return jsonrpc_success(id_raw, "{\"status\":\"tracing enabled\"}");
+}
+
+static gchar *
+handle_trace_disable(PodAdminServer *self, const gchar *id_raw)
+{
+    PodTracer *tracer;
+
+    tracer = pod_engine_get_tracer(self->engine);
+    if (tracer != NULL)
+        pod_tracer_set_level(tracer, POD_TRACE_LEVEL_NONE);
+
+    return jsonrpc_success(id_raw, "{\"status\":\"tracing disabled\"}");
+}
+
+static gchar *
+handle_trace_set_level(PodAdminServer *self, const gchar *id_raw,
+                       const gchar *line)
+{
+    PodTracer     *tracer;
+    gchar         *level_str;
+    PodTraceLevel  level;
+
+    tracer    = ensure_tracer(self);
+    level_str = extract_json_string_param(line, "level");
+    level     = pod_tracer_level_from_string(level_str);
+
+    pod_tracer_set_level(tracer, level);
+    g_free(level_str);
+
+    return jsonrpc_success(id_raw, "{\"status\":\"ok\"}");
+}
+
+static gchar *
+handle_trace_set_format(PodAdminServer *self, const gchar *id_raw,
+                        const gchar *line)
+{
+    PodTracer      *tracer;
+    gchar          *format_str;
+    PodTraceFormat  format;
+
+    tracer     = ensure_tracer(self);
+    format_str = extract_json_string_param(line, "format");
+    format     = pod_tracer_format_from_string(format_str);
+
+    pod_tracer_set_format(tracer, format);
+    g_free(format_str);
+
+    return jsonrpc_success(id_raw, "{\"status\":\"ok\"}");
+}
+
+static gchar *
+handle_trace_set_filter(PodAdminServer *self, const gchar *id_raw,
+                        const gchar *line)
+{
+    PodTracer   *tracer;
+    gchar       *filter;
+
+    tracer = ensure_tracer(self);
+    filter = extract_json_string_param(line, "filter");
+
+    pod_tracer_set_filter(tracer, filter);
+    g_free(filter);
+
+    return jsonrpc_success(id_raw, "{\"status\":\"ok\"}");
+}
+
+static gchar *
+handle_trace_status(PodAdminServer *self, const gchar *id_raw)
+{
+    PodTracer     *tracer;
+    const gchar   *level_str;
+    const gchar   *format_str;
+    const gchar   *filter;
+    GString       *result;
+
+    tracer = pod_engine_get_tracer(self->engine);
+
+    if (tracer == NULL)
+    {
+        return jsonrpc_success(id_raw,
+                               "{\"enabled\":false,\"level\":\"none\"}");
+    }
+
+    switch (pod_tracer_get_level(tracer))
+    {
+    case POD_TRACE_LEVEL_NONE:       level_str = "none";       break;
+    case POD_TRACE_LEVEL_NORMAL:     level_str = "normal";     break;
+    case POD_TRACE_LEVEL_VERBOSE:    level_str = "verbose";    break;
+    case POD_TRACE_LEVEL_SCOPE_DUMP: level_str = "scope-dump"; break;
+    default:                         level_str = "unknown";    break;
+    }
+
+    switch (pod_tracer_get_format(tracer))
+    {
+    case POD_TRACE_FORMAT_PRETTY:  format_str = "pretty";  break;
+    case POD_TRACE_FORMAT_JSON:    format_str = "json";    break;
+    case POD_TRACE_FORMAT_COMPACT: format_str = "compact"; break;
+    default:                       format_str = "pretty";  break;
+    }
+
+    filter = pod_tracer_get_filter(tracer);
+    result = g_string_new(NULL);
+
+    g_string_append_printf(result,
+                           "{\"enabled\":%s,\"level\":\"%s\","
+                           "\"format\":\"%s\",\"redact\":%s,"
+                           "\"filter\":\"%s\","
+                           "\"max_payload\":%" G_GSIZE_FORMAT "}",
+                           pod_tracer_get_level(tracer) > POD_TRACE_LEVEL_NONE
+                               ? "true" : "false",
+                           level_str,
+                           format_str,
+                           pod_tracer_get_redact(tracer) ? "true" : "false",
+                           filter ? filter : "",
+                           pod_tracer_get_max_payload(tracer));
+
+    {
+        g_autofree gchar *result_str = g_string_free(result, FALSE);
+        return jsonrpc_success(id_raw, result_str);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Internal: dispatch a single JSON-RPC request                        */
 /* ------------------------------------------------------------------ */
 
@@ -427,6 +654,18 @@ dispatch_request(PodAdminServer *self, const gchar *line)
         return handle_pods_list(self, id_raw);
     if (strcmp(method, "stats.reset") == 0)
         return handle_stats_reset(self, id_raw);
+    if (strcmp(method, "trace.enable") == 0)
+        return handle_trace_enable(self, id_raw, line);
+    if (strcmp(method, "trace.disable") == 0)
+        return handle_trace_disable(self, id_raw);
+    if (strcmp(method, "trace.set_level") == 0)
+        return handle_trace_set_level(self, id_raw, line);
+    if (strcmp(method, "trace.set_format") == 0)
+        return handle_trace_set_format(self, id_raw, line);
+    if (strcmp(method, "trace.set_filter") == 0)
+        return handle_trace_set_filter(self, id_raw, line);
+    if (strcmp(method, "trace.status") == 0)
+        return handle_trace_status(self, id_raw);
 
     return jsonrpc_error(id_raw, -32601, "Method not found");
 }

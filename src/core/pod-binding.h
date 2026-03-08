@@ -156,6 +156,26 @@ void pod_binding_set_persistent(PodBinding *self, gboolean persistent);
 gboolean pod_binding_get_persistent(PodBinding *self);
 
 /**
+ * pod_binding_set_trace:
+ * @self: a #PodBinding
+ * @trace: %TRUE to always trace this binding regardless of global level
+ *
+ * Marks a binding for unconditional per-binding tracing.  When set, the
+ * engine will trace this binding even if the global #PodTracer level is
+ * %POD_TRACE_LEVEL_NONE.  Useful for debugging a single binding without
+ * enabling global trace output.
+ */
+void pod_binding_set_trace(PodBinding *self, gboolean trace);
+
+/**
+ * pod_binding_get_trace:
+ * @self: a #PodBinding
+ *
+ * Returns: %TRUE if per-binding tracing is enabled for this binding
+ */
+gboolean pod_binding_get_trace(PodBinding *self);
+
+/**
  * pod_binding_set_pipe_stages:
  * @self: a #PodBinding
  * @stages: (nullable) (element-type PodBinding): array of pipe stage bindings
