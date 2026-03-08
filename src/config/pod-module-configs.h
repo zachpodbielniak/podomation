@@ -535,6 +535,73 @@ typedef struct _PodGotifyConfig {
 	gint64    default_priority;
 } PodGotifyConfig;
 
+/**
+ * PodRegexConfig:
+ * @enabled: whether the regex handler module is loaded
+ *
+ * Configuration for the regex handler module.
+ */
+typedef struct _PodRegexConfig {
+	gboolean enabled;
+} PodRegexConfig;
+
+/**
+ * PodGitLocalConfig:
+ * @enabled: whether the git_local module is loaded
+ * @poll_interval: debounce interval in milliseconds for coalescing
+ *   rapid filesystem change events (default 2000)
+ *
+ * Configuration for the local git repository monitor module.
+ */
+typedef struct _PodGitLocalConfig {
+	gboolean  enabled;
+	guint     poll_interval;
+} PodGitLocalConfig;
+
+/**
+ * PodGithubConfig:
+ * @enabled: whether the github module is loaded
+ * @api_url: GitHub API base URL (default "https://api.github.com")
+ * @webhook_secret: HMAC-SHA256 secret for webhook verification
+ * @access_token: personal access token or OAuth token
+ * @webhook_path: URL path for the webhook endpoint (default "/github")
+ * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
+ * @bind_address: interface to bind (default "0.0.0.0")
+ *
+ * Configuration for the GitHub webhook source and API handler module.
+ */
+typedef struct _PodGithubConfig {
+	gboolean  enabled;
+	gchar    *api_url;
+	gchar    *webhook_secret;
+	gchar    *access_token;
+	gchar    *webhook_path;
+	guint     listen_port;
+	gchar    *bind_address;
+} PodGithubConfig;
+
+/**
+ * PodGitlabConfig:
+ * @enabled: whether the gitlab module is loaded
+ * @api_url: GitLab instance URL (default "https://gitlab.com")
+ * @webhook_secret: X-Gitlab-Token value for webhook verification
+ * @access_token: personal or project access token
+ * @webhook_path: URL path for the webhook endpoint (default "/gitlab")
+ * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
+ * @bind_address: interface to bind (default "0.0.0.0")
+ *
+ * Configuration for the GitLab webhook source and API handler module.
+ */
+typedef struct _PodGitlabConfig {
+	gboolean  enabled;
+	gchar    *api_url;
+	gchar    *webhook_secret;
+	gchar    *access_token;
+	gchar    *webhook_path;
+	guint     listen_port;
+	gchar    *bind_address;
+} PodGitlabConfig;
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -589,6 +656,10 @@ typedef struct _PodModuleConfigs {
 	PodEventStoreConfig   event_store;
 	PodHomeassistantConfig homeassistant;
 	PodGotifyConfig       gotify;
+	PodRegexConfig        regex;
+	PodGitLocalConfig     git_local;
+	PodGithubConfig       github;
+	PodGitlabConfig       gitlab;
 } PodModuleConfigs;
 
 G_END_DECLS

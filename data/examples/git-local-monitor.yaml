@@ -1,0 +1,78 @@
+# git-local-monitor.yaml - Monitor a local git repository for changes
+#
+# Watches a local git repository's .git/ directory for commits, branch
+# switches, tag creation, index changes, and more using GFileMonitor.
+#
+# Demonstrates:
+#   - Basic repo monitoring with log output
+#   - Filtering commits by branch using where clause
+#   - Tag creation notification
+#   - Webhook trigger on push to main
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # ──────────────────────────────────────────────────────────────
+  # 1. Basic repo monitoring — log all commits and branch changes
+  # ──────────────────────────────────────────────────────────────
+
+  pod repo = git_local_event->new("/home/user/project");
+
+  # Log every new commit with short hash and message
+  repo->on_commit => log->write_info("commit {event->short_hash}: {event->message}");
+
+  # Log branch switches
+  repo->on_branch_change => log->write_info("branch: {event->old_branch} -> {event->new_branch}");
+
+  # ──────────────────────────────────────────────────────────────
+  # 2. Filter commits by branch using where clause
+  # ──────────────────────────────────────────────────────────────
+
+  # Only log commits on the main branch
+  repo->on_commit where event->branch == "main" => log->write_info("main commit by {event->author}: {event->message}");
+
+  # Log commits on feature branches (regex match)
+  repo->on_commit where event->branch =~ "^feature/" => log->write_info("feature branch commit: {event->branch} - {event->message}");
+
+  # ──────────────────────────────────────────────────────────────
+  # 3. Tag creation notification
+  # ──────────────────────────────────────────────────────────────
+
+  repo->on_tag => log->write_info("new tag: {event->tag_name} at {event->hash}");
+
+  # ──────────────────────────────────────────────────────────────
+  # 4. Webhook trigger on push to main
+  # ──────────────────────────────────────────────────────────────
+
+  repo->on_commit where event->branch == "main" => webhook->post("https://ci.example.com/trigger");
+
+  # ──────────────────────────────────────────────────────────────
+  # 5. Merge, rebase, stash, and index monitoring
+  # ──────────────────────────────────────────────────────────────
+
+  repo->on_merge => log->write_info("merge commit detected: {event->short_hash}");
+  repo->on_rebase => log->write_info("rebase in progress");
+  repo->on_stash => log->write_info("stash {event->action}");
+  repo->on_index_change => log->write_debug("staging area modified");
+
+  # ──────────────────────────────────────────────────────────────
+  # 6. Monitor a second repo independently
+  # ──────────────────────────────────────────────────────────────
+
+  pod docs = git_local_event->new("/home/user/docs");
+  docs->on_commit => log->write_info("docs updated: {event->message}");
+
+modules:
+  git_local:
+    enabled: true
+    poll_interval: 2000
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true

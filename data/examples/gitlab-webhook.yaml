@@ -1,0 +1,92 @@
+# gitlab-webhook.yaml - GitLab webhook integration
+#
+# Receives GitLab webhook events via an embedded HTTP listener, verifies
+# the X-Gitlab-Token header, and triggers logging, notifications, and
+# automated responses via the GitLab API.
+#
+# Demonstrates:
+#   - Push event monitoring
+#   - MR notifications
+#   - Pipeline failure alerts via email
+#   - Comment on MR when pipeline succeeds
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 10
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # ──────────────────────────────────────────────────────────────
+  # 1. Push event monitoring
+  # ──────────────────────────────────────────────────────────────
+
+  pod gl = gitlab_event->new();
+
+  # Log all pushes with user and branch info
+  gl->on_push => log->write_info("push to {event->branch} by {event->user_name} ({event->commit_count} commits)");
+
+  # Log pushes to main only
+  gl->on_push where event->branch == "main" => log->write_info("production push: {event->checkout_sha} by {event->user_username}");
+
+  # Tag pushes
+  gl->on_tag_push => log->write_info("tag pushed: {event->ref} in {event->project_path}");
+
+  # ──────────────────────────────────────────────────────────────
+  # 2. MR notifications
+  # ──────────────────────────────────────────────────────────────
+
+  # Log when MRs are opened
+  gl->on_merge_request where event->action == "open" => log->write_info("MR !{event->iid} opened: {event->title} ({event->source_branch} -> {event->target_branch})");
+
+  # Log when MRs are merged
+  gl->on_merge_request where event->action == "merge" => log->write_info("MR !{event->iid} merged: {event->title}");
+
+  # Log when MRs are closed without merging
+  gl->on_merge_request where event->action == "close" => log->write_info("MR !{event->iid} closed: {event->title}");
+
+  # ──────────────────────────────────────────────────────────────
+  # 3. Pipeline failure alerts via email
+  # ──────────────────────────────────────────────────────────────
+
+  gl->on_pipeline where event->status == "failed" => email->send("devops@example.com", "Pipeline Failed", "Pipeline {event->pipeline_id} failed for ref {event->ref} in {event->project_path}. SHA: {event->sha}");
+
+  # Log pipeline successes too
+  gl->on_pipeline where event->status == "success" => log->write_info("pipeline {event->pipeline_id} succeeded for {event->ref} ({event->duration}s)");
+
+  # ──────────────────────────────────────────────────────────────
+  # 4. Comment on MR when pipeline succeeds
+  # ──────────────────────────────────────────────────────────────
+
+  gl->on_pipeline where event->status == "success" => gitlab_event->comment_mr("{event->project_id}", "{event->pipeline_id}", "Pipeline passed for {event->sha}. Ready for review.");
+
+  # ──────────────────────────────────────────────────────────────
+  # 5. Issue and comment tracking
+  # ──────────────────────────────────────────────────────────────
+
+  gl->on_issue where event->action == "open" => log->write_info("issue #{event->iid} opened: {event->title} by {event->user_name}");
+  gl->on_note => log->write_info("comment by {event->user_name} on {event->noteable_type}: {event->note}");
+
+  # ──────────────────────────────────────────────────────────────
+  # 6. Catch-all for debugging
+  # ──────────────────────────────────────────────────────────────
+
+  gl->on_webhook => log->write_debug("gitlab webhook: {event->event_type}");
+
+modules:
+  gitlab:
+    enabled: true
+    api_url: "https://gitlab.com"
+    webhook_secret: ""
+    access_token: ""
+    webhook_path: "/gitlab"
+    listen_port: 9877
+    bind_address: "0.0.0.0"
+  email:
+    enabled: true
+    smtp_host: "smtp.example.com"
+    smtp_port: 587
+    from_address: "podomation@example.com"
+  log:
+    enabled: true

@@ -178,6 +178,20 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->gotify.url, g_free);
 	g_clear_pointer(&m->gotify.client_token, g_free);
 	g_clear_pointer(&m->gotify.app_token, g_free);
+
+	/* github */
+	g_clear_pointer(&m->github.api_url, g_free);
+	g_clear_pointer(&m->github.webhook_secret, g_free);
+	g_clear_pointer(&m->github.access_token, g_free);
+	g_clear_pointer(&m->github.webhook_path, g_free);
+	g_clear_pointer(&m->github.bind_address, g_free);
+
+	/* gitlab */
+	g_clear_pointer(&m->gitlab.api_url, g_free);
+	g_clear_pointer(&m->gitlab.webhook_secret, g_free);
+	g_clear_pointer(&m->gitlab.access_token, g_free);
+	g_clear_pointer(&m->gitlab.webhook_path, g_free);
+	g_clear_pointer(&m->gitlab.bind_address, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -366,6 +380,31 @@ pod_config_set_defaults(PodConfig *self)
 	m->gotify.auto_reconnect       = TRUE;
 	m->gotify.reconnect_interval_s = 10;
 	m->gotify.default_priority     = 5;
+
+	/* regex (disabled by default) */
+	m->regex.enabled = FALSE;
+
+	/* git_local (disabled by default) */
+	m->git_local.enabled        = FALSE;
+	m->git_local.poll_interval  = 2000;
+
+	/* github (disabled by default) */
+	m->github.enabled        = FALSE;
+	m->github.api_url        = g_strdup("https://api.github.com");
+	m->github.webhook_secret = NULL;
+	m->github.access_token   = NULL;
+	m->github.webhook_path   = g_strdup("/github");
+	m->github.listen_port    = 9876;
+	m->github.bind_address   = g_strdup("0.0.0.0");
+
+	/* gitlab (disabled by default) */
+	m->gitlab.enabled        = FALSE;
+	m->gitlab.api_url        = g_strdup("https://gitlab.com");
+	m->gitlab.webhook_secret = NULL;
+	m->gitlab.access_token   = NULL;
+	m->gitlab.webhook_path   = g_strdup("/gitlab");
+	m->gitlab.listen_port    = 9877;
+	m->gitlab.bind_address   = g_strdup("0.0.0.0");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1856,5 +1895,59 @@ pod_config_load_module_configs(PodConfig   *self,
 				m->gotify.default_priority = g_ascii_strtoll(
 				    prio_str, NULL, 10);
 		}
+	}
+
+	/* regex */
+	mod = yaml_mapping_get_mapping_member(modules_map, "regex");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->regex.enabled);
+	}
+
+	/* git_local */
+	mod = yaml_mapping_get_mapping_member(modules_map, "git_local");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->git_local.enabled);
+		pod_config_read_module_uint(mod, "poll_interval",
+		                            &m->git_local.poll_interval);
+	}
+
+	/* github */
+	mod = yaml_mapping_get_mapping_member(modules_map, "github");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->github.enabled);
+		pod_config_read_module_string(mod, "api_url",
+		                              &m->github.api_url);
+		pod_config_read_module_string(mod, "webhook_secret",
+		                              &m->github.webhook_secret);
+		pod_config_read_module_string(mod, "access_token",
+		                              &m->github.access_token);
+		pod_config_read_module_string(mod, "webhook_path",
+		                              &m->github.webhook_path);
+		pod_config_read_module_uint(mod, "listen_port",
+		                            &m->github.listen_port);
+		pod_config_read_module_string(mod, "bind_address",
+		                              &m->github.bind_address);
+	}
+
+	/* gitlab */
+	mod = yaml_mapping_get_mapping_member(modules_map, "gitlab");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->gitlab.enabled);
+		pod_config_read_module_string(mod, "api_url",
+		                              &m->gitlab.api_url);
+		pod_config_read_module_string(mod, "webhook_secret",
+		                              &m->gitlab.webhook_secret);
+		pod_config_read_module_string(mod, "access_token",
+		                              &m->gitlab.access_token);
+		pod_config_read_module_string(mod, "webhook_path",
+		                              &m->gitlab.webhook_path);
+		pod_config_read_module_uint(mod, "listen_port",
+		                            &m->gitlab.listen_port);
+		pod_config_read_module_string(mod, "bind_address",
+		                              &m->gitlab.bind_address);
 	}
 }

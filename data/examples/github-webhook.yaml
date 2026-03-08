@@ -1,0 +1,92 @@
+# github-webhook.yaml - GitHub webhook integration
+#
+# Receives GitHub webhook events via an embedded HTTP listener, parses
+# push, pull request, issue, and other events, and triggers actions such
+# as logging, auto-commenting, and CI status updates.
+#
+# Demonstrates:
+#   - Receiving push events and logging
+#   - PR notifications
+#   - Auto-commenting on new issues
+#   - CI status update on push
+#   - Filtering events with regex on branch names
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 10
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # ──────────────────────────────────────────────────────────────
+  # 1. Receiving push events and logging
+  # ──────────────────────────────────────────────────────────────
+
+  pod gh = github_event->new();
+
+  # Log all pushes
+  gh->on_push => log->write_info("push to {event->branch} by {event->pusher}: {event->head_message}");
+
+  # Log commit count
+  gh->on_push => log->write_info("{event->commit_count} commit(s) pushed to {event->full_name}");
+
+  # ──────────────────────────────────────────────────────────────
+  # 2. PR notifications
+  # ──────────────────────────────────────────────────────────────
+
+  # Log when PRs are opened
+  gh->on_pull_request where event->action == "opened" => log->write_info("PR #{event->number} opened: {event->title} by {event->user}");
+
+  # Log when PRs are merged
+  gh->on_pull_request where event->action == "closed" => log->write_info("PR #{event->number} closed (merged={event->merged})");
+
+  # ──────────────────────────────────────────────────────────────
+  # 3. Auto-commenting on new issues
+  # ──────────────────────────────────────────────────────────────
+
+  gh->on_issues where event->action == "opened" => github_event->comment_issue("{event->owner}/{event->repo}", "{event->number}", "Thanks for opening this issue! We will take a look shortly.");
+
+  # ──────────────────────────────────────────────────────────────
+  # 4. CI status update on push to main
+  # ──────────────────────────────────────────────────────────────
+
+  gh->on_push where event->branch == "main" => github_event->update_status("{event->owner}/{event->repo}", "{event->head_commit}", "success", "https://ci.example.com/builds/latest");
+
+  # ──────────────────────────────────────────────────────────────
+  # 5. Filtering events with regex on branch names
+  # ──────────────────────────────────────────────────────────────
+
+  # Only log pushes to release branches
+  gh->on_push where event->branch =~ "^release/v[0-9]+" => log->write_info("release branch push: {event->branch}");
+
+  # Ignore pushes to dependabot branches
+  gh->on_push where event->branch !~ "^dependabot/" => log->write_debug("non-dependabot push to {event->branch}");
+
+  # ──────────────────────────────────────────────────────────────
+  # 6. Additional event handlers
+  # ──────────────────────────────────────────────────────────────
+
+  # Log star events
+  gh->on_star => log->write_info("{event->sender} starred {event->full_name}");
+
+  # Log new tags/branches
+  gh->on_create => log->write_info("created {event->action} in {event->full_name}");
+
+  # Catch-all webhook logging for debugging
+  gh->on_webhook => log->write_debug("webhook received: {event->event_type}");
+
+modules:
+  github:
+    enabled: true
+    api_url: "https://api.github.com"
+    webhook_secret: ""
+    access_token: ""
+    webhook_path: "/github"
+    listen_port: 9876
+    bind_address: "0.0.0.0"
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true
