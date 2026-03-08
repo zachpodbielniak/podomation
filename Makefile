@@ -61,9 +61,28 @@ $(OUTDIR)/tests/%.o: $(TESTDIR)/%.c | $(OUTDIR)/tests
 $(OUTDIR)/tests/test-integration: $(TESTDIR)/test-integration.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 
+# LSP server
+LSP_SRCDIR  = lsp
+LSP_SOURCES = $(wildcard $(LSP_SRCDIR)/*.c)
+LSP_OBJECTS = $(patsubst $(LSP_SRCDIR)/%.c,$(OUTDIR)/lsp/%.o,$(LSP_SOURCES))
+LSP_BINARY  = $(OUTDIR)/podomation-language-server
+
+$(OUTDIR)/lsp:
+	mkdir -p $@
+
+$(OUTDIR)/lsp/%.o: $(LSP_SRCDIR)/%.c | $(OUTDIR)/lsp
+	$(CC) $(CFLAGS) -I$(SRCDIR) -Ilsp -I$(OUTDIR) -c $< -o $@
+
+$(LSP_BINARY): $(LSP_OBJECTS) $(LIB_STATIC) | $(OUTDIR)
+	@echo "Linking LSP server..."
+	$(CC) $(CFLAGS) -I$(SRCDIR) $(LSP_OBJECTS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+
+.PHONY: lsp
+lsp: deps version static $(LSP_BINARY)
+
 # Default target
 .PHONY: all
-all: deps version shared static binary modules
+all: deps version shared static binary modules lsp
 
 # Build bundled dependencies
 # Force DEBUG=0 for deps so they always build to build/release/ regardless
@@ -211,6 +230,8 @@ install: all $(PROJECT_NAME)-1.0.pc
 	cd $(DESTDIR)$(LIBDIR) && ln -sf $(LIB_SONAME) $(LIB_NAME).so
 	@# Install binary
 	install -m 755 $(BIN_TARGET) $(DESTDIR)$(BINDIR)/
+	@# Install LSP server
+	install -m 755 $(LSP_BINARY) $(DESTDIR)$(BINDIR)/
 	@# Install headers (mirror src/ directory structure)
 	@for hdr in $(PUBLIC_HEADERS); do \
 		rel=$${hdr#$(SRCDIR)/}; \
@@ -236,6 +257,7 @@ uninstall:
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	rm -f $(DESTDIR)$(PKGCONFIGDIR)/$(PROJECT_NAME)-1.0.pc
 	rm -f $(DESTDIR)$(BINDIR)/$(BIN_NAME)
+	rm -f $(DESTDIR)$(BINDIR)/podomation-language-server
 	rm -rf $(DESTDIR)$(MODULEDIR)
 	@echo "Uninstallation complete!"
 

@@ -1,0 +1,879 @@
+/*
+ * pod-lsp-server.c - Main LSP server loop for the Podomation language server
+ *
+ * Copyright (C) 2026  Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#include "pod-lsp-server.h"
+#include "pod-lsp-io.h"
+#include "pod-lsp-document.h"
+#include "pod-lsp-analysis.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/*
+ * pod-module-manager.h is transitively pulled in by pod-lsp-analysis.h.
+ * POD_COMPILATION is already defined by -DPOD_COMPILATION in CFLAGS.
+ */
+
+/* ------------------------------------------------------------------ */
+/* JSON-RPC standard error codes                                       */
+/* ------------------------------------------------------------------ */
+
+#define JSONRPC_PARSE_ERROR      (-32700)
+#define JSONRPC_INVALID_REQUEST  (-32600)
+#define JSONRPC_METHOD_NOT_FOUND (-32601)
+#define JSONRPC_INVALID_PARAMS   (-32602)
+#define JSONRPC_INTERNAL_ERROR   (-32603)
+
+/* ------------------------------------------------------------------ */
+/* LSP-specific error codes                                            */
+/* ------------------------------------------------------------------ */
+
+#define LSP_ERROR_SERVER_NOT_INITIALIZED (-32002)
+#define LSP_ERROR_INVALID_PARAMS         (-32602)
+
+/* ------------------------------------------------------------------ */
+/* PodLspServer GObject                                                */
+/* ------------------------------------------------------------------ */
+
+struct _PodLspServer
+{
+    GObject           parent_instance;
+
+    GHashTable       *documents;            /* URI -> PodLspDocument */
+    PodModuleManager *module_mgr;           /* loaded after initialize */
+    gboolean          initialized;          /* TRUE after "initialize" */
+    gboolean          shutdown_requested;   /* TRUE after "shutdown"   */
+};
+
+G_DEFINE_FINAL_TYPE(PodLspServer, pod_lsp_server, G_TYPE_OBJECT)
+
+/* ------------------------------------------------------------------ */
+/* GObject lifecycle                                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_lsp_server_finalize(GObject *object)
+{
+    PodLspServer *self = POD_LSP_SERVER(object);
+
+    if (self->documents != NULL)
+        g_hash_table_destroy(self->documents);
+
+    if (self->module_mgr != NULL)
+        g_object_unref(self->module_mgr);
+
+    G_OBJECT_CLASS(pod_lsp_server_parent_class)->finalize(object);
+}
+
+static void
+pod_lsp_server_class_init(PodLspServerClass *klass)
+{
+    GObjectClass *obj_class = G_OBJECT_CLASS(klass);
+    obj_class->finalize = pod_lsp_server_finalize;
+}
+
+static void
+pod_lsp_server_init(PodLspServer *self)
+{
+    self->documents          = pod_lsp_document_store_new();
+    self->module_mgr         = NULL;
+    self->initialized        = FALSE;
+    self->shutdown_requested = FALSE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Construction                                                        */
+/* ------------------------------------------------------------------ */
+
+PodLspServer *
+pod_lsp_server_new(void)
+{
+    return g_object_new(POD_TYPE_LSP_SERVER, NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* Internal: make_range helper (local copy; analysis.c has its own)  */
+/* ------------------------------------------------------------------ */
+
+static JsonObject *
+make_range(guint sl, guint sc, guint el, guint ec)
+{
+    JsonObject *range;
+    JsonObject *start;
+    JsonObject *end;
+    JsonNode   *snode;
+    JsonNode   *enode;
+
+    start = json_object_new();
+    json_object_set_int_member(start, "line",      (gint64) sl);
+    json_object_set_int_member(start, "character", (gint64) sc);
+
+    end = json_object_new();
+    json_object_set_int_member(end, "line",      (gint64) el);
+    json_object_set_int_member(end, "character", (gint64) ec);
+
+    snode = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(snode, start);
+    json_object_unref(start);
+
+    enode = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(enode, end);
+    json_object_unref(end);
+
+    range = json_object_new();
+    json_object_set_member(range, "start", snode);
+    json_object_set_member(range, "end",   enode);
+    return range;
+}
+
+/* ------------------------------------------------------------------ */
+/* Internal: push diagnostics for a document                          */
+/* ------------------------------------------------------------------ */
+
+static void
+push_diagnostics(PodLspServer *self, PodLspDocument *doc)
+{
+    JsonObject *params;
+    JsonArray  *diags;
+    GSList     *l;
+
+    params = json_object_new();
+    json_object_set_string_member(params, "uri", doc->uri);
+    json_object_set_int_member(params, "version", (gint64) doc->version);
+
+    diags = json_array_new();
+
+    for (l = doc->diagnostics; l != NULL; l = l->next) {
+        PodLspDiagnostic *d;
+        JsonObject       *diag;
+        JsonObject       *range;
+        JsonNode         *rnode;
+        JsonNode         *dnode;
+
+        d     = (PodLspDiagnostic *) l->data;
+        range = make_range(d->start_line, d->start_col,
+                           d->end_line,   d->end_col);
+        rnode = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(rnode, range);
+        json_object_unref(range);
+
+        diag = json_object_new();
+        json_object_set_member(diag, "range", rnode);
+        json_object_set_int_member(diag, "severity", (gint64) d->severity);
+        json_object_set_string_member(diag, "message",
+                                      d->message ? d->message : "");
+        if (d->code != NULL)
+            json_object_set_string_member(diag, "code", d->code);
+        json_object_set_string_member(diag, "source", "podomation-lsp");
+
+        dnode = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(dnode, diag);
+        json_object_unref(diag);
+        json_array_add_element(diags, dnode);
+    }
+
+    {
+        JsonNode *anode;
+
+        anode = json_node_new(JSON_NODE_ARRAY);
+        json_node_set_array(anode, diags);
+        json_array_unref(diags);
+        json_object_set_member(params, "diagnostics", anode);
+    }
+
+    pod_lsp_send_notification("textDocument/publishDiagnostics", params);
+    json_object_unref(params);
+}
+
+/* ------------------------------------------------------------------ */
+/* Internal: convenience JSON accessors                               */
+/* ------------------------------------------------------------------ */
+
+static const gchar *
+get_string(JsonObject *obj, const gchar *key)
+{
+    if (obj == NULL)
+        return NULL;
+    if (!json_object_has_member(obj, key))
+        return NULL;
+    return json_object_get_string_member(obj, key);
+}
+
+static gint64
+get_int(JsonObject *obj, const gchar *key, gint64 def)
+{
+    if (obj == NULL)
+        return def;
+    if (!json_object_has_member(obj, key))
+        return def;
+    return json_object_get_int_member(obj, key);
+}
+
+static JsonObject *
+get_object(JsonObject *obj, const gchar *key)
+{
+    if (obj == NULL)
+        return NULL;
+    if (!json_object_has_member(obj, key))
+        return NULL;
+    return json_object_get_object_member(obj, key);
+}
+
+/* ------------------------------------------------------------------ */
+/* Request handlers                                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Handle: initialize
+ *
+ * Returns the ServerCapabilities.  After this the server is considered
+ * initialized (but we wait for the "initialized" notification before
+ * treating the client as fully ready).
+ */
+static void
+handle_initialize(PodLspServer *self, gint64 id, JsonObject *params)
+{
+    JsonBuilder *b;
+    JsonNode    *result;
+
+    (void) params; /* workspace URI / client caps ignored for now */
+
+    /* Mark as initialized */
+    self->initialized = TRUE;
+
+    /* Build ServerCapabilities */
+    b = json_builder_new();
+
+    json_builder_begin_object(b);  /* root result */
+
+    json_builder_set_member_name(b, "capabilities");
+    json_builder_begin_object(b);
+
+    /* textDocumentSync: 1 = Full */
+    json_builder_set_member_name(b, "textDocumentSync");
+    json_builder_add_int_value(b, 1);
+
+    /* completionProvider */
+    json_builder_set_member_name(b, "completionProvider");
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "triggerCharacters");
+    json_builder_begin_array(b);
+    json_builder_add_string_value(b, ".");
+    json_builder_add_string_value(b, ">");  /* last char of "->" and "=>" */
+    json_builder_add_string_value(b, " ");
+    json_builder_add_string_value(b, "(");
+    json_builder_end_array(b);
+    json_builder_end_object(b);
+
+    /* hoverProvider */
+    json_builder_set_member_name(b, "hoverProvider");
+    json_builder_add_boolean_value(b, TRUE);
+
+    /* documentSymbolProvider */
+    json_builder_set_member_name(b, "documentSymbolProvider");
+    json_builder_add_boolean_value(b, TRUE);
+
+    /* documentFormattingProvider */
+    json_builder_set_member_name(b, "documentFormattingProvider");
+    json_builder_add_boolean_value(b, TRUE);
+
+    /* semanticTokensProvider */
+    json_builder_set_member_name(b, "semanticTokensProvider");
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "legend");
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "tokenTypes");
+    json_builder_begin_array(b);
+    json_builder_add_string_value(b, "keyword");
+    json_builder_add_string_value(b, "operator");
+    json_builder_add_string_value(b, "identifier");
+    json_builder_add_string_value(b, "string");
+    json_builder_add_string_value(b, "number");
+    json_builder_add_string_value(b, "variable");
+    json_builder_add_string_value(b, "function");
+    json_builder_add_string_value(b, "class");
+    json_builder_add_string_value(b, "comment");
+    json_builder_end_array(b);
+    json_builder_set_member_name(b, "tokenModifiers");
+    json_builder_begin_array(b);
+    json_builder_add_string_value(b, "declaration");
+    json_builder_add_string_value(b, "readonly");
+    json_builder_end_array(b);
+    json_builder_end_object(b); /* legend */
+    json_builder_set_member_name(b, "full");
+    json_builder_add_boolean_value(b, TRUE);
+    json_builder_end_object(b); /* semanticTokensProvider */
+
+    /* definitionProvider */
+    json_builder_set_member_name(b, "definitionProvider");
+    json_builder_add_boolean_value(b, TRUE);
+
+    json_builder_end_object(b); /* capabilities */
+
+    /* serverInfo */
+    json_builder_set_member_name(b, "serverInfo");
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "name");
+    json_builder_add_string_value(b, "podomation-language-server");
+    json_builder_set_member_name(b, "version");
+    json_builder_add_string_value(b, "1.0.0");
+    json_builder_end_object(b);
+
+    json_builder_end_object(b); /* root result */
+
+    result = json_builder_get_root(b);
+    pod_lsp_send_response(id, result);
+    g_object_unref(b);
+}
+
+/*
+ * Handle: shutdown
+ */
+static void
+handle_shutdown(PodLspServer *self, gint64 id)
+{
+    self->shutdown_requested = TRUE;
+    pod_lsp_send_response(id, NULL);
+}
+
+/*
+ * Handle: textDocument/didOpen
+ */
+static void
+handle_did_open(PodLspServer *self, JsonObject *params)
+{
+    JsonObject     *td;
+    const gchar    *uri;
+    const gchar    *text;
+    gint64          version;
+    PodLspDocument *doc;
+
+    td      = get_object(params, "textDocument");
+    uri     = get_string(td, "uri");
+    text    = get_string(td, "text");
+    version = get_int(td, "version", 0);
+
+    if (uri == NULL) {
+        g_printerr("LSP: didOpen missing textDocument.uri\n");
+        return;
+    }
+
+    doc = pod_lsp_document_store_open(self->documents, uri,
+                                      text, (gint) version);
+    push_diagnostics(self, doc);
+}
+
+/*
+ * Handle: textDocument/didChange
+ */
+static void
+handle_did_change(PodLspServer *self, JsonObject *params)
+{
+    JsonObject     *td;
+    JsonArray      *changes;
+    const gchar    *uri;
+    gint64          version;
+    PodLspDocument *doc;
+
+    td      = get_object(params, "textDocument");
+    uri     = get_string(td, "uri");
+    version = get_int(td, "version", 0);
+
+    if (uri == NULL) {
+        g_printerr("LSP: didChange missing textDocument.uri\n");
+        return;
+    }
+
+    /* With TextDocumentSyncKind.Full (1), the first change covers the
+     * entire file; we just use its text. */
+    changes = json_object_get_array_member(params, "contentChanges");
+    if (changes != NULL && json_array_get_length(changes) > 0) {
+        JsonObject  *change;
+        const gchar *text;
+
+        change = json_array_get_object_element(changes, 0);
+        text   = get_string(change, "text");
+
+        doc = pod_lsp_document_store_update(self->documents, uri,
+                                            text, (gint) version);
+        push_diagnostics(self, doc);
+    }
+}
+
+/*
+ * Handle: textDocument/didClose
+ */
+static void
+handle_did_close(PodLspServer *self, JsonObject *params)
+{
+    JsonObject  *td;
+    const gchar *uri;
+    JsonObject  *diag_params;
+    JsonArray   *empty_diags;
+    JsonNode    *anode;
+
+    td  = get_object(params, "textDocument");
+    uri = get_string(td, "uri");
+
+    if (uri == NULL) {
+        g_printerr("LSP: didClose missing textDocument.uri\n");
+        return;
+    }
+
+    /* Clear diagnostics before removing */
+    empty_diags = json_array_new();
+    anode = json_node_new(JSON_NODE_ARRAY);
+    json_node_set_array(anode, empty_diags);
+    json_array_unref(empty_diags);
+
+    diag_params = json_object_new();
+    json_object_set_string_member(diag_params, "uri", uri);
+    json_object_set_member(diag_params, "diagnostics", anode);
+    pod_lsp_send_notification("textDocument/publishDiagnostics", diag_params);
+    json_object_unref(diag_params);
+
+    pod_lsp_document_store_close(self->documents, uri);
+}
+
+/*
+ * Handle: textDocument/completion
+ */
+static void
+handle_completion(PodLspServer *self, gint64 id, JsonObject *params)
+{
+    JsonObject     *td;
+    JsonObject     *pos;
+    const gchar    *uri;
+    gint64          line;
+    gint64          col;
+    PodLspDocument *doc;
+    JsonArray      *items;
+    JsonBuilder    *b;
+    JsonNode       *result;
+
+    td  = get_object(params, "textDocument");
+    pos = get_object(params, "position");
+    uri = get_string(td, "uri");
+
+    if (uri == NULL) {
+        pod_lsp_send_error(id, JSONRPC_INVALID_PARAMS,
+                           "completion: missing textDocument.uri");
+        return;
+    }
+
+    line = get_int(pos, "line",      0);
+    col  = get_int(pos, "character", 0);
+
+    doc   = pod_lsp_document_store_get(self->documents, uri);
+    items = pod_lsp_complete(doc,
+                             (guint) line, (guint) col,
+                             self->module_mgr);
+
+    /* Wrap in a CompletionList */
+    b = json_builder_new();
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "isIncomplete");
+    json_builder_add_boolean_value(b, FALSE);
+    json_builder_set_member_name(b, "items");
+    {
+        JsonNode *anode;
+
+        anode = json_node_new(JSON_NODE_ARRAY);
+        json_node_set_array(anode, items);
+        json_array_unref(items);
+        json_builder_add_value(b, anode);
+    }
+    json_builder_end_object(b);
+
+    result = json_builder_get_root(b);
+    pod_lsp_send_response(id, result);
+    g_object_unref(b);
+}
+
+/*
+ * Handle: textDocument/hover
+ */
+static void
+handle_hover(PodLspServer *self, gint64 id, JsonObject *params)
+{
+    JsonObject     *td;
+    JsonObject     *pos;
+    const gchar    *uri;
+    gint64          line;
+    gint64          col;
+    PodLspDocument *doc;
+    JsonObject     *hover;
+
+    td  = get_object(params, "textDocument");
+    pos = get_object(params, "position");
+    uri = get_string(td, "uri");
+
+    if (uri == NULL) {
+        pod_lsp_send_response(id, NULL);
+        return;
+    }
+
+    line = get_int(pos, "line",      0);
+    col  = get_int(pos, "character", 0);
+
+    doc   = pod_lsp_document_store_get(self->documents, uri);
+    hover = pod_lsp_hover(doc, (guint) line, (guint) col, self->module_mgr);
+
+    if (hover != NULL) {
+        JsonNode *rnode;
+
+        rnode = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(rnode, hover);
+        json_object_unref(hover);
+        pod_lsp_send_response(id, rnode);
+    } else {
+        pod_lsp_send_response(id, NULL);
+    }
+}
+
+/*
+ * Handle: textDocument/documentSymbol
+ */
+static void
+handle_document_symbol(PodLspServer *self, gint64 id, JsonObject *params)
+{
+    JsonObject     *td;
+    const gchar    *uri;
+    PodLspDocument *doc;
+    JsonArray      *syms;
+    JsonNode       *anode;
+
+    td  = get_object(params, "textDocument");
+    uri = get_string(td, "uri");
+
+    if (uri == NULL) {
+        pod_lsp_send_response(id, NULL);
+        return;
+    }
+
+    doc  = pod_lsp_document_store_get(self->documents, uri);
+    syms = pod_lsp_document_symbols(doc);
+
+    anode = json_node_new(JSON_NODE_ARRAY);
+    json_node_set_array(anode, syms);
+    json_array_unref(syms);
+    pod_lsp_send_response(id, anode);
+}
+
+/*
+ * Handle: textDocument/formatting
+ */
+static void
+handle_formatting(PodLspServer *self, gint64 id, JsonObject *params)
+{
+    JsonObject     *td;
+    const gchar    *uri;
+    PodLspDocument *doc;
+    JsonArray      *edits;
+    JsonNode       *anode;
+
+    td  = get_object(params, "textDocument");
+    uri = get_string(td, "uri");
+
+    if (uri == NULL) {
+        pod_lsp_send_response(id, NULL);
+        return;
+    }
+
+    doc   = pod_lsp_document_store_get(self->documents, uri);
+    edits = pod_lsp_format(doc);
+
+    anode = json_node_new(JSON_NODE_ARRAY);
+    json_node_set_array(anode, edits);
+    json_array_unref(edits);
+    pod_lsp_send_response(id, anode);
+}
+
+/*
+ * Handle: textDocument/semanticTokens/full
+ */
+static void
+handle_semantic_tokens_full(PodLspServer *self, gint64 id, JsonObject *params)
+{
+    JsonObject     *td;
+    const gchar    *uri;
+    PodLspDocument *doc;
+    JsonArray      *tokens;
+    JsonBuilder    *b;
+    JsonNode       *result;
+
+    td  = get_object(params, "textDocument");
+    uri = get_string(td, "uri");
+
+    if (uri == NULL) {
+        pod_lsp_send_response(id, NULL);
+        return;
+    }
+
+    doc    = pod_lsp_document_store_get(self->documents, uri);
+    tokens = pod_lsp_semantic_tokens(doc);
+
+    b = json_builder_new();
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "data");
+    {
+        JsonNode *anode;
+
+        anode = json_node_new(JSON_NODE_ARRAY);
+        json_node_set_array(anode, tokens);
+        json_array_unref(tokens);
+        json_builder_add_value(b, anode);
+    }
+    json_builder_end_object(b);
+
+    result = json_builder_get_root(b);
+    pod_lsp_send_response(id, result);
+    g_object_unref(b);
+}
+
+/*
+ * Handle: textDocument/definition
+ */
+static void
+handle_definition(PodLspServer *self, gint64 id, JsonObject *params)
+{
+    JsonObject     *td;
+    JsonObject     *pos;
+    const gchar    *uri;
+    gint64          line;
+    gint64          col;
+    PodLspDocument *doc;
+    JsonObject     *loc;
+
+    td  = get_object(params, "textDocument");
+    pos = get_object(params, "position");
+    uri = get_string(td, "uri");
+
+    if (uri == NULL) {
+        pod_lsp_send_response(id, NULL);
+        return;
+    }
+
+    line = get_int(pos, "line",      0);
+    col  = get_int(pos, "character", 0);
+
+    doc = pod_lsp_document_store_get(self->documents, uri);
+    loc = pod_lsp_definition(doc, (guint) line, (guint) col);
+
+    if (loc != NULL) {
+        JsonNode *rnode;
+
+        rnode = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(rnode, loc);
+        json_object_unref(loc);
+        pod_lsp_send_response(id, rnode);
+    } else {
+        pod_lsp_send_response(id, NULL);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Message dispatcher                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Dispatch one parsed JSON-RPC message.
+ */
+static void
+dispatch(PodLspServer *self, JsonObject *msg)
+{
+    const gchar *method;
+    gboolean     has_id;
+    gint64       id;
+    JsonObject  *params;
+
+    method = get_string(msg, "method");
+    if (method == NULL) {
+        /* Response or malformed — ignore */
+        return;
+    }
+
+    has_id = json_object_has_member(msg, "id");
+    id     = has_id ? get_int(msg, "id", -1) : -1;
+
+    params = get_object(msg, "params");
+
+    /* ---- Lifecycle ---- */
+
+    if (g_strcmp0(method, "initialize") == 0) {
+        handle_initialize(self, id, params);
+        return;
+    }
+
+    if (g_strcmp0(method, "initialized") == 0) {
+        /* No-op notification */
+        return;
+    }
+
+    if (g_strcmp0(method, "shutdown") == 0) {
+        handle_shutdown(self, id);
+        return;
+    }
+
+    if (g_strcmp0(method, "exit") == 0) {
+        /* Signal the main loop to stop — handled by caller */
+        return;
+    }
+
+    /* ---- Cancel (no-op in single-threaded server) ---- */
+
+    if (g_strcmp0(method, "$/cancelRequest") == 0) {
+        return;
+    }
+
+    /* ---- Reject requests before initialization ---- */
+
+    if (!self->initialized && has_id) {
+        pod_lsp_send_error(id, LSP_ERROR_SERVER_NOT_INITIALIZED,
+                           "Server not yet initialized");
+        return;
+    }
+
+    if (!self->initialized) {
+        /* Drop notifications silently */
+        return;
+    }
+
+    /* ---- Document sync ---- */
+
+    if (g_strcmp0(method, "textDocument/didOpen") == 0) {
+        handle_did_open(self, params);
+        return;
+    }
+
+    if (g_strcmp0(method, "textDocument/didChange") == 0) {
+        handle_did_change(self, params);
+        return;
+    }
+
+    if (g_strcmp0(method, "textDocument/didClose") == 0) {
+        handle_did_close(self, params);
+        return;
+    }
+
+    /* ---- Language features ---- */
+
+    if (g_strcmp0(method, "textDocument/completion") == 0) {
+        handle_completion(self, id, params);
+        return;
+    }
+
+    if (g_strcmp0(method, "textDocument/hover") == 0) {
+        handle_hover(self, id, params);
+        return;
+    }
+
+    if (g_strcmp0(method, "textDocument/documentSymbol") == 0) {
+        handle_document_symbol(self, id, params);
+        return;
+    }
+
+    if (g_strcmp0(method, "textDocument/formatting") == 0) {
+        handle_formatting(self, id, params);
+        return;
+    }
+
+    if (g_strcmp0(method, "textDocument/semanticTokens/full") == 0) {
+        handle_semantic_tokens_full(self, id, params);
+        return;
+    }
+
+    if (g_strcmp0(method, "textDocument/definition") == 0) {
+        handle_definition(self, id, params);
+        return;
+    }
+
+    /* ---- Unknown request ---- */
+
+    if (has_id) {
+        pod_lsp_send_error(id, JSONRPC_METHOD_NOT_FOUND, method);
+    }
+    /* Unknown notifications are silently dropped per spec */
+}
+
+/* ------------------------------------------------------------------ */
+/* Main loop                                                           */
+/* ------------------------------------------------------------------ */
+
+void
+pod_lsp_server_run(PodLspServer *self)
+{
+    g_return_if_fail(POD_IS_LSP_SERVER(self));
+
+    g_printerr("podomation-language-server: starting\n");
+
+    for (;;) {
+        GError     *err;
+        gchar      *raw;
+        JsonParser *parser;
+        gboolean    ok;
+        JsonObject *msg;
+        const gchar *method;
+
+        err = NULL;
+        raw = pod_lsp_read_message(&err);
+
+        if (raw == NULL) {
+            if (err != NULL) {
+                g_printerr("LSP: read error: %s\n", err->message);
+                g_error_free(err);
+            }
+            /* EOF — exit gracefully */
+            break;
+        }
+
+        parser = json_parser_new();
+        ok     = json_parser_load_from_data(parser, raw, -1, &err);
+        g_free(raw);
+
+        if (!ok) {
+            g_printerr("LSP: JSON parse error: %s\n",
+                       err ? err->message : "(unknown)");
+            g_clear_error(&err);
+            g_object_unref(parser);
+            pod_lsp_send_error(-1, -32700, "Parse error");
+            continue;
+        }
+
+        {
+            JsonNode *root;
+
+            root = json_parser_get_root(parser);
+            if (root == NULL || json_node_get_node_type(root) != JSON_NODE_OBJECT) {
+                g_printerr("LSP: expected JSON object\n");
+                g_object_unref(parser);
+                pod_lsp_send_error(-1, -32600, "Invalid Request");
+                continue;
+            }
+
+            msg = json_node_get_object(root);
+        }
+
+        /* Detect "exit" before dispatching so we can break cleanly */
+        method = get_string(msg, "method");
+        if (g_strcmp0(method, "exit") == 0) {
+            g_object_unref(parser);
+            break;
+        }
+
+        dispatch(self, msg);
+        g_object_unref(parser);
+
+        /* After shutdown+exit the server must exit */
+        if (self->shutdown_requested) {
+            /* We already sent the shutdown response; wait for exit */
+        }
+    }
+
+    g_printerr("podomation-language-server: exiting\n");
+}

@@ -1,0 +1,1297 @@
+/*
+ * pod-lsp-analysis.c - Semantic analysis for the Podomation LSP server
+ *
+ * Copyright (C) 2026  Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#include "pod-lsp-analysis.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "dsl/pod-dsl-lexer.h"
+#include "module/pod-module.h"
+#include "interfaces/pod-event-source.h"
+#include "interfaces/pod-event-handler.h"
+
+/* ------------------------------------------------------------------ */
+/* Completion item kind constants (LSP spec §3.18.1)                  */
+/* ------------------------------------------------------------------ */
+
+#define COMPLETION_KIND_TEXT      1
+#define COMPLETION_KIND_METHOD    2
+#define COMPLETION_KIND_FUNCTION  3
+#define COMPLETION_KIND_FIELD     5
+#define COMPLETION_KIND_VARIABLE  6
+#define COMPLETION_KIND_CLASS     7
+#define COMPLETION_KIND_MODULE    9
+#define COMPLETION_KIND_KEYWORD   14
+#define COMPLETION_KIND_SNIPPET   15
+
+/* ------------------------------------------------------------------ */
+/* Symbol kind constants (LSP spec §3.17.1)                           */
+/* ------------------------------------------------------------------ */
+
+#define SYMBOL_KIND_CLASS    5
+#define SYMBOL_KIND_FUNCTION 12
+
+/* ------------------------------------------------------------------ */
+/* Semantic token type indices (must match legend in server.c)        */
+/* ------------------------------------------------------------------ */
+
+#define SEMTOK_KEYWORD    0
+#define SEMTOK_OPERATOR   1
+#define SEMTOK_IDENTIFIER 2
+#define SEMTOK_STRING     3
+#define SEMTOK_NUMBER     4
+#define SEMTOK_VARIABLE   5
+#define SEMTOK_FUNCTION   6
+#define SEMTOK_CLASS      7
+#define SEMTOK_COMMENT    8
+
+/* ------------------------------------------------------------------ */
+/* Semantic token modifier bit flags                                  */
+/* ------------------------------------------------------------------ */
+
+#define SEMMOD_DECLARATION (1 << 0)
+#define SEMMOD_READONLY    (1 << 1)
+
+/* ------------------------------------------------------------------ */
+/* DSL keywords for completion                                         */
+/* ------------------------------------------------------------------ */
+
+static const gchar *dsl_keywords[] = {
+    "pod", "res", "var", "global", "if", "else", "where",
+    "persist", "retry", "on_failure", "parallel", "circuit_breaker",
+    "include",
+    NULL
+};
+
+/* ------------------------------------------------------------------ */
+/* Internal helpers                                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Build a simple JsonObject for a CompletionItem.
+ */
+static JsonObject *
+make_completion_item(const gchar *label, gint kind, const gchar *detail)
+{
+    JsonObject *item;
+
+    item = json_object_new();
+    json_object_set_string_member(item, "label", label);
+    json_object_set_int_member(item, "kind", kind);
+    if (detail != NULL)
+        json_object_set_string_member(item, "detail", detail);
+    return item;
+}
+
+/*
+ * Return a JSON position object {line, character}.
+ */
+static JsonObject *
+make_position(guint line, guint col)
+{
+    JsonObject *pos;
+
+    pos = json_object_new();
+    json_object_set_int_member(pos, "line", (gint64) line);
+    json_object_set_int_member(pos, "character", (gint64) col);
+    return pos;
+}
+
+/*
+ * Return a JSON range object {{startLine,startChar},{endLine,endChar}}.
+ */
+static JsonObject *
+make_range(guint sl, guint sc, guint el, guint ec)
+{
+    JsonObject *range;
+    JsonObject *start;
+    JsonObject *end;
+    JsonNode   *snode;
+    JsonNode   *enode;
+
+    start = make_position(sl, sc);
+    end   = make_position(el, ec);
+
+    snode = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(snode, start);
+    json_object_unref(start);
+
+    enode = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(enode, end);
+    json_object_unref(end);
+
+    range = json_object_new();
+    json_object_set_member(range, "start", snode);
+    json_object_set_member(range, "end",   enode);
+    return range;
+}
+
+/*
+ * Add keyword completions to @arr.
+ */
+static void
+add_keyword_completions(JsonArray *arr)
+{
+    gint i;
+
+    for (i = 0; dsl_keywords[i] != NULL; i++) {
+        JsonObject *item;
+        JsonNode   *node;
+
+        item = make_completion_item(dsl_keywords[i], COMPLETION_KIND_KEYWORD, NULL);
+        node = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(node, item);
+        json_object_unref(item);
+        json_array_add_element(arr, node);
+    }
+}
+
+/*
+ * Add pod-name completions from the parsed program to @arr.
+ */
+static void
+add_pod_name_completions(JsonArray *arr, PodDslProgram *prog)
+{
+    guint i;
+
+    if (prog == NULL || prog->pod_decls == NULL)
+        return;
+
+    for (i = 0; i < prog->pod_decls->len; i++) {
+        PodDslPodDecl *decl;
+        JsonObject    *item;
+        JsonNode      *node;
+        gchar         *detail;
+
+        decl   = g_ptr_array_index(prog->pod_decls, i);
+        detail = g_strdup_printf("pod %s = %s->%s(...)",
+                                 decl->pod_name,
+                                 decl->module_name    ? decl->module_name    : "?",
+                                 decl->constructor_name ? decl->constructor_name : "New");
+        item   = make_completion_item(decl->pod_name, COMPLETION_KIND_CLASS, detail);
+        g_free(detail);
+
+        node = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(node, item);
+        json_object_unref(item);
+        json_array_add_element(arr, node);
+    }
+}
+
+/*
+ * Add module-name completions from the module manager to @arr.
+ */
+static void
+add_module_name_completions(JsonArray *arr, PodModuleManager *mgr)
+{
+    GList *modules;
+    GList *l;
+
+    if (mgr == NULL)
+        return;
+
+    modules = pod_module_manager_list_modules(mgr);
+    for (l = modules; l != NULL; l = l->next) {
+        PodModule  *mod;
+        const gchar *name;
+        const gchar *desc;
+        JsonObject  *item;
+        JsonNode    *node;
+
+        mod  = POD_MODULE(l->data);
+        name = pod_module_get_name(mod);
+        desc = pod_module_get_description(mod);
+
+        if (name == NULL)
+            continue;
+
+        item = make_completion_item(name, COMPLETION_KIND_MODULE, desc);
+        node = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(node, item);
+        json_object_unref(item);
+        json_array_add_element(arr, node);
+    }
+    g_list_free(modules);
+}
+
+/*
+ * Add handler-name completions (module->handler format) from the
+ * module manager to @arr.
+ */
+static void
+add_handler_completions(JsonArray *arr, PodModuleManager *mgr)
+{
+    GPtrArray *handlers;
+    guint      i;
+
+    if (mgr == NULL)
+        return;
+
+    handlers = pod_module_manager_get_event_handlers(mgr);
+    if (handlers == NULL)
+        return;
+
+    for (i = 0; i < handlers->len; i++) {
+        PodModule          *mod;
+        PodEventHandler    *eh;
+        const gchar *const *funcs;
+        const gchar        *mname;
+        gint                j;
+
+        mod   = POD_MODULE(g_ptr_array_index(handlers, i));
+        eh    = POD_EVENT_HANDLER(mod);
+        funcs = pod_event_handler_get_supported_handlers(eh);
+        mname = pod_module_get_name(mod);
+
+        if (funcs == NULL || mname == NULL)
+            continue;
+
+        for (j = 0; funcs[j] != NULL; j++) {
+            gchar      *label;
+            JsonObject *item;
+            JsonNode   *node;
+
+            label = g_strdup_printf("%s->%s", mname, funcs[j]);
+            item  = make_completion_item(label, COMPLETION_KIND_FUNCTION, mname);
+            g_free(label);
+
+            node = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(node, item);
+            json_object_unref(item);
+            json_array_add_element(arr, node);
+        }
+    }
+}
+
+/*
+ * Add event-name completions from source modules to @arr.
+ */
+static void
+add_event_name_completions(JsonArray *arr, PodModuleManager *mgr)
+{
+    GPtrArray *sources;
+    guint      i;
+
+    if (mgr == NULL)
+        return;
+
+    sources = pod_module_manager_get_event_sources(mgr);
+    if (sources == NULL)
+        return;
+
+    for (i = 0; i < sources->len; i++) {
+        PodModule          *mod;
+        PodEventSource     *es;
+        const gchar *const *evts;
+        gint                j;
+
+        mod  = POD_MODULE(g_ptr_array_index(sources, i));
+        es   = POD_EVENT_SOURCE(mod);
+        evts = pod_event_source_get_supported_events(es);
+
+        if (evts == NULL)
+            continue;
+
+        for (j = 0; evts[j] != NULL; j++) {
+            JsonObject *item;
+            JsonNode   *node;
+
+            item = make_completion_item(evts[j], COMPLETION_KIND_FIELD, NULL);
+            node = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(node, item);
+            json_object_unref(item);
+            json_array_add_element(arr, node);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Context detection for completion                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Context categories for completion decisions.
+ */
+typedef enum {
+    CTX_UNKNOWN = 0,
+    CTX_AFTER_POD_KEYWORD,    /* just typed "pod " */
+    CTX_AFTER_ARROW,          /* just typed "->" */
+    CTX_AFTER_BIND,           /* just typed "=>" */
+    CTX_AFTER_WHERE,          /* just typed "where " */
+    CTX_BINDING_LHS,          /* at the pod_name side of a binding */
+    CTX_LINE_START            /* beginning of a new statement */
+} CompletionContext;
+
+/*
+ * Examine the text of the current line up to the cursor column to
+ * determine what kind of completion is appropriate.
+ */
+static CompletionContext
+detect_completion_context(const gchar *text, guint line, guint col)
+{
+    const gchar *line_start;
+    const gchar *p;
+    guint        cur_line;
+    gchar       *line_text;
+    gchar       *trimmed;
+    gsize        len;
+    CompletionContext ctx;
+
+    /* Find the start of the cursor's line */
+    line_start = text;
+    cur_line   = 0;
+    while (cur_line < line && *line_start != '\0') {
+        if (*line_start == '\n')
+            cur_line++;
+        line_start++;
+    }
+
+    /* Extract the portion up to the cursor column */
+    len       = 0;
+    p         = line_start;
+    while (*p != '\0' && *p != '\n' && len < col) {
+        p++;
+        len++;
+    }
+
+    line_text = g_strndup(line_start, (gsize)(p - line_start));
+    trimmed   = g_strstrip(g_strdup(line_text));
+    g_free(line_text);
+
+    ctx = CTX_LINE_START;
+
+    if (strlen(trimmed) == 0) {
+        ctx = CTX_LINE_START;
+        goto done;
+    }
+
+    /* Check for "=>" (bind operator) */
+    if (strstr(trimmed, "=>") != NULL) {
+        ctx = CTX_AFTER_BIND;
+        goto done;
+    }
+
+    /* Check for "where" keyword */
+    if (strstr(trimmed, " where ") != NULL ||
+        g_str_has_suffix(trimmed, " where") ||
+        g_str_has_suffix(trimmed, "\twhere")) {
+        ctx = CTX_AFTER_WHERE;
+        goto done;
+    }
+
+    /* Check for "->" (arrow operator) */
+    if (strstr(trimmed, "->") != NULL) {
+        ctx = CTX_AFTER_ARROW;
+        goto done;
+    }
+
+    /* Check for leading "pod" keyword */
+    if (g_str_has_prefix(trimmed, "pod ") ||
+        g_strcmp0(trimmed, "pod") == 0) {
+        ctx = CTX_AFTER_POD_KEYWORD;
+        goto done;
+    }
+
+    /* Identifier at line start could be a pod name in a binding */
+    {
+        gboolean has_space;
+        gchar   *first;
+        gchar  **parts;
+
+        parts = g_strsplit(trimmed, " ", 2);
+        first = parts[0];
+        has_space = (parts[1] != NULL);
+        if (has_space) {
+            /* Something like "timer1 " — likely a binding LHS */
+            ctx = CTX_BINDING_LHS;
+        } else {
+            ctx = CTX_LINE_START;
+        }
+        g_strfreev(parts);
+        (void) first;
+    }
+
+done:
+    g_free(trimmed);
+    return ctx;
+}
+
+/* ------------------------------------------------------------------ */
+/* pod_lsp_complete                                                    */
+/* ------------------------------------------------------------------ */
+
+JsonArray *
+pod_lsp_complete(PodLspDocument   *doc,
+                 guint             line,
+                 guint             col,
+                 PodModuleManager *mgr)
+{
+    JsonArray        *arr;
+    CompletionContext  ctx;
+
+    arr = json_array_new();
+
+    if (doc == NULL || doc->text == NULL)
+        return arr;
+
+    ctx = detect_completion_context(doc->text, line, col);
+
+    switch (ctx) {
+    case CTX_AFTER_POD_KEYWORD:
+        /* Suggest module names for the "pod name = Module->..." position.
+         * Module names come after the pod's identifier, but offer both
+         * module names and no-op suggestions. */
+        add_module_name_completions(arr, mgr);
+        break;
+
+    case CTX_AFTER_ARROW:
+        /* After "->": event names and constructor names */
+        add_event_name_completions(arr, mgr);
+        /* Also add "New" as a universal constructor hint */
+        {
+            JsonObject *item;
+            JsonNode   *node;
+
+            item = make_completion_item("New", COMPLETION_KIND_FUNCTION,
+                                        "Constructor");
+            node = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(node, item);
+            json_object_unref(item);
+            json_array_add_element(arr, node);
+        }
+        break;
+
+    case CTX_AFTER_BIND:
+        /* After "=>": suggest handler references (module->func) */
+        add_handler_completions(arr, mgr);
+        break;
+
+    case CTX_AFTER_WHERE:
+        /* After "where": suggest comparison operators and result names */
+        {
+            const gchar *ops[] = { "==", "!=", "<", ">", "<=", ">=",
+                                   "=~", "!~", NULL };
+            gint i;
+
+            for (i = 0; ops[i] != NULL; i++) {
+                JsonObject *item;
+                JsonNode   *node;
+
+                item = make_completion_item(ops[i], COMPLETION_KIND_VARIABLE,
+                                             "operator");
+                node = json_node_new(JSON_NODE_OBJECT);
+                json_node_set_object(node, item);
+                json_object_unref(item);
+                json_array_add_element(arr, node);
+            }
+
+            /* Also suggest result variable names */
+            if (doc->program != NULL && doc->program->bindings != NULL) {
+                guint j;
+
+                for (j = 0; j < doc->program->bindings->len; j++) {
+                    PodDslBinding *b;
+
+                    b = g_ptr_array_index(doc->program->bindings, j);
+                    if (b->result_name != NULL) {
+                        JsonObject *item;
+                        JsonNode   *node;
+
+                        item = make_completion_item(b->result_name,
+                                                     COMPLETION_KIND_VARIABLE,
+                                                     "result variable");
+                        node = json_node_new(JSON_NODE_OBJECT);
+                        json_node_set_object(node, item);
+                        json_object_unref(item);
+                        json_array_add_element(arr, node);
+                    }
+                }
+            }
+        }
+        break;
+
+    case CTX_BINDING_LHS:
+        /* Pod name at binding LHS: suggest known pod names */
+        add_pod_name_completions(arr, doc->program);
+        break;
+
+    case CTX_LINE_START:
+    default:
+        /* Beginning of a new statement: offer all keywords */
+        add_keyword_completions(arr);
+        add_pod_name_completions(arr, doc->program);
+        break;
+    }
+
+    /* Always include keyword fallback */
+    if (ctx != CTX_LINE_START)
+        add_keyword_completions(arr);
+
+    return arr;
+}
+
+/* ------------------------------------------------------------------ */
+/* pod_lsp_hover                                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Re-lex the document text and find the token that contains (line, col).
+ * Both @line and @col are 0-based (LSP convention).
+ * Returns a newly-allocated copy of the token value, or NULL.
+ * Sets *out_type to the token type.
+ */
+static gchar *
+find_token_at(const gchar *text, guint line, guint col,
+              PodTokenType *out_type)
+{
+    PodDslLexer *lexer;
+    PodToken    *tok;
+    gchar       *result;
+
+    result = NULL;
+
+    if (text == NULL || out_type == NULL)
+        return NULL;
+
+    lexer = pod_dsl_lexer_new(text);
+
+    for (;;) {
+        guint tok_line;
+        guint tok_col;
+        guint tok_len;
+
+        tok = pod_dsl_lexer_next_token(lexer);
+        if (tok->type == POD_TOKEN_EOF) {
+            pod_token_free(tok);
+            break;
+        }
+
+        /* Convert 1-based lexer position to 0-based */
+        tok_line = (tok->line > 0) ? tok->line - 1 : 0;
+        tok_col  = (tok->column > 0) ? tok->column - 1 : 0;
+        tok_len  = (tok->value != NULL) ? (guint) strlen(tok->value) : 1;
+
+        if (tok_line == line &&
+            tok_col <= col &&
+            col < tok_col + tok_len) {
+            *out_type = tok->type;
+            result    = g_strdup(tok->value);
+            pod_token_free(tok);
+            break;
+        }
+
+        pod_token_free(tok);
+    }
+
+    g_object_unref(lexer);
+    return result;
+}
+
+JsonObject *
+pod_lsp_hover(PodLspDocument   *doc,
+              guint             line,
+              guint             col,
+              PodModuleManager *mgr)
+{
+    PodTokenType  tok_type;
+    gchar        *tok_value;
+    JsonObject   *result;
+    GString      *contents;
+
+    if (doc == NULL || doc->text == NULL)
+        return NULL;
+
+    tok_value = find_token_at(doc->text, line, col, &tok_type);
+    if (tok_value == NULL)
+        return NULL;
+
+    contents = g_string_new(NULL);
+
+    switch (tok_type) {
+    case POD_TOKEN_IDENTIFIER:
+        /* Check if it is a pod name */
+        if (doc->program != NULL && doc->program->pod_decls != NULL) {
+            guint i;
+
+            for (i = 0; i < doc->program->pod_decls->len; i++) {
+                PodDslPodDecl *decl;
+
+                decl = g_ptr_array_index(doc->program->pod_decls, i);
+                if (g_strcmp0(decl->pod_name, tok_value) == 0) {
+                    g_string_append_printf(contents,
+                        "**pod** `%s`  \n"
+                        "Module: `%s`  \n"
+                        "Constructor: `%s`",
+                        decl->pod_name,
+                        decl->module_name      ? decl->module_name      : "(unknown)",
+                        decl->constructor_name ? decl->constructor_name : "New");
+                    break;
+                }
+            }
+        }
+
+        /* Check if it is a module name */
+        if (contents->len == 0 && mgr != NULL) {
+            PodModule   *mod;
+            const gchar *desc;
+
+            mod = pod_module_manager_get_module(mgr, tok_value);
+            if (mod != NULL) {
+                desc = pod_module_get_description(mod);
+                g_string_append_printf(contents,
+                    "**module** `%s`  \n%s",
+                    tok_value,
+                    desc ? desc : "(no description)");
+            }
+        }
+
+        /* Check if it is a result/variable name */
+        if (contents->len == 0 &&
+            doc->program != NULL &&
+            doc->program->bindings != NULL) {
+            guint i;
+
+            for (i = 0; i < doc->program->bindings->len; i++) {
+                PodDslBinding *b;
+
+                b = g_ptr_array_index(doc->program->bindings, i);
+                if (g_strcmp0(b->result_name, tok_value) == 0) {
+                    g_string_append_printf(contents,
+                        "**result** `%s`  \n"
+                        "Bound to: `%s -> %s`",
+                        tok_value,
+                        b->pod_name   ? b->pod_name   : "?",
+                        b->event_name ? b->event_name : "?");
+                    break;
+                }
+            }
+        }
+        break;
+
+    case POD_TOKEN_KEYWORD_POD:
+        g_string_append(contents,
+            "**pod** — declare a pod instance  \n"
+            "Syntax: `pod name = Module->Constructor(args...);`");
+        break;
+
+    case POD_TOKEN_KEYWORD_RES:
+        g_string_append(contents,
+            "**res** — capture binding result  \n"
+            "Syntax: `res name := pod -> event => handler->func();`");
+        break;
+
+    case POD_TOKEN_KEYWORD_VAR:
+        g_string_append(contents,
+            "**var** — declare a local variable  \n"
+            "Syntax: `var name = \"value\";`");
+        break;
+
+    case POD_TOKEN_KEYWORD_GLOBAL:
+        g_string_append(contents,
+            "**global** — declare a global variable  \n"
+            "Syntax: `global var name = \"value\";`");
+        break;
+
+    case POD_TOKEN_KEYWORD_WHERE:
+        g_string_append(contents,
+            "**where** — conditional guard clause  \n"
+            "Syntax: `... where result->field == value`");
+        break;
+
+    case POD_TOKEN_KEYWORD_PERSIST:
+        g_string_append(contents,
+            "**persist** — keep binding alive after first fire");
+        break;
+
+    case POD_TOKEN_KEYWORD_RETRY:
+        g_string_append(contents,
+            "**retry** — wrap statements with automatic retry logic  \n"
+            "Syntax: `retry(N) { ... }`");
+        break;
+
+    case POD_TOKEN_KEYWORD_ON_FAILURE:
+        g_string_append(contents,
+            "**on_failure** — handler to call when retry is exhausted");
+        break;
+
+    case POD_TOKEN_KEYWORD_PARALLEL:
+        g_string_append(contents,
+            "**parallel** — execute contained bindings concurrently");
+        break;
+
+    case POD_TOKEN_KEYWORD_CIRCUIT_BREAKER:
+        g_string_append(contents,
+            "**circuit_breaker** — trip after N failures; reset after interval");
+        break;
+
+    case POD_TOKEN_ARROW:
+        g_string_append(contents,
+            "`->` — event subscription operator  \n"
+            "Syntax: `pod_name -> event_name`");
+        break;
+
+    case POD_TOKEN_BIND:
+        g_string_append(contents,
+            "`=>` — bind operator: routes event to handler  \n"
+            "Syntax: `pod -> event => module->handler(args...)`");
+        break;
+
+    case POD_TOKEN_PIPE:
+        g_string_append(contents,
+            "`|` — pipe operator: chains handler output into next handler");
+        break;
+
+    case POD_TOKEN_COLON_EQUALS:
+        g_string_append(contents,
+            "`:=` — result-capture assignment  \n"
+            "Syntax: `res name := pod -> event => handler->func();`");
+        break;
+
+    default:
+        break;
+    }
+
+    g_free(tok_value);
+
+    if (contents->len == 0) {
+        g_string_free(contents, TRUE);
+        return NULL;
+    }
+
+    result = json_object_new();
+    {
+        JsonObject *mkup;
+        JsonNode   *mnode;
+
+        mkup = json_object_new();
+        json_object_set_string_member(mkup, "kind", "markdown");
+        json_object_set_string_member(mkup, "value", contents->str);
+
+        mnode = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(mnode, mkup);
+        json_object_unref(mkup);
+
+        json_object_set_member(result, "contents", mnode);
+    }
+
+    g_string_free(contents, TRUE);
+    return result;
+}
+
+/* ------------------------------------------------------------------ */
+/* pod_lsp_document_symbols                                            */
+/* ------------------------------------------------------------------ */
+
+JsonArray *
+pod_lsp_document_symbols(PodLspDocument *doc)
+{
+    JsonArray *arr;
+    guint      i;
+
+    arr = json_array_new();
+
+    if (doc == NULL || doc->program == NULL)
+        return arr;
+
+    /* Pod declarations */
+    if (doc->program->pod_decls != NULL) {
+        for (i = 0; i < doc->program->pod_decls->len; i++) {
+            PodDslPodDecl *decl;
+            JsonObject    *sym;
+            JsonObject    *range;
+            JsonObject    *sel;
+            JsonNode      *snode;
+            JsonNode      *rnode;
+            gchar         *name;
+
+            decl = g_ptr_array_index(doc->program->pod_decls, i);
+
+            /* We don't have line numbers on declarations from the AST,
+             * so we use a zero-based range of (0,0)-(0,0) as a placeholder.
+             * A full implementation would store token positions in the AST. */
+            range = make_range(0, 0, 0, 0);
+            sel   = make_range(0, 0, 0, 0);
+
+            rnode = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(rnode, range);
+            json_object_unref(range);
+
+            snode = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(snode, sel);
+            json_object_unref(sel);
+
+            name = g_strdup_printf("pod %s", decl->pod_name);
+
+            sym = json_object_new();
+            json_object_set_string_member(sym, "name", name);
+            json_object_set_int_member(sym, "kind", SYMBOL_KIND_CLASS);
+            json_object_set_member(sym, "range",          rnode);
+            json_object_set_member(sym, "selectionRange", snode);
+            g_free(name);
+
+            {
+                JsonNode *n;
+
+                n = json_node_new(JSON_NODE_OBJECT);
+                json_node_set_object(n, sym);
+                json_object_unref(sym);
+                json_array_add_element(arr, n);
+            }
+        }
+    }
+
+    /* Bindings */
+    if (doc->program->bindings != NULL) {
+        for (i = 0; i < doc->program->bindings->len; i++) {
+            PodDslBinding *b;
+            JsonObject    *sym;
+            JsonObject    *range;
+            JsonObject    *sel;
+            JsonNode      *rnode;
+            JsonNode      *snode;
+            gchar         *name;
+
+            b = g_ptr_array_index(doc->program->bindings, i);
+
+            range = make_range(0, 0, 0, 0);
+            sel   = make_range(0, 0, 0, 0);
+
+            rnode = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(rnode, range);
+            json_object_unref(range);
+
+            snode = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(snode, sel);
+            json_object_unref(sel);
+
+            name = g_strdup_printf("%s -> %s => %s->%s",
+                                   b->pod_name     ? b->pod_name     : "?",
+                                   b->event_name   ? b->event_name   : "?",
+                                   b->module_name  ? b->module_name  : "?",
+                                   b->handler_name ? b->handler_name : "?");
+
+            sym = json_object_new();
+            json_object_set_string_member(sym, "name", name);
+            json_object_set_int_member(sym, "kind", SYMBOL_KIND_FUNCTION);
+            json_object_set_member(sym, "range",          rnode);
+            json_object_set_member(sym, "selectionRange", snode);
+            g_free(name);
+
+            {
+                JsonNode *n;
+
+                n = json_node_new(JSON_NODE_OBJECT);
+                json_node_set_object(n, sym);
+                json_object_unref(sym);
+                json_array_add_element(arr, n);
+            }
+        }
+    }
+
+    return arr;
+}
+
+/* ------------------------------------------------------------------ */
+/* pod_lsp_format                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Format one PodDslPodDecl into a canonical string.
+ */
+static gchar *
+format_pod_decl(PodDslPodDecl *decl)
+{
+    GString *s;
+    guint    i;
+
+    s = g_string_new(NULL);
+    g_string_append_printf(s, "pod %s = %s->%s(",
+                           decl->pod_name,
+                           decl->module_name      ? decl->module_name      : "",
+                           decl->constructor_name ? decl->constructor_name : "New");
+
+    if (decl->args != NULL) {
+        for (i = 0; i < decl->args->len; i++) {
+            if (i > 0)
+                g_string_append(s, ", ");
+            g_string_append(s, (gchar *) g_ptr_array_index(decl->args, i));
+        }
+    }
+
+    g_string_append(s, ");");
+    return g_string_free(s, FALSE);
+}
+
+/*
+ * Format one PodDslBinding into a canonical string.
+ */
+static gchar *
+format_binding(PodDslBinding *b)
+{
+    GString *s;
+    guint    i;
+
+    s = g_string_new(NULL);
+
+    /* Result capture prefix */
+    if (b->result_name != NULL)
+        g_string_append_printf(s, "res %s := ", b->result_name);
+
+    /* persist modifier */
+    if (b->is_persistent)
+        g_string_append(s, "persist ");
+
+    g_string_append_printf(s, "%s -> %s => %s->%s(",
+                           b->pod_name     ? b->pod_name     : "",
+                           b->event_name   ? b->event_name   : "",
+                           b->module_name  ? b->module_name  : "",
+                           b->handler_name ? b->handler_name : "");
+
+    if (b->args != NULL) {
+        for (i = 0; i < b->args->len; i++) {
+            if (i > 0)
+                g_string_append(s, ", ");
+            g_string_append(s, (gchar *) g_ptr_array_index(b->args, i));
+        }
+    }
+
+    g_string_append(s, ")");
+
+    /* Pipe stages */
+    if (b->pipe_stages != NULL) {
+        for (i = 0; i < b->pipe_stages->len; i++) {
+            PodDslHandlerRef *ref;
+            guint             j;
+
+            ref = g_ptr_array_index(b->pipe_stages, i);
+            g_string_append_printf(s, " | %s->%s(",
+                                   ref->module_name  ? ref->module_name  : "",
+                                   ref->handler_name ? ref->handler_name : "");
+            if (ref->args != NULL) {
+                for (j = 0; j < ref->args->len; j++) {
+                    if (j > 0)
+                        g_string_append(s, ", ");
+                    g_string_append(s, (gchar *) g_ptr_array_index(ref->args, j));
+                }
+            }
+            g_string_append(s, ")");
+        }
+    }
+
+    /* Guard */
+    if (b->guard != NULL) {
+        const gchar *ops[] = { "==", "!=", "<", ">", "<=", ">=", "=~", "!~" };
+        g_string_append_printf(s, " where %s->%s %s %s",
+                               b->guard->result_name   ? b->guard->result_name   : "",
+                               b->guard->property_name ? b->guard->property_name : "",
+                               ops[(int) b->guard->op],
+                               b->guard->value ? b->guard->value : "");
+    }
+
+    g_string_append(s, ";");
+    return g_string_free(s, FALSE);
+}
+
+JsonArray *
+pod_lsp_format(PodLspDocument *doc)
+{
+    JsonArray *arr;
+    GString   *formatted;
+    guint      i;
+
+    arr = json_array_new();
+
+    if (doc == NULL || doc->program == NULL || doc->text == NULL)
+        return arr;
+
+    formatted = g_string_new(NULL);
+
+    /* Serialize all pod declarations first */
+    if (doc->program->pod_decls != NULL) {
+        for (i = 0; i < doc->program->pod_decls->len; i++) {
+            PodDslPodDecl *decl;
+            gchar         *line;
+
+            decl = g_ptr_array_index(doc->program->pod_decls, i);
+            line = format_pod_decl(decl);
+            g_string_append(formatted, line);
+            g_string_append_c(formatted, '\n');
+            g_free(line);
+        }
+    }
+
+    /* Blank line separator if we had declarations and have bindings */
+    if (doc->program->pod_decls    != NULL &&
+        doc->program->pod_decls->len > 0    &&
+        doc->program->bindings     != NULL  &&
+        doc->program->bindings->len > 0) {
+        g_string_append_c(formatted, '\n');
+    }
+
+    /* Serialize all bindings */
+    if (doc->program->bindings != NULL) {
+        for (i = 0; i < doc->program->bindings->len; i++) {
+            PodDslBinding *b;
+            gchar         *line;
+
+            b    = g_ptr_array_index(doc->program->bindings, i);
+            line = format_binding(b);
+            g_string_append(formatted, line);
+            g_string_append_c(formatted, '\n');
+            g_free(line);
+        }
+    }
+
+    /* Only emit a TextEdit if the result differs from the original */
+    if (g_strcmp0(formatted->str, doc->text) != 0) {
+        JsonObject *edit;
+        JsonObject *range;
+        JsonNode   *rnode;
+        JsonNode   *enode;
+        gchar     **lines;
+        guint       nlines;
+
+        /* Compute the range covering the entire document */
+        lines  = g_strsplit(doc->text, "\n", -1);
+        nlines = g_strv_length(lines);
+
+        range = make_range(0, 0,
+                           nlines > 0 ? nlines - 1 : 0,
+                           nlines > 0 ? (guint) strlen(lines[nlines - 1]) : 0);
+        g_strfreev(lines);
+
+        rnode = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(rnode, range);
+        json_object_unref(range);
+
+        edit = json_object_new();
+        json_object_set_member(edit, "range",    rnode);
+        json_object_set_string_member(edit, "newText", formatted->str);
+
+        enode = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(enode, edit);
+        json_object_unref(edit);
+
+        json_array_add_element(arr, enode);
+    }
+
+    g_string_free(formatted, TRUE);
+    return arr;
+}
+
+/* ------------------------------------------------------------------ */
+/* pod_lsp_semantic_tokens                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Map a PodTokenType to an LSP semantic token type index.
+ * Returns -1 if the token should not produce a semantic token.
+ */
+static gint
+token_type_to_semtok(PodTokenType t, guint *out_modifiers)
+{
+    *out_modifiers = 0;
+
+    switch (t) {
+    case POD_TOKEN_KEYWORD_POD:
+    case POD_TOKEN_KEYWORD_RES:
+    case POD_TOKEN_KEYWORD_VAR:
+    case POD_TOKEN_KEYWORD_GLOBAL:
+    case POD_TOKEN_KEYWORD_IF:
+    case POD_TOKEN_KEYWORD_ELSE:
+    case POD_TOKEN_KEYWORD_WHERE:
+    case POD_TOKEN_KEYWORD_PERSIST:
+    case POD_TOKEN_KEYWORD_RETRY:
+    case POD_TOKEN_KEYWORD_ON_FAILURE:
+    case POD_TOKEN_KEYWORD_PARALLEL:
+    case POD_TOKEN_KEYWORD_CIRCUIT_BREAKER:
+    case POD_TOKEN_KEYWORD_INCLUDE:
+        return SEMTOK_KEYWORD;
+
+    case POD_TOKEN_ARROW:
+    case POD_TOKEN_BIND:
+    case POD_TOKEN_PIPE:
+    case POD_TOKEN_COLON_EQUALS:
+    case POD_TOKEN_OP_EQ:
+    case POD_TOKEN_OP_NEQ:
+    case POD_TOKEN_OP_LT:
+    case POD_TOKEN_OP_GT:
+    case POD_TOKEN_OP_LTE:
+    case POD_TOKEN_OP_GTE:
+    case POD_TOKEN_OP_MATCH:
+    case POD_TOKEN_OP_NMATCH:
+        return SEMTOK_OPERATOR;
+
+    case POD_TOKEN_IDENTIFIER:
+        return SEMTOK_IDENTIFIER;
+
+    case POD_TOKEN_STRING:
+        return SEMTOK_STRING;
+
+    case POD_TOKEN_NUMBER:
+        return SEMTOK_NUMBER;
+
+    default:
+        return -1;
+    }
+}
+
+/*
+ * One raw (not yet delta-encoded) semantic token entry.
+ */
+typedef struct {
+    guint line;      /* 0-based */
+    guint col;       /* 0-based */
+    guint length;
+    guint tok_type;
+    guint modifiers;
+} RawSemTok;
+
+JsonArray *
+pod_lsp_semantic_tokens(PodLspDocument *doc)
+{
+    JsonArray  *arr;
+    PodDslLexer *lexer;
+    PodToken   *tok;
+    GArray     *raw;
+    guint       i;
+    guint       prev_line;
+    guint       prev_col;
+
+    arr = json_array_new();
+
+    if (doc == NULL || doc->text == NULL)
+        return arr;
+
+    raw   = g_array_new(FALSE, FALSE, sizeof(RawSemTok));
+    lexer = pod_dsl_lexer_new(doc->text);
+
+    for (;;) {
+        gint  semtype;
+        guint modifiers;
+        guint tok_line;
+        guint tok_col;
+        guint tok_len;
+
+        tok = pod_dsl_lexer_next_token(lexer);
+        if (tok->type == POD_TOKEN_EOF) {
+            pod_token_free(tok);
+            break;
+        }
+
+        semtype = token_type_to_semtok(tok->type, &modifiers);
+        if (semtype >= 0) {
+            RawSemTok entry;
+
+            /* Convert 1-based lexer position to 0-based */
+            tok_line = (tok->line   > 0) ? tok->line   - 1 : 0;
+            tok_col  = (tok->column > 0) ? tok->column - 1 : 0;
+            tok_len  = (tok->value != NULL) ? (guint) strlen(tok->value) : 1;
+
+            entry.line      = tok_line;
+            entry.col       = tok_col;
+            entry.length    = tok_len;
+            entry.tok_type  = (guint) semtype;
+            entry.modifiers = modifiers;
+
+            g_array_append_val(raw, entry);
+        }
+
+        pod_token_free(tok);
+    }
+
+    g_object_unref(lexer);
+
+    /* Encode as delta array: [deltaLine, deltaStartChar, length, type, modifiers] */
+    prev_line = 0;
+    prev_col  = 0;
+
+    for (i = 0; i < raw->len; i++) {
+        RawSemTok  entry;
+        guint      delta_line;
+        guint      delta_col;
+
+        entry = g_array_index(raw, RawSemTok, i);
+
+        delta_line = entry.line - prev_line;
+        delta_col  = (delta_line == 0) ? entry.col - prev_col : entry.col;
+
+        json_array_add_int_element(arr, (gint64) delta_line);
+        json_array_add_int_element(arr, (gint64) delta_col);
+        json_array_add_int_element(arr, (gint64) entry.length);
+        json_array_add_int_element(arr, (gint64) entry.tok_type);
+        json_array_add_int_element(arr, (gint64) entry.modifiers);
+
+        prev_line = entry.line;
+        prev_col  = entry.col;
+    }
+
+    g_array_free(raw, TRUE);
+    return arr;
+}
+
+/* ------------------------------------------------------------------ */
+/* pod_lsp_definition                                                  */
+/* ------------------------------------------------------------------ */
+
+JsonObject *
+pod_lsp_definition(PodLspDocument *doc, guint line, guint col)
+{
+    PodTokenType  tok_type;
+    gchar        *tok_value;
+    JsonObject   *result;
+    guint         i;
+
+    if (doc == NULL || doc->text == NULL || doc->program == NULL)
+        return NULL;
+
+    tok_value = find_token_at(doc->text, line, col, &tok_type);
+    if (tok_value == NULL)
+        return NULL;
+
+    result = NULL;
+
+    /* Only resolve identifiers */
+    if (tok_type != POD_TOKEN_IDENTIFIER) {
+        g_free(tok_value);
+        return NULL;
+    }
+
+    /* Search pod declarations for a matching name */
+    if (doc->program->pod_decls != NULL) {
+        for (i = 0; i < doc->program->pod_decls->len; i++) {
+            PodDslPodDecl *decl;
+
+            decl = g_ptr_array_index(doc->program->pod_decls, i);
+            if (g_strcmp0(decl->pod_name, tok_value) == 0) {
+                JsonObject *range;
+                JsonObject *loc;
+                JsonNode   *rnode;
+
+                /* We do not have precise line numbers in the AST currently,
+                 * so we fall back to the beginning of the file.  A richer
+                 * implementation would store token positions on PodDslPodDecl. */
+                range = make_range(0, 0, 0, 0);
+                rnode = json_node_new(JSON_NODE_OBJECT);
+                json_node_set_object(rnode, range);
+                json_object_unref(range);
+
+                loc = json_object_new();
+                json_object_set_string_member(loc, "uri", doc->uri);
+                json_object_set_member(loc, "range", rnode);
+
+                result = loc;
+                break;
+            }
+        }
+    }
+
+    g_free(tok_value);
+    return result;
+}
