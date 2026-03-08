@@ -1,3 +1,5 @@
+![Podomation](data/logo.png)
+
 # Podomation -- Modular Event-Based Automation Framework
 
 Podomation is a modular, event-driven automation engine written in C on top of GLib/GObject. It connects **event sources** (timers, cron, filesystem watchers, HTTP servers, GPIO pins, D-Bus, systemd journal, DNS monitors, certificate monitors, health checks) to **event handlers** (print, log, email, webhooks, HTTP client, subprocess execution, state storage, rate limiting, metrics) through a declarative DSL. Combined modules act as both source and handler (HTTP server, databases, AI/LLM, MQTT, containers, sockets, processes). Configuration lives in YAML with optional compiled C overrides for type-safe, programmatic control.
