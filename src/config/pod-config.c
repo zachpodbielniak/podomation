@@ -123,6 +123,11 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->email.smtp_protocol, g_free);
 	g_clear_pointer(&m->email.smtp_user, g_free);
 	g_clear_pointer(&m->email.smtp_pass, g_free);
+	g_clear_pointer(&m->email.imap_server, g_free);
+	g_clear_pointer(&m->email.imap_protocol, g_free);
+	g_clear_pointer(&m->email.imap_user, g_free);
+	g_clear_pointer(&m->email.imap_pass, g_free);
+	g_clear_pointer(&m->email.imap_mailbox, g_free);
 
 	/* mqtt */
 	g_clear_pointer(&m->mq_mqtt.broker_uri, g_free);
@@ -192,6 +197,83 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->gitlab.access_token, g_free);
 	g_clear_pointer(&m->gitlab.webhook_path, g_free);
 	g_clear_pointer(&m->gitlab.bind_address, g_free);
+
+	/* ntfy */
+	g_clear_pointer(&m->ntfy.server_url, g_free);
+	g_clear_pointer(&m->ntfy.access_token, g_free);
+	g_clear_pointer(&m->ntfy.username, g_free);
+	g_clear_pointer(&m->ntfy.password, g_free);
+
+	/* redis */
+	g_clear_pointer(&m->redis.host, g_free);
+	g_clear_pointer(&m->redis.password, g_free);
+
+	/* kubernetes */
+	g_clear_pointer(&m->kubernetes.kubeconfig_path, g_free);
+	g_clear_pointer(&m->kubernetes.api_server, g_free);
+	g_clear_pointer(&m->kubernetes.token, g_free);
+	g_clear_pointer(&m->kubernetes.ca_cert_path, g_free);
+	g_clear_pointer(&m->kubernetes.namespace, g_free);
+
+	/* gitea */
+	g_clear_pointer(&m->gitea.api_url, g_free);
+	g_clear_pointer(&m->gitea.access_token, g_free);
+	g_clear_pointer(&m->gitea.webhook_secret, g_free);
+	g_clear_pointer(&m->gitea.webhook_path, g_free);
+	g_clear_pointer(&m->gitea.bind_address, g_free);
+
+	/* alertmanager */
+	g_clear_pointer(&m->alertmanager.api_url, g_free);
+	g_clear_pointer(&m->alertmanager.webhook_path, g_free);
+	g_clear_pointer(&m->alertmanager.bind_address, g_free);
+	g_clear_pointer(&m->alertmanager.auth_user, g_free);
+	g_clear_pointer(&m->alertmanager.auth_pass, g_free);
+
+	/* slack */
+	g_clear_pointer(&m->slack.bot_token, g_free);
+	g_clear_pointer(&m->slack.signing_secret, g_free);
+	g_clear_pointer(&m->slack.webhook_path, g_free);
+	g_clear_pointer(&m->slack.bind_address, g_free);
+
+	/* discord */
+	g_clear_pointer(&m->discord.bot_token, g_free);
+	g_clear_pointer(&m->discord.public_key, g_free);
+	g_clear_pointer(&m->discord.application_id, g_free);
+	g_clear_pointer(&m->discord.webhook_path, g_free);
+	g_clear_pointer(&m->discord.bind_address, g_free);
+
+	/* sentry */
+	g_clear_pointer(&m->sentry.api_url, g_free);
+	g_clear_pointer(&m->sentry.auth_token, g_free);
+	g_clear_pointer(&m->sentry.organization, g_free);
+	g_clear_pointer(&m->sentry.webhook_secret, g_free);
+	g_clear_pointer(&m->sentry.webhook_path, g_free);
+	g_clear_pointer(&m->sentry.bind_address, g_free);
+
+	/* caldav */
+	g_clear_pointer(&m->caldav.server_url, g_free);
+	g_clear_pointer(&m->caldav.username, g_free);
+	g_clear_pointer(&m->caldav.password, g_free);
+	g_clear_pointer(&m->caldav.calendar_path, g_free);
+
+	/* serial */
+	g_clear_pointer(&m->serial.device, g_free);
+	g_clear_pointer(&m->serial.parity, g_free);
+
+	/* mastodon */
+	g_clear_pointer(&m->mastodon.server_url, g_free);
+	g_clear_pointer(&m->mastodon.access_token, g_free);
+
+	/* astronomical */
+	g_clear_pointer(&m->astronomical.timezone, g_free);
+
+	/* vault */
+	g_clear_pointer(&m->vault.address, g_free);
+	g_clear_pointer(&m->vault.token, g_free);
+	g_clear_pointer(&m->vault.role_id, g_free);
+	g_clear_pointer(&m->vault.secret_id, g_free);
+	g_clear_pointer(&m->vault.auth_method, g_free);
+	g_clear_pointer(&m->vault.namespace, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -268,12 +350,19 @@ pod_config_set_defaults(PodConfig *self)
 	m->process.timeout_seconds = 30;
 
 	/* email */
-	m->email.enabled       = TRUE;
-	m->email.smtp_server   = g_strdup("");
-	m->email.smtp_port     = 587;
-	m->email.smtp_protocol = g_strdup("starttls");
-	m->email.smtp_user     = g_strdup("");
-	m->email.smtp_pass     = g_strdup("");
+	m->email.enabled              = TRUE;
+	m->email.smtp_server          = g_strdup("");
+	m->email.smtp_port            = 587;
+	m->email.smtp_protocol        = g_strdup("starttls");
+	m->email.smtp_user            = g_strdup("");
+	m->email.smtp_pass            = g_strdup("");
+	m->email.imap_server          = g_strdup("");
+	m->email.imap_port            = 993;
+	m->email.imap_protocol        = g_strdup("ssl");
+	m->email.imap_user            = g_strdup("");
+	m->email.imap_pass            = g_strdup("");
+	m->email.imap_mailbox         = g_strdup("INBOX");
+	m->email.imap_poll_interval_ms = 30000;
 
 	/* network */
 	m->network.enabled         = TRUE;
@@ -405,6 +494,129 @@ pod_config_set_defaults(PodConfig *self)
 	m->gitlab.webhook_path   = g_strdup("/gitlab");
 	m->gitlab.listen_port    = 9877;
 	m->gitlab.bind_address   = g_strdup("0.0.0.0");
+
+	/* rss (disabled by default) */
+	m->rss.enabled              = FALSE;
+	m->rss.poll_interval_seconds = 300;
+	m->rss.max_items_per_feed   = 50;
+
+	/* ntfy (disabled by default) */
+	m->ntfy.enabled              = FALSE;
+	m->ntfy.server_url           = g_strdup("https://ntfy.sh");
+	m->ntfy.access_token         = NULL;
+	m->ntfy.username             = NULL;
+	m->ntfy.password             = NULL;
+	m->ntfy.auto_reconnect       = TRUE;
+	m->ntfy.reconnect_interval_s = 10;
+
+	/* redis (disabled by default) */
+	m->redis.enabled             = FALSE;
+	m->redis.host                = g_strdup("127.0.0.1");
+	m->redis.port                = 6379;
+	m->redis.password            = NULL;
+	m->redis.db_index            = 0;
+	m->redis.use_tls             = FALSE;
+	m->redis.connect_timeout_ms  = 5000;
+
+	/* kubernetes (disabled by default) */
+	m->kubernetes.enabled               = FALSE;
+	m->kubernetes.kubeconfig_path       = NULL;
+	m->kubernetes.api_server            = NULL;
+	m->kubernetes.token                 = NULL;
+	m->kubernetes.ca_cert_path          = NULL;
+	m->kubernetes.namespace             = g_strdup("");
+	m->kubernetes.in_cluster            = FALSE;
+	m->kubernetes.poll_interval_seconds = 15;
+
+	/* gitea (disabled by default) */
+	m->gitea.enabled        = FALSE;
+	m->gitea.api_url        = NULL;
+	m->gitea.access_token   = NULL;
+	m->gitea.webhook_secret = NULL;
+	m->gitea.webhook_path   = g_strdup("/gitea");
+	m->gitea.listen_port    = 9878;
+	m->gitea.bind_address   = g_strdup("0.0.0.0");
+
+	/* alertmanager (disabled by default) */
+	m->alertmanager.enabled      = FALSE;
+	m->alertmanager.api_url      = g_strdup("http://localhost:9093");
+	m->alertmanager.webhook_path = g_strdup("/alertmanager");
+	m->alertmanager.listen_port  = 9879;
+	m->alertmanager.bind_address = g_strdup("0.0.0.0");
+	m->alertmanager.auth_user    = NULL;
+	m->alertmanager.auth_pass    = NULL;
+
+	/* slack (disabled by default) */
+	m->slack.enabled         = FALSE;
+	m->slack.bot_token       = NULL;
+	m->slack.signing_secret  = NULL;
+	m->slack.webhook_path    = g_strdup("/slack");
+	m->slack.listen_port     = 9880;
+	m->slack.bind_address    = g_strdup("0.0.0.0");
+
+	/* discord (disabled by default) */
+	m->discord.enabled        = FALSE;
+	m->discord.bot_token      = NULL;
+	m->discord.public_key     = NULL;
+	m->discord.application_id = NULL;
+	m->discord.webhook_path   = g_strdup("/discord");
+	m->discord.listen_port    = 9881;
+	m->discord.bind_address   = g_strdup("0.0.0.0");
+
+	/* sentry (disabled by default) */
+	m->sentry.enabled         = FALSE;
+	m->sentry.api_url         = g_strdup("https://sentry.io");
+	m->sentry.auth_token      = NULL;
+	m->sentry.organization    = NULL;
+	m->sentry.webhook_secret  = NULL;
+	m->sentry.webhook_path    = g_strdup("/sentry");
+	m->sentry.listen_port     = 9882;
+	m->sentry.bind_address    = g_strdup("0.0.0.0");
+
+	/* caldav (disabled by default) */
+	m->caldav.enabled                = FALSE;
+	m->caldav.server_url             = NULL;
+	m->caldav.username               = NULL;
+	m->caldav.password               = NULL;
+	m->caldav.calendar_path          = NULL;
+	m->caldav.poll_interval_seconds  = 60;
+	m->caldav.lookahead_minutes      = 15;
+
+	/* serial (disabled by default) */
+	m->serial.enabled          = FALSE;
+	m->serial.device           = NULL;
+	m->serial.baud_rate        = 9600;
+	m->serial.data_bits        = 8;
+	m->serial.stop_bits        = 1;
+	m->serial.parity           = g_strdup("none");
+	m->serial.line_mode        = TRUE;
+	m->serial.read_timeout_ms  = 100;
+
+	/* mastodon (disabled by default) */
+	m->mastodon.enabled              = FALSE;
+	m->mastodon.server_url           = g_strdup("https://mastodon.social");
+	m->mastodon.access_token         = NULL;
+	m->mastodon.auto_reconnect       = TRUE;
+	m->mastodon.reconnect_interval_s = 10;
+
+	/* astronomical (disabled by default) */
+	m->astronomical.enabled                = FALSE;
+	m->astronomical.latitude               = 0.0;
+	m->astronomical.longitude              = 0.0;
+	m->astronomical.elevation              = 0.0;
+	m->astronomical.timezone               = g_strdup("UTC");
+	m->astronomical.check_interval_seconds = 60;
+
+	/* vault (disabled by default) */
+	m->vault.enabled                  = FALSE;
+	m->vault.address                  = g_strdup("http://127.0.0.1:8200");
+	m->vault.token                    = NULL;
+	m->vault.role_id                  = NULL;
+	m->vault.secret_id                = NULL;
+	m->vault.auth_method              = g_strdup("token");
+	m->vault.namespace                = NULL;
+	m->vault.auto_renew               = TRUE;
+	m->vault.lease_watch_interval_s   = 60;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1516,6 +1728,17 @@ pod_config_load_module_configs(PodConfig   *self,
 		                              &m->email.smtp_protocol);
 		pod_config_read_module_string(mod, "smtp_user", &m->email.smtp_user);
 		pod_config_read_module_string(mod, "smtp_pass", &m->email.smtp_pass);
+		pod_config_read_module_string(mod, "imap_server",
+		                              &m->email.imap_server);
+		pod_config_read_module_uint(mod, "imap_port", &m->email.imap_port);
+		pod_config_read_module_string(mod, "imap_protocol",
+		                              &m->email.imap_protocol);
+		pod_config_read_module_string(mod, "imap_user", &m->email.imap_user);
+		pod_config_read_module_string(mod, "imap_pass", &m->email.imap_pass);
+		pod_config_read_module_string(mod, "imap_mailbox",
+		                              &m->email.imap_mailbox);
+		pod_config_read_module_uint(mod, "imap_poll_interval_ms",
+		                            &m->email.imap_poll_interval_ms);
 	}
 
 	/* network */
@@ -1949,5 +2172,238 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->gitlab.listen_port);
 		pod_config_read_module_string(mod, "bind_address",
 		                              &m->gitlab.bind_address);
+	}
+
+	/* rss */
+	mod = yaml_mapping_get_mapping_member(modules_map, "rss");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->rss.enabled);
+		pod_config_read_module_uint(mod, "poll_interval_seconds",
+		                            &m->rss.poll_interval_seconds);
+		pod_config_read_module_uint(mod, "max_items_per_feed",
+		                            &m->rss.max_items_per_feed);
+	}
+
+	/* ntfy */
+	mod = yaml_mapping_get_mapping_member(modules_map, "ntfy");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->ntfy.enabled);
+		pod_config_read_module_string(mod, "server_url",
+		                              &m->ntfy.server_url);
+		pod_config_read_module_string(mod, "access_token",
+		                              &m->ntfy.access_token);
+		pod_config_read_module_string(mod, "username", &m->ntfy.username);
+		pod_config_read_module_string(mod, "password", &m->ntfy.password);
+		pod_config_read_module_bool(mod, "auto_reconnect",
+		                            &m->ntfy.auto_reconnect);
+		pod_config_read_module_uint(mod, "reconnect_interval_s",
+		                            &m->ntfy.reconnect_interval_s);
+	}
+
+	/* redis */
+	mod = yaml_mapping_get_mapping_member(modules_map, "redis");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->redis.enabled);
+		pod_config_read_module_string(mod, "host", &m->redis.host);
+		pod_config_read_module_uint(mod, "port", &m->redis.port);
+		pod_config_read_module_string(mod, "password", &m->redis.password);
+		pod_config_read_module_uint(mod, "db_index", &m->redis.db_index);
+		pod_config_read_module_bool(mod, "use_tls", &m->redis.use_tls);
+		pod_config_read_module_uint(mod, "connect_timeout_ms",
+		                            &m->redis.connect_timeout_ms);
+	}
+
+	/* kubernetes */
+	mod = yaml_mapping_get_mapping_member(modules_map, "kubernetes");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->kubernetes.enabled);
+		pod_config_read_module_string(mod, "kubeconfig_path",
+		                              &m->kubernetes.kubeconfig_path);
+		pod_config_read_module_string(mod, "api_server",
+		                              &m->kubernetes.api_server);
+		pod_config_read_module_string(mod, "token", &m->kubernetes.token);
+		pod_config_read_module_string(mod, "ca_cert_path",
+		                              &m->kubernetes.ca_cert_path);
+		pod_config_read_module_string(mod, "namespace",
+		                              &m->kubernetes.namespace);
+		pod_config_read_module_bool(mod, "in_cluster",
+		                            &m->kubernetes.in_cluster);
+		pod_config_read_module_uint(mod, "poll_interval_seconds",
+		                            &m->kubernetes.poll_interval_seconds);
+	}
+
+	/* gitea */
+	mod = yaml_mapping_get_mapping_member(modules_map, "gitea");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->gitea.enabled);
+		pod_config_read_module_string(mod, "api_url",
+		                              &m->gitea.api_url);
+		pod_config_read_module_string(mod, "access_token",
+		                              &m->gitea.access_token);
+		pod_config_read_module_string(mod, "webhook_secret",
+		                              &m->gitea.webhook_secret);
+		pod_config_read_module_string(mod, "webhook_path",
+		                              &m->gitea.webhook_path);
+		pod_config_read_module_uint(mod, "listen_port",
+		                            &m->gitea.listen_port);
+		pod_config_read_module_string(mod, "bind_address",
+		                              &m->gitea.bind_address);
+	}
+
+	/* alertmanager */
+	mod = yaml_mapping_get_mapping_member(modules_map, "alertmanager");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->alertmanager.enabled);
+		pod_config_read_module_string(mod, "api_url",
+		                              &m->alertmanager.api_url);
+		pod_config_read_module_string(mod, "webhook_path",
+		                              &m->alertmanager.webhook_path);
+		pod_config_read_module_uint(mod, "listen_port",
+		                            &m->alertmanager.listen_port);
+		pod_config_read_module_string(mod, "bind_address",
+		                              &m->alertmanager.bind_address);
+		pod_config_read_module_string(mod, "auth_user",
+		                              &m->alertmanager.auth_user);
+		pod_config_read_module_string(mod, "auth_pass",
+		                              &m->alertmanager.auth_pass);
+	}
+
+	/* slack */
+	mod = yaml_mapping_get_mapping_member(modules_map, "slack");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->slack.enabled);
+		pod_config_read_module_string(mod, "bot_token",
+		                              &m->slack.bot_token);
+		pod_config_read_module_string(mod, "signing_secret",
+		                              &m->slack.signing_secret);
+		pod_config_read_module_string(mod, "webhook_path",
+		                              &m->slack.webhook_path);
+		pod_config_read_module_uint(mod, "listen_port",
+		                            &m->slack.listen_port);
+		pod_config_read_module_string(mod, "bind_address",
+		                              &m->slack.bind_address);
+	}
+
+	/* discord */
+	mod = yaml_mapping_get_mapping_member(modules_map, "discord");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->discord.enabled);
+		pod_config_read_module_string(mod, "bot_token",
+		                              &m->discord.bot_token);
+		pod_config_read_module_string(mod, "public_key",
+		                              &m->discord.public_key);
+		pod_config_read_module_string(mod, "application_id",
+		                              &m->discord.application_id);
+		pod_config_read_module_string(mod, "webhook_path",
+		                              &m->discord.webhook_path);
+		pod_config_read_module_uint(mod, "listen_port",
+		                            &m->discord.listen_port);
+		pod_config_read_module_string(mod, "bind_address",
+		                              &m->discord.bind_address);
+	}
+
+	/* sentry */
+	mod = yaml_mapping_get_mapping_member(modules_map, "sentry");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->sentry.enabled);
+		pod_config_read_module_string(mod, "api_url",
+		                              &m->sentry.api_url);
+		pod_config_read_module_string(mod, "auth_token",
+		                              &m->sentry.auth_token);
+		pod_config_read_module_string(mod, "organization",
+		                              &m->sentry.organization);
+		pod_config_read_module_string(mod, "webhook_secret",
+		                              &m->sentry.webhook_secret);
+		pod_config_read_module_string(mod, "webhook_path",
+		                              &m->sentry.webhook_path);
+		pod_config_read_module_uint(mod, "listen_port",
+		                            &m->sentry.listen_port);
+		pod_config_read_module_string(mod, "bind_address",
+		                              &m->sentry.bind_address);
+	}
+
+	/* caldav */
+	mod = yaml_mapping_get_mapping_member(modules_map, "caldav");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->caldav.enabled);
+		pod_config_read_module_string(mod, "server_url",
+		                              &m->caldav.server_url);
+		pod_config_read_module_string(mod, "username",
+		                              &m->caldav.username);
+		pod_config_read_module_string(mod, "password",
+		                              &m->caldav.password);
+		pod_config_read_module_string(mod, "calendar_path",
+		                              &m->caldav.calendar_path);
+		pod_config_read_module_uint(mod, "poll_interval_seconds",
+		                            &m->caldav.poll_interval_seconds);
+		pod_config_read_module_uint(mod, "lookahead_minutes",
+		                            &m->caldav.lookahead_minutes);
+	}
+
+	/* serial */
+	mod = yaml_mapping_get_mapping_member(modules_map, "serial");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->serial.enabled);
+		pod_config_read_module_string(mod, "device", &m->serial.device);
+		pod_config_read_module_uint(mod, "baud_rate",
+		                            &m->serial.baud_rate);
+		pod_config_read_module_uint(mod, "data_bits",
+		                            &m->serial.data_bits);
+		pod_config_read_module_uint(mod, "stop_bits",
+		                            &m->serial.stop_bits);
+		pod_config_read_module_string(mod, "parity", &m->serial.parity);
+		pod_config_read_module_bool(mod, "line_mode",
+		                            &m->serial.line_mode);
+		pod_config_read_module_uint(mod, "read_timeout_ms",
+		                            &m->serial.read_timeout_ms);
+	}
+
+	/* mastodon */
+	mod = yaml_mapping_get_mapping_member(modules_map, "mastodon");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->mastodon.enabled);
+		pod_config_read_module_string(mod, "server_url",
+		                              &m->mastodon.server_url);
+		pod_config_read_module_string(mod, "access_token",
+		                              &m->mastodon.access_token);
+		pod_config_read_module_bool(mod, "auto_reconnect",
+		                            &m->mastodon.auto_reconnect);
+		pod_config_read_module_uint(mod, "reconnect_interval_s",
+		                            &m->mastodon.reconnect_interval_s);
+	}
+
+	/* astronomical */
+	mod = yaml_mapping_get_mapping_member(modules_map, "astronomical");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->astronomical.enabled);
+		pod_config_read_module_uint(mod, "check_interval_seconds",
+		                            &m->astronomical.check_interval_seconds);
+		pod_config_read_module_string(mod, "timezone",
+		                              &m->astronomical.timezone);
+	}
+
+	/* vault */
+	mod = yaml_mapping_get_mapping_member(modules_map, "vault");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->vault.enabled);
+		pod_config_read_module_string(mod, "address",
+		                              &m->vault.address);
+		pod_config_read_module_string(mod, "token", &m->vault.token);
+		pod_config_read_module_string(mod, "role_id",
+		                              &m->vault.role_id);
+		pod_config_read_module_string(mod, "secret_id",
+		                              &m->vault.secret_id);
+		pod_config_read_module_string(mod, "auth_method",
+		                              &m->vault.auth_method);
+		pod_config_read_module_string(mod, "namespace",
+		                              &m->vault.namespace);
+		pod_config_read_module_bool(mod, "auto_renew",
+		                            &m->vault.auto_renew);
+		pod_config_read_module_uint(mod, "lease_watch_interval_s",
+		                            &m->vault.lease_watch_interval_s);
 	}
 }

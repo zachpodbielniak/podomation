@@ -1,0 +1,814 @@
+/*
+ * pod-gitea-source.c - Webhook HTTP server event source for Gitea/Forgejo
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Runs an embedded SoupServer that receives Gitea/Forgejo webhook POST
+ * requests, verifies HMAC-SHA256 signatures (X-Gitea-Signature), parses
+ * JSON payloads, and emits semantic events (on_push, on_pull_request, etc.).
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+#include "pod-gitea-private.h"
+
+/* --- Supported event names --- */
+
+static const gchar *source_events[] = {
+    "on_push", "on_pull_request", "on_issue", "on_issue_comment",
+    "on_release", "on_create", "on_delete", "on_fork", "on_star",
+    "on_webhook_error",
+    NULL
+};
+
+/* --- HMAC-SHA256 signature verification --- */
+
+gboolean
+gitea_verify_signature(const gchar *secret,
+                       const gchar *signature_header,
+                       const gchar *body,
+                       gsize        body_len)
+{
+    gchar   *computed;
+    gboolean ok;
+
+    if (secret == NULL || secret[0] == '\0')
+        return TRUE;
+
+    if (signature_header == NULL || signature_header[0] == '\0')
+        return FALSE;
+
+    /*
+     * Gitea sends the raw hex HMAC-SHA256 digest in X-Gitea-Signature,
+     * with no "sha256=" prefix.
+     */
+    computed = g_compute_hmac_for_data(
+        G_CHECKSUM_SHA256,
+        (const guchar *)secret, strlen(secret),
+        (const guchar *)body, body_len);
+
+    ok = (g_ascii_strcasecmp(signature_header, computed) == 0);
+
+    g_free(computed);
+    return ok;
+}
+
+/* --- Helper: extract repo full name --- */
+
+static void
+extract_repo_info(JsonObject      *root,
+                  GVariantBuilder *builder)
+{
+    JsonObject  *repo_obj;
+    const gchar *full_name;
+
+    if (!json_object_has_member(root, "repository"))
+        return;
+
+    repo_obj = json_object_get_object_member(root, "repository");
+    if (repo_obj == NULL)
+        return;
+
+    full_name = json_object_get_string_member_with_default(
+        repo_obj, "full_name", "");
+    g_variant_builder_add(builder, "{sv}", "repo",
+                          g_variant_new_string(full_name));
+}
+
+/* --- Helper: extract sender login --- */
+
+static void
+extract_sender(JsonObject      *root,
+               GVariantBuilder *builder)
+{
+    JsonObject  *sender_obj;
+    const gchar *login;
+
+    if (!json_object_has_member(root, "sender"))
+        return;
+
+    sender_obj = json_object_get_object_member(root, "sender");
+    if (sender_obj == NULL)
+        return;
+
+    login = json_object_get_string_member_with_default(
+        sender_obj, "login", "");
+    g_variant_builder_add(builder, "{sv}", "sender",
+                          g_variant_new_string(login));
+}
+
+/* --- Parse push event --- */
+
+static GVariant *
+parse_push_event(JsonObject *root)
+{
+    GVariantBuilder builder;
+    const gchar    *ref;
+    const gchar    *branch;
+    const gchar    *compare_url;
+    const gchar    *pusher_name;
+    JsonObject     *pusher_obj;
+    JsonObject     *head_commit_obj;
+    gint64          commit_count;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+
+    g_variant_builder_add(&builder, "{sv}", "event_type",
+                          g_variant_new_string("push"));
+
+    ref = json_object_get_string_member_with_default(root, "ref", "");
+    g_variant_builder_add(&builder, "{sv}", "ref",
+                          g_variant_new_string(ref));
+
+    branch = ref;
+    if (g_str_has_prefix(ref, "refs/heads/"))
+        branch = ref + 11;
+    g_variant_builder_add(&builder, "{sv}", "branch",
+                          g_variant_new_string(branch));
+
+    /* Pusher name */
+    pusher_name = "";
+    if (json_object_has_member(root, "pusher"))
+    {
+        pusher_obj = json_object_get_object_member(root, "pusher");
+        if (pusher_obj != NULL)
+            pusher_name = json_object_get_string_member_with_default(
+                pusher_obj, "login", "");
+    }
+    g_variant_builder_add(&builder, "{sv}", "pusher",
+                          g_variant_new_string(pusher_name));
+
+    /* Commit count */
+    commit_count = 0;
+    if (json_object_has_member(root, "commits"))
+    {
+        JsonArray *commits;
+
+        commits = json_object_get_array_member(root, "commits");
+        commit_count = (gint64)json_array_get_length(commits);
+    }
+    g_variant_builder_add(&builder, "{sv}", "commits",
+                          g_variant_new_int64(commit_count));
+
+    /* Head commit SHA and compare URL */
+    head_commit_obj = NULL;
+    if (json_object_has_member(root, "head_commit") &&
+        !json_object_get_null_member(root, "head_commit"))
+    {
+        head_commit_obj = json_object_get_object_member(root, "head_commit");
+    }
+
+    if (head_commit_obj != NULL)
+    {
+        const gchar *sha;
+
+        sha = json_object_get_string_member_with_default(
+            head_commit_obj, "id", "");
+        g_variant_builder_add(&builder, "{sv}", "head_commit_sha",
+                              g_variant_new_string(sha));
+    }
+
+    compare_url = json_object_get_string_member_with_default(
+        root, "compare", "");
+    g_variant_builder_add(&builder, "{sv}", "compare_url",
+                          g_variant_new_string(compare_url));
+
+    extract_repo_info(root, &builder);
+    extract_sender(root, &builder);
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* --- Parse pull_request event --- */
+
+static GVariant *
+parse_pull_request_event(JsonObject *root)
+{
+    GVariantBuilder builder;
+    const gchar    *action;
+    JsonObject     *pr_obj;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+
+    g_variant_builder_add(&builder, "{sv}", "event_type",
+                          g_variant_new_string("pull_request"));
+
+    action = json_object_get_string_member_with_default(root, "action", "");
+    g_variant_builder_add(&builder, "{sv}", "action",
+                          g_variant_new_string(action));
+
+    pr_obj = NULL;
+    if (json_object_has_member(root, "pull_request"))
+        pr_obj = json_object_get_object_member(root, "pull_request");
+
+    if (pr_obj != NULL)
+    {
+        const gchar *title;
+        const gchar *state;
+        const gchar *head_branch;
+        const gchar *base_branch;
+        gint64       pr_number;
+        gboolean     merged;
+        JsonObject  *head_obj;
+        JsonObject  *base_obj;
+
+        pr_number = json_object_get_int_member_with_default(
+            pr_obj, "number", 0);
+        g_variant_builder_add(&builder, "{sv}", "pr_number",
+                              g_variant_new_int64(pr_number));
+
+        title = json_object_get_string_member_with_default(
+            pr_obj, "title", "");
+        g_variant_builder_add(&builder, "{sv}", "title",
+                              g_variant_new_string(title));
+
+        state = json_object_get_string_member_with_default(
+            pr_obj, "state", "");
+        g_variant_builder_add(&builder, "{sv}", "state",
+                              g_variant_new_string(state));
+
+        merged = FALSE;
+        if (json_object_has_member(pr_obj, "merged"))
+            merged = json_object_get_boolean_member(pr_obj, "merged");
+        g_variant_builder_add(&builder, "{sv}", "merged",
+                              g_variant_new_boolean(merged));
+
+        /* Head branch */
+        head_branch = "";
+        if (json_object_has_member(pr_obj, "head"))
+        {
+            head_obj = json_object_get_object_member(pr_obj, "head");
+            if (head_obj != NULL)
+                head_branch = json_object_get_string_member_with_default(
+                    head_obj, "label", "");
+        }
+        g_variant_builder_add(&builder, "{sv}", "head_branch",
+                              g_variant_new_string(head_branch));
+
+        /* Base branch */
+        base_branch = "";
+        if (json_object_has_member(pr_obj, "base"))
+        {
+            base_obj = json_object_get_object_member(pr_obj, "base");
+            if (base_obj != NULL)
+                base_branch = json_object_get_string_member_with_default(
+                    base_obj, "label", "");
+        }
+        g_variant_builder_add(&builder, "{sv}", "base_branch",
+                              g_variant_new_string(base_branch));
+    }
+
+    extract_repo_info(root, &builder);
+    extract_sender(root, &builder);
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* --- Parse issues event --- */
+
+static GVariant *
+parse_issue_event(JsonObject *root)
+{
+    GVariantBuilder builder;
+    const gchar    *action;
+    JsonObject     *issue_obj;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+
+    g_variant_builder_add(&builder, "{sv}", "event_type",
+                          g_variant_new_string("issues"));
+
+    action = json_object_get_string_member_with_default(root, "action", "");
+    g_variant_builder_add(&builder, "{sv}", "action",
+                          g_variant_new_string(action));
+
+    issue_obj = NULL;
+    if (json_object_has_member(root, "issue"))
+        issue_obj = json_object_get_object_member(root, "issue");
+
+    if (issue_obj != NULL)
+    {
+        const gchar *title;
+        const gchar *state;
+        const gchar *user_login;
+        gint64       issue_number;
+        JsonObject  *user_obj;
+
+        issue_number = json_object_get_int_member_with_default(
+            issue_obj, "number", 0);
+        g_variant_builder_add(&builder, "{sv}", "issue_number",
+                              g_variant_new_int64(issue_number));
+
+        title = json_object_get_string_member_with_default(
+            issue_obj, "title", "");
+        g_variant_builder_add(&builder, "{sv}", "title",
+                              g_variant_new_string(title));
+
+        state = json_object_get_string_member_with_default(
+            issue_obj, "state", "");
+        g_variant_builder_add(&builder, "{sv}", "state",
+                              g_variant_new_string(state));
+
+        user_login = "";
+        if (json_object_has_member(issue_obj, "user"))
+        {
+            user_obj = json_object_get_object_member(issue_obj, "user");
+            if (user_obj != NULL)
+                user_login = json_object_get_string_member_with_default(
+                    user_obj, "login", "");
+        }
+        g_variant_builder_add(&builder, "{sv}", "user",
+                              g_variant_new_string(user_login));
+    }
+
+    extract_repo_info(root, &builder);
+    extract_sender(root, &builder);
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* --- Parse issue_comment event --- */
+
+static GVariant *
+parse_issue_comment_event(JsonObject *root)
+{
+    GVariantBuilder builder;
+    const gchar    *action;
+    JsonObject     *issue_obj;
+    JsonObject     *comment_obj;
+    gint64          issue_number;
+    const gchar    *comment_body;
+    const gchar    *user_login;
+    JsonObject     *user_obj;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+
+    g_variant_builder_add(&builder, "{sv}", "event_type",
+                          g_variant_new_string("issue_comment"));
+
+    action = json_object_get_string_member_with_default(root, "action", "");
+    g_variant_builder_add(&builder, "{sv}", "action",
+                          g_variant_new_string(action));
+
+    /* Issue number */
+    issue_number = 0;
+    issue_obj = NULL;
+    if (json_object_has_member(root, "issue"))
+    {
+        issue_obj = json_object_get_object_member(root, "issue");
+        if (issue_obj != NULL)
+            issue_number = json_object_get_int_member_with_default(
+                issue_obj, "number", 0);
+    }
+    g_variant_builder_add(&builder, "{sv}", "issue_number",
+                          g_variant_new_int64(issue_number));
+
+    /* Comment body */
+    comment_body = "";
+    comment_obj = NULL;
+    if (json_object_has_member(root, "comment"))
+    {
+        comment_obj = json_object_get_object_member(root, "comment");
+        if (comment_obj != NULL)
+            comment_body = json_object_get_string_member_with_default(
+                comment_obj, "body", "");
+    }
+    g_variant_builder_add(&builder, "{sv}", "comment",
+                          g_variant_new_string(comment_body));
+
+    /* User who commented */
+    user_login = "";
+    if (comment_obj != NULL && json_object_has_member(comment_obj, "user"))
+    {
+        user_obj = json_object_get_object_member(comment_obj, "user");
+        if (user_obj != NULL)
+            user_login = json_object_get_string_member_with_default(
+                user_obj, "login", "");
+    }
+    g_variant_builder_add(&builder, "{sv}", "user",
+                          g_variant_new_string(user_login));
+
+    extract_repo_info(root, &builder);
+    extract_sender(root, &builder);
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* --- Parse release event --- */
+
+static GVariant *
+parse_release_event(JsonObject *root)
+{
+    GVariantBuilder builder;
+    JsonObject     *release_obj;
+    const gchar    *tag;
+    const gchar    *name;
+    gboolean        prerelease;
+    gboolean        draft;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+
+    g_variant_builder_add(&builder, "{sv}", "event_type",
+                          g_variant_new_string("release"));
+
+    release_obj = NULL;
+    if (json_object_has_member(root, "release"))
+        release_obj = json_object_get_object_member(root, "release");
+
+    if (release_obj != NULL)
+    {
+        tag = json_object_get_string_member_with_default(
+            release_obj, "tag_name", "");
+        g_variant_builder_add(&builder, "{sv}", "tag",
+                              g_variant_new_string(tag));
+
+        name = json_object_get_string_member_with_default(
+            release_obj, "name", "");
+        g_variant_builder_add(&builder, "{sv}", "name",
+                              g_variant_new_string(name));
+
+        prerelease = FALSE;
+        if (json_object_has_member(release_obj, "prerelease"))
+            prerelease = json_object_get_boolean_member(
+                release_obj, "prerelease");
+        g_variant_builder_add(&builder, "{sv}", "prerelease",
+                              g_variant_new_boolean(prerelease));
+
+        draft = FALSE;
+        if (json_object_has_member(release_obj, "draft"))
+            draft = json_object_get_boolean_member(release_obj, "draft");
+        g_variant_builder_add(&builder, "{sv}", "draft",
+                              g_variant_new_boolean(draft));
+    }
+
+    extract_repo_info(root, &builder);
+    extract_sender(root, &builder);
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* --- Parse create/delete event --- */
+
+static GVariant *
+parse_create_delete_event(JsonObject  *root,
+                          const gchar *event_type)
+{
+    GVariantBuilder builder;
+    const gchar    *ref;
+    const gchar    *ref_type;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+
+    g_variant_builder_add(&builder, "{sv}", "event_type",
+                          g_variant_new_string(event_type));
+
+    ref_type = json_object_get_string_member_with_default(
+        root, "ref_type", "");
+    g_variant_builder_add(&builder, "{sv}", "ref_type",
+                          g_variant_new_string(ref_type));
+
+    ref = json_object_get_string_member_with_default(root, "ref", "");
+    g_variant_builder_add(&builder, "{sv}", "ref",
+                          g_variant_new_string(ref));
+
+    extract_repo_info(root, &builder);
+    extract_sender(root, &builder);
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* --- Parse fork event --- */
+
+static GVariant *
+parse_fork_event(JsonObject *root)
+{
+    GVariantBuilder builder;
+    JsonObject     *forkee_obj;
+    const gchar    *forkee_name;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+
+    g_variant_builder_add(&builder, "{sv}", "event_type",
+                          g_variant_new_string("fork"));
+
+    forkee_name = "";
+    forkee_obj = NULL;
+    if (json_object_has_member(root, "forkee"))
+    {
+        forkee_obj = json_object_get_object_member(root, "forkee");
+        if (forkee_obj != NULL)
+            forkee_name = json_object_get_string_member_with_default(
+                forkee_obj, "full_name", "");
+    }
+    g_variant_builder_add(&builder, "{sv}", "forkee",
+                          g_variant_new_string(forkee_name));
+
+    extract_repo_info(root, &builder);
+    extract_sender(root, &builder);
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* --- Parse star event --- */
+
+static GVariant *
+parse_star_event(JsonObject *root)
+{
+    GVariantBuilder builder;
+    const gchar    *action;
+    const gchar    *user_login;
+    JsonObject     *sender_obj;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+
+    g_variant_builder_add(&builder, "{sv}", "event_type",
+                          g_variant_new_string("star"));
+
+    action = json_object_get_string_member_with_default(root, "action", "");
+    g_variant_builder_add(&builder, "{sv}", "action",
+                          g_variant_new_string(action));
+
+    user_login = "";
+    if (json_object_has_member(root, "sender"))
+    {
+        sender_obj = json_object_get_object_member(root, "sender");
+        if (sender_obj != NULL)
+            user_login = json_object_get_string_member_with_default(
+                sender_obj, "login", "");
+    }
+    g_variant_builder_add(&builder, "{sv}", "user",
+                          g_variant_new_string(user_login));
+
+    extract_repo_info(root, &builder);
+    extract_sender(root, &builder);
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* --- Soup request handler for webhooks --- */
+
+static void
+pod_gitea_webhook_handler(SoupServer        *server,
+                          SoupServerMessage *msg,
+                          const char        *path,
+                          GHashTable        *query,
+                          gpointer           user_data)
+{
+    PodGiteaModule     *self = POD_GITEA_MODULE(user_data);
+    SoupMessageHeaders *req_headers;
+    SoupMessageBody    *req_body;
+    GBytes             *body_bytes;
+    const gchar        *body_str;
+    gsize               body_len;
+    const gchar        *sig_header;
+    const gchar        *event_header;
+    JsonParser         *parser;
+    JsonObject         *root;
+    GVariant           *event_data;
+    gchar              *event_name;
+
+    (void)server;
+    (void)path;
+    (void)query;
+
+    /* Only accept POST */
+    if (g_strcmp0(soup_server_message_get_method(msg), "POST") != 0)
+    {
+        soup_server_message_set_status(msg, 405, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Method Not Allowed", 18);
+        return;
+    }
+
+    req_headers = soup_server_message_get_request_headers(msg);
+
+    /* Read body */
+    req_body = soup_server_message_get_request_body(msg);
+    body_bytes = (req_body != NULL)
+        ? soup_message_body_flatten(req_body)
+        : NULL;
+
+    if (body_bytes == NULL)
+    {
+        soup_server_message_set_status(msg, 400, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Empty body", 10);
+        return;
+    }
+
+    body_str = g_bytes_get_data(body_bytes, &body_len);
+
+    /* Verify HMAC-SHA256 signature */
+    sig_header = soup_message_headers_get_one(
+        req_headers, "X-Gitea-Signature");
+
+    if (self->webhook_secret != NULL && self->webhook_secret[0] != '\0')
+    {
+        if (!gitea_verify_signature(self->webhook_secret,
+                                    sig_header, body_str, body_len))
+        {
+            GVariantBuilder err_builder;
+            GVariant       *err_data;
+            const gchar    *remote_addr;
+
+            g_warning("gitea: invalid webhook signature");
+
+            remote_addr = soup_server_message_get_remote_host(msg);
+            if (remote_addr == NULL)
+                remote_addr = "";
+
+            g_variant_builder_init(&err_builder, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&err_builder, "{sv}", "error",
+                                  g_variant_new_string(
+                                      "HMAC-SHA256 signature mismatch"));
+            g_variant_builder_add(&err_builder, "{sv}", "remote_addr",
+                                  g_variant_new_string(remote_addr));
+            err_data = g_variant_ref_sink(
+                g_variant_builder_end(&err_builder));
+            g_signal_emit_by_name(self, "event-fired",
+                                  "on_webhook_error", err_data);
+            g_variant_unref(err_data);
+
+            soup_server_message_set_status(msg, 401, NULL);
+            soup_server_message_set_response(msg, "text/plain",
+                                             SOUP_MEMORY_STATIC,
+                                             "Invalid signature", 17);
+            g_bytes_unref(body_bytes);
+            return;
+        }
+    }
+    else
+    {
+        g_debug("gitea: no webhook_secret configured, "
+                "accepting webhook without verification");
+    }
+
+    /* Extract event type from X-Gitea-Event header */
+    event_header = soup_message_headers_get_one(
+        req_headers, "X-Gitea-Event");
+    if (event_header == NULL || event_header[0] == '\0')
+    {
+        g_warning("gitea: missing X-Gitea-Event header");
+        soup_server_message_set_status(msg, 400, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Missing X-Gitea-Event", 21);
+        g_bytes_unref(body_bytes);
+        return;
+    }
+
+    /* Parse JSON */
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, body_str, (gssize)body_len, NULL))
+    {
+        g_warning("gitea: failed to parse webhook JSON body");
+        soup_server_message_set_status(msg, 400, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Invalid JSON", 12);
+        g_object_unref(parser);
+        g_bytes_unref(body_bytes);
+        return;
+    }
+
+    root = json_node_get_object(json_parser_get_root(parser));
+    if (root == NULL)
+    {
+        g_warning("gitea: webhook JSON root is not an object");
+        soup_server_message_set_status(msg, 400, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Invalid JSON root", 17);
+        g_object_unref(parser);
+        g_bytes_unref(body_bytes);
+        return;
+    }
+
+    /* Route to the appropriate event parser */
+    event_data = NULL;
+    if (g_strcmp0(event_header, "push") == 0)
+        event_data = parse_push_event(root);
+    else if (g_strcmp0(event_header, "pull_request") == 0)
+        event_data = parse_pull_request_event(root);
+    else if (g_strcmp0(event_header, "issues") == 0)
+        event_data = parse_issue_event(root);
+    else if (g_strcmp0(event_header, "issue_comment") == 0)
+        event_data = parse_issue_comment_event(root);
+    else if (g_strcmp0(event_header, "release") == 0)
+        event_data = parse_release_event(root);
+    else if (g_strcmp0(event_header, "create") == 0)
+        event_data = parse_create_delete_event(root, "create");
+    else if (g_strcmp0(event_header, "delete") == 0)
+        event_data = parse_create_delete_event(root, "delete");
+    else if (g_strcmp0(event_header, "fork") == 0)
+        event_data = parse_fork_event(root);
+    else if (g_strcmp0(event_header, "star") == 0)
+        event_data = parse_star_event(root);
+    else
+    {
+        GVariantBuilder gen_builder;
+
+        g_variant_builder_init(&gen_builder, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&gen_builder, "{sv}", "event_type",
+                              g_variant_new_string(event_header));
+        event_data = g_variant_ref_sink(g_variant_builder_end(&gen_builder));
+    }
+
+    /* Emit on_<event_type> */
+    event_name = g_strdup_printf("on_%s", event_header);
+    g_signal_emit_by_name(self, "event-fired", event_name, event_data);
+    g_free(event_name);
+
+    /* Respond 200 OK */
+    soup_server_message_set_status(msg, 200, NULL);
+    soup_server_message_set_response(msg, "text/plain",
+                                     SOUP_MEMORY_STATIC, "OK", 2);
+
+    g_variant_unref(event_data);
+    g_object_unref(parser);
+    g_bytes_unref(body_bytes);
+}
+
+/* --- PodEventSource interface --- */
+
+static gboolean
+pod_gitea_module_start(PodEventSource  *source,
+                       GMainContext    *context,
+                       GError         **error)
+{
+    PodGiteaModule *self = POD_GITEA_MODULE(source);
+    GError         *local_error = NULL;
+    gboolean        ok;
+
+    (void)context;
+
+    if (self->listening)
+        return TRUE;
+
+    if (self->listen_port == 0)
+    {
+        g_message("gitea: listen_port is 0, webhook listener disabled");
+        return TRUE;
+    }
+
+    if (self->server == NULL)
+        self->server = soup_server_new(NULL, NULL);
+
+    soup_server_add_handler(self->server, self->webhook_path,
+                            pod_gitea_webhook_handler, self, NULL);
+
+    ok = soup_server_listen_all(self->server, self->listen_port,
+                                0, &local_error);
+    if (!ok)
+    {
+        g_propagate_error(error, local_error);
+        return FALSE;
+    }
+
+    self->listening = TRUE;
+    g_message("gitea: webhook listener started on port %u path %s",
+              self->listen_port, self->webhook_path);
+    return TRUE;
+}
+
+static void
+pod_gitea_module_stop(PodEventSource *source)
+{
+    PodGiteaModule *self = POD_GITEA_MODULE(source);
+
+    if (self->server != NULL && self->listening)
+    {
+        soup_server_disconnect(self->server);
+        self->listening = FALSE;
+        g_message("gitea: webhook listener stopped");
+    }
+}
+
+static PodEventKind
+pod_gitea_module_get_event_kind(PodEventSource *source)
+{
+    (void)source;
+    return POD_EVENT_KIND_CUSTOM;
+}
+
+static const gchar * const *
+pod_gitea_module_get_supported_events(PodEventSource *source)
+{
+    (void)source;
+    return (const gchar * const *)source_events;
+}
+
+/* --- Interface init --- */
+
+void
+pod_gitea_module_event_source_init(PodEventSourceInterface *iface)
+{
+    iface->start                = pod_gitea_module_start;
+    iface->stop                 = pod_gitea_module_stop;
+    iface->get_event_kind       = pod_gitea_module_get_event_kind;
+    iface->get_supported_events = pod_gitea_module_get_supported_events;
+}

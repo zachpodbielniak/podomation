@@ -113,16 +113,32 @@ typedef struct _PodProcessConfig {
  * @smtp_protocol: one of "plain", "starttls", "ssl"
  * @smtp_user: SMTP authentication username
  * @smtp_pass: SMTP authentication password
+ * @imap_server: IMAP server hostname (for receiving)
+ * @imap_port: IMAP server port (default 993)
+ * @imap_protocol: one of "plain", "starttls", "ssl"
+ * @imap_user: IMAP authentication username
+ * @imap_pass: IMAP authentication password
+ * @imap_mailbox: mailbox to monitor (default "INBOX")
+ * @imap_poll_interval_ms: polling interval in milliseconds (default 30000)
  *
- * Configuration for the email handler module.
+ * Configuration for the email combined source/handler module.
  */
 typedef struct _PodEmailConfig {
 	gboolean  enabled;
+	/* SMTP (handler — outbound) */
 	gchar    *smtp_server;
 	guint     smtp_port;
 	gchar    *smtp_protocol;
 	gchar    *smtp_user;
 	gchar    *smtp_pass;
+	/* IMAP (source — inbound) */
+	gchar    *imap_server;
+	guint     imap_port;
+	gchar    *imap_protocol;
+	gchar    *imap_user;
+	gchar    *imap_pass;
+	gchar    *imap_mailbox;
+	guint     imap_poll_interval_ms;
 } PodEmailConfig;
 
 /**
@@ -602,6 +618,308 @@ typedef struct _PodGitlabConfig {
 	gchar    *bind_address;
 } PodGitlabConfig;
 
+/**
+ * PodRssConfig:
+ * @enabled: whether the rss module is loaded
+ * @poll_interval_seconds: how often to check feeds for new items (default 300)
+ * @max_items_per_feed: maximum items to emit per poll cycle (default 50)
+ *
+ * Configuration for the RSS/Atom feed source module.
+ */
+typedef struct _PodRssConfig {
+	gboolean  enabled;
+	guint     poll_interval_seconds;
+	guint     max_items_per_feed;
+} PodRssConfig;
+
+/**
+ * PodNtfyConfig:
+ * @enabled: whether the ntfy module is loaded
+ * @server_url: ntfy server base URL (default "https://ntfy.sh")
+ * @access_token: optional Bearer token for authentication
+ * @username: optional username for basic auth
+ * @password: optional password for basic auth
+ * @auto_reconnect: reconnect on connection loss
+ * @reconnect_interval_s: seconds between reconnect attempts (default 10)
+ *
+ * Configuration for the ntfy pub/sub notification module.
+ */
+typedef struct _PodNtfyConfig {
+	gboolean  enabled;
+	gchar    *server_url;
+	gchar    *access_token;
+	gchar    *username;
+	gchar    *password;
+	gboolean  auto_reconnect;
+	guint     reconnect_interval_s;
+} PodNtfyConfig;
+
+/**
+ * PodRedisConfig:
+ * @enabled: whether the redis module is loaded
+ * @host: Redis server hostname (default "127.0.0.1")
+ * @port: Redis server port (default 6379)
+ * @password: optional AUTH password
+ * @db_index: Redis database index (default 0)
+ * @use_tls: connect via TLS
+ * @connect_timeout_ms: connection timeout in milliseconds (default 5000)
+ *
+ * Configuration for the Redis pub/sub source and command handler module.
+ */
+typedef struct _PodRedisConfig {
+	gboolean  enabled;
+	gchar    *host;
+	guint     port;
+	gchar    *password;
+	guint     db_index;
+	gboolean  use_tls;
+	guint     connect_timeout_ms;
+} PodRedisConfig;
+
+/**
+ * PodKubernetesConfig:
+ * @enabled: whether the kubernetes module is loaded
+ * @kubeconfig_path: path to kubeconfig file (NULL = in-cluster or default)
+ * @api_server: API server URL override (NULL = from kubeconfig)
+ * @token: Bearer token override (NULL = from kubeconfig or service account)
+ * @ca_cert_path: CA certificate path (NULL = system trust store)
+ * @namespace: namespace to watch ("" or NULL = all namespaces)
+ * @in_cluster: use in-cluster service account credentials
+ * @poll_interval_seconds: event poll interval (default 15)
+ *
+ * Configuration for the Kubernetes event source and API handler module.
+ */
+typedef struct _PodKubernetesConfig {
+	gboolean  enabled;
+	gchar    *kubeconfig_path;
+	gchar    *api_server;
+	gchar    *token;
+	gchar    *ca_cert_path;
+	gchar    *namespace;
+	gboolean  in_cluster;
+	guint     poll_interval_seconds;
+} PodKubernetesConfig;
+
+/**
+ * PodGiteaConfig:
+ * @enabled: whether the gitea module is loaded
+ * @api_url: Gitea/Forgejo instance base URL
+ * @access_token: personal access token for API calls
+ * @webhook_secret: HMAC-SHA256 secret for webhook verification
+ * @webhook_path: URL path for the webhook endpoint (default "/gitea")
+ * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
+ * @bind_address: interface to bind (default "0.0.0.0")
+ *
+ * Configuration for the Gitea/Forgejo webhook source and API handler module.
+ */
+typedef struct _PodGiteaConfig {
+	gboolean  enabled;
+	gchar    *api_url;
+	gchar    *access_token;
+	gchar    *webhook_secret;
+	gchar    *webhook_path;
+	guint     listen_port;
+	gchar    *bind_address;
+} PodGiteaConfig;
+
+/**
+ * PodAlertmanagerConfig:
+ * @enabled: whether the alertmanager module is loaded
+ * @api_url: Prometheus AlertManager API URL (default "http://localhost:9093")
+ * @webhook_path: URL path for receiving AM webhooks (default "/alertmanager")
+ * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
+ * @bind_address: interface to bind (default "0.0.0.0")
+ * @auth_user: optional HTTP basic auth username for incoming webhooks
+ * @auth_pass: optional HTTP basic auth password for incoming webhooks
+ *
+ * Configuration for the Prometheus AlertManager webhook source and silence handler.
+ */
+typedef struct _PodAlertmanagerConfig {
+	gboolean  enabled;
+	gchar    *api_url;
+	gchar    *webhook_path;
+	guint     listen_port;
+	gchar    *bind_address;
+	gchar    *auth_user;
+	gchar    *auth_pass;
+} PodAlertmanagerConfig;
+
+/**
+ * PodSlackConfig:
+ * @enabled: whether the slack module is loaded
+ * @bot_token: Bot User OAuth token (xoxb-...)
+ * @signing_secret: signing secret for webhook event verification
+ * @webhook_path: URL path for Slack Events API webhooks (default "/slack")
+ * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
+ * @bind_address: interface to bind (default "0.0.0.0")
+ *
+ * Configuration for the Slack Events API source and message handler module.
+ */
+typedef struct _PodSlackConfig {
+	gboolean  enabled;
+	gchar    *bot_token;
+	gchar    *signing_secret;
+	gchar    *webhook_path;
+	guint     listen_port;
+	gchar    *bind_address;
+} PodSlackConfig;
+
+/**
+ * PodDiscordConfig:
+ * @enabled: whether the discord module is loaded
+ * @bot_token: Bot token for Discord API (Bot xxxxx)
+ * @public_key: Ed25519 public key for interaction webhook verification
+ * @application_id: Discord application/client ID
+ * @webhook_path: URL path for Discord interaction webhooks (default "/discord")
+ * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
+ * @bind_address: interface to bind (default "0.0.0.0")
+ *
+ * Configuration for the Discord interaction source and message handler module.
+ */
+typedef struct _PodDiscordConfig {
+	gboolean  enabled;
+	gchar    *bot_token;
+	gchar    *public_key;
+	gchar    *application_id;
+	gchar    *webhook_path;
+	guint     listen_port;
+	gchar    *bind_address;
+} PodDiscordConfig;
+
+/**
+ * PodSentryConfig:
+ * @enabled: whether the sentry module is loaded
+ * @api_url: Sentry API base URL (default "https://sentry.io")
+ * @auth_token: API auth token for Sentry REST API
+ * @organization: Sentry organization slug
+ * @webhook_secret: HMAC-SHA256 secret for sentry-hook-signature verification
+ * @webhook_path: URL path for Sentry webhooks (default "/sentry")
+ * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
+ * @bind_address: interface to bind (default "0.0.0.0")
+ *
+ * Configuration for the Sentry issue webhook source and API handler module.
+ */
+typedef struct _PodSentryConfig {
+	gboolean  enabled;
+	gchar    *api_url;
+	gchar    *auth_token;
+	gchar    *organization;
+	gchar    *webhook_secret;
+	gchar    *webhook_path;
+	guint     listen_port;
+	gchar    *bind_address;
+} PodSentryConfig;
+
+/**
+ * PodCaldavConfig:
+ * @enabled: whether the caldav module is loaded
+ * @server_url: CalDAV server base URL
+ * @username: authentication username
+ * @password: authentication password
+ * @calendar_path: path to the calendar collection (e.g. "/dav/calendars/user/calendar/")
+ * @poll_interval_seconds: how often to check for new/updated events (default 60)
+ * @lookahead_minutes: fire event N minutes before event start (default 15)
+ *
+ * Configuration for the CalDAV calendar event source and creation handler module.
+ */
+typedef struct _PodCaldavConfig {
+	gboolean  enabled;
+	gchar    *server_url;
+	gchar    *username;
+	gchar    *password;
+	gchar    *calendar_path;
+	guint     poll_interval_seconds;
+	guint     lookahead_minutes;
+} PodCaldavConfig;
+
+/**
+ * PodSerialConfig:
+ * @enabled: whether the serial module is loaded
+ * @device: serial port device path (e.g. "/dev/ttyUSB0")
+ * @baud_rate: communication baud rate (default 9600)
+ * @data_bits: data bits per frame (default 8)
+ * @stop_bits: stop bits (default 1)
+ * @parity: parity mode — "none", "even", or "odd" (default "none")
+ * @line_mode: emit one event per line rather than per read() (default true)
+ * @read_timeout_ms: read timeout in milliseconds (default 100)
+ *
+ * Configuration for the serial port event source and write handler module.
+ */
+typedef struct _PodSerialConfig {
+	gboolean  enabled;
+	gchar    *device;
+	guint     baud_rate;
+	guint     data_bits;
+	guint     stop_bits;
+	gchar    *parity;
+	gboolean  line_mode;
+	guint     read_timeout_ms;
+} PodSerialConfig;
+
+/**
+ * PodMastodonConfig:
+ * @enabled: whether the mastodon module is loaded
+ * @server_url: Mastodon instance base URL (e.g. "https://mastodon.social")
+ * @access_token: OAuth access token
+ * @auto_reconnect: reconnect streaming on connection loss
+ * @reconnect_interval_s: seconds between reconnect attempts (default 10)
+ *
+ * Configuration for the Mastodon streaming source and post handler module.
+ */
+typedef struct _PodMastodonConfig {
+	gboolean  enabled;
+	gchar    *server_url;
+	gchar    *access_token;
+	gboolean  auto_reconnect;
+	guint     reconnect_interval_s;
+} PodMastodonConfig;
+
+/**
+ * PodAstronomicalConfig:
+ * @enabled: whether the astronomical module is loaded
+ * @latitude: observer latitude in decimal degrees (positive = north)
+ * @longitude: observer longitude in decimal degrees (positive = east)
+ * @elevation: observer elevation in meters above sea level
+ * @timezone: IANA timezone name (e.g. "America/New_York"); NULL = UTC
+ * @check_interval_seconds: how often to poll for upcoming events (default 60)
+ *
+ * Configuration for the astronomical event source module (sunrise, sunset, etc.).
+ */
+typedef struct _PodAstronomicalConfig {
+	gboolean  enabled;
+	gdouble   latitude;
+	gdouble   longitude;
+	gdouble   elevation;
+	gchar    *timezone;
+	guint     check_interval_seconds;
+} PodAstronomicalConfig;
+
+/**
+ * PodVaultConfig:
+ * @enabled: whether the vault module is loaded
+ * @address: Vault server address (default "http://127.0.0.1:8200")
+ * @token: Vault token for authentication
+ * @role_id: AppRole role ID (alternative to token)
+ * @secret_id: AppRole secret ID (alternative to token)
+ * @auth_method: authentication method — "token", "approle" (default "token")
+ * @namespace: Vault Enterprise namespace (NULL = root namespace)
+ * @auto_renew: automatically renew token before expiry (default true)
+ * @lease_watch_interval_s: interval to check for expiring leases (default 60)
+ *
+ * Configuration for the HashiCorp Vault secret source and management handler module.
+ */
+typedef struct _PodVaultConfig {
+	gboolean  enabled;
+	gchar    *address;
+	gchar    *token;
+	gchar    *role_id;
+	gchar    *secret_id;
+	gchar    *auth_method;
+	gchar    *namespace;
+	gboolean  auto_renew;
+	guint     lease_watch_interval_s;
+} PodVaultConfig;
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -660,6 +978,20 @@ typedef struct _PodModuleConfigs {
 	PodGitLocalConfig     git_local;
 	PodGithubConfig       github;
 	PodGitlabConfig       gitlab;
+	PodRssConfig          rss;
+	PodNtfyConfig         ntfy;
+	PodRedisConfig        redis;
+	PodKubernetesConfig   kubernetes;
+	PodGiteaConfig        gitea;
+	PodAlertmanagerConfig alertmanager;
+	PodSlackConfig        slack;
+	PodDiscordConfig      discord;
+	PodSentryConfig       sentry;
+	PodCaldavConfig       caldav;
+	PodSerialConfig       serial;
+	PodMastodonConfig     mastodon;
+	PodAstronomicalConfig astronomical;
+	PodVaultConfig        vault;
 } PodModuleConfigs;
 
 G_END_DECLS

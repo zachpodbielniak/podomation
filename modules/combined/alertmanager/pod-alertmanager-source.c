@@ -1,0 +1,420 @@
+/*
+ * pod-alertmanager-source.c - Webhook HTTP server event source for AlertManager
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Runs an embedded SoupServer that receives Prometheus AlertManager webhook
+ * POST requests, parses alert group payloads, and emits semantic events:
+ *   on_firing   — one or more alerts firing (group level)
+ *   on_resolved — all alerts in group resolved
+ *   on_alert    — individual alert (fired once per alert in the batch)
+ *
+ * AlertManager does not sign webhooks. Optionally validates HTTP Basic Auth
+ * if auth_user is configured.
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+#include "pod-alertmanager-private.h"
+
+/* --- Supported event names --- */
+
+static const gchar *source_events[] = {
+    "on_firing",
+    "on_resolved",
+    "on_alert",
+    NULL
+};
+
+/* --- Helper: get a string label from a JsonObject labels dict --- */
+
+static const gchar *
+get_label(JsonObject  *labels_obj,
+          const gchar *key)
+{
+    if (labels_obj == NULL || key == NULL)
+        return "";
+    return json_object_get_string_member_with_default(labels_obj, key, "");
+}
+
+/* --- Helper: get a string annotation from a JsonObject annotations dict --- */
+
+static const gchar *
+get_annotation(JsonObject  *annotations_obj,
+               const gchar *key)
+{
+    if (annotations_obj == NULL || key == NULL)
+        return "";
+    return json_object_get_string_member_with_default(
+        annotations_obj, key, "");
+}
+
+/* --- Helper: verify HTTP Basic Auth --- */
+
+static gboolean
+check_basic_auth(PodAlertmanagerModule *self,
+                 SoupServerMessage     *msg)
+{
+    SoupMessageHeaders *req_headers;
+    const gchar        *auth_header;
+    gchar              *decoded;
+    gsize               decoded_len;
+    gchar             **parts;
+    gboolean            ok;
+
+    /* No auth configured — accept all */
+    if (self->auth_user == NULL || self->auth_user[0] == '\0')
+        return TRUE;
+
+    req_headers = soup_server_message_get_request_headers(msg);
+    auth_header = soup_message_headers_get_one(req_headers, "Authorization");
+
+    if (auth_header == NULL || !g_str_has_prefix(auth_header, "Basic "))
+        return FALSE;
+
+    decoded = (gchar *)g_base64_decode(auth_header + 6, &decoded_len);
+    if (decoded == NULL)
+        return FALSE;
+
+    /* decoded is "user:pass" */
+    parts = g_strsplit(decoded, ":", 2);
+    g_free(decoded);
+
+    ok = (parts[0] != NULL && parts[1] != NULL &&
+          g_strcmp0(parts[0], self->auth_user) == 0 &&
+          g_strcmp0(parts[1], self->auth_pass) == 0);
+
+    g_strfreev(parts);
+    return ok;
+}
+
+/* --- Emit on_alert for each individual alert in the batch --- */
+
+static void
+emit_individual_alerts(PodAlertmanagerModule *self,
+                       JsonArray             *alerts_array)
+{
+    guint i;
+    guint n;
+
+    n = json_array_get_length(alerts_array);
+
+    for (i = 0; i < n; i++)
+    {
+        GVariantBuilder  builder;
+        GVariant        *event_data;
+        JsonObject      *alert_obj;
+        JsonObject      *labels_obj;
+        JsonObject      *annotations_obj;
+        const gchar     *alertname;
+        const gchar     *status;
+        const gchar     *severity;
+        const gchar     *instance;
+        const gchar     *description;
+        const gchar     *starts_at;
+        const gchar     *ends_at;
+        const gchar     *generator_url;
+
+        alert_obj = json_array_get_object_element(alerts_array, i);
+        if (alert_obj == NULL)
+            continue;
+
+        labels_obj = NULL;
+        if (json_object_has_member(alert_obj, "labels"))
+            labels_obj = json_object_get_object_member(alert_obj, "labels");
+
+        annotations_obj = NULL;
+        if (json_object_has_member(alert_obj, "annotations"))
+            annotations_obj = json_object_get_object_member(
+                alert_obj, "annotations");
+
+        alertname    = get_label(labels_obj, "alertname");
+        severity     = get_label(labels_obj, "severity");
+        instance     = get_label(labels_obj, "instance");
+        description  = get_annotation(annotations_obj, "description");
+        status       = json_object_get_string_member_with_default(
+            alert_obj, "status", "");
+        starts_at    = json_object_get_string_member_with_default(
+            alert_obj, "startsAt", "");
+        ends_at      = json_object_get_string_member_with_default(
+            alert_obj, "endsAt", "");
+        generator_url = json_object_get_string_member_with_default(
+            alert_obj, "generatorURL", "");
+
+        g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&builder, "{sv}", "alertname",
+                              g_variant_new_string(alertname));
+        g_variant_builder_add(&builder, "{sv}", "status",
+                              g_variant_new_string(status));
+        g_variant_builder_add(&builder, "{sv}", "severity",
+                              g_variant_new_string(severity));
+        g_variant_builder_add(&builder, "{sv}", "instance",
+                              g_variant_new_string(instance));
+        g_variant_builder_add(&builder, "{sv}", "description",
+                              g_variant_new_string(description));
+        g_variant_builder_add(&builder, "{sv}", "starts_at",
+                              g_variant_new_string(starts_at));
+        g_variant_builder_add(&builder, "{sv}", "ends_at",
+                              g_variant_new_string(ends_at));
+        g_variant_builder_add(&builder, "{sv}", "generator_url",
+                              g_variant_new_string(generator_url));
+
+        event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+        g_signal_emit_by_name(self, "event-fired", "on_alert", event_data);
+        g_variant_unref(event_data);
+    }
+}
+
+/* --- Soup request handler for AlertManager webhooks --- */
+
+static void
+pod_alertmanager_webhook_handler(SoupServer        *server,
+                                 SoupServerMessage *msg,
+                                 const char        *path,
+                                 GHashTable        *query,
+                                 gpointer           user_data)
+{
+    PodAlertmanagerModule *self = POD_ALERTMANAGER_MODULE(user_data);
+    SoupMessageBody       *req_body;
+    GBytes                *body_bytes;
+    const gchar           *body_str;
+    gsize                  body_len;
+    JsonParser            *parser;
+    JsonObject            *root;
+    const gchar           *receiver;
+    const gchar           *status;
+    const gchar           *external_url;
+    const gchar           *group_key;
+    JsonObject            *group_labels_obj;
+    JsonObject            *common_labels_obj;
+    const gchar           *alertname;
+    const gchar           *severity;
+    JsonArray             *alerts_array;
+    gint64                 alert_count;
+    GVariantBuilder        builder;
+    GVariant              *event_data;
+
+    (void)server;
+    (void)path;
+    (void)query;
+
+    /* Only accept POST */
+    if (g_strcmp0(soup_server_message_get_method(msg), "POST") != 0)
+    {
+        soup_server_message_set_status(msg, 405, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Method Not Allowed", 18);
+        return;
+    }
+
+    /* Check Basic Auth if configured */
+    if (!check_basic_auth(self, msg))
+    {
+        soup_server_message_set_status(msg, 401, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Unauthorized", 12);
+        return;
+    }
+
+    /* Read body */
+    req_body = soup_server_message_get_request_body(msg);
+    body_bytes = (req_body != NULL)
+        ? soup_message_body_flatten(req_body)
+        : NULL;
+
+    if (body_bytes == NULL)
+    {
+        soup_server_message_set_status(msg, 400, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Empty body", 10);
+        return;
+    }
+
+    body_str = g_bytes_get_data(body_bytes, &body_len);
+
+    /* Parse JSON */
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, body_str, (gssize)body_len, NULL))
+    {
+        g_warning("alertmanager: failed to parse webhook JSON body");
+        soup_server_message_set_status(msg, 400, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Invalid JSON", 12);
+        g_object_unref(parser);
+        g_bytes_unref(body_bytes);
+        return;
+    }
+
+    root = json_node_get_object(json_parser_get_root(parser));
+    if (root == NULL)
+    {
+        g_warning("alertmanager: webhook JSON root is not an object");
+        soup_server_message_set_status(msg, 400, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Invalid JSON root", 17);
+        g_object_unref(parser);
+        g_bytes_unref(body_bytes);
+        return;
+    }
+
+    /* Extract top-level fields */
+    receiver     = json_object_get_string_member_with_default(
+        root, "receiver", "");
+    status       = json_object_get_string_member_with_default(
+        root, "status", "");
+    external_url = json_object_get_string_member_with_default(
+        root, "externalURL", "");
+    group_key    = json_object_get_string_member_with_default(
+        root, "groupKey", "");
+
+    /* Group labels and common labels */
+    group_labels_obj = NULL;
+    if (json_object_has_member(root, "groupLabels"))
+        group_labels_obj = json_object_get_object_member(
+            root, "groupLabels");
+
+    common_labels_obj = NULL;
+    if (json_object_has_member(root, "commonLabels"))
+        common_labels_obj = json_object_get_object_member(
+            root, "commonLabels");
+
+    alertname = get_label(group_labels_obj, "alertname");
+    severity  = get_label(common_labels_obj, "severity");
+
+    /* Alerts array */
+    alerts_array = NULL;
+    alert_count  = 0;
+    if (json_object_has_member(root, "alerts"))
+    {
+        alerts_array = json_object_get_array_member(root, "alerts");
+        alert_count  = (gint64)json_array_get_length(alerts_array);
+    }
+
+    /* Emit on_firing or on_resolved at the group level */
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "receiver",
+                          g_variant_new_string(receiver));
+    g_variant_builder_add(&builder, "{sv}", "alertname",
+                          g_variant_new_string(alertname));
+    g_variant_builder_add(&builder, "{sv}", "status",
+                          g_variant_new_string(status));
+    g_variant_builder_add(&builder, "{sv}", "severity",
+                          g_variant_new_string(severity));
+    g_variant_builder_add(&builder, "{sv}", "group_key",
+                          g_variant_new_string(group_key));
+    g_variant_builder_add(&builder, "{sv}", "external_url",
+                          g_variant_new_string(external_url));
+
+    if (g_strcmp0(status, "firing") == 0)
+    {
+        g_variant_builder_add(&builder, "{sv}", "alert_count",
+                              g_variant_new_int64(alert_count));
+        event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+        g_signal_emit_by_name(self, "event-fired", "on_firing", event_data);
+    }
+    else
+    {
+        event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+        g_signal_emit_by_name(self, "event-fired", "on_resolved", event_data);
+    }
+    g_variant_unref(event_data);
+
+    /* Emit on_alert for each individual alert */
+    if (alerts_array != NULL)
+        emit_individual_alerts(self, alerts_array);
+
+    /* Respond 200 OK */
+    soup_server_message_set_status(msg, 200, NULL);
+    soup_server_message_set_response(msg, "text/plain",
+                                     SOUP_MEMORY_STATIC, "OK", 2);
+
+    g_object_unref(parser);
+    g_bytes_unref(body_bytes);
+}
+
+/* --- PodEventSource interface --- */
+
+static gboolean
+pod_alertmanager_module_start(PodEventSource  *source,
+                              GMainContext    *context,
+                              GError         **error)
+{
+    PodAlertmanagerModule *self = POD_ALERTMANAGER_MODULE(source);
+    GError                *local_error = NULL;
+    gboolean               ok;
+
+    (void)context;
+
+    if (self->listening)
+        return TRUE;
+
+    if (self->listen_port == 0)
+    {
+        g_message("alertmanager: listen_port is 0, webhook listener disabled");
+        return TRUE;
+    }
+
+    if (self->server == NULL)
+        self->server = soup_server_new(NULL, NULL);
+
+    soup_server_add_handler(self->server, self->webhook_path,
+                            pod_alertmanager_webhook_handler, self, NULL);
+
+    ok = soup_server_listen_all(self->server, self->listen_port,
+                                0, &local_error);
+    if (!ok)
+    {
+        g_propagate_error(error, local_error);
+        return FALSE;
+    }
+
+    self->listening = TRUE;
+    g_message("alertmanager: webhook listener started on port %u path %s",
+              self->listen_port, self->webhook_path);
+    return TRUE;
+}
+
+static void
+pod_alertmanager_module_stop(PodEventSource *source)
+{
+    PodAlertmanagerModule *self = POD_ALERTMANAGER_MODULE(source);
+
+    if (self->server != NULL && self->listening)
+    {
+        soup_server_disconnect(self->server);
+        self->listening = FALSE;
+        g_message("alertmanager: webhook listener stopped");
+    }
+}
+
+static PodEventKind
+pod_alertmanager_module_get_event_kind(PodEventSource *source)
+{
+    (void)source;
+    return POD_EVENT_KIND_CUSTOM;
+}
+
+static const gchar * const *
+pod_alertmanager_module_get_supported_events(PodEventSource *source)
+{
+    (void)source;
+    return (const gchar * const *)source_events;
+}
+
+/* --- Interface init --- */
+
+void
+pod_alertmanager_module_event_source_init(PodEventSourceInterface *iface)
+{
+    iface->start                = pod_alertmanager_module_start;
+    iface->stop                 = pod_alertmanager_module_stop;
+    iface->get_event_kind       = pod_alertmanager_module_get_event_kind;
+    iface->get_supported_events = pod_alertmanager_module_get_supported_events;
+}

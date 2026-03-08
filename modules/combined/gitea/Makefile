@@ -1,4 +1,5 @@
-MODULE_NAME = email
+# Module Makefile for gitea
+MODULE_NAME = gitea
 MODULE_SO = $(OUTDIR)/libpod-module-$(MODULE_NAME).so
 SOURCES = $(wildcard *.c)
 
