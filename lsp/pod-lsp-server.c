@@ -241,10 +241,42 @@ handle_initialize(PodLspServer *self, gint64 id, JsonObject *params)
     JsonBuilder *b;
     JsonNode    *result;
 
-    (void) params; /* workspace URI / client caps ignored for now */
-
     /* Mark as initialized */
     self->initialized = TRUE;
+
+    /* Try to load modules for completion/hover support */
+    {
+        const gchar *root_uri;
+        gchar       *root_path;
+
+        self->module_mgr = pod_module_manager_new();
+
+        /* Try compile-time default module directory */
+        if (g_file_test(POD_MODULEDIR, G_FILE_TEST_IS_DIR))
+            pod_module_manager_load_from_directory(self->module_mgr, POD_MODULEDIR);
+
+        /* Try workspace build directories (for development) */
+        root_uri = get_string(params, "rootUri");
+        if (root_uri != NULL && g_str_has_prefix(root_uri, "file://")) {
+            root_path = g_filename_from_uri(root_uri, NULL, NULL);
+            if (root_path != NULL) {
+                gchar *dbg;
+                gchar *rel;
+
+                dbg = g_build_filename(root_path, "build", "debug", "modules", NULL);
+                rel = g_build_filename(root_path, "build", "release", "modules", NULL);
+
+                if (g_file_test(dbg, G_FILE_TEST_IS_DIR))
+                    pod_module_manager_load_from_directory(self->module_mgr, dbg);
+                if (g_file_test(rel, G_FILE_TEST_IS_DIR))
+                    pod_module_manager_load_from_directory(self->module_mgr, rel);
+
+                g_free(dbg);
+                g_free(rel);
+                g_free(root_path);
+            }
+        }
+    }
 
     /* Build ServerCapabilities */
     b = json_builder_new();

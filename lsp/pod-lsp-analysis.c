@@ -453,13 +453,13 @@ pod_lsp_complete(PodLspDocument   *doc,
     case CTX_AFTER_ARROW:
         /* After "->": event names and constructor names */
         add_event_name_completions(arr, mgr);
-        /* Also add "New" as a universal constructor hint */
+        /* Also add "new" as a universal constructor hint */
         {
             JsonObject *item;
             JsonNode   *node;
 
-            item = make_completion_item("New", COMPLETION_KIND_FUNCTION,
-                                        "Constructor");
+            item = make_completion_item("new", COMPLETION_KIND_FUNCTION,
+                                        "constructor");
             node = json_node_new(JSON_NODE_OBJECT);
             json_node_set_object(node, item);
             json_object_unref(item);
@@ -528,10 +528,6 @@ pod_lsp_complete(PodLspDocument   *doc,
         add_pod_name_completions(arr, doc->program);
         break;
     }
-
-    /* Always include keyword fallback */
-    if (ctx != CTX_LINE_START)
-        add_keyword_completions(arr);
 
     return arr;
 }
