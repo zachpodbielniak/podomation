@@ -895,6 +895,42 @@ typedef struct _PodAstronomicalConfig {
 } PodAstronomicalConfig;
 
 /**
+ * PodSshConfig:
+ * @enabled: whether the ssh module is loaded
+ * @host: remote hostname or IP address
+ * @port: SSH port (default 22)
+ * @user: SSH username (NULL = current user)
+ * @password: password for authentication (optional; prefer key auth)
+ * @private_key_file: path to private key file (e.g. "~/.ssh/id_ed25519")
+ * @public_key_file: path to public key file (NULL = derived from private_key_file)
+ * @known_hosts_file: path to known_hosts file (NULL = ~/.ssh/known_hosts)
+ * @strict_host_checking: reject unknown or mismatched host keys (default true)
+ * @use_agent: try SSH agent before key/password auth (default true)
+ * @watch_command: remote command to stream as events (event source)
+ * @line_mode: emit one event per line rather than per read chunk (default true)
+ * @auto_reconnect: reconnect the watch_command stream on disconnect (default true)
+ * @reconnect_interval_s: seconds between reconnect attempts (default 10)
+ *
+ * Configuration for the SSH remote command source and SFTP file handler module.
+ */
+typedef struct _PodSshConfig {
+	gboolean  enabled;
+	gchar    *host;
+	guint     port;
+	gchar    *user;
+	gchar    *password;
+	gchar    *private_key_file;
+	gchar    *public_key_file;
+	gchar    *known_hosts_file;
+	gboolean  strict_host_checking;
+	gboolean  use_agent;
+	gchar    *watch_command;
+	gboolean  line_mode;
+	gboolean  auto_reconnect;
+	guint     reconnect_interval_s;
+} PodSshConfig;
+
+/**
  * PodVaultConfig:
  * @enabled: whether the vault module is loaded
  * @address: Vault server address (default "http://127.0.0.1:8200")
@@ -992,6 +1028,7 @@ typedef struct _PodModuleConfigs {
 	PodMastodonConfig     mastodon;
 	PodAstronomicalConfig astronomical;
 	PodVaultConfig        vault;
+	PodSshConfig          ssh;
 } PodModuleConfigs;
 
 G_END_DECLS

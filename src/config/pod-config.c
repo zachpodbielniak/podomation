@@ -274,6 +274,15 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->vault.secret_id, g_free);
 	g_clear_pointer(&m->vault.auth_method, g_free);
 	g_clear_pointer(&m->vault.namespace, g_free);
+
+	/* ssh */
+	g_clear_pointer(&m->ssh.host, g_free);
+	g_clear_pointer(&m->ssh.user, g_free);
+	g_clear_pointer(&m->ssh.password, g_free);
+	g_clear_pointer(&m->ssh.private_key_file, g_free);
+	g_clear_pointer(&m->ssh.public_key_file, g_free);
+	g_clear_pointer(&m->ssh.known_hosts_file, g_free);
+	g_clear_pointer(&m->ssh.watch_command, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -617,6 +626,22 @@ pod_config_set_defaults(PodConfig *self)
 	m->vault.namespace                = NULL;
 	m->vault.auto_renew               = TRUE;
 	m->vault.lease_watch_interval_s   = 60;
+
+	/* ssh (disabled by default) */
+	m->ssh.enabled                = FALSE;
+	m->ssh.host                   = NULL;
+	m->ssh.port                   = 22;
+	m->ssh.user                   = NULL;
+	m->ssh.password               = NULL;
+	m->ssh.private_key_file       = NULL;
+	m->ssh.public_key_file        = NULL;
+	m->ssh.known_hosts_file       = NULL;
+	m->ssh.strict_host_checking   = TRUE;
+	m->ssh.use_agent              = TRUE;
+	m->ssh.watch_command          = NULL;
+	m->ssh.line_mode              = TRUE;
+	m->ssh.auto_reconnect         = TRUE;
+	m->ssh.reconnect_interval_s   = 10;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2405,5 +2430,34 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->vault.auto_renew);
 		pod_config_read_module_uint(mod, "lease_watch_interval_s",
 		                            &m->vault.lease_watch_interval_s);
+	}
+
+	/* ssh */
+	mod = yaml_mapping_get_mapping_member(modules_map, "ssh");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->ssh.enabled);
+		pod_config_read_module_string(mod, "host", &m->ssh.host);
+		pod_config_read_module_uint(mod, "port", &m->ssh.port);
+		pod_config_read_module_string(mod, "user", &m->ssh.user);
+		pod_config_read_module_string(mod, "password",
+		                              &m->ssh.password);
+		pod_config_read_module_string(mod, "private_key_file",
+		                              &m->ssh.private_key_file);
+		pod_config_read_module_string(mod, "public_key_file",
+		                              &m->ssh.public_key_file);
+		pod_config_read_module_string(mod, "known_hosts_file",
+		                              &m->ssh.known_hosts_file);
+		pod_config_read_module_bool(mod, "strict_host_checking",
+		                            &m->ssh.strict_host_checking);
+		pod_config_read_module_bool(mod, "use_agent",
+		                            &m->ssh.use_agent);
+		pod_config_read_module_string(mod, "watch_command",
+		                              &m->ssh.watch_command);
+		pod_config_read_module_bool(mod, "line_mode",
+		                            &m->ssh.line_mode);
+		pod_config_read_module_bool(mod, "auto_reconnect",
+		                            &m->ssh.auto_reconnect);
+		pod_config_read_module_uint(mod, "reconnect_interval_s",
+		                            &m->ssh.reconnect_interval_s);
 	}
 }
