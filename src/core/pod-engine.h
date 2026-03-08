@@ -150,6 +150,26 @@ gboolean pod_engine_start(PodEngine  *self,
                           GError    **error);
 
 /**
+ * pod_engine_start_embedded:
+ * @self: a #PodEngine
+ * @error: return location for a #GError, or %NULL
+ *
+ * Starts the engine for embedding into an existing #GMainLoop.
+ * Performs all setup (activates modules, starts event sources, restores
+ * state, emits "engine-started") but does NOT install signal handlers
+ * and does NOT create or run its own main loop.
+ *
+ * The caller's main loop drives the default #GMainContext, which
+ * dispatches podomation's event sources automatically.
+ *
+ * Call pod_engine_stop() to shut down as normal.
+ *
+ * Returns: %TRUE on success, %FALSE on error
+ */
+gboolean pod_engine_start_embedded(PodEngine  *self,
+                                   GError    **error);
+
+/**
  * pod_engine_stop:
  * @self: a #PodEngine
  *

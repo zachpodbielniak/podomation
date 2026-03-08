@@ -3086,14 +3086,22 @@ pod_engine_get_pods(PodEngine *self)
 
 /* --- Lifecycle --- */
 
-gboolean
-pod_engine_start(PodEngine  *self,
+/*
+ * pod_engine_setup:
+ *
+ * Shared setup for pod_engine_start() and pod_engine_start_embedded().
+ * Opens event store, transitions state, activates modules, starts
+ * event sources, sets up config watching, restores persisted state,
+ * and emits "engine-started".
+ *
+ * Does NOT install signal handlers or create/run a main loop.
+ */
+static gboolean
+pod_engine_setup(PodEngine  *self,
                  GError    **error)
 {
     GMainContext *context;
     guint         i;
-
-    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
 
     if (self->state != POD_ENGINE_STATE_IDLE)
     {
@@ -3180,18 +3188,6 @@ pod_engine_start(PodEngine  *self,
                          self);
     }
 
-    /* Install SIGINT and SIGTERM handlers */
-    g_unix_signal_add(SIGINT, on_unix_signal_cb, self);
-    g_unix_signal_add(SIGTERM, on_unix_signal_cb, self);
-
-    /* Install SIGHUP handler for hot reload if enabled */
-    if (pod_config_get_hot_reload_sighup(self->config))
-    {
-        self->sighup_source_id = g_unix_signal_add(SIGHUP,
-                                                    on_sighup_cb,
-                                                    self);
-    }
-
     /* Set up config file watching if enabled */
     if (pod_config_get_hot_reload_watch_config(self->config) &&
         pod_config_get_path(self->config) != NULL)
@@ -3243,11 +3239,44 @@ pod_engine_start(PodEngine  *self,
     /* Emit engine-started */
     g_signal_emit(self, engine_signals[SIGNAL_ENGINE_STARTED], 0);
 
+    return TRUE;
+}
+
+gboolean
+pod_engine_start(PodEngine  *self,
+                 GError    **error)
+{
+    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
+
+    if (!pod_engine_setup(self, error))
+        return FALSE;
+
+    /* Install SIGINT and SIGTERM handlers */
+    g_unix_signal_add(SIGINT, on_unix_signal_cb, self);
+    g_unix_signal_add(SIGTERM, on_unix_signal_cb, self);
+
+    /* Install SIGHUP handler for hot reload if enabled */
+    if (pod_config_get_hot_reload_sighup(self->config))
+    {
+        self->sighup_source_id = g_unix_signal_add(SIGHUP,
+                                                    on_sighup_cb,
+                                                    self);
+    }
+
     /* Create and run the main loop */
-    self->main_loop = g_main_loop_new(context, FALSE);
+    self->main_loop = g_main_loop_new(g_main_context_default(), FALSE);
     g_main_loop_run(self->main_loop);
 
     return TRUE;
+}
+
+gboolean
+pod_engine_start_embedded(PodEngine  *self,
+                          GError    **error)
+{
+    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
+
+    return pod_engine_setup(self, error);
 }
 
 void
