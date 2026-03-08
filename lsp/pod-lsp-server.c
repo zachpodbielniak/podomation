@@ -46,6 +46,7 @@ struct _PodLspServer
 
     GHashTable       *documents;            /* URI -> PodLspDocument */
     PodModuleManager *module_mgr;           /* loaded after initialize */
+    gchar           **extra_module_paths;   /* from --module-path flag  */
     gboolean          initialized;          /* TRUE after "initialize" */
     gboolean          shutdown_requested;   /* TRUE after "shutdown"   */
 };
@@ -67,6 +68,8 @@ pod_lsp_server_finalize(GObject *object)
     if (self->module_mgr != NULL)
         g_object_unref(self->module_mgr);
 
+    g_strfreev(self->extra_module_paths);
+
     G_OBJECT_CLASS(pod_lsp_server_parent_class)->finalize(object);
 }
 
@@ -82,6 +85,7 @@ pod_lsp_server_init(PodLspServer *self)
 {
     self->documents          = pod_lsp_document_store_new();
     self->module_mgr         = NULL;
+    self->extra_module_paths = NULL;
     self->initialized        = FALSE;
     self->shutdown_requested = FALSE;
 }
@@ -94,6 +98,16 @@ PodLspServer *
 pod_lsp_server_new(void)
 {
     return g_object_new(POD_TYPE_LSP_SERVER, NULL);
+}
+
+void
+pod_lsp_server_set_module_paths(PodLspServer       *self,
+                                const gchar *const *paths)
+{
+    g_return_if_fail(POD_IS_LSP_SERVER(self));
+
+    g_strfreev(self->extra_module_paths);
+    self->extra_module_paths = g_strdupv((gchar **) paths);
 }
 
 /* ------------------------------------------------------------------ */
@@ -274,6 +288,16 @@ handle_initialize(PodLspServer *self, gint64 id, JsonObject *params)
                 g_free(dbg);
                 g_free(rel);
                 g_free(root_path);
+            }
+        }
+
+        /* Load from CLI --modules-path directories */
+        if (self->extra_module_paths != NULL) {
+            gchar **p;
+
+            for (p = self->extra_module_paths; *p != NULL; p++) {
+                if (g_file_test(*p, G_FILE_TEST_IS_DIR))
+                    pod_module_manager_load_from_directory(self->module_mgr, *p);
             }
         }
     }

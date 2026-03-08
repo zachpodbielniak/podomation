@@ -25,6 +25,18 @@ G_DECLARE_FINAL_TYPE(PodLspServer, pod_lsp_server, POD, LSP_SERVER, GObject)
 PodLspServer *pod_lsp_server_new(void);
 
 /*
+ * pod_lsp_server_set_module_paths:
+ * @self: a #PodLspServer
+ * @paths: (nullable): NULL-terminated array of module directory paths to
+ *   search in addition to the compile-time default and workspace build dirs.
+ *   The array (and its strings) are copied — caller retains ownership.
+ *
+ * Must be called before pod_lsp_server_run().
+ */
+void pod_lsp_server_set_module_paths(PodLspServer       *self,
+                                     const gchar *const *paths);
+
+/*
  * pod_lsp_server_run:
  * @self: a #PodLspServer
  *

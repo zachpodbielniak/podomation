@@ -46,13 +46,44 @@
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Split a colon-or-comma-separated path list into a NULL-terminated
+ * string array.  Accepts either ":" or "," (or both) as delimiters.
+ * Empty segments are silently skipped.
+ */
+static gchar **
+split_path_list(const gchar *raw)
+{
+    GPtrArray *arr;
+    gchar    **parts;
+    guint      i;
+
+    arr   = g_ptr_array_new();
+    parts = g_strsplit_set(raw, ":,", -1);
+
+    for (i = 0; parts[i] != NULL; i++) {
+        gchar *stripped;
+
+        stripped = g_strstrip(parts[i]);
+        if (stripped[0] != '\0')
+            g_ptr_array_add(arr, g_strdup(stripped));
+    }
+
+    g_strfreev(parts);
+    g_ptr_array_add(arr, NULL);
+    return (gchar **) g_ptr_array_free(arr, FALSE);
+}
+
 int
 main(int argc, char **argv)
 {
     PodLspServer *server;
+    const char   *modules_path;
     int           i;
 
-    /* Handle --version and --help before touching GLib */
+    modules_path = NULL;
+
+    /* Handle --version, --help, and --modules-path before touching GLib */
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--version") == 0) {
             printf("podomation-language-server %s\n", LSP_VERSION);
@@ -68,18 +99,38 @@ main(int argc, char **argv)
                 "Communicates over stdin/stdout using JSON-RPC 2.0 framing.\n"
                 "\n"
                 "Options:\n"
-                "  --version   Print version and exit\n"
-                "  --help      Print this help and exit\n"
+                "  --version              Print version and exit\n"
+                "  --help                 Print this help and exit\n"
+                "  --modules-path PATH    Colon or comma separated list of\n"
+                "                         module directories to search\n"
                 "\n"
                 "This program is meant to be launched by an LSP-capable editor.\n"
                 "Do not run it interactively.\n"
             );
             return 0;
         }
+
+        if (strcmp(argv[i], "--modules-path") == 0) {
+            if (i + 1 < argc) {
+                modules_path = argv[++i];
+            } else {
+                fprintf(stderr, "error: --modules-path requires an argument\n");
+                return 1;
+            }
+        }
     }
 
     /* Create and run the server */
     server = pod_lsp_server_new();
+
+    if (modules_path != NULL) {
+        gchar **paths;
+
+        paths = split_path_list(modules_path);
+        pod_lsp_server_set_module_paths(server, (const gchar *const *) paths);
+        g_strfreev(paths);
+    }
+
     pod_lsp_server_run(server);
     g_object_unref(server);
 
