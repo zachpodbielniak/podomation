@@ -280,6 +280,19 @@ do_load_pod_file(PodEngine   *engine,
     if (!pod_config_load_from_string(cfg, default_config_yaml, error))
         return FALSE;
 
+    /*
+     * Clear the default system module paths from the embedded config.
+     * In .pod mode, modules come from:
+     *   1. -M / --module-path flags (applied later in do_load_config)
+     *   2. The compiled-in default POD_MODULEDIR
+     * This prevents loading stale modules from /usr/lib64/podomation/modules
+     * that may have an incompatible ABI from an older install.
+     */
+    {
+        const gchar *pod_paths[] = { POD_MODULEDIR, NULL };
+        pod_config_set_module_paths(cfg, pod_paths);
+    }
+
     /* Enable ALL modules so .pod scripts can use anything without
      * a full YAML config. Modules that need external credentials
      * will simply not activate unless actually used in the DSL. */
