@@ -347,7 +347,16 @@ do_load_config(PodEngine  *engine,
 {
     const gchar *c_config_path;
 
-    /* If a .pod file was specified, use sane defaults instead of YAML */
+    /*
+     * Detect .pod files regardless of how they were specified.
+     * Catches: --config script.pod, positional args, or opt_pod_file.
+     */
+    if (opt_pod_file == NULL && is_pod_file(opt_config))
+    {
+        opt_pod_file = opt_config;
+        opt_config   = NULL;
+    }
+
     if (opt_pod_file != NULL)
     {
         if (!do_load_pod_file(engine, opt_pod_file, error))
