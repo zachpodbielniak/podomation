@@ -563,6 +563,15 @@ cmd_validate(GError **error)
     return 0;
 }
 
+static gint
+compare_modules_by_name(gconstpointer a,
+                         gconstpointer b)
+{
+    const gchar *na = pod_module_get_name(POD_MODULE((gpointer)a));
+    const gchar *nb = pod_module_get_name(POD_MODULE((gpointer)b));
+    return g_strcmp0(na, nb);
+}
+
 /*
  * cmd_list_modules:
  * @error: return location for a #GError
@@ -596,6 +605,8 @@ cmd_list_modules(GError **error)
         g_print("No modules loaded.\n");
         return 0;
     }
+
+    modules = g_list_sort(modules, compare_modules_by_name);
 
     g_print("%-24s %-16s %s\n", "NAME", "ROLE", "DESCRIPTION");
     g_print("%-24s %-16s %s\n", "----", "----", "-----------");
