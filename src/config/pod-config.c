@@ -286,6 +286,11 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->ssh.public_key_file, g_free);
 	g_clear_pointer(&m->ssh.known_hosts_file, g_free);
 	g_clear_pointer(&m->ssh.watch_command, g_free);
+
+	/* shell */
+	g_clear_pointer(&m->shell.executable, g_free);
+	g_clear_pointer(&m->shell.flag, g_free);
+	g_clear_pointer(&m->shell.on_error, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -650,6 +655,13 @@ pod_config_set_defaults(PodConfig *self)
 	m->ssh.line_mode              = TRUE;
 	m->ssh.auto_reconnect         = TRUE;
 	m->ssh.reconnect_interval_s   = 10;
+
+	/* shell */
+	m->shell.enabled     = TRUE;
+	m->shell.executable  = g_strdup("/bin/bash");
+	m->shell.flag        = g_strdup("-c");
+	m->shell.timeout_ms  = 5000;
+	m->shell.on_error    = g_strdup("warn");
 }
 
 /* ------------------------------------------------------------------ */
@@ -2481,5 +2493,19 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->ssh.auto_reconnect);
 		pod_config_read_module_uint(mod, "reconnect_interval_s",
 		                            &m->ssh.reconnect_interval_s);
+	}
+
+	/* shell */
+	mod = yaml_mapping_get_mapping_member(modules_map, "shell");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->shell.enabled);
+		pod_config_read_module_string(mod, "executable",
+		                              &m->shell.executable);
+		pod_config_read_module_string(mod, "flag",
+		                              &m->shell.flag);
+		pod_config_read_module_uint(mod, "timeout_ms",
+		                            &m->shell.timeout_ms);
+		pod_config_read_module_string(mod, "on_error",
+		                              &m->shell.on_error);
 	}
 }

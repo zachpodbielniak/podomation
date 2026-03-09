@@ -956,6 +956,24 @@ typedef struct _PodVaultConfig {
 	guint     lease_watch_interval_s;
 } PodVaultConfig;
 
+/**
+ * PodShellConfig:
+ * @enabled: whether shell interpolation is enabled (default TRUE)
+ * @executable: shell executable path (default "/bin/bash")
+ * @flag: flag to pass the command string (default "-c")
+ * @timeout_ms: timeout in milliseconds before killing the process, 0 = no timeout (default 5000)
+ * @on_error: what to do when shell command fails — "empty", "warn", or "fatal" (default "warn")
+ *
+ * Configuration for the $() shell substitution feature in string interpolation.
+ */
+typedef struct _PodShellConfig {
+	gboolean  enabled;
+	gchar    *executable;
+	gchar    *flag;
+	guint     timeout_ms;
+	gchar    *on_error;
+} PodShellConfig;
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -1029,6 +1047,7 @@ typedef struct _PodModuleConfigs {
 	PodAstronomicalConfig astronomical;
 	PodVaultConfig        vault;
 	PodSshConfig          ssh;
+	PodShellConfig        shell;
 } PodModuleConfigs;
 
 G_END_DECLS

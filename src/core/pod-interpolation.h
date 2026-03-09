@@ -23,9 +23,10 @@ G_BEGIN_DECLS
  * @result_scope: (element-type utf8 GLib.Variant): a hash table mapping
  *   result variable names to their #GVariant values (typically `a{sv}` dicts)
  *
- * Scans @input for `{...}` result interpolation expressions and `${...}`
- * environment variable references, resolving them against @result_scope
- * and the process environment respectively. Expressions take the form:
+ * Scans @input for `{...}` result interpolation expressions, `${...}`
+ * environment variable references, and `$(command)` shell substitutions,
+ * resolving them against @result_scope, the process environment, and a
+ * child shell process respectively. Expressions take the form:
  *
  *   - `{name->prop}` — looks up @name in the scope, then extracts property
  *     @prop from the resulting `a{sv}` dict.
@@ -37,6 +38,12 @@ G_BEGIN_DECLS
  *     return the original value unchanged.
  *   - `${ENV_VAR}` — looks up the environment variable @ENV_VAR via
  *     g_getenv(). Missing variables produce a warning and resolve to empty.
+ *   - `$(command)` — runs @command via the configured shell (default
+ *     `/bin/bash -c`), capturing stdout. Trailing newlines are stripped,
+ *     matching standard shell `$()` behaviour. Inner `{var}` and `${ENV}`
+ *     expressions are expanded before the command is executed. Shell
+ *     behaviour on error is controlled by `PodShellConfig.on_error` in the
+ *     YAML config under `shell:`.
  *
  * If @input contains no `{` or `$` characters, returns a copy of @input
  * immediately (fast path). Unresolvable result expressions produce a warning
@@ -58,7 +65,12 @@ gchar *pod_interpolate_string(const gchar *input,
  * Strict variant of pod_interpolate_string(). Instead of silently replacing
  * unresolvable expressions with an empty string, this function sets @error
  * and returns %NULL when a result variable, property, or environment
- * variable is not found.
+ * variable is not found. Shell substitutions (`$(command)`) with
+ * `on_error="fatal"` also set @error and return %NULL on command failure.
+ *
+ * Shell substitution (`$(command)`) is also supported; see
+ * pod_interpolate_string() for full syntax and `PodShellConfig` in the
+ * YAML config under `shell:` for configuration options.
  *
  * Returns: (transfer full) (nullable): a newly allocated string with
  *   interpolations resolved, or %NULL on error. Free with g_free().

@@ -51,6 +51,7 @@ G_BEGIN_DECLS
  * @POD_ERROR_INTERPOLATION_MISSING_PROP: property not found in result
  * @POD_ERROR_INTERPOLATION_MISSING_ENV: environment variable not found
  * @POD_ERROR_INTERPOLATION_FILTER: pipe filter parse or execution error
+ * @POD_ERROR_INTERPOLATION_SHELL: shell command execution failed during interpolation
  * @POD_ERROR_HANDLER_TIMEOUT: event handler exceeded timeout
  * @POD_ERROR_HANDLER_ASYNC_FAILED: async handler invocation failed
  * @POD_ERROR_CONDITION_EVAL_FAILED: DSL conditional evaluation failed
@@ -84,6 +85,7 @@ typedef enum {
     POD_ERROR_INTERPOLATION_MISSING_PROP,
     POD_ERROR_INTERPOLATION_MISSING_ENV,
     POD_ERROR_INTERPOLATION_FILTER,
+    POD_ERROR_INTERPOLATION_SHELL,
     POD_ERROR_HANDLER_TIMEOUT,
     POD_ERROR_HANDLER_ASYNC_FAILED,
     POD_ERROR_CONDITION_EVAL_FAILED,

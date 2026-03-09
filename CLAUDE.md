@@ -108,9 +108,38 @@ name->event => parallel {
 "{pipe[N]->field}"                    /* Nth pipe stage (0-based) */
 "{pipe[-1]->field}"                   /* last pipe stage */
 "${ENV_VAR}"                          /* environment variable */
+"$(command)"                          /* shell substitution — stdout, newlines stripped */
 "{field|regex(\"pat\",\"rep\")}"      /* inline regex substitution */
 "{field|regex(\"pat\")}"              /* inline regex extraction (first match) */
 ```
+
+### Shell Substitution `$(command)`
+
+Runs a shell command and inlines its stdout (trailing newlines stripped, matching bash).
+
+Inner `{var}` and `${ENV}` are expanded before the shell sees the command:
+
+```
+var region  = $("aws configure get region");
+var db_host = $("consul kv get db/primary");
+
+timer->on_tick => log->write_info("kernel=$(uname -r) host=$(hostname -s)");
+timer->on_tick => log->write_info("svc=$(systemctl is-active {service_name})");
+```
+
+Config (`config.yaml`):
+
+```yaml
+shell:
+  enabled: true
+  executable: /bin/bash   # default
+  flag: "-c"              # default
+  timeout_ms: 5000        # reserved — not yet enforced
+  on_error: warn          # empty | warn | fatal
+```
+
+`var` declarations are evaluated **config-time** (once at startup).
+Strings inside bindings are evaluated **bind-time** (per event dispatch).
 
 ### Regex Operators (=~ and !~)
 
@@ -154,7 +183,7 @@ subdirectories. All modules are treated equally regardless of their role.
 `astronomical`, `rss`
 
 **Handlers (action-only):** `log`, `print`, `network`, `webhook`, `metrics`, `state_store`,
-`rate_limiter`, `system`, `transform`, `regex`
+`rate_limiter`, `system`, `transform`, `regex`, `shell`
 
 **Combined (source+handler):** `http`, `chat`, `socket`, `container`,
 `process`, `aggregate`, `dlq`, `event_store`, `gotify`, `homeassistant`, `gpio`,
