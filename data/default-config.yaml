@@ -125,7 +125,7 @@ modules:
     enabled: false
     runtime: "podman"
     socket_path: ""
-  chat:
+  matrix:
     enabled: false
     homeserver: ""
     access_token: ""

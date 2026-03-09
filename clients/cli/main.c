@@ -64,6 +64,7 @@ static PodEngine *g_engine = NULL;
 
 /* --- CLI option variables --- */
 static gchar    *opt_config        = NULL;
+static gchar    *opt_pod_file      = NULL;   /* direct .pod file execution */
 static gchar    *opt_c_config      = NULL;
 static gboolean  opt_no_c_config   = FALSE;
 static gchar   **opt_module_paths  = NULL;
@@ -241,6 +242,91 @@ role_to_string(PodModuleRole role)
 }
 
 /*
+ * is_pod_file:
+ * @path: a file path to test
+ *
+ * Returns %TRUE if @path ends with ".pod", indicating a standalone
+ * DSL script rather than a YAML configuration file.
+ */
+static gboolean
+is_pod_file(const gchar *path)
+{
+    return (path != NULL && g_str_has_suffix(path, ".pod"));
+}
+
+/*
+ * do_load_pod_file:
+ * @engine: the #PodEngine to configure
+ * @pod_path: path to the .pod DSL file
+ * @error: return location for a #GError
+ *
+ * Loads a standalone .pod file by applying the embedded default config
+ * with all modules enabled, then setting the DSL text from @pod_path.
+ *
+ * Returns: %TRUE on success
+ */
+static gboolean
+do_load_pod_file(PodEngine   *engine,
+                 const gchar *pod_path,
+                 GError     **error)
+{
+    PodConfig *cfg;
+    g_autofree gchar *dsl_text = NULL;
+    gsize len;
+
+    /* Load embedded defaults as the base config */
+    cfg = pod_engine_get_config(engine);
+
+    if (!pod_config_load_from_string(cfg, default_config_yaml, error))
+        return FALSE;
+
+    /* Enable ALL modules so .pod scripts can use anything without
+     * a full YAML config. Modules that need external credentials
+     * will simply not activate unless actually used in the DSL. */
+    cfg->modules.mq_mqtt.enabled         = TRUE;
+    cfg->modules.mq_fifo.enabled         = TRUE;
+    cfg->modules.mq_mqueue.enabled       = TRUE;
+    cfg->modules.gpio.enabled            = TRUE;
+    cfg->modules.container.enabled       = TRUE;
+    cfg->modules.matrix.enabled          = TRUE;
+    cfg->modules.metrics.enabled         = TRUE;
+    cfg->modules.ai_chat.enabled         = TRUE;
+    cfg->modules.ai_claude_code.enabled  = TRUE;
+    cfg->modules.ai_opencode.enabled     = TRUE;
+    cfg->modules.dlq.enabled             = TRUE;
+    cfg->modules.event_store.enabled     = TRUE;
+    cfg->modules.homeassistant.enabled   = TRUE;
+    cfg->modules.gotify.enabled          = TRUE;
+    cfg->modules.regex.enabled           = TRUE;
+    cfg->modules.git.enabled             = TRUE;
+    cfg->modules.github.enabled          = TRUE;
+    cfg->modules.gitlab.enabled          = TRUE;
+    cfg->modules.rss.enabled             = TRUE;
+    cfg->modules.ntfy.enabled            = TRUE;
+    cfg->modules.redis.enabled           = TRUE;
+    cfg->modules.kubernetes.enabled      = TRUE;
+    cfg->modules.gitea.enabled           = TRUE;
+    cfg->modules.alertmanager.enabled    = TRUE;
+    cfg->modules.slack.enabled           = TRUE;
+    cfg->modules.discord.enabled         = TRUE;
+    cfg->modules.sentry.enabled         = TRUE;
+    cfg->modules.caldav.enabled          = TRUE;
+    cfg->modules.serial.enabled          = TRUE;
+    cfg->modules.mastodon.enabled        = TRUE;
+    cfg->modules.astronomical.enabled    = TRUE;
+    cfg->modules.vault.enabled           = TRUE;
+    cfg->modules.ssh.enabled             = TRUE;
+
+    /* Read the .pod file */
+    if (!g_file_get_contents(pod_path, &dsl_text, &len, error))
+        return FALSE;
+
+    pod_config_set_pods_dsl(cfg, dsl_text);
+
+    return pod_config_validate(cfg, error);
+}
+
+/*
  * do_load_config:
  * @engine: the #PodEngine to configure
  * @error: return location for a #GError
@@ -248,6 +334,10 @@ role_to_string(PodModuleRole role)
  * Loads YAML configuration (from --config or auto-discovered) and
  * optionally compiles + applies a C config file. Applies any CLI
  * overrides (--log-level, --module-path) on top.
+ *
+ * If a .pod file was specified instead of a YAML config, delegates
+ * to do_load_pod_file() which uses sane defaults with all modules
+ * enabled.
  *
  * Returns: %TRUE on success
  */
@@ -257,12 +347,21 @@ do_load_config(PodEngine  *engine,
 {
     const gchar *c_config_path;
 
-    c_config_path = opt_no_c_config ? NULL : opt_c_config;
+    /* If a .pod file was specified, use sane defaults instead of YAML */
+    if (opt_pod_file != NULL)
+    {
+        if (!do_load_pod_file(engine, opt_pod_file, error))
+            return FALSE;
+    }
+    else
+    {
+        c_config_path = opt_no_c_config ? NULL : opt_c_config;
 
-    if (!pod_engine_load_config(engine, opt_config, c_config_path, error))
-        return FALSE;
+        if (!pod_engine_load_config(engine, opt_config, c_config_path, error))
+            return FALSE;
+    }
 
-    /* apply CLI overrides */
+    /* apply CLI overrides (applies to both YAML and .pod modes) */
     if (opt_log_level != NULL)
         pod_config_set_log_level(pod_engine_get_config(engine), opt_log_level);
 
@@ -1043,7 +1142,7 @@ main(gint    argc,
 
     /* set up option context */
     context = g_option_context_new(
-        "[COMMAND] - event-driven automation engine\n"
+        "[COMMAND | FILE.pod] - event-driven automation engine\n"
         "\n"
         "Commands:\n"
         "  run             Start the automation engine (default)\n"
@@ -1052,7 +1151,10 @@ main(gint    argc,
         "  list-modules    List available modules\n"
         "  help-module     Show detailed help for a specific module\n"
         "  admin           Send commands to a running engine\n"
-        "  replay          Replay recorded events from the event store");
+        "  replay          Replay recorded events from the event store\n"
+        "\n"
+        "A .pod file can be passed directly to run a standalone DSL script\n"
+        "with all modules enabled and sane defaults — no YAML config needed.");
 
     g_option_context_set_description(context,
         "Configuration search order:\n"
@@ -1070,6 +1172,8 @@ main(gint    argc,
         "Examples:\n"
         "  podomation\n"
         "  podomation run --config /path/to/config.yaml\n"
+        "  podomation hello.pod\n"
+        "  podomation run script.pod --trace\n"
         "  podomation validate --log-level debug\n"
         "  podomation list-modules -M /extra/modules\n"
         "  podomation help-module gotify\n"
@@ -1194,11 +1298,15 @@ main(gint    argc,
         /*
          * If argv[1] looks like a file path rather than a command,
          * treat it as a config path with an implicit "run" command.
+         * A .pod file gets special handling: sane defaults with all
+         * modules enabled, so users can just write DSL and run it.
          */
         if (subcmd_str != NULL && g_file_test(subcmd_str, G_FILE_TEST_EXISTS))
         {
             subcmd = SUBCMD_RUN;
-            if (opt_config == NULL)
+            if (is_pod_file(subcmd_str))
+                opt_pod_file = g_strdup(subcmd_str);
+            else if (opt_config == NULL)
                 opt_config = g_strdup(subcmd_str);
         }
         else
@@ -1211,14 +1319,20 @@ main(gint    argc,
     }
 
     /*
-     * Accept a positional config path after the subcommand:
+     * Accept a positional config/pod path after the subcommand:
      *   podomation run config.yaml
+     *   podomation run script.pod
      */
-    if (opt_config == NULL && argc > 2)
+    if (opt_config == NULL && opt_pod_file == NULL && argc > 2)
     {
         const gchar *maybe_path = argv[2];
         if (g_file_test(maybe_path, G_FILE_TEST_EXISTS))
-            opt_config = g_strdup(maybe_path);
+        {
+            if (is_pod_file(maybe_path))
+                opt_pod_file = g_strdup(maybe_path);
+            else
+                opt_config = g_strdup(maybe_path);
+        }
     }
 
     /* dispatch subcommand */
@@ -1255,6 +1369,7 @@ main(gint    argc,
         g_printerr("Error: %s\n", error->message);
 
     g_free(opt_config);
+    g_free(opt_pod_file);
     g_free(opt_c_config);
     g_strfreev(opt_module_paths);
     g_free(opt_log_level);

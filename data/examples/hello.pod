@@ -1,0 +1,10 @@
+# hello.pod - Minimal podomation script
+#
+# Run directly:  podomation hello.pod
+# With tracing:  podomation run hello.pod --trace
+
+pod ticker = timer->new(2000);
+ticker->on_tick => print->string_line("Hello from podomation!");
+
+pod startup = engine->new();
+startup->on_startup => print->string_line("Engine started. Press Ctrl+C to stop.");
