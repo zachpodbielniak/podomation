@@ -1818,14 +1818,17 @@ inject_variables(GHashTable  *scope,
         for (i = 0; i < var_decls->len; i++)
         {
             PodDslVarDecl *decl;
+            gchar         *evaluated;
 
             decl = g_ptr_array_index(var_decls, i);
             if (decl->is_global)
             {
+                evaluated = pod_interpolate_string(decl->value, scope);
                 g_hash_table_insert(scope,
                                     g_strdup(decl->name),
                                     g_variant_ref_sink(
-                                        g_variant_new_string(decl->value)));
+                                        g_variant_new_string(evaluated)));
+                g_free(evaluated);
             }
         }
     }
@@ -1862,14 +1865,17 @@ inject_variables(GHashTable  *scope,
         for (i = 0; i < var_decls->len; i++)
         {
             PodDslVarDecl *decl;
+            gchar         *evaluated;
 
             decl = g_ptr_array_index(var_decls, i);
             if (!decl->is_global)
             {
+                evaluated = pod_interpolate_string(decl->value, scope);
                 g_hash_table_insert(scope,
                                     g_strdup(decl->name),
                                     g_variant_ref_sink(
-                                        g_variant_new_string(decl->value)));
+                                        g_variant_new_string(evaluated)));
+                g_free(evaluated);
             }
         }
     }
