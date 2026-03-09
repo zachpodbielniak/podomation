@@ -378,6 +378,27 @@ pod_kubernetes_module_get_help(PodModule *module)
         "  on_pod_oom           Pod was OOMKilled\n"
         "    Data: pod, namespace, count (int), last_timestamp\n"
         "\n"
+        "  on_pod_ready         Pod became Ready\n"
+        "    Data: pod, namespace, node, phase, ready (bool), reason, message\n"
+        "\n"
+        "  on_pod_not_ready     Pod became NotReady\n"
+        "    Data: pod, namespace, node, phase, ready (bool), reason, message\n"
+        "\n"
+        "  on_pod_failed        Pod entered Failed phase\n"
+        "    Data: pod, namespace, node, phase, ready (bool), reason, message\n"
+        "\n"
+        "  on_pod_completed     Pod entered Succeeded phase\n"
+        "    Data: pod, namespace, node, phase, ready (bool), reason, message\n"
+        "\n"
+        "  on_job_completed     Job succeeded\n"
+        "    Data: job, namespace, completions (int), failed (int), active (int)\n"
+        "\n"
+        "  on_job_failed        Job failed\n"
+        "    Data: job, namespace, completions (int), failed (int), active (int)\n"
+        "\n"
+        "  on_hpa_scaled        HPA triggered a scale event\n"
+        "    Data: hpa, namespace, message, reason\n"
+        "\n"
         "  on_deployment_updated  Deployment rolled out\n"
         "    Data: deployment, namespace, message\n"
         "\n"
@@ -406,19 +427,84 @@ pod_kubernetes_module_get_help(PodModule *module)
         "            tail_lines (int, default 100)\n"
         "    Returns: {success, logs}\n"
         "\n"
+        "  get_pod              Get details for a pod\n"
+        "    Params: namespace (string), pod (string)\n"
+        "    Returns: {success, pod, namespace, phase, node, ip, ready (bool),\n"
+        "              reason, message, response}\n"
+        "\n"
+        "  get_deployment       Get details for a deployment\n"
+        "    Params: namespace (string), deployment (string)\n"
+        "    Returns: {success, deployment, namespace, ready_replicas, replicas,\n"
+        "              available_replicas, response}\n"
+        "\n"
         "  delete_pod           Delete a pod (forces restart)\n"
         "    Params: namespace (string), pod (string)\n"
         "\n"
         "  list_pods            List pods in a namespace\n"
         "    Params: namespace (string), label_selector (string, opt)\n"
-        "    Returns: {success, response}\n"
+        "    Returns: {success, count (int), names, response}\n"
         "\n"
         "  list_deployments     List deployments\n"
         "    Params: namespace (string, opt)\n"
-        "    Returns: {success, response}\n"
+        "    Returns: {success, count (int), names, response}\n"
+        "\n"
+        "  list_nodes           List all nodes\n"
+        "    Params: label_selector (string, opt)\n"
+        "    Returns: {success, count (int), names, response}\n"
+        "\n"
+        "  get_node             Get details for a node\n"
+        "    Params: node (string)\n"
+        "    Returns: {success, node, ready (bool), unschedulable (bool),\n"
+        "              cpu_capacity, memory_capacity, response}\n"
+        "\n"
+        "  list_statefulsets    List StatefulSets in a namespace\n"
+        "    Params: namespace (string), label_selector (string, opt)\n"
+        "    Returns: {success, count (int), names, response}\n"
+        "\n"
+        "  restart_statefulset  Rolling restart of a StatefulSet\n"
+        "    Params: namespace (string), statefulset (string)\n"
+        "\n"
+        "  create_job           Create a batch Job\n"
+        "    Params: namespace (string), name (string), image (string),\n"
+        "            command (string, opt)\n"
+        "    Returns: {success, job, namespace}\n"
+        "\n"
+        "  list_jobs            List Jobs in a namespace\n"
+        "    Params: namespace (string), label_selector (string, opt)\n"
+        "    Returns: {success, count (int), names, response}\n"
+        "\n"
+        "  delete_job           Delete a Job\n"
+        "    Params: namespace (string), job (string)\n"
+        "\n"
+        "  list_services        List Services in a namespace\n"
+        "    Params: namespace (string), label_selector (string, opt)\n"
+        "    Returns: {success, count (int), names, response}\n"
+        "\n"
+        "  list_configmaps      List ConfigMaps in a namespace\n"
+        "    Params: namespace (string), label_selector (string, opt)\n"
+        "    Returns: {success, count (int), names, response}\n"
+        "\n"
+        "  delete_configmap     Delete a ConfigMap\n"
+        "    Params: namespace (string), name (string)\n"
         "\n"
         "  apply_configmap      Create or update a ConfigMap\n"
         "    Params: namespace (string), name (string), data (string, JSON)\n"
+        "\n"
+        "  apply_secret         Create or update a Secret\n"
+        "    Params: namespace (string), name (string), data (string, JSON of base64 values)\n"
+        "\n"
+        "  label_resource       Add/update labels on a resource\n"
+        "    Params: namespace (string), kind (string), name (string), labels (string, JSON)\n"
+        "\n"
+        "  annotate_resource    Add/update annotations on a resource\n"
+        "    Params: namespace (string), kind (string), name (string), annotations (string, JSON)\n"
+        "\n"
+        "  top_pods             Get pod resource usage from metrics server\n"
+        "    Params: namespace (string), label_selector (string, opt)\n"
+        "    Returns: {success, response}\n"
+        "\n"
+        "  top_nodes            Get node resource usage from metrics server\n"
+        "    Returns: {success, response}\n"
         "\n"
         "  cordon_node          Prevent scheduling on a node\n"
         "    Params: node (string)\n"
@@ -441,12 +527,20 @@ pod_kubernetes_module_get_help(PodModule *module)
         "    => kubernetes->delete_pod(\"namespace: {event->namespace}\",\n"
         "                              \"pod: {event->pod}\");\n"
         "\n"
+        "  # Notify when a job completes\n"
+        "  k8s->on_job_completed\n"
+        "    => gotify->send_message(\"Job {event->job} completed in {event->namespace}\");\n"
+        "\n"
         "NOTES\n"
         "  - Uses resourceVersion tracking to only fetch new events each poll.\n"
+        "  - Pod and job phase changes are detected via polling and only fire\n"
+        "    on transitions (old state != new state).\n"
         "  - in_cluster mode reads token from the service account mount at\n"
         "    /var/run/secrets/kubernetes.io/serviceaccount/.\n"
         "  - kubeconfig parsing extracts server + token via regex (yaml-glib\n"
-        "    is not required).\n";
+        "    is not required).\n"
+        "  - top_pods/top_nodes require the metrics-server to be installed.\n"
+        "    If not present, they return {success: false} gracefully.\n";
 }
 
 static gboolean
@@ -634,7 +728,24 @@ pod_kubernetes_module_finalize(GObject *object)
     g_free(self->pod_resource_version);
     g_free(self->node_resource_version);
 
+    g_hash_table_unref(self->pod_phases);
+    g_hash_table_unref(self->job_statuses);
+
     G_OBJECT_CLASS(pod_kubernetes_module_parent_class)->finalize(object);
+}
+
+/* --- PodModule::create_instance --- */
+
+static PodModule *
+pod_kubernetes_module_create_instance(PodModule   *self,
+                                       const gchar *constructor_name,
+                                       GPtrArray   *constructor_args)
+{
+    (void)self;
+    (void)constructor_name;
+    (void)constructor_args;
+
+    return POD_MODULE(pod_kubernetes_module_new());
 }
 
 /* --- Class and instance init --- */
@@ -657,6 +768,7 @@ pod_kubernetes_module_class_init(PodKubernetesModuleClass *klass)
     mod_class->activate           = pod_kubernetes_module_activate;
     mod_class->deactivate         = pod_kubernetes_module_deactivate;
     mod_class->configure          = pod_kubernetes_module_configure_impl;
+    mod_class->create_instance    = pod_kubernetes_module_create_instance;
 
     props[PROP_API_SERVER] =
         g_param_spec_string("api-server", "API Server",
@@ -712,6 +824,10 @@ pod_kubernetes_module_init(PodKubernetesModule *self)
     self->event_resource_version  = NULL;
     self->pod_resource_version    = NULL;
     self->node_resource_version   = NULL;
+    self->pod_phases              = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                          g_free, g_free);
+    self->job_statuses            = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                          g_free, g_free);
 }
 
 /* --- Public API --- */

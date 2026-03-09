@@ -35,6 +35,12 @@ struct _PodKubernetesModule
     gchar       *event_resource_version;
     gchar       *pod_resource_version;
     gchar       *node_resource_version;
+
+    /* Pod phase tracking for state-change events */
+    GHashTable  *pod_phases;    /* "ns/pod" -> phase (gchar*) */
+
+    /* Job status tracking for completion events */
+    GHashTable  *job_statuses;  /* "ns/job" -> "Complete"|"Failed"|"Active" (gchar*) */
 };
 
 /* Interface inits (defined in source/handler .c files) */
