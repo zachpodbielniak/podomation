@@ -1,0 +1,95 @@
+# shell-substitution.yaml - Shell substitution in DSL strings and var declarations
+#
+# Demonstrates the $() operator for inline shell command output in:
+#   - global var declarations (evaluated once at config load)
+#   - event binding strings (evaluated per-event)
+#   - the shell->exec() handler for result capture in bindings
+#
+# Interpolation taxonomy:
+#   ${ENV_VAR}    — environment variable, resolved at bind-time
+#   $( command )  — shell stdout, trailing newlines stripped, resolved at bind-time
+#                   (in var declarations, evaluated once at config load)
+#   { result->field } — captured result property
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+  interpolation_strict: false
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+shell:
+  enabled: true
+  executable: /bin/bash
+  flag: "-c"
+  on_error: warn          # empty | warn | fatal
+
+pods: |
+  # --- Config-time shell substitution in var declarations ------------------
+  #
+  # These run ONCE when the config loads. Handy for bootstrapping values
+  # from the environment without a separate templating step.
+
+  global var hostname    = $(hostname -s);
+  global var kernel      = $(uname -r);
+  global var git_branch  = $(git -C /opt/myapp rev-parse --abbrev-ref HEAD 2>/dev/null);
+
+  # --- Bind-time shell substitution in handler arguments ------------------
+  #
+  # Evaluated every time the event fires.
+
+  # Heartbeat: log runtime facts from shell with each tick
+  pod heartbeat = timer->new(30000);
+  heartbeat->on_tick => log->write_info("host={hostname} kernel={kernel} uptime=$(uptime -p) load=$(cut -d' ' -f1 /proc/loadavg)");
+
+  # File watcher: include the new size in the log message on each change
+  pod cfg_watch = inotify->new("/etc/myapp");
+  cfg_watch->on_modify => log->write_info("config changed on {hostname} — size=$(wc -c < /etc/myapp/config.yaml) bytes");
+
+  # --- Shell-out mixed with env vars and result capture -------------------
+
+  # Fetch a URL every minute; log status alongside the process hostname
+  pod poller = timer->new(60000);
+  res r := poller->on_tick => network->http_get("https://status.example.com/health");
+  if r->status_code == "200" {
+    poller->on_tick => log->write_debug("[$(date -u +%H:%M:%SZ)] ok on {hostname} — {r->message_body}");
+  } else {
+    poller->on_tick => log->write_error("[$(date -u +%H:%M:%SZ)] {hostname} got {r->status_code}");
+  }
+
+  # --- shell->exec() handler for result capture ---------------------------
+  #
+  # Use shell->exec() when you need the command output in a result capture
+  # ({r->stdout}, {r->exit_code}) or want it in a pipeline / retry block.
+
+  pod daily = cron->new("0 6 * * *");
+  res snap := daily->on_schedule => shell->exec("btrfs subvolume snapshot /data /data/.snapshots/$(date +%Y%m%d)");
+  if snap->exit_code == "0" {
+    daily->on_schedule => log->write_info("snapshot ok: {snap->stdout}");
+  } else {
+    daily->on_schedule => log->write_error("snapshot failed (exit {snap->exit_code}): {snap->stderr}");
+  }
+
+  # With retry on transient failure
+  pod sync = cron->new("*/15 * * * *");
+  sync->on_schedule => retry(3, backoff: "exponential") {
+    res s := shell->exec("rsync -az /data/ backup@offsite:/data/");
+    sync->on_schedule where s->exit_code != "0" => log->write_warning("rsync attempt failed: {s->stderr}");
+  } on_failure => log->write_error("rsync gave up after 3 attempts on {hostname}");
+
+modules:
+  timer:
+    enabled: true
+  cron:
+    enabled: true
+  inotify:
+    enabled: true
+    recursive: false
+  network:
+    enabled: true
+    timeout_seconds: 10
+  shell:
+    enabled: true
+  log:
+    enabled: true
