@@ -271,9 +271,12 @@ add_handler_completions(JsonArray *arr, PodModuleManager *mgr)
 
 /*
  * Add event-name completions from source modules to @arr.
+ * If @module_name is non-NULL, only add events from that specific module.
  */
 static void
-add_event_name_completions(JsonArray *arr, PodModuleManager *mgr)
+add_event_name_completions(JsonArray        *arr,
+                           PodModuleManager *mgr,
+                           const gchar      *module_name)
 {
     GPtrArray *sources;
     guint      i;
@@ -289,9 +292,16 @@ add_event_name_completions(JsonArray *arr, PodModuleManager *mgr)
         PodModule          *mod;
         PodEventSource     *es;
         const gchar *const *evts;
+        const gchar        *mname;
         gint                j;
 
-        mod  = POD_MODULE(g_ptr_array_index(sources, i));
+        mod   = POD_MODULE(g_ptr_array_index(sources, i));
+        mname = pod_module_get_name(mod);
+
+        /* If filtering by module, skip non-matching modules */
+        if (module_name != NULL && g_strcmp0(mname, module_name) != 0)
+            continue;
+
         es   = POD_EVENT_SOURCE(mod);
         evts = pod_event_source_get_supported_events(es);
 
@@ -302,13 +312,77 @@ add_event_name_completions(JsonArray *arr, PodModuleManager *mgr)
             JsonObject *item;
             JsonNode   *node;
 
-            item = make_completion_item(evts[j], COMPLETION_KIND_FIELD, NULL);
+            item = make_completion_item(evts[j], COMPLETION_KIND_FIELD,
+                                        mname ? mname : NULL);
             node = json_node_new(JSON_NODE_OBJECT);
             json_node_set_object(node, item);
             json_object_unref(item);
             json_array_add_element(arr, node);
         }
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Pod name / module resolution helpers                                */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Extract the identifier immediately before the last "->" in @line_text.
+ * For example, given "ticker->on_tick => ..." returns "ticker".
+ * Returns a newly-allocated string, or NULL if not found.
+ */
+static gchar *
+extract_pod_name_before_arrow(const gchar *line_text)
+{
+    const gchar *arrow;
+    const gchar *end;
+    const gchar *start;
+
+    arrow = g_strrstr(line_text, "->");
+    if (arrow == NULL || arrow == line_text)
+        return NULL;
+
+    /* Walk backwards past whitespace */
+    end = arrow - 1;
+    while (end > line_text && *end == ' ')
+        end--;
+
+    if (end < line_text)
+        return NULL;
+
+    /* Walk backwards to find the start of the identifier */
+    start = end;
+    while (start > line_text &&
+           (g_ascii_isalnum(*(start - 1)) || *(start - 1) == '_'))
+        start--;
+
+    if (start > end)
+        return NULL;
+
+    return g_strndup(start, (gsize)(end - start + 1));
+}
+
+/*
+ * Look up a pod name in the parsed program and return its module_name.
+ * Returns NULL if not found (does not allocate).
+ */
+static const gchar *
+resolve_pod_module(PodDslProgram *program, const gchar *pod_name)
+{
+    guint i;
+
+    if (program == NULL || program->pod_decls == NULL || pod_name == NULL)
+        return NULL;
+
+    for (i = 0; i < program->pod_decls->len; i++) {
+        PodDslPodDecl *decl;
+
+        decl = g_ptr_array_index(program->pod_decls, i);
+        if (g_strcmp0(decl->pod_name, pod_name) == 0)
+            return decl->module_name;
+    }
+
+    return NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -426,6 +500,36 @@ done:
 /* pod_lsp_complete                                                    */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Extract the text of line @line_num up to column @col from @text.
+ * Returns a newly-allocated string.  Caller must g_free().
+ */
+static gchar *
+extract_line_prefix(const gchar *text, guint line_num, guint col)
+{
+    const gchar *ls;
+    const gchar *p;
+    guint        cur;
+    gsize        len;
+
+    ls  = text;
+    cur = 0;
+    while (cur < line_num && *ls != '\0') {
+        if (*ls == '\n')
+            cur++;
+        ls++;
+    }
+
+    len = 0;
+    p   = ls;
+    while (*p != '\0' && *p != '\n' && len < col) {
+        p++;
+        len++;
+    }
+
+    return g_strndup(ls, (gsize)(p - ls));
+}
+
 JsonArray *
 pod_lsp_complete(PodLspDocument   *doc,
                  guint             line,
@@ -434,13 +538,15 @@ pod_lsp_complete(PodLspDocument   *doc,
 {
     JsonArray        *arr;
     CompletionContext  ctx;
+    gchar            *line_prefix;
 
     arr = json_array_new();
 
     if (doc == NULL || doc->text == NULL)
         return arr;
 
-    ctx = detect_completion_context(doc->text, line, col);
+    ctx         = detect_completion_context(doc->text, line, col);
+    line_prefix = extract_line_prefix(doc->text, line, col);
 
     switch (ctx) {
     case CTX_AFTER_POD_KEYWORD:
@@ -451,19 +557,29 @@ pod_lsp_complete(PodLspDocument   *doc,
         break;
 
     case CTX_AFTER_ARROW:
-        /* After "->": event names and constructor names */
-        add_event_name_completions(arr, mgr);
-        /* Also add "new" as a universal constructor hint */
+        /* After "->": resolve the pod name to its module and show
+         * only that module's events; fall back to all events if
+         * the pod name cannot be resolved. */
         {
-            JsonObject *item;
-            JsonNode   *node;
+            gchar       *pod_name;
+            const gchar *mod_name;
+            JsonObject  *item;
+            JsonNode    *node;
 
+            pod_name = extract_pod_name_before_arrow(line_prefix);
+            mod_name = resolve_pod_module(doc->program, pod_name);
+
+            add_event_name_completions(arr, mgr, mod_name);
+
+            /* Also add "new" as a universal constructor hint */
             item = make_completion_item("new", COMPLETION_KIND_FUNCTION,
                                         "constructor");
             node = json_node_new(JSON_NODE_OBJECT);
             json_node_set_object(node, item);
             json_object_unref(item);
             json_array_add_element(arr, node);
+
+            g_free(pod_name);
         }
         break;
 
@@ -529,6 +645,7 @@ pod_lsp_complete(PodLspDocument   *doc,
         break;
     }
 
+    g_free(line_prefix);
     return arr;
 }
 
