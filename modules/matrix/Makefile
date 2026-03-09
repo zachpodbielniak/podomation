@@ -1,5 +1,5 @@
-# Module Makefile for chat
-MODULE_NAME = chat
+# Module Makefile for matrix
+MODULE_NAME = matrix
 MODULE_SO = $(OUTDIR)/libpod-module-$(MODULE_NAME).so
 SOURCES = $(wildcard *.c)
 

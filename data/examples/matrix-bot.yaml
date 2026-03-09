@@ -1,0 +1,131 @@
+# matrix-bot.yaml - Matrix bot with comprehensive event handling
+#
+# The matrix module is a combined source + handler that polls a
+# Matrix room for new messages and can send messages, reactions,
+# notices, emotes, edits, and perform room management operations
+# via the Matrix client-server API.
+#
+# Source events:
+#   on_message        - New text message (sender, body, room_id, event_id, msgtype)
+#   on_mention        - Message that mentions the bot's user ID
+#   on_image          - Image message received
+#   on_file           - Non-image file attachment (m.file, m.video, m.audio, etc.)
+#   on_reaction       - Emoji reaction received
+#   on_redaction      - Message redacted/deleted
+#   on_edit           - Message edited
+#   on_join           - User joined the room
+#   on_leave          - User left the room
+#   on_invite         - Bot was invited to a room
+#   on_topic_change   - Room topic changed
+#   on_room_name_change - Room name changed
+#   on_typing         - Typing indicator received
+#
+# Handler actions:
+#   send_message(text)                         - Send a plain text message
+#   send_notice(text)                          - Send m.notice (bot-style)
+#   send_emote(text)                           - Send m.emote (/me style)
+#   send_formatted(plain, html, mentions)      - Send formatted HTML with m.mentions
+#   send_image(file_path, alt_text)            - Upload and send an image
+#   upload_file(file_path, mime_type)          - Upload a file, return content URI
+#   edit_message(orig_id, body, html_body)     - Edit an existing message
+#   send_reaction(event_id, emoji)             - React to a message
+#   redact(event_id, reason)                   - Redact/delete a message
+#   set_topic(topic)                           - Set room topic
+#   set_room_name(name)                        - Set room display name
+#   invite_user(user_id)                       - Invite a user to the room
+#   kick_user(user_id, reason)                 - Kick a user
+#   ban_user(user_id, reason)                  - Ban a user
+#   unban_user(user_id)                        - Unban a user
+#   join_room(room_id_or_alias)                - Join a room
+#   leave_room()                               - Leave the current room
+#   send_typing(typing, timeout_ms)            - Send typing indicator
+#   get_event(event_id)                        - Fetch a specific event
+#   get_profile(user_id)                       - Get user profile
+#   get_room_info()                            - Get room state
+#   resolve_alias(alias)                       - Resolve room alias to ID
+#   set_read_marker(event_id)                  - Mark messages as read
+#   read_history(limit)                        - Fetch recent messages
+#   get_members()                              - List room members
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Monitor a Matrix room for messages
+  pod room = matrix->new("!abcdef123456:matrix.example.com");
+
+  # Log all incoming messages
+  room->on_message => log->write_info("[{room_id}] {sender}: {body}");
+
+  # When the bot is mentioned, acknowledge with a reaction and respond
+  room->on_mention => matrix->send_reaction("{event_id}", "👀");
+  room->on_mention => matrix->send_formatted(
+    "Hello {sender}! How can I help?",
+    "Hello <b>{sender}</b>! How can I help?",
+    "{sender}"
+  );
+
+  # Greet new joiners with a notice (won't trigger notifications)
+  room->on_join => matrix->send_notice("Welcome, {display_name}!");
+
+  # Log departures
+  room->on_leave => log->write_info("{display_name} left the room");
+
+  # Log reactions, edits, and redactions for audit trail
+  room->on_reaction => log->write_info("Reaction: {sender} reacted with {key} on {target_event_id}");
+  room->on_edit => log->write_info("Edit by {sender}: {body}");
+  room->on_redaction => log->write_info("Redacted by {sender}: {redacted_event_id}");
+
+  # Handle file uploads
+  room->on_file => log->write_info("File received from {sender} (type: {msgtype})");
+
+  # Forward mentions to a webhook for external processing (e.g. an LLM)
+  room->on_mention => webhook->post("https://hooks.example.com/matrix-mention");
+
+  # Use transform to detect commands (messages starting with "!")
+  res cmd_check := room->on_message => transform->filter("body", "starts_with", "!");
+  if cmd_check->passed == "true" {
+    room->on_message => log->write_info("command received: {body}");
+    room->on_message => matrix->set_read_marker("{event_id}");
+  }
+
+  # Set topic on-demand (e.g. from a cron or external trigger)
+  pod topicUpdate = timer->every(3600);
+  topicUpdate->on_tick => matrix->set_topic("Last updated: {timestamp}");
+
+  # Invite an admin when a new room is joined
+  room->on_invite => matrix->invite_user("@admin:matrix.example.com");
+
+  # Send healthcheck status updates to the Matrix room
+  pod api_health = healthcheck->new("https://api.example.com/health", 60);
+  api_health->on_unhealthy => matrix->send_formatted(
+    "ALERT: API is DOWN ({consecutive_failures} failures)",
+    "🚨 <b>Alert:</b> API is DOWN ({consecutive_failures} failures)",
+    "@oncall:matrix.example.com"
+  );
+  api_health->on_recovered => matrix->send_message("Resolved: API has recovered");
+
+modules:
+  matrix:
+    enabled: true
+    # Matrix homeserver base URL
+    homeserver: "https://matrix.example.com"
+    # Matrix access token for the bot account
+    access_token: "syt_bot_token_here"
+    # The bot's Matrix user ID (used for mention detection and typing notifications)
+    user_id: "@bot:matrix.example.com"
+  healthcheck:
+    enabled: true
+  transform:
+    enabled: true
+  webhook:
+    enabled: true
+    timeout_seconds: 10
+  log:
+    enabled: true
+  timer:
+    enabled: true

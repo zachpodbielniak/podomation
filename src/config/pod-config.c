@@ -1962,15 +1962,15 @@ pod_config_load_module_configs(PodConfig   *self,
 		                              &m->container.socket_path);
 	}
 
-	/* chat */
-	mod = yaml_mapping_get_mapping_member(modules_map, "chat");
+	/* matrix */
+	mod = yaml_mapping_get_mapping_member(modules_map, "matrix");
 	if (mod != NULL) {
-		pod_config_read_module_bool(mod, "enabled", &m->chat.enabled);
+		pod_config_read_module_bool(mod, "enabled", &m->matrix.enabled);
 		pod_config_read_module_string(mod, "homeserver",
-		                              &m->chat.homeserver);
+		                              &m->matrix.homeserver);
 		pod_config_read_module_string(mod, "access_token",
-		                              &m->chat.access_token);
-		pod_config_read_module_string(mod, "user_id", &m->chat.user_id);
+		                              &m->matrix.access_token);
+		pod_config_read_module_string(mod, "user_id", &m->matrix.user_id);
 	}
 
 	/* metrics */

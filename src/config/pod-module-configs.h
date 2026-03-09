@@ -314,12 +314,12 @@ typedef struct _PodContainerConfig {
 	gchar    *socket_path;
 } PodContainerConfig;
 
-typedef struct _PodChatConfig {
+typedef struct _PodMatrixConfig {
 	gboolean  enabled;
 	gchar    *homeserver;
 	gchar    *access_token;
 	gchar    *user_id;
-} PodChatConfig;
+} PodMatrixConfig;
 
 typedef struct _PodMetricsConfig {
 	gboolean  enabled;
@@ -996,7 +996,7 @@ typedef struct _PodModuleConfigs {
 	PodAggregateConfig    aggregate;
 	PodTransformConfig    transform;
 	PodContainerConfig    container;
-	PodChatConfig         chat;
+	PodMatrixConfig       matrix;
 	PodMetricsConfig      metrics;
 	PodHealthcheckConfig  healthcheck;
 	PodSqliteConfig       db_sqlite;
