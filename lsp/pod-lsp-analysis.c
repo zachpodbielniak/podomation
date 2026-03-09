@@ -221,11 +221,50 @@ add_module_name_completions(JsonArray *arr, PodModuleManager *mgr)
 }
 
 /*
- * Add handler-name completions (module->handler format) from the
- * module manager to @arr.
+ * Add handler module names to @arr (no function suffix).
+ * Used after "=>" before the user has typed "->".
  */
 static void
-add_handler_completions(JsonArray *arr, PodModuleManager *mgr)
+add_handler_module_completions(JsonArray *arr, PodModuleManager *mgr)
+{
+    GPtrArray *handlers;
+    guint      i;
+
+    if (mgr == NULL)
+        return;
+
+    handlers = pod_module_manager_get_event_handlers(mgr);
+    if (handlers == NULL)
+        return;
+
+    for (i = 0; i < handlers->len; i++) {
+        PodModule   *mod;
+        const gchar *mname;
+        JsonObject  *item;
+        JsonNode    *node;
+
+        mod   = POD_MODULE(g_ptr_array_index(handlers, i));
+        mname = pod_module_get_name(mod);
+
+        if (mname == NULL)
+            continue;
+
+        item = make_completion_item(mname, COMPLETION_KIND_MODULE, "handler module");
+        node = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(node, item);
+        json_object_unref(item);
+        json_array_add_element(arr, node);
+    }
+}
+
+/*
+ * Add handler function completions for a specific module to @arr.
+ * If @module_name is NULL, adds functions from all handler modules.
+ */
+static void
+add_handler_completions(JsonArray        *arr,
+                        PodModuleManager *mgr,
+                        const gchar      *module_name)
 {
     GPtrArray *handlers;
     guint      i;
@@ -245,22 +284,22 @@ add_handler_completions(JsonArray *arr, PodModuleManager *mgr)
         gint                j;
 
         mod   = POD_MODULE(g_ptr_array_index(handlers, i));
+        mname = pod_module_get_name(mod);
+
+        if (module_name != NULL && g_strcmp0(mname, module_name) != 0)
+            continue;
+
         eh    = POD_EVENT_HANDLER(mod);
         funcs = pod_event_handler_get_supported_handlers(eh);
-        mname = pod_module_get_name(mod);
 
         if (funcs == NULL || mname == NULL)
             continue;
 
         for (j = 0; funcs[j] != NULL; j++) {
-            gchar      *label;
             JsonObject *item;
             JsonNode   *node;
 
-            label = g_strdup_printf("%s->%s", mname, funcs[j]);
-            item  = make_completion_item(label, COMPLETION_KIND_FUNCTION, mname);
-            g_free(label);
-
+            item = make_completion_item(funcs[j], COMPLETION_KIND_FUNCTION, mname);
             node = json_node_new(JSON_NODE_OBJECT);
             json_node_set_object(node, item);
             json_object_unref(item);
@@ -466,8 +505,9 @@ resolve_pod_module(PodLspDocument *doc, const gchar *pod_name)
 typedef enum {
     CTX_UNKNOWN = 0,
     CTX_AFTER_POD_KEYWORD,    /* just typed "pod " */
-    CTX_AFTER_ARROW,          /* just typed "->" */
-    CTX_AFTER_BIND,           /* just typed "=>" */
+    CTX_AFTER_ARROW,          /* just typed "->" (event position) */
+    CTX_AFTER_BIND,           /* just typed "=>" — want handler module name */
+    CTX_AFTER_BIND_ARROW,     /* typed "=> module->" — want handler function */
     CTX_AFTER_WHERE,          /* just typed "where " */
     CTX_BINDING_LHS,          /* at the pod_name side of a binding */
     CTX_LINE_START            /* beginning of a new statement */
@@ -516,9 +556,18 @@ detect_completion_context(const gchar *text, guint line, guint col)
         goto done;
     }
 
-    /* Check for "=>" (bind operator) */
+    /* Check for "=>" (bind operator).
+     * If there is also a "->" after the "=>", the cursor is in the
+     * handler-function position (CTX_AFTER_BIND_ARROW).
+     * Otherwise the cursor is in the handler-module position (CTX_AFTER_BIND). */
     if (strstr(trimmed, "=>") != NULL) {
-        ctx = CTX_AFTER_BIND;
+        const gchar *bind_op;
+        const gchar *arrow_after_bind;
+
+        bind_op         = strstr(trimmed, "=>");
+        arrow_after_bind = strstr(bind_op + 2, "->");
+
+        ctx = (arrow_after_bind != NULL) ? CTX_AFTER_BIND_ARROW : CTX_AFTER_BIND;
         goto done;
     }
 
@@ -644,8 +693,29 @@ pod_lsp_complete(PodLspDocument   *doc,
         break;
 
     case CTX_AFTER_BIND:
-        /* After "=>": suggest handler references (module->func) */
-        add_handler_completions(arr, mgr);
+        /* After "=>": suggest handler module names only */
+        add_handler_module_completions(arr, mgr);
+        break;
+
+    case CTX_AFTER_BIND_ARROW:
+        /* After "=> module->": suggest only that module's handler functions */
+        {
+            gchar *mod_name;
+
+            /* Re-use extract_pod_name_before_arrow on the portion after "=>" */
+            {
+                const gchar *after_bind;
+
+                after_bind = strstr(line_prefix, "=>");
+                if (after_bind != NULL)
+                    mod_name = extract_pod_name_before_arrow(after_bind + 2);
+                else
+                    mod_name = NULL;
+            }
+
+            add_handler_completions(arr, mgr, mod_name);
+            g_free(mod_name);
+        }
         break;
 
     case CTX_AFTER_WHERE:
