@@ -22,6 +22,13 @@ static const gchar *handler_events[] = {
     "update_commit_status", "create_release",
     "add_label", "remove_label",
     "api_call",
+    "create_project", "get_project", "list_projects", "fork_project",
+    "delete_project",
+    "list_issues", "get_issue", "reopen_issue",
+    "list_mrs", "get_mr", "reopen_mr",
+    "list_branches", "create_branch", "delete_branch",
+    "list_releases",
+    "create_tag", "list_tags",
     NULL
 };
 
@@ -999,6 +1006,1150 @@ handle_api_call(PodGitlabModule *self,
     return ok;
 }
 
+/* --- Handler: create_project --- */
+
+static gboolean
+handle_create_project(PodGitlabModule *self,
+                      GVariant        *event_data,
+                      GVariant        *params,
+                      GVariant       **result)
+{
+    const gchar *name;
+    const gchar *visibility;
+    const gchar *description;
+    gint64       namespace_id;
+    JsonBuilder *jb;
+    JsonNode    *root;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "create_project"))
+        return FALSE;
+
+    name         = lookup_string(params, event_data, "name");
+    visibility   = lookup_string(params, event_data, "visibility");
+    description  = lookup_string(params, event_data, "description");
+    namespace_id = lookup_int64(params, event_data, "namespace_id");
+
+    if (name == NULL)
+    {
+        g_warning("gitlab: create_project requires 'name'");
+        return FALSE;
+    }
+
+    jb = json_builder_new();
+    json_builder_begin_object(jb);
+    json_builder_set_member_name(jb, "name");
+    json_builder_add_string_value(jb, name);
+    if (namespace_id > 0)
+    {
+        json_builder_set_member_name(jb, "namespace_id");
+        json_builder_add_int_value(jb, namespace_id);
+    }
+    if (visibility != NULL)
+    {
+        json_builder_set_member_name(jb, "visibility");
+        json_builder_add_string_value(jb, visibility);
+    }
+    if (description != NULL)
+    {
+        json_builder_set_member_name(jb, "description");
+        json_builder_add_string_value(jb, description);
+    }
+    json_builder_end_object(jb);
+    root = json_builder_get_root(jb);
+
+    {
+        JsonGenerator *gen;
+
+        gen = json_generator_new();
+        json_generator_set_root(gen, root);
+        body = json_generator_to_data(gen, NULL);
+        g_object_unref(gen);
+    }
+
+    json_node_unref(root);
+    g_object_unref(jb);
+
+    ok = gitlab_api_call(self, "POST", "projects", body,
+                          &response_text, &error);
+
+    if (!ok)
+    {
+        g_warning("gitlab: create_project failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(body);
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: get_project --- */
+
+static gboolean
+handle_get_project(PodGitlabModule *self,
+                   GVariant        *event_data,
+                   GVariant        *params,
+                   GVariant       **result)
+{
+    const gchar *project;
+    gchar       *encoded;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "get_project"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+
+    if (project == NULL)
+    {
+        g_warning("gitlab: get_project requires 'project'");
+        return FALSE;
+    }
+
+    encoded  = encode_project_id(project);
+    endpoint = g_strdup_printf("projects/%s", encoded);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "GET", endpoint, NULL,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: get_project failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: list_projects --- */
+
+static gboolean
+handle_list_projects(PodGitlabModule *self,
+                     GVariant        *event_data,
+                     GVariant        *params,
+                     GVariant       **result)
+{
+    const gchar *search;
+    const gchar *page;
+    const gchar *per_page;
+    const gchar *owned_str;
+    gboolean     owned = TRUE;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+    gchar       *qs_str;
+
+    if (!require_access_token(self, "list_projects"))
+        return FALSE;
+
+    search   = lookup_string(params, event_data, "search");
+    page     = lookup_string(params, event_data, "page");
+    per_page = lookup_string(params, event_data, "per_page");
+    owned_str = lookup_string(params, event_data, "owned");
+
+    /* Default owned=true; caller can pass "false" to override */
+    if (owned_str != NULL && g_strcmp0(owned_str, "false") == 0)
+        owned = FALSE;
+
+    qs = g_string_new("");
+    g_string_append_printf(qs, "?owned=%s", owned ? "true" : "false");
+
+    if (search != NULL)
+        g_string_append_printf(qs, "&search=%s", search);
+    if (page != NULL)
+        g_string_append_printf(qs, "&page=%s", page);
+    if (per_page != NULL)
+        g_string_append_printf(qs, "&per_page=%s", per_page);
+
+    qs_str   = g_string_free(qs, FALSE);
+    endpoint = g_strdup_printf("projects%s", qs_str);
+    g_free(qs_str);
+
+    ok = gitlab_api_call(self, "GET", endpoint, NULL,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: list_projects failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: fork_project --- */
+
+static gboolean
+handle_fork_project(PodGitlabModule *self,
+                    GVariant        *event_data,
+                    GVariant        *params,
+                    GVariant       **result)
+{
+    const gchar *project;
+    const gchar *namespace;
+    gchar       *encoded;
+    gchar       *endpoint;
+    JsonBuilder *jb;
+    JsonNode    *root;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "fork_project"))
+        return FALSE;
+
+    project   = lookup_string(params, event_data, "project");
+    namespace = lookup_string(params, event_data, "namespace");
+
+    if (project == NULL)
+    {
+        g_warning("gitlab: fork_project requires 'project'");
+        return FALSE;
+    }
+
+    encoded  = encode_project_id(project);
+    endpoint = g_strdup_printf("projects/%s/fork", encoded);
+    g_free(encoded);
+
+    jb = json_builder_new();
+    json_builder_begin_object(jb);
+    if (namespace != NULL)
+    {
+        json_builder_set_member_name(jb, "namespace");
+        json_builder_add_string_value(jb, namespace);
+    }
+    json_builder_end_object(jb);
+    root = json_builder_get_root(jb);
+
+    {
+        JsonGenerator *gen;
+
+        gen = json_generator_new();
+        json_generator_set_root(gen, root);
+        body = json_generator_to_data(gen, NULL);
+        g_object_unref(gen);
+    }
+
+    json_node_unref(root);
+    g_object_unref(jb);
+
+    ok = gitlab_api_call(self, "POST", endpoint, body,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: fork_project failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(body);
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: delete_project --- */
+
+static gboolean
+handle_delete_project(PodGitlabModule *self,
+                      GVariant        *event_data,
+                      GVariant        *params,
+                      GVariant       **result)
+{
+    const gchar *project;
+    gchar       *encoded;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "delete_project"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+
+    if (project == NULL)
+    {
+        g_warning("gitlab: delete_project requires 'project'");
+        return FALSE;
+    }
+
+    encoded  = encode_project_id(project);
+    endpoint = g_strdup_printf("projects/%s", encoded);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "DELETE", endpoint, NULL, NULL, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: delete_project failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: list_issues --- */
+
+static gboolean
+handle_list_issues(PodGitlabModule *self,
+                   GVariant        *event_data,
+                   GVariant        *params,
+                   GVariant       **result)
+{
+    const gchar *project;
+    const gchar *state;
+    const gchar *labels;
+    const gchar *page;
+    gchar       *encoded;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+    gchar       *qs_str;
+
+    if (!require_access_token(self, "list_issues"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    state   = lookup_string(params, event_data, "state");
+    labels  = lookup_string(params, event_data, "labels");
+    page    = lookup_string(params, event_data, "page");
+
+    if (project == NULL)
+    {
+        g_warning("gitlab: list_issues requires 'project'");
+        return FALSE;
+    }
+
+    encoded = encode_project_id(project);
+
+    qs = g_string_new("");
+    if (state != NULL)
+        g_string_append_printf(qs, "%sstate=%s", qs->len ? "&" : "?", state);
+    if (labels != NULL)
+        g_string_append_printf(qs, "%slabels=%s", qs->len ? "&" : "?", labels);
+    if (page != NULL)
+        g_string_append_printf(qs, "%spage=%s", qs->len ? "&" : "?", page);
+
+    qs_str   = g_string_free(qs, FALSE);
+    endpoint = g_strdup_printf("projects/%s/issues%s", encoded, qs_str);
+    g_free(qs_str);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "GET", endpoint, NULL,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: list_issues failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: get_issue --- */
+
+static gboolean
+handle_get_issue(PodGitlabModule *self,
+                 GVariant        *event_data,
+                 GVariant        *params,
+                 GVariant       **result)
+{
+    const gchar *project;
+    gint64       iid;
+    gchar       *encoded;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "get_issue"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    iid     = lookup_int64(params, event_data, "iid");
+
+    if (project == NULL || iid <= 0)
+    {
+        g_warning("gitlab: get_issue requires 'project' and 'iid'");
+        return FALSE;
+    }
+
+    encoded  = encode_project_id(project);
+    endpoint = g_strdup_printf("projects/%s/issues/%ld",
+                                encoded, (long)iid);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "GET", endpoint, NULL,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: get_issue failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: reopen_issue --- */
+
+static gboolean
+handle_reopen_issue(PodGitlabModule *self,
+                    GVariant        *event_data,
+                    GVariant        *params,
+                    GVariant       **result)
+{
+    const gchar *project;
+    gint64       iid;
+    gchar       *encoded;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "reopen_issue"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    iid     = lookup_int64(params, event_data, "iid");
+
+    if (project == NULL || iid <= 0)
+    {
+        g_warning("gitlab: reopen_issue requires 'project' and 'iid'");
+        return FALSE;
+    }
+
+    encoded  = encode_project_id(project);
+    endpoint = g_strdup_printf("projects/%s/issues/%ld",
+                                encoded, (long)iid);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "PUT", endpoint,
+                          "{\"state_event\":\"reopen\"}", NULL, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: reopen_issue failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: list_mrs --- */
+
+static gboolean
+handle_list_mrs(PodGitlabModule *self,
+                GVariant        *event_data,
+                GVariant        *params,
+                GVariant       **result)
+{
+    const gchar *project;
+    const gchar *state;
+    const gchar *page;
+    gchar       *encoded;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+    gchar       *qs_str;
+
+    if (!require_access_token(self, "list_mrs"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    state   = lookup_string(params, event_data, "state");
+    page    = lookup_string(params, event_data, "page");
+
+    if (project == NULL)
+    {
+        g_warning("gitlab: list_mrs requires 'project'");
+        return FALSE;
+    }
+
+    encoded = encode_project_id(project);
+
+    qs = g_string_new("");
+    if (state != NULL)
+        g_string_append_printf(qs, "%sstate=%s", qs->len ? "&" : "?", state);
+    if (page != NULL)
+        g_string_append_printf(qs, "%spage=%s", qs->len ? "&" : "?", page);
+
+    qs_str   = g_string_free(qs, FALSE);
+    endpoint = g_strdup_printf("projects/%s/merge_requests%s",
+                                encoded, qs_str);
+    g_free(qs_str);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "GET", endpoint, NULL,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: list_mrs failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: get_mr --- */
+
+static gboolean
+handle_get_mr(PodGitlabModule *self,
+              GVariant        *event_data,
+              GVariant        *params,
+              GVariant       **result)
+{
+    const gchar *project;
+    gint64       iid;
+    gchar       *encoded;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "get_mr"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    iid     = lookup_int64(params, event_data, "iid");
+
+    if (project == NULL || iid <= 0)
+    {
+        g_warning("gitlab: get_mr requires 'project' and 'iid'");
+        return FALSE;
+    }
+
+    encoded  = encode_project_id(project);
+    endpoint = g_strdup_printf("projects/%s/merge_requests/%ld",
+                                encoded, (long)iid);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "GET", endpoint, NULL,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: get_mr failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: reopen_mr --- */
+
+static gboolean
+handle_reopen_mr(PodGitlabModule *self,
+                 GVariant        *event_data,
+                 GVariant        *params,
+                 GVariant       **result)
+{
+    const gchar *project;
+    gint64       iid;
+    gchar       *encoded;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "reopen_mr"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    iid     = lookup_int64(params, event_data, "iid");
+
+    if (project == NULL || iid <= 0)
+    {
+        g_warning("gitlab: reopen_mr requires 'project' and 'iid'");
+        return FALSE;
+    }
+
+    encoded  = encode_project_id(project);
+    endpoint = g_strdup_printf("projects/%s/merge_requests/%ld",
+                                encoded, (long)iid);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "PUT", endpoint,
+                          "{\"state_event\":\"reopen\"}", NULL, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: reopen_mr failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: list_branches --- */
+
+static gboolean
+handle_list_branches(PodGitlabModule *self,
+                     GVariant        *event_data,
+                     GVariant        *params,
+                     GVariant       **result)
+{
+    const gchar *project;
+    const gchar *page;
+    gchar       *encoded;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+    gchar       *qs_str;
+
+    if (!require_access_token(self, "list_branches"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    page    = lookup_string(params, event_data, "page");
+
+    if (project == NULL)
+    {
+        g_warning("gitlab: list_branches requires 'project'");
+        return FALSE;
+    }
+
+    encoded = encode_project_id(project);
+
+    qs = g_string_new("");
+    if (page != NULL)
+        g_string_append_printf(qs, "?page=%s", page);
+
+    qs_str   = g_string_free(qs, FALSE);
+    endpoint = g_strdup_printf("projects/%s/repository/branches%s",
+                                encoded, qs_str);
+    g_free(qs_str);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "GET", endpoint, NULL,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: list_branches failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: create_branch --- */
+
+static gboolean
+handle_create_branch(PodGitlabModule *self,
+                     GVariant        *event_data,
+                     GVariant        *params,
+                     GVariant       **result)
+{
+    const gchar *project;
+    const gchar *branch;
+    const gchar *ref;
+    gchar       *encoded;
+    gchar       *endpoint;
+    JsonBuilder *jb;
+    JsonNode    *root;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "create_branch"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    branch  = lookup_string(params, event_data, "branch");
+    ref     = lookup_string(params, event_data, "ref");
+
+    if (project == NULL || branch == NULL || ref == NULL)
+    {
+        g_warning("gitlab: create_branch requires 'project', 'branch', 'ref'");
+        return FALSE;
+    }
+
+    encoded  = encode_project_id(project);
+    endpoint = g_strdup_printf("projects/%s/repository/branches", encoded);
+    g_free(encoded);
+
+    jb = json_builder_new();
+    json_builder_begin_object(jb);
+    json_builder_set_member_name(jb, "branch");
+    json_builder_add_string_value(jb, branch);
+    json_builder_set_member_name(jb, "ref");
+    json_builder_add_string_value(jb, ref);
+    json_builder_end_object(jb);
+    root = json_builder_get_root(jb);
+
+    {
+        JsonGenerator *gen;
+
+        gen = json_generator_new();
+        json_generator_set_root(gen, root);
+        body = json_generator_to_data(gen, NULL);
+        g_object_unref(gen);
+    }
+
+    json_node_unref(root);
+    g_object_unref(jb);
+
+    ok = gitlab_api_call(self, "POST", endpoint, body,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: create_branch failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(body);
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: delete_branch --- */
+
+static gboolean
+handle_delete_branch(PodGitlabModule *self,
+                     GVariant        *event_data,
+                     GVariant        *params,
+                     GVariant       **result)
+{
+    const gchar *project;
+    const gchar *branch;
+    gchar       *encoded;
+    gchar       *encoded_branch;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "delete_branch"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    branch  = lookup_string(params, event_data, "branch");
+
+    if (project == NULL || branch == NULL)
+    {
+        g_warning("gitlab: delete_branch requires 'project' and 'branch'");
+        return FALSE;
+    }
+
+    encoded        = encode_project_id(project);
+    encoded_branch = g_uri_escape_string(branch, NULL, FALSE);
+    endpoint       = g_strdup_printf("projects/%s/repository/branches/%s",
+                                      encoded, encoded_branch);
+    g_free(encoded);
+    g_free(encoded_branch);
+
+    ok = gitlab_api_call(self, "DELETE", endpoint, NULL, NULL, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: delete_branch failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: list_releases --- */
+
+static gboolean
+handle_list_releases(PodGitlabModule *self,
+                     GVariant        *event_data,
+                     GVariant        *params,
+                     GVariant       **result)
+{
+    const gchar *project;
+    const gchar *page;
+    gchar       *encoded;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+    gchar       *qs_str;
+
+    if (!require_access_token(self, "list_releases"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    page    = lookup_string(params, event_data, "page");
+
+    if (project == NULL)
+    {
+        g_warning("gitlab: list_releases requires 'project'");
+        return FALSE;
+    }
+
+    encoded = encode_project_id(project);
+
+    qs = g_string_new("");
+    if (page != NULL)
+        g_string_append_printf(qs, "?page=%s", page);
+
+    qs_str   = g_string_free(qs, FALSE);
+    endpoint = g_strdup_printf("projects/%s/releases%s", encoded, qs_str);
+    g_free(qs_str);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "GET", endpoint, NULL,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: list_releases failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: create_tag --- */
+
+static gboolean
+handle_create_tag(PodGitlabModule *self,
+                  GVariant        *event_data,
+                  GVariant        *params,
+                  GVariant       **result)
+{
+    const gchar *project;
+    const gchar *tag_name;
+    const gchar *ref;
+    const gchar *message;
+    gchar       *encoded;
+    gchar       *endpoint;
+    JsonBuilder *jb;
+    JsonNode    *root;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    if (!require_access_token(self, "create_tag"))
+        return FALSE;
+
+    project  = lookup_string(params, event_data, "project");
+    tag_name = lookup_string(params, event_data, "tag_name");
+    ref      = lookup_string(params, event_data, "ref");
+    message  = lookup_string(params, event_data, "message");
+
+    if (project == NULL || tag_name == NULL || ref == NULL)
+    {
+        g_warning("gitlab: create_tag requires 'project', 'tag_name', 'ref'");
+        return FALSE;
+    }
+
+    encoded  = encode_project_id(project);
+    endpoint = g_strdup_printf("projects/%s/repository/tags", encoded);
+    g_free(encoded);
+
+    jb = json_builder_new();
+    json_builder_begin_object(jb);
+    json_builder_set_member_name(jb, "tag_name");
+    json_builder_add_string_value(jb, tag_name);
+    json_builder_set_member_name(jb, "ref");
+    json_builder_add_string_value(jb, ref);
+    if (message != NULL)
+    {
+        json_builder_set_member_name(jb, "message");
+        json_builder_add_string_value(jb, message);
+    }
+    json_builder_end_object(jb);
+    root = json_builder_get_root(jb);
+
+    {
+        JsonGenerator *gen;
+
+        gen = json_generator_new();
+        json_generator_set_root(gen, root);
+        body = json_generator_to_data(gen, NULL);
+        g_object_unref(gen);
+    }
+
+    json_node_unref(root);
+    g_object_unref(jb);
+
+    ok = gitlab_api_call(self, "POST", endpoint, body,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: create_tag failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(body);
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: list_tags --- */
+
+static gboolean
+handle_list_tags(PodGitlabModule *self,
+                 GVariant        *event_data,
+                 GVariant        *params,
+                 GVariant       **result)
+{
+    const gchar *project;
+    const gchar *page;
+    gchar       *encoded;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+    gchar       *qs_str;
+
+    if (!require_access_token(self, "list_tags"))
+        return FALSE;
+
+    project = lookup_string(params, event_data, "project");
+    page    = lookup_string(params, event_data, "page");
+
+    if (project == NULL)
+    {
+        g_warning("gitlab: list_tags requires 'project'");
+        return FALSE;
+    }
+
+    encoded = encode_project_id(project);
+
+    qs = g_string_new("");
+    if (page != NULL)
+        g_string_append_printf(qs, "?page=%s", page);
+
+    qs_str   = g_string_free(qs, FALSE);
+    endpoint = g_strdup_printf("projects/%s/repository/tags%s",
+                                encoded, qs_str);
+    g_free(qs_str);
+    g_free(encoded);
+
+    ok = gitlab_api_call(self, "GET", endpoint, NULL,
+                          &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitlab: list_tags failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
 /* --- Main handler dispatch --- */
 
 static gboolean
@@ -1045,6 +2196,57 @@ pod_gitlab_module_handle_event(PodEventHandler *handler,
 
     if (g_strcmp0(event_name, "api_call") == 0)
         return handle_api_call(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "create_project") == 0)
+        return handle_create_project(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "get_project") == 0)
+        return handle_get_project(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_projects") == 0)
+        return handle_list_projects(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "fork_project") == 0)
+        return handle_fork_project(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "delete_project") == 0)
+        return handle_delete_project(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_issues") == 0)
+        return handle_list_issues(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "get_issue") == 0)
+        return handle_get_issue(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "reopen_issue") == 0)
+        return handle_reopen_issue(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_mrs") == 0)
+        return handle_list_mrs(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "get_mr") == 0)
+        return handle_get_mr(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "reopen_mr") == 0)
+        return handle_reopen_mr(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_branches") == 0)
+        return handle_list_branches(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "create_branch") == 0)
+        return handle_create_branch(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "delete_branch") == 0)
+        return handle_delete_branch(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_releases") == 0)
+        return handle_list_releases(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "create_tag") == 0)
+        return handle_create_tag(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_tags") == 0)
+        return handle_list_tags(self, event_data, params, result);
 
     g_warning("gitlab: unknown handler '%s'", event_name);
     return FALSE;
@@ -1116,6 +2318,67 @@ pod_gitlab_module_get_handler_params(PodEventHandler  *self,
 		{ "endpoint", "string", "API endpoint path",                    TRUE  },
 		{ "body",     "string", "Request body JSON",                    FALSE }
 	};
+	static const PodHandlerParamInfo create_project_params[] = {
+		{ "project",      "string",  "Ignored — project is being created",         FALSE },
+		{ "name",         "string",  "Project name",                               TRUE  },
+		{ "namespace_id", "integer", "Namespace (group/user) ID to create under",  FALSE },
+		{ "visibility",   "string",  "Visibility: private, internal, or public",   FALSE },
+		{ "description",  "string",  "Project description",                        FALSE }
+	};
+	static const PodHandlerParamInfo get_project_params[] = {
+		{ "project", "string", "Project path or numeric ID", TRUE }
+	};
+	static const PodHandlerParamInfo list_projects_params[] = {
+		{ "owned",    "boolean", "Only return projects owned by current user (default true)", FALSE },
+		{ "search",   "string",  "Search term to filter projects by name",                   FALSE },
+		{ "page",     "string",  "Page number for pagination",                               FALSE },
+		{ "per_page", "string",  "Number of results per page",                               FALSE }
+	};
+	static const PodHandlerParamInfo fork_project_params[] = {
+		{ "project",   "string", "Project path or numeric ID to fork", TRUE  },
+		{ "namespace", "string", "Namespace to fork into",             FALSE }
+	};
+	static const PodHandlerParamInfo delete_project_params[] = {
+		{ "project", "string", "Project path or numeric ID", TRUE }
+	};
+	static const PodHandlerParamInfo list_issues_params[] = {
+		{ "project", "string", "Project path or numeric ID",           TRUE  },
+		{ "state",   "string", "Filter by state: opened, closed, all", FALSE },
+		{ "labels",  "string", "Comma-separated label names to filter", FALSE },
+		{ "page",    "string", "Page number for pagination",            FALSE }
+	};
+	static const PodHandlerParamInfo list_mrs_params[] = {
+		{ "project", "string", "Project path or numeric ID",                    TRUE  },
+		{ "state",   "string", "Filter by state: opened, closed, merged, all", FALSE },
+		{ "page",    "string", "Page number for pagination",                    FALSE }
+	};
+	static const PodHandlerParamInfo list_branches_params[] = {
+		{ "project", "string", "Project path or numeric ID", TRUE  },
+		{ "page",    "string", "Page number for pagination", FALSE }
+	};
+	static const PodHandlerParamInfo create_branch_params[] = {
+		{ "project", "string", "Project path or numeric ID",      TRUE },
+		{ "branch",  "string", "New branch name",                 TRUE },
+		{ "ref",     "string", "Branch, tag, or SHA to base off", TRUE }
+	};
+	static const PodHandlerParamInfo delete_branch_params[] = {
+		{ "project", "string", "Project path or numeric ID", TRUE },
+		{ "branch",  "string", "Branch name to delete",      TRUE }
+	};
+	static const PodHandlerParamInfo list_releases_params[] = {
+		{ "project", "string", "Project path or numeric ID", TRUE  },
+		{ "page",    "string", "Page number for pagination", FALSE }
+	};
+	static const PodHandlerParamInfo create_tag_params[] = {
+		{ "project",  "string", "Project path or numeric ID",               TRUE  },
+		{ "tag_name", "string", "Tag name to create",                       TRUE  },
+		{ "ref",      "string", "Commit, branch, or tag to create tag at",  TRUE  },
+		{ "message",  "string", "Annotated tag message (creates annotated tag)", FALSE }
+	};
+	static const PodHandlerParamInfo list_tags_params[] = {
+		{ "project", "string", "Project path or numeric ID", TRUE  },
+		{ "page",    "string", "Page number for pagination", FALSE }
+	};
 
 	(void)self;
 
@@ -1179,6 +2442,98 @@ pod_gitlab_module_get_handler_params(PodEventHandler  *self,
 	{
 		*n_params = G_N_ELEMENTS(api_call_params);
 		return api_call_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_project") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_project_params);
+		return create_project_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_project") == 0)
+	{
+		*n_params = G_N_ELEMENTS(get_project_params);
+		return get_project_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_projects") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_projects_params);
+		return list_projects_params;
+	}
+
+	if (g_strcmp0(handler_name, "fork_project") == 0)
+	{
+		*n_params = G_N_ELEMENTS(fork_project_params);
+		return fork_project_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_project") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_project_params);
+		return delete_project_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_issues") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_issues_params);
+		return list_issues_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_issue") == 0 ||
+	    g_strcmp0(handler_name, "reopen_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(project_iid_params);
+		return project_iid_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_mrs") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_mrs_params);
+		return list_mrs_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_mr") == 0 ||
+	    g_strcmp0(handler_name, "reopen_mr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(project_iid_params);
+		return project_iid_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_branches") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_branches_params);
+		return list_branches_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_branch") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_branch_params);
+		return create_branch_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_branch") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_branch_params);
+		return delete_branch_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_releases") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_releases_params);
+		return list_releases_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_tag") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_tag_params);
+		return create_tag_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_tags") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_tags_params);
+		return list_tags_params;
 	}
 
 	*n_params = 0;

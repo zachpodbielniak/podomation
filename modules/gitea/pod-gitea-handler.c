@@ -6,7 +6,7 @@
  *
  * Provides outbound Gitea REST API calls: create issues, comment, close
  * issues, create labels, list repos, get repo info, create releases,
- * and merge pull requests.
+ * merge pull requests, and many more operations.
  */
 
 #include <podomation.h>
@@ -20,6 +20,14 @@ static const gchar *handler_events[] = {
     "create_issue", "comment_issue", "close_issue",
     "create_label", "list_repos", "get_repo",
     "create_release", "merge_pull_request",
+    "create_repo", "delete_repo", "fork_repo",
+    "list_issues", "get_issue", "reopen_issue",
+    "list_issue_comments", "delete_comment",
+    "create_pr", "close_pr", "list_prs", "get_pr",
+    "list_branches", "create_branch", "delete_branch",
+    "list_releases",
+    "add_label", "remove_label",
+    "api_call",
     NULL
 };
 
@@ -775,6 +783,1260 @@ handle_merge_pull_request(PodGiteaModule *self,
     return ok;
 }
 
+/* --- Handler: create_repo --- */
+
+static gboolean
+handle_create_repo(PodGiteaModule *self,
+                   GVariant       *event_data,
+                   GVariant       *params,
+                   GVariant      **result)
+{
+    const gchar *name = NULL;
+    const gchar *description = NULL;
+    const gchar *default_branch = NULL;
+    const gchar *org = NULL;
+    gboolean     private_repo = FALSE;
+    gboolean     auto_init = FALSE;
+    gchar       *endpoint;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    JsonBuilder *b;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "name", "&s", &name);
+        g_variant_lookup(params, "description", "&s", &description);
+        g_variant_lookup(params, "private", "b", &private_repo);
+        g_variant_lookup(params, "auto_init", "b", &auto_init);
+        g_variant_lookup(params, "default_branch", "&s", &default_branch);
+        g_variant_lookup(params, "org", "&s", &org);
+    }
+
+    if (name == NULL)
+    {
+        g_warning("gitea: create_repo requires 'name'");
+        return FALSE;
+    }
+
+    b = json_builder_new();
+    json_builder_begin_object(b);
+
+    json_builder_set_member_name(b, "name");
+    json_builder_add_string_value(b, name);
+
+    if (description != NULL)
+    {
+        json_builder_set_member_name(b, "description");
+        json_builder_add_string_value(b, description);
+    }
+
+    json_builder_set_member_name(b, "private");
+    json_builder_add_boolean_value(b, private_repo);
+
+    json_builder_set_member_name(b, "auto_init");
+    json_builder_add_boolean_value(b, auto_init);
+
+    if (default_branch != NULL)
+    {
+        json_builder_set_member_name(b, "default_branch");
+        json_builder_add_string_value(b, default_branch);
+    }
+
+    json_builder_end_object(b);
+    body = json_build_body(b);
+    g_object_unref(b);
+
+    if (org != NULL && org[0] != '\0')
+        endpoint = g_strdup_printf("orgs/%s/repos", org);
+    else
+        endpoint = g_strdup("user/repos");
+
+    ok = gitea_api_call(self, "POST", endpoint, body,
+                        &response_text, &error);
+    g_free(endpoint);
+    g_free(body);
+
+    if (!ok)
+    {
+        g_warning("gitea: create_repo failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        parse_response_str(response_text, &rb, "html_url");
+        parse_response_str(response_text, &rb, "full_name");
+        parse_response_int(response_text, &rb, "id");
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: delete_repo --- */
+
+static gboolean
+handle_delete_repo(PodGiteaModule *self,
+                   GVariant       *event_data,
+                   GVariant       *params,
+                   GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+    }
+
+    if (owner == NULL || repo == NULL)
+    {
+        g_warning("gitea: delete_repo requires 'owner' and 'repo'");
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s", owner, repo);
+    ok = gitea_api_call(self, "DELETE", endpoint, NULL, NULL, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: delete_repo failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: fork_repo --- */
+
+static gboolean
+handle_fork_repo(PodGiteaModule *self,
+                 GVariant       *event_data,
+                 GVariant       *params,
+                 GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    const gchar *organization = NULL;
+    gchar       *endpoint;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    JsonBuilder *b;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "organization", "&s", &organization);
+    }
+
+    if (owner == NULL || repo == NULL)
+    {
+        g_warning("gitea: fork_repo requires 'owner' and 'repo'");
+        return FALSE;
+    }
+
+    b = json_builder_new();
+    json_builder_begin_object(b);
+
+    if (organization != NULL && organization[0] != '\0')
+    {
+        json_builder_set_member_name(b, "organization");
+        json_builder_add_string_value(b, organization);
+    }
+
+    json_builder_end_object(b);
+    body = json_build_body(b);
+    g_object_unref(b);
+
+    endpoint = g_strdup_printf("repos/%s/%s/forks", owner, repo);
+    ok = gitea_api_call(self, "POST", endpoint, body,
+                        &response_text, &error);
+    g_free(endpoint);
+    g_free(body);
+
+    if (!ok)
+    {
+        g_warning("gitea: fork_repo failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        parse_response_str(response_text, &rb, "html_url");
+        parse_response_str(response_text, &rb, "full_name");
+        parse_response_int(response_text, &rb, "id");
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: list_issues --- */
+
+static gboolean
+handle_list_issues(PodGiteaModule *self,
+                   GVariant       *event_data,
+                   GVariant       *params,
+                   GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    const gchar *state = NULL;
+    const gchar *type = NULL;
+    const gchar *labels = NULL;
+    gint64       page = 0;
+    gint64       limit = 0;
+    gchar       *endpoint;
+    gchar       *qs_str;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "state", "&s", &state);
+        g_variant_lookup(params, "type", "&s", &type);
+        g_variant_lookup(params, "labels", "&s", &labels);
+        g_variant_lookup(params, "page", "x", &page);
+        g_variant_lookup(params, "limit", "x", &limit);
+    }
+
+    if (owner == NULL || repo == NULL)
+    {
+        g_warning("gitea: list_issues requires 'owner' and 'repo'");
+        return FALSE;
+    }
+
+    qs = g_string_new("");
+    if (state != NULL)
+        g_string_append_printf(qs, "%sstate=%s", qs->len ? "&" : "?", state);
+    if (type != NULL)
+        g_string_append_printf(qs, "%stype=%s", qs->len ? "&" : "?", type);
+    if (labels != NULL)
+        g_string_append_printf(qs, "%slabels=%s", qs->len ? "&" : "?", labels);
+    if (page > 0)
+        g_string_append_printf(qs, "%spage=%ld", qs->len ? "&" : "?", (long)page);
+    if (limit > 0)
+        g_string_append_printf(qs, "%slimit=%ld", qs->len ? "&" : "?", (long)limit);
+    qs_str = g_string_free(qs, FALSE);
+
+    endpoint = g_strdup_printf("repos/%s/%s/issues%s", owner, repo, qs_str);
+    g_free(qs_str);
+
+    ok = gitea_api_call(self, "GET", endpoint, NULL,
+                        &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: list_issues failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: get_issue --- */
+
+static gboolean
+handle_get_issue(PodGiteaModule *self,
+                 GVariant       *event_data,
+                 GVariant       *params,
+                 GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gint64       issue_number = 0;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "issue_number", "x", &issue_number);
+    }
+
+    if (owner == NULL || repo == NULL || issue_number <= 0)
+    {
+        g_warning("gitea: get_issue requires 'owner', 'repo', "
+                  "and 'issue_number'");
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/issues/%ld",
+                               owner, repo, (long)issue_number);
+    ok = gitea_api_call(self, "GET", endpoint, NULL,
+                        &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: get_issue failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: reopen_issue --- */
+
+static gboolean
+handle_reopen_issue(PodGiteaModule *self,
+                    GVariant       *event_data,
+                    GVariant       *params,
+                    GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gint64       issue_number = 0;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "issue_number", "x", &issue_number);
+    }
+
+    if (owner == NULL || repo == NULL || issue_number <= 0)
+    {
+        g_warning("gitea: reopen_issue requires 'owner', 'repo', "
+                  "and 'issue_number'");
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/issues/%ld",
+                               owner, repo, (long)issue_number);
+    ok = gitea_api_call(self, "PATCH", endpoint,
+                        "{\"state\":\"open\"}", NULL, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: reopen_issue failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: list_issue_comments --- */
+
+static gboolean
+handle_list_issue_comments(PodGiteaModule *self,
+                           GVariant       *event_data,
+                           GVariant       *params,
+                           GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gint64       issue_number = 0;
+    gint64       page = 0;
+    gint64       limit = 0;
+    gchar       *endpoint;
+    gchar       *qs_str;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "issue_number", "x", &issue_number);
+        g_variant_lookup(params, "page", "x", &page);
+        g_variant_lookup(params, "limit", "x", &limit);
+    }
+
+    if (owner == NULL || repo == NULL || issue_number <= 0)
+    {
+        g_warning("gitea: list_issue_comments requires 'owner', 'repo', "
+                  "and 'issue_number'");
+        return FALSE;
+    }
+
+    qs = g_string_new("");
+    if (page > 0)
+        g_string_append_printf(qs, "%spage=%ld", qs->len ? "&" : "?", (long)page);
+    if (limit > 0)
+        g_string_append_printf(qs, "%slimit=%ld", qs->len ? "&" : "?", (long)limit);
+    qs_str = g_string_free(qs, FALSE);
+
+    endpoint = g_strdup_printf("repos/%s/%s/issues/%ld/comments%s",
+                               owner, repo, (long)issue_number, qs_str);
+    g_free(qs_str);
+
+    ok = gitea_api_call(self, "GET", endpoint, NULL,
+                        &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: list_issue_comments failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: delete_comment --- */
+
+static gboolean
+handle_delete_comment(PodGiteaModule *self,
+                      GVariant       *event_data,
+                      GVariant       *params,
+                      GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gint64       comment_id = 0;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "comment_id", "x", &comment_id);
+    }
+
+    if (owner == NULL || repo == NULL || comment_id <= 0)
+    {
+        g_warning("gitea: delete_comment requires 'owner', 'repo', "
+                  "and 'comment_id'");
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/issues/comments/%ld",
+                               owner, repo, (long)comment_id);
+    ok = gitea_api_call(self, "DELETE", endpoint, NULL, NULL, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: delete_comment failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: create_pr --- */
+
+static gboolean
+handle_create_pr(PodGiteaModule *self,
+                 GVariant       *event_data,
+                 GVariant       *params,
+                 GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    const gchar *title = NULL;
+    const gchar *head = NULL;
+    const gchar *base = NULL;
+    const gchar *pr_body = NULL;
+    gchar       *endpoint;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    JsonBuilder *b;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "title", "&s", &title);
+        g_variant_lookup(params, "head", "&s", &head);
+        g_variant_lookup(params, "base", "&s", &base);
+        g_variant_lookup(params, "body", "&s", &pr_body);
+    }
+
+    if (owner == NULL || repo == NULL ||
+        title == NULL || head == NULL || base == NULL)
+    {
+        g_warning("gitea: create_pr requires 'owner', 'repo', "
+                  "'title', 'head', and 'base'");
+        return FALSE;
+    }
+
+    b = json_builder_new();
+    json_builder_begin_object(b);
+
+    json_builder_set_member_name(b, "title");
+    json_builder_add_string_value(b, title);
+
+    json_builder_set_member_name(b, "head");
+    json_builder_add_string_value(b, head);
+
+    json_builder_set_member_name(b, "base");
+    json_builder_add_string_value(b, base);
+
+    if (pr_body != NULL)
+    {
+        json_builder_set_member_name(b, "body");
+        json_builder_add_string_value(b, pr_body);
+    }
+
+    json_builder_end_object(b);
+    body = json_build_body(b);
+    g_object_unref(b);
+
+    endpoint = g_strdup_printf("repos/%s/%s/pulls", owner, repo);
+    ok = gitea_api_call(self, "POST", endpoint, body,
+                        &response_text, &error);
+    g_free(endpoint);
+    g_free(body);
+
+    if (!ok)
+    {
+        g_warning("gitea: create_pr failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        parse_response_str(response_text, &rb, "html_url");
+        parse_response_str(response_text, &rb, "title");
+        parse_response_int(response_text, &rb, "number");
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: close_pr --- */
+
+static gboolean
+handle_close_pr(PodGiteaModule *self,
+                GVariant       *event_data,
+                GVariant       *params,
+                GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gint64       index = 0;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "index", "x", &index);
+    }
+
+    if (owner == NULL || repo == NULL || index <= 0)
+    {
+        g_warning("gitea: close_pr requires 'owner', 'repo', and 'index'");
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/pulls/%ld",
+                               owner, repo, (long)index);
+    ok = gitea_api_call(self, "PATCH", endpoint,
+                        "{\"state\":\"closed\"}", NULL, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: close_pr failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: list_prs --- */
+
+static gboolean
+handle_list_prs(PodGiteaModule *self,
+                GVariant       *event_data,
+                GVariant       *params,
+                GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    const gchar *state = NULL;
+    gint64       page = 0;
+    gint64       limit = 0;
+    gchar       *endpoint;
+    gchar       *qs_str;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "state", "&s", &state);
+        g_variant_lookup(params, "page", "x", &page);
+        g_variant_lookup(params, "limit", "x", &limit);
+    }
+
+    if (owner == NULL || repo == NULL)
+    {
+        g_warning("gitea: list_prs requires 'owner' and 'repo'");
+        return FALSE;
+    }
+
+    qs = g_string_new("");
+    if (state != NULL)
+        g_string_append_printf(qs, "%sstate=%s", qs->len ? "&" : "?", state);
+    if (page > 0)
+        g_string_append_printf(qs, "%spage=%ld", qs->len ? "&" : "?", (long)page);
+    if (limit > 0)
+        g_string_append_printf(qs, "%slimit=%ld", qs->len ? "&" : "?", (long)limit);
+    qs_str = g_string_free(qs, FALSE);
+
+    endpoint = g_strdup_printf("repos/%s/%s/pulls%s", owner, repo, qs_str);
+    g_free(qs_str);
+
+    ok = gitea_api_call(self, "GET", endpoint, NULL,
+                        &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: list_prs failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: get_pr --- */
+
+static gboolean
+handle_get_pr(PodGiteaModule *self,
+              GVariant       *event_data,
+              GVariant       *params,
+              GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gint64       index = 0;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "index", "x", &index);
+    }
+
+    if (owner == NULL || repo == NULL || index <= 0)
+    {
+        g_warning("gitea: get_pr requires 'owner', 'repo', and 'index'");
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/pulls/%ld",
+                               owner, repo, (long)index);
+    ok = gitea_api_call(self, "GET", endpoint, NULL,
+                        &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: get_pr failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: list_branches --- */
+
+static gboolean
+handle_list_branches(PodGiteaModule *self,
+                     GVariant       *event_data,
+                     GVariant       *params,
+                     GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gint64       page = 0;
+    gint64       limit = 0;
+    gchar       *endpoint;
+    gchar       *qs_str;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "page", "x", &page);
+        g_variant_lookup(params, "limit", "x", &limit);
+    }
+
+    if (owner == NULL || repo == NULL)
+    {
+        g_warning("gitea: list_branches requires 'owner' and 'repo'");
+        return FALSE;
+    }
+
+    qs = g_string_new("");
+    if (page > 0)
+        g_string_append_printf(qs, "%spage=%ld", qs->len ? "&" : "?", (long)page);
+    if (limit > 0)
+        g_string_append_printf(qs, "%slimit=%ld", qs->len ? "&" : "?", (long)limit);
+    qs_str = g_string_free(qs, FALSE);
+
+    endpoint = g_strdup_printf("repos/%s/%s/branches%s", owner, repo, qs_str);
+    g_free(qs_str);
+
+    ok = gitea_api_call(self, "GET", endpoint, NULL,
+                        &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: list_branches failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: create_branch --- */
+
+static gboolean
+handle_create_branch(PodGiteaModule *self,
+                     GVariant       *event_data,
+                     GVariant       *params,
+                     GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    const gchar *branch = NULL;
+    const gchar *from = NULL;
+    gchar       *endpoint;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    JsonBuilder *b;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "branch", "&s", &branch);
+        g_variant_lookup(params, "from", "&s", &from);
+    }
+
+    if (owner == NULL || repo == NULL || branch == NULL || from == NULL)
+    {
+        g_warning("gitea: create_branch requires 'owner', 'repo', "
+                  "'branch', and 'from'");
+        return FALSE;
+    }
+
+    b = json_builder_new();
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "new_branch_name");
+    json_builder_add_string_value(b, branch);
+    json_builder_set_member_name(b, "old_branch_name");
+    json_builder_add_string_value(b, from);
+    json_builder_end_object(b);
+    body = json_build_body(b);
+    g_object_unref(b);
+
+    endpoint = g_strdup_printf("repos/%s/%s/branches", owner, repo);
+    ok = gitea_api_call(self, "POST", endpoint, body,
+                        &response_text, &error);
+    g_free(endpoint);
+    g_free(body);
+
+    if (!ok)
+    {
+        g_warning("gitea: create_branch failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: delete_branch --- */
+
+static gboolean
+handle_delete_branch(PodGiteaModule *self,
+                     GVariant       *event_data,
+                     GVariant       *params,
+                     GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    const gchar *branch = NULL;
+    gchar       *branch_encoded;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "branch", "&s", &branch);
+    }
+
+    if (owner == NULL || repo == NULL || branch == NULL)
+    {
+        g_warning("gitea: delete_branch requires 'owner', 'repo', "
+                  "and 'branch'");
+        return FALSE;
+    }
+
+    branch_encoded = g_uri_escape_string(branch, NULL, FALSE);
+    endpoint = g_strdup_printf("repos/%s/%s/branches/%s",
+                               owner, repo, branch_encoded);
+    g_free(branch_encoded);
+
+    ok = gitea_api_call(self, "DELETE", endpoint, NULL, NULL, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: delete_branch failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: list_releases --- */
+
+static gboolean
+handle_list_releases(PodGiteaModule *self,
+                     GVariant       *event_data,
+                     GVariant       *params,
+                     GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gint64       page = 0;
+    gint64       limit = 0;
+    gchar       *endpoint;
+    gchar       *qs_str;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "page", "x", &page);
+        g_variant_lookup(params, "limit", "x", &limit);
+    }
+
+    if (owner == NULL || repo == NULL)
+    {
+        g_warning("gitea: list_releases requires 'owner' and 'repo'");
+        return FALSE;
+    }
+
+    qs = g_string_new("");
+    if (page > 0)
+        g_string_append_printf(qs, "%spage=%ld", qs->len ? "&" : "?", (long)page);
+    if (limit > 0)
+        g_string_append_printf(qs, "%slimit=%ld", qs->len ? "&" : "?", (long)limit);
+    qs_str = g_string_free(qs, FALSE);
+
+    endpoint = g_strdup_printf("repos/%s/%s/releases%s", owner, repo, qs_str);
+    g_free(qs_str);
+
+    ok = gitea_api_call(self, "GET", endpoint, NULL,
+                        &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: list_releases failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: add_label --- */
+
+static gboolean
+handle_add_label(PodGiteaModule *self,
+                 GVariant       *event_data,
+                 GVariant       *params,
+                 GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gint64       issue_number = 0;
+    gint64       label_id = 0;
+    gchar       *endpoint;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "issue_number", "x", &issue_number);
+        g_variant_lookup(params, "label_id", "x", &label_id);
+    }
+
+    if (owner == NULL || repo == NULL || issue_number <= 0 || label_id <= 0)
+    {
+        g_warning("gitea: add_label requires 'owner', 'repo', "
+                  "'issue_number', and 'label_id'");
+        return FALSE;
+    }
+
+    body = g_strdup_printf("{\"labels\":[%ld]}", (long)label_id);
+
+    endpoint = g_strdup_printf("repos/%s/%s/issues/%ld/labels",
+                               owner, repo, (long)issue_number);
+    ok = gitea_api_call(self, "POST", endpoint, body,
+                        &response_text, &error);
+    g_free(endpoint);
+    g_free(body);
+
+    if (!ok)
+    {
+        g_warning("gitea: add_label failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: remove_label --- */
+
+static gboolean
+handle_remove_label(PodGiteaModule *self,
+                    GVariant       *event_data,
+                    GVariant       *params,
+                    GVariant      **result)
+{
+    const gchar *owner = NULL;
+    const gchar *repo = NULL;
+    gint64       issue_number = 0;
+    gint64       label_id = 0;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "repo", "&s", &repo);
+        g_variant_lookup(params, "issue_number", "x", &issue_number);
+        g_variant_lookup(params, "label_id", "x", &label_id);
+    }
+
+    if (owner == NULL || repo == NULL || issue_number <= 0 || label_id <= 0)
+    {
+        g_warning("gitea: remove_label requires 'owner', 'repo', "
+                  "'issue_number', and 'label_id'");
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/issues/%ld/labels/%ld",
+                               owner, repo, (long)issue_number, (long)label_id);
+    ok = gitea_api_call(self, "DELETE", endpoint, NULL, NULL, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("gitea: remove_label failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: api_call --- */
+
+static gboolean
+handle_api_call(PodGiteaModule *self,
+                GVariant       *event_data,
+                GVariant       *params,
+                GVariant      **result)
+{
+    const gchar *method = NULL;
+    const gchar *path = NULL;
+    const gchar *body_json = NULL;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "method", "&s", &method);
+        g_variant_lookup(params, "path", "&s", &path);
+        g_variant_lookup(params, "body", "&s", &body_json);
+    }
+
+    if (path == NULL)
+    {
+        g_warning("gitea: api_call requires 'path'");
+        return FALSE;
+    }
+
+    /* Default to GET if method not provided */
+    if (method == NULL || method[0] == '\0')
+        method = "GET";
+
+    ok = gitea_api_call(self, method, path, body_json,
+                        &response_text, &error);
+
+    if (!ok)
+    {
+        g_warning("gitea: api_call failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
 /* --- Main handler dispatch --- */
 
 static gboolean
@@ -809,6 +2071,63 @@ pod_gitea_module_handle_event(PodEventHandler *handler,
 
     if (g_strcmp0(event_name, "merge_pull_request") == 0)
         return handle_merge_pull_request(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "create_repo") == 0)
+        return handle_create_repo(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "delete_repo") == 0)
+        return handle_delete_repo(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "fork_repo") == 0)
+        return handle_fork_repo(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_issues") == 0)
+        return handle_list_issues(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "get_issue") == 0)
+        return handle_get_issue(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "reopen_issue") == 0)
+        return handle_reopen_issue(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_issue_comments") == 0)
+        return handle_list_issue_comments(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "delete_comment") == 0)
+        return handle_delete_comment(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "create_pr") == 0)
+        return handle_create_pr(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "close_pr") == 0)
+        return handle_close_pr(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_prs") == 0)
+        return handle_list_prs(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "get_pr") == 0)
+        return handle_get_pr(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_branches") == 0)
+        return handle_list_branches(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "create_branch") == 0)
+        return handle_create_branch(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "delete_branch") == 0)
+        return handle_delete_branch(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_releases") == 0)
+        return handle_list_releases(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "add_label") == 0)
+        return handle_add_label(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "remove_label") == 0)
+        return handle_remove_label(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "api_call") == 0)
+        return handle_api_call(self, event_data, params, result);
 
     g_warning("gitea: unknown handler '%s'", event_name);
     return FALSE;
@@ -871,6 +2190,119 @@ pod_gitea_module_get_handler_params(PodEventHandler  *self,
 		{ "index",       "integer", "Pull request index",                  TRUE  },
 		{ "merge_style", "string",  "Merge style (merge, rebase, squash)", FALSE }
 	};
+	static const PodHandlerParamInfo create_repo_params[] = {
+		{ "name",           "string",  "Repository name",                   TRUE  },
+		{ "description",    "string",  "Repository description",            FALSE },
+		{ "private",        "boolean", "Create as private repository",      FALSE },
+		{ "auto_init",      "boolean", "Auto-initialize with README",       FALSE },
+		{ "default_branch", "string",  "Default branch name",               FALSE },
+		{ "org",            "string",  "Organization name (if org repo)",   FALSE }
+	};
+	static const PodHandlerParamInfo delete_repo_params[] = {
+		{ "owner", "string", "Repository owner", TRUE },
+		{ "repo",  "string", "Repository name",  TRUE }
+	};
+	static const PodHandlerParamInfo fork_repo_params[] = {
+		{ "owner",        "string", "Repository owner",                    TRUE  },
+		{ "repo",         "string", "Repository name",                     TRUE  },
+		{ "organization", "string", "Target organization for the fork",    FALSE }
+	};
+	static const PodHandlerParamInfo list_issues_params[] = {
+		{ "owner",  "string",  "Repository owner",                     TRUE  },
+		{ "repo",   "string",  "Repository name",                      TRUE  },
+		{ "state",  "string",  "Filter by state (open/closed)",        FALSE },
+		{ "type",   "string",  "Filter by type (issues/comment/pulls)", FALSE },
+		{ "labels", "string",  "Filter by labels (comma-separated)",   FALSE },
+		{ "page",   "integer", "Page number",                          FALSE },
+		{ "limit",  "integer", "Results per page",                     FALSE }
+	};
+	static const PodHandlerParamInfo get_issue_params[] = {
+		{ "owner",        "string",  "Repository owner", TRUE },
+		{ "repo",         "string",  "Repository name",  TRUE },
+		{ "issue_number", "integer", "Issue number",      TRUE }
+	};
+	static const PodHandlerParamInfo reopen_issue_params[] = {
+		{ "owner",        "string",  "Repository owner", TRUE },
+		{ "repo",         "string",  "Repository name",  TRUE },
+		{ "issue_number", "integer", "Issue number",      TRUE }
+	};
+	static const PodHandlerParamInfo list_issue_comments_params[] = {
+		{ "owner",        "string",  "Repository owner",   TRUE  },
+		{ "repo",         "string",  "Repository name",    TRUE  },
+		{ "issue_number", "integer", "Issue number",        TRUE  },
+		{ "page",         "integer", "Page number",         FALSE },
+		{ "limit",        "integer", "Results per page",    FALSE }
+	};
+	static const PodHandlerParamInfo delete_comment_params[] = {
+		{ "owner",      "string",  "Repository owner", TRUE },
+		{ "repo",       "string",  "Repository name",  TRUE },
+		{ "comment_id", "integer", "Comment ID",        TRUE }
+	};
+	static const PodHandlerParamInfo create_pr_params[] = {
+		{ "owner", "string", "Repository owner",                  TRUE  },
+		{ "repo",  "string", "Repository name",                   TRUE  },
+		{ "title", "string", "Pull request title",                TRUE  },
+		{ "head",  "string", "Source branch (head)",              TRUE  },
+		{ "base",  "string", "Target branch (base)",              TRUE  },
+		{ "body",  "string", "Pull request description",          FALSE }
+	};
+	static const PodHandlerParamInfo close_pr_params[] = {
+		{ "owner", "string",  "Repository owner",   TRUE },
+		{ "repo",  "string",  "Repository name",    TRUE },
+		{ "index", "integer", "Pull request index", TRUE }
+	};
+	static const PodHandlerParamInfo list_prs_params[] = {
+		{ "owner", "string",  "Repository owner",              TRUE  },
+		{ "repo",  "string",  "Repository name",               TRUE  },
+		{ "state", "string",  "Filter by state (open/closed/all)", FALSE },
+		{ "page",  "integer", "Page number",                   FALSE },
+		{ "limit", "integer", "Results per page",              FALSE }
+	};
+	static const PodHandlerParamInfo get_pr_params[] = {
+		{ "owner", "string",  "Repository owner",   TRUE },
+		{ "repo",  "string",  "Repository name",    TRUE },
+		{ "index", "integer", "Pull request index", TRUE }
+	};
+	static const PodHandlerParamInfo list_branches_params[] = {
+		{ "owner", "string",  "Repository owner", TRUE  },
+		{ "repo",  "string",  "Repository name",  TRUE  },
+		{ "page",  "integer", "Page number",       FALSE },
+		{ "limit", "integer", "Results per page",  FALSE }
+	};
+	static const PodHandlerParamInfo create_branch_params[] = {
+		{ "owner",  "string", "Repository owner",                    TRUE },
+		{ "repo",   "string", "Repository name",                     TRUE },
+		{ "branch", "string", "New branch name",                     TRUE },
+		{ "from",   "string", "Existing branch or SHA to create from", TRUE }
+	};
+	static const PodHandlerParamInfo delete_branch_params[] = {
+		{ "owner",  "string", "Repository owner", TRUE },
+		{ "repo",   "string", "Repository name",  TRUE },
+		{ "branch", "string", "Branch name",       TRUE }
+	};
+	static const PodHandlerParamInfo list_releases_params[] = {
+		{ "owner", "string",  "Repository owner", TRUE  },
+		{ "repo",  "string",  "Repository name",  TRUE  },
+		{ "page",  "integer", "Page number",       FALSE },
+		{ "limit", "integer", "Results per page",  FALSE }
+	};
+	static const PodHandlerParamInfo add_label_params[] = {
+		{ "owner",        "string",  "Repository owner",     TRUE },
+		{ "repo",         "string",  "Repository name",      TRUE },
+		{ "issue_number", "integer", "Issue or PR number",   TRUE },
+		{ "label_id",     "integer", "Label ID to add",      TRUE }
+	};
+	static const PodHandlerParamInfo remove_label_params[] = {
+		{ "owner",        "string",  "Repository owner",     TRUE },
+		{ "repo",         "string",  "Repository name",      TRUE },
+		{ "issue_number", "integer", "Issue or PR number",   TRUE },
+		{ "label_id",     "integer", "Label ID to remove",   TRUE }
+	};
+	static const PodHandlerParamInfo api_call_params[] = {
+		{ "method", "string", "HTTP method (default: GET)",  FALSE },
+		{ "path",   "string", "API path (without /api/v1/)", TRUE  },
+		{ "body",   "string", "Request body JSON",           FALSE }
+	};
 
 	(void)self;
 
@@ -920,6 +2352,120 @@ pod_gitea_module_get_handler_params(PodEventHandler  *self,
 	{
 		*n_params = G_N_ELEMENTS(merge_pr_params);
 		return merge_pr_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_repo") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_repo_params);
+		return create_repo_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_repo") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_repo_params);
+		return delete_repo_params;
+	}
+
+	if (g_strcmp0(handler_name, "fork_repo") == 0)
+	{
+		*n_params = G_N_ELEMENTS(fork_repo_params);
+		return fork_repo_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_issues") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_issues_params);
+		return list_issues_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(get_issue_params);
+		return get_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "reopen_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(reopen_issue_params);
+		return reopen_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_issue_comments") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_issue_comments_params);
+		return list_issue_comments_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_comment") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_comment_params);
+		return delete_comment_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_pr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_pr_params);
+		return create_pr_params;
+	}
+
+	if (g_strcmp0(handler_name, "close_pr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(close_pr_params);
+		return close_pr_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_prs") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_prs_params);
+		return list_prs_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_pr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(get_pr_params);
+		return get_pr_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_branches") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_branches_params);
+		return list_branches_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_branch") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_branch_params);
+		return create_branch_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_branch") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_branch_params);
+		return delete_branch_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_releases") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_releases_params);
+		return list_releases_params;
+	}
+
+	if (g_strcmp0(handler_name, "add_label") == 0)
+	{
+		*n_params = G_N_ELEMENTS(add_label_params);
+		return add_label_params;
+	}
+
+	if (g_strcmp0(handler_name, "remove_label") == 0)
+	{
+		*n_params = G_N_ELEMENTS(remove_label_params);
+		return remove_label_params;
+	}
+
+	if (g_strcmp0(handler_name, "api_call") == 0)
+	{
+		*n_params = G_N_ELEMENTS(api_call_params);
+		return api_call_params;
 	}
 
 	*n_params = 0;

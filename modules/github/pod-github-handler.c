@@ -21,6 +21,12 @@ static const gchar *handler_events[] = {
     "update_status", "create_release",
     "add_label", "remove_label", "request_review",
     "api_call",
+    "create_repo", "delete_repo", "fork_repo", "list_repos", "get_repo",
+    "list_issues", "get_issue", "reopen_issue",
+    "list_issue_comments", "delete_comment",
+    "list_prs", "get_pr", "reopen_pr",
+    "list_releases", "get_release",
+    "list_branches", "create_branch", "delete_branch",
     NULL
 };
 
@@ -1161,6 +1167,1311 @@ handle_api_call(PodGithubModule *self,
     return ok;
 }
 
+/* --- Handler: create_repo --- */
+
+static gboolean
+handle_create_repo(PodGithubModule *self,
+                   GVariant        *event_data,
+                   GVariant        *params,
+                   GVariant       **result)
+{
+    const gchar *name = NULL;
+    const gchar *description = NULL;
+    const gchar *default_branch = NULL;
+    const gchar *org = NULL;
+    gboolean     is_private = FALSE;
+    gchar       *endpoint;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    JsonBuilder *b;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "name", "&s", &name);
+        g_variant_lookup(params, "description", "&s", &description);
+        g_variant_lookup(params, "default_branch", "&s", &default_branch);
+        g_variant_lookup(params, "org", "&s", &org);
+        g_variant_lookup(params, "private", "b", &is_private);
+    }
+
+    if (name == NULL || name[0] == '\0')
+    {
+        g_warning("github: create_repo requires 'name'");
+        return FALSE;
+    }
+
+    if (org != NULL && org[0] != '\0')
+        endpoint = g_strdup_printf("orgs/%s/repos", org);
+    else
+        endpoint = g_strdup("user/repos");
+
+    b = json_builder_new();
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "name");
+    json_builder_add_string_value(b, name);
+    if (description != NULL)
+    {
+        json_builder_set_member_name(b, "description");
+        json_builder_add_string_value(b, description);
+    }
+    json_builder_set_member_name(b, "private");
+    json_builder_add_boolean_value(b, is_private);
+    if (default_branch != NULL)
+    {
+        json_builder_set_member_name(b, "default_branch");
+        json_builder_add_string_value(b, default_branch);
+    }
+    json_builder_end_object(b);
+    body = json_build_body(b);
+    g_object_unref(b);
+
+    ok = github_api_call(self, "POST", endpoint, body,
+                         &response_text, &error);
+    g_free(endpoint);
+    g_free(body);
+
+    if (!ok)
+    {
+        g_warning("github: create_repo failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        parse_response_fields(response_text, &rb,
+                              "html_url", "full_name", "id");
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: delete_repo --- */
+
+static gboolean
+handle_delete_repo(PodGithubModule *self,
+                   GVariant        *event_data,
+                   GVariant        *params,
+                   GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+
+    if (owner_repo == NULL)
+    {
+        g_warning("github: delete_repo requires 'owner_repo'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: delete_repo: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s", owner, repo);
+    ok = github_api_call(self, "DELETE", endpoint, NULL, NULL, &error);
+    g_free(endpoint);
+    g_free(owner);
+    g_free(repo);
+
+    if (!ok)
+    {
+        g_warning("github: delete_repo failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: fork_repo --- */
+
+static gboolean
+handle_fork_repo(PodGithubModule *self,
+                 GVariant        *event_data,
+                 GVariant        *params,
+                 GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *org = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *body = NULL;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "org", "&s", &org);
+    }
+
+    if (owner_repo == NULL)
+    {
+        g_warning("github: fork_repo requires 'owner_repo'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: fork_repo: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    if (org != NULL && org[0] != '\0')
+        body = g_strdup_printf("{\"organization\":\"%s\"}", org);
+
+    endpoint = g_strdup_printf("repos/%s/%s/forks", owner, repo);
+    ok = github_api_call(self, "POST", endpoint, body,
+                         &response_text, &error);
+    g_free(endpoint);
+    g_free(body);
+    g_free(owner);
+    g_free(repo);
+
+    if (!ok)
+    {
+        g_warning("github: fork_repo failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        parse_response_fields(response_text, &rb,
+                              "html_url", "full_name", "id");
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: list_repos --- */
+
+static gboolean
+handle_list_repos(PodGithubModule *self,
+                  GVariant        *event_data,
+                  GVariant        *params,
+                  GVariant       **result)
+{
+    const gchar *owner = NULL;
+    const gchar *type = NULL;
+    const gchar *page = NULL;
+    const gchar *per_page = NULL;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner", "&s", &owner);
+        g_variant_lookup(params, "type", "&s", &type);
+        g_variant_lookup(params, "page", "&s", &page);
+        g_variant_lookup(params, "per_page", "&s", &per_page);
+    }
+
+    if (owner == NULL || owner[0] == '\0')
+    {
+        g_warning("github: list_repos requires 'owner'");
+        return FALSE;
+    }
+
+    qs = g_string_new("?");
+    g_string_append_printf(qs, "type=%s",
+                           (type != NULL && type[0] != '\0') ? type : "owner");
+    g_string_append(qs, "&per_page=100");
+    if (per_page != NULL && per_page[0] != '\0')
+    {
+        /* override the default per_page if caller supplied one */
+        GString *qs2 = g_string_new("?");
+        g_string_append_printf(qs2, "type=%s",
+                               (type != NULL && type[0] != '\0') ? type : "owner");
+        g_string_append_printf(qs2, "&per_page=%s", per_page);
+        if (page != NULL && page[0] != '\0')
+            g_string_append_printf(qs2, "&page=%s", page);
+        g_string_free(qs, TRUE);
+        qs = qs2;
+    }
+    else
+    {
+        if (page != NULL && page[0] != '\0')
+            g_string_append_printf(qs, "&page=%s", page);
+    }
+
+    {
+        gchar *qbuf = g_string_free(qs, FALSE);
+        endpoint = g_strdup_printf("users/%s/repos%s", owner, qbuf);
+        g_free(qbuf);
+    }
+
+    ok = github_api_call(self, "GET", endpoint, NULL,
+                         &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("github: list_repos failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: get_repo --- */
+
+static gboolean
+handle_get_repo(PodGithubModule *self,
+                GVariant        *event_data,
+                GVariant        *params,
+                GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+
+    if (owner_repo == NULL)
+    {
+        g_warning("github: get_repo requires 'owner_repo'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: get_repo: invalid owner/repo '%s'", owner_repo);
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s", owner, repo);
+    ok = github_api_call(self, "GET", endpoint, NULL,
+                         &response_text, &error);
+    g_free(endpoint);
+    g_free(owner);
+    g_free(repo);
+
+    if (!ok)
+    {
+        g_warning("github: get_repo failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: list_issues --- */
+
+static gboolean
+handle_list_issues(PodGithubModule *self,
+                   GVariant        *event_data,
+                   GVariant        *params,
+                   GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *state = NULL;
+    const gchar *labels = NULL;
+    const gchar *page = NULL;
+    const gchar *per_page = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "state", "&s", &state);
+        g_variant_lookup(params, "labels", "&s", &labels);
+        g_variant_lookup(params, "page", "&s", &page);
+        g_variant_lookup(params, "per_page", "&s", &per_page);
+    }
+
+    if (owner_repo == NULL)
+    {
+        g_warning("github: list_issues requires 'owner_repo'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: list_issues: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    qs = g_string_new("?state=");
+    g_string_append(qs,
+                    (state != NULL && state[0] != '\0') ? state : "open");
+    if (labels != NULL && labels[0] != '\0')
+        g_string_append_printf(qs, "&labels=%s", labels);
+    if (page != NULL && page[0] != '\0')
+        g_string_append_printf(qs, "&page=%s", page);
+    if (per_page != NULL && per_page[0] != '\0')
+        g_string_append_printf(qs, "&per_page=%s", per_page);
+
+    {
+        gchar *qbuf = g_string_free(qs, FALSE);
+        endpoint = g_strdup_printf("repos/%s/%s/issues%s",
+                                   owner, repo, qbuf);
+        g_free(qbuf);
+    }
+
+    g_free(owner);
+    g_free(repo);
+
+    ok = github_api_call(self, "GET", endpoint, NULL,
+                         &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("github: list_issues failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: get_issue --- */
+
+static gboolean
+handle_get_issue(PodGithubModule *self,
+                 GVariant        *event_data,
+                 GVariant        *params,
+                 GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *issue_number = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "issue_number", "&s", &issue_number);
+    }
+
+    if (owner_repo == NULL || issue_number == NULL)
+    {
+        g_warning("github: get_issue requires 'owner_repo' and "
+                  "'issue_number'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: get_issue: invalid owner/repo '%s'", owner_repo);
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/issues/%s",
+                               owner, repo, issue_number);
+    ok = github_api_call(self, "GET", endpoint, NULL,
+                         &response_text, &error);
+    g_free(endpoint);
+    g_free(owner);
+    g_free(repo);
+
+    if (!ok)
+    {
+        g_warning("github: get_issue failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: reopen_issue --- */
+
+static gboolean
+handle_reopen_issue(PodGithubModule *self,
+                    GVariant        *event_data,
+                    GVariant        *params,
+                    GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *issue_number = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "issue_number", "&s", &issue_number);
+    }
+
+    if (owner_repo == NULL || issue_number == NULL)
+    {
+        g_warning("github: reopen_issue requires 'owner_repo' and "
+                  "'issue_number'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: reopen_issue: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/issues/%s",
+                               owner, repo, issue_number);
+    ok = github_api_call(self, "PATCH", endpoint,
+                         "{\"state\":\"open\"}", NULL, &error);
+    g_free(endpoint);
+    g_free(owner);
+    g_free(repo);
+
+    if (!ok)
+    {
+        g_warning("github: reopen_issue failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: list_issue_comments --- */
+
+static gboolean
+handle_list_issue_comments(PodGithubModule *self,
+                           GVariant        *event_data,
+                           GVariant        *params,
+                           GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *issue_number = NULL;
+    const gchar *page = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "issue_number", "&s", &issue_number);
+        g_variant_lookup(params, "page", "&s", &page);
+    }
+
+    if (owner_repo == NULL || issue_number == NULL)
+    {
+        g_warning("github: list_issue_comments requires 'owner_repo' and "
+                  "'issue_number'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: list_issue_comments: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    qs = g_string_new("");
+    if (page != NULL && page[0] != '\0')
+        g_string_append_printf(qs, "?page=%s", page);
+
+    {
+        gchar *qbuf = g_string_free(qs, FALSE);
+        endpoint = g_strdup_printf("repos/%s/%s/issues/%s/comments%s",
+                                   owner, repo, issue_number, qbuf);
+        g_free(qbuf);
+    }
+
+    g_free(owner);
+    g_free(repo);
+
+    ok = github_api_call(self, "GET", endpoint, NULL,
+                         &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("github: list_issue_comments failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: delete_comment --- */
+
+static gboolean
+handle_delete_comment(PodGithubModule *self,
+                      GVariant        *event_data,
+                      GVariant        *params,
+                      GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *comment_id = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "comment_id", "&s", &comment_id);
+    }
+
+    if (owner_repo == NULL || comment_id == NULL)
+    {
+        g_warning("github: delete_comment requires 'owner_repo' and "
+                  "'comment_id'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: delete_comment: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/issues/comments/%s",
+                               owner, repo, comment_id);
+    ok = github_api_call(self, "DELETE", endpoint, NULL, NULL, &error);
+    g_free(endpoint);
+    g_free(owner);
+    g_free(repo);
+
+    if (!ok)
+    {
+        g_warning("github: delete_comment failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: list_prs --- */
+
+static gboolean
+handle_list_prs(PodGithubModule *self,
+                GVariant        *event_data,
+                GVariant        *params,
+                GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *state = NULL;
+    const gchar *page = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "state", "&s", &state);
+        g_variant_lookup(params, "page", "&s", &page);
+    }
+
+    if (owner_repo == NULL)
+    {
+        g_warning("github: list_prs requires 'owner_repo'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: list_prs: invalid owner/repo '%s'", owner_repo);
+        return FALSE;
+    }
+
+    qs = g_string_new("");
+    if (state != NULL && state[0] != '\0')
+        g_string_append_printf(qs, "?state=%s", state);
+    if (page != NULL && page[0] != '\0')
+    {
+        if (qs->len > 0)
+            g_string_append_printf(qs, "&page=%s", page);
+        else
+            g_string_append_printf(qs, "?page=%s", page);
+    }
+
+    {
+        gchar *qbuf = g_string_free(qs, FALSE);
+        endpoint = g_strdup_printf("repos/%s/%s/pulls%s",
+                                   owner, repo, qbuf);
+        g_free(qbuf);
+    }
+
+    g_free(owner);
+    g_free(repo);
+
+    ok = github_api_call(self, "GET", endpoint, NULL,
+                         &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("github: list_prs failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: get_pr --- */
+
+static gboolean
+handle_get_pr(PodGithubModule *self,
+              GVariant        *event_data,
+              GVariant        *params,
+              GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *pr_number = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "pr_number", "&s", &pr_number);
+    }
+
+    if (owner_repo == NULL || pr_number == NULL)
+    {
+        g_warning("github: get_pr requires 'owner_repo' and 'pr_number'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: get_pr: invalid owner/repo '%s'", owner_repo);
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/pulls/%s",
+                               owner, repo, pr_number);
+    ok = github_api_call(self, "GET", endpoint, NULL,
+                         &response_text, &error);
+    g_free(endpoint);
+    g_free(owner);
+    g_free(repo);
+
+    if (!ok)
+    {
+        g_warning("github: get_pr failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: reopen_pr --- */
+
+static gboolean
+handle_reopen_pr(PodGithubModule *self,
+                 GVariant        *event_data,
+                 GVariant        *params,
+                 GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *pr_number = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "pr_number", "&s", &pr_number);
+    }
+
+    if (owner_repo == NULL || pr_number == NULL)
+    {
+        g_warning("github: reopen_pr requires 'owner_repo' and 'pr_number'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: reopen_pr: invalid owner/repo '%s'", owner_repo);
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/pulls/%s",
+                               owner, repo, pr_number);
+    ok = github_api_call(self, "PATCH", endpoint,
+                         "{\"state\":\"open\"}", NULL, &error);
+    g_free(endpoint);
+    g_free(owner);
+    g_free(repo);
+
+    if (!ok)
+    {
+        g_warning("github: reopen_pr failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
+/* --- Handler: list_releases --- */
+
+static gboolean
+handle_list_releases(PodGithubModule *self,
+                     GVariant        *event_data,
+                     GVariant        *params,
+                     GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *page = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "page", "&s", &page);
+    }
+
+    if (owner_repo == NULL)
+    {
+        g_warning("github: list_releases requires 'owner_repo'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: list_releases: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    qs = g_string_new("");
+    if (page != NULL && page[0] != '\0')
+        g_string_append_printf(qs, "?page=%s", page);
+
+    {
+        gchar *qbuf = g_string_free(qs, FALSE);
+        endpoint = g_strdup_printf("repos/%s/%s/releases%s",
+                                   owner, repo, qbuf);
+        g_free(qbuf);
+    }
+
+    g_free(owner);
+    g_free(repo);
+
+    ok = github_api_call(self, "GET", endpoint, NULL,
+                         &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("github: list_releases failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: get_release --- */
+
+static gboolean
+handle_get_release(PodGithubModule *self,
+                   GVariant        *event_data,
+                   GVariant        *params,
+                   GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *release_id = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "release_id", "&s", &release_id);
+    }
+
+    if (owner_repo == NULL || release_id == NULL)
+    {
+        g_warning("github: get_release requires 'owner_repo' and "
+                  "'release_id'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: get_release: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    if (g_strcmp0(release_id, "latest") == 0)
+        endpoint = g_strdup_printf("repos/%s/%s/releases/latest",
+                                   owner, repo);
+    else
+        endpoint = g_strdup_printf("repos/%s/%s/releases/%s",
+                                   owner, repo, release_id);
+
+    g_free(owner);
+    g_free(repo);
+
+    ok = github_api_call(self, "GET", endpoint, NULL,
+                         &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("github: get_release failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: list_branches --- */
+
+static gboolean
+handle_list_branches(PodGithubModule *self,
+                     GVariant        *event_data,
+                     GVariant        *params,
+                     GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *page = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    GString     *qs;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "page", "&s", &page);
+    }
+
+    if (owner_repo == NULL)
+    {
+        g_warning("github: list_branches requires 'owner_repo'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: list_branches: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    qs = g_string_new("");
+    if (page != NULL && page[0] != '\0')
+        g_string_append_printf(qs, "?page=%s", page);
+
+    {
+        gchar *qbuf = g_string_free(qs, FALSE);
+        endpoint = g_strdup_printf("repos/%s/%s/branches%s",
+                                   owner, repo, qbuf);
+        g_free(qbuf);
+    }
+
+    g_free(owner);
+    g_free(repo);
+
+    ok = github_api_call(self, "GET", endpoint, NULL,
+                         &response_text, &error);
+    g_free(endpoint);
+
+    if (!ok)
+    {
+        g_warning("github: list_branches failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (response_text != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(response_text));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: create_branch --- */
+
+static gboolean
+handle_create_branch(PodGithubModule *self,
+                     GVariant        *event_data,
+                     GVariant        *params,
+                     GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *branch = NULL;
+    const gchar *sha = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    gchar       *body;
+    gchar       *response_text = NULL;
+    GError      *error = NULL;
+    gboolean     ok;
+    JsonBuilder *b;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "branch", "&s", &branch);
+        g_variant_lookup(params, "sha", "&s", &sha);
+    }
+
+    if (owner_repo == NULL || branch == NULL || sha == NULL)
+    {
+        g_warning("github: create_branch requires 'owner_repo', "
+                  "'branch', and 'sha'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: create_branch: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    b = json_builder_new();
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "ref");
+    {
+        gchar *ref = g_strdup_printf("refs/heads/%s", branch);
+        json_builder_add_string_value(b, ref);
+        g_free(ref);
+    }
+    json_builder_set_member_name(b, "sha");
+    json_builder_add_string_value(b, sha);
+    json_builder_end_object(b);
+    body = json_build_body(b);
+    g_object_unref(b);
+
+    endpoint = g_strdup_printf("repos/%s/%s/git/refs", owner, repo);
+    ok = github_api_call(self, "POST", endpoint, body,
+                         &response_text, &error);
+    g_free(endpoint);
+    g_free(body);
+    g_free(owner);
+    g_free(repo);
+
+    if (!ok)
+    {
+        g_warning("github: create_branch failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        parse_response_fields(response_text, &rb, "ref", "url", NULL);
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(response_text);
+    return ok;
+}
+
+/* --- Handler: delete_branch --- */
+
+static gboolean
+handle_delete_branch(PodGithubModule *self,
+                     GVariant        *event_data,
+                     GVariant        *params,
+                     GVariant       **result)
+{
+    const gchar *owner_repo = NULL;
+    const gchar *branch = NULL;
+    gchar       *owner = NULL;
+    gchar       *repo = NULL;
+    gchar       *endpoint;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    (void)event_data;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        g_variant_lookup(params, "branch", "&s", &branch);
+    }
+
+    if (owner_repo == NULL || branch == NULL)
+    {
+        g_warning("github: delete_branch requires 'owner_repo' and 'branch'");
+        return FALSE;
+    }
+
+    if (!parse_owner_repo(owner_repo, &owner, &repo))
+    {
+        g_warning("github: delete_branch: invalid owner/repo '%s'",
+                  owner_repo);
+        return FALSE;
+    }
+
+    endpoint = g_strdup_printf("repos/%s/%s/git/refs/heads/%s",
+                               owner, repo, branch);
+    ok = github_api_call(self, "DELETE", endpoint, NULL, NULL, &error);
+    g_free(endpoint);
+    g_free(owner);
+    g_free(repo);
+
+    if (!ok)
+    {
+        g_warning("github: delete_branch failed: %s", error->message);
+        g_error_free(error);
+    }
+    else if (result != NULL)
+    {
+        *result = g_variant_new_parsed("{'success': <true>}");
+    }
+
+    return ok;
+}
+
 /* --- Main handler dispatch --- */
 
 static gboolean
@@ -1210,6 +2521,60 @@ pod_github_module_handle_event(PodEventHandler *handler,
 
     if (g_strcmp0(event_name, "api_call") == 0)
         return handle_api_call(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "create_repo") == 0)
+        return handle_create_repo(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "delete_repo") == 0)
+        return handle_delete_repo(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "fork_repo") == 0)
+        return handle_fork_repo(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_repos") == 0)
+        return handle_list_repos(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "get_repo") == 0)
+        return handle_get_repo(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_issues") == 0)
+        return handle_list_issues(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "get_issue") == 0)
+        return handle_get_issue(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "reopen_issue") == 0)
+        return handle_reopen_issue(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_issue_comments") == 0)
+        return handle_list_issue_comments(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "delete_comment") == 0)
+        return handle_delete_comment(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_prs") == 0)
+        return handle_list_prs(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "get_pr") == 0)
+        return handle_get_pr(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "reopen_pr") == 0)
+        return handle_reopen_pr(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_releases") == 0)
+        return handle_list_releases(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "get_release") == 0)
+        return handle_get_release(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "list_branches") == 0)
+        return handle_list_branches(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "create_branch") == 0)
+        return handle_create_branch(self, event_data, params, result);
+
+    if (g_strcmp0(event_name, "delete_branch") == 0)
+        return handle_delete_branch(self, event_data, params, result);
 
     g_warning("github: unknown handler '%s'", event_name);
     return FALSE;
@@ -1283,6 +2648,79 @@ pod_github_module_get_handler_params(PodEventHandler  *self,
 		{ "endpoint", "string", "API endpoint path",             TRUE  },
 		{ "body",     "string", "Request body JSON",             FALSE }
 	};
+	static const PodHandlerParamInfo create_repo_params[] = {
+		{ "name",           "string",  "Repository name",                        TRUE  },
+		{ "description",    "string",  "Repository description",                 FALSE },
+		{ "private",        "boolean", "Create as private repository",           FALSE },
+		{ "default_branch", "string",  "Default branch name",                    FALSE },
+		{ "org",            "string",  "Organization to create repo under",      FALSE }
+	};
+	static const PodHandlerParamInfo delete_repo_params[] = {
+		{ "owner_repo", "string", "Owner/repo to delete (e.g. user/repo)", TRUE }
+	};
+	static const PodHandlerParamInfo fork_repo_params[] = {
+		{ "owner_repo", "string", "Owner/repo to fork (e.g. user/repo)", TRUE  },
+		{ "org",        "string", "Organization to fork into",           FALSE }
+	};
+	static const PodHandlerParamInfo list_repos_params[] = {
+		{ "owner",    "string", "GitHub username to list repos for",              TRUE  },
+		{ "type",     "string", "Repo type: all/owner/public/private/member",     FALSE },
+		{ "page",     "string", "Page number",                                    FALSE },
+		{ "per_page", "string", "Results per page",                               FALSE }
+	};
+	static const PodHandlerParamInfo get_repo_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)", TRUE }
+	};
+	static const PodHandlerParamInfo list_issues_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)",          TRUE  },
+		{ "state",      "string", "Issue state: open/closed/all",         FALSE },
+		{ "labels",     "string", "Comma-separated label names to filter", FALSE },
+		{ "page",       "string", "Page number",                          FALSE },
+		{ "per_page",   "string", "Results per page",                     FALSE }
+	};
+	static const PodHandlerParamInfo get_issue_params[] = {
+		{ "owner_repo",   "string", "Owner/repo (e.g. user/repo)", TRUE },
+		{ "issue_number", "string", "Issue number",                TRUE }
+	};
+	static const PodHandlerParamInfo list_issue_comments_params[] = {
+		{ "owner_repo",   "string", "Owner/repo (e.g. user/repo)", TRUE  },
+		{ "issue_number", "string", "Issue number",                TRUE  },
+		{ "page",         "string", "Page number",                 FALSE }
+	};
+	static const PodHandlerParamInfo delete_comment_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)", TRUE },
+		{ "comment_id", "string", "Comment ID",                  TRUE }
+	};
+	static const PodHandlerParamInfo list_prs_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)",  TRUE  },
+		{ "state",      "string", "PR state: open/closed/all",    FALSE },
+		{ "page",       "string", "Page number",                  FALSE }
+	};
+	static const PodHandlerParamInfo get_pr_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)", TRUE },
+		{ "pr_number",  "string", "Pull request number",         TRUE }
+	};
+	static const PodHandlerParamInfo list_releases_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)", TRUE  },
+		{ "page",       "string", "Page number",                 FALSE }
+	};
+	static const PodHandlerParamInfo get_release_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)",           TRUE },
+		{ "release_id", "string", "Release ID or \"latest\"",              TRUE }
+	};
+	static const PodHandlerParamInfo list_branches_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)", TRUE  },
+		{ "page",       "string", "Page number",                 FALSE }
+	};
+	static const PodHandlerParamInfo create_branch_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)",   TRUE },
+		{ "branch",     "string", "New branch name",               TRUE },
+		{ "sha",        "string", "Commit SHA to branch from",     TRUE }
+	};
+	static const PodHandlerParamInfo delete_branch_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)", TRUE },
+		{ "branch",     "string", "Branch name to delete",       TRUE }
+	};
 
 	(void)self;
 
@@ -1347,6 +2785,104 @@ pod_github_module_get_handler_params(PodEventHandler  *self,
 	{
 		*n_params = G_N_ELEMENTS(api_call_params);
 		return api_call_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_repo") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_repo_params);
+		return create_repo_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_repo") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_repo_params);
+		return delete_repo_params;
+	}
+
+	if (g_strcmp0(handler_name, "fork_repo") == 0)
+	{
+		*n_params = G_N_ELEMENTS(fork_repo_params);
+		return fork_repo_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_repos") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_repos_params);
+		return list_repos_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_repo") == 0)
+	{
+		*n_params = G_N_ELEMENTS(get_repo_params);
+		return get_repo_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_issues") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_issues_params);
+		return list_issues_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_issue") == 0 ||
+	    g_strcmp0(handler_name, "reopen_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(get_issue_params);
+		return get_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_issue_comments") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_issue_comments_params);
+		return list_issue_comments_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_comment") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_comment_params);
+		return delete_comment_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_prs") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_prs_params);
+		return list_prs_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_pr") == 0 ||
+	    g_strcmp0(handler_name, "reopen_pr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(get_pr_params);
+		return get_pr_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_releases") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_releases_params);
+		return list_releases_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_release") == 0)
+	{
+		*n_params = G_N_ELEMENTS(get_release_params);
+		return get_release_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_branches") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_branches_params);
+		return list_branches_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_branch") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_branch_params);
+		return create_branch_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_branch") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_branch_params);
+		return delete_branch_params;
 	}
 
 	*n_params = 0;
