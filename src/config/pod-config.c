@@ -291,6 +291,11 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->shell.executable, g_free);
 	g_clear_pointer(&m->shell.flag, g_free);
 	g_clear_pointer(&m->shell.on_error, g_free);
+
+	/* qbittorrent */
+	g_clear_pointer(&m->qbittorrent.url,      g_free);
+	g_clear_pointer(&m->qbittorrent.username, g_free);
+	g_clear_pointer(&m->qbittorrent.password, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -662,6 +667,15 @@ pod_config_set_defaults(PodConfig *self)
 	m->shell.flag        = g_strdup("-c");
 	m->shell.timeout_ms  = 5000;
 	m->shell.on_error    = g_strdup("warn");
+
+	/* qbittorrent */
+	m->qbittorrent.enabled                  = FALSE;
+	m->qbittorrent.url                      = g_strdup("http://localhost:8080");
+	m->qbittorrent.username                 = g_strdup("admin");
+	m->qbittorrent.password                 = NULL;
+	m->qbittorrent.poll_interval_ms         = 5000;
+	m->qbittorrent.stall_threshold_seconds  = 300;
+	m->qbittorrent.free_space_threshold_gb    = 5;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2507,5 +2521,24 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->shell.timeout_ms);
 		pod_config_read_module_string(mod, "on_error",
 		                              &m->shell.on_error);
+	}
+
+	/* qbittorrent */
+	mod = yaml_mapping_get_mapping_member(modules_map, "qbittorrent");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod,   "enabled",
+		                            &m->qbittorrent.enabled);
+		pod_config_read_module_string(mod, "url",
+		                              &m->qbittorrent.url);
+		pod_config_read_module_string(mod, "username",
+		                              &m->qbittorrent.username);
+		pod_config_read_module_string(mod, "password",
+		                              &m->qbittorrent.password);
+		pod_config_read_module_uint(mod,   "poll_interval_ms",
+		                            &m->qbittorrent.poll_interval_ms);
+		pod_config_read_module_uint(mod,   "stall_threshold_seconds",
+		                            &m->qbittorrent.stall_threshold_seconds);
+		pod_config_read_module_uint(mod,   "free_space_threshold_gb",
+		                            &m->qbittorrent.free_space_threshold_gb);
 	}
 }

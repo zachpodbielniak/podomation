@@ -974,6 +974,27 @@ typedef struct _PodShellConfig {
 	gchar    *on_error;
 } PodShellConfig;
 
+/**
+ * PodQbittorrentConfig:
+ * @enabled: whether the qBittorrent module is active
+ * @url: base URL of the qBittorrent Web UI (default: http://localhost:8080)
+ * @username: Web UI login username (default: admin)
+ * @password: Web UI login password (default: NULL)
+ * @poll_interval_ms: delta-sync polling interval in milliseconds (default: 5000)
+ * @stall_threshold_seconds: seconds in stalledDL/UP before firing on_torrent_stalled (default: 300)
+ * @free_space_threshold_bytes: disk free space in bytes below which on_free_space_low fires (default: 5 GiB)
+ */
+typedef struct _PodQbittorrentConfig {
+    gboolean  enabled;
+    gchar    *url;
+    gchar    *username;
+    gchar    *password;
+    guint     poll_interval_ms;
+    guint     stall_threshold_seconds;
+    guint     free_space_threshold_gb;   /* gigabytes; 0 = disabled */
+} PodQbittorrentConfig;
+
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -1047,7 +1068,8 @@ typedef struct _PodModuleConfigs {
 	PodAstronomicalConfig astronomical;
 	PodVaultConfig        vault;
 	PodSshConfig          ssh;
-	PodShellConfig        shell;
+	PodShellConfig           shell;
+	PodQbittorrentConfig     qbittorrent;
 } PodModuleConfigs;
 
 G_END_DECLS
