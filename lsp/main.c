@@ -101,8 +101,9 @@ main(int argc, char **argv)
                 "Options:\n"
                 "  --version              Print version and exit\n"
                 "  --help                 Print this help and exit\n"
-                "  --modules-path PATH    Colon or comma separated list of\n"
+                "  --module-path=PATHS    Colon or comma-separated list of\n"
                 "                         module directories to search\n"
+                "  --module-path PATHS    (alternate form)\n"
                 "\n"
                 "This program is meant to be launched by an LSP-capable editor.\n"
                 "Do not run it interactively.\n"
@@ -110,11 +111,13 @@ main(int argc, char **argv)
             return 0;
         }
 
-        if (strcmp(argv[i], "--modules-path") == 0) {
+        if (strncmp(argv[i], "--module-path=", 14) == 0) {
+            modules_path = argv[i] + 14;
+        } else if (strcmp(argv[i], "--module-path") == 0) {
             if (i + 1 < argc) {
                 modules_path = argv[++i];
             } else {
-                fprintf(stderr, "error: --modules-path requires an argument\n");
+                fprintf(stderr, "error: --module-path requires an argument\n");
                 return 1;
             }
         }
