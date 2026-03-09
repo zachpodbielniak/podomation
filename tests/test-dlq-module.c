@@ -14,7 +14,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/combined/dlq/pod-dlq-module.c"
+#include "../modules/dlq/pod-dlq-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Helper: create a temp file and return its path                      */

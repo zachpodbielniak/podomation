@@ -1,0 +1,37 @@
+# new-constructs.pod - Demonstrates foreach, switch, wait, try/on_error
+#
+# Run:  podomation new-constructs.pod
+
+pod t = timer->new(10000);
+
+# Fetch a list of items
+res api_result := t->on_tick => network->http_get("https://api.example.com/items");
+
+# Iterate over each item returned
+foreach item in api_result->items {
+    # Wrap risky calls in try/on_error for resilience
+    try {
+        t->on_tick => print->string_line("Processing: {item}");
+
+        # Route based on item type
+        switch item->type {
+            case "urgent" {
+                t->on_tick => print->string_line("URGENT: {item}");
+            }
+            case "normal" {
+                wait "500ms";
+                t->on_tick => print->string_line("Normal: {item}");
+            }
+            default {
+                t->on_tick => log->write_debug("Skipping unknown type: {item}");
+            }
+        };
+    } on_error {
+        t->on_tick => log->write_warning("Failed to process: {item} - {error}");
+    };
+};
+
+# Timed delay between phases
+wait "2s";
+
+t->on_tick => print->string_line("All items processed.");

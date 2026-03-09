@@ -13,7 +13,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/sources/dns_monitor/pod-dns-monitor-module.c"
+#include "../modules/dns_monitor/pod-dns-monitor-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */

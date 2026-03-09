@@ -14,7 +14,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/handlers/transform/pod-transform-module.c"
+#include "../modules/transform/pod-transform-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration                                           */

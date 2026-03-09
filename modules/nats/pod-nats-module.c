@@ -1,0 +1,1786 @@
+/*
+ * pod-nats-module.c - GObject boilerplate, properties, registration
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ *
+ * Implements a minimal NATS client using the NATS text protocol
+ * directly over GSocketClient/GSocketConnection (no external library).
+ */
+
+#include <podomation.h>
+#include <gio/gio.h>
+#include <json-glib/json-glib.h>
+#include <string.h>
+#include <stdlib.h>
+
+#include "pod-nats-module.h"
+
+/* ------------------------------------------------------------------ */
+/* Private instance struct                                             */
+/* ------------------------------------------------------------------ */
+
+struct _PodNatsModule
+{
+    PodModule          parent_instance;
+
+    /* Connection config */
+    gchar             *url;               /* nats://host:port */
+    gchar             *token;             /* auth token (optional) */
+    gchar             *user;              /* user (optional) */
+    gchar             *password;          /* password (optional) */
+    guint              reconnect_delay_ms;
+    guint              max_reconnects;
+
+    /* Connection state */
+    GSocketConnection *connection;
+    GDataInputStream  *input;
+    GOutputStream     *output;
+    GSource           *read_source;
+    GMainContext      *main_context;
+
+    /* Subscription tracking */
+    GHashTable        *subscriptions;     /* sid_str -> subject */
+    guint              next_sid;
+
+    /* Statistics */
+    guint64            msgs_received;
+    guint64            msgs_sent;
+
+    /* State flags */
+    gboolean           connected;
+    gboolean           running;
+    gchar             *server_id;
+
+    /* Reconnect */
+    guint              reconnect_count;
+    guint              timer_id;          /* reconnect timer source id */
+
+    /* Partial read state for MSG payloads */
+    gchar             *pending_subject;
+    gchar             *pending_sid;
+    gchar             *pending_reply;
+    gsize              pending_len;
+    gboolean           reading_payload;
+};
+
+/* ------------------------------------------------------------------ */
+/* Forward declarations for interface inits                            */
+/* ------------------------------------------------------------------ */
+
+static void pod_nats_module_event_source_init (PodEventSourceInterface  *iface);
+static void pod_nats_module_event_handler_init(PodEventHandlerInterface *iface);
+
+/* ------------------------------------------------------------------ */
+/* Properties                                                          */
+/* ------------------------------------------------------------------ */
+
+enum
+{
+    PROP_0,
+    PROP_URL,
+    PROP_TOKEN,
+    PROP_USER,
+    PROP_PASSWORD,
+    PROP_RECONNECT_DELAY_MS,
+    PROP_MAX_RECONNECTS,
+    N_PROPS
+};
+
+static GParamSpec *props[N_PROPS];
+
+/* ------------------------------------------------------------------ */
+/* GObject type definition                                             */
+/* ------------------------------------------------------------------ */
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(
+    PodNatsModule, pod_nats_module, POD_TYPE_MODULE,
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_SOURCE,
+                          pod_nats_module_event_source_init)
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER,
+                          pod_nats_module_event_handler_init))
+
+/* ------------------------------------------------------------------ */
+/* Supported event and handler names                                   */
+/* ------------------------------------------------------------------ */
+
+static const gchar *source_events[] = {
+    "on_message",
+    "on_connect",
+    "on_disconnect",
+    "on_error",
+    NULL
+};
+
+static const gchar *handler_names[] = {
+    "publish",
+    "subscribe",
+    "unsubscribe",
+    "request",
+    "flush",
+    "status",
+    NULL
+};
+
+/* ------------------------------------------------------------------ */
+/* URL parsing helper                                                  */
+/* ------------------------------------------------------------------ */
+
+static void
+nats_parse_url(const gchar *url, gchar **host, guint16 *port)
+{
+    const gchar *p;
+    const gchar *colon;
+
+    *host = NULL;
+    *port = 4222;
+
+    if (url == NULL)
+    {
+        *host = g_strdup("localhost");
+        return;
+    }
+
+    /* Skip nats:// prefix */
+    p = url;
+    if (g_str_has_prefix(p, "nats://"))
+        p += 7;
+
+    colon = strchr(p, ':');
+    if (colon != NULL)
+    {
+        *host = g_strndup(p, (gsize)(colon - p));
+        *port = (guint16)atoi(colon + 1);
+    }
+    else
+    {
+        *host = g_strdup(p);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* NATS protocol formatting helpers                                    */
+/* ------------------------------------------------------------------ */
+
+static gchar *
+nats_build_connect_cmd(PodNatsModule *self)
+{
+    GString *buf;
+
+    buf = g_string_new("CONNECT {");
+    g_string_append(buf, "\"verbose\":false,\"pedantic\":false");
+    g_string_append(buf, ",\"lang\":\"c\",\"version\":\"1.0\"");
+
+    if (self->token != NULL && self->token[0] != '\0')
+        g_string_append_printf(buf, ",\"auth_token\":\"%s\"", self->token);
+
+    if (self->user != NULL && self->user[0] != '\0')
+        g_string_append_printf(buf, ",\"user\":\"%s\"", self->user);
+
+    if (self->password != NULL && self->password[0] != '\0')
+        g_string_append_printf(buf, ",\"pass\":\"%s\"", self->password);
+
+    g_string_append(buf, "}\r\n");
+
+    return g_string_free(buf, FALSE);
+}
+
+static gchar *
+nats_build_sub_cmd(const gchar *subject, const gchar *queue_group,
+                   guint sid)
+{
+    if (queue_group != NULL && queue_group[0] != '\0')
+        return g_strdup_printf("SUB %s %s %u\r\n", subject, queue_group, sid);
+    else
+        return g_strdup_printf("SUB %s %u\r\n", subject, sid);
+}
+
+static gchar *
+nats_build_unsub_cmd(guint sid, gint max_msgs)
+{
+    if (max_msgs > 0)
+        return g_strdup_printf("UNSUB %u %d\r\n", sid, max_msgs);
+    else
+        return g_strdup_printf("UNSUB %u\r\n", sid);
+}
+
+static gchar *
+nats_build_pub_cmd(const gchar *subject, const gchar *reply_to,
+                   const gchar *data, gsize data_len)
+{
+    if (reply_to != NULL && reply_to[0] != '\0')
+        return g_strdup_printf("PUB %s %s %zu\r\n%.*s\r\n",
+                               subject, reply_to, data_len,
+                               (int)data_len, data);
+    else
+        return g_strdup_printf("PUB %s %zu\r\n%.*s\r\n",
+                               subject, data_len,
+                               (int)data_len, data);
+}
+
+/* ------------------------------------------------------------------ */
+/* Send helper                                                         */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+nats_send(PodNatsModule *self, const gchar *data, gsize len, GError **error)
+{
+    gsize written;
+
+    if (self->output == NULL)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED,
+                            "nats: not connected");
+        return FALSE;
+    }
+
+    if (!g_output_stream_write_all(self->output, data, len, &written,
+                                   NULL, error))
+        return FALSE;
+
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Event emission helpers                                              */
+/* ------------------------------------------------------------------ */
+
+static void
+emit_on_message(PodNatsModule *self, const gchar *subject,
+                const gchar *data, const gchar *reply_to,
+                const gchar *sid)
+{
+    GVariantBuilder builder;
+    GVariant       *event_data;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "subject",
+                          g_variant_new_string(subject));
+    g_variant_builder_add(&builder, "{sv}", "data",
+                          g_variant_new_string(data));
+    if (reply_to != NULL && reply_to[0] != '\0')
+        g_variant_builder_add(&builder, "{sv}", "reply_to",
+                              g_variant_new_string(reply_to));
+    g_variant_builder_add(&builder, "{sv}", "sid",
+                          g_variant_new_string(sid));
+
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+    g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
+    g_variant_unref(event_data);
+}
+
+static void
+emit_on_connect(PodNatsModule *self, const gchar *server_id,
+                const gchar *version, const gchar *host, guint16 port)
+{
+    GVariantBuilder builder;
+    GVariant       *event_data;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    if (server_id != NULL)
+        g_variant_builder_add(&builder, "{sv}", "server_id",
+                              g_variant_new_string(server_id));
+    if (version != NULL)
+        g_variant_builder_add(&builder, "{sv}", "version",
+                              g_variant_new_string(version));
+    if (host != NULL)
+        g_variant_builder_add(&builder, "{sv}", "host",
+                              g_variant_new_string(host));
+    g_variant_builder_add(&builder, "{sv}", "port",
+                          g_variant_new_int64((gint64)port));
+
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+    g_signal_emit_by_name(self, "event-fired", "on_connect", event_data);
+    g_variant_unref(event_data);
+}
+
+static void
+emit_on_disconnect(PodNatsModule *self, const gchar *reason)
+{
+    GVariantBuilder builder;
+    GVariant       *event_data;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "reason",
+                          g_variant_new_string(reason ? reason : "unknown"));
+
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+    g_signal_emit_by_name(self, "event-fired", "on_disconnect", event_data);
+    g_variant_unref(event_data);
+}
+
+static void
+emit_on_error(PodNatsModule *self, const gchar *error_msg)
+{
+    GVariantBuilder builder;
+    GVariant       *event_data;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "error",
+                          g_variant_new_string(error_msg ? error_msg : "unknown"));
+
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+    g_signal_emit_by_name(self, "event-fired", "on_error", event_data);
+    g_variant_unref(event_data);
+}
+
+/* ------------------------------------------------------------------ */
+/* Protocol message parsing                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * nats_parse_info:
+ * Parse the INFO JSON payload from the server. Extracts server_id
+ * and version. Returns TRUE if parsed successfully.
+ */
+static gboolean
+nats_parse_info(const gchar *json_str, gchar **server_id, gchar **version)
+{
+    JsonParser *parser;
+    JsonNode   *root;
+    JsonObject *obj;
+    gboolean    ret;
+
+    *server_id = NULL;
+    *version   = NULL;
+
+    parser = json_parser_new();
+    ret = json_parser_load_from_data(parser, json_str, -1, NULL);
+
+    if (ret)
+    {
+        root = json_parser_get_root(parser);
+        if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
+        {
+            obj = json_node_get_object(root);
+            if (json_object_has_member(obj, "server_id"))
+                *server_id = g_strdup(json_object_get_string_member(obj, "server_id"));
+            if (json_object_has_member(obj, "version"))
+                *version = g_strdup(json_object_get_string_member(obj, "version"));
+        }
+    }
+
+    g_object_unref(parser);
+    return ret;
+}
+
+/*
+ * nats_parse_msg_line:
+ * Parse a MSG header line: "MSG subject sid [reply_to] len"
+ * Returns TRUE on success.
+ */
+static gboolean
+nats_parse_msg_line(const gchar *line, gchar **subject, gchar **sid,
+                    gchar **reply_to, gsize *payload_len)
+{
+    gchar **parts;
+    guint   n;
+
+    *subject     = NULL;
+    *sid         = NULL;
+    *reply_to    = NULL;
+    *payload_len = 0;
+
+    /* Skip "MSG " prefix */
+    if (!g_str_has_prefix(line, "MSG "))
+        return FALSE;
+
+    parts = g_strsplit(line + 4, " ", -1);
+    n = g_strv_length(parts);
+
+    if (n == 3)
+    {
+        /* MSG subject sid len */
+        *subject     = g_strdup(parts[0]);
+        *sid         = g_strdup(parts[1]);
+        *reply_to    = NULL;
+        *payload_len = (gsize)g_ascii_strtoull(parts[2], NULL, 10);
+    }
+    else if (n == 4)
+    {
+        /* MSG subject sid reply_to len */
+        *subject     = g_strdup(parts[0]);
+        *sid         = g_strdup(parts[1]);
+        *reply_to    = g_strdup(parts[2]);
+        *payload_len = (gsize)g_ascii_strtoull(parts[3], NULL, 10);
+    }
+    else
+    {
+        g_strfreev(parts);
+        return FALSE;
+    }
+
+    g_strfreev(parts);
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Disconnect + reconnect                                              */
+/* ------------------------------------------------------------------ */
+
+static void nats_disconnect(PodNatsModule *self, const gchar *reason);
+static gboolean nats_try_connect(PodNatsModule *self, GError **error);
+
+static gboolean
+nats_reconnect_timer_cb(gpointer user_data)
+{
+    PodNatsModule *self = POD_NATS_MODULE(user_data);
+    GError        *error = NULL;
+
+    self->timer_id = 0;
+
+    if (!self->running)
+        return G_SOURCE_REMOVE;
+
+    if (self->max_reconnects > 0 &&
+        self->reconnect_count >= self->max_reconnects)
+    {
+        emit_on_error(self, "nats: max reconnect attempts reached");
+        return G_SOURCE_REMOVE;
+    }
+
+    self->reconnect_count++;
+    g_message("nats: reconnect attempt %u", self->reconnect_count);
+
+    if (!nats_try_connect(self, &error))
+    {
+        g_warning("nats: reconnect failed: %s",
+                  error ? error->message : "unknown");
+        g_clear_error(&error);
+
+        /* Schedule another attempt */
+        if (self->running)
+        {
+            GSource *timer;
+
+            timer = g_timeout_source_new(self->reconnect_delay_ms);
+            g_source_set_callback(timer, nats_reconnect_timer_cb, self, NULL);
+            self->timer_id = g_source_attach(timer, self->main_context);
+            g_source_unref(timer);
+        }
+    }
+
+    return G_SOURCE_REMOVE;
+}
+
+static void
+nats_schedule_reconnect(PodNatsModule *self)
+{
+    GSource *timer;
+
+    if (!self->running || self->timer_id != 0)
+        return;
+
+    timer = g_timeout_source_new(self->reconnect_delay_ms);
+    g_source_set_callback(timer, nats_reconnect_timer_cb, self, NULL);
+    self->timer_id = g_source_attach(timer, self->main_context);
+    g_source_unref(timer);
+}
+
+static void
+nats_disconnect(PodNatsModule *self, const gchar *reason)
+{
+    gboolean was_connected;
+
+    was_connected = self->connected;
+    self->connected = FALSE;
+
+    if (self->read_source != NULL)
+    {
+        g_source_destroy(self->read_source);
+        g_source_unref(self->read_source);
+        self->read_source = NULL;
+    }
+
+    g_clear_object(&self->input);
+    /* output is owned by the connection, just NULL our pointer */
+    self->output = NULL;
+
+    if (self->connection != NULL)
+    {
+        GIOStream *stream = G_IO_STREAM(self->connection);
+        g_io_stream_close(stream, NULL, NULL);
+        g_clear_object(&self->connection);
+    }
+
+    /* Clear pending state */
+    g_clear_pointer(&self->pending_subject, g_free);
+    g_clear_pointer(&self->pending_sid, g_free);
+    g_clear_pointer(&self->pending_reply, g_free);
+    self->pending_len = 0;
+    self->reading_payload = FALSE;
+
+    if (was_connected)
+        emit_on_disconnect(self, reason);
+
+    if (self->running)
+        nats_schedule_reconnect(self);
+}
+
+/* ------------------------------------------------------------------ */
+/* Async read callback                                                 */
+/* ------------------------------------------------------------------ */
+
+static void nats_read_line_cb(GObject *source, GAsyncResult *res,
+                              gpointer user_data);
+static void nats_start_read(PodNatsModule *self);
+
+static void
+nats_process_line(PodNatsModule *self, const gchar *line)
+{
+    if (g_str_has_prefix(line, "MSG "))
+    {
+        gchar *subject = NULL;
+        gchar *sid     = NULL;
+        gchar *reply   = NULL;
+        gsize  plen    = 0;
+
+        if (nats_parse_msg_line(line, &subject, &sid, &reply, &plen))
+        {
+            g_free(self->pending_subject);
+            g_free(self->pending_sid);
+            g_free(self->pending_reply);
+
+            self->pending_subject = subject;
+            self->pending_sid     = sid;
+            self->pending_reply   = reply;
+            self->pending_len     = plen;
+            self->reading_payload = TRUE;
+        }
+        else
+        {
+            g_free(subject);
+            g_free(sid);
+            g_free(reply);
+            g_warning("nats: failed to parse MSG line: %s", line);
+        }
+    }
+    else if (g_strcmp0(line, "PING") == 0)
+    {
+        GError *error = NULL;
+
+        if (!nats_send(self, "PONG\r\n", 6, &error))
+        {
+            g_warning("nats: failed to send PONG: %s",
+                      error ? error->message : "unknown");
+            g_clear_error(&error);
+            nats_disconnect(self, "PONG send failed");
+        }
+    }
+    else if (g_strcmp0(line, "PONG") == 0)
+    {
+        /* Response to our PING, ignore */
+    }
+    else if (g_str_has_prefix(line, "+OK"))
+    {
+        /* Server ack, ignore (verbose mode would send these) */
+    }
+    else if (g_str_has_prefix(line, "-ERR"))
+    {
+        const gchar *err_msg;
+
+        err_msg = line + 4;
+        while (*err_msg == ' ' || *err_msg == '\'')
+            err_msg++;
+
+        /* Strip trailing quote */
+        {
+            gchar *clean = g_strdup(err_msg);
+            gsize  clen  = strlen(clean);
+
+            if (clen > 0 && clean[clen - 1] == '\'')
+                clean[clen - 1] = '\0';
+
+            emit_on_error(self, clean);
+            g_free(clean);
+        }
+    }
+    else if (g_str_has_prefix(line, "INFO "))
+    {
+        gchar *srv_id  = NULL;
+        gchar *version = NULL;
+        gchar *host    = NULL;
+        guint16 port   = 0;
+
+        nats_parse_info(line + 5, &srv_id, &version);
+
+        g_free(self->server_id);
+        self->server_id = g_strdup(srv_id);
+
+        nats_parse_url(self->url, &host, &port);
+
+        emit_on_connect(self, srv_id, version, host, port);
+
+        g_free(srv_id);
+        g_free(version);
+        g_free(host);
+    }
+}
+
+static void
+nats_process_payload(PodNatsModule *self, const gchar *payload)
+{
+    self->msgs_received++;
+    self->reading_payload = FALSE;
+
+    emit_on_message(self, self->pending_subject, payload,
+                    self->pending_reply, self->pending_sid);
+
+    g_clear_pointer(&self->pending_subject, g_free);
+    g_clear_pointer(&self->pending_sid, g_free);
+    g_clear_pointer(&self->pending_reply, g_free);
+    self->pending_len = 0;
+}
+
+static void
+nats_read_line_cb(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    PodNatsModule    *self = POD_NATS_MODULE(user_data);
+    GDataInputStream *dis  = G_DATA_INPUT_STREAM(source);
+    gchar            *line;
+    gsize             len;
+    GError           *error = NULL;
+
+    line = g_data_input_stream_read_line_finish(dis, res, &len, &error);
+
+    if (line == NULL)
+    {
+        if (error != NULL)
+        {
+            if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            {
+                g_warning("nats: read error: %s", error->message);
+                nats_disconnect(self, error->message);
+            }
+            g_error_free(error);
+        }
+        else
+        {
+            nats_disconnect(self, "connection closed by server");
+        }
+        return;
+    }
+
+    if (self->reading_payload)
+        nats_process_payload(self, line);
+    else
+        nats_process_line(self, line);
+
+    g_free(line);
+
+    /* Continue reading if still running */
+    if (self->running && self->connected)
+        nats_start_read(self);
+}
+
+static void
+nats_start_read(PodNatsModule *self)
+{
+    if (self->input == NULL || !self->running)
+        return;
+
+    g_data_input_stream_read_line_async(self->input,
+                                        G_PRIORITY_DEFAULT,
+                                        NULL,
+                                        nats_read_line_cb,
+                                        self);
+}
+
+/* ------------------------------------------------------------------ */
+/* Connection                                                          */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+nats_try_connect(PodNatsModule *self, GError **error)
+{
+    GSocketClient     *client;
+    GSocketConnection *conn;
+    GInputStream      *istream;
+    gchar             *host = NULL;
+    guint16            port = 4222;
+    gchar             *connect_cmd;
+    gsize              cmd_len;
+
+    nats_parse_url(self->url, &host, &port);
+
+    client = g_socket_client_new();
+    conn = g_socket_client_connect_to_host(client, host, port, NULL, error);
+    g_object_unref(client);
+
+    if (conn == NULL)
+    {
+        g_free(host);
+        return FALSE;
+    }
+
+    g_free(host);
+
+    self->connection = conn;
+
+    istream = g_io_stream_get_input_stream(G_IO_STREAM(conn));
+    self->input = g_data_input_stream_new(istream);
+    g_data_input_stream_set_newline_type(self->input,
+                                         G_DATA_STREAM_NEWLINE_TYPE_CR_LF);
+
+    self->output = g_io_stream_get_output_stream(G_IO_STREAM(conn));
+
+    self->connected = TRUE;
+    self->reconnect_count = 0;
+
+    /* Send CONNECT */
+    connect_cmd = nats_build_connect_cmd(self);
+    cmd_len = strlen(connect_cmd);
+
+    if (!nats_send(self, connect_cmd, cmd_len, error))
+    {
+        g_free(connect_cmd);
+        nats_disconnect(self, "CONNECT send failed");
+        return FALSE;
+    }
+    g_free(connect_cmd);
+
+    /* Re-subscribe any existing subscriptions */
+    {
+        GHashTableIter iter;
+        gpointer       key;
+        gpointer       value;
+
+        g_hash_table_iter_init(&iter, self->subscriptions);
+        while (g_hash_table_iter_next(&iter, &key, &value))
+        {
+            const gchar *sid_str = (const gchar *)key;
+            const gchar *subject = (const gchar *)value;
+            guint        sid_val = (guint)atoi(sid_str);
+            gchar       *sub_cmd;
+            GError      *sub_error = NULL;
+
+            sub_cmd = nats_build_sub_cmd(subject, NULL, sid_val);
+            if (!nats_send(self, sub_cmd, strlen(sub_cmd), &sub_error))
+            {
+                g_warning("nats: re-subscribe '%s' failed: %s",
+                          subject, sub_error ? sub_error->message : "unknown");
+                g_clear_error(&sub_error);
+            }
+            g_free(sub_cmd);
+        }
+    }
+
+    /* Start async reading */
+    nats_start_read(self);
+
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* PodEventSource interface                                            */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+pod_nats_module_start(PodEventSource  *source,
+                      GMainContext    *context,
+                      GError         **error)
+{
+    PodNatsModule *self = POD_NATS_MODULE(source);
+
+    if (self->running)
+        return TRUE;
+
+    if (context != NULL)
+        self->main_context = g_main_context_ref(context);
+    else
+        self->main_context = g_main_context_ref(g_main_context_default());
+
+    self->running = TRUE;
+
+    if (!nats_try_connect(self, error))
+    {
+        /* Connection failed; schedule reconnect rather than failing hard */
+        g_clear_error(error);
+        nats_schedule_reconnect(self);
+    }
+
+    g_message("nats: event source started (%s)", self->url);
+    return TRUE;
+}
+
+static void
+pod_nats_module_stop(PodEventSource *source)
+{
+    PodNatsModule *self = POD_NATS_MODULE(source);
+
+    if (!self->running)
+        return;
+
+    self->running = FALSE;
+
+    /* Cancel reconnect timer */
+    if (self->timer_id != 0)
+    {
+        GSource *s = g_main_context_find_source_by_id(self->main_context,
+                                                       self->timer_id);
+        if (s != NULL)
+            g_source_destroy(s);
+        self->timer_id = 0;
+    }
+
+    if (self->connected)
+        nats_disconnect(self, "stopped");
+
+    if (self->main_context != NULL)
+    {
+        g_main_context_unref(self->main_context);
+        self->main_context = NULL;
+    }
+
+    g_message("nats: event source stopped");
+}
+
+static PodEventKind
+pod_nats_module_get_event_kind(PodEventSource *source)
+{
+    (void)source;
+    return POD_EVENT_KIND_MESSAGE;
+}
+
+static const gchar * const *
+pod_nats_module_get_supported_events(PodEventSource *source)
+{
+    (void)source;
+    return (const gchar * const *)source_events;
+}
+
+static void
+pod_nats_module_event_source_init(PodEventSourceInterface *iface)
+{
+    iface->start                = pod_nats_module_start;
+    iface->stop                 = pod_nats_module_stop;
+    iface->get_event_kind       = pod_nats_module_get_event_kind;
+    iface->get_supported_events = pod_nats_module_get_supported_events;
+}
+
+/* ------------------------------------------------------------------ */
+/* Handler: publish                                                    */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+handle_publish(PodNatsModule *self,
+               GVariant      *params,
+               GVariant     **result)
+{
+    const gchar *subject  = NULL;
+    const gchar *data     = NULL;
+    const gchar *reply_to = NULL;
+    gchar       *cmd;
+    GError      *error = NULL;
+    gsize        data_len;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "subject",  "&s", &subject);
+        g_variant_lookup(params, "data",     "&s", &data);
+        g_variant_lookup(params, "reply_to", "&s", &reply_to);
+    }
+
+    if (subject == NULL || subject[0] == '\0')
+    {
+        g_warning("nats: publish requires 'subject' param");
+        return FALSE;
+    }
+    if (data == NULL)
+        data = "";
+
+    if (!self->connected)
+    {
+        g_warning("nats: publish: not connected");
+        return FALSE;
+    }
+
+    data_len = strlen(data);
+    cmd = nats_build_pub_cmd(subject, reply_to, data, data_len);
+
+    if (!nats_send(self, cmd, strlen(cmd), &error))
+    {
+        g_warning("nats: publish failed: %s",
+                  error ? error->message : "unknown");
+        g_clear_error(&error);
+        g_free(cmd);
+        return FALSE;
+    }
+
+    g_free(cmd);
+    self->msgs_sent++;
+
+    if (result != NULL)
+        *result = g_variant_new_parsed("{'success': <true>}");
+
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Handler: subscribe                                                  */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+handle_subscribe(PodNatsModule *self,
+                 GVariant      *params,
+                 GVariant     **result)
+{
+    const gchar *subject     = NULL;
+    const gchar *queue_group = NULL;
+    gchar       *cmd;
+    guint        sid;
+    gchar       *sid_str;
+    GError      *error = NULL;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "subject",     "&s", &subject);
+        g_variant_lookup(params, "queue_group", "&s", &queue_group);
+    }
+
+    if (subject == NULL || subject[0] == '\0')
+    {
+        g_warning("nats: subscribe requires 'subject' param");
+        return FALSE;
+    }
+
+    sid = self->next_sid++;
+    sid_str = g_strdup_printf("%u", sid);
+
+    /* Track the subscription */
+    g_hash_table_insert(self->subscriptions, sid_str, g_strdup(subject));
+
+    /* Send SUB if connected */
+    if (self->connected)
+    {
+        cmd = nats_build_sub_cmd(subject, queue_group, sid);
+        if (!nats_send(self, cmd, strlen(cmd), &error))
+        {
+            g_warning("nats: subscribe failed: %s",
+                      error ? error->message : "unknown");
+            g_clear_error(&error);
+            g_free(cmd);
+            return FALSE;
+        }
+        g_free(cmd);
+    }
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        g_variant_builder_add(&rb, "{sv}", "sid",
+                              g_variant_new_string(sid_str));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Handler: unsubscribe                                                */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+handle_unsubscribe(PodNatsModule *self,
+                   GVariant      *params,
+                   GVariant     **result)
+{
+    const gchar *sid_str  = NULL;
+    gint64       max_msgs = 0;
+    guint        sid_val;
+    gchar       *cmd;
+    GError      *error = NULL;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "sid",      "&s", &sid_str);
+        g_variant_lookup(params, "max_msgs", "x",  &max_msgs);
+    }
+
+    if (sid_str == NULL || sid_str[0] == '\0')
+    {
+        g_warning("nats: unsubscribe requires 'sid' param");
+        return FALSE;
+    }
+
+    sid_val = (guint)atoi(sid_str);
+
+    if (self->connected)
+    {
+        cmd = nats_build_unsub_cmd(sid_val, (gint)max_msgs);
+        if (!nats_send(self, cmd, strlen(cmd), &error))
+        {
+            g_warning("nats: unsubscribe failed: %s",
+                      error ? error->message : "unknown");
+            g_clear_error(&error);
+            g_free(cmd);
+            return FALSE;
+        }
+        g_free(cmd);
+    }
+
+    /* Only remove if no max_msgs (immediate unsub) */
+    if (max_msgs <= 0)
+        g_hash_table_remove(self->subscriptions, sid_str);
+
+    if (result != NULL)
+        *result = g_variant_new_parsed("{'success': <true>}");
+
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Handler: request (publish + wait for reply)                         */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+    PodNatsModule *self;
+    GMainLoop     *loop;
+    gchar         *response;
+    gchar         *response_subject;
+    gulong         handler_id;
+    gchar         *inbox;
+    guint          timeout_id;
+    gboolean       timed_out;
+} RequestContext;
+
+static void
+request_on_event(GObject     *source,
+                 const gchar *event_name,
+                 GVariant    *event_data,
+                 gpointer     user_data)
+{
+    RequestContext *ctx = (RequestContext *)user_data;
+    const gchar    *subject = NULL;
+    const gchar    *data    = NULL;
+
+    (void)source;
+
+    if (g_strcmp0(event_name, "on_message") != 0)
+        return;
+
+    if (event_data != NULL)
+    {
+        g_variant_lookup(event_data, "subject", "&s", &subject);
+        g_variant_lookup(event_data, "data",    "&s", &data);
+    }
+
+    if (subject != NULL && g_strcmp0(subject, ctx->inbox) == 0)
+    {
+        ctx->response = g_strdup(data ? data : "");
+        ctx->response_subject = g_strdup(subject);
+
+        if (g_main_loop_is_running(ctx->loop))
+            g_main_loop_quit(ctx->loop);
+    }
+}
+
+static gboolean
+request_timeout_cb(gpointer user_data)
+{
+    RequestContext *ctx = (RequestContext *)user_data;
+
+    ctx->timed_out = TRUE;
+    ctx->timeout_id = 0;
+
+    if (g_main_loop_is_running(ctx->loop))
+        g_main_loop_quit(ctx->loop);
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean
+handle_request(PodNatsModule *self,
+               GVariant      *params,
+               GVariant     **result)
+{
+    const gchar    *subject    = NULL;
+    const gchar    *data       = NULL;
+    gint64          timeout_ms = 5000;
+    gchar          *inbox;
+    gchar          *pub_cmd;
+    gchar          *sub_cmd;
+    gchar          *unsub_cmd;
+    guint           sid;
+    gchar          *sid_str;
+    GError         *error = NULL;
+    RequestContext  ctx;
+    GSource        *timeout_source;
+
+    if (params != NULL)
+    {
+        g_variant_lookup(params, "subject",    "&s", &subject);
+        g_variant_lookup(params, "data",       "&s", &data);
+        g_variant_lookup(params, "timeout_ms", "x",  &timeout_ms);
+    }
+
+    if (subject == NULL || subject[0] == '\0')
+    {
+        g_warning("nats: request requires 'subject' param");
+        return FALSE;
+    }
+    if (data == NULL)
+        data = "";
+    if (timeout_ms <= 0)
+        timeout_ms = 5000;
+
+    if (!self->connected)
+    {
+        g_warning("nats: request: not connected");
+        return FALSE;
+    }
+
+    /* Generate unique inbox subject */
+    inbox = g_strdup_printf("_INBOX.%u.%u",
+                            (guint)g_random_int(),
+                            (guint)g_random_int());
+
+    /* Subscribe to inbox */
+    sid = self->next_sid++;
+    sid_str = g_strdup_printf("%u", sid);
+    g_hash_table_insert(self->subscriptions, sid_str, g_strdup(inbox));
+
+    sub_cmd = nats_build_sub_cmd(inbox, NULL, sid);
+    if (!nats_send(self, sub_cmd, strlen(sub_cmd), &error))
+    {
+        g_warning("nats: request sub failed: %s",
+                  error ? error->message : "unknown");
+        g_clear_error(&error);
+        g_free(sub_cmd);
+        g_free(inbox);
+        return FALSE;
+    }
+    g_free(sub_cmd);
+
+    /* Auto-unsub after 1 message */
+    unsub_cmd = nats_build_unsub_cmd(sid, 1);
+    nats_send(self, unsub_cmd, strlen(unsub_cmd), NULL);
+    g_free(unsub_cmd);
+
+    /* Publish with reply-to = inbox */
+    pub_cmd = nats_build_pub_cmd(subject, inbox, data, strlen(data));
+    if (!nats_send(self, pub_cmd, strlen(pub_cmd), &error))
+    {
+        g_warning("nats: request pub failed: %s",
+                  error ? error->message : "unknown");
+        g_clear_error(&error);
+        g_free(pub_cmd);
+        g_free(inbox);
+        return FALSE;
+    }
+    g_free(pub_cmd);
+    self->msgs_sent++;
+
+    /* Wait for reply using a nested main loop */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.self  = self;
+    ctx.inbox = inbox;
+    ctx.loop  = g_main_loop_new(self->main_context, FALSE);
+
+    ctx.handler_id = g_signal_connect(self, "event-fired",
+                                      G_CALLBACK(request_on_event), &ctx);
+
+    timeout_source = g_timeout_source_new((guint)timeout_ms);
+    g_source_set_callback(timeout_source, request_timeout_cb, &ctx, NULL);
+    ctx.timeout_id = g_source_attach(timeout_source, self->main_context);
+    g_source_unref(timeout_source);
+
+    g_main_loop_run(ctx.loop);
+
+    g_signal_handler_disconnect(self, ctx.handler_id);
+
+    if (ctx.timeout_id != 0)
+    {
+        GSource *s = g_main_context_find_source_by_id(self->main_context,
+                                                       ctx.timeout_id);
+        if (s != NULL)
+            g_source_destroy(s);
+    }
+
+    g_main_loop_unref(ctx.loop);
+
+    /* Clean up inbox subscription */
+    g_hash_table_remove(self->subscriptions, sid_str);
+
+    if (ctx.timed_out)
+    {
+        g_free(inbox);
+        g_free(ctx.response);
+        g_free(ctx.response_subject);
+        g_warning("nats: request timed out");
+
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "success",
+                                  g_variant_new_boolean(FALSE));
+            *result = g_variant_builder_end(&rb);
+        }
+        return FALSE;
+    }
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        if (ctx.response != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response",
+                                  g_variant_new_string(ctx.response));
+        if (ctx.response_subject != NULL)
+            g_variant_builder_add(&rb, "{sv}", "response_subject",
+                                  g_variant_new_string(ctx.response_subject));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_free(inbox);
+    g_free(ctx.response);
+    g_free(ctx.response_subject);
+
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Handler: flush                                                      */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+handle_flush(PodNatsModule *self,
+             GVariant     **result)
+{
+    GError *error = NULL;
+
+    if (!self->connected || self->output == NULL)
+    {
+        g_warning("nats: flush: not connected");
+        return FALSE;
+    }
+
+    if (!g_output_stream_flush(self->output, NULL, &error))
+    {
+        g_warning("nats: flush failed: %s",
+                  error ? error->message : "unknown");
+        g_clear_error(&error);
+        return FALSE;
+    }
+
+    if (result != NULL)
+        *result = g_variant_new_parsed("{'success': <true>}");
+
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Handler: status                                                     */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+handle_status(PodNatsModule *self,
+              GVariant     **result)
+{
+    GVariantBuilder rb;
+
+    g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&rb, "{sv}", "connected",
+                          g_variant_new_boolean(self->connected));
+
+    if (self->server_id != NULL)
+        g_variant_builder_add(&rb, "{sv}", "server_id",
+                              g_variant_new_string(self->server_id));
+
+    g_variant_builder_add(&rb, "{sv}", "subscriptions",
+                          g_variant_new_int64(
+                              (gint64)g_hash_table_size(self->subscriptions)));
+    g_variant_builder_add(&rb, "{sv}", "messages_received",
+                          g_variant_new_int64((gint64)self->msgs_received));
+    g_variant_builder_add(&rb, "{sv}", "messages_sent",
+                          g_variant_new_int64((gint64)self->msgs_sent));
+
+    if (result != NULL)
+        *result = g_variant_builder_end(&rb);
+
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* PodEventHandler interface                                           */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+pod_nats_module_handle_event(PodEventHandler *handler,
+                             const gchar     *event_name,
+                             GVariant        *event_data,
+                             GVariant        *params,
+                             GVariant       **result)
+{
+    PodNatsModule *self = POD_NATS_MODULE(handler);
+
+    (void)event_data;
+
+    if (g_strcmp0(event_name, "publish") == 0)
+        return handle_publish(self, params, result);
+
+    if (g_strcmp0(event_name, "subscribe") == 0)
+        return handle_subscribe(self, params, result);
+
+    if (g_strcmp0(event_name, "unsubscribe") == 0)
+        return handle_unsubscribe(self, params, result);
+
+    if (g_strcmp0(event_name, "request") == 0)
+        return handle_request(self, params, result);
+
+    if (g_strcmp0(event_name, "flush") == 0)
+        return handle_flush(self, result);
+
+    if (g_strcmp0(event_name, "status") == 0)
+        return handle_status(self, result);
+
+    g_warning("nats: unknown handler '%s'", event_name);
+    return FALSE;
+}
+
+static const gchar * const *
+pod_nats_module_get_supported_handlers(PodEventHandler *handler)
+{
+    (void)handler;
+    return (const gchar * const *)handler_names;
+}
+
+/* ------------------------------------------------------------------ */
+/* Parameter introspection                                             */
+/* ------------------------------------------------------------------ */
+
+static const PodHandlerParamInfo *
+pod_nats_module_get_handler_params(PodEventHandler  *handler,
+                                   const gchar      *handler_name,
+                                   guint            *n_params)
+{
+    static const PodHandlerParamInfo publish_params[] = {
+        { "subject",  "string", "NATS subject to publish to",       TRUE  },
+        { "data",     "string", "Message payload (default empty)",  TRUE  },
+        { "reply_to", "string", "Reply-to subject (optional)",      FALSE }
+    };
+    static const PodHandlerParamInfo subscribe_params[] = {
+        { "subject",     "string", "NATS subject to subscribe to (supports wildcards)", TRUE  },
+        { "queue_group", "string", "Queue group name for load balancing (optional)",     FALSE }
+    };
+    static const PodHandlerParamInfo unsubscribe_params[] = {
+        { "sid",      "string",  "Subscription ID to unsubscribe",                   TRUE  },
+        { "max_msgs", "integer", "Auto-unsubscribe after N messages (0 = immediate)", FALSE }
+    };
+    static const PodHandlerParamInfo request_params[] = {
+        { "subject",    "string",  "NATS subject to send request to",             TRUE  },
+        { "data",       "string",  "Request payload (default empty)",             TRUE  },
+        { "timeout_ms", "integer", "Timeout in milliseconds (default 5000)",      FALSE }
+    };
+
+    (void)handler;
+
+    if (g_strcmp0(handler_name, "publish") == 0)
+    {
+        *n_params = G_N_ELEMENTS(publish_params);
+        return publish_params;
+    }
+    else if (g_strcmp0(handler_name, "subscribe") == 0)
+    {
+        *n_params = G_N_ELEMENTS(subscribe_params);
+        return subscribe_params;
+    }
+    else if (g_strcmp0(handler_name, "unsubscribe") == 0)
+    {
+        *n_params = G_N_ELEMENTS(unsubscribe_params);
+        return unsubscribe_params;
+    }
+    else if (g_strcmp0(handler_name, "request") == 0)
+    {
+        *n_params = G_N_ELEMENTS(request_params);
+        return request_params;
+    }
+    else if (g_strcmp0(handler_name, "flush") == 0 ||
+             g_strcmp0(handler_name, "status") == 0)
+    {
+        /* No params for flush/status */
+        *n_params = 0;
+        return NULL;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
+static void
+pod_nats_module_event_handler_init(PodEventHandlerInterface *iface)
+{
+    iface->handle_event           = pod_nats_module_handle_event;
+    iface->get_supported_handlers = pod_nats_module_get_supported_handlers;
+    iface->get_handler_params     = pod_nats_module_get_handler_params;
+}
+
+/* ------------------------------------------------------------------ */
+/* PodModule virtual methods                                           */
+/* ------------------------------------------------------------------ */
+
+static const gchar *
+pod_nats_module_get_name(PodModule *module)
+{
+    (void)module;
+    return "nats";
+}
+
+static const gchar *
+pod_nats_module_get_description(PodModule *module)
+{
+    (void)module;
+    return "NATS publish/subscribe event source and handler via TCP protocol";
+}
+
+static const gchar *
+pod_nats_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  nats:\n"
+        "    enabled: true\n"
+        "    url: \"nats://localhost:4222\"\n"
+        "    token: \"\"             # optional auth token\n"
+        "    user: \"\"              # optional username\n"
+        "    password: \"\"          # optional password\n"
+        "    reconnect_delay_ms: 2000\n"
+        "    max_reconnects: 60\n";
+}
+
+static const gchar *
+pod_nats_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  nats:\n"
+        "    enabled: true\n"
+        "    url: \"nats://localhost:4222\"  # NATS server URL\n"
+        "    token: \"\"                     # Auth token (optional)\n"
+        "    user: \"\"                      # Username (optional)\n"
+        "    password: \"\"                  # Password (optional)\n"
+        "    reconnect_delay_ms: 2000        # Delay between reconnect attempts\n"
+        "    max_reconnects: 60              # Max reconnect attempts (0 = unlimited)\n"
+        "\n"
+        "  Uses the NATS text protocol directly over TCP; no external\n"
+        "  library dependency. Supports auto-reconnect with subscription\n"
+        "  recovery.\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_message        Message received on subscribed subject\n"
+        "    Data: subject (string), data (string), reply_to (string, optional), sid (string)\n"
+        "\n"
+        "  on_connect         Connected to NATS server\n"
+        "    Data: server_id (string), version (string), host (string), port (int64)\n"
+        "\n"
+        "  on_disconnect      Disconnected from NATS server\n"
+        "    Data: reason (string)\n"
+        "\n"
+        "  on_error           NATS error occurred\n"
+        "    Data: error (string)\n"
+        "\n"
+        "HANDLERS\n"
+        "  publish            Publish message to subject\n"
+        "    Params: subject (string, required), data (string, required),\n"
+        "            reply_to (string, optional)\n"
+        "    Returns: {success}\n"
+        "\n"
+        "  subscribe          Subscribe to subject (supports wildcards)\n"
+        "    Params: subject (string, required), queue_group (string, optional)\n"
+        "    Returns: {success, sid}\n"
+        "\n"
+        "  unsubscribe        Unsubscribe from subject\n"
+        "    Params: sid (string, required), max_msgs (integer, optional)\n"
+        "    Returns: {success}\n"
+        "\n"
+        "  request            Request-reply pattern (publish + wait for reply)\n"
+        "    Params: subject (string, required), data (string, required),\n"
+        "            timeout_ms (integer, optional, default 5000)\n"
+        "    Returns: {success, response, response_subject}\n"
+        "\n"
+        "  flush              Flush pending data to server\n"
+        "    Returns: {success}\n"
+        "\n"
+        "  status             Get connection status\n"
+        "    Returns: {connected, server_id, subscriptions, messages_received,\n"
+        "              messages_sent}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Subscribe and log all messages\n"
+        "  pod n = nats->new();\n"
+        "  n->subscribe(\"subject: events.>\");\n"
+        "  n->on_message => log->write_info(\"{event->subject}: {event->data}\");\n"
+        "\n"
+        "  # Publish a message\n"
+        "  n->publish(\"subject: greet\", \"data: hello world\");\n"
+        "\n"
+        "  # Request-reply\n"
+        "  n->request(\"subject: api.time\", \"data: {}\", \"timeout_ms: 3000\");\n"
+        "\n"
+        "NOTES\n"
+        "  - Wildcard subjects: * matches single token, > matches one or more.\n"
+        "  - Queue groups distribute messages across subscribers.\n"
+        "  - Auto-reconnect with subscription recovery on disconnect.\n"
+        "  - PING/PONG keepalive handled automatically.\n";
+}
+
+static gboolean
+pod_nats_module_activate(PodModule *module)
+{
+    (void)module;
+    return TRUE;
+}
+
+static void
+pod_nats_module_deactivate(PodModule *module)
+{
+    PodNatsModule *self = POD_NATS_MODULE(module);
+
+    if (self->running)
+        pod_event_source_stop(POD_EVENT_SOURCE(self));
+}
+
+static void
+pod_nats_module_configure_impl(PodModule *module, gpointer config)
+{
+    (void)module;
+    (void)config;
+    /* Configuration is handled via properties */
+}
+
+/* ------------------------------------------------------------------ */
+/* GObject lifecycle                                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_nats_module_get_property(GObject    *object,
+                             guint       prop_id,
+                             GValue     *value,
+                             GParamSpec *pspec)
+{
+    PodNatsModule *self = POD_NATS_MODULE(object);
+
+    switch (prop_id)
+    {
+    case PROP_URL:
+        g_value_set_string(value, self->url);
+        break;
+    case PROP_TOKEN:
+        g_value_set_string(value, self->token);
+        break;
+    case PROP_USER:
+        g_value_set_string(value, self->user);
+        break;
+    case PROP_PASSWORD:
+        g_value_set_string(value, self->password);
+        break;
+    case PROP_RECONNECT_DELAY_MS:
+        g_value_set_uint(value, self->reconnect_delay_ms);
+        break;
+    case PROP_MAX_RECONNECTS:
+        g_value_set_uint(value, self->max_reconnects);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+        break;
+    }
+}
+
+static void
+pod_nats_module_set_property(GObject      *object,
+                             guint         prop_id,
+                             const GValue *value,
+                             GParamSpec   *pspec)
+{
+    PodNatsModule *self = POD_NATS_MODULE(object);
+
+    switch (prop_id)
+    {
+    case PROP_URL:
+        g_free(self->url);
+        self->url = g_value_dup_string(value);
+        break;
+    case PROP_TOKEN:
+        g_free(self->token);
+        self->token = g_value_dup_string(value);
+        break;
+    case PROP_USER:
+        g_free(self->user);
+        self->user = g_value_dup_string(value);
+        break;
+    case PROP_PASSWORD:
+        g_free(self->password);
+        self->password = g_value_dup_string(value);
+        break;
+    case PROP_RECONNECT_DELAY_MS:
+        self->reconnect_delay_ms = g_value_get_uint(value);
+        break;
+    case PROP_MAX_RECONNECTS:
+        self->max_reconnects = g_value_get_uint(value);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+        break;
+    }
+}
+
+static void
+pod_nats_module_dispose(GObject *object)
+{
+    PodNatsModule *self = POD_NATS_MODULE(object);
+
+    if (self->running)
+        pod_event_source_stop(POD_EVENT_SOURCE(self));
+
+    G_OBJECT_CLASS(pod_nats_module_parent_class)->dispose(object);
+}
+
+static void
+pod_nats_module_finalize(GObject *object)
+{
+    PodNatsModule *self = POD_NATS_MODULE(object);
+
+    g_free(self->url);
+    g_free(self->token);
+    g_free(self->user);
+    g_free(self->password);
+    g_free(self->server_id);
+
+    g_free(self->pending_subject);
+    g_free(self->pending_sid);
+    g_free(self->pending_reply);
+
+    if (self->subscriptions != NULL)
+        g_hash_table_unref(self->subscriptions);
+
+    if (self->main_context != NULL)
+        g_main_context_unref(self->main_context);
+
+    G_OBJECT_CLASS(pod_nats_module_parent_class)->finalize(object);
+}
+
+/* ------------------------------------------------------------------ */
+/* Class and instance init                                             */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_nats_module_class_init(PodNatsModuleClass *klass)
+{
+    GObjectClass   *obj_class = G_OBJECT_CLASS(klass);
+    PodModuleClass *mod_class = POD_MODULE_CLASS(klass);
+
+    obj_class->get_property = pod_nats_module_get_property;
+    obj_class->set_property = pod_nats_module_set_property;
+    obj_class->dispose      = pod_nats_module_dispose;
+    obj_class->finalize     = pod_nats_module_finalize;
+
+    mod_class->get_name           = pod_nats_module_get_name;
+    mod_class->get_description    = pod_nats_module_get_description;
+    mod_class->get_config_example = pod_nats_module_get_config_example;
+    mod_class->get_help           = pod_nats_module_get_help;
+    mod_class->activate           = pod_nats_module_activate;
+    mod_class->deactivate         = pod_nats_module_deactivate;
+    mod_class->configure          = pod_nats_module_configure_impl;
+
+    props[PROP_URL] =
+        g_param_spec_string("url", "URL",
+                            "NATS server URL (nats://host:port)",
+                            "nats://localhost:4222",
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_TOKEN] =
+        g_param_spec_string("token", "Token",
+                            "Optional auth token",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_USER] =
+        g_param_spec_string("user", "User",
+                            "Optional username",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_PASSWORD] =
+        g_param_spec_string("password", "Password",
+                            "Optional password",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_RECONNECT_DELAY_MS] =
+        g_param_spec_uint("reconnect-delay-ms", "Reconnect Delay (ms)",
+                          "Delay between reconnect attempts in milliseconds",
+                          0, G_MAXUINT, 2000,
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_MAX_RECONNECTS] =
+        g_param_spec_uint("max-reconnects", "Max Reconnects",
+                          "Maximum reconnect attempts (0 = unlimited)",
+                          0, G_MAXUINT, 60,
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    g_object_class_install_properties(obj_class, N_PROPS, props);
+}
+
+static void
+pod_nats_module_init(PodNatsModule *self)
+{
+    self->url               = g_strdup("nats://localhost:4222");
+    self->token             = NULL;
+    self->user              = NULL;
+    self->password          = NULL;
+    self->reconnect_delay_ms = 2000;
+    self->max_reconnects    = 60;
+    self->connection        = NULL;
+    self->input             = NULL;
+    self->output            = NULL;
+    self->read_source       = NULL;
+    self->main_context      = NULL;
+    self->subscriptions     = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                     g_free, g_free);
+    self->next_sid          = 1;
+    self->msgs_received     = 0;
+    self->msgs_sent         = 0;
+    self->connected         = FALSE;
+    self->running           = FALSE;
+    self->server_id         = NULL;
+    self->reconnect_count   = 0;
+    self->timer_id          = 0;
+    self->pending_subject   = NULL;
+    self->pending_sid       = NULL;
+    self->pending_reply     = NULL;
+    self->pending_len       = 0;
+    self->reading_payload   = FALSE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Public API                                                          */
+/* ------------------------------------------------------------------ */
+
+PodNatsModule *
+pod_nats_module_new(void)
+{
+    return g_object_new(POD_TYPE_NATS_MODULE, NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* Module entry point                                                  */
+/* ------------------------------------------------------------------ */
+
+G_MODULE_EXPORT GType
+pod_module_register(void)
+{
+    return POD_TYPE_NATS_MODULE;
+}

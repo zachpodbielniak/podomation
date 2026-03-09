@@ -13,7 +13,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/sources/cert_monitor/pod-cert-monitor-module.c"
+#include "../modules/cert_monitor/pod-cert-monitor-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */

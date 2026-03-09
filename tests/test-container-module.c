@@ -14,7 +14,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/combined/container/pod-container-module.c"
+#include "../modules/container/pod-container-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration                                           */
@@ -74,7 +74,7 @@ test_container_get_name(void)
 
 	m = pod_container_module_new();
 	name = pod_module_get_name(POD_MODULE(m));
-	g_assert_cmpstr(name, ==, "container_event");
+	g_assert_cmpstr(name, ==, "container");
 	g_object_unref(m);
 }
 

@@ -14,7 +14,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/handlers/rate_limiter/pod-rate-limiter-module.c"
+#include "../modules/rate_limiter/pod-rate-limiter-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration                                           */

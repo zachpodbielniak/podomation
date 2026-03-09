@@ -15,9 +15,9 @@
  * translation unit without requiring a separate Makefile rule.
  * Order matters: private header first, then source/handler, then module.
  */
-#include "../modules/combined/github/pod-github-source.c"
-#include "../modules/combined/github/pod-github-handler.c"
-#include "../modules/combined/github/pod-github-module.c"
+#include "../modules/github/pod-github-source.c"
+#include "../modules/github/pod-github-handler.c"
+#include "../modules/github/pod-github-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */
@@ -65,7 +65,7 @@ test_github_module_register(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_name returns "github_event"                               */
+/* Test: get_name returns "github"                               */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -76,7 +76,7 @@ test_github_module_get_name(void)
 
 	m = pod_github_module_new();
 	name = pod_module_get_name(POD_MODULE(m));
-	g_assert_cmpstr(name, ==, "github_event");
+	g_assert_cmpstr(name, ==, "github");
 
 	g_object_unref(m);
 }
@@ -295,7 +295,7 @@ test_github_module_handler_count(void)
 	while (handlers[count] != NULL)
 		count++;
 
-	g_assert_cmpuint(count, ==, 13);
+	g_assert_cmpuint(count, ==, 31);
 
 	g_object_unref(m);
 }

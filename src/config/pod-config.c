@@ -132,6 +132,9 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->email.imap_pass, g_free);
 	g_clear_pointer(&m->email.imap_mailbox, g_free);
 
+	/* network */
+	g_clear_pointer(&m->network.default_user_agent, g_free);
+
 	/* mqtt */
 	g_clear_pointer(&m->mq_mqtt.broker_uri, g_free);
 	g_clear_pointer(&m->mq_mqtt.client_id, g_free);
@@ -392,8 +395,10 @@ pod_config_set_defaults(PodConfig *self)
 	m->email.imap_poll_interval_ms = 30000;
 
 	/* network */
-	m->network.enabled         = TRUE;
-	m->network.timeout_seconds = 30;
+	m->network.enabled            = TRUE;
+	m->network.timeout_seconds    = 30;
+	m->network.default_user_agent = g_strdup("Podomation/1.0");
+	m->network.max_redirects      = 5;
 
 	/* mqtt (disabled by default) */
 	m->mq_mqtt.enabled           = FALSE;
@@ -1820,6 +1825,10 @@ pod_config_load_module_configs(PodConfig   *self,
 		pod_config_read_module_bool(mod, "enabled", &m->network.enabled);
 		pod_config_read_module_uint(mod, "timeout_seconds",
 		                            &m->network.timeout_seconds);
+		pod_config_read_module_string(mod, "default_user_agent",
+		                              &m->network.default_user_agent);
+		pod_config_read_module_uint(mod, "max_redirects",
+		                            &m->network.max_redirects);
 	}
 
 	/* mqtt */

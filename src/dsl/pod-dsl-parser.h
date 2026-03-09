@@ -93,7 +93,12 @@ typedef enum {
 	POD_DSL_STMT_CONDITIONAL,
 	POD_DSL_STMT_VAR_DECL,
 	POD_DSL_STMT_RETRY,
-	POD_DSL_STMT_PARALLEL
+	POD_DSL_STMT_PARALLEL,
+	POD_DSL_STMT_FOREACH,
+	POD_DSL_STMT_SWITCH,
+	POD_DSL_STMT_WAIT,
+	POD_DSL_STMT_INCLUDE,
+	POD_DSL_STMT_TRY
 } PodDslStmtKind;
 
 typedef struct _PodDslStatement PodDslStatement;
@@ -152,6 +157,85 @@ typedef struct _PodDslParallelBlock {
 } PodDslParallelBlock;
 
 /**
+ * PodDslForeachBlock:
+ * @iterator_name: the loop variable name (set per iteration)
+ * @source_name: the result variable to iterate over
+ * @source_property: the property to extract (e.g. "names")
+ * @separator: delimiter for splitting strings (default ",")
+ * @body_stmts: (element-type PodDslStatement): body statements
+ *
+ * A foreach block that iterates over a comma-separated list or array:
+ *   foreach item in result->property { ... }
+ */
+typedef struct _PodDslForeachBlock {
+	gchar     *iterator_name;
+	gchar     *source_name;
+	gchar     *source_property;
+	gchar     *separator;
+	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
+} PodDslForeachBlock;
+
+/**
+ * PodDslSwitchCase:
+ * @value: the case value to match against (NULL for default)
+ * @body_stmts: (element-type PodDslStatement): statements for this case
+ *
+ * A single case within a switch block.
+ */
+typedef struct _PodDslSwitchCase {
+	gchar     *value;       /* NULL for default case */
+	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
+} PodDslSwitchCase;
+
+/**
+ * PodDslSwitchBlock:
+ * @condition: the condition providing the value to switch on
+ * @cases: (element-type PodDslSwitchCase): array of case branches
+ *
+ * A switch block with multiple case branches and optional default:
+ *   switch result->property { case "val" { ... } default { ... } }
+ */
+typedef struct _PodDslSwitchBlock {
+	PodDslCondition *condition;     /* reuse: result_name->property_name */
+	GPtrArray       *cases;         /* GPtrArray of PodDslSwitchCase* */
+} PodDslSwitchBlock;
+
+/**
+ * PodDslWaitStmt:
+ * @duration: duration string (e.g. "5s", "100ms", "2m")
+ *
+ * A wait statement that pauses execution:
+ *   wait "5s";
+ */
+typedef struct _PodDslWaitStmt {
+	gchar *duration;
+} PodDslWaitStmt;
+
+/**
+ * PodDslIncludeStmt:
+ * @path: file path to include
+ *
+ * An include statement that loads another pod file:
+ *   include "path/to/workflow.pod";
+ */
+typedef struct _PodDslIncludeStmt {
+	gchar *path;
+} PodDslIncludeStmt;
+
+/**
+ * PodDslTryBlock:
+ * @body_stmts: (element-type PodDslStatement): statements to try
+ * @error_stmts: (element-type PodDslStatement): error handler statements
+ *
+ * A try/on_error block for inline error handling:
+ *   try { ... } on_error { ... }
+ */
+typedef struct _PodDslTryBlock {
+	GPtrArray *body_stmts;   /* GPtrArray of PodDslStatement* */
+	GPtrArray *error_stmts;  /* GPtrArray of PodDslStatement* */
+} PodDslTryBlock;
+
+/**
  * PodDslStatement:
  * @kind: discriminator indicating the statement type
  *
@@ -165,6 +249,11 @@ struct _PodDslStatement {
 		PodDslVarDecl       *var_decl;
 		PodDslRetryBlock    *retry_block;
 		PodDslParallelBlock *parallel_block;
+		PodDslForeachBlock  *foreach_block;
+		PodDslSwitchBlock   *switch_block;
+		PodDslWaitStmt      *wait_stmt;
+		PodDslIncludeStmt   *include_stmt;
+		PodDslTryBlock      *try_block;
 	};
 };
 
@@ -360,6 +449,18 @@ void pod_dsl_retry_block_free(PodDslRetryBlock *block);
  * Frees a parallel block including its body statements.
  */
 void pod_dsl_parallel_block_free(PodDslParallelBlock *block);
+
+void pod_dsl_foreach_block_free(PodDslForeachBlock *block);
+
+void pod_dsl_switch_case_free(PodDslSwitchCase *sc);
+
+void pod_dsl_switch_block_free(PodDslSwitchBlock *block);
+
+void pod_dsl_wait_stmt_free(PodDslWaitStmt *stmt);
+
+void pod_dsl_include_stmt_free(PodDslIncludeStmt *stmt);
+
+void pod_dsl_try_block_free(PodDslTryBlock *block);
 
 /**
  * pod_dsl_handler_ref_free:

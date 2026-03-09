@@ -1692,6 +1692,315 @@ dispatch_statements(PodEngine      *self,
             }
             break;
 
+        case POD_DSL_STMT_FOREACH:
+            {
+                PodDslForeachBlock *fe = stmt->foreach_block;
+                GVariant           *source_var;
+                const gchar        *list_str;
+                gchar             **parts;
+                guint               pi;
+
+                self->stats->conditionals_evaluated++;
+
+                /* Look up the source variable in scope */
+                source_var = g_hash_table_lookup(result_scope,
+                                                  fe->source_name);
+                if (source_var == NULL)
+                {
+                    g_debug("pod-engine: foreach source '%s' not in scope",
+                            fe->source_name);
+                    break;
+                }
+
+                /* Extract the property from a dict variant */
+                list_str = NULL;
+                if (g_variant_is_of_type(source_var,
+                                          G_VARIANT_TYPE("a{sv}")))
+                {
+                    GVariant *prop;
+                    prop = g_variant_lookup_value(source_var,
+                                                  fe->source_property,
+                                                  G_VARIANT_TYPE_STRING);
+                    if (prop != NULL)
+                    {
+                        list_str = g_variant_get_string(prop, NULL);
+                        /* prop is floating ref from lookup_value, keep it */
+                    }
+                }
+                else if (g_variant_is_of_type(source_var,
+                                               G_VARIANT_TYPE_STRING))
+                {
+                    list_str = g_variant_get_string(source_var, NULL);
+                }
+
+                if (list_str == NULL || *list_str == '\0')
+                    break;
+
+                /* Split the string by separator */
+                parts = g_strsplit(list_str, fe->separator, -1);
+
+                for (pi = 0; parts[pi] != NULL; pi++)
+                {
+                    gchar *trimmed = g_strstrip(parts[pi]);
+
+                    if (*trimmed == '\0')
+                        continue;
+
+                    /* Inject iterator variable and __foreach_index */
+                    g_hash_table_insert(result_scope,
+                                        g_strdup(fe->iterator_name),
+                                        g_variant_ref_sink(
+                                            g_variant_new_string(trimmed)));
+                    {
+                        gchar idx_str[16];
+                        g_snprintf(idx_str, sizeof(idx_str), "%u", pi);
+                        g_hash_table_insert(result_scope,
+                                            g_strdup("__foreach_index"),
+                                            g_variant_ref_sink(
+                                                g_variant_new_string(
+                                                    idx_str)));
+                    }
+
+                    if (!dispatch_statements(self, fe->body_stmts,
+                                              event_name, event_data,
+                                              firing_source, result_scope))
+                    {
+                        g_strfreev(parts);
+                        return FALSE;
+                    }
+                }
+
+                g_strfreev(parts);
+            }
+            break;
+
+        case POD_DSL_STMT_SWITCH:
+            {
+                PodDslSwitchBlock *sw = stmt->switch_block;
+                GVariant          *source_var;
+                const gchar       *actual_str = NULL;
+                guint              ci;
+                gboolean           matched = FALSE;
+
+                self->stats->conditionals_evaluated++;
+
+                /* Look up the source variable */
+                source_var = g_hash_table_lookup(result_scope,
+                    sw->condition->result_name);
+                if (source_var == NULL)
+                {
+                    g_debug("pod-engine: switch source '%s' not in scope",
+                            sw->condition->result_name);
+                    break;
+                }
+
+                /* Extract property value as string */
+                if (g_variant_is_of_type(source_var,
+                                          G_VARIANT_TYPE("a{sv}")))
+                {
+                    GVariant *prop;
+                    prop = g_variant_lookup_value(source_var,
+                        sw->condition->property_name,
+                        G_VARIANT_TYPE_STRING);
+                    if (prop != NULL)
+                        actual_str = g_variant_get_string(prop, NULL);
+                }
+                else if (g_variant_is_of_type(source_var,
+                                               G_VARIANT_TYPE_STRING))
+                {
+                    actual_str = g_variant_get_string(source_var, NULL);
+                }
+
+                if (actual_str == NULL)
+                    break;
+
+                /* Find matching case */
+                for (ci = 0; ci < sw->cases->len; ci++)
+                {
+                    PodDslSwitchCase *sc;
+
+                    sc = g_ptr_array_index(sw->cases, ci);
+                    if (sc->value != NULL &&
+                        g_strcmp0(actual_str, sc->value) == 0)
+                    {
+                        matched = TRUE;
+                        if (!dispatch_statements(self, sc->body_stmts,
+                                                  event_name, event_data,
+                                                  firing_source,
+                                                  result_scope))
+                        {
+                            return FALSE;
+                        }
+                        break;
+                    }
+                }
+
+                /* Fall through to default if no case matched */
+                if (!matched)
+                {
+                    for (ci = 0; ci < sw->cases->len; ci++)
+                    {
+                        PodDslSwitchCase *sc;
+
+                        sc = g_ptr_array_index(sw->cases, ci);
+                        if (sc->value == NULL)
+                        {
+                            if (!dispatch_statements(self, sc->body_stmts,
+                                                      event_name, event_data,
+                                                      firing_source,
+                                                      result_scope))
+                            {
+                                return FALSE;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            break;
+
+        case POD_DSL_STMT_WAIT:
+            {
+                PodDslWaitStmt *ws = stmt->wait_stmt;
+                const gchar    *d = ws->duration;
+                gdouble         val;
+                gulong          sleep_us = 0;
+                gchar          *end = NULL;
+
+                /*
+                 * Parse duration string: "5s", "100ms", "2m", "500us"
+                 * Supported suffixes: ms, us, s, m, h
+                 * Default (no suffix): milliseconds
+                 */
+                val = g_ascii_strtod(d, &end);
+                if (end == d)
+                {
+                    g_warning("pod-engine: invalid wait duration '%s'", d);
+                    break;
+                }
+
+                if (end == NULL || *end == '\0' ||
+                    g_strcmp0(end, "ms") == 0)
+                {
+                    sleep_us = (gulong)(val * 1000.0);
+                }
+                else if (g_strcmp0(end, "us") == 0)
+                {
+                    sleep_us = (gulong)val;
+                }
+                else if (g_strcmp0(end, "s") == 0)
+                {
+                    sleep_us = (gulong)(val * 1000000.0);
+                }
+                else if (g_strcmp0(end, "m") == 0)
+                {
+                    sleep_us = (gulong)(val * 60000000.0);
+                }
+                else if (g_strcmp0(end, "h") == 0)
+                {
+                    sleep_us = (gulong)(val * 3600000000.0);
+                }
+                else
+                {
+                    g_warning("pod-engine: unknown duration suffix '%s'",
+                              end);
+                    break;
+                }
+
+                if (sleep_us > 0)
+                    g_usleep(sleep_us);
+            }
+            break;
+
+        case POD_DSL_STMT_INCLUDE:
+            {
+                PodDslIncludeStmt *inc = stmt->include_stmt;
+                gchar             *contents = NULL;
+                gsize              length = 0;
+                GError            *inc_error = NULL;
+
+                if (!g_file_get_contents(inc->path, &contents,
+                                          &length, &inc_error))
+                {
+                    g_warning("pod-engine: include '%s' failed: %s",
+                              inc->path, inc_error->message);
+                    g_error_free(inc_error);
+                    break;
+                }
+
+                /* Parse the included file */
+                {
+                    PodDslParser  *inc_parser;
+                    PodDslProgram *inc_prog;
+
+                    inc_parser = pod_dsl_parser_new();
+                    inc_prog = pod_dsl_parser_parse(inc_parser, contents,
+                                                     &inc_error);
+                    g_object_unref(inc_parser);
+                    g_free(contents);
+
+                    if (inc_prog == NULL)
+                    {
+                        g_warning("pod-engine: include '%s' parse error: %s",
+                                  inc->path, inc_error->message);
+                        g_error_free(inc_error);
+                        break;
+                    }
+
+                    /* Execute the included program's statements */
+                    if (inc_prog->statements != NULL &&
+                        inc_prog->statements->len > 0)
+                    {
+                        gboolean ok;
+                        ok = dispatch_statements(self,
+                                                  inc_prog->statements,
+                                                  event_name, event_data,
+                                                  firing_source,
+                                                  result_scope);
+                        pod_dsl_program_free(inc_prog);
+                        if (!ok)
+                            return FALSE;
+                    }
+                    else
+                    {
+                        pod_dsl_program_free(inc_prog);
+                    }
+                }
+            }
+            break;
+
+        case POD_DSL_STMT_TRY:
+            {
+                PodDslTryBlock *tb = stmt->try_block;
+                gboolean        body_ok;
+
+                body_ok = dispatch_statements(self, tb->body_stmts,
+                                               event_name, event_data,
+                                               firing_source,
+                                               result_scope);
+                if (!body_ok)
+                {
+                    /* Inject {error} variable for the error handler */
+                    g_hash_table_insert(result_scope,
+                                        g_strdup("error"),
+                                        g_variant_ref_sink(
+                                            g_variant_new_string(
+                                                "handler failed")));
+
+                    /* Execute error handler statements */
+                    if (!dispatch_statements(self, tb->error_stmts,
+                                              event_name, event_data,
+                                              firing_source,
+                                              result_scope))
+                    {
+                        return FALSE;
+                    }
+                    /* try/on_error does NOT propagate the original error
+                     * — the on_error block handled it. Continue. */
+                }
+            }
+            break;
+
         case POD_DSL_STMT_PARALLEL:
             {
                 PodDslParallelBlock *par = stmt->parallel_block;
@@ -2373,6 +2682,31 @@ pod_engine_dispose(GObject *object)
                 pod_dsl_parallel_block_free(stmt->parallel_block);
                 g_free(stmt);
             }
+            else if (stmt->kind == POD_DSL_STMT_FOREACH)
+            {
+                pod_dsl_foreach_block_free(stmt->foreach_block);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_SWITCH)
+            {
+                pod_dsl_switch_block_free(stmt->switch_block);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_WAIT)
+            {
+                pod_dsl_wait_stmt_free(stmt->wait_stmt);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_INCLUDE)
+            {
+                pod_dsl_include_stmt_free(stmt->include_stmt);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_TRY)
+            {
+                pod_dsl_try_block_free(stmt->try_block);
+                g_free(stmt);
+            }
             else
             {
                 g_free(stmt);
@@ -2960,6 +3294,60 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                 }
             }
         }
+        else if (stmt->kind == POD_DSL_STMT_FOREACH)
+        {
+            PodDslForeachBlock *fe = stmt->foreach_block;
+
+            if (fe->body_stmts != NULL)
+            {
+                if (!pod_engine_create_bindings_from_stmts(
+                        self, fe->body_stmts, error))
+                {
+                    return FALSE;
+                }
+            }
+        }
+        else if (stmt->kind == POD_DSL_STMT_SWITCH)
+        {
+            PodDslSwitchBlock *sw = stmt->switch_block;
+            guint              ci;
+
+            for (ci = 0; ci < sw->cases->len; ci++)
+            {
+                PodDslSwitchCase *sc;
+
+                sc = g_ptr_array_index(sw->cases, ci);
+                if (sc->body_stmts != NULL)
+                {
+                    if (!pod_engine_create_bindings_from_stmts(
+                            self, sc->body_stmts, error))
+                    {
+                        return FALSE;
+                    }
+                }
+            }
+        }
+        else if (stmt->kind == POD_DSL_STMT_TRY)
+        {
+            PodDslTryBlock *tb = stmt->try_block;
+
+            if (tb->body_stmts != NULL)
+            {
+                if (!pod_engine_create_bindings_from_stmts(
+                        self, tb->body_stmts, error))
+                {
+                    return FALSE;
+                }
+            }
+            if (tb->error_stmts != NULL)
+            {
+                if (!pod_engine_create_bindings_from_stmts(
+                        self, tb->error_stmts, error))
+                {
+                    return FALSE;
+                }
+            }
+        }
     }
 
     return TRUE;
@@ -3349,7 +3737,12 @@ pod_engine_parse_dsl(PodEngine   *self,
             if (stmt->kind == POD_DSL_STMT_CONDITIONAL ||
                 stmt->kind == POD_DSL_STMT_VAR_DECL ||
                 stmt->kind == POD_DSL_STMT_RETRY ||
-                stmt->kind == POD_DSL_STMT_PARALLEL)
+                stmt->kind == POD_DSL_STMT_PARALLEL ||
+                stmt->kind == POD_DSL_STMT_FOREACH ||
+                stmt->kind == POD_DSL_STMT_SWITCH ||
+                stmt->kind == POD_DSL_STMT_WAIT ||
+                stmt->kind == POD_DSL_STMT_INCLUDE ||
+                stmt->kind == POD_DSL_STMT_TRY)
             {
                 needs_stmt_dispatch = TRUE;
                 break;
@@ -3813,6 +4206,16 @@ pod_engine_reload_config(PodEngine  *self,
                     pod_dsl_retry_block_free(stmt->retry_block);
                 else if (stmt->kind == POD_DSL_STMT_PARALLEL)
                     pod_dsl_parallel_block_free(stmt->parallel_block);
+                else if (stmt->kind == POD_DSL_STMT_FOREACH)
+                    pod_dsl_foreach_block_free(stmt->foreach_block);
+                else if (stmt->kind == POD_DSL_STMT_SWITCH)
+                    pod_dsl_switch_block_free(stmt->switch_block);
+                else if (stmt->kind == POD_DSL_STMT_WAIT)
+                    pod_dsl_wait_stmt_free(stmt->wait_stmt);
+                else if (stmt->kind == POD_DSL_STMT_INCLUDE)
+                    pod_dsl_include_stmt_free(stmt->include_stmt);
+                else if (stmt->kind == POD_DSL_STMT_TRY)
+                    pod_dsl_try_block_free(stmt->try_block);
                 g_free(stmt);
             }
             g_ptr_array_unref(self->program_stmts);

@@ -14,9 +14,9 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/combined/socket/pod-socket-module.c"
-#include "../modules/combined/socket/pod-socket-source.c"
-#include "../modules/combined/socket/pod-socket-handler.c"
+#include "../modules/socket/pod-socket-module.c"
+#include "../modules/socket/pod-socket-source.c"
+#include "../modules/socket/pod-socket-handler.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration                                           */
@@ -65,7 +65,7 @@ test_socket_instance_type(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_name returns "socket_event"                               */
+/* Test: get_name returns "socket"                               */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -76,7 +76,7 @@ test_socket_get_name(void)
 
 	m = pod_socket_module_new("0.0.0.0", 0);
 	name = pod_module_get_name(POD_MODULE(m));
-	g_assert_cmpstr(name, ==, "socket_event");
+	g_assert_cmpstr(name, ==, "socket");
 	g_object_unref(m);
 }
 

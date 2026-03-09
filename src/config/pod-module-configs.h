@@ -145,12 +145,16 @@ typedef struct _PodEmailConfig {
  * PodNetworkConfig:
  * @enabled: whether the network module is loaded
  * @timeout_seconds: default request timeout
+ * @default_user_agent: default User-Agent header
+ * @max_redirects: maximum number of redirects to follow
  *
  * Configuration for the network (HTTP client) handler module.
  */
 typedef struct _PodNetworkConfig {
-	gboolean enabled;
-	guint    timeout_seconds;
+	gboolean  enabled;
+	guint     timeout_seconds;
+	gchar    *default_user_agent;
+	guint     max_redirects;
 } PodNetworkConfig;
 
 /**

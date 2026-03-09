@@ -334,6 +334,54 @@ lexer_read_identifier(PodDslLexer *self)
                                   start_line, start_column);
     }
 
+    if (g_strcmp0(text, "foreach") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_FOREACH, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "in") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_IN, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "switch") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_SWITCH, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "case") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_CASE, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "default") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_DEFAULT, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "wait") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_WAIT, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "try") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_TRY, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "on_error") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_ON_ERROR, text,
+                                  start_line, start_column);
+    }
+
     return pod_token_new_take(POD_TOKEN_IDENTIFIER, text,
                               start_line, start_column);
 }

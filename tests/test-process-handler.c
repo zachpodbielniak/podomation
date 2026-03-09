@@ -14,9 +14,9 @@
  * Include the module sources directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/combined/process/pod-process-source.c"
-#include "../modules/combined/process/pod-process-handler.c"
-#include "../modules/combined/process/pod-process-module.c"
+#include "../modules/process/pod-process-source.c"
+#include "../modules/process/pod-process-handler.c"
+#include "../modules/process/pod-process-module.c"
 
 /* ------------------------------------------------------------------ */
 /* build_argv_from_params: tuple with single command                   */

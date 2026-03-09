@@ -13,7 +13,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/sources/exec_pipe/pod-exec-pipe-module.c"
+#include "../modules/exec_pipe/pod-exec-pipe-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */

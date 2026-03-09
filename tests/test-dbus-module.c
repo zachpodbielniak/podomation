@@ -13,7 +13,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/sources/dbus/pod-dbus-module.c"
+#include "../modules/dbus/pod-dbus-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */
@@ -89,7 +89,7 @@ test_dbus_module_new_null_args(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_name returns "dbus_event"                                 */
+/* Test: get_name returns "dbus"                                 */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -100,7 +100,7 @@ test_dbus_module_get_name(void)
 
 	m = pod_dbus_module_new("org.example", "/", "org.example.Iface");
 	name = pod_module_get_name(POD_MODULE(m));
-	g_assert_cmpstr(name, ==, "dbus_event");
+	g_assert_cmpstr(name, ==, "dbus");
 
 	g_object_unref(m);
 }

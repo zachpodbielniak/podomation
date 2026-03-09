@@ -13,7 +13,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/sources/journal/pod-journal-module.c"
+#include "../modules/journal/pod-journal-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */
@@ -87,7 +87,7 @@ test_journal_module_new_null_match(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_name returns "journal_event"                              */
+/* Test: get_name returns "journal"                              */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -98,7 +98,7 @@ test_journal_module_get_name(void)
 
 	m = pod_journal_module_new("UNIT=test.service");
 	name = pod_module_get_name(POD_MODULE(m));
-	g_assert_cmpstr(name, ==, "journal_event");
+	g_assert_cmpstr(name, ==, "journal");
 
 	g_object_unref(m);
 }

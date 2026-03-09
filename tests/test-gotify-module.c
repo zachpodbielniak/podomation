@@ -12,9 +12,9 @@
  * Include module sources directly so we can test without separate
  * Makefile rules — single translation unit approach.
  */
-#include "../modules/combined/gotify/pod-gotify-module.c"
-#include "../modules/combined/gotify/pod-gotify-source.c"
-#include "../modules/combined/gotify/pod-gotify-handler.c"
+#include "../modules/gotify/pod-gotify-module.c"
+#include "../modules/gotify/pod-gotify-source.c"
+#include "../modules/gotify/pod-gotify-handler.c"
 
 /* ================================================================== */
 /* GType registration tests                                           */

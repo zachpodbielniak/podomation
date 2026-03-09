@@ -14,7 +14,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/handlers/regex/pod-regex-module.c"
+#include "../modules/regex/pod-regex-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */

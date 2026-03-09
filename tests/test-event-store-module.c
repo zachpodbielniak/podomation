@@ -15,7 +15,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/combined/event-store/pod-event-store-module.c"
+#include "../modules/event-store/pod-event-store-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Helpers: temp file management                                       */

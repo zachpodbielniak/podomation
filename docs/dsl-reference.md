@@ -24,6 +24,7 @@ The engine parses this DSL at startup, resolves module references against loaded
 program       = { statement } EOF
 statement     = pod_decl | res_binding | binding | conditional | var_decl
                 | include_stmt | retry_stmt | parallel_stmt
+                | foreach_stmt | switch_stmt | wait_stmt | try_stmt
 include_stmt  = "include" STRING ";"
 pod_decl      = "pod" IDENTIFIER "=" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
 var_decl      = [ "global" ] "var" IDENTIFIER "=" STRING ";"
@@ -33,6 +34,13 @@ binding       = IDENTIFIER "->" EVENT_NAME [ where_clause ] "=>" handler_ref [ c
 retry_stmt    = IDENTIFIER "->" EVENT_NAME "=>" "retry" "(" NUMBER [ "," "backoff" ":" STRING ] ")"
                 "{" { statement } "}" [ "on_failure" "=>" handler_ref ";" ]
 parallel_stmt = IDENTIFIER "->" EVENT_NAME "=>" "parallel" "{" { statement } "}" ";"
+foreach_stmt  = "foreach" IDENTIFIER "in" IDENTIFIER "->" IDENTIFIER
+                [ "," "separator" ":" STRING ] "{" { statement } "}" ";"
+switch_stmt   = "switch" IDENTIFIER "->" IDENTIFIER "{" { case_clause } [ default_clause ] "}" ";"
+case_clause   = "case" STRING "{" { statement } "}"
+default_clause = "default" "{" { statement } "}"
+wait_stmt     = "wait" STRING ";"
+try_stmt      = "try" "{" { statement } "}" "on_error" "{" { statement } "}" ";"
 handler_ref   = MODULE_NAME "->" FUNC_NAME "(" arg_list ")"
 where_clause  = "where" IDENTIFIER "->" IDENTIFIER compare_op value
 circuit_breaker = "circuit_breaker" "(" "threshold" ":" NUMBER "," "reset" ":" STRING ")"
@@ -65,6 +73,10 @@ FUNC_NAME     = IDENTIFIER
 | Include | `include "path";` | `include "common.pod";` |
 | Conditional | `if result->prop op value { ... }` | `if r->status_code == "200" { ... }` |
 | Conditional with else | `if result->prop op value { ... } else { ... }` | see Conditionals section |
+| Foreach loop | `foreach item in source->prop { ... };` | see Foreach section |
+| Switch/case | `switch source->prop { case "val" { ... } };` | see Switch section |
+| Wait | `wait "duration";` | `wait "5s";` |
+| Try/on_error | `try { ... } on_error { ... };` | see Try/On_Error section |
 | Comment | `# text` | `# This is a comment` |
 | Arguments | comma-separated, inside `()` | `(1000, "hello", /path/to/file)` |
 
@@ -720,9 +732,230 @@ fetcher->on_tick => retry(3, backoff: "exponential") {
 } on_failure => log->write_error("gave up: {error}");
 ```
 
-## Parallel Block
+## Foreach Loop
 
-A parallel block executes multiple statements concurrently using GLib thread pools.
+The `foreach` construct iterates over items in a result property, executing the
+body once per item. The iteration variable is available inside the body via
+`{varname}` interpolation.
+
+```
+foreach <var> in <result>-><property> {
+    <statements>;
+};
+```
+
+- `<var>` is an identifier bound to the current item for each iteration
+- `<result>` must reference a previously captured `res` variable
+- `<property>` is the property name containing the iterable value
+- The body can contain any valid statements (bindings, conditionals, nested loops)
+- An optional separator can be specified: `foreach item in src->list, separator: "," { ... };`
+
+### Separator
+
+By default, items are split by newlines. Use the `separator` option to split on
+a different delimiter:
+
+```
+foreach item in data->csv_line, separator: "," {
+    t->on_tick => print->string_line("field: {item}");
+};
+```
+
+### Examples
+
+**Iterate over API response items:**
+```
+pod t = timer->new(10000);
+res items := t->on_tick => network->http_get("https://api.example.com/items");
+
+foreach item in items->body {
+    t->on_tick => print->string_line("Processing: {item}");
+};
+```
+
+**Nested foreach with switch:**
+```
+foreach host in config->hosts {
+    res r := monitor->on_tick => network->http_get("{host}/health");
+    switch r->status_code {
+        case "200" {
+            monitor->on_tick => log->write_info("{host} OK");
+        }
+        default {
+            monitor->on_tick => log->write_warning("{host} down: {r->status_code}");
+        }
+    };
+};
+```
+
+## Switch/Case
+
+The `switch` construct routes execution based on the value of a result property,
+similar to `switch` in C. Each `case` compares the value (string equality) and
+executes its body on match. An optional `default` block handles unmatched values.
+
+```
+switch <result>-><property> {
+    case "<value>" {
+        <statements>;
+    }
+    case "<value>" {
+        <statements>;
+    }
+    default {
+        <statements>;
+    }
+};
+```
+
+- Case values are string literals (double-quoted)
+- Cases are evaluated top-to-bottom; the first match executes (no fall-through)
+- The `default` block is optional and must appear last
+- The body of each case can contain any valid statements
+
+### Examples
+
+**Route by status code:**
+```
+pod checker = timer->new(30000);
+res r := checker->on_tick => network->http_get("https://example.com/health");
+
+switch r->status_code {
+    case "200" {
+        checker->on_tick => log->write_info("healthy");
+    }
+    case "503" {
+        checker->on_tick => log->write_warning("service unavailable");
+    }
+    default {
+        checker->on_tick => log->write_error("unexpected: {r->status_code}");
+    }
+};
+```
+
+**Switch inside foreach:**
+```
+foreach event in queue->events {
+    switch event->type {
+        case "urgent" {
+            t->on_tick => print->string_line("URGENT: {event}");
+        }
+        case "normal" {
+            wait "500ms";
+            t->on_tick => print->string_line("Normal: {event}");
+        }
+        default {
+            t->on_tick => log->write_debug("Skipping: {event}");
+        }
+    };
+};
+```
+
+## Wait Statement
+
+The `wait` statement pauses execution for a specified duration. It is useful for
+rate limiting, cooldown periods, or sequencing operations with deliberate delays.
+
+```
+wait "<duration>";
+```
+
+Duration strings support the following suffixes:
+
+| Suffix | Unit | Example |
+|--------|------|---------|
+| `ms` | Milliseconds | `"500ms"` |
+| `s` | Seconds | `"5s"` |
+| `m` | Minutes | `"2m"` |
+| `h` | Hours | `"1h"` |
+| (none) | Milliseconds (default) | `"1000"` |
+
+### Examples
+
+```
+# Wait 2 seconds between phases
+wait "2s";
+
+# Rate limit API calls
+foreach item in batch->items {
+    t->on_tick => network->http_post("https://api.example.com/process");
+    wait "100ms";
+};
+
+# Cooldown after error
+try {
+    t->on_tick => network->http_get("https://flaky.example.com/data");
+} on_error {
+    wait "5s";
+    t->on_tick => log->write_warning("retrying after cooldown...");
+};
+```
+
+## Try/On_Error Block
+
+The `try/on_error` construct provides error handling for risky operations. If any
+statement in the `try` body fails, execution jumps to the `on_error` body. The
+`{error}` variable is available in the error handler containing the failure message.
+
+```
+try {
+    <statements>;
+} on_error {
+    <statements>;
+};
+```
+
+- The `try` body can contain any valid statements
+- If all statements succeed, the `on_error` body is skipped
+- If any statement fails, remaining `try` statements are skipped and `on_error` runs
+- `{error}` is interpolated with the failure message in the error handler
+- `try/on_error` blocks can be nested
+
+### Examples
+
+**Basic error handling:**
+```
+pod fetcher = timer->new(60000);
+try {
+    res data := fetcher->on_tick => network->http_get("https://api.example.com/data");
+    fetcher->on_tick => log->write_info("got: {data->message_body}");
+} on_error {
+    fetcher->on_tick => log->write_warning("fetch failed: {error}");
+};
+```
+
+**Nested try blocks:**
+```
+try {
+    res primary := t->on_tick => network->http_get("https://primary.example.com");
+    try {
+        res backup := t->on_tick => network->http_get("https://backup.example.com");
+    } on_error {
+        t->on_tick => log->write_info("backup unreachable (non-critical)");
+    };
+} on_error {
+    t->on_tick => log->write_error("primary down: {error}");
+};
+```
+
+**Try with foreach and wait (resilient batch processing):**
+```
+foreach item in batch->items {
+    try {
+        t->on_tick => network->http_post("https://api.example.com/process");
+        wait "100ms";
+    } on_error {
+        t->on_tick => log->write_warning("failed to process {item}: {error}");
+    };
+};
+```
+
+## Parallel Block (Fork/Join)
+
+A parallel block declares multiple branches that logically "fork" from the
+current execution point. All branches execute, their results merge back into the
+parent scope, and execution continues after the block — this is the implicit
+"join" point.
 
 ```
 <pod>-><event> => parallel {
@@ -731,9 +964,117 @@ A parallel block executes multiple statements concurrently using GLib thread poo
 };
 ```
 
-- All statements inside the block run in parallel
-- Results from all branches are merged (last-write-wins for same result name)
+- Each statement inside the block is a separate branch
+- Each branch gets a **cloned copy** of the result scope for isolation
+- After all branches complete, results merge back (last-write-wins for same result name)
 - The handler timeout applies to the entire parallel block
+- Statements after the parallel block can reference any results captured inside it
+
+### Fork/Join Pattern
+
+The parallel block is the DSL's fork/join primitive. The "fork" is entering the
+block (each statement becomes a branch), and the "join" is the implicit
+synchronization point at the closing `};` — execution only continues after all
+branches have completed.
+
+```
+pod aggregator = timer->new(30000);
+
+# FORK: three branches execute
+aggregator->on_tick => parallel {
+    res api1 := network->http_get("https://api1.example.com/status");
+    res api2 := network->http_get("https://api2.example.com/status");
+    res api3 := network->http_get("https://api3.example.com/status");
+};
+
+# JOIN: all three results are available here
+aggregator->on_tick => log->write_info("results: {api1->status_code} {api2->status_code} {api3->status_code}");
+```
+
+### Combining with Other Constructs
+
+Parallel blocks compose with all other DSL constructs:
+
+```
+pod monitor = timer->new(60000);
+
+# Fork with retry inside each branch
+monitor->on_tick => parallel {
+    monitor->on_tick => retry(3, backoff: "exponential") {
+        res primary := network->http_get("https://primary.example.com/health");
+    };
+    monitor->on_tick => retry(3, backoff: "exponential") {
+        res secondary := network->http_get("https://secondary.example.com/health");
+    };
+};
+
+# Join point — branch on merged results
+if primary->status_code != "200" {
+    monitor->on_tick => log->write_error("primary down: {primary->status_code}");
+}
+```
+
+### Current Limitations
+
+**Sequential execution.** The current engine implementation executes parallel
+branches sequentially (one after another), not concurrently. The infrastructure
+for true GLib thread pool dispatch exists in the code (atomic counter, nested
+GMainLoop) but is not yet wired up. This means:
+
+- The parallel block is **semantically correct** as a fork/join primitive
+- Branch **isolation** works correctly (each branch sees a snapshot of the
+  parent scope)
+- Result **merging** works correctly (last-write-wins)
+- But there is **no wall-clock speedup** from parallel execution today
+
+**No per-branch timeout.** The handler timeout applies to the entire parallel
+block, not to individual branches. A single slow branch blocks all subsequent
+branches and delays the join point.
+
+**No per-branch error handling.** If a branch fails, execution continues to the
+next branch, but there is no way to catch or handle the failure of an individual
+branch. Use `try/on_error` inside each branch for per-branch error handling:
+
+```
+pod fetcher = timer->new(30000);
+fetcher->on_tick => parallel {
+    try {
+        res api1 := network->http_get("https://api1.example.com/data");
+    } on_error {
+        log->write_warning("api1 failed: {error}");
+    };
+    try {
+        res api2 := network->http_get("https://api2.example.com/data");
+    } on_error {
+        log->write_warning("api2 failed: {error}");
+    };
+};
+```
+
+**Last-write-wins scope merge.** If two branches capture a result with the same
+name, the branch that executes last wins. With sequential execution, this is
+deterministic (last branch in source order). With future true parallelism, the
+winner would be non-deterministic. Use unique result names to avoid this.
+
+**No explicit join keyword.** The join is always implicit at the end of the
+block. There is no way to join a subset of branches or to continue execution
+as soon as the first branch completes (race pattern). These patterns would
+require new DSL constructs (e.g., `parallel_any`, `parallel_n`).
+
+### Future: True Parallelism
+
+The engine code already allocates the infrastructure for concurrent execution
+(atomic completion counter, GMainLoop for synchronization). When true
+parallelism is implemented:
+
+- Each branch will dispatch via `GTask` into the GLib thread pool
+- The atomic counter will track branch completion
+- The nested GMainLoop will block until all branches finish (join)
+- Result merging will use mutex protection for thread safety
+- Per-branch timeouts may be added via `GCancellable`
+
+The DSL syntax will not change — existing parallel blocks will automatically
+gain concurrency.
 
 ### Example
 

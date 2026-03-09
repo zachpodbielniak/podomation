@@ -90,6 +90,14 @@ token_type_name(PodTokenType type)
     case POD_TOKEN_OP_NMATCH:               return "'!~'";
     case POD_TOKEN_STAR:                    return "'*'";
     case POD_TOKEN_QUESTION:                return "'?'";
+    case POD_TOKEN_KEYWORD_FOREACH:         return "'foreach'";
+    case POD_TOKEN_KEYWORD_IN:              return "'in'";
+    case POD_TOKEN_KEYWORD_SWITCH:          return "'switch'";
+    case POD_TOKEN_KEYWORD_CASE:            return "'case'";
+    case POD_TOKEN_KEYWORD_DEFAULT:         return "'default'";
+    case POD_TOKEN_KEYWORD_WAIT:            return "'wait'";
+    case POD_TOKEN_KEYWORD_TRY:             return "'try'";
+    case POD_TOKEN_KEYWORD_ON_ERROR:        return "'on_error'";
     case POD_TOKEN_ERROR:        return "error";
     default:                     return "unknown";
     }
@@ -193,7 +201,15 @@ is_path_token(PodTokenType type)
             type == POD_TOKEN_KEYWORD_RETRY    ||
             type == POD_TOKEN_KEYWORD_ON_FAILURE    ||
             type == POD_TOKEN_KEYWORD_PARALLEL      ||
-            type == POD_TOKEN_KEYWORD_CIRCUIT_BREAKER);
+            type == POD_TOKEN_KEYWORD_CIRCUIT_BREAKER ||
+            type == POD_TOKEN_KEYWORD_FOREACH  ||
+            type == POD_TOKEN_KEYWORD_IN       ||
+            type == POD_TOKEN_KEYWORD_SWITCH   ||
+            type == POD_TOKEN_KEYWORD_CASE     ||
+            type == POD_TOKEN_KEYWORD_DEFAULT  ||
+            type == POD_TOKEN_KEYWORD_WAIT     ||
+            type == POD_TOKEN_KEYWORD_TRY      ||
+            type == POD_TOKEN_KEYWORD_ON_ERROR);
 }
 
 /* --- Parse: event name --- */
@@ -1530,13 +1546,492 @@ fail:
     return NULL;
 }
 
+/* --- Parse: foreach block --- */
+
+/*
+ * parse_foreach_block:
+ *   foreach_block = "foreach" IDENT "in" IDENT "->" IDENT
+ *                   [ "," "separator" ":" STRING ]
+ *                   "{" { statement } "}" ";"
+ *
+ * The POD_TOKEN_KEYWORD_FOREACH has NOT been consumed yet.
+ * Returns a PodDslForeachBlock, or NULL on error.
+ */
+static PodDslForeachBlock *
+parse_foreach_block(PodDslParser  *self,
+                    GError       **error)
+{
+    PodToken            *tok;
+    PodDslForeachBlock  *block;
+
+    block = g_new0(PodDslForeachBlock, 1);
+    block->separator = g_strdup(",");
+
+    /* Consume "foreach" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_FOREACH, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* iterator variable name */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    block->iterator_name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* "in" keyword */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_IN, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* source_name (result variable) */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    block->source_name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* -> */
+    tok = parser_expect(self, POD_TOKEN_ARROW, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* source_property */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    block->source_property = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* Optional: , separator: ";" */
+    {
+        PodToken *peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (peek && peek->type == POD_TOKEN_COMMA)
+        {
+            PodToken *name_tok;
+            PodToken *colon_tok;
+            PodToken *val_tok;
+
+            pod_token_free(pod_dsl_lexer_next_token(self->lexer));
+
+            name_tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+            if (!name_tok)
+                goto fail;
+            if (g_strcmp0(name_tok->value, "separator") != 0)
+            {
+                parser_error(error, name_tok,
+                             "expected 'separator', got '%s'",
+                             name_tok->value);
+                pod_token_free(name_tok);
+                goto fail;
+            }
+            pod_token_free(name_tok);
+
+            colon_tok = parser_expect(self, POD_TOKEN_COLON, error);
+            if (!colon_tok)
+                goto fail;
+            pod_token_free(colon_tok);
+
+            val_tok = parser_expect(self, POD_TOKEN_STRING, error);
+            if (!val_tok)
+                goto fail;
+            g_free(block->separator);
+            block->separator = g_strdup(val_tok->value);
+            pod_token_free(val_tok);
+        }
+    }
+
+    /* { */
+    tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* body statements */
+    block->body_stmts = parse_block_statements(self, error);
+    if (!block->body_stmts)
+        goto fail;
+
+    /* } */
+    tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return block;
+
+fail:
+    pod_dsl_foreach_block_free(block);
+    return NULL;
+}
+
+/* --- Parse: switch block --- */
+
+/*
+ * parse_switch_block:
+ *   switch_block = "switch" IDENT "->" IDENT "{"
+ *                  { "case" STRING "{" { statement } "}" }
+ *                  [ "default" "{" { statement } "}" ]
+ *                  "}" ";"
+ *
+ * The POD_TOKEN_KEYWORD_SWITCH has NOT been consumed yet.
+ * Returns a PodDslSwitchBlock, or NULL on error.
+ */
+static PodDslSwitchBlock *
+parse_switch_block(PodDslParser  *self,
+                   GError       **error)
+{
+    PodToken           *tok;
+    PodDslSwitchBlock  *block;
+
+    block = g_new0(PodDslSwitchBlock, 1);
+    block->condition = g_new0(PodDslCondition, 1);
+    block->cases = g_ptr_array_new_with_free_func(
+        (GDestroyNotify)pod_dsl_switch_case_free);
+
+    /* Consume "switch" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_SWITCH, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* result_name */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    block->condition->result_name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* -> */
+    tok = parser_expect(self, POD_TOKEN_ARROW, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* property_name */
+    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+    if (!tok)
+        goto fail;
+    block->condition->property_name = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* { */
+    tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* Parse case and default branches */
+    for (;;)
+    {
+        PodToken *peek = pod_dsl_lexer_peek_token(self->lexer);
+
+        if (!peek || peek->type == POD_TOKEN_EOF)
+        {
+            parser_error(error, peek,
+                         "unexpected end of input in switch block");
+            goto fail;
+        }
+
+        if (peek->type == POD_TOKEN_RBRACE)
+            break;
+
+        if (peek->type == POD_TOKEN_KEYWORD_CASE)
+        {
+            PodDslSwitchCase *sc = g_new0(PodDslSwitchCase, 1);
+
+            /* Consume "case" */
+            pod_token_free(pod_dsl_lexer_next_token(self->lexer));
+
+            /* case value (string) */
+            tok = parser_expect(self, POD_TOKEN_STRING, error);
+            if (!tok)
+            {
+                pod_dsl_switch_case_free(sc);
+                goto fail;
+            }
+            sc->value = g_strdup(tok->value);
+            pod_token_free(tok);
+
+            /* { */
+            tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+            if (!tok)
+            {
+                pod_dsl_switch_case_free(sc);
+                goto fail;
+            }
+            pod_token_free(tok);
+
+            /* body */
+            sc->body_stmts = parse_block_statements(self, error);
+            if (!sc->body_stmts)
+            {
+                pod_dsl_switch_case_free(sc);
+                goto fail;
+            }
+
+            /* } */
+            tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+            if (!tok)
+            {
+                pod_dsl_switch_case_free(sc);
+                goto fail;
+            }
+            pod_token_free(tok);
+
+            g_ptr_array_add(block->cases, sc);
+            continue;
+        }
+
+        if (peek->type == POD_TOKEN_KEYWORD_DEFAULT)
+        {
+            PodDslSwitchCase *sc = g_new0(PodDslSwitchCase, 1);
+
+            /* Consume "default" */
+            pod_token_free(pod_dsl_lexer_next_token(self->lexer));
+
+            sc->value = NULL;  /* NULL marks default case */
+
+            /* { */
+            tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+            if (!tok)
+            {
+                pod_dsl_switch_case_free(sc);
+                goto fail;
+            }
+            pod_token_free(tok);
+
+            /* body */
+            sc->body_stmts = parse_block_statements(self, error);
+            if (!sc->body_stmts)
+            {
+                pod_dsl_switch_case_free(sc);
+                goto fail;
+            }
+
+            /* } */
+            tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+            if (!tok)
+            {
+                pod_dsl_switch_case_free(sc);
+                goto fail;
+            }
+            pod_token_free(tok);
+
+            g_ptr_array_add(block->cases, sc);
+            continue;
+        }
+
+        /* Unexpected token inside switch */
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        parser_error(error, tok,
+                     "expected 'case', 'default', or '}' in switch block, "
+                     "got %s", token_type_name(tok->type));
+        pod_token_free(tok);
+        goto fail;
+    }
+
+    /* } */
+    tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return block;
+
+fail:
+    pod_dsl_switch_block_free(block);
+    return NULL;
+}
+
+/* --- Parse: wait statement --- */
+
+/*
+ * parse_wait_stmt:
+ *   wait_stmt = "wait" STRING ";"
+ *
+ * The POD_TOKEN_KEYWORD_WAIT has NOT been consumed yet.
+ * Returns a PodDslWaitStmt, or NULL on error.
+ */
+static PodDslWaitStmt *
+parse_wait_stmt(PodDslParser  *self,
+                GError       **error)
+{
+    PodToken       *tok;
+    PodDslWaitStmt *stmt;
+
+    stmt = g_new0(PodDslWaitStmt, 1);
+
+    /* Consume "wait" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_WAIT, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* duration string */
+    tok = parser_expect(self, POD_TOKEN_STRING, error);
+    if (!tok)
+        goto fail;
+    stmt->duration = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return stmt;
+
+fail:
+    pod_dsl_wait_stmt_free(stmt);
+    return NULL;
+}
+
+/* --- Parse: include statement --- */
+
+/*
+ * parse_include_stmt:
+ *   include_stmt = "include" STRING ";"
+ *
+ * The POD_TOKEN_KEYWORD_INCLUDE has NOT been consumed yet.
+ * Returns a PodDslIncludeStmt, or NULL on error.
+ */
+static PodDslIncludeStmt *
+parse_include_stmt(PodDslParser  *self,
+                   GError       **error)
+{
+    PodToken          *tok;
+    PodDslIncludeStmt *stmt;
+
+    stmt = g_new0(PodDslIncludeStmt, 1);
+
+    /* Consume "include" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_INCLUDE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* path string */
+    tok = parser_expect(self, POD_TOKEN_STRING, error);
+    if (!tok)
+        goto fail;
+    stmt->path = g_strdup(tok->value);
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return stmt;
+
+fail:
+    pod_dsl_include_stmt_free(stmt);
+    return NULL;
+}
+
+/* --- Parse: try/on_error block --- */
+
+/*
+ * parse_try_block:
+ *   try_block = "try" "{" { statement } "}" "on_error" "{" { statement } "}" ";"
+ *
+ * The POD_TOKEN_KEYWORD_TRY has NOT been consumed yet.
+ * Returns a PodDslTryBlock, or NULL on error.
+ */
+static PodDslTryBlock *
+parse_try_block(PodDslParser  *self,
+                GError       **error)
+{
+    PodToken        *tok;
+    PodDslTryBlock  *block;
+
+    block = g_new0(PodDslTryBlock, 1);
+
+    /* Consume "try" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_TRY, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* { */
+    tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* body statements */
+    block->body_stmts = parse_block_statements(self, error);
+    if (!block->body_stmts)
+        goto fail;
+
+    /* } */
+    tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* on_error */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_ON_ERROR, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* { */
+    tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* error handler statements */
+    block->error_stmts = parse_block_statements(self, error);
+    if (!block->error_stmts)
+        goto fail;
+
+    /* } */
+    tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return block;
+
+fail:
+    pod_dsl_try_block_free(block);
+    return NULL;
+}
+
 /* --- Parse: single statement (used inside blocks and at top level) --- */
 
 /*
  * parse_single_statement:
  *
  * Parses a single statement: res_binding, binding, conditional,
- * retry block, parallel block, or var declaration.
+ * retry block, parallel block, foreach, switch, wait, try, include,
+ * or var declaration.
  * Pod declarations are only allowed at the top level (not inside blocks).
  * Returns a PodDslStatement, or NULL on error.
  */
@@ -1649,6 +2144,71 @@ parse_single_statement(PodDslParser  *self,
         return stmt;
     }
 
+    if (peek->type == POD_TOKEN_KEYWORD_FOREACH)
+    {
+        PodDslForeachBlock *fe = parse_foreach_block(self, error);
+        if (!fe)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_FOREACH;
+        stmt->foreach_block = fe;
+        return stmt;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_SWITCH)
+    {
+        PodDslSwitchBlock *sw = parse_switch_block(self, error);
+        if (!sw)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_SWITCH;
+        stmt->switch_block = sw;
+        return stmt;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_WAIT)
+    {
+        PodDslWaitStmt *ws = parse_wait_stmt(self, error);
+        if (!ws)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_WAIT;
+        stmt->wait_stmt = ws;
+        return stmt;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_INCLUDE)
+    {
+        PodDslIncludeStmt *inc = parse_include_stmt(self, error);
+        if (!inc)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_INCLUDE;
+        stmt->include_stmt = inc;
+        return stmt;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_TRY)
+    {
+        PodDslTryBlock *tb = parse_try_block(self, error);
+        if (!tb)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_TRY;
+        stmt->try_block = tb;
+        return stmt;
+    }
+
     if (peek->type == POD_TOKEN_IDENTIFIER)
     {
         PodToken      *name_tok;
@@ -1673,7 +2233,8 @@ parse_single_statement(PodDslParser  *self,
         PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
         parser_error(error, tok,
                      "expected 'if', 'var', 'global', 'res', 'retry', "
-                     "'parallel', or binding statement, got %s",
+                     "'parallel', 'foreach', 'switch', 'wait', 'include', "
+                     "'try', or binding statement, got %s",
                      token_type_name(tok->type));
         pod_token_free(tok);
         g_free(stmt);
@@ -1831,6 +2392,86 @@ parse_statement(PodDslParser   *self,
         return TRUE;
     }
 
+    if (peek->type == POD_TOKEN_KEYWORD_FOREACH)
+    {
+        PodDslForeachBlock *fe;
+        PodDslStatement    *stmt;
+
+        fe = parse_foreach_block(self, error);
+        if (!fe)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_FOREACH;
+        stmt->foreach_block = fe;
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_SWITCH)
+    {
+        PodDslSwitchBlock *sw;
+        PodDslStatement   *stmt;
+
+        sw = parse_switch_block(self, error);
+        if (!sw)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_SWITCH;
+        stmt->switch_block = sw;
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_WAIT)
+    {
+        PodDslWaitStmt  *ws;
+        PodDslStatement *stmt;
+
+        ws = parse_wait_stmt(self, error);
+        if (!ws)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_WAIT;
+        stmt->wait_stmt = ws;
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_INCLUDE)
+    {
+        PodDslIncludeStmt *inc;
+        PodDslStatement   *stmt;
+
+        inc = parse_include_stmt(self, error);
+        if (!inc)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_INCLUDE;
+        stmt->include_stmt = inc;
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_TRY)
+    {
+        PodDslTryBlock  *tb;
+        PodDslStatement *stmt;
+
+        tb = parse_try_block(self, error);
+        if (!tb)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_TRY;
+        stmt->try_block = tb;
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
     if (peek->type == POD_TOKEN_IDENTIFIER)
     {
         PodToken        *name_tok;
@@ -1861,7 +2502,8 @@ parse_statement(PodDslParser   *self,
         PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
         parser_error(error, tok,
                      "expected 'pod', 'var', 'global', 'res', 'if', "
-                     "'retry', 'parallel', or binding, got %s",
+                     "'retry', 'parallel', 'foreach', 'switch', 'wait', "
+                     "'include', 'try', or binding, got %s",
                      token_type_name(tok->type));
         pod_token_free(tok);
         return FALSE;
@@ -2105,6 +2747,31 @@ pod_dsl_program_free(PodDslProgram *program)
                 pod_dsl_parallel_block_free(stmt->parallel_block);
                 g_free(stmt);
             }
+            else if (stmt->kind == POD_DSL_STMT_FOREACH)
+            {
+                pod_dsl_foreach_block_free(stmt->foreach_block);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_SWITCH)
+            {
+                pod_dsl_switch_block_free(stmt->switch_block);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_WAIT)
+            {
+                pod_dsl_wait_stmt_free(stmt->wait_stmt);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_INCLUDE)
+            {
+                pod_dsl_include_stmt_free(stmt->include_stmt);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_TRY)
+            {
+                pod_dsl_try_block_free(stmt->try_block);
+                g_free(stmt);
+            }
             else
             {
                 /*
@@ -2201,6 +2868,21 @@ pod_dsl_statement_free(PodDslStatement *stmt)
     case POD_DSL_STMT_PARALLEL:
         pod_dsl_parallel_block_free(stmt->parallel_block);
         break;
+    case POD_DSL_STMT_FOREACH:
+        pod_dsl_foreach_block_free(stmt->foreach_block);
+        break;
+    case POD_DSL_STMT_SWITCH:
+        pod_dsl_switch_block_free(stmt->switch_block);
+        break;
+    case POD_DSL_STMT_WAIT:
+        pod_dsl_wait_stmt_free(stmt->wait_stmt);
+        break;
+    case POD_DSL_STMT_INCLUDE:
+        pod_dsl_include_stmt_free(stmt->include_stmt);
+        break;
+    case POD_DSL_STMT_TRY:
+        pod_dsl_try_block_free(stmt->try_block);
+        break;
     }
 
     g_free(stmt);
@@ -2258,6 +2940,86 @@ pod_dsl_parallel_block_free(PodDslParallelBlock *block)
 
     if (block->body_stmts)
         g_ptr_array_unref(block->body_stmts);
+
+    g_free(block);
+}
+
+void
+pod_dsl_foreach_block_free(PodDslForeachBlock *block)
+{
+    if (block == NULL)
+        return;
+
+    g_free(block->iterator_name);
+    g_free(block->source_name);
+    g_free(block->source_property);
+    g_free(block->separator);
+
+    if (block->body_stmts)
+        g_ptr_array_unref(block->body_stmts);
+
+    g_free(block);
+}
+
+void
+pod_dsl_switch_case_free(PodDslSwitchCase *sc)
+{
+    if (sc == NULL)
+        return;
+
+    g_free(sc->value);
+
+    if (sc->body_stmts)
+        g_ptr_array_unref(sc->body_stmts);
+
+    g_free(sc);
+}
+
+void
+pod_dsl_switch_block_free(PodDslSwitchBlock *block)
+{
+    if (block == NULL)
+        return;
+
+    pod_dsl_condition_free(block->condition);
+
+    if (block->cases)
+        g_ptr_array_unref(block->cases);
+
+    g_free(block);
+}
+
+void
+pod_dsl_wait_stmt_free(PodDslWaitStmt *stmt)
+{
+    if (stmt == NULL)
+        return;
+
+    g_free(stmt->duration);
+    g_free(stmt);
+}
+
+void
+pod_dsl_include_stmt_free(PodDslIncludeStmt *stmt)
+{
+    if (stmt == NULL)
+        return;
+
+    g_free(stmt->path);
+    g_free(stmt);
+}
+
+void
+pod_dsl_try_block_free(PodDslTryBlock *block)
+{
+    if (block == NULL)
+        return;
+
+    if (block->body_stmts)
+        g_ptr_array_unref(block->body_stmts);
+
+    if (block->error_stmts)
+        g_ptr_array_unref(block->error_stmts);
 
     g_free(block);
 }

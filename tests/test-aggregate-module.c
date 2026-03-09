@@ -14,9 +14,9 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/combined/aggregate/pod-aggregate-module.c"
-#include "../modules/combined/aggregate/pod-aggregate-source.c"
-#include "../modules/combined/aggregate/pod-aggregate-handler.c"
+#include "../modules/aggregate/pod-aggregate-module.c"
+#include "../modules/aggregate/pod-aggregate-source.c"
+#include "../modules/aggregate/pod-aggregate-handler.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration                                           */

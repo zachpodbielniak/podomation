@@ -1,0 +1,133 @@
+# fork-join-patterns.yaml - Fork/Join workflow patterns using parallel blocks
+#
+# Demonstrates the parallel block as the DSL's fork/join primitive:
+# - "fork" = entering the parallel block (each statement is a branch)
+# - "join" = the implicit synchronization at the closing };
+#
+# Run:  podomation fork-join-patterns.yaml
+
+engine:
+  log_level: info
+  handler_timeout_seconds: 60
+
+pods: |
+  # ----------------------------------------------------------------
+  # Pattern 1: Simple fan-out / fan-in
+  # Fork three API calls, join and aggregate results
+  # ----------------------------------------------------------------
+
+  pod aggregator = timer->new(30000);
+
+  aggregator->on_tick => parallel {
+      res api1 := network->http_get("https://api1.example.com/status");
+      res api2 := network->http_get("https://api2.example.com/status");
+      res api3 := network->http_get("https://api3.example.com/status");
+  };
+
+  # Join point: all three results available
+  aggregator->on_tick => log->write_info("api1={api1->status_code} api2={api2->status_code} api3={api3->status_code}");
+
+  # ----------------------------------------------------------------
+  # Pattern 2: Fork with per-branch error isolation
+  # Each branch has its own try/on_error so one failure
+  # doesn't affect the others
+  # ----------------------------------------------------------------
+
+  pod resilient = timer->new(60000);
+
+  resilient->on_tick => parallel {
+      try {
+          res primary := network->http_get("https://primary.example.com/data");
+      } on_error {
+          log->write_warning("primary failed: {error}");
+      };
+      try {
+          res secondary := network->http_get("https://secondary.example.com/data");
+      } on_error {
+          log->write_warning("secondary failed: {error}");
+      };
+      try {
+          res tertiary := network->http_get("https://tertiary.example.com/data");
+      } on_error {
+          log->write_warning("tertiary failed: {error}");
+      };
+  };
+
+  # Join point: available results used, missing ones interpolate empty
+  resilient->on_tick => log->write_info("collected data from available sources");
+
+  # ----------------------------------------------------------------
+  # Pattern 3: Fork with retry inside branches
+  # Each branch independently retries on failure
+  # ----------------------------------------------------------------
+
+  pod fetcher = timer->new(120000);
+
+  fetcher->on_tick => parallel {
+      fetcher->on_tick => retry(3, backoff: "exponential") {
+          res fast := network->http_get("https://fast.example.com/data");
+      };
+      fetcher->on_tick => retry(3, backoff: "exponential") {
+          res slow := network->http_get("https://slow.example.com/data");
+      };
+  };
+
+  # Join point: branch on merged results
+  if fast->status_code == "200" {
+      fetcher->on_tick => log->write_info("fast source: {fast->message_body}");
+  }
+  if slow->status_code == "200" {
+      fetcher->on_tick => log->write_info("slow source: {slow->message_body}");
+  }
+
+  # ----------------------------------------------------------------
+  # Pattern 4: Fork with conditional post-join logic
+  # Different actions based on which branches succeeded
+  # ----------------------------------------------------------------
+
+  pod monitor = timer->new(30000);
+
+  monitor->on_tick => parallel {
+      res health_web := network->http_get("https://web.example.com/health");
+      res health_api := network->http_get("https://api.example.com/health");
+      res health_db  := network->http_get("https://db.example.com/health");
+  };
+
+  # Post-join decision tree
+  if health_web->status_code != "200" {
+      monitor->on_tick => log->write_error("WEB is down: {health_web->status_code}");
+  }
+  if health_api->status_code != "200" {
+      monitor->on_tick => log->write_error("API is down: {health_api->status_code}");
+  }
+  if health_db->status_code != "200" {
+      monitor->on_tick => log->write_error("DB is down: {health_db->status_code}");
+  }
+
+  # ----------------------------------------------------------------
+  # Pattern 5: Combining parallel + foreach + switch
+  # Fork to gather data, then iterate and route per-item
+  # ----------------------------------------------------------------
+
+  pod pipeline = timer->new(60000);
+
+  pipeline->on_tick => parallel {
+      res orders := network->http_get("https://api.example.com/orders");
+      res inventory := network->http_get("https://api.example.com/inventory");
+  };
+
+  # Join point: iterate over order items and route by priority
+  foreach order in orders->items {
+      switch order->priority {
+          case "critical" {
+              pipeline->on_tick => print->string_line("CRITICAL ORDER: {order}");
+          }
+          case "normal" {
+              wait "100ms";
+              pipeline->on_tick => print->string_line("Normal order: {order}");
+          }
+          default {
+              pipeline->on_tick => log->write_debug("Low priority: {order}");
+          }
+      };
+  };

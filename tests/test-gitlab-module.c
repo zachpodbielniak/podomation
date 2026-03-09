@@ -14,9 +14,9 @@
  * Include the module sources directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/combined/gitlab/pod-gitlab-source.c"
-#include "../modules/combined/gitlab/pod-gitlab-handler.c"
-#include "../modules/combined/gitlab/pod-gitlab-module.c"
+#include "../modules/gitlab/pod-gitlab-source.c"
+#include "../modules/gitlab/pod-gitlab-handler.c"
+#include "../modules/gitlab/pod-gitlab-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */
@@ -64,7 +64,7 @@ test_gitlab_module_register(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_name returns "gitlab_event"                               */
+/* Test: get_name returns "gitlab"                               */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -75,7 +75,7 @@ test_gitlab_module_get_name(void)
 
 	m = pod_gitlab_module_new();
 	name = pod_module_get_name(POD_MODULE(m));
-	g_assert_cmpstr(name, ==, "gitlab_event");
+	g_assert_cmpstr(name, ==, "gitlab");
 
 	g_object_unref(m);
 }
@@ -274,7 +274,7 @@ test_gitlab_module_handler_count(void)
 	while (handlers[count] != NULL)
 		count++;
 
-	g_assert_cmpuint(count, ==, 12);
+	g_assert_cmpuint(count, ==, 29);
 
 	g_object_unref(m);
 }

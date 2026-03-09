@@ -14,7 +14,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/handlers/metrics/pod-metrics-module.c"
+#include "../modules/metrics/pod-metrics-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration                                           */
