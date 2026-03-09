@@ -1317,11 +1317,79 @@ pod_chat_module_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_chat_module_get_handler_params(PodEventHandler *self,
+                                   const gchar     *handler_name,
+                                   guint           *n_params)
+{
+	static const PodHandlerParamInfo send_message_params[] = {
+		{ "message_text", "string", "Plain text message to send", TRUE }
+	};
+	static const PodHandlerParamInfo send_formatted_params[] = {
+		{ "plain_body",       "string", "Plain text fallback body",                    TRUE  },
+		{ "html_body",        "string", "HTML formatted message body",                 TRUE  },
+		{ "mention_user_ids", "string", "Comma-separated Matrix user IDs to mention",  FALSE }
+	};
+	static const PodHandlerParamInfo send_image_params[] = {
+		{ "file_path", "string", "Local file path of the image to upload", TRUE  },
+		{ "alt_text",  "string", "Alt text for the image",                 FALSE }
+	};
+	static const PodHandlerParamInfo send_reaction_params[] = {
+		{ "event_id", "string", "Event ID of the message to react to", TRUE },
+		{ "emoji",    "string", "Emoji reaction to send",              TRUE }
+	};
+	static const PodHandlerParamInfo redact_params[] = {
+		{ "event_id", "string", "Event ID of the message to redact", TRUE  },
+		{ "reason",   "string", "Reason for redaction",              FALSE }
+	};
+	static const PodHandlerParamInfo read_history_params[] = {
+		{ "limit", "string", "Maximum number of messages to fetch (default 10, max 100)", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "send_message") == 0)
+	{
+		*n_params = G_N_ELEMENTS(send_message_params);
+		return send_message_params;
+	}
+	else if (g_strcmp0(handler_name, "send_formatted") == 0)
+	{
+		*n_params = G_N_ELEMENTS(send_formatted_params);
+		return send_formatted_params;
+	}
+	else if (g_strcmp0(handler_name, "send_image") == 0)
+	{
+		*n_params = G_N_ELEMENTS(send_image_params);
+		return send_image_params;
+	}
+	else if (g_strcmp0(handler_name, "send_reaction") == 0)
+	{
+		*n_params = G_N_ELEMENTS(send_reaction_params);
+		return send_reaction_params;
+	}
+	else if (g_strcmp0(handler_name, "redact") == 0)
+	{
+		*n_params = G_N_ELEMENTS(redact_params);
+		return redact_params;
+	}
+	else if (g_strcmp0(handler_name, "read_history") == 0)
+	{
+		*n_params = G_N_ELEMENTS(read_history_params);
+		return read_history_params;
+	}
+
+	/* get_members: no params */
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_chat_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_chat_module_handle_event;
     iface->get_supported_handlers = pod_chat_module_get_supported_handlers;
+    iface->get_handler_params     = pod_chat_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

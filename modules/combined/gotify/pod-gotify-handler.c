@@ -479,11 +479,72 @@ pod_gotify_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_gotify_module_get_handler_params(PodEventHandler  *self,
+                                      const gchar      *handler_name,
+                                      guint            *n_params)
+{
+	static const PodHandlerParamInfo send_message_params[] = {
+		{ "message",  "string",  "Message text",                    TRUE  },
+		{ "title",    "string",  "Message title",                   FALSE },
+		{ "priority", "integer", "Message priority (default: configured)", FALSE }
+	};
+	static const PodHandlerParamInfo delete_message_params[] = {
+		{ "id", "integer", "Message ID to delete", TRUE }
+	};
+	static const PodHandlerParamInfo delete_all_params[] = {
+		{ "appid", "integer", "Application ID (omit to delete all)", FALSE }
+	};
+	static const PodHandlerParamInfo list_messages_params[] = {
+		{ "limit", "integer", "Maximum number of messages (default: 100)", FALSE },
+		{ "since", "integer", "Return messages after this ID",            FALSE },
+		{ "appid", "integer", "Filter by application ID",                 FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "send_message") == 0)
+	{
+		*n_params = G_N_ELEMENTS(send_message_params);
+		return send_message_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_message") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_message_params);
+		return delete_message_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_all") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_all_params);
+		return delete_all_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_messages") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_messages_params);
+		return list_messages_params;
+	}
+
+	if (g_strcmp0(handler_name, "health") == 0)
+	{
+		*n_params = 0;
+		return NULL;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
 pod_gotify_module_event_handler_init(PodEventHandlerInterface *iface)
 {
-    iface->handle_event          = pod_gotify_module_handle_event;
+    iface->handle_event           = pod_gotify_module_handle_event;
     iface->get_supported_handlers = pod_gotify_module_get_supported_handlers;
+    iface->get_handler_params     = pod_gotify_module_get_handler_params;
 }

@@ -458,11 +458,66 @@ pod_db_module_handler_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_db_module_get_handler_params(PodEventHandler *self,
+                                 const gchar     *handler_name,
+                                 guint           *n_params)
+{
+	static const PodHandlerParamInfo query_params[] = {
+		{ "sql", "string", "SQL query to execute (SELECT)", TRUE }
+	};
+	static const PodHandlerParamInfo execute_params[] = {
+		{ "sql", "string", "SQL statement to execute (INSERT/UPDATE/DELETE)", TRUE }
+	};
+	static const PodHandlerParamInfo execute_script_params[] = {
+		{ "sql", "string", "Multi-statement SQL script to execute", TRUE }
+	};
+	static const PodHandlerParamInfo subscribe_params[] = {
+		{ "channel", "string", "Notification channel name to subscribe to", TRUE }
+	};
+	static const PodHandlerParamInfo unsubscribe_params[] = {
+		{ "channel", "string", "Notification channel name to unsubscribe from", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "query") == 0)
+	{
+		*n_params = G_N_ELEMENTS(query_params);
+		return query_params;
+	}
+	else if (g_strcmp0(handler_name, "execute") == 0)
+	{
+		*n_params = G_N_ELEMENTS(execute_params);
+		return execute_params;
+	}
+	else if (g_strcmp0(handler_name, "execute_script") == 0)
+	{
+		*n_params = G_N_ELEMENTS(execute_script_params);
+		return execute_script_params;
+	}
+	else if (g_strcmp0(handler_name, "subscribe") == 0)
+	{
+		*n_params = G_N_ELEMENTS(subscribe_params);
+		return subscribe_params;
+	}
+	else if (g_strcmp0(handler_name, "unsubscribe") == 0)
+	{
+		*n_params = G_N_ELEMENTS(unsubscribe_params);
+		return unsubscribe_params;
+	}
+
+	/* begin, commit, rollback: no params */
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_db_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_db_module_handler_handle_event;
     iface->get_supported_handlers = pod_db_module_handler_get_supported_handlers;
+    iface->get_handler_params     = pod_db_module_get_handler_params;
 }
 
 /* --- PodModule virtual method overrides --- */

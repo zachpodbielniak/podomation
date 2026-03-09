@@ -677,6 +677,101 @@ pod_discord_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_discord_module_get_handler_params(PodEventHandler  *self,
+                                      const gchar      *handler_name,
+                                      guint            *n_params)
+{
+    static const PodHandlerParamInfo send_message_params[] = {
+        { "channel_id", "string",  "Discord channel ID",          TRUE },
+        { "content",    "string",  "Message content",             TRUE },
+        { "embeds",     "string",  "JSON array of embed objects", FALSE },
+        { "tts",        "boolean", "Enable text-to-speech",       FALSE }
+    };
+
+    static const PodHandlerParamInfo reply_interaction_params[] = {
+        { "interaction_id",    "string",  "Discord interaction ID",  TRUE },
+        { "interaction_token", "string",  "Interaction token",       TRUE },
+        { "content",           "string",  "Reply text",              TRUE },
+        { "ephemeral",         "boolean", "Make response ephemeral", FALSE }
+    };
+
+    static const PodHandlerParamInfo edit_message_params[] = {
+        { "channel_id", "string", "Discord channel ID",  TRUE },
+        { "message_id", "string", "Message ID to edit",  TRUE },
+        { "content",    "string", "New message content",  TRUE }
+    };
+
+    static const PodHandlerParamInfo delete_message_params[] = {
+        { "channel_id", "string", "Discord channel ID",    TRUE },
+        { "message_id", "string", "Message ID to delete",  TRUE }
+    };
+
+    static const PodHandlerParamInfo add_reaction_params[] = {
+        { "channel_id", "string", "Discord channel ID",    TRUE },
+        { "message_id", "string", "Message ID",            TRUE },
+        { "emoji",      "string", "Emoji name or unicode", TRUE }
+    };
+
+    static const PodHandlerParamInfo get_guild_info_params[] = {
+        { "guild_id", "string", "Discord guild (server) ID", TRUE }
+    };
+
+    static const PodHandlerParamInfo list_guild_members_params[] = {
+        { "guild_id", "string",  "Discord guild ID",                       TRUE },
+        { "limit",    "integer", "Max members to return (1-1000, default 100)", FALSE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "send_message") == 0)
+    {
+        *n_params = G_N_ELEMENTS(send_message_params);
+        return send_message_params;
+    }
+
+    if (g_strcmp0(handler_name, "reply_interaction") == 0)
+    {
+        *n_params = G_N_ELEMENTS(reply_interaction_params);
+        return reply_interaction_params;
+    }
+
+    if (g_strcmp0(handler_name, "edit_message") == 0)
+    {
+        *n_params = G_N_ELEMENTS(edit_message_params);
+        return edit_message_params;
+    }
+
+    if (g_strcmp0(handler_name, "delete_message") == 0)
+    {
+        *n_params = G_N_ELEMENTS(delete_message_params);
+        return delete_message_params;
+    }
+
+    if (g_strcmp0(handler_name, "add_reaction") == 0)
+    {
+        *n_params = G_N_ELEMENTS(add_reaction_params);
+        return add_reaction_params;
+    }
+
+    if (g_strcmp0(handler_name, "get_guild_info") == 0)
+    {
+        *n_params = G_N_ELEMENTS(get_guild_info_params);
+        return get_guild_info_params;
+    }
+
+    if (g_strcmp0(handler_name, "list_guild_members") == 0)
+    {
+        *n_params = G_N_ELEMENTS(list_guild_members_params);
+        return list_guild_members_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -684,4 +779,5 @@ pod_discord_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_discord_module_handle_event;
     iface->get_supported_handlers = pod_discord_module_get_supported_handlers;
+    iface->get_handler_params     = pod_discord_module_get_handler_params;
 }

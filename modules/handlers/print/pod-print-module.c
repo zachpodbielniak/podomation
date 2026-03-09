@@ -132,11 +132,34 @@ pod_print_module_get_supported_handlers(PodEventHandler *handler)
     return supported_handlers;
 }
 
+static const PodHandlerParamInfo *
+pod_print_module_get_handler_params(PodEventHandler  *self,
+                                    const gchar      *handler_name,
+                                    guint            *n_params)
+{
+    static const PodHandlerParamInfo string_params[] = {
+        { "message", "string", "Text to print", TRUE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "string_line") == 0 ||
+        g_strcmp0(handler_name, "string") == 0)
+    {
+        *n_params = G_N_ELEMENTS(string_params);
+        return string_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
 static void
 pod_print_module_event_handler_init(PodEventHandlerInterface *iface)
 {
-    iface->handle_event          = pod_print_module_handle_event;
+    iface->handle_event           = pod_print_module_handle_event;
     iface->get_supported_handlers = pod_print_module_get_supported_handlers;
+    iface->get_handler_params     = pod_print_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

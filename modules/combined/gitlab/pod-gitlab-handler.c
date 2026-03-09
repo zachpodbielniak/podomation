@@ -1057,6 +1057,134 @@ pod_gitlab_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_gitlab_module_get_handler_params(PodEventHandler  *self,
+                                      const gchar      *handler_name,
+                                      guint            *n_params)
+{
+	static const PodHandlerParamInfo create_issue_params[] = {
+		{ "project",     "string", "Project path or numeric ID", TRUE  },
+		{ "title",       "string", "Issue title",                TRUE  },
+		{ "description", "string", "Issue description",          FALSE }
+	};
+	static const PodHandlerParamInfo comment_issue_params[] = {
+		{ "project", "string",  "Project path or numeric ID", TRUE },
+		{ "iid",     "integer", "Issue internal ID",           TRUE },
+		{ "body",    "string",  "Comment body text",           TRUE }
+	};
+	static const PodHandlerParamInfo close_issue_params[] = {
+		{ "project", "string",  "Project path or numeric ID", TRUE },
+		{ "iid",     "integer", "Issue internal ID",           TRUE }
+	};
+	static const PodHandlerParamInfo create_mr_params[] = {
+		{ "project",       "string", "Project path or numeric ID", TRUE  },
+		{ "title",         "string", "Merge request title",        TRUE  },
+		{ "source_branch", "string", "Source branch name",         TRUE  },
+		{ "target_branch", "string", "Target branch name",         TRUE  },
+		{ "description",   "string", "Merge request description",  FALSE }
+	};
+	/* comment_mr shares the same shape as comment_issue */
+	static const PodHandlerParamInfo comment_mr_params[] = {
+		{ "project", "string",  "Project path or numeric ID", TRUE },
+		{ "iid",     "integer", "Merge request internal ID",  TRUE },
+		{ "body",    "string",  "Comment body text",           TRUE }
+	};
+	static const PodHandlerParamInfo project_iid_params[] = {
+		{ "project", "string",  "Project path or numeric ID", TRUE },
+		{ "iid",     "integer", "Internal ID",                TRUE }
+	};
+	static const PodHandlerParamInfo update_commit_status_params[] = {
+		{ "project", "string", "Project path or numeric ID",                 TRUE },
+		{ "sha",     "string", "Commit SHA",                                 TRUE },
+		{ "state",   "string", "Status state (pending/running/success/failed)", TRUE }
+	};
+	static const PodHandlerParamInfo create_release_params[] = {
+		{ "project",     "string", "Project path or numeric ID", TRUE  },
+		{ "tag_name",    "string", "Tag name for the release",  TRUE  },
+		{ "name",        "string", "Release title",              FALSE },
+		{ "description", "string", "Release description",        FALSE }
+	};
+	static const PodHandlerParamInfo label_params[] = {
+		{ "project", "string",  "Project path or numeric ID", TRUE },
+		{ "iid",     "integer", "Issue internal ID",           TRUE },
+		{ "label",   "string",  "Label name",                  TRUE }
+	};
+	static const PodHandlerParamInfo api_call_params[] = {
+		{ "method",   "string", "HTTP method (GET, POST, PUT, DELETE)", TRUE  },
+		{ "endpoint", "string", "API endpoint path",                    TRUE  },
+		{ "body",     "string", "Request body JSON",                    FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "create_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_issue_params);
+		return create_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "comment_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(comment_issue_params);
+		return comment_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "close_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(close_issue_params);
+		return close_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_mr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_mr_params);
+		return create_mr_params;
+	}
+
+	if (g_strcmp0(handler_name, "comment_mr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(comment_mr_params);
+		return comment_mr_params;
+	}
+
+	if (g_strcmp0(handler_name, "merge_mr") == 0 ||
+	    g_strcmp0(handler_name, "close_mr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(project_iid_params);
+		return project_iid_params;
+	}
+
+	if (g_strcmp0(handler_name, "update_commit_status") == 0)
+	{
+		*n_params = G_N_ELEMENTS(update_commit_status_params);
+		return update_commit_status_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_release") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_release_params);
+		return create_release_params;
+	}
+
+	if (g_strcmp0(handler_name, "add_label") == 0 ||
+	    g_strcmp0(handler_name, "remove_label") == 0)
+	{
+		*n_params = G_N_ELEMENTS(label_params);
+		return label_params;
+	}
+
+	if (g_strcmp0(handler_name, "api_call") == 0)
+	{
+		*n_params = G_N_ELEMENTS(api_call_params);
+		return api_call_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -1064,4 +1192,5 @@ pod_gitlab_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_gitlab_module_handle_event;
     iface->get_supported_handlers = pod_gitlab_module_get_supported_handlers;
+    iface->get_handler_params     = pod_gitlab_module_get_handler_params;
 }

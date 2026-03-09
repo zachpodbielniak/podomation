@@ -151,9 +151,33 @@ pod_gpio_module_get_supported_handlers(PodEventHandler *handler)
     return supported_handlers;
 }
 
+static const PodHandlerParamInfo *
+pod_gpio_module_get_handler_params(PodEventHandler  *self,
+                                    const gchar      *handler_name,
+                                    guint            *n_params)
+{
+	static const PodHandlerParamInfo pin_params[] = {
+		{ "pin", "integer", "GPIO pin number (overrides module default)", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "set_high") == 0 ||
+	    g_strcmp0(handler_name, "set_low") == 0 ||
+	    g_strcmp0(handler_name, "toggle") == 0)
+	{
+		*n_params = G_N_ELEMENTS(pin_params);
+		return pin_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 void
 pod_gpio_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_gpio_module_handle_event;
     iface->get_supported_handlers = pod_gpio_module_get_supported_handlers;
+    iface->get_handler_params     = pod_gpio_module_get_handler_params;
 }

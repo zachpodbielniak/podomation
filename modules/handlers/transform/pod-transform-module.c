@@ -697,11 +697,77 @@ pod_transform_module_get_supported_handlers(PodEventHandler *handler)
     return supported_handlers;
 }
 
+static const PodHandlerParamInfo *
+pod_transform_module_get_handler_params(PodEventHandler *self,
+                                        const gchar     *handler_name,
+                                        guint           *n_params)
+{
+	static const PodHandlerParamInfo json_extract_params[] = {
+		{ "path", "string", "Dot-notation JSON path (e.g. headers.Content-Type)", TRUE },
+	};
+	static const PodHandlerParamInfo regex_extract_params[] = {
+		{ "pattern", "string", "GLib/PCRE regex pattern", TRUE },
+	};
+	static const PodHandlerParamInfo to_upper_params[] = {
+		{ "text", "string", "Text to convert to uppercase", TRUE },
+	};
+	static const PodHandlerParamInfo to_lower_params[] = {
+		{ "text", "string", "Text to convert to lowercase", TRUE },
+	};
+	static const PodHandlerParamInfo template_params[] = {
+		{ "template_string", "string", "Template with {key} placeholders", TRUE },
+	};
+	static const PodHandlerParamInfo filter_params[] = {
+		{ "field", "string", "Field name to match against", TRUE },
+		{ "operator", "string", "Comparison operator (==, !=, contains, starts_with, ends_with, matches)", TRUE },
+		{ "value", "string", "Value to compare against", TRUE },
+	};
+
+	(void)self;
+
+	g_return_val_if_fail(n_params != NULL, NULL);
+
+	if (g_strcmp0(handler_name, "json_extract") == 0)
+	{
+		*n_params = G_N_ELEMENTS(json_extract_params);
+		return json_extract_params;
+	}
+	if (g_strcmp0(handler_name, "regex_extract") == 0)
+	{
+		*n_params = G_N_ELEMENTS(regex_extract_params);
+		return regex_extract_params;
+	}
+	if (g_strcmp0(handler_name, "to_upper") == 0)
+	{
+		*n_params = G_N_ELEMENTS(to_upper_params);
+		return to_upper_params;
+	}
+	if (g_strcmp0(handler_name, "to_lower") == 0)
+	{
+		*n_params = G_N_ELEMENTS(to_lower_params);
+		return to_lower_params;
+	}
+	if (g_strcmp0(handler_name, "template") == 0)
+	{
+		*n_params = G_N_ELEMENTS(template_params);
+		return template_params;
+	}
+	if (g_strcmp0(handler_name, "filter") == 0)
+	{
+		*n_params = G_N_ELEMENTS(filter_params);
+		return filter_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_transform_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_transform_module_handle_event;
     iface->get_supported_handlers = pod_transform_module_get_supported_handlers;
+    iface->get_handler_params     = pod_transform_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

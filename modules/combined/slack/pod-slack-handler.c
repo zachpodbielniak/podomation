@@ -672,6 +672,81 @@ pod_slack_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_slack_module_get_handler_params(PodEventHandler  *self,
+                                    const gchar      *handler_name,
+                                    guint            *n_params)
+{
+    static const PodHandlerParamInfo post_message_params[] = {
+        { "channel",   "string", "Slack channel ID or name",          TRUE  },
+        { "text",      "string", "Message text",                      TRUE  },
+        { "thread_ts", "string", "Message timestamp for threading",   FALSE },
+        { "blocks",    "string", "JSON string of blocks array",       FALSE }
+    };
+    static const PodHandlerParamInfo post_ephemeral_params[] = {
+        { "channel", "string", "Slack channel ID",        TRUE },
+        { "user",    "string", "Slack user ID",           TRUE },
+        { "text",    "string", "Ephemeral message text",  TRUE }
+    };
+    static const PodHandlerParamInfo add_reaction_params[] = {
+        { "channel",   "string", "Slack channel ID",            TRUE },
+        { "timestamp", "string", "Message timestamp",           TRUE },
+        { "reaction",  "string", "Emoji name without colons",   TRUE }
+    };
+    static const PodHandlerParamInfo get_user_info_params[] = {
+        { "user_id", "string", "Slack user ID", TRUE }
+    };
+    static const PodHandlerParamInfo upload_file_params[] = {
+        { "channels", "string", "Comma-separated channel IDs",  TRUE  },
+        { "content",  "string", "File content",                 TRUE  },
+        { "filename", "string", "Filename for upload",          FALSE },
+        { "title",    "string", "File title/description",       FALSE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "post_message") == 0)
+    {
+        *n_params = G_N_ELEMENTS(post_message_params);
+        return post_message_params;
+    }
+
+    if (g_strcmp0(handler_name, "post_ephemeral") == 0)
+    {
+        *n_params = G_N_ELEMENTS(post_ephemeral_params);
+        return post_ephemeral_params;
+    }
+
+    if (g_strcmp0(handler_name, "add_reaction") == 0)
+    {
+        *n_params = G_N_ELEMENTS(add_reaction_params);
+        return add_reaction_params;
+    }
+
+    if (g_strcmp0(handler_name, "get_user_info") == 0)
+    {
+        *n_params = G_N_ELEMENTS(get_user_info_params);
+        return get_user_info_params;
+    }
+
+    if (g_strcmp0(handler_name, "list_channels") == 0)
+    {
+        *n_params = 0;
+        return NULL;
+    }
+
+    if (g_strcmp0(handler_name, "upload_file") == 0)
+    {
+        *n_params = G_N_ELEMENTS(upload_file_params);
+        return upload_file_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -679,4 +754,5 @@ pod_slack_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_slack_module_handle_event;
     iface->get_supported_handlers = pod_slack_module_get_supported_handlers;
+    iface->get_handler_params     = pod_slack_module_get_handler_params;
 }

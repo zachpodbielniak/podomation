@@ -310,9 +310,52 @@ pod_aggregate_module_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_aggregate_module_get_handler_params(PodEventHandler  *self,
+                                         const gchar      *handler_name,
+                                         guint            *n_params)
+{
+	static const PodHandlerParamInfo buffer_params[] = {
+		{ "key", "string", "Buffer key for grouping events", TRUE },
+		{ "window_ms", "integer", "Flush window in milliseconds", FALSE },
+		{ "max_events", "integer", "Maximum events before auto-flush", FALSE }
+	};
+	static const PodHandlerParamInfo flush_params[] = {
+		{ "key", "string", "Buffer key to flush", TRUE }
+	};
+	static const PodHandlerParamInfo debounce_params[] = {
+		{ "key", "string", "Debounce key for grouping events", TRUE },
+		{ "window_ms", "integer", "Debounce window in milliseconds", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "buffer") == 0)
+	{
+		*n_params = G_N_ELEMENTS(buffer_params);
+		return buffer_params;
+	}
+
+	if (g_strcmp0(handler_name, "flush") == 0)
+	{
+		*n_params = G_N_ELEMENTS(flush_params);
+		return flush_params;
+	}
+
+	if (g_strcmp0(handler_name, "debounce") == 0)
+	{
+		*n_params = G_N_ELEMENTS(debounce_params);
+		return debounce_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 void
 pod_aggregate_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_aggregate_module_handle_event;
     iface->get_supported_handlers = pod_aggregate_module_get_supported_handlers;
+    iface->get_handler_params     = pod_aggregate_module_get_handler_params;
 }

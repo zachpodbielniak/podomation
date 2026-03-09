@@ -625,6 +625,78 @@ pod_mastodon_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_mastodon_module_get_handler_params(PodEventHandler  *self,
+                                       const gchar      *handler_name,
+                                       guint            *n_params)
+{
+	static const PodHandlerParamInfo post_status_params[] = {
+		{ "status",         "string", "Status text to post",                         TRUE },
+		{ "visibility",     "string", "Visibility: public, unlisted, private, direct", FALSE },
+		{ "in_reply_to_id", "string", "Status ID to reply to",                       FALSE },
+		{ "spoiler_text",   "string", "Content warning text",                        FALSE }
+	};
+
+	static const PodHandlerParamInfo status_id_params[] = {
+		{ "status_id", "string", "Mastodon status ID", TRUE }
+	};
+
+	static const PodHandlerParamInfo account_id_params[] = {
+		{ "account_id", "string", "Mastodon account ID", TRUE }
+	};
+
+	static const PodHandlerParamInfo get_timeline_params[] = {
+		{ "limit", "integer", "Max statuses to return (default 20)", FALSE }
+	};
+
+	static const PodHandlerParamInfo get_notifications_params[] = {
+		{ "limit", "integer", "Max notifications to return (default 20)",          FALSE },
+		{ "types", "string",  "Comma-separated notification types to filter by", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "post_status") == 0)
+	{
+		*n_params = G_N_ELEMENTS(post_status_params);
+		return post_status_params;
+	}
+
+	if (g_strcmp0(handler_name, "reblog") == 0 ||
+	    g_strcmp0(handler_name, "favourite") == 0 ||
+	    g_strcmp0(handler_name, "unreblog") == 0 ||
+	    g_strcmp0(handler_name, "unfavourite") == 0 ||
+	    g_strcmp0(handler_name, "delete_status") == 0)
+	{
+		*n_params = G_N_ELEMENTS(status_id_params);
+		return status_id_params;
+	}
+
+	if (g_strcmp0(handler_name, "follow") == 0 ||
+	    g_strcmp0(handler_name, "unfollow") == 0)
+	{
+		*n_params = G_N_ELEMENTS(account_id_params);
+		return account_id_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_timeline") == 0)
+	{
+		*n_params = G_N_ELEMENTS(get_timeline_params);
+		return get_timeline_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_notifications") == 0)
+	{
+		*n_params = G_N_ELEMENTS(get_notifications_params);
+		return get_notifications_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -632,4 +704,5 @@ pod_mastodon_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_mastodon_module_handle_event;
     iface->get_supported_handlers = pod_mastodon_module_get_supported_handlers;
+    iface->get_handler_params     = pod_mastodon_module_get_handler_params;
 }

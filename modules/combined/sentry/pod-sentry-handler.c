@@ -572,6 +572,58 @@ pod_sentry_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_sentry_module_get_handler_params(PodEventHandler  *self,
+                                      const gchar      *handler_name,
+                                      guint            *n_params)
+{
+	static const PodHandlerParamInfo issue_id_params[] = {
+		{ "issue_id", "string", "Sentry issue ID", TRUE }
+	};
+	static const PodHandlerParamInfo assign_issue_params[] = {
+		{ "issue_id", "string", "Sentry issue ID", TRUE },
+		{ "assignee", "string", "User or team to assign the issue to", TRUE }
+	};
+	static const PodHandlerParamInfo list_issues_params[] = {
+		{ "project", "string", "Project slug to filter issues by", FALSE },
+		{ "query", "string", "Search query string", FALSE }
+	};
+	static const PodHandlerParamInfo add_comment_params[] = {
+		{ "issue_id", "string", "Sentry issue ID", TRUE },
+		{ "comment", "string", "Comment text to add", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "resolve_issue") == 0 ||
+	    g_strcmp0(handler_name, "ignore_issue") == 0 ||
+	    g_strcmp0(handler_name, "delete_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(issue_id_params);
+		return issue_id_params;
+	}
+	else if (g_strcmp0(handler_name, "assign_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(assign_issue_params);
+		return assign_issue_params;
+	}
+	else if (g_strcmp0(handler_name, "list_issues") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_issues_params);
+		return list_issues_params;
+	}
+	else if (g_strcmp0(handler_name, "add_comment") == 0)
+	{
+		*n_params = G_N_ELEMENTS(add_comment_params);
+		return add_comment_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -579,4 +631,5 @@ pod_sentry_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_sentry_module_handle_event;
     iface->get_supported_handlers = pod_sentry_module_get_supported_handlers;
+    iface->get_handler_params     = pod_sentry_module_get_handler_params;
 }

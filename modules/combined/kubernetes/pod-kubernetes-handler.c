@@ -850,6 +850,121 @@ pod_kubernetes_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_kubernetes_module_get_handler_params(PodEventHandler  *self,
+                                         const gchar      *handler_name,
+                                         guint            *n_params)
+{
+	static const PodHandlerParamInfo scale_deployment_params[] = {
+		{ "namespace",  "string",  "Kubernetes namespace",              TRUE },
+		{ "deployment", "string",  "Deployment name",                   TRUE },
+		{ "replicas",   "integer", "Desired replica count (default 1)", FALSE }
+	};
+
+	static const PodHandlerParamInfo ns_deployment_params[] = {
+		{ "namespace",  "string", "Kubernetes namespace", TRUE },
+		{ "deployment", "string", "Deployment name",      TRUE }
+	};
+
+	static const PodHandlerParamInfo get_pod_logs_params[] = {
+		{ "namespace",  "string",  "Kubernetes namespace",                     TRUE },
+		{ "pod",        "string",  "Pod name",                                 TRUE },
+		{ "container",  "string",  "Container name (if multi-container pod)",  FALSE },
+		{ "tail_lines", "integer", "Number of log lines to tail (default 100)", FALSE }
+	};
+
+	static const PodHandlerParamInfo ns_pod_params[] = {
+		{ "namespace", "string", "Kubernetes namespace", TRUE },
+		{ "pod",       "string", "Pod name",             TRUE }
+	};
+
+	static const PodHandlerParamInfo list_pods_params[] = {
+		{ "namespace",      "string", "Kubernetes namespace (omit for all namespaces)", FALSE },
+		{ "label_selector", "string", "Label selector to filter pods",                  FALSE }
+	};
+
+	static const PodHandlerParamInfo list_deployments_params[] = {
+		{ "namespace", "string", "Kubernetes namespace (omit for all namespaces)", FALSE }
+	};
+
+	static const PodHandlerParamInfo apply_configmap_params[] = {
+		{ "namespace", "string", "Kubernetes namespace",                    TRUE },
+		{ "name",      "string", "ConfigMap name",                          TRUE },
+		{ "data",      "string", "JSON object of key-value data entries", FALSE }
+	};
+
+	static const PodHandlerParamInfo node_params[] = {
+		{ "node", "string", "Node name", TRUE }
+	};
+
+	static const PodHandlerParamInfo ns_name_params[] = {
+		{ "namespace", "string", "Kubernetes namespace", TRUE },
+		{ "name",      "string", "Event name",           TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "scale_deployment") == 0)
+	{
+		*n_params = G_N_ELEMENTS(scale_deployment_params);
+		return scale_deployment_params;
+	}
+
+	if (g_strcmp0(handler_name, "restart_deployment") == 0)
+	{
+		*n_params = G_N_ELEMENTS(ns_deployment_params);
+		return ns_deployment_params;
+	}
+
+	if (g_strcmp0(handler_name, "get_pod_logs") == 0)
+	{
+		*n_params = G_N_ELEMENTS(get_pod_logs_params);
+		return get_pod_logs_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_pod") == 0)
+	{
+		*n_params = G_N_ELEMENTS(ns_pod_params);
+		return ns_pod_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_pods") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_pods_params);
+		return list_pods_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_deployments") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_deployments_params);
+		return list_deployments_params;
+	}
+
+	if (g_strcmp0(handler_name, "apply_configmap") == 0)
+	{
+		*n_params = G_N_ELEMENTS(apply_configmap_params);
+		return apply_configmap_params;
+	}
+
+	if (g_strcmp0(handler_name, "cordon_node") == 0 ||
+	    g_strcmp0(handler_name, "uncordon_node") == 0)
+	{
+		*n_params = G_N_ELEMENTS(node_params);
+		return node_params;
+	}
+
+	if (g_strcmp0(handler_name, "describe_event") == 0)
+	{
+		*n_params = G_N_ELEMENTS(ns_name_params);
+		return ns_name_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -857,4 +972,5 @@ pod_kubernetes_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_kubernetes_module_handle_event;
     iface->get_supported_handlers = pod_kubernetes_module_get_supported_handlers;
+    iface->get_handler_params     = pod_kubernetes_module_get_handler_params;
 }

@@ -258,8 +258,104 @@ add_handler_module_completions(JsonArray *arr, PodModuleManager *mgr)
 }
 
 /*
+ * Build a signature string from handler parameter metadata.
+ * Returns a newly-allocated string like "(url: string, body?: string)"
+ * or "()" if n_params == 0.
+ */
+static gchar *
+build_signature(const PodHandlerParamInfo *params, guint n_params)
+{
+    GString *sig;
+    guint    k;
+
+    sig = g_string_new("(");
+
+    for (k = 0; k < n_params; k++) {
+        if (k > 0)
+            g_string_append(sig, ", ");
+
+        g_string_append(sig, params[k].name);
+
+        if (!params[k].required)
+            g_string_append_c(sig, '?');
+
+        g_string_append(sig, ": ");
+        g_string_append(sig, params[k].type_name);
+    }
+
+    g_string_append_c(sig, ')');
+    return g_string_free(sig, FALSE);
+}
+
+/*
+ * Build a markdown documentation string from handler parameter metadata.
+ * Returns a newly-allocated string, or NULL if n_params == 0.
+ */
+static gchar *
+build_param_docs(const PodHandlerParamInfo *params, guint n_params)
+{
+    GString *doc;
+    guint    k;
+
+    if (n_params == 0)
+        return NULL;
+
+    doc = g_string_new("**Parameters:**\n");
+
+    for (k = 0; k < n_params; k++) {
+        g_string_append_printf(doc, "- `%s` (%s%s) — %s\n",
+                               params[k].name,
+                               params[k].type_name,
+                               params[k].required ? "" : ", optional",
+                               params[k].description);
+    }
+
+    return g_string_free(doc, FALSE);
+}
+
+/*
+ * Build a snippet insertText with placeholders for handler parameters.
+ * Returns a newly-allocated string like "send(${1:to}, ${2:from})"
+ * or "push()" if n_params == 0.
+ */
+static gchar *
+build_snippet(const gchar               *func_name,
+              const PodHandlerParamInfo *params,
+              guint                      n_params)
+{
+    GString *snip;
+    guint    k;
+    guint    tab_stop;
+
+    snip     = g_string_new(func_name);
+    tab_stop = 1;
+
+    g_string_append_c(snip, '(');
+
+    for (k = 0; k < n_params; k++) {
+        if (!params[k].required)
+            continue;
+
+        if (tab_stop > 1)
+            g_string_append(snip, ", ");
+
+        g_string_append_printf(snip, "${%u:%s}", tab_stop, params[k].name);
+        tab_stop++;
+    }
+
+    g_string_append_c(snip, ')');
+    return g_string_free(snip, FALSE);
+}
+
+/*
  * Add handler function completions for a specific module to @arr.
  * If @module_name is NULL, adds functions from all handler modules.
+ *
+ * When parameter metadata is available, completions include:
+ *   - detail:  signature like "(url: string, body?: string)"
+ *   - documentation:  markdown parameter descriptions
+ *   - insertText:  snippet with tab-stop placeholders for required args
+ *   - insertTextFormat:  2 (snippet)
  */
 static void
 add_handler_completions(JsonArray        *arr,
@@ -296,10 +392,49 @@ add_handler_completions(JsonArray        *arr,
             continue;
 
         for (j = 0; funcs[j] != NULL; j++) {
+            const PodHandlerParamInfo *params;
             JsonObject *item;
             JsonNode   *node;
+            guint       n_params;
 
-            item = make_completion_item(funcs[j], COMPLETION_KIND_FUNCTION, mname);
+            n_params = 0;
+            params   = pod_event_handler_get_handler_params(eh, funcs[j],
+                                                            &n_params);
+
+            if (params != NULL && n_params > 0) {
+                gchar      *sig;
+                gchar      *docs;
+                gchar      *snippet;
+                JsonObject *doc_obj;
+
+                sig     = build_signature(params, n_params);
+                docs    = build_param_docs(params, n_params);
+                snippet = build_snippet(funcs[j], params, n_params);
+
+                item = make_completion_item(funcs[j],
+                                            COMPLETION_KIND_SNIPPET, sig);
+
+                /* Snippet insertText with tab-stop placeholders */
+                json_object_set_string_member(item, "insertText", snippet);
+                json_object_set_int_member(item, "insertTextFormat", 2);
+
+                /* Markdown documentation with parameter descriptions */
+                if (docs != NULL) {
+                    doc_obj = json_object_new();
+                    json_object_set_string_member(doc_obj, "kind", "markdown");
+                    json_object_set_string_member(doc_obj, "value", docs);
+                    json_object_set_object_member(item, "documentation",
+                                                  doc_obj);
+                }
+
+                g_free(sig);
+                g_free(docs);
+                g_free(snippet);
+            } else {
+                item = make_completion_item(funcs[j],
+                                            COMPLETION_KIND_FUNCTION, mname);
+            }
+
             node = json_node_new(JSON_NODE_OBJECT);
             json_node_set_object(node, item);
             json_object_unref(item);

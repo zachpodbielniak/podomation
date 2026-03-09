@@ -564,11 +564,36 @@ pod_dlq_module_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_dlq_module_get_handler_params(PodEventHandler *self,
+                                  const gchar     *handler_name,
+                                  guint           *n_params)
+{
+    static const PodHandlerParamInfo store_params[] = {
+        { "event_name",  "string", "Name of the failed event",        TRUE  },
+        { "handler_name","string", "Name of the handler that failed", TRUE  },
+        { "error_msg",   "string", "Error message",                   TRUE  },
+        { "params_str",  "string", "Stringified original parameters", FALSE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "store") == 0)
+    {
+        *n_params = G_N_ELEMENTS(store_params);
+        return store_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
 static void
 pod_dlq_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_dlq_module_handle_event;
     iface->get_supported_handlers = pod_dlq_module_get_supported_handlers;
+    iface->get_handler_params     = pod_dlq_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

@@ -188,6 +188,27 @@ pod_event_handler_supports_async(PodEventHandler *self)
 	return (iface->handle_event_async != NULL);
 }
 
+const PodHandlerParamInfo *
+pod_event_handler_get_handler_params(PodEventHandler *self,
+                                      const gchar     *handler_name,
+                                      guint           *n_params)
+{
+	PodEventHandlerInterface *iface;
+
+	g_return_val_if_fail(POD_IS_EVENT_HANDLER(self), NULL);
+	g_return_val_if_fail(handler_name != NULL, NULL);
+	g_return_val_if_fail(n_params != NULL, NULL);
+
+	*n_params = 0;
+
+	iface = POD_EVENT_HANDLER_GET_IFACE(self);
+
+	if (iface->get_handler_params == NULL)
+		return NULL;
+
+	return iface->get_handler_params(self, handler_name, n_params);
+}
+
 void
 pod_event_handler_handle_event_async(PodEventHandler     *self,
                                      const gchar         *event_name,

@@ -672,6 +672,59 @@ pod_vault_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_vault_module_get_handler_params(PodEventHandler  *self,
+                                    const gchar      *handler_name,
+                                    guint            *n_params)
+{
+	static const PodHandlerParamInfo path_params[] = {
+		{ "path", "string", "Vault secret path", TRUE }
+	};
+
+	static const PodHandlerParamInfo write_secret_params[] = {
+		{ "path", "string", "Vault secret path",                    TRUE },
+		{ "data", "string", "JSON string of key-value pairs to store", TRUE }
+	};
+
+	static const PodHandlerParamInfo rotate_secret_params[] = {
+		{ "role", "string", "Database role name for credential rotation", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "read_secret") == 0 ||
+	    g_strcmp0(handler_name, "delete_secret") == 0 ||
+	    g_strcmp0(handler_name, "list_secrets") == 0)
+	{
+		*n_params = G_N_ELEMENTS(path_params);
+		return path_params;
+	}
+
+	if (g_strcmp0(handler_name, "write_secret") == 0)
+	{
+		*n_params = G_N_ELEMENTS(write_secret_params);
+		return write_secret_params;
+	}
+
+	if (g_strcmp0(handler_name, "rotate_secret") == 0)
+	{
+		*n_params = G_N_ELEMENTS(rotate_secret_params);
+		return rotate_secret_params;
+	}
+
+	if (g_strcmp0(handler_name, "renew_token") == 0 ||
+	    g_strcmp0(handler_name, "login_approle") == 0)
+	{
+		*n_params = 0;
+		return NULL;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -679,4 +732,5 @@ pod_vault_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_vault_module_handle_event;
     iface->get_supported_handlers = pod_vault_module_get_supported_handlers;
+    iface->get_handler_params     = pod_vault_module_get_handler_params;
 }

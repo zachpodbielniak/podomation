@@ -840,6 +840,84 @@ pod_ssh_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_ssh_module_get_handler_params(PodEventHandler  *self,
+                                  const gchar      *handler_name,
+                                  guint            *n_params)
+{
+	static const PodHandlerParamInfo run_command_params[] = {
+		{ "command", "string", "Remote command to execute", TRUE }
+	};
+
+	static const PodHandlerParamInfo transfer_params[] = {
+		{ "local_path",  "string", "Local file path",  TRUE },
+		{ "remote_path", "string", "Remote file path", TRUE }
+	};
+
+	static const PodHandlerParamInfo read_file_params[] = {
+		{ "remote_path", "string", "Remote file path to read", TRUE }
+	};
+
+	static const PodHandlerParamInfo write_file_params[] = {
+		{ "remote_path", "string",  "Remote file path to write",     TRUE },
+		{ "content",     "string",  "File content",                  TRUE },
+		{ "mode",        "integer", "File permission mode (octal)",  FALSE }
+	};
+
+	static const PodHandlerParamInfo restart_service_params[] = {
+		{ "service", "string", "Systemd service name to restart", TRUE }
+	};
+
+	static const PodHandlerParamInfo run_script_params[] = {
+		{ "script",      "string", "Script content to execute",              TRUE },
+		{ "interpreter", "string", "Interpreter to run the script (default: bash)", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "run_command") == 0)
+	{
+		*n_params = G_N_ELEMENTS(run_command_params);
+		return run_command_params;
+	}
+
+	if (g_strcmp0(handler_name, "upload_file") == 0 ||
+	    g_strcmp0(handler_name, "download_file") == 0)
+	{
+		*n_params = G_N_ELEMENTS(transfer_params);
+		return transfer_params;
+	}
+
+	if (g_strcmp0(handler_name, "read_file") == 0)
+	{
+		*n_params = G_N_ELEMENTS(read_file_params);
+		return read_file_params;
+	}
+
+	if (g_strcmp0(handler_name, "write_file") == 0)
+	{
+		*n_params = G_N_ELEMENTS(write_file_params);
+		return write_file_params;
+	}
+
+	if (g_strcmp0(handler_name, "restart_service") == 0)
+	{
+		*n_params = G_N_ELEMENTS(restart_service_params);
+		return restart_service_params;
+	}
+
+	if (g_strcmp0(handler_name, "run_script") == 0)
+	{
+		*n_params = G_N_ELEMENTS(run_script_params);
+		return run_script_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -847,4 +925,5 @@ pod_ssh_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_ssh_module_handle_event;
     iface->get_supported_handlers = pod_ssh_module_get_supported_handlers;
+    iface->get_handler_params     = pod_ssh_module_get_handler_params;
 }

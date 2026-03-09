@@ -1222,6 +1222,137 @@ pod_github_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_github_module_get_handler_params(PodEventHandler  *self,
+                                     const gchar      *handler_name,
+                                     guint            *n_params)
+{
+	static const PodHandlerParamInfo create_issue_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)", TRUE  },
+		{ "title",      "string", "Issue title",                 TRUE  },
+		{ "body",       "string", "Issue body text",             FALSE }
+	};
+	static const PodHandlerParamInfo comment_issue_params[] = {
+		{ "owner_repo",    "string", "Owner/repo (e.g. user/repo)", TRUE },
+		{ "issue_number",  "string", "Issue number",                TRUE },
+		{ "body",          "string", "Comment body text",           TRUE }
+	};
+	static const PodHandlerParamInfo close_issue_params[] = {
+		{ "owner_repo",   "string", "Owner/repo (e.g. user/repo)", TRUE },
+		{ "issue_number", "string", "Issue number",                TRUE }
+	};
+	static const PodHandlerParamInfo create_pr_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)", TRUE  },
+		{ "title",      "string", "Pull request title",          TRUE  },
+		{ "head",       "string", "Head branch",                 TRUE  },
+		{ "base",       "string", "Base branch",                 TRUE  },
+		{ "body",       "string", "Pull request body text",      FALSE }
+	};
+	static const PodHandlerParamInfo owner_repo_pr_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)", TRUE },
+		{ "pr_number",  "string", "Pull request number",         TRUE }
+	};
+	static const PodHandlerParamInfo update_status_params[] = {
+		{ "owner_repo",  "string", "Owner/repo (e.g. user/repo)",              TRUE  },
+		{ "sha",         "string", "Commit SHA",                               TRUE  },
+		{ "state",       "string", "Status state (pending/success/error/failure)", TRUE  },
+		{ "target_url",  "string", "URL for the status detail page",           FALSE },
+		{ "description", "string", "Short description of the status",          FALSE },
+		{ "context",     "string", "Status context identifier",                FALSE }
+	};
+	static const PodHandlerParamInfo create_release_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)", TRUE  },
+		{ "tag_name",   "string", "Tag name for the release",   TRUE  },
+		{ "name",       "string", "Release title",               FALSE },
+		{ "body",       "string", "Release description",         FALSE }
+	};
+	static const PodHandlerParamInfo label_params[] = {
+		{ "owner_repo",   "string", "Owner/repo (e.g. user/repo)", TRUE },
+		{ "issue_number", "string", "Issue or PR number",          TRUE },
+		{ "label",        "string", "Label name",                  TRUE }
+	};
+	static const PodHandlerParamInfo request_review_params[] = {
+		{ "owner_repo", "string", "Owner/repo (e.g. user/repo)",       TRUE },
+		{ "pr_number",  "string", "Pull request number",               TRUE },
+		{ "reviewers",  "string", "Comma-separated reviewer logins",   TRUE }
+	};
+	static const PodHandlerParamInfo api_call_params[] = {
+		{ "method",   "string", "HTTP method (GET, POST, etc.)", FALSE },
+		{ "endpoint", "string", "API endpoint path",             TRUE  },
+		{ "body",     "string", "Request body JSON",             FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "create_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_issue_params);
+		return create_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "comment_issue") == 0 ||
+	    g_strcmp0(handler_name, "comment_pr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(comment_issue_params);
+		return comment_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "close_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(close_issue_params);
+		return close_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_pr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_pr_params);
+		return create_pr_params;
+	}
+
+	if (g_strcmp0(handler_name, "merge_pr") == 0 ||
+	    g_strcmp0(handler_name, "close_pr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(owner_repo_pr_params);
+		return owner_repo_pr_params;
+	}
+
+	if (g_strcmp0(handler_name, "update_status") == 0)
+	{
+		*n_params = G_N_ELEMENTS(update_status_params);
+		return update_status_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_release") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_release_params);
+		return create_release_params;
+	}
+
+	if (g_strcmp0(handler_name, "add_label") == 0 ||
+	    g_strcmp0(handler_name, "remove_label") == 0)
+	{
+		*n_params = G_N_ELEMENTS(label_params);
+		return label_params;
+	}
+
+	if (g_strcmp0(handler_name, "request_review") == 0)
+	{
+		*n_params = G_N_ELEMENTS(request_review_params);
+		return request_review_params;
+	}
+
+	if (g_strcmp0(handler_name, "api_call") == 0)
+	{
+		*n_params = G_N_ELEMENTS(api_call_params);
+		return api_call_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -1229,4 +1360,5 @@ pod_github_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_github_module_handle_event;
     iface->get_supported_handlers = pod_github_module_get_supported_handlers;
+    iface->get_handler_params     = pod_github_module_get_handler_params;
 }

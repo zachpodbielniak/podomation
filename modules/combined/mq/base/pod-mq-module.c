@@ -211,11 +211,34 @@ pod_mq_module_handler_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_mq_module_get_handler_params(PodEventHandler *self,
+                                 const gchar     *handler_name,
+                                 guint           *n_params)
+{
+	static const PodHandlerParamInfo publish_params[] = {
+		{ "topic",   "string", "Topic or routing key to publish to", TRUE  },
+		{ "payload", "string", "Message payload string",             FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "publish") == 0)
+	{
+		*n_params = G_N_ELEMENTS(publish_params);
+		return publish_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_mq_module_event_handler_init(PodEventHandlerInterface *iface)
 {
-    iface->handle_event          = pod_mq_module_handler_handle_event;
+    iface->handle_event           = pod_mq_module_handler_handle_event;
     iface->get_supported_handlers = pod_mq_module_handler_get_supported_handlers;
+    iface->get_handler_params     = pod_mq_module_get_handler_params;
 }
 
 /* --- PodModule virtual method overrides --- */

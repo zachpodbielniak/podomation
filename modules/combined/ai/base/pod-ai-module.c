@@ -400,11 +400,42 @@ pod_ai_module_handler_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_ai_module_get_handler_params(PodEventHandler *self,
+                                 const gchar     *handler_name,
+                                 guint           *n_params)
+{
+	static const PodHandlerParamInfo complete_params[] = {
+		{ "prompt", "string", "Text prompt to send for completion", TRUE }
+	};
+	static const PodHandlerParamInfo chat_params[] = {
+		{ "prompt", "string", "User message to add to conversation", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "complete") == 0)
+	{
+		*n_params = G_N_ELEMENTS(complete_params);
+		return complete_params;
+	}
+	else if (g_strcmp0(handler_name, "chat") == 0)
+	{
+		*n_params = G_N_ELEMENTS(chat_params);
+		return chat_params;
+	}
+
+	/* reset: no params */
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_ai_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_ai_module_handler_handle_event;
     iface->get_supported_handlers = pod_ai_module_handler_get_supported_handlers;
+    iface->get_handler_params     = pod_ai_module_get_handler_params;
     iface->handle_event_async     = pod_ai_module_handle_event_async;
     iface->handle_event_finish    = pod_ai_module_handle_event_finish;
 }

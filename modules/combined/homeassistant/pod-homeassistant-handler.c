@@ -717,6 +717,73 @@ pod_homeassistant_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_homeassistant_module_get_handler_params(PodEventHandler  *self,
+                                             const gchar      *handler_name,
+                                             guint            *n_params)
+{
+	static const PodHandlerParamInfo call_service_params[] = {
+		{ "domain",    "string", "Service domain (e.g. light, switch)", TRUE  },
+		{ "service",   "string", "Service name (e.g. turn_on)",        TRUE  },
+		{ "entity_id", "string", "Target entity ID",                   FALSE }
+	};
+	static const PodHandlerParamInfo entity_id_params[] = {
+		{ "entity_id", "string", "Target entity ID (e.g. light.kitchen)", TRUE }
+	};
+	static const PodHandlerParamInfo set_state_params[] = {
+		{ "entity_id", "string", "Target entity ID",  TRUE },
+		{ "state",     "string", "New state value",    TRUE }
+	};
+	static const PodHandlerParamInfo fire_event_params[] = {
+		{ "event_type", "string", "Event type to fire", TRUE }
+	};
+	static const PodHandlerParamInfo notify_params[] = {
+		{ "message", "string", "Notification message text",          TRUE  },
+		{ "title",   "string", "Notification title",                 FALSE },
+		{ "target",  "string", "Notify service target (e.g. mobile_app)", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "call_service") == 0)
+	{
+		*n_params = G_N_ELEMENTS(call_service_params);
+		return call_service_params;
+	}
+
+	if (g_strcmp0(handler_name, "turn_on") == 0 ||
+	    g_strcmp0(handler_name, "turn_off") == 0 ||
+	    g_strcmp0(handler_name, "toggle") == 0 ||
+	    g_strcmp0(handler_name, "get_state") == 0)
+	{
+		*n_params = G_N_ELEMENTS(entity_id_params);
+		return entity_id_params;
+	}
+
+	if (g_strcmp0(handler_name, "set_state") == 0)
+	{
+		*n_params = G_N_ELEMENTS(set_state_params);
+		return set_state_params;
+	}
+
+	if (g_strcmp0(handler_name, "fire_event") == 0)
+	{
+		*n_params = G_N_ELEMENTS(fire_event_params);
+		return fire_event_params;
+	}
+
+	if (g_strcmp0(handler_name, "notify") == 0)
+	{
+		*n_params = G_N_ELEMENTS(notify_params);
+		return notify_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -724,4 +791,5 @@ pod_homeassistant_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_homeassistant_module_handle_event;
     iface->get_supported_handlers = pod_homeassistant_module_get_supported_handlers;
+    iface->get_handler_params     = pod_homeassistant_module_get_handler_params;
 }

@@ -23,6 +23,23 @@ G_BEGIN_DECLS
 G_DECLARE_INTERFACE(PodEventHandler, pod_event_handler, POD, EVENT_HANDLER, GObject)
 
 /**
+ * PodHandlerParamInfo:
+ * @name: parameter name (e.g. "url")
+ * @type_name: human-readable type (e.g. "string", "integer", "boolean")
+ * @description: short description of the parameter
+ * @required: %TRUE if the parameter is required
+ *
+ * Describes a single parameter accepted by a handler function.
+ * Returned by pod_event_handler_get_handler_params().
+ */
+typedef struct {
+    const gchar *name;
+    const gchar *type_name;
+    const gchar *description;
+    gboolean     required;
+} PodHandlerParamInfo;
+
+/**
  * PodEventHandlerInterface:
  * @parent_iface: the parent interface
  * @handle_event: process an incoming event and optionally produce a result
@@ -32,7 +49,8 @@ G_DECLARE_INTERFACE(PodEventHandler, pod_event_handler, POD, EVENT_HANDLER, GObj
  *   the default wraps @handle_event in a #GTask thread
  * @handle_event_finish: (nullable): completion for @handle_event_async;
  *   if %NULL, a default using g_task_propagate_pointer() is used
- * @padding: reserved for ABI stability (2 remaining)
+ * @get_handler_params: (nullable): return parameter metadata for a handler
+ * @padding: reserved for ABI stability (1 remaining)
  *
  * The interface vtable for #PodEventHandler. Implementations consume
  * events produced by #PodEventSource implementations.
@@ -61,8 +79,13 @@ struct _PodEventHandlerInterface
                                                   GVariant        **out_result,
                                                   GError          **error);
 
-    /* ABI stability padding (2 remaining) */
-    gpointer padding[2];
+    /* Parameter introspection (consumes 1 of 2 remaining padding slots) */
+    const PodHandlerParamInfo *(*get_handler_params)(PodEventHandler *self,
+                                                     const gchar     *handler_name,
+                                                     guint           *n_params);
+
+    /* ABI stability padding (1 remaining) */
+    gpointer padding[1];
 };
 
 /**
@@ -149,5 +172,24 @@ gboolean             pod_event_handler_handle_event_finish (PodEventHandler  *se
  * Returns: %TRUE if the implementation provides native async support
  */
 gboolean             pod_event_handler_supports_async      (PodEventHandler *self);
+
+/**
+ * pod_event_handler_get_handler_params:
+ * @self: a #PodEventHandler
+ * @handler_name: the name of the handler function to query
+ * @n_params: (out): return location for the number of parameters
+ *
+ * Returns parameter metadata for the given handler function, or %NULL
+ * if the handler does not provide parameter introspection.
+ *
+ * The returned array is owned by the implementation and must not be
+ * freed.  It remains valid for the lifetime of @self.
+ *
+ * Returns: (transfer none) (nullable) (array length=n_params): an array
+ *   of #PodHandlerParamInfo, or %NULL
+ */
+const PodHandlerParamInfo *pod_event_handler_get_handler_params (PodEventHandler *self,
+                                                                  const gchar     *handler_name,
+                                                                  guint           *n_params);
 
 G_END_DECLS

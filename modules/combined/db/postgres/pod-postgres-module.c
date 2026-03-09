@@ -916,6 +916,89 @@ pod_postgres_module_get_supported_handlers(PodEventHandler *handler)
     return postgres_handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_postgres_module_get_handler_params(PodEventHandler *self,
+                                       const gchar     *handler_name,
+                                       guint           *n_params)
+{
+	static const PodHandlerParamInfo channel_params[] = {
+		{ "channel", "string", "PostgreSQL NOTIFY channel name", TRUE }
+	};
+	static const PodHandlerParamInfo notify_params[] = {
+		{ "channel", "string", "Channel name to send notification on", TRUE },
+		{ "payload", "string", "Optional payload string to include", FALSE }
+	};
+	static const PodHandlerParamInfo prepare_params[] = {
+		{ "name", "string", "Name for the prepared statement", TRUE },
+		{ "sql", "string", "SQL statement to prepare", TRUE }
+	};
+	static const PodHandlerParamInfo execute_prepared_params[] = {
+		{ "name", "string", "Name of the prepared statement to execute", TRUE }
+	};
+	static const PodHandlerParamInfo table_info_params[] = {
+		{ "table", "string", "Table name to inspect", TRUE }
+	};
+	static const PodHandlerParamInfo copy_from_params[] = {
+		{ "sql", "string", "COPY FROM SQL statement", TRUE },
+		{ "data", "string", "Data to copy into the table", TRUE }
+	};
+	static const PodHandlerParamInfo copy_to_params[] = {
+		{ "sql", "string", "COPY TO SQL statement", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "listen") == 0 ||
+	    g_strcmp0(handler_name, "unlisten") == 0)
+	{
+		*n_params = G_N_ELEMENTS(channel_params);
+		return channel_params;
+	}
+	else if (g_strcmp0(handler_name, "notify") == 0)
+	{
+		*n_params = G_N_ELEMENTS(notify_params);
+		return notify_params;
+	}
+	else if (g_strcmp0(handler_name, "prepare") == 0)
+	{
+		*n_params = G_N_ELEMENTS(prepare_params);
+		return prepare_params;
+	}
+	else if (g_strcmp0(handler_name, "execute_prepared") == 0)
+	{
+		*n_params = G_N_ELEMENTS(execute_prepared_params);
+		return execute_prepared_params;
+	}
+	else if (g_strcmp0(handler_name, "table_info") == 0)
+	{
+		*n_params = G_N_ELEMENTS(table_info_params);
+		return table_info_params;
+	}
+	else if (g_strcmp0(handler_name, "copy_from") == 0)
+	{
+		*n_params = G_N_ELEMENTS(copy_from_params);
+		return copy_from_params;
+	}
+	else if (g_strcmp0(handler_name, "copy_to") == 0)
+	{
+		*n_params = G_N_ELEMENTS(copy_to_params);
+		return copy_to_params;
+	}
+
+	/* Chain to base class for inherited handlers */
+	if (postgres_parent_handler_iface != NULL &&
+	    postgres_parent_handler_iface->get_handler_params != NULL)
+	{
+		return postgres_parent_handler_iface->get_handler_params(
+			self, handler_name, n_params);
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_postgres_module_event_handler_init(PodEventHandlerInterface *iface)
 {
@@ -923,6 +1006,7 @@ pod_postgres_module_event_handler_init(PodEventHandlerInterface *iface)
 
     iface->handle_event           = pod_postgres_module_handle_event;
     iface->get_supported_handlers = pod_postgres_module_get_supported_handlers;
+    iface->get_handler_params     = pod_postgres_module_get_handler_params;
 }
 
 /* --- PodModule::configure --- */

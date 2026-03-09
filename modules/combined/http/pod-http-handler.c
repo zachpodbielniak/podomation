@@ -190,9 +190,48 @@ pod_http_module_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_http_module_get_handler_params(PodEventHandler  *self,
+                                   const gchar      *handler_name,
+                                   guint            *n_params)
+{
+    static const PodHandlerParamInfo serve_text_params[] = {
+        { "text", "string", "Text content to serve (default empty)", FALSE },
+        { "content_type", "string", "MIME type (default text/plain)", FALSE }
+    };
+    static const PodHandlerParamInfo serve_file_params[] = {
+        { "path", "string", "Absolute file path to serve", TRUE }
+    };
+    static const PodHandlerParamInfo serve_directory_params[] = {
+        { "path", "string", "Absolute directory path to list", TRUE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "serve_text") == 0)
+    {
+        *n_params = G_N_ELEMENTS(serve_text_params);
+        return serve_text_params;
+    }
+    else if (g_strcmp0(handler_name, "serve_file") == 0)
+    {
+        *n_params = G_N_ELEMENTS(serve_file_params);
+        return serve_file_params;
+    }
+    else if (g_strcmp0(handler_name, "serve_directory") == 0)
+    {
+        *n_params = G_N_ELEMENTS(serve_directory_params);
+        return serve_directory_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
 void
 pod_http_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_http_module_handle_event;
     iface->get_supported_handlers = pod_http_module_get_supported_handlers;
+    iface->get_handler_params     = pod_http_module_get_handler_params;
 }

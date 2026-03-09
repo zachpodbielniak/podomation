@@ -316,6 +316,32 @@ pod_email_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_email_module_get_handler_params(PodEventHandler  *self,
+                                    const gchar      *handler_name,
+                                    guint            *n_params)
+{
+    static const PodHandlerParamInfo send_params[] = {
+        { "to",      "string", "Recipient email address", TRUE },
+        { "from",    "string", "Sender email address",    TRUE },
+        { "subject", "string", "Email subject line",      TRUE },
+        { "body",    "string", "Email body text",         TRUE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "send") == 0)
+    {
+        *n_params = G_N_ELEMENTS(send_params);
+        return send_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -323,4 +349,5 @@ pod_email_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_email_module_handle_event;
     iface->get_supported_handlers = pod_email_module_get_supported_handlers;
+    iface->get_handler_params     = pod_email_module_get_handler_params;
 }

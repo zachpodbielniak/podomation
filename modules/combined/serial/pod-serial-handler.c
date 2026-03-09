@@ -269,6 +269,36 @@ pod_serial_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_serial_module_get_handler_params(PodEventHandler  *self,
+                                      const gchar      *handler_name,
+                                      guint            *n_params)
+{
+	static const PodHandlerParamInfo write_params[] = {
+		{ "data", "string", "Data to write to the serial port", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "write") == 0 ||
+	    g_strcmp0(handler_name, "write_line") == 0)
+	{
+		*n_params = G_N_ELEMENTS(write_params);
+		return write_params;
+	}
+	else if (g_strcmp0(handler_name, "flush") == 0 ||
+	         g_strcmp0(handler_name, "close") == 0)
+	{
+		*n_params = 0;
+		return NULL;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -276,4 +306,5 @@ pod_serial_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_serial_module_handle_event;
     iface->get_supported_handlers = pod_serial_module_get_supported_handlers;
+    iface->get_handler_params     = pod_serial_module_get_handler_params;
 }

@@ -821,6 +821,111 @@ pod_gitea_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_gitea_module_get_handler_params(PodEventHandler  *self,
+                                    const gchar      *handler_name,
+                                    guint            *n_params)
+{
+	static const PodHandlerParamInfo create_issue_params[] = {
+		{ "owner",  "string", "Repository owner",                   TRUE  },
+		{ "repo",   "string", "Repository name",                    TRUE  },
+		{ "title",  "string", "Issue title",                        TRUE  },
+		{ "body",   "string", "Issue body text",                    FALSE },
+		{ "labels", "string", "Comma-separated list of label names", FALSE }
+	};
+	static const PodHandlerParamInfo comment_issue_params[] = {
+		{ "owner",        "string",  "Repository owner",  TRUE },
+		{ "repo",         "string",  "Repository name",   TRUE },
+		{ "issue_number", "integer", "Issue number",       TRUE },
+		{ "comment",      "string",  "Comment body text",  TRUE }
+	};
+	static const PodHandlerParamInfo close_issue_params[] = {
+		{ "owner",        "string",  "Repository owner", TRUE },
+		{ "repo",         "string",  "Repository name",  TRUE },
+		{ "issue_number", "integer", "Issue number",      TRUE }
+	};
+	static const PodHandlerParamInfo create_label_params[] = {
+		{ "owner", "string", "Repository owner",           TRUE },
+		{ "repo",  "string", "Repository name",            TRUE },
+		{ "name",  "string", "Label name",                 TRUE },
+		{ "color", "string", "Label color (hex, e.g. #ff0000)", TRUE }
+	};
+	static const PodHandlerParamInfo owner_repo_params[] = {
+		{ "owner", "string", "Repository owner", TRUE },
+		{ "repo",  "string", "Repository name",  TRUE }
+	};
+	static const PodHandlerParamInfo create_release_params[] = {
+		{ "owner",      "string",  "Repository owner",        TRUE  },
+		{ "repo",       "string",  "Repository name",         TRUE  },
+		{ "tag",        "string",  "Tag name for the release", TRUE  },
+		{ "name",       "string",  "Release title",            FALSE },
+		{ "body",       "string",  "Release description",      FALSE },
+		{ "draft",      "boolean", "Create as draft release",  FALSE },
+		{ "prerelease", "boolean", "Mark as prerelease",       FALSE }
+	};
+	static const PodHandlerParamInfo merge_pr_params[] = {
+		{ "owner",       "string",  "Repository owner",                    TRUE  },
+		{ "repo",        "string",  "Repository name",                     TRUE  },
+		{ "index",       "integer", "Pull request index",                  TRUE  },
+		{ "merge_style", "string",  "Merge style (merge, rebase, squash)", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "create_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_issue_params);
+		return create_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "comment_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(comment_issue_params);
+		return comment_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "close_issue") == 0)
+	{
+		*n_params = G_N_ELEMENTS(close_issue_params);
+		return close_issue_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_label") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_label_params);
+		return create_label_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_repos") == 0)
+	{
+		*n_params = 0;
+		return NULL;
+	}
+
+	if (g_strcmp0(handler_name, "get_repo") == 0)
+	{
+		*n_params = G_N_ELEMENTS(owner_repo_params);
+		return owner_repo_params;
+	}
+
+	if (g_strcmp0(handler_name, "create_release") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_release_params);
+		return create_release_params;
+	}
+
+	if (g_strcmp0(handler_name, "merge_pull_request") == 0)
+	{
+		*n_params = G_N_ELEMENTS(merge_pr_params);
+		return merge_pr_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -828,4 +933,5 @@ pod_gitea_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_gitea_module_handle_event;
     iface->get_supported_handlers = pod_gitea_module_get_supported_handlers;
+    iface->get_handler_params     = pod_gitea_module_get_handler_params;
 }

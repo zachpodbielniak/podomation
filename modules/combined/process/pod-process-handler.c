@@ -218,9 +218,33 @@ pod_process_module_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_process_module_get_handler_params(PodEventHandler  *self,
+                                      const gchar      *handler_name,
+                                      guint            *n_params)
+{
+    static const PodHandlerParamInfo process_params[] = {
+        { "command", "string", "Command to execute", TRUE },
+        { "args", "string", "Additional command arguments (variadic)", FALSE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "execute") == 0 ||
+        g_strcmp0(handler_name, "execute_and_capture") == 0)
+    {
+        *n_params = G_N_ELEMENTS(process_params);
+        return process_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
 void
 pod_process_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_process_module_handle_event;
     iface->get_supported_handlers = pod_process_module_get_supported_handlers;
+    iface->get_handler_params     = pod_process_module_get_handler_params;
 }

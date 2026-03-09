@@ -657,11 +657,45 @@ pod_event_store_module_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_event_store_module_get_handler_params(PodEventHandler *self,
+                                          const gchar     *handler_name,
+                                          guint           *n_params)
+{
+	static const PodHandlerParamInfo record_params[] = {
+		{ "event_name",      "string", "Name of the event to record",         TRUE  },
+		{ "source_name",     "string", "Name of the source that fired it",    TRUE  },
+		{ "event_data_json", "string", "JSON string of the event payload",    FALSE }
+	};
+	static const PodHandlerParamInfo replay_params[] = {
+		{ "from_iso", "string", "ISO 8601 lower-bound timestamp for replay", FALSE },
+		{ "to_iso",   "string", "ISO 8601 upper-bound timestamp for replay", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "record") == 0)
+	{
+		*n_params = G_N_ELEMENTS(record_params);
+		return record_params;
+	}
+	else if (g_strcmp0(handler_name, "replay") == 0)
+	{
+		*n_params = G_N_ELEMENTS(replay_params);
+		return replay_params;
+	}
+
+	/* start_recording, stop_recording, count, clear: no params */
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_event_store_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_event_store_module_handle_event;
     iface->get_supported_handlers = pod_event_store_module_get_supported_handlers;
+    iface->get_handler_params     = pod_event_store_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

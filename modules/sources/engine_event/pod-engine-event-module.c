@@ -531,11 +531,50 @@ engine_event_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+engine_event_get_handler_params(PodEventHandler *self,
+                                const gchar     *handler_name,
+                                guint           *n_params)
+{
+	static const PodHandlerParamInfo set_log_level_params[] = {
+		{ "level", "string", "Log level: debug, info, warning, or error", FALSE }
+	};
+	static const PodHandlerParamInfo set_log_file_params[] = {
+		{ "path", "string", "File path to redirect log output to", TRUE }
+	};
+	static const PodHandlerParamInfo set_shutdown_timeout_params[] = {
+		{ "seconds", "string", "Graceful shutdown timeout in seconds", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "set_log_level") == 0)
+	{
+		*n_params = G_N_ELEMENTS(set_log_level_params);
+		return set_log_level_params;
+	}
+	else if (g_strcmp0(handler_name, "set_log_file") == 0)
+	{
+		*n_params = G_N_ELEMENTS(set_log_file_params);
+		return set_log_file_params;
+	}
+	else if (g_strcmp0(handler_name, "set_shutdown_timeout") == 0)
+	{
+		*n_params = G_N_ELEMENTS(set_shutdown_timeout_params);
+		return set_shutdown_timeout_params;
+	}
+
+	/* get_log_level, reload_config: no params */
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 engine_event_handler_iface_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = engine_event_handle_event;
     iface->get_supported_handlers = engine_event_get_supported_handlers;
+    iface->get_handler_params     = engine_event_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

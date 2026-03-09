@@ -567,6 +567,54 @@ pod_alertmanager_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_alertmanager_module_get_handler_params(PodEventHandler  *self,
+                                            const gchar      *handler_name,
+                                            guint            *n_params)
+{
+	static const PodHandlerParamInfo create_silence_params[] = {
+		{ "matchers", "string", "Comma-separated label=value matcher pairs", TRUE },
+		{ "duration_hours", "integer", "Silence duration in hours (default 2)", FALSE },
+		{ "comment", "string", "Comment for the silence (default 'Created by podomation')", FALSE },
+		{ "created_by", "string", "Author of the silence (default 'podomation')", FALSE }
+	};
+	static const PodHandlerParamInfo delete_silence_params[] = {
+		{ "silence_id", "string", "ID of the silence to delete", TRUE }
+	};
+	static const PodHandlerParamInfo list_alerts_params[] = {
+		{ "filter", "string", "Filter expression for alerts", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "create_silence") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_silence_params);
+		return create_silence_params;
+	}
+	else if (g_strcmp0(handler_name, "delete_silence") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_silence_params);
+		return delete_silence_params;
+	}
+	else if (g_strcmp0(handler_name, "list_silences") == 0 ||
+	         g_strcmp0(handler_name, "get_status") == 0)
+	{
+		*n_params = 0;
+		return NULL;
+	}
+	else if (g_strcmp0(handler_name, "list_alerts") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_alerts_params);
+		return list_alerts_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -574,4 +622,5 @@ pod_alertmanager_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_alertmanager_module_handle_event;
     iface->get_supported_handlers = pod_alertmanager_module_get_supported_handlers;
+    iface->get_handler_params     = pod_alertmanager_module_get_handler_params;
 }

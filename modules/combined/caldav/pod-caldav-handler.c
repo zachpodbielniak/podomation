@@ -855,6 +855,67 @@ pod_caldav_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_caldav_module_get_handler_params(PodEventHandler  *self,
+                                     const gchar      *handler_name,
+                                     guint            *n_params)
+{
+	static const PodHandlerParamInfo create_event_params[] = {
+		{ "summary",     "string", "Event title/summary",                    TRUE },
+		{ "dtstart",     "string", "Start time (iCal format YYYYMMDDTHHMMSSZ)", TRUE },
+		{ "dtend",       "string", "End time (iCal format YYYYMMDDTHHMMSSZ)",   TRUE },
+		{ "description", "string", "Event description",                      FALSE },
+		{ "location",    "string", "Event location",                         FALSE },
+		{ "uid",         "string", "Custom UID (auto-generated if omitted)", FALSE }
+	};
+
+	static const PodHandlerParamInfo delete_event_params[] = {
+		{ "uid", "string", "UID of the calendar event to delete", TRUE }
+	};
+
+	static const PodHandlerParamInfo update_event_params[] = {
+		{ "uid",         "string", "UID of the calendar event to update", TRUE },
+		{ "summary",     "string", "New event title/summary",            FALSE },
+		{ "description", "string", "New event description",              FALSE },
+		{ "location",    "string", "New event location",                 FALSE }
+	};
+
+	static const PodHandlerParamInfo list_events_params[] = {
+		{ "days_ahead", "integer", "Number of days ahead to query (default 7)", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "create_event") == 0)
+	{
+		*n_params = G_N_ELEMENTS(create_event_params);
+		return create_event_params;
+	}
+
+	if (g_strcmp0(handler_name, "delete_event") == 0)
+	{
+		*n_params = G_N_ELEMENTS(delete_event_params);
+		return delete_event_params;
+	}
+
+	if (g_strcmp0(handler_name, "update_event") == 0)
+	{
+		*n_params = G_N_ELEMENTS(update_event_params);
+		return update_event_params;
+	}
+
+	if (g_strcmp0(handler_name, "list_events") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_events_params);
+		return list_events_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -862,4 +923,5 @@ pod_caldav_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_caldav_module_handle_event;
     iface->get_supported_handlers = pod_caldav_module_get_supported_handlers;
+    iface->get_handler_params     = pod_caldav_module_get_handler_params;
 }

@@ -310,11 +310,46 @@ pod_state_store_module_get_supported_handlers(PodEventHandler *handler)
     return supported_handlers;
 }
 
+static const PodHandlerParamInfo *
+pod_state_store_module_get_handler_params(PodEventHandler  *self,
+                                          const gchar      *handler_name,
+                                          guint            *n_params)
+{
+	static const PodHandlerParamInfo set_params[] = {
+		{ "key",   "string", "Storage key",    TRUE },
+		{ "value", "string", "Value to store", TRUE }
+	};
+	static const PodHandlerParamInfo key_params[] = {
+		{ "key", "string", "Storage key", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "set") == 0)
+	{
+		*n_params = G_N_ELEMENTS(set_params);
+		return set_params;
+	}
+
+	if (g_strcmp0(handler_name, "get") == 0 ||
+	    g_strcmp0(handler_name, "delete") == 0 ||
+	    g_strcmp0(handler_name, "increment") == 0 ||
+	    g_strcmp0(handler_name, "has") == 0)
+	{
+		*n_params = G_N_ELEMENTS(key_params);
+		return key_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_state_store_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_state_store_module_handle_event;
     iface->get_supported_handlers = pod_state_store_module_get_supported_handlers;
+    iface->get_handler_params     = pod_state_store_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

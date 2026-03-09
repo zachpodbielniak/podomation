@@ -771,6 +771,71 @@ pod_sqlite_module_get_supported_handlers(PodEventHandler *handler)
     return sqlite_handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_sqlite_module_get_handler_params(PodEventHandler *self,
+                                     const gchar     *handler_name,
+                                     guint           *n_params)
+{
+	static const PodHandlerParamInfo pragma_params[] = {
+		{ "name", "string", "PRAGMA name to query or set", TRUE },
+		{ "value", "string", "Value to set (omit to query current value)", FALSE }
+	};
+	static const PodHandlerParamInfo table_info_params[] = {
+		{ "table", "string", "Table name to inspect", TRUE }
+	};
+	static const PodHandlerParamInfo attach_params[] = {
+		{ "path", "string", "Path to the SQLite database file to attach", TRUE },
+		{ "name", "string", "Schema name for the attached database", TRUE }
+	};
+	static const PodHandlerParamInfo detach_params[] = {
+		{ "name", "string", "Schema name of the attached database to detach", TRUE }
+	};
+	static const PodHandlerParamInfo backup_params[] = {
+		{ "path", "string", "Destination file path for the backup", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "pragma") == 0)
+	{
+		*n_params = G_N_ELEMENTS(pragma_params);
+		return pragma_params;
+	}
+	else if (g_strcmp0(handler_name, "table_info") == 0)
+	{
+		*n_params = G_N_ELEMENTS(table_info_params);
+		return table_info_params;
+	}
+	else if (g_strcmp0(handler_name, "attach") == 0)
+	{
+		*n_params = G_N_ELEMENTS(attach_params);
+		return attach_params;
+	}
+	else if (g_strcmp0(handler_name, "detach") == 0)
+	{
+		*n_params = G_N_ELEMENTS(detach_params);
+		return detach_params;
+	}
+	else if (g_strcmp0(handler_name, "backup") == 0)
+	{
+		*n_params = G_N_ELEMENTS(backup_params);
+		return backup_params;
+	}
+
+	/* Chain to base class for inherited handlers */
+	if (sqlite_parent_handler_iface != NULL &&
+	    sqlite_parent_handler_iface->get_handler_params != NULL)
+	{
+		return sqlite_parent_handler_iface->get_handler_params(
+			self, handler_name, n_params);
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_sqlite_module_event_handler_init(PodEventHandlerInterface *iface)
 {
@@ -778,6 +843,7 @@ pod_sqlite_module_event_handler_init(PodEventHandlerInterface *iface)
 
     iface->handle_event           = pod_sqlite_module_handle_event;
     iface->get_supported_handlers = pod_sqlite_module_get_supported_handlers;
+    iface->get_handler_params     = pod_sqlite_module_get_handler_params;
 }
 
 /* --- PodModule::configure --- */

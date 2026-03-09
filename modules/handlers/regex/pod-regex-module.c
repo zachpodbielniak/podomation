@@ -726,11 +726,66 @@ pod_regex_module_get_supported_handlers(PodEventHandler *handler)
     return supported_handlers;
 }
 
+static const PodHandlerParamInfo *
+pod_regex_module_get_handler_params(PodEventHandler *self,
+                                    const gchar     *handler_name,
+                                    guint           *n_params)
+{
+	static const PodHandlerParamInfo match_params[] = {
+		{ "pattern", "string", "Regex pattern (GLib/PCRE syntax)", TRUE }
+	};
+	static const PodHandlerParamInfo replace_params[] = {
+		{ "pattern", "string", "Regex pattern to match", TRUE },
+		{ "replacement", "string", "Replacement string (supports \\1, \\2 backreferences)", TRUE }
+	};
+	static const PodHandlerParamInfo split_params[] = {
+		{ "pattern", "string", "Regex pattern to split on", TRUE }
+	};
+	static const PodHandlerParamInfo find_all_params[] = {
+		{ "pattern", "string", "Regex pattern to find all matches", TRUE }
+	};
+	static const PodHandlerParamInfo extract_named_params[] = {
+		{ "pattern", "string", "Regex with named groups (?P<name>...)", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "match") == 0)
+	{
+		*n_params = G_N_ELEMENTS(match_params);
+		return match_params;
+	}
+	else if (g_strcmp0(handler_name, "replace") == 0)
+	{
+		*n_params = G_N_ELEMENTS(replace_params);
+		return replace_params;
+	}
+	else if (g_strcmp0(handler_name, "split") == 0)
+	{
+		*n_params = G_N_ELEMENTS(split_params);
+		return split_params;
+	}
+	else if (g_strcmp0(handler_name, "find_all") == 0)
+	{
+		*n_params = G_N_ELEMENTS(find_all_params);
+		return find_all_params;
+	}
+	else if (g_strcmp0(handler_name, "extract_named") == 0)
+	{
+		*n_params = G_N_ELEMENTS(extract_named_params);
+		return extract_named_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_regex_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_regex_module_handle_event;
     iface->get_supported_handlers = pod_regex_module_get_supported_handlers;
+    iface->get_handler_params     = pod_regex_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

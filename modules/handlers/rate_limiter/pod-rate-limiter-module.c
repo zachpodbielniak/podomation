@@ -224,11 +224,45 @@ pod_rate_limiter_module_get_supported_handlers(PodEventHandler *handler)
     return supported_handlers;
 }
 
+static const PodHandlerParamInfo *
+pod_rate_limiter_module_get_handler_params(PodEventHandler *self,
+                                           const gchar     *handler_name,
+                                           guint           *n_params)
+{
+    static const PodHandlerParamInfo check_params[] = {
+        { "key", "string", "Rate limit bucket key", TRUE },
+        { "max_events", "integer",
+          "Maximum events allowed in window", FALSE },
+        { "window_seconds", "integer",
+          "Time window in seconds", FALSE }
+    };
+    static const PodHandlerParamInfo reset_params[] = {
+        { "key", "string", "Rate limit bucket key to reset", TRUE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "check") == 0)
+    {
+        *n_params = G_N_ELEMENTS(check_params);
+        return check_params;
+    }
+    else if (g_strcmp0(handler_name, "reset") == 0)
+    {
+        *n_params = G_N_ELEMENTS(reset_params);
+        return reset_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
 static void
 pod_rate_limiter_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_rate_limiter_module_handle_event;
     iface->get_supported_handlers = pod_rate_limiter_module_get_supported_handlers;
+    iface->get_handler_params     = pod_rate_limiter_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

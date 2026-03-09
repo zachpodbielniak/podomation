@@ -523,11 +523,49 @@ pod_container_module_get_supported_handlers(PodEventHandler *handler)
     return handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_container_module_get_handler_params(PodEventHandler *self,
+                                        const gchar     *handler_name,
+                                        guint           *n_params)
+{
+	static const PodHandlerParamInfo start_params[] = {
+		{ "target", "string", "Image name to start a container from", TRUE }
+	};
+	static const PodHandlerParamInfo stop_params[] = {
+		{ "target", "string", "Container name or ID to stop", TRUE }
+	};
+	static const PodHandlerParamInfo restart_params[] = {
+		{ "target", "string", "Container name or ID to restart", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "start") == 0)
+	{
+		*n_params = G_N_ELEMENTS(start_params);
+		return start_params;
+	}
+	else if (g_strcmp0(handler_name, "stop") == 0)
+	{
+		*n_params = G_N_ELEMENTS(stop_params);
+		return stop_params;
+	}
+	else if (g_strcmp0(handler_name, "restart") == 0)
+	{
+		*n_params = G_N_ELEMENTS(restart_params);
+		return restart_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_container_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_container_module_handle_event;
     iface->get_supported_handlers = pod_container_module_get_supported_handlers;
+    iface->get_handler_params     = pod_container_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

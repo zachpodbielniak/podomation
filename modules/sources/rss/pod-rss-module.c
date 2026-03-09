@@ -945,11 +945,42 @@ pod_rss_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+static const PodHandlerParamInfo *
+pod_rss_module_get_handler_params(PodEventHandler *self,
+                                  const gchar     *handler_name,
+                                  guint           *n_params)
+{
+	static const PodHandlerParamInfo add_feed_params[] = {
+		{ "url", "string", "Feed URL to register for polling", TRUE }
+	};
+	static const PodHandlerParamInfo remove_feed_params[] = {
+		{ "url", "string", "Feed URL to remove from polling", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "add_feed") == 0)
+	{
+		*n_params = G_N_ELEMENTS(add_feed_params);
+		return add_feed_params;
+	}
+	else if (g_strcmp0(handler_name, "remove_feed") == 0)
+	{
+		*n_params = G_N_ELEMENTS(remove_feed_params);
+		return remove_feed_params;
+	}
+
+	/* clear_feeds, poll_now: no params */
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_rss_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_rss_module_handle_event;
     iface->get_supported_handlers = pod_rss_module_get_supported_handlers;
+    iface->get_handler_params     = pod_rss_module_get_handler_params;
 }
 
 /* --- Public API --- */

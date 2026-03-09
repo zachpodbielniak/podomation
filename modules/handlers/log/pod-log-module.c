@@ -343,11 +343,67 @@ pod_log_module_get_supported_handlers(PodEventHandler *handler)
     return supported_handlers;
 }
 
+static const PodHandlerParamInfo *
+pod_log_module_get_handler_params(PodEventHandler *self,
+                                  const gchar     *handler_name,
+                                  guint           *n_params)
+{
+    static const PodHandlerParamInfo write_info_params[] = {
+        { "message", "string", "Log message text", TRUE }
+    };
+    static const PodHandlerParamInfo write_warning_params[] = {
+        { "message", "string", "Log message text", TRUE }
+    };
+    static const PodHandlerParamInfo write_error_params[] = {
+        { "message", "string", "Log message text", TRUE }
+    };
+    static const PodHandlerParamInfo write_debug_params[] = {
+        { "message", "string", "Log message text", TRUE }
+    };
+    static const PodHandlerParamInfo parse_params[] = {
+        { "pattern", "string",
+          "GLib regex pattern with named or numbered capture groups",
+          TRUE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "write_info") == 0)
+    {
+        *n_params = G_N_ELEMENTS(write_info_params);
+        return write_info_params;
+    }
+    else if (g_strcmp0(handler_name, "write_warning") == 0)
+    {
+        *n_params = G_N_ELEMENTS(write_warning_params);
+        return write_warning_params;
+    }
+    else if (g_strcmp0(handler_name, "write_error") == 0)
+    {
+        *n_params = G_N_ELEMENTS(write_error_params);
+        return write_error_params;
+    }
+    else if (g_strcmp0(handler_name, "write_debug") == 0)
+    {
+        *n_params = G_N_ELEMENTS(write_debug_params);
+        return write_debug_params;
+    }
+    else if (g_strcmp0(handler_name, "parse") == 0)
+    {
+        *n_params = G_N_ELEMENTS(parse_params);
+        return parse_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
 static void
 pod_log_module_event_handler_init(PodEventHandlerInterface *iface)
 {
-    iface->handle_event          = pod_log_module_handle_event;
+    iface->handle_event           = pod_log_module_handle_event;
     iface->get_supported_handlers = pod_log_module_get_supported_handlers;
+    iface->get_handler_params     = pod_log_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

@@ -1184,6 +1184,133 @@ pod_redis_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_redis_module_get_handler_params(PodEventHandler  *self,
+                                     const gchar      *handler_name,
+                                     guint            *n_params)
+{
+	static const PodHandlerParamInfo subscribe_params[] = {
+		{ "channels", "string", "Comma-separated channel names to subscribe to", TRUE }
+	};
+	static const PodHandlerParamInfo psubscribe_params[] = {
+		{ "patterns", "string", "Comma-separated glob patterns to subscribe to", TRUE }
+	};
+	static const PodHandlerParamInfo publish_params[] = {
+		{ "channel", "string", "Channel name to publish to", TRUE },
+		{ "message", "string", "Message to publish (default empty)", FALSE }
+	};
+	static const PodHandlerParamInfo set_params[] = {
+		{ "key", "string", "Key name", TRUE },
+		{ "value", "string", "Value to set (default empty)", FALSE },
+		{ "expire_seconds", "integer", "TTL in seconds (0 = no expiry)", FALSE }
+	};
+	/* Shared by: get, incr */
+	static const PodHandlerParamInfo key_params[] = {
+		{ "key", "string", "Key name", TRUE }
+	};
+	static const PodHandlerParamInfo del_params[] = {
+		{ "keys", "string", "Comma-separated key names to delete", TRUE }
+	};
+	static const PodHandlerParamInfo expire_params[] = {
+		{ "key", "string", "Key name", TRUE },
+		{ "seconds", "integer", "TTL in seconds", TRUE }
+	};
+	/* Shared by: lpush, rpush */
+	static const PodHandlerParamInfo list_push_params[] = {
+		{ "key", "string", "List key name", TRUE },
+		{ "value", "string", "Value to push (default empty)", FALSE }
+	};
+	static const PodHandlerParamInfo lrange_params[] = {
+		{ "key", "string", "List key name", TRUE },
+		{ "start", "integer", "Start index (default 0)", FALSE },
+		{ "stop", "integer", "Stop index (default -1, meaning end)", FALSE }
+	};
+	static const PodHandlerParamInfo hset_params[] = {
+		{ "key", "string", "Hash key name", TRUE },
+		{ "field", "string", "Field name within the hash", TRUE },
+		{ "value", "string", "Value to set (default empty)", FALSE }
+	};
+	/* Shared by: hget, hdel */
+	static const PodHandlerParamInfo hget_params[] = {
+		{ "key", "string", "Hash key name", TRUE },
+		{ "field", "string", "Field name within the hash", TRUE }
+	};
+	static const PodHandlerParamInfo keys_params[] = {
+		{ "pattern", "string", "Glob pattern to match keys (default '*')", FALSE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "subscribe") == 0)
+	{
+		*n_params = G_N_ELEMENTS(subscribe_params);
+		return subscribe_params;
+	}
+	else if (g_strcmp0(handler_name, "psubscribe") == 0)
+	{
+		*n_params = G_N_ELEMENTS(psubscribe_params);
+		return psubscribe_params;
+	}
+	else if (g_strcmp0(handler_name, "publish") == 0)
+	{
+		*n_params = G_N_ELEMENTS(publish_params);
+		return publish_params;
+	}
+	else if (g_strcmp0(handler_name, "set") == 0)
+	{
+		*n_params = G_N_ELEMENTS(set_params);
+		return set_params;
+	}
+	else if (g_strcmp0(handler_name, "get") == 0 ||
+	         g_strcmp0(handler_name, "incr") == 0)
+	{
+		*n_params = G_N_ELEMENTS(key_params);
+		return key_params;
+	}
+	else if (g_strcmp0(handler_name, "del") == 0)
+	{
+		*n_params = G_N_ELEMENTS(del_params);
+		return del_params;
+	}
+	else if (g_strcmp0(handler_name, "expire") == 0)
+	{
+		*n_params = G_N_ELEMENTS(expire_params);
+		return expire_params;
+	}
+	else if (g_strcmp0(handler_name, "lpush") == 0 ||
+	         g_strcmp0(handler_name, "rpush") == 0)
+	{
+		*n_params = G_N_ELEMENTS(list_push_params);
+		return list_push_params;
+	}
+	else if (g_strcmp0(handler_name, "lrange") == 0)
+	{
+		*n_params = G_N_ELEMENTS(lrange_params);
+		return lrange_params;
+	}
+	else if (g_strcmp0(handler_name, "hset") == 0)
+	{
+		*n_params = G_N_ELEMENTS(hset_params);
+		return hset_params;
+	}
+	else if (g_strcmp0(handler_name, "hget") == 0 ||
+	         g_strcmp0(handler_name, "hdel") == 0)
+	{
+		*n_params = G_N_ELEMENTS(hget_params);
+		return hget_params;
+	}
+	else if (g_strcmp0(handler_name, "keys") == 0)
+	{
+		*n_params = G_N_ELEMENTS(keys_params);
+		return keys_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -1191,4 +1318,5 @@ pod_redis_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_redis_module_handle_event;
     iface->get_supported_handlers = pod_redis_module_get_supported_handlers;
+    iface->get_handler_params     = pod_redis_module_get_handler_params;
 }

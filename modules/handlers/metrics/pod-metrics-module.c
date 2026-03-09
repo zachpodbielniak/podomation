@@ -586,11 +586,52 @@ pod_metrics_module_get_supported_handlers(PodEventHandler *handler)
     return supported_handlers;
 }
 
+static const PodHandlerParamInfo *
+pod_metrics_module_get_handler_params(PodEventHandler *self,
+                                      const gchar     *handler_name,
+                                      guint           *n_params)
+{
+	static const PodHandlerParamInfo counter_params[] = {
+		{ "metric_name", "string", "Name of the counter metric", TRUE },
+		{ "increment", "number", "Increment value (default 1.0)", FALSE }
+	};
+	static const PodHandlerParamInfo gauge_params[] = {
+		{ "metric_name", "string", "Name of the gauge metric", TRUE },
+		{ "value", "number", "Gauge value to set", TRUE }
+	};
+	static const PodHandlerParamInfo histogram_params[] = {
+		{ "metric_name", "string", "Name of the histogram metric", TRUE },
+		{ "value", "number", "Observation value to record", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "counter") == 0)
+	{
+		*n_params = G_N_ELEMENTS(counter_params);
+		return counter_params;
+	}
+	else if (g_strcmp0(handler_name, "gauge") == 0)
+	{
+		*n_params = G_N_ELEMENTS(gauge_params);
+		return gauge_params;
+	}
+	else if (g_strcmp0(handler_name, "histogram") == 0)
+	{
+		*n_params = G_N_ELEMENTS(histogram_params);
+		return histogram_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 static void
 pod_metrics_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_metrics_module_handle_event;
     iface->get_supported_handlers = pod_metrics_module_get_supported_handlers;
+    iface->get_handler_params     = pod_metrics_module_get_handler_params;
 }
 
 /* ------------------------------------------------------------------ */

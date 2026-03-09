@@ -280,6 +280,44 @@ pod_ntfy_module_get_supported_handlers(PodEventHandler *handler)
     return (const gchar * const *)handler_events;
 }
 
+/* --- Parameter introspection --- */
+
+static const PodHandlerParamInfo *
+pod_ntfy_module_get_handler_params(PodEventHandler  *self,
+                                    const gchar      *handler_name,
+                                    guint            *n_params)
+{
+	static const PodHandlerParamInfo publish_params[] = {
+		{ "topic", "string", "Topic name to publish to", TRUE },
+		{ "message", "string", "Notification message body", TRUE },
+		{ "title", "string", "Notification title", FALSE },
+		{ "tags", "string", "Comma-separated tags/emojis", FALSE },
+		{ "click", "string", "URL to open on notification click", FALSE },
+		{ "delay", "string", "Delivery delay (e.g. '30m', '2h')", FALSE },
+		{ "priority", "integer", "Priority level (1-5)", FALSE }
+	};
+	static const PodHandlerParamInfo topic_params[] = {
+		{ "topic", "string", "Topic name", TRUE }
+	};
+
+	(void)self;
+
+	if (g_strcmp0(handler_name, "publish") == 0)
+	{
+		*n_params = G_N_ELEMENTS(publish_params);
+		return publish_params;
+	}
+	else if (g_strcmp0(handler_name, "subscribe") == 0 ||
+	         g_strcmp0(handler_name, "unsubscribe") == 0)
+	{
+		*n_params = G_N_ELEMENTS(topic_params);
+		return topic_params;
+	}
+
+	*n_params = 0;
+	return NULL;
+}
+
 /* --- Interface init --- */
 
 void
@@ -287,4 +325,5 @@ pod_ntfy_module_event_handler_init(PodEventHandlerInterface *iface)
 {
     iface->handle_event           = pod_ntfy_module_handle_event;
     iface->get_supported_handlers = pod_ntfy_module_get_supported_handlers;
+    iface->get_handler_params     = pod_ntfy_module_get_handler_params;
 }
