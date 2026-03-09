@@ -621,9 +621,7 @@ pod_lsp_complete(PodLspDocument   *doc,
 
     switch (ctx) {
     case CTX_AFTER_POD_KEYWORD:
-        /* Suggest module names for the "pod name = Module->..." position.
-         * Module names come after the pod's identifier, but offer both
-         * module names and no-op suggestions. */
+        /* Suggest module names for the "pod name = Module->..." position. */
         add_module_name_completions(arr, mgr);
         break;
 
@@ -632,23 +630,13 @@ pod_lsp_complete(PodLspDocument   *doc,
          * only that module's events; fall back to all events if
          * the pod name cannot be resolved. */
         {
-            gchar      *pod_name;
-            gchar      *mod_name;
-            JsonObject *item;
-            JsonNode   *node;
+            gchar *pod_name;
+            gchar *mod_name;
 
             pod_name = extract_pod_name_before_arrow(line_prefix);
             mod_name = resolve_pod_module(doc, pod_name);
 
             add_event_name_completions(arr, mgr, mod_name);
-
-            /* Also add "new" as a universal constructor hint */
-            item = make_completion_item("new", COMPLETION_KIND_FUNCTION,
-                                        "constructor");
-            node = json_node_new(JSON_NODE_OBJECT);
-            json_node_set_object(node, item);
-            json_object_unref(item);
-            json_array_add_element(arr, node);
 
             g_free(mod_name);
             g_free(pod_name);
