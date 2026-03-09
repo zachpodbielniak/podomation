@@ -367,7 +367,7 @@ extract_pod_name_before_arrow(const gchar *line_text)
  * Returns NULL if not found (does not allocate).
  */
 static const gchar *
-resolve_pod_module(PodDslProgram *program, const gchar *pod_name)
+resolve_pod_module_from_ast(PodDslProgram *program, const gchar *pod_name)
 {
     guint i;
 
@@ -383,6 +383,77 @@ resolve_pod_module(PodDslProgram *program, const gchar *pod_name)
     }
 
     return NULL;
+}
+
+/*
+ * Scan raw source text for "pod <pod_name> = <module_name>->" patterns.
+ * This works even when the parser fails (e.g. user is mid-edit).
+ * Returns a newly-allocated module name, or NULL.  Caller must g_free().
+ */
+static gchar *
+resolve_pod_module_from_text(const gchar *text, const gchar *pod_name)
+{
+    gchar  *pattern;
+    const gchar *found;
+    const gchar *mod_start;
+    const gchar *mod_end;
+
+    if (text == NULL || pod_name == NULL)
+        return NULL;
+
+    /* Look for "pod <pod_name> = " in the text */
+    pattern = g_strdup_printf("pod %s", pod_name);
+    found   = strstr(text, pattern);
+    g_free(pattern);
+
+    if (found == NULL)
+        return NULL;
+
+    /* Advance past "pod <pod_name>" */
+    found += 4 + strlen(pod_name); /* "pod " + pod_name */
+
+    /* Skip whitespace */
+    while (*found == ' ' || *found == '\t')
+        found++;
+
+    /* Expect '=' */
+    if (*found != '=')
+        return NULL;
+    found++;
+
+    /* Skip whitespace */
+    while (*found == ' ' || *found == '\t')
+        found++;
+
+    /* Now at the module name — read identifier chars */
+    mod_start = found;
+    mod_end   = found;
+    while (g_ascii_isalnum(*mod_end) || *mod_end == '_')
+        mod_end++;
+
+    if (mod_end == mod_start)
+        return NULL;
+
+    return g_strndup(mod_start, (gsize)(mod_end - mod_start));
+}
+
+/*
+ * Resolve a pod name to its module name.  Tries the AST first; if the
+ * parse failed (common during editing), falls back to scanning the raw text.
+ */
+static gchar *
+resolve_pod_module(PodLspDocument *doc, const gchar *pod_name)
+{
+    const gchar *from_ast;
+
+    if (doc == NULL || pod_name == NULL)
+        return NULL;
+
+    from_ast = resolve_pod_module_from_ast(doc->program, pod_name);
+    if (from_ast != NULL)
+        return g_strdup(from_ast);
+
+    return resolve_pod_module_from_text(doc->text, pod_name);
 }
 
 /* ------------------------------------------------------------------ */
@@ -561,13 +632,13 @@ pod_lsp_complete(PodLspDocument   *doc,
          * only that module's events; fall back to all events if
          * the pod name cannot be resolved. */
         {
-            gchar       *pod_name;
-            const gchar *mod_name;
-            JsonObject  *item;
-            JsonNode    *node;
+            gchar      *pod_name;
+            gchar      *mod_name;
+            JsonObject *item;
+            JsonNode   *node;
 
             pod_name = extract_pod_name_before_arrow(line_prefix);
-            mod_name = resolve_pod_module(doc->program, pod_name);
+            mod_name = resolve_pod_module(doc, pod_name);
 
             add_event_name_completions(arr, mgr, mod_name);
 
@@ -579,6 +650,7 @@ pod_lsp_complete(PodLspDocument   *doc,
             json_object_unref(item);
             json_array_add_element(arr, node);
 
+            g_free(mod_name);
             g_free(pod_name);
         }
         break;
