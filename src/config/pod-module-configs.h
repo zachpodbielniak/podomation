@@ -562,17 +562,17 @@ typedef struct _PodRegexConfig {
 } PodRegexConfig;
 
 /**
- * PodGitLocalConfig:
- * @enabled: whether the git_local module is loaded
+ * PodGitConfig:
+ * @enabled: whether the git module is loaded
  * @poll_interval: debounce interval in milliseconds for coalescing
  *   rapid filesystem change events (default 2000)
  *
  * Configuration for the local git repository monitor module.
  */
-typedef struct _PodGitLocalConfig {
+typedef struct _PodGitConfig {
 	gboolean  enabled;
 	guint     poll_interval;
-} PodGitLocalConfig;
+} PodGitConfig;
 
 /**
  * PodGithubConfig:
@@ -1011,7 +1011,7 @@ typedef struct _PodModuleConfigs {
 	PodHomeassistantConfig homeassistant;
 	PodGotifyConfig       gotify;
 	PodRegexConfig        regex;
-	PodGitLocalConfig     git_local;
+	PodGitConfig          git;
 	PodGithubConfig       github;
 	PodGitlabConfig       gitlab;
 	PodRssConfig          rss;

@@ -1,5 +1,5 @@
-# Module Makefile for git_local
-MODULE_NAME = git_local
+# Module Makefile for git
+MODULE_NAME = git
 MODULE_SO = $(OUTDIR)/libpod-module-$(MODULE_NAME).so
 SOURCES = $(wildcard *.c)
 

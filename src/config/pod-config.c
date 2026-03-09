@@ -490,9 +490,9 @@ pod_config_set_defaults(PodConfig *self)
 	/* regex (disabled by default) */
 	m->regex.enabled = FALSE;
 
-	/* git_local (disabled by default) */
-	m->git_local.enabled        = FALSE;
-	m->git_local.poll_interval  = 2000;
+	/* git (disabled by default) */
+	m->git.enabled        = FALSE;
+	m->git.poll_interval  = 2000;
 
 	/* github (disabled by default) */
 	m->github.enabled        = FALSE;
@@ -2174,13 +2174,13 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->regex.enabled);
 	}
 
-	/* git_local */
-	mod = yaml_mapping_get_mapping_member(modules_map, "git_local");
+	/* git */
+	mod = yaml_mapping_get_mapping_member(modules_map, "git");
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled",
-		                            &m->git_local.enabled);
+		                            &m->git.enabled);
 		pod_config_read_module_uint(mod, "poll_interval",
-		                            &m->git_local.poll_interval);
+		                            &m->git.poll_interval);
 	}
 
 	/* github */

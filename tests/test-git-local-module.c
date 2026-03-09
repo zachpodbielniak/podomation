@@ -1,5 +1,5 @@
 /*
- * test-git-local-module.c - Unit tests for PodGitLocalModule
+ * test-git-local-module.c - Unit tests for PodGitModule
  *
  * Copyright (C) 2026
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -14,7 +14,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
-#include "../modules/sources/git_local/pod-git-local-module.c"
+#include "../modules/git/pod-git-module.c"
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */
@@ -25,22 +25,22 @@ test_git_local_module_type_registration(void)
 {
 	GType type;
 
-	type = pod_git_local_module_get_type();
+	type = pod_git_module_get_type();
 	g_assert_true(type != G_TYPE_INVALID);
-	g_assert_cmpstr(g_type_name(type), ==, "PodGitLocalModule");
+	g_assert_cmpstr(g_type_name(type), ==, "PodGitModule");
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: POD_IS_GIT_LOCAL_MODULE type macro works                      */
+/* Test: POD_IS_GIT_MODULE type macro works                            */
 /* ------------------------------------------------------------------ */
 
 static void
 test_git_local_module_type_macro(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 
-	m = pod_git_local_module_new(NULL);
-	g_assert_true(POD_IS_GIT_LOCAL_MODULE(m));
+	m = pod_git_module_new(NULL);
+	g_assert_true(POD_IS_GIT_MODULE(m));
 	g_assert_true(POD_IS_MODULE(m));
 	g_assert_true(POD_IS_EVENT_SOURCE(m));
 
@@ -57,22 +57,22 @@ test_git_local_module_register(void)
 	GType type;
 
 	type = pod_module_register();
-	g_assert_true(type == POD_TYPE_GIT_LOCAL_MODULE);
+	g_assert_true(type == POD_TYPE_GIT_MODULE);
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_name returns "git_local_event"                            */
+/* Test: get_name returns "git"                                        */
 /* ------------------------------------------------------------------ */
 
 static void
 test_git_local_module_get_name(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	const gchar *name;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 	name = pod_module_get_name(POD_MODULE(m));
-	g_assert_cmpstr(name, ==, "git_local_event");
+	g_assert_cmpstr(name, ==, "git");
 
 	g_object_unref(m);
 }
@@ -84,10 +84,10 @@ test_git_local_module_get_name(void)
 static void
 test_git_local_module_get_description(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	const gchar *desc;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 	desc = pod_module_get_description(POD_MODULE(m));
 	g_assert_nonnull(desc);
 	g_assert_true(strlen(desc) > 0);
@@ -102,7 +102,7 @@ test_git_local_module_get_description(void)
 static void
 test_git_local_module_supported_events(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	const gchar *const *events;
 	gboolean found_on_commit        = FALSE;
 	gboolean found_on_branch_change = FALSE;
@@ -114,7 +114,7 @@ test_git_local_module_supported_events(void)
 	gboolean found_on_rebase        = FALSE;
 	gint i;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 	events = pod_event_source_get_supported_events(POD_EVENT_SOURCE(m));
 	g_assert_nonnull(events);
 
@@ -157,11 +157,11 @@ test_git_local_module_supported_events(void)
 static void
 test_git_local_module_supported_events_count(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	const gchar *const *events;
 	gint count = 0;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 	events = pod_event_source_get_supported_events(POD_EVENT_SOURCE(m));
 
 	while (events[count] != NULL)
@@ -179,10 +179,10 @@ test_git_local_module_supported_events_count(void)
 static void
 test_git_local_module_event_kind(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	PodEventKind kind;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 	kind = pod_event_source_get_event_kind(POD_EVENT_SOURCE(m));
 	g_assert_cmpint(kind, ==, POD_EVENT_KIND_CUSTOM);
 
@@ -196,10 +196,10 @@ test_git_local_module_event_kind(void)
 static void
 test_git_local_module_property_repo_path(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	gchar *val = NULL;
 
-	m = pod_git_local_module_new("/home/user/project");
+	m = pod_git_module_new("/home/user/project");
 
 	g_object_get(m, "repo-path", &val, NULL);
 	g_assert_cmpstr(val, ==, "/home/user/project");
@@ -215,10 +215,10 @@ test_git_local_module_property_repo_path(void)
 static void
 test_git_local_module_property_poll_interval(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	guint val = 0;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 
 	g_object_get(m, "poll-interval", &val, NULL);
 	g_assert_cmpuint(val, ==, 2000);
@@ -233,10 +233,10 @@ test_git_local_module_property_poll_interval(void)
 static void
 test_git_local_module_property_watch_refs(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	gboolean val = FALSE;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 
 	g_object_get(m, "watch-refs", &val, NULL);
 	g_assert_true(val);
@@ -251,10 +251,10 @@ test_git_local_module_property_watch_refs(void)
 static void
 test_git_local_module_property_watch_index(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	gboolean val = FALSE;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 
 	g_object_get(m, "watch-index", &val, NULL);
 	g_assert_true(val);
@@ -269,10 +269,10 @@ test_git_local_module_property_watch_index(void)
 static void
 test_git_local_module_get_help(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	const gchar *help;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 	help = pod_module_get_help(POD_MODULE(m));
 	g_assert_nonnull(help);
 	g_assert_true(strlen(help) > 0);
@@ -287,10 +287,10 @@ test_git_local_module_get_help(void)
 static void
 test_git_local_module_get_config_example(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	const gchar *example;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 	example = pod_module_get_config_example(POD_MODULE(m));
 	g_assert_nonnull(example);
 	g_assert_true(strlen(example) > 0);
@@ -305,9 +305,9 @@ test_git_local_module_get_config_example(void)
 static void
 test_git_local_module_unref(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 	g_assert_nonnull(m);
 	g_object_unref(m);
 }
@@ -319,10 +319,10 @@ test_git_local_module_unref(void)
 static void
 test_git_local_module_activate(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	gboolean result;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 	result = pod_module_activate(POD_MODULE(m));
 	g_assert_true(result);
 
@@ -336,16 +336,16 @@ test_git_local_module_activate(void)
 static void
 test_git_local_module_multiple_instances(void)
 {
-	PodGitLocalModule *m1;
-	PodGitLocalModule *m2;
+	PodGitModule *m1;
+	PodGitModule *m2;
 	gchar *path1 = NULL;
 	gchar *path2 = NULL;
 
-	m1 = pod_git_local_module_new("/tmp/repo1");
-	m2 = pod_git_local_module_new("/tmp/repo2");
+	m1 = pod_git_module_new("/tmp/repo1");
+	m2 = pod_git_module_new("/tmp/repo2");
 	g_assert_true(G_OBJECT(m1) != G_OBJECT(m2));
-	g_assert_true(POD_IS_GIT_LOCAL_MODULE(m1));
-	g_assert_true(POD_IS_GIT_LOCAL_MODULE(m2));
+	g_assert_true(POD_IS_GIT_MODULE(m1));
+	g_assert_true(POD_IS_GIT_MODULE(m2));
 
 	g_object_get(m1, "repo-path", &path1, NULL);
 	g_object_get(m2, "repo-path", &path2, NULL);
@@ -359,16 +359,16 @@ test_git_local_module_multiple_instances(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: module is not an event handler                                */
+/* Test: module is an event handler                                    */
 /* ------------------------------------------------------------------ */
 
 static void
-test_git_local_module_not_event_handler(void)
+test_git_local_module_is_event_handler(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 
-	m = pod_git_local_module_new(NULL);
-	g_assert_false(POD_IS_EVENT_HANDLER(m));
+	m = pod_git_module_new(NULL);
+	g_assert_true(POD_IS_EVENT_HANDLER(m));
 
 	g_object_unref(m);
 }
@@ -383,7 +383,7 @@ test_git_local_module_parent_type(void)
 	GType type;
 	GType parent;
 
-	type = pod_git_local_module_get_type();
+	type = pod_git_module_get_type();
 	parent = g_type_parent(type);
 	g_assert_true(parent == POD_TYPE_MODULE);
 }
@@ -397,8 +397,8 @@ test_git_local_module_type_stable(void)
 {
 	GType a, b;
 
-	a = pod_git_local_module_get_type();
-	b = pod_git_local_module_get_type();
+	a = pod_git_module_get_type();
+	b = pod_git_module_get_type();
 	g_assert_true(a == b);
 }
 
@@ -409,14 +409,89 @@ test_git_local_module_type_stable(void)
 static void
 test_git_local_module_property_null_repo_path(void)
 {
-	PodGitLocalModule *m;
+	PodGitModule *m;
 	gchar *val = NULL;
 
-	m = pod_git_local_module_new(NULL);
+	m = pod_git_module_new(NULL);
 
 	g_object_get(m, "repo-path", &val, NULL);
 	g_assert_null(val);
 	g_free(val);
+
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: get_supported_handlers returns expected handler names         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_git_module_supported_handlers(void)
+{
+	PodGitModule *m;
+	const gchar *const *handlers;
+	gboolean found_status   = FALSE;
+	gboolean found_commit   = FALSE;
+	gboolean found_push     = FALSE;
+	gboolean found_pull     = FALSE;
+	gboolean found_checkout = FALSE;
+	gboolean found_run      = FALSE;
+	gint i;
+
+	m = pod_git_module_new(NULL);
+	handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
+	g_assert_nonnull(handlers);
+
+	for (i = 0; handlers[i] != NULL; i++)
+	{
+		if (g_strcmp0(handlers[i], "status") == 0)   found_status   = TRUE;
+		if (g_strcmp0(handlers[i], "commit") == 0)   found_commit   = TRUE;
+		if (g_strcmp0(handlers[i], "push") == 0)     found_push     = TRUE;
+		if (g_strcmp0(handlers[i], "pull") == 0)     found_pull     = TRUE;
+		if (g_strcmp0(handlers[i], "checkout") == 0) found_checkout = TRUE;
+		if (g_strcmp0(handlers[i], "run") == 0)      found_run      = TRUE;
+	}
+
+	g_assert_true(found_status);
+	g_assert_true(found_commit);
+	g_assert_true(found_push);
+	g_assert_true(found_pull);
+	g_assert_true(found_checkout);
+	g_assert_true(found_run);
+
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: get_handler_params returns info for known handlers            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_git_module_handler_params(void)
+{
+	PodGitModule *m;
+	const PodHandlerParamInfo *params;
+	guint n;
+
+	m = pod_git_module_new(NULL);
+
+	/* commit requires message */
+	params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m),
+	                                              "commit", &n);
+	g_assert_nonnull(params);
+	g_assert_cmpuint(n, >, 0);
+
+	/* run requires args */
+	params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m),
+	                                              "run", &n);
+	g_assert_nonnull(params);
+	g_assert_cmpuint(n, >, 0);
+
+	/* unknown handler returns NULL */
+	params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m),
+	                                              "nonexistent", &n);
+	g_assert_null(params);
+	g_assert_cmpuint(n, ==, 0);
 
 	g_object_unref(m);
 }
@@ -465,14 +540,18 @@ main(int   argc,
 	                test_git_local_module_activate);
 	g_test_add_func("/git-local-module/multiple-instances",
 	                test_git_local_module_multiple_instances);
-	g_test_add_func("/git-local-module/not-event-handler",
-	                test_git_local_module_not_event_handler);
+	g_test_add_func("/git-local-module/is-event-handler",
+	                test_git_local_module_is_event_handler);
 	g_test_add_func("/git-local-module/parent-type",
 	                test_git_local_module_parent_type);
 	g_test_add_func("/git-local-module/type-stable",
 	                test_git_local_module_type_stable);
 	g_test_add_func("/git-local-module/property-null-repo-path",
 	                test_git_local_module_property_null_repo_path);
+	g_test_add_func("/git-module/supported-handlers",
+	                test_git_module_supported_handlers);
+	g_test_add_func("/git-module/handler-params",
+	                test_git_module_handler_params);
 
 	return g_test_run();
 }

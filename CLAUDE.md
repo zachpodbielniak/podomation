@@ -151,7 +151,7 @@ subdirectories. All modules are treated equally regardless of their role.
 
 **Sources (event-only):** `timer`, `cron`, `inotify`, `dbus`, `journal`,
 `public_ip`, `exec_pipe`, `cert_monitor`, `dns_monitor`, `healthcheck`, `engine`,
-`astronomical`, `rss`, `git_local`
+`astronomical`, `rss`
 
 **Handlers (action-only):** `log`, `print`, `network`, `webhook`, `metrics`, `state_store`,
 `rate_limiter`, `system`, `transform`, `regex`
@@ -160,7 +160,7 @@ subdirectories. All modules are treated equally regardless of their role.
 `process`, `aggregate`, `dlq`, `event_store`, `gotify`, `homeassistant`, `gpio`,
 `db_postgres`, `db_sqlite`, `mq_fifo`, `mq_mqtt`, `mq_mqueue`, `ai_chat`, `ai_claude_code`,
 `ai_opencode`, `email`, `slack`, `discord`, `github`, `gitlab`, `gitea`, `alertmanager`,
-`caldav`, `kubernetes`, `mastodon`, `ntfy`, `redis`, `sentry`, `serial`, `ssh`, `vault`
+`caldav`, `kubernetes`, `mastodon`, `ntfy`, `redis`, `sentry`, `serial`, `ssh`, `vault`, `git`
 
 ### Regex Handler Module
 

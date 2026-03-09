@@ -1,4 +1,4 @@
-# git-local-monitor.yaml - Monitor a local git repository for changes
+# git-monitor.yaml - Monitor a local git repository and drive git operations
 #
 # Watches a local git repository's .git/ directory for commits, branch
 # switches, tag creation, index changes, and more using GFileMonitor.
@@ -8,6 +8,7 @@
 #   - Filtering commits by branch using where clause
 #   - Tag creation notification
 #   - Webhook trigger on push to main
+#   - Driving git operations via handler interface
 
 engine:
   log_level: info
@@ -21,7 +22,7 @@ pods: |
   # 1. Basic repo monitoring — log all commits and branch changes
   # ──────────────────────────────────────────────────────────────
 
-  pod repo = git_local->new("/home/user/project");
+  pod repo = git->new("/home/user/project");
 
   # Log every new commit with short hash and message
   repo->on_commit => log->write_info("commit {event->short_hash}: {event->message}");
@@ -64,13 +65,29 @@ pods: |
   # 6. Monitor a second repo independently
   # ──────────────────────────────────────────────────────────────
 
-  pod docs = git_local->new("/home/user/docs");
+  pod docs = git->new("/home/user/docs");
   docs->on_commit => log->write_info("docs updated: {event->message}");
 
+  # ──────────────────────────────────────────────────────────────
+  # 7. Drive git operations via handler interface
+  # ──────────────────────────────────────────────────────────────
+
+  # Check status periodically
+  pod ticker = timer->new(60000);
+  ticker->on_tick => git->status(repo_path: "/home/user/project");
+
+  # Auto-commit on index change
+  repo->on_index_change => git->add(paths: ".") | git->commit(message: "auto-commit");
+
+  # Auto-push main commits to origin
+  repo->on_commit where event->branch == "main" => git->push(remote: "origin", branch: "main");
+
 modules:
-  git_local:
+  git:
     enabled: true
     poll_interval: 2000
+  timer:
+    enabled: true
   webhook:
     enabled: true
     timeout_seconds: 10
