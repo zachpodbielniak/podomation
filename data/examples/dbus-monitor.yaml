@@ -13,7 +13,7 @@ module_paths:
 
 pods: |
   # Watch NetworkManager for connectivity changes on the system bus
-  pod nm_watch = dbus_event->new(
+  pod nm_watch = dbus->new(
     "org.freedesktop.NetworkManager",
     "/org/freedesktop/NetworkManager",
     "org.freedesktop.NetworkManager"
@@ -21,7 +21,7 @@ pods: |
   nm_watch->on_signal => log->write_info("NetworkManager signal: {signal_name}");
 
   # Watch UDisks2 for drive hotplug events
-  pod udisks = dbus_event->new(
+  pod udisks = dbus->new(
     "org.freedesktop.UDisks2",
     "/org/freedesktop/UDisks2",
     "org.freedesktop.DBus.ObjectManager"

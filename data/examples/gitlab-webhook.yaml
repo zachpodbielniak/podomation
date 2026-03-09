@@ -22,7 +22,7 @@ pods: |
   # 1. Push event monitoring
   # ──────────────────────────────────────────────────────────────
 
-  pod gl = gitlab_event->new();
+  pod gl = gitlab->new();
 
   # Log all pushes with user and branch info
   gl->on_push => log->write_info("push to {event->branch} by {event->user_name} ({event->commit_count} commits)");
@@ -59,7 +59,7 @@ pods: |
   # 4. Comment on MR when pipeline succeeds
   # ──────────────────────────────────────────────────────────────
 
-  gl->on_pipeline where event->status == "success" => gitlab_event->comment_mr("{event->project_id}", "{event->pipeline_id}", "Pipeline passed for {event->sha}. Ready for review.");
+  gl->on_pipeline where event->status == "success" => gitlab->comment_mr("{event->project_id}", "{event->pipeline_id}", "Pipeline passed for {event->sha}. Ready for review.");
 
   # ──────────────────────────────────────────────────────────────
   # 5. Issue and comment tracking

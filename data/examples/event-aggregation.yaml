@@ -23,7 +23,7 @@ module_paths:
 
 pods: |
   # Buffer rapid file changes and process them in batches
-  pod file_watch = inotify_event->new("/var/www/html");
+  pod file_watch = inotify->new("/var/www/html");
 
   # Buffer file events for 2 seconds or up to 50 events, whichever comes first
   file_watch->on_create => aggregate->buffer("file_changes");
@@ -35,12 +35,12 @@ pods: |
   agg->on_flush => webhook->post("https://hooks.example.com/batch-deploy");
 
   # Debounce config file changes: wait 5 seconds of quiet before reloading
-  pod config_watch = inotify_event->new("/etc/myapp");
+  pod config_watch = inotify->new("/etc/myapp");
   config_watch->on_modify => aggregate->debounce("config_reload");
   # The on_flush fires only after 5 seconds with no new modify events
 
   # Force-flush on shutdown signal (via D-Bus or similar)
-  pod shutdown = dbus_event->new(
+  pod shutdown = dbus->new(
     "org.freedesktop.login1",
     "/org/freedesktop/login1",
     "org.freedesktop.login1.Manager"

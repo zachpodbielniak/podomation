@@ -21,7 +21,7 @@ module_paths:
 pods: |
   # Define your automation pods here
   # Example:
-  # pod timer1 = timer_event->new(1000);
+  # pod timer1 = timer->new(1000);
   # timer1->on_tick => print->string_line("hello world");
 
 modules:

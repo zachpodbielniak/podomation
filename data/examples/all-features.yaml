@@ -35,11 +35,11 @@ modules:
 
 pods: |
   # Persistent session that survives across events
-  pod startup = timer_event->new(0);
+  pod startup = timer->new(0);
   res persist session := startup->on_tick => print->string_line("session started");
 
   # Health check with where clause, retry, and circuit breaker
-  pod checker = timer_event->new(30000);
+  pod checker = timer->new(30000);
   checker->on_tick => retry(3, backoff: "exponential") {
       res r := network->http_get("https://example.com/health") circuit_breaker(threshold: 5, reset: "1m");
   } on_failure => log->write_error("health check failed: {error}");
@@ -47,7 +47,7 @@ pods: |
   checker->on_tick where r->status_code != "200" => log->write_warning("unhealthy: {r->status_code}");
 
   # Parallel data aggregation
-  pod aggregator = timer_event->new(60000);
+  pod aggregator = timer->new(60000);
   aggregator->on_tick => parallel {
       res a := network->http_get("https://api1.example.com/data");
       res b := network->http_get("https://api2.example.com/data");

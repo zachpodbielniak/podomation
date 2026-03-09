@@ -8,7 +8,7 @@ A POD DSL program consists of **pod declarations**, **event bindings**, **variab
 
 ```
 # Declare a timer that fires every 2 seconds
-pod ticker = timer_event->new(2000);
+pod ticker = timer->new(2000);
 
 # When it ticks, print a message
 ticker->on_tick => print->string_line("tick!");
@@ -51,7 +51,7 @@ FUNC_NAME     = IDENTIFIER
 
 | Construct | Syntax | Example |
 |-----------|--------|---------|
-| Pod declaration | `pod name = module->constructor(args);` | `pod t = timer_event->new(1000);` |
+| Pod declaration | `pod name = module->constructor(args);` | `pod t = timer->new(1000);` |
 | Variable | `var name = "value";` | `var host = "example.com";` |
 | Global variable | `global var name = "value";` | `global var api_key = "secret";` |
 | Event binding | `name->event => module->handler(args);` | `t->on_tick => print->string_line("hi");` |
@@ -86,25 +86,25 @@ pod <name> = <module>-><constructor>(<args>);
 
 ```
 # Timer firing every 1 second (argument: interval in milliseconds)
-pod fast_timer = timer_event->new(1000);
+pod fast_timer = timer->new(1000);
 
 # Timer firing every 30 seconds
-pod slow_timer = timer_event->new(30000);
+pod slow_timer = timer->new(30000);
 
 # Cron job running at midnight daily
-pod midnight = cron_event->new("0 0 * * *");
+pod midnight = cron->new("0 0 * * *");
 
 # Cron job running every 5 minutes
-pod frequent = cron_event->new("*/5 * * * *");
+pod frequent = cron->new("*/5 * * * *");
 
 # File watcher on a specific path
-pod logwatch = inotify_event->new("/var/log/syslog");
+pod logwatch = inotify->new("/var/log/syslog");
 
 # HTTP server on port 8080
-pod api = http_event->new(8080);
+pod api = http->new(8080);
 
 # Public IP monitor
-pod ipcheck = public_ip_event->new();
+pod ipcheck = public_ip->new();
 
 # GPIO pin 17 event source
 pod button = gpio->new(17);
@@ -178,7 +178,7 @@ Use `{varname}` (no `->`) in handler arguments to reference a variable:
 global var host = "https://example.com";
 var path = "/api/v1/health";
 
-pod checker = timer_event->new(30000);
+pod checker = timer->new(30000);
 checker->on_tick => network->http_get("{host}{path}");
 checker->on_tick => log->write_info("checking {host}{path}");
 ```
@@ -189,7 +189,7 @@ Variables can be mixed with result captures and environment variables:
 global var base_url = "${API_BASE_URL}";
 var endpoint = "/health";
 
-pod mon = timer_event->new(60000);
+pod mon = timer->new(60000);
 res r := mon->on_tick => network->http_get("{base_url}{endpoint}");
 mon->on_tick => log->write_info("url={base_url}{endpoint} status={r->status_code}");
 ```
@@ -236,7 +236,7 @@ Some modules (notably HTTP) support event names with parameters. Parameters are 
 
 ```
 # Match GET requests to /api/v1
-api->on_get("/api/v1") => http_event->serve_text("hello from v1");
+api->on_get("/api/v1") => http->serve_text("hello from v1");
 
 # Match POST requests to /api/submit
 api->on_post("/api/submit") => process->execute("handle-submission");
@@ -248,8 +248,8 @@ api->on_delete("/api/users") => log->write_warning("user deletion attempted");
 Parameters can be strings, numbers, paths, or identifiers:
 
 ```
-api->on_get("/api/v2.1/users") => http_event->serve_text("user list");
-api->on_get("/static/css/main.css") => http_event->serve_file("/var/www/css/main.css");
+api->on_get("/api/v2.1/users") => http->serve_text("user list");
+api->on_get("/static/css/main.css") => http->serve_file("/var/www/css/main.css");
 ```
 
 Events without parameters remain as bare identifiers — no parentheses needed:
@@ -264,7 +264,7 @@ Line comments start with `#`. Everything from `#` to the end of the line is igno
 
 ```
 # This is a comment
-pod timer1 = timer_event->new(1000);  # Inline comments work too
+pod timer1 = timer->new(1000);  # Inline comments work too
 ```
 
 ## String Quoting Rules
@@ -279,7 +279,7 @@ String literals are enclosed in double quotes. The following escape sequences ar
 | `\t` | Tab |
 
 ```
-pod t = timer_event->new(1000);
+pod t = timer->new(1000);
 t->on_tick => print->string_line("Hello, \"world\"!\nSecond line.");
 ```
 
@@ -301,7 +301,7 @@ Numbers are passed as strings to the module constructor, which parses them. The 
 A single pod can have multiple event bindings:
 
 ```
-pod watcher = inotify_event->new("/etc/nginx");
+pod watcher = inotify->new("/etc/nginx");
 watcher->on_modify => log->write_info("nginx config modified");
 watcher->on_modify => system->execute("nginx -t");
 watcher->on_create => log->write_info("new file created in nginx dir");
@@ -314,22 +314,22 @@ A config can declare any number of pods:
 
 ```
 # Timer pods
-pod fast = timer_event->new(1000);
-pod slow = timer_event->new(60000);
+pod fast = timer->new(1000);
+pod slow = timer->new(60000);
 
 # File watchers
-pod config_watch = inotify_event->new("/etc/myapp/config.yaml");
-pod data_watch   = inotify_event->new("/var/data");
+pod config_watch = inotify->new("/etc/myapp/config.yaml");
+pod data_watch   = inotify->new("/var/data");
 
 # HTTP server
-pod web = http_event->new(8080);
+pod web = http->new(8080);
 
 # Bindings
 fast->on_tick           => print->string_line("fast tick");
 slow->on_tick           => network->http_get("http://localhost:8080/health");
 config_watch->on_modify => system->execute("systemctl reload myapp");
 data_watch->on_create   => webhook->post("https://hooks.example.com/new-data");
-web->on_get("/status")  => http_event->serve_text("OK");
+web->on_get("/status")  => http->serve_text("OK");
 ```
 
 ## Result Capture
@@ -367,7 +367,7 @@ healthcheck->on_tick => log->write_info("type: {r->response_header[Content-Type]
 Environment variables can be referenced using `${VAR_NAME}` syntax:
 
 ```
-pod ticker = timer_event->new(5000);
+pod ticker = timer->new(5000);
 ticker->on_tick => network->http_get("${API_BASE_URL}/health");
 ticker->on_tick => email->send("${ALERT_FROM}", "${ALERT_TO}", "tick", "heartbeat");
 ```
@@ -418,7 +418,7 @@ In strict mode, a reference to an undefined result variable, a missing property,
 ### Result Capture Example
 
 ```
-pod healthcheck = timer_event->new(30000);
+pod healthcheck = timer->new(30000);
 
 # Capture the HTTP response
 res tick_result := healthcheck->on_tick => network->http_get("https://example.com/health");
@@ -471,7 +471,7 @@ For ordered comparisons (`<`, `>`, `<=`, `>=`), both sides are parsed as floatin
 
 **Simple if (no else):**
 ```
-pod checker = timer_event->new(60000);
+pod checker = timer->new(60000);
 res health := checker->on_tick => network->http_get("https://example.com/health");
 if health->status_code != "200" {
     checker->on_tick => email->send("alerts@example.com", "ops@example.com", "Down", "Status: {health->status_code}");
@@ -480,7 +480,7 @@ if health->status_code != "200" {
 
 **If/else branch:**
 ```
-pod hourly = cron_event->new("0 * * * *");
+pod hourly = cron->new("0 * * * *");
 res job := hourly->on_schedule => process->execute_and_capture("/usr/local/bin/hourly-job.sh");
 if job->exit_code == "0" {
     hourly->on_schedule => log->write_info("job OK: {job->stdout}");
@@ -495,7 +495,7 @@ var ping_url = "https://example.com/ping";
 global var alert_from = "alerts@example.com";
 global var alert_to = "pager@example.com";
 
-pod monitor = timer_event->new(30000);
+pod monitor = timer->new(30000);
 res ping := monitor->on_tick => network->http_get("{ping_url}");
 if ping->status_code != "200" {
     res alert := monitor->on_tick => email->send("{alert_from}", "{alert_to}", "DOWN", "status={ping->status_code}");
@@ -528,13 +528,13 @@ include "path/to/file.pod";
 pods: |
   include "common-handlers.pod";
 
-  pod api = http_event->new(8080);
-  api->on_get("/status") => http_event->serve_text("ok");
+  pod api = http->new(8080);
+  api->on_get("/status") => http->serve_text("ok");
 ```
 
 **common-handlers.pod:**
 ```
-pod heartbeat = timer_event->new(5000);
+pod heartbeat = timer->new(5000);
 heartbeat->on_tick => print->string_line("alive");
 ```
 
@@ -594,7 +594,7 @@ The `circuit_breaker` modifier protects a binding from cascading failures using 
 ### Example
 
 ```
-pod checker = timer_event->new(5000);
+pod checker = timer->new(5000);
 checker->on_tick => network->http_get("https://flaky.example.com/data") circuit_breaker(threshold: 5, reset: "30s");
 ```
 
@@ -631,13 +631,13 @@ The pipe operator (`|`) chains handler outputs into subsequent handler inputs, c
 
 **Simple two-stage pipe:**
 ```
-pod api = http_event->new(8080);
+pod api = http->new(8080);
 api->on_post("/webhook") => transform->json_extract("{event->body}") | log->write("{pipe->data}");
 ```
 
 **Multi-stage data pipeline:**
 ```
-pod fetcher = timer_event->new(60000);
+pod fetcher = timer->new(60000);
 fetcher->on_tick => network->http_get("https://api.example.com/data")
     | transform->json_extract("{pipe->message_body}")
     | db->insert("{pipe->data}", "metrics")
@@ -646,7 +646,7 @@ fetcher->on_tick => network->http_get("https://api.example.com/data")
 
 **Using indexed pipe access:**
 ```
-pod monitor = timer_event->new(30000);
+pod monitor = timer->new(30000);
 monitor->on_tick => network->http_get("https://example.com/health")
     | transform->json_extract("{pipe->message_body}")
     | log->write("raw status: {pipe[0]->status_code}, parsed: {pipe[1]->data}");
@@ -654,7 +654,7 @@ monitor->on_tick => network->http_get("https://example.com/health")
 
 **Pipe with result capture:**
 ```
-pod webhook = http_event->new(8080);
+pod webhook = http->new(8080);
 res raw := webhook->on_post("/ingest") => transform->json_extract("{event->body}")
     | db->insert("{pipe->data}", "events")
     | log->write("ingested from {event->source}: {pipe->id}");
@@ -662,7 +662,7 @@ res raw := webhook->on_post("/ingest") => transform->json_extract("{event->body}
 
 **Pipe with where clause:**
 ```
-pod api = http_event->new(8080);
+pod api = http->new(8080);
 api->on_post("/hook") where event->source == "github"
     => transform->json_extract("{event->body}")
     | webhook->post("https://ci.example.com/trigger");
@@ -670,7 +670,7 @@ api->on_post("/hook") where event->source == "github"
 
 **Pipe with circuit breaker on primary handler:**
 ```
-pod fetcher = timer_event->new(5000);
+pod fetcher = timer->new(5000);
 fetcher->on_tick => network->http_get("https://flaky.example.com/data")
     circuit_breaker(threshold: 5, reset: "30s")
     | transform->json_extract("{pipe->message_body}")
@@ -679,14 +679,14 @@ fetcher->on_tick => network->http_get("https://flaky.example.com/data")
 
 **Pipe with persist:**
 ```
-pod startup = timer_event->new(0);
+pod startup = timer->new(0);
 res persist config := startup->on_tick => network->http_get("https://config.example.com/settings")
     | transform->json_extract("{pipe->message_body}");
 ```
 
 **Simple IP monitor with pipeline to stdout:**
 ```
-pod ipmon = timer_event->new(60000);
+pod ipmon = timer->new(60000);
 ipmon->on_tick => network->http_get("https://ifconfig.me")
     | print->string_line("Public IP: {pipe->message_body}");
 ```
@@ -714,7 +714,7 @@ A retry block wraps one or more statements with automatic retry logic.
 ### Example
 
 ```
-pod fetcher = timer_event->new(60000);
+pod fetcher = timer->new(60000);
 fetcher->on_tick => retry(3, backoff: "exponential") {
     network->http_get("https://flaky.example.com/data");
 } on_failure => log->write_error("gave up: {error}");
@@ -738,7 +738,7 @@ A parallel block executes multiple statements concurrently using GLib thread poo
 ### Example
 
 ```
-pod startup = timer_event->new(0);
+pod startup = timer->new(0);
 startup->on_tick => parallel {
     network->http_get("https://api1.example.com/data");
     network->http_get("https://api2.example.com/data");
@@ -775,12 +775,12 @@ Modules that implement `PodEventSource` and can be used in pod declarations:
 
 | Module Name | Constructor | Events Emitted | Constructor Args |
 |-------------|-------------|----------------|------------------|
-| `timer_event` | `new(interval_ms)` | `on_tick` | Interval in milliseconds |
-| `cron_event` | `new(cron_expr)` | `on_schedule` | Cron expression string (`"min hour dom mon dow"`) |
-| `http_event` | `new(port)` | `on_get`, `on_post`, `on_put`, `on_delete`, `on_patch`, `on_head`, `on_options` | TCP port number |
-| `inotify_event` | `new(path)` | `on_modify`, `on_create`, `on_delete`, `on_move` | Filesystem path to watch |
-| `process_event` | `new(command, ...)` | `on_success`, `on_error` | Command and optional arguments |
-| `public_ip_event` | `new()` | `on_same`, `on_different` | (no args; configure interval in YAML) |
+| `timer` | `new(interval_ms)` | `on_tick` | Interval in milliseconds |
+| `cron` | `new(cron_expr)` | `on_schedule` | Cron expression string (`"min hour dom mon dow"`) |
+| `http` | `new(port)` | `on_get`, `on_post`, `on_put`, `on_delete`, `on_patch`, `on_head`, `on_options` | TCP port number |
+| `inotify` | `new(path)` | `on_modify`, `on_create`, `on_delete`, `on_move` | Filesystem path to watch |
+| `process` | `new(command, ...)` | `on_success`, `on_error` | Command and optional arguments |
+| `public_ip` | `new()` | `on_same`, `on_different` | (no args; configure interval in YAML) |
 | `gpio` | `new(pin)` | `on_high`, `on_low`, `on_change` | GPIO pin number |
 | `mq_mqtt` | `new(topic)` | `on_message` | MQTT topic to subscribe to |
 | `mq_fifo` | `new(fifo_dir)` | `on_message` | FIFO directory (overrides config) |
@@ -810,9 +810,9 @@ Modules that implement `PodEventHandler` and can be used in event bindings:
 | `system` | `execute(command)` | Shell command to execute |
 | `process` | `execute(command, ...)` | Command and arguments |
 | `process` | `execute_and_capture(command, ...)` | Command and arguments (captures output) |
-| `http_event` | `serve_text(text)` | Text to serve as HTTP response |
-| `http_event` | `serve_file(path)` | File path to serve |
-| `http_event` | `serve_directory(path)` | Directory path to serve |
+| `http` | `serve_text(text)` | Text to serve as HTTP response |
+| `http` | `serve_file(path)` | File path to serve |
+| `http` | `serve_directory(path)` | Directory path to serve |
 | `gpio` | `set_high(pin)` | GPIO pin number |
 | `gpio` | `set_low(pin)` | GPIO pin number |
 | `gpio` | `toggle(pin)` | GPIO pin number |
@@ -864,7 +864,7 @@ global var alert_to = "ops@example.com";
 var health_url = "http://localhost/health";
 
 # Periodic health check with conditional alerting
-pod healthcheck = timer_event->new(30000);
+pod healthcheck = timer->new(30000);
 res health := healthcheck->on_tick => network->http_get("{health_url}");
 if health->status_code == "200" {
     healthcheck->on_tick => log->write_debug("health OK");
@@ -874,7 +874,7 @@ if health->status_code == "200" {
 }
 
 # Cron-based daily backup with success/failure branches
-pod backup = cron_event->new("0 2 * * *");
+pod backup = cron->new("0 2 * * *");
 res bk := backup->on_schedule => process->execute_and_capture("backup.sh");
 if bk->exit_code == "0" {
     backup->on_schedule => log->write_info("backup OK");
@@ -884,18 +884,18 @@ if bk->exit_code == "0" {
 }
 
 # Watch config directory for changes
-pod cfgwatch = inotify_event->new("/etc/myapp");
+pod cfgwatch = inotify->new("/etc/myapp");
 cfgwatch->on_modify => system->execute("systemctl reload myapp");
 cfgwatch->on_modify => log->write_info("config reloaded");
 
 # HTTP API behind basic auth (configured in modules section)
-pod api = http_event->new(9090);
-api->on_get("/api/status") => http_event->serve_text("running");
-api->on_get("/api/health") => http_event->serve_text("ok");
+pod api = http->new(9090);
+api->on_get("/api/status") => http->serve_text("running");
+api->on_get("/api/health") => http->serve_text("ok");
 api->on_post("/api/reload") => system->execute("systemctl reload myapp");
 
 # Public IP monitor with alert delivery check
-pod ipmon = public_ip_event->new();
+pod ipmon = public_ip->new();
 res mail := ipmon->on_different => email->send("{alert_from}", "{alert_to}", "IP Changed", "Update DNS");
 if mail->success == "true" {
     ipmon->on_different => log->write_warning("IP changed, alert sent to {alert_to}");

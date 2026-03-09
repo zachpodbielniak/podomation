@@ -18,7 +18,7 @@ engine:
 pods: |
   # --- One-shot: review code on file changes ---
   pod reviewer = ai_claude_code->new();
-  pod watcher = inotify_event->new("/path/to/project/src");
+  pod watcher = inotify->new("/path/to/project/src");
   watcher->on_modify => ai_claude_code->complete("Review {path} for bugs and suggest fixes");
 
   # Track responses and costs
@@ -27,14 +27,14 @@ pods: |
 
   # --- Stateful: multi-turn conversation via HTTP API ---
   pod agent = ai_claude_code->new();
-  pod chat_ep = http_event->new("/api/agent/chat", "POST");
-  pod reset_ep = http_event->new("/api/agent/reset", "POST");
+  pod chat_ep = http->new("/api/agent/chat", "POST");
+  pod reset_ep = http->new("/api/agent/reset", "POST");
 
   chat_ep->on_post => ai_claude_code->chat("{body}");
   reset_ep->on_post => ai_claude_code->reset();
 
-  agent->on_response => http_event->serve_text("{text}");
-  agent->on_error => http_event->serve_text("Error: {error}");
+  agent->on_response => http->serve_text("{text}");
+  agent->on_error => http->serve_text("Error: {error}");
 
   # --- Session resume: pick up where you left off ---
   # Pass a session ID as the constructor argument to resume
@@ -43,7 +43,7 @@ pods: |
 
   # --- Scheduled: nightly project maintenance ---
   pod maintainer = ai_claude_code->new();
-  pod nightly = cron_event->new("0 3 * * *");
+  pod nightly = cron->new("0 3 * * *");
   nightly->on_schedule => ai_claude_code->complete(
       "Check for outdated dependencies and open issues in /path/to/project"
   );

@@ -32,7 +32,7 @@ pods: |
 
   # Subscribe to the "new_order" notification channel
   # (Trigger in PostgreSQL: PERFORM pg_notify('new_order', NEW.id::text))
-  pod boot = engine_event->new();
+  pod boot = engine->new();
   boot->on_start => pg->subscribe({"channel": "new_order"});
   boot->on_start => pg->subscribe({"channel": "order_status"});
 
@@ -47,30 +47,30 @@ pods: |
   pg->on_change => webhook->post("https://fulfillment.example.com/hook");
 
   # HTTP API — get a single order by ID
-  pod api = http_event->new(8080);
+  pod api = http->new(8080);
   res order := api->on_get("/order") => pg->execute_prepared({"name": "get_order", "params": ["{query_params->id}"]});
-  api->on_get("/order") => http_event->serve_text("{order->rows}");
+  api->on_get("/order") => http->serve_text("{order->rows}");
 
   # HTTP API — list recent orders (default 20)
   res recent := api->on_get("/orders") => pg->execute_prepared({"name": "list_recent", "params": ["20"]});
-  api->on_get("/orders") => http_event->serve_text("{recent->rows}");
+  api->on_get("/orders") => http->serve_text("{recent->rows}");
 
   # HTTP API — create a new order
   api->on_post("/orders") => pg->execute({"sql": "INSERT INTO orders (customer, total) VALUES ('{query_params->customer}', '{query_params->total}')"});
-  api->on_post("/orders") => http_event->serve_text("order created");
+  api->on_post("/orders") => http->serve_text("order created");
 
   # HTTP API — update order status + notify
   api->on_post("/orders/status") => pg->execute({"sql": "UPDATE orders SET status = '{query_params->status}' WHERE id = '{query_params->id}'"});
   api->on_post("/orders/status") => pg->notify({"channel": "order_status", "payload": "{query_params->id}"});
-  api->on_post("/orders/status") => http_event->serve_text("status updated");
+  api->on_post("/orders/status") => http->serve_text("status updated");
 
   # Hourly revenue report
-  pod hourly = cron_event->new("0 * * * *");
+  pod hourly = cron->new("0 * * * *");
   res stats := hourly->on_schedule => pg->query({"sql": "SELECT COUNT(*) AS orders, COALESCE(SUM(total), 0) AS revenue FROM orders WHERE created_at > NOW() - INTERVAL '1 hour'"});
   hourly->on_schedule => log->write_info("hourly report: {stats->rows}");
 
   # Daily summary at midnight — email ops team
-  pod daily = cron_event->new("0 0 * * *");
+  pod daily = cron->new("0 0 * * *");
   res summary := daily->on_schedule => pg->query({"sql": "SELECT status, COUNT(*) AS cnt, SUM(total) AS total FROM orders WHERE created_at > NOW() - INTERVAL '1 day' GROUP BY status"});
   daily->on_schedule => log->write_info("daily summary: {summary->rows}");
 

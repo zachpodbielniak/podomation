@@ -2,6 +2,6 @@
 #
 # This file is included via: include "common.pod";
 
-pod heartbeat = timer_event->new(5000);
+pod heartbeat = timer->new(5000);
 heartbeat->on_tick => print->string_line("alive");
 heartbeat->on_tick => log->write_debug("heartbeat tick");

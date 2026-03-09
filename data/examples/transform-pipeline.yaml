@@ -21,7 +21,7 @@ module_paths:
 
 pods: |
   # Watch HTTP API requests and apply transforms
-  pod api = http_event->new(8080);
+  pod api = http->new(8080);
 
   # Extract a nested JSON field from the request body
   res user_id := api->on_request => transform->json_extract("user.id");
@@ -42,7 +42,7 @@ pods: |
   api->on_request => log->write_info("{msg->value}");
 
   # Watch journal entries and filter by priority
-  pod app_log = journal_event->new("myapp");
+  pod app_log = journal->new("myapp");
 
   # Only forward error-level entries (priority 3 = err)
   res prio_check := app_log->on_entry => transform->filter("priority", "==", "3");

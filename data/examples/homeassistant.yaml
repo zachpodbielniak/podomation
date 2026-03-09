@@ -52,11 +52,11 @@ pods: |
   }
 
   # --- Toggle a switch via webhook trigger ---
-  pod webhook_toggle = http_event->new(8080);
+  pod webhook_toggle = http->new(8080);
   webhook_toggle->on_post("/toggle/garage")
     => homeassistant->toggle("switch.garage_door");
   webhook_toggle->on_post("/toggle/garage")
-    => http_event->serve_text("Garage door toggled");
+    => http->serve_text("Garage door toggled");
 
   # --- Track who's home ---
   pod presence = homeassistant->new();

@@ -46,7 +46,7 @@ module_paths:
   - ./build/release/modules
 
 pods: |
-  pod heartbeat = timer_event->new(5000);
+  pod heartbeat = timer->new(5000);
   heartbeat->on_tick => print->string_line("alive");
 
 modules:
@@ -62,7 +62,7 @@ This creates a timer that fires every 5 seconds and prints "alive" to stdout.
 
 ```yaml
 pods: |
-  pod ipmon = timer_event->new(60000);
+  pod ipmon = timer->new(60000);
   ipmon->on_tick => network->http_get("https://icanhazip.com")
       | print->string_line("Public IP: {pipe->message_body}");
 ```
@@ -73,7 +73,7 @@ Chain handler outputs through pipes. Each stage receives the previous stage's re
 
 ```yaml
 pods: |
-  pod checker = timer_event->new(30000);
+  pod checker = timer->new(30000);
   res health := checker->on_tick => network->http_get("https://example.com/health");
   if health->status_code == "200" {
     checker->on_tick => log->write_debug("OK: {health->message_body}");
@@ -87,14 +87,14 @@ pods: |
 ```yaml
 pods: |
   # Monitor a Matrix room for messages, mentions, reactions, and edits
-  pod room = chat_event->new("!ops-room:matrix.example.com");
+  pod room = chat->new("!ops-room:matrix.example.com");
 
   # Log all incoming messages
   room->on_message => log->write_info("[{room_id}] {sender}: {body}");
 
   # Acknowledge mentions with a reaction and respond with formatted HTML
-  room->on_mention => chat_event->send_reaction("{event_id}", "👀");
-  room->on_mention => chat_event->send_formatted(
+  room->on_mention => chat->send_reaction("{event_id}", "👀");
+  room->on_mention => chat->send_formatted(
     "{room_id}",
     "I heard you, <b>{sender}</b>! How can I help?",
     "@fai:matrix.example.com"
@@ -108,18 +108,18 @@ pods: |
   # Upload an image when a command is received
   res cmd := room->on_message => transform->filter("body", "starts_with", "!screenshot");
   if cmd->passed == "true" {
-    room->on_message => chat_event->send_image("{room_id}", "/tmp/screenshot.png");
+    room->on_message => chat->send_image("{room_id}", "/tmp/screenshot.png");
   }
 
   # Read recent history on startup and list members
-  pod startup = timer_event->new_oneshot(1000);
-  startup->on_tick => chat_event->read_history("{room_id}", "10");
-  startup->on_tick => chat_event->get_members("{room_id}");
+  pod startup = timer->new_oneshot(1000);
+  startup->on_tick => chat->read_history("{room_id}", "10");
+  startup->on_tick => chat->get_members("{room_id}");
 
   # Forward alerts from health checks to the chat room
   pod api = healthcheck->new("https://api.example.com/health", 60);
-  api->on_unhealthy => chat_event->send_message("Alert: API is DOWN ({consecutive_failures} failures)");
-  api->on_recovered => chat_event->send_message("Resolved: API has recovered");
+  api->on_unhealthy => chat->send_message("Alert: API is DOWN ({consecutive_failures} failures)");
+  api->on_recovered => chat->send_message("Resolved: API has recovered");
 
 modules:
   chat:
@@ -135,7 +135,7 @@ Failed events can be captured and replayed later using the `dlq` module:
 
 ```yaml
 pods: |
-  pod monitor = timer_event->new(60000);
+  pod monitor = timer->new(60000);
 
   # Normal handler with retry and DLQ fallback
   retry 3 backoff exponential {
@@ -146,7 +146,7 @@ pods: |
   }
 
   # Replay all dead-lettered events on demand via admin command
-  pod admin_trigger = http_event->new(9090);
+  pod admin_trigger = http->new(9090);
   admin_trigger->on_request where result->path == "/dlq/replay" =>
     dlq->replay();
 
@@ -199,7 +199,7 @@ pods: |
   pod recorder = event_store->new();
 
   # Start/stop recording via HTTP API
-  pod api = http_event->new(9090);
+  pod api = http->new(9090);
   api->on_request where result->path == "/recording/start" =>
     event_store->start_recording();
   api->on_request where result->path == "/recording/stop" =>

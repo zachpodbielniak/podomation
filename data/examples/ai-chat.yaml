@@ -18,7 +18,7 @@ pods: |
   pod ai = ai_chat->new();
 
   # HTTP API endpoint for one-shot completions
-  pod api = http_event->new("/api/complete", "POST");
+  pod api = http->new("/api/complete", "POST");
   api->on_post => ai_chat->complete("{body}");
 
   # Log all AI responses
@@ -26,15 +26,15 @@ pods: |
   ai->on_error => log->write_error("AI error: {error}");
 
   # Stateful conversation via a second endpoint
-  pod chat_api = http_event->new("/api/chat", "POST");
+  pod chat_api = http->new("/api/chat", "POST");
   chat_api->on_post => ai_chat->chat("{body}");
 
   # Reset endpoint
-  pod reset_api = http_event->new("/api/reset", "POST");
+  pod reset_api = http->new("/api/reset", "POST");
   reset_api->on_post => ai_chat->reset();
 
   # Forward AI responses to a Matrix room
-  ai->on_response => chat_event->send_message("AI response: {text}");
+  ai->on_response => chat->send_message("AI response: {text}");
 
 modules:
   ai_chat:

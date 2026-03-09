@@ -24,7 +24,7 @@ pods: |
   pod db = db_sqlite->new();
 
   # Initialize schema on first run (execute_script is idempotent with IF NOT EXISTS)
-  pod boot = engine_event->new();
+  pod boot = engine->new();
   boot->on_start => db->execute_script({"sql": "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT DEFAULT 'pending', created_at TEXT DEFAULT (datetime('now'))); CREATE TABLE IF NOT EXISTS task_log (id INTEGER PRIMARY KEY, task_id INTEGER, action TEXT, ts TEXT DEFAULT (datetime('now')), FOREIGN KEY (task_id) REFERENCES tasks(id));"});
 
   # Subscribe to change notifications on the tasks table
@@ -37,20 +37,20 @@ pods: |
   db->on_change => db->execute({"sql": "INSERT INTO task_log (task_id, action) VALUES ({rowid}, '{operation}')"});
 
   # HTTP API — create a task
-  pod api = http_event->new(8080);
+  pod api = http->new(8080);
   api->on_post("/tasks") => db->execute({"sql": "INSERT INTO tasks (title) VALUES ('{body}')"});
-  api->on_post("/tasks") => http_event->serve_text("created");
+  api->on_post("/tasks") => http->serve_text("created");
 
   # HTTP API — list all tasks
   res rows := api->on_get("/tasks") => db->query({"sql": "SELECT id, title, status, created_at FROM tasks ORDER BY created_at DESC LIMIT 50"});
-  api->on_get("/tasks") => http_event->serve_text("{rows->rows}");
+  api->on_get("/tasks") => http->serve_text("{rows->rows}");
 
   # HTTP API — mark a task done (id in query string)
   api->on_post("/tasks/done") => db->execute({"sql": "UPDATE tasks SET status = 'done' WHERE id = {query_params->id}"});
-  api->on_post("/tasks/done") => http_event->serve_text("updated");
+  api->on_post("/tasks/done") => http->serve_text("updated");
 
   # Nightly backup at 2 AM
-  pod backup_job = cron_event->new("0 2 * * *");
+  pod backup_job = cron->new("0 2 * * *");
   backup_job->on_schedule => db->backup({"path": "/var/backups/tasks.db"});
   backup_job->on_schedule => log->write_info("nightly backup complete");
 

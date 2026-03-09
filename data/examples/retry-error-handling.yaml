@@ -6,7 +6,7 @@ engine:
   log_level: info
 
 pods: |
-  pod fetcher = timer_event->new(60000);
+  pod fetcher = timer->new(60000);
 
   # Retry up to 3 times with exponential backoff (1s, 2s, 4s)
   fetcher->on_tick => retry(3, backoff: "exponential") {
@@ -14,7 +14,7 @@ pods: |
   } on_failure => log->write_error("API unreachable after 3 retries: {error}");
 
   # Retry with linear backoff and no on_failure (failures silently dropped)
-  pod backup = cron_event->new("0 2 * * *");
+  pod backup = cron->new("0 2 * * *");
   backup->on_schedule => retry(5, backoff: "linear") {
       process->execute("/usr/local/bin/backup.sh");
   };

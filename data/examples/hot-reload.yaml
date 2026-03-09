@@ -12,5 +12,5 @@ engine:
     watch_config: true
 
 pods: |
-  pod heartbeat = timer_event->new(5000);
+  pod heartbeat = timer->new(5000);
   heartbeat->on_tick => print->string_line("alive (send SIGHUP to reload config)");

@@ -18,7 +18,7 @@ pods: |
   pod claude = ai_claude_code->new();
 
   # Trigger code review on file changes
-  pod watcher = inotify_event->new("/path/to/project/src");
+  pod watcher = inotify->new("/path/to/project/src");
   watcher->on_modify => ai_claude_code->complete("Review the modified file: {path}");
 
   # Log agent responses with cost tracking
@@ -29,7 +29,7 @@ pods: |
 
   # Nightly code review with OpenCode
   pod opencode_agent = ai_opencode->new();
-  pod nightly = cron_event->new("0 2 * * *");
+  pod nightly = cron->new("0 2 * * *");
   nightly->on_schedule => ai_opencode->complete(
       "Run a code quality review on /path/to/project"
   );
@@ -39,8 +39,8 @@ pods: |
   );
 
   # Send critical AI errors to chat
-  claude->on_error => chat_event->send_message("Agent error: {error}");
-  opencode_agent->on_error => chat_event->send_message("OpenCode error: {error}");
+  claude->on_error => chat->send_message("Agent error: {error}");
+  opencode_agent->on_error => chat->send_message("OpenCode error: {error}");
 
 modules:
   ai_claude_code:

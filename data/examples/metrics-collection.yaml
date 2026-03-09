@@ -20,7 +20,7 @@ module_paths:
 
 pods: |
   # Count file deployments
-  pod deploy_watch = inotify_event->new("/var/www/html");
+  pod deploy_watch = inotify->new("/var/www/html");
   deploy_watch->on_create => metrics->counter("deploys_total");
 
   # Track API health check response times
@@ -31,11 +31,11 @@ pods: |
   api_health->on_unhealthy => metrics->counter("api_failures_total");
 
   # Count incoming socket connections
-  pod tcp_server = socket_event->new("0.0.0.0", 9100);
+  pod tcp_server = socket->new("0.0.0.0", 9100);
   tcp_server->on_connect => metrics->counter("tcp_connections_total");
 
   # Push metrics to StatsD every time a cron event fires
-  pod flush_timer = cron_event->new("*/1 * * * *");
+  pod flush_timer = cron->new("*/1 * * * *");
   res push_result := flush_timer->on_tick => metrics->push();
   flush_timer->on_tick => log->write_info("metrics pushed: {push_result->metric_count} metrics");
 

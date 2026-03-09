@@ -23,7 +23,7 @@ pods: |
   # 1. HTTP API with mixed routing strategies
   # ──────────────────────────────────────────────────────────────
 
-  pod api = http_event->new(8080);
+  pod api = http->new(8080);
 
   # Exact match: handle a specific endpoint
   api->on_get("/health") => log->write_info("health check");
@@ -47,7 +47,7 @@ pods: |
   # 2. File watcher with selective event routing
   # ──────────────────────────────────────────────────────────────
 
-  pod files = inotify_event->new("/var/data");
+  pod files = inotify->new("/var/data");
 
   # Exact: handle file creation specifically
   files->on_create => log->write_info("new file created");
@@ -65,7 +65,7 @@ pods: |
   # 3. Journal monitor with severity routing
   # ──────────────────────────────────────────────────────────────
 
-  pod journal = journal_event->new("myapp");
+  pod journal = journal->new("myapp");
 
   # Regex: route error-level events to an alert handler
   journal->/on_(error|critical|alert|emergency)/ => email->send("ops@example.com", "alerts@example.com", "ALERT", "critical journal event");
@@ -80,7 +80,7 @@ pods: |
   # 4. Timer-based monitoring with where guards and regex events
   # ──────────────────────────────────────────────────────────────
 
-  pod monitor = timer_event->new(60000);
+  pod monitor = timer->new(60000);
 
   # Exact event with regex guard: only alert on non-200 status
   res check := monitor->on_tick => network->http_get("https://example.com/api/status");

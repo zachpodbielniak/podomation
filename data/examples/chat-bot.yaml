@@ -30,14 +30,14 @@ module_paths:
 
 pods: |
   # Monitor a Matrix room for messages
-  pod room = chat_event->new("!abcdef123456:matrix.example.com");
+  pod room = chat->new("!abcdef123456:matrix.example.com");
 
   # Log all incoming messages
   room->on_message => log->write_info("[{room_id}] {sender}: {body}");
 
   # When the bot is mentioned, acknowledge with a reaction and respond
-  room->on_mention => chat_event->send_reaction("{event_id}", "👀");
-  room->on_mention => chat_event->send_formatted(
+  room->on_mention => chat->send_reaction("{event_id}", "👀");
+  room->on_mention => chat->send_formatted(
     "{room_id}",
     "Hello <b>{sender}</b>! How can I help?",
     "{sender}"
@@ -59,12 +59,12 @@ pods: |
 
   # Send healthcheck status updates to the chat room
   pod api_health = healthcheck->new("https://api.example.com/health", 60);
-  api_health->on_unhealthy => chat_event->send_formatted(
+  api_health->on_unhealthy => chat->send_formatted(
     "!abcdef123456:matrix.example.com",
     "🚨 <b>Alert:</b> API is DOWN ({consecutive_failures} failures)",
     "@oncall:matrix.example.com"
   );
-  api_health->on_recovered => chat_event->send_message("Resolved: API has recovered");
+  api_health->on_recovered => chat->send_message("Resolved: API has recovered");
 
 modules:
   chat:

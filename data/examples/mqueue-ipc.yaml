@@ -31,7 +31,7 @@ pods: |
   jobs->on_message => print->string_line("[JOB] {payload}");
 
   # Status queue — podomation publishes status updates
-  pod ticker = timer_event->new(60000);
+  pod ticker = timer->new(60000);
   ticker->on_tick => jobs->publish({"topic": "status", "payload": "healthy"});
 
   # Forward job events to a webhook for external tracking

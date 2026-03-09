@@ -21,7 +21,7 @@ pods: |
 
   # Blink LED on GPIO 27 at startup to confirm wiring (1 second pulse)
   # Capture toggle result so we can log which state it landed on
-  pod startup_blink = timer_event->new(1000);
+  pod startup_blink = timer->new(1000);
   res blink := startup_blink->on_tick => gpio->toggle(27);
   startup_blink->on_tick => log->write_debug("blink: pin {blink->pin} -> {blink->state}");
 

@@ -15,7 +15,7 @@ engine:
     port: 9090
 
 pods: |
-  pod heartbeat = timer_event->new(5000);
+  pod heartbeat = timer->new(5000);
   heartbeat->on_tick => print->string_line("alive");
 
   # curl http://127.0.0.1:9090/metrics to see Prometheus metrics

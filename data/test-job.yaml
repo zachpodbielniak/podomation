@@ -11,8 +11,8 @@ module_paths:
 
 pods: |
   # Engine lifecycle events
-  pod proc = engine_event->new();
-  res cfg := proc->on_startup => engine_event->set_log_level("debug");
+  pod proc = engine->new();
+  res cfg := proc->on_startup => engine->set_log_level("debug");
   if cfg->level == "debug" {
     proc->on_startup => print->string_line("startup: debug logging enabled");
   }
@@ -22,8 +22,8 @@ pods: |
   proc->on_sighup => print->string_line("got SIGHUP (reload)");
 
   # Fast timer: fires every 2 seconds with log level conditional
-  pod ticker = timer_event->new(2000);
-  res log_cfg := ticker->on_tick => engine_event->get_log_level();
+  pod ticker = timer->new(2000);
+  res log_cfg := ticker->on_tick => engine->get_log_level();
   if log_cfg->level == "debug" {
     ticker->on_tick => print->string_line("tick! [debug]");
   } else {
@@ -31,7 +31,7 @@ pods: |
   }
 
   # Slow timer: fires every 5 seconds
-  pod slower = timer_event->new(5000);
+  pod slower = timer->new(5000);
   slower->on_tick => print->string(".");
 
 modules:

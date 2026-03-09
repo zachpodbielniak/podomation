@@ -12,17 +12,17 @@ module_paths:
 
 pods: |
   # Hourly report: runs at the top of every hour, capture output to log
-  pod hourly = cron_event->new("0 * * * *");
+  pod hourly = cron->new("0 * * * *");
   res report := hourly->on_schedule => process->execute_and_capture("/usr/local/bin/gen-report.sh");
   hourly->on_schedule => log->write_info("hourly report exit={report->exit_code} out={report->stdout}");
 
   # Daily midnight cleanup — capture exit code so failures are visible
-  pod nightly = cron_event->new("0 0 * * *");
+  pod nightly = cron->new("0 0 * * *");
   res cleanup := nightly->on_schedule => process->execute_and_capture("/usr/local/bin/cleanup.sh");
   nightly->on_schedule => log->write_info("nightly cleanup exit={cleanup->exit_code}");
 
   # Weekly Sunday 03:00 backup — log full output on completion
-  pod weekly_backup = cron_event->new("0 3 * * 0");
+  pod weekly_backup = cron->new("0 3 * * 0");
   res backup := weekly_backup->on_schedule => process->execute_and_capture("/usr/local/bin/backup.sh");
   weekly_backup->on_schedule => log->write_info("weekly backup exit={backup->exit_code} {backup->stdout}");
 

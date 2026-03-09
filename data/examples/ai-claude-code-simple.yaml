@@ -14,7 +14,7 @@ engine:
 
 pods: |
   # Trigger on engine startup
-  pod startup = engine_event->new();
+  pod startup = engine->new();
 
   # Ask Claude a simple question
   pod agent = ai_claude_code->new();

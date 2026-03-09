@@ -26,7 +26,7 @@ pods: |
   # ------------------------------------------------------------------
   # 1. Hourly job with success/failure branches
   # ------------------------------------------------------------------
-  pod hourly = cron_event->new("0 * * * *");
+  pod hourly = cron->new("0 * * * *");
   res job := hourly->on_schedule => process->execute_and_capture("/usr/local/bin/hourly-job.sh");
   if job->exit_code == "0" {
     hourly->on_schedule => log->write_info("hourly job OK: {job->stdout}");
@@ -38,7 +38,7 @@ pods: |
   # ------------------------------------------------------------------
   # 2. Health check with nested conditional on email result
   # ------------------------------------------------------------------
-  pod healthcheck = timer_event->new(60000);
+  pod healthcheck = timer->new(60000);
   res health := healthcheck->on_tick => network->http_get("https://example.com/health");
   if health->status_code == "200" {
     healthcheck->on_tick => log->write_debug("health OK");
@@ -55,7 +55,7 @@ pods: |
   # ------------------------------------------------------------------
   # 3. Public IP monitor — log send result
   # ------------------------------------------------------------------
-  pod ip_watch = public_ip_event->new();
+  pod ip_watch = public_ip->new();
   res mail := ip_watch->on_different => email->send("admin@example.com", "alerts@example.com", "IP changed", "Your public IP has changed.");
   if mail->success == "true" {
     ip_watch->on_different => log->write_warning("IP changed, notification sent to {mail->to}");

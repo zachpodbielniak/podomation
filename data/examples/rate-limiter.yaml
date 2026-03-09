@@ -20,7 +20,7 @@ module_paths:
 
 pods: |
   # Watch for SSH auth failures and rate-limit alert notifications
-  pod ssh_log = journal_event->new("sshd");
+  pod ssh_log = journal->new("sshd");
 
   # Only allow 5 alerts per 300-second window for SSH failures
   res ssh_limit := ssh_log->on_entry => rate_limiter->check("ssh_alerts");
@@ -30,7 +30,7 @@ pods: |
   }
 
   # Rate-limit deploy notifications: max 3 per 600 seconds
-  pod deploy_watch = inotify_event->new("/var/www/html");
+  pod deploy_watch = inotify->new("/var/www/html");
   res deploy_limit := deploy_watch->on_create => rate_limiter->check("deploy_notify");
   if deploy_limit->allowed == "true" {
     deploy_watch->on_create => webhook->post("https://hooks.example.com/deploy");

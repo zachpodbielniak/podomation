@@ -8,6 +8,6 @@ engine:
 pods: |
   include "common.pod";
 
-  pod api = http_event->new(8080);
-  api->on_get("/status") => http_event->serve_text("ok");
-  api->on_get("/health") => http_event->serve_text("healthy");
+  pod api = http->new(8080);
+  api->on_get("/status") => http->serve_text("ok");
+  api->on_get("/health") => http->serve_text("healthy");

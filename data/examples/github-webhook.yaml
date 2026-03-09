@@ -23,7 +23,7 @@ pods: |
   # 1. Receiving push events and logging
   # ──────────────────────────────────────────────────────────────
 
-  pod gh = github_event->new();
+  pod gh = github->new();
 
   # Log all pushes
   gh->on_push => log->write_info("push to {event->branch} by {event->pusher}: {event->head_message}");
@@ -45,13 +45,13 @@ pods: |
   # 3. Auto-commenting on new issues
   # ──────────────────────────────────────────────────────────────
 
-  gh->on_issues where event->action == "opened" => github_event->comment_issue("{event->owner}/{event->repo}", "{event->number}", "Thanks for opening this issue! We will take a look shortly.");
+  gh->on_issues where event->action == "opened" => github->comment_issue("{event->owner}/{event->repo}", "{event->number}", "Thanks for opening this issue! We will take a look shortly.");
 
   # ──────────────────────────────────────────────────────────────
   # 4. CI status update on push to main
   # ──────────────────────────────────────────────────────────────
 
-  gh->on_push where event->branch == "main" => github_event->update_status("{event->owner}/{event->repo}", "{event->head_commit}", "success", "https://ci.example.com/builds/latest");
+  gh->on_push where event->branch == "main" => github->update_status("{event->owner}/{event->repo}", "{event->head_commit}", "success", "https://ci.example.com/builds/latest");
 
   # ──────────────────────────────────────────────────────────────
   # 5. Filtering events with regex on branch names

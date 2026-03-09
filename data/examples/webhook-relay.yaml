@@ -12,14 +12,14 @@ module_paths:
 
 pods: |
   # Post to webhook on file change, log the HTTP response status
-  pod deploy_watch = inotify_event->new("/var/www/html");
+  pod deploy_watch = inotify->new("/var/www/html");
   res wh_create := deploy_watch->on_create => webhook->post("https://hooks.example.com/deploy");
   deploy_watch->on_create => log->write_info("deploy webhook (create) -> {wh_create->status_code}");
   res wh_modify := deploy_watch->on_modify => webhook->post("https://hooks.example.com/deploy");
   deploy_watch->on_modify => log->write_info("deploy webhook (modify) -> {wh_modify->status_code}");
 
   # Daily summary webhook — log status code to confirm delivery
-  pod daily_summary = cron_event->new("0 8 * * *");
+  pod daily_summary = cron->new("0 8 * * *");
   res daily := daily_summary->on_schedule => webhook->post("https://hooks.example.com/daily-summary");
   daily_summary->on_schedule => log->write_info("daily summary webhook -> {daily->status_code}");
 

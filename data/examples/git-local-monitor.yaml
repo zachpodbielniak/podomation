@@ -21,7 +21,7 @@ pods: |
   # 1. Basic repo monitoring — log all commits and branch changes
   # ──────────────────────────────────────────────────────────────
 
-  pod repo = git_local_event->new("/home/user/project");
+  pod repo = git_local->new("/home/user/project");
 
   # Log every new commit with short hash and message
   repo->on_commit => log->write_info("commit {event->short_hash}: {event->message}");
@@ -64,7 +64,7 @@ pods: |
   # 6. Monitor a second repo independently
   # ──────────────────────────────────────────────────────────────
 
-  pod docs = git_local_event->new("/home/user/docs");
+  pod docs = git_local->new("/home/user/docs");
   docs->on_commit => log->write_info("docs updated: {event->message}");
 
 modules:

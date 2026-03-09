@@ -40,29 +40,29 @@ pods: |
     "Systems operational", "title: Daily Status", "priority: 3");
 
   # --- Forward webhook payloads to Gotify ---
-  pod webhook = http_event->new(8080);
+  pod webhook = http->new(8080);
   webhook->on_post("/alert")
     => gotify->send_message("{event->body}",
                             "title: Webhook Alert", "priority: 7");
   webhook->on_post("/alert")
-    => http_event->serve_text("Alert forwarded to Gotify");
+    => http->serve_text("Alert forwarded to Gotify");
 
   # --- Critical alert via POST ---
   webhook->on_post("/critical")
     => gotify->send_message("{event->body}",
                             "title: CRITICAL", "priority: 10");
   webhook->on_post("/critical")
-    => http_event->serve_text("Critical alert sent");
+    => http->serve_text("Critical alert sent");
 
   # --- Admin: clear all messages ---
-  pod admin = http_event->new(8080);
+  pod admin = http->new(8080);
   admin->on_post("/gotify/clear")
     => gotify->delete_all();
   admin->on_post("/gotify/clear")
-    => http_event->serve_text("All Gotify messages cleared");
+    => http->serve_text("All Gotify messages cleared");
 
   # --- Health check endpoint ---
-  pod health = http_event->new(9090);
+  pod health = http->new(9090);
   health->on_get("/health/gotify")
     => gotify->health();
 

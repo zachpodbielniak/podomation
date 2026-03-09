@@ -30,7 +30,7 @@ pods: |
   # ──────────────────────────────────────────────────────────────
 
   # Watch incoming HTTP requests
-  pod api = http_event->new(8080);
+  pod api = http->new(8080);
 
   # Only handle requests whose path matches an API version prefix.
   # The =~ operator runs a GLib regex against the field value.
@@ -86,7 +86,7 @@ pods: |
   # ──────────────────────────────────────────────────────────────
 
   # Parse a structured log line from a file watcher
-  pod tail = inotify_event->new("/var/log/app");
+  pod tail = inotify->new("/var/log/app");
   res parsed := tail->on_modify => regex->extract_named("(?P<timestamp>\\S+) (?P<level>\\w+) (?P<msg>.*)");
   if parsed->matched == "true" {
     tail->on_modify => log->write_info("level={parsed->level} msg={parsed->msg}");
@@ -121,7 +121,7 @@ pods: |
   # 8. Log module parse handler: regex extraction on log lines
   # ──────────────────────────────────────────────────────────────
 
-  pod syslog = journal_event->new("sshd");
+  pod syslog = journal->new("sshd");
   res ssh := syslog->on_entry => log->parse("(?P<action>Accepted|Failed) (?P<method>\\w+) for (?P<user>\\w+)");
   if ssh->matched == "true" {
     syslog->on_entry => log->write_info("ssh {ssh->action} for {ssh->user} via {ssh->method}");

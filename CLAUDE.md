@@ -89,9 +89,9 @@ name->event => parallel {
 
 | Operator | Use | Example |
 |----------|-----|---------|
-| `->` | Member access / method call | `timer_event->new(1000)` |
+| `->` | Member access / method call | `timer->new(1000)` |
 | `=>` | Event binding | `tick->on_tick => log->write_info("hi")` |
-| `=` | Pod declaration only | `pod t = timer_event->new(1000);` |
+| `=` | Pod declaration only | `pod t = timer->new(1000);` |
 | `:=` | Result capture | `res r := source->event => handler->func();` |
 | `\|` | Pipe to next handler | `handler1->func() \| handler2->func("{pipe->field}")` |
 | `==`, `!=` | String equality guard | `where r->status_code == "200"` |
@@ -146,16 +146,21 @@ name->/on_(get|post)/    /* regex: enclosed in /.../ delimiters */
 
 ### Module Names (must match get_name() exactly)
 
-**Sources:** `timer_event`, `cron_event`, `inotify_event`, `dbus_event`, `journal_event`,
-`public_ip_event`, `exec_pipe`, `cert_monitor`, `dns_monitor`, `healthcheck`, `engine_event`
+All modules live under `modules/` — no more `sources/`, `handlers/`, or `combined/`
+subdirectories. All modules are treated equally regardless of their role.
 
-**Handlers:** `log`, `print`, `email`, `network`, `webhook`, `metrics`, `state_store`,
+**Sources (event-only):** `timer`, `cron`, `inotify`, `dbus`, `journal`,
+`public_ip`, `exec_pipe`, `cert_monitor`, `dns_monitor`, `healthcheck`, `engine`,
+`astronomical`, `rss`, `git_local`
+
+**Handlers (action-only):** `log`, `print`, `network`, `webhook`, `metrics`, `state_store`,
 `rate_limiter`, `system`, `transform`, `regex`
 
-**Combined (source+handler):** `http_event`, `chat_event`, `socket_event`, `container_event`,
-`process_event`, `aggregate`, `dlq`, `event_store`, `gotify`, `homeassistant`, `gpio`,
+**Combined (source+handler):** `http`, `chat`, `socket`, `container`,
+`process`, `aggregate`, `dlq`, `event_store`, `gotify`, `homeassistant`, `gpio`,
 `db_postgres`, `db_sqlite`, `mq_fifo`, `mq_mqtt`, `mq_mqueue`, `ai_chat`, `ai_claude_code`,
-`ai_opencode`
+`ai_opencode`, `email`, `slack`, `discord`, `github`, `gitlab`, `gitea`, `alertmanager`,
+`caldav`, `kubernetes`, `mastodon`, `ntfy`, `redis`, `sentry`, `serial`, `ssh`, `vault`
 
 ### Regex Handler Module
 
@@ -196,12 +201,11 @@ if parsed->matched == "true" {
 
 | Wrong | Correct |
 |-------|---------|
-| `TimerEvent.New(1000)` | `timer_event->new(1000)` |
+| `Timer.new(1000)` | `timer->new(1000)` |
 | `pod "name":` | `pod name = module->new(...);` |
 | `Log.WriteInfo(...)` | `log->write_info(...)` |
 | `name->event -> handler->func()` | `name->event => handler->func()` |
 | `result.field` | `result->field` |
-| `timer->new(1000)` | `timer_event->new(1000)` |
 
 ## Testing
 
@@ -229,7 +233,7 @@ make test                           # Run all
 
 - Modules are `.so` shared objects loaded at runtime from `module_paths`
 - Each module exports a `pod_module_register` symbol returning a GType
-- Module DSL names (e.g., `timer_event`) may differ from YAML config keys (e.g., `timer`)
+- Module DSL names (e.g., `timer`) match the string returned by `get_name()`
 - Use `g_autoptr`, `g_clear_pointer`, `g_clear_object` for cleanup
 - Error handling via `GError` out-parameters
 - No `exit()` or `abort()` in library code -- propagate errors up
@@ -240,7 +244,7 @@ make test                           # Run all
 |--------|---------|----------|
 | `activate` | Activate the module | core |
 | `deactivate` | Deactivate the module | core |
-| `get_name` | Return module name (e.g., "timer_event") | core |
+| `get_name` | Return module name (e.g., "timer") | core |
 | `get_description` | One-line description | core |
 | `configure` | Apply runtime config | core |
 | `create_instance` | DSL constructor (`module->new(args)`) | core |

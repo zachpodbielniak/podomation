@@ -11,7 +11,7 @@ module_paths:
   - /usr/lib64/podomation/modules
 
 pods: |
-  pod ip_watch = public_ip_event->new();
+  pod ip_watch = public_ip->new();
 
   # IP changed — notify and log send result to confirm delivery
   res mail := ip_watch->on_different => email->send("admin@example.com", "alerts@example.com", "IP changed", "Your public IP has changed.");

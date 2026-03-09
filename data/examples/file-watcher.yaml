@@ -20,7 +20,7 @@ module_paths:
 
 pods: |
   # Job queue: process new files, alert ops on failure
-  pod job_queue = inotify_event->new("/var/spool/jobs");
+  pod job_queue = inotify->new("/var/spool/jobs");
   res job := job_queue->on_create => process->execute_and_capture("/usr/local/bin/process-job.sh");
   if job->exit_code == "0" {
     job_queue->on_create => log->write_info("job ok: {job->stdout}");
@@ -30,7 +30,7 @@ pods: |
   }
 
   # Config reload: confirm success, warn loudly on failure
-  pod config_watch = inotify_event->new("/etc/myapp");
+  pod config_watch = inotify->new("/etc/myapp");
   res reload := config_watch->on_modify => process->execute_and_capture("/usr/local/bin/reload-config.sh");
   if reload->exit_code == "0" {
     config_watch->on_modify => log->write_info("config reloaded: {reload->stdout}");
@@ -39,7 +39,7 @@ pods: |
   }
 
   # Audit log: deletions and moves from sensitive directories
-  pod audit = inotify_event->new("/var/data/sensitive");
+  pod audit = inotify->new("/var/data/sensitive");
   audit->on_delete => log->write_warning("file deleted from sensitive directory");
   audit->on_move   = log->write_warning("file moved in sensitive directory");
 

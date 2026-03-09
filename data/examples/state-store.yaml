@@ -21,7 +21,7 @@ module_paths:
 
 pods: |
   # Watch a directory for new files and count deployments
-  pod deploy_watch = inotify_event->new("/var/www/html");
+  pod deploy_watch = inotify->new("/var/www/html");
 
   # Increment a counter each time a new file is created
   deploy_watch->on_create => state_store->increment("deploy_count");

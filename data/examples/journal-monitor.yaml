@@ -13,11 +13,11 @@ module_paths:
 
 pods: |
   # Watch sshd for authentication events
-  pod ssh_log = journal_event->new("sshd");
+  pod ssh_log = journal->new("sshd");
   ssh_log->on_entry => log->write_info("sshd: {message}");
 
   # Watch nginx for error-level log entries and forward to a webhook
-  pod nginx_log = journal_event->new("nginx");
+  pod nginx_log = journal->new("nginx");
   res filter_result := nginx_log->on_entry => transform->filter("priority", "==", "3");
   if filter_result->passed == "true" {
     nginx_log->on_entry => webhook->post("https://hooks.example.com/nginx-errors");

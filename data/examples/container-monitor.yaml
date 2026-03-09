@@ -24,7 +24,7 @@ module_paths:
 
 pods: |
   # Watch all container lifecycle events
-  pod containers = container_event->new();
+  pod containers = container->new();
 
   # Log container lifecycle
   containers->on_start => log->write_info("container started: {container_name} ({container_id}) image={image}");
@@ -43,7 +43,7 @@ pods: |
   # (Use with caution -- include rate limiting to avoid restart loops)
   res limit := containers->on_die => rate_limiter->check("restart_limiter");
   if limit->allowed == "true" {
-    containers->on_die => container_event->restart("{container_id}");
+    containers->on_die => container->restart("{container_id}");
     containers->on_die => log->write_warn("auto-restarting {container_name}");
   }
 

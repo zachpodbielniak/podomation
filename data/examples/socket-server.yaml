@@ -22,7 +22,7 @@ module_paths:
 
 pods: |
   # Start a TCP server on port 9000
-  pod server = socket_event->new("0.0.0.0", 9000);
+  pod server = socket->new("0.0.0.0", 9000);
 
   # Log connection lifecycle
   server->on_connect => log->write_info("client connected: {remote_address}:{remote_port}");
@@ -32,14 +32,14 @@ pods: |
   server->on_message => log->write_info("received from {remote_address}: {message}");
 
   # Echo messages back to all connected clients
-  server->on_message => socket_event->send("{message}");
+  server->on_message => socket->send("{message}");
 
   # Forward incoming socket messages to a webhook for processing
   server->on_message => webhook->post("https://hooks.example.com/socket-data");
 
   # Broadcast deploy notifications to all connected clients
-  pod deploy_watch = inotify_event->new("/var/www/html");
-  deploy_watch->on_create => socket_event->send("DEPLOY: new file created");
+  pod deploy_watch = inotify->new("/var/www/html");
+  deploy_watch->on_create => socket->send("DEPLOY: new file created");
 
 modules:
   socket:

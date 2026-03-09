@@ -7,7 +7,7 @@ engine:
   handler_timeout_seconds: 30
 
 pods: |
-  pod aggregator = timer_event->new(30000);
+  pod aggregator = timer->new(30000);
 
   # Fetch from multiple APIs concurrently
   aggregator->on_tick => parallel {

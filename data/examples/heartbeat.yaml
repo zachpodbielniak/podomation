@@ -21,7 +21,7 @@ module_paths:
 
 pods: |
   # Health check every 30s — branch on status code
-  pod healthcheck = timer_event->new(30000);
+  pod healthcheck = timer->new(30000);
   res health := healthcheck->on_tick => network->http_get("https://example.com/health");
   if health->status_code == "200" {
     healthcheck->on_tick => log->write_debug("healthcheck OK: {health->message_body}");
@@ -31,7 +31,7 @@ pods: |
   }
 
   # Pulse: a visible dot every 5 seconds so you know the process is alive
-  pod pulse = timer_event->new(5000);
+  pod pulse = timer->new(5000);
   pulse->on_tick => print->string(".");
 
 modules:
