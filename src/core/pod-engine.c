@@ -1611,11 +1611,15 @@ dispatch_statements(PodEngine      *self,
                 /* Runtime re-declaration: inject the variable into the
                  * shared scope so later bindings/conditions can use it. */
                 PodDslVarDecl *decl = stmt->var_decl;
+                gchar         *evaluated;
 
+                evaluated = pod_interpolate_string(decl->value,
+                                                   result_scope);
                 g_hash_table_insert(result_scope,
                                     g_strdup(decl->name),
                                     g_variant_ref_sink(
-                                        g_variant_new_string(decl->value)));
+                                        g_variant_new_string(evaluated)));
+                g_free(evaluated);
             }
             break;
 
