@@ -389,32 +389,14 @@ do_load_config(PodEngine  *engine,
 
     if (opt_module_paths != NULL)
     {
-        PodConfig *cfg;
-        const gchar *const *existing;
-        GPtrArray *merged;
-        guint i;
-
-        cfg = pod_engine_get_config(engine);
-        existing = pod_config_get_module_paths(cfg);
-
-        merged = g_ptr_array_new_with_free_func(g_free);
-
-        /* keep existing paths (must copy — set_module_paths frees originals) */
-        if (existing != NULL)
-        {
-            for (i = 0; existing[i] != NULL; i++)
-                g_ptr_array_add(merged, g_strdup(existing[i]));
-        }
-
-        /* append CLI paths */
-        for (i = 0; opt_module_paths[i] != NULL; i++)
-            g_ptr_array_add(merged, g_strdup(opt_module_paths[i]));
-
-        g_ptr_array_add(merged, NULL);
-
-        pod_config_set_module_paths(cfg,
-                                    (const gchar *const *)merged->pdata);
-        g_ptr_array_free(merged, TRUE);
+        /*
+         * When -M is explicitly provided, REPLACE config paths entirely.
+         * This prevents stale modules at system paths (e.g. an old
+         * libpod-module-chat.so with incompatible ABI) from being loaded.
+         * Users who need multiple paths can pass -M multiple times.
+         */
+        pod_config_set_module_paths(pod_engine_get_config(engine),
+                                    (const gchar *const *)opt_module_paths);
     }
 
     return TRUE;
