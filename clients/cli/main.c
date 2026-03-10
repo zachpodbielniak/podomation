@@ -1337,8 +1337,17 @@ main(gint    argc,
      * Accept a positional config/pod path after the subcommand:
      *   podomation run config.yaml
      *   podomation run script.pod
+     *
+     * Only applies to subcommands that actually use a config file.
+     * help-module and admin take a non-path argument as argv[2], so
+     * skip the exists check for those — otherwise a directory that
+     * happens to match the module name (e.g. modules/container/) gets
+     * picked up as opt_config and the YAML loader chokes on it.
      */
-    if (opt_config == NULL && opt_pod_file == NULL && argc > 2)
+    if (opt_config == NULL && opt_pod_file == NULL && argc > 2
+        && subcmd != SUBCMD_HELP_MODULE
+        && subcmd != SUBCMD_LIST_MODULES
+        && subcmd != SUBCMD_ADMIN)
     {
         const gchar *maybe_path = argv[2];
         if (g_file_test(maybe_path, G_FILE_TEST_EXISTS))
