@@ -1,19 +1,39 @@
-# container-monitor.yaml - Monitor and manage container lifecycle events
+# container-monitor.yaml - Monitor and manage containers via REST API
 #
-# The container_event module is a combined source + handler that watches
-# container runtime events (podman or docker) and can start, stop, or
-# restart containers.
+# The container module is a combined event source + handler that watches
+# container runtime events via the Podman/Docker REST API.
 #
-# Source events:
-#   on_start  - Container started (container_id, container_name, image, action, status)
-#   on_stop   - Container stopped or killed
-#   on_die    - Container died unexpectedly
-#   on_health - Container health status changed
+# Connection types (per-pod constructor arg):
+#   container->new()                                        - module default
+#   container->new("/run/podman/podman.sock")               - explicit unix socket
+#   container->new("/run/user/1000/podman/podman.sock")     - rootless socket
+#   container->new("homelab")                               - Podman named connection
+#   container->new("ssh://user@host:22/run/podman/podman.sock") - SSH tunnel
+#   container->new("tcp://192.168.1.50:2375")               - TCP (Docker)
 #
-# Handler actions:
-#   start(image_name)    - Run a new container from an image (detached)
-#   stop(container_id)   - Stop a running container
-#   restart(container_id) - Restart a container
+# Source event data fields: container_id, container_name, image, action, status, message
+#
+# Events:
+#   on_start            on_stop             on_die              on_create
+#   on_destroy          on_health           on_health_healthy   on_health_unhealthy
+#   on_oom              on_image_pull       on_image_delete
+#   on_network_connect  on_network_disconnect
+#
+# Handler return fields:
+#   start(target)                            -> container_id, started
+#   stop(target)                             -> container_id, stopped
+#   restart(target)                          -> container_id, restarted
+#   list([filters])                          -> count, names, ids
+#   inspect(target)                          -> container_id, name, image, status, created
+#   logs(target)                             -> stdout, stderr
+#   stats(target)                            -> cpu_percent, memory_percent
+#   exec(target, command)                    -> exit_code, stdout, stderr
+#   create(image, name, env, ports, volumes) -> container_id, created
+#   kill(target, [signal])                   -> container_id, killed
+#   pause(target)                            -> container_id, paused
+#   unpause(target)                          -> container_id, unpaused
+#   pull(image)                              -> image, pulled
+#   remove(target)                           -> container_id, removed
 
 engine:
   log_level: info
@@ -23,47 +43,139 @@ module_paths:
   - /usr/lib64/podomation/modules
 
 pods: |
-  # Watch all container lifecycle events
-  pod containers = container->new();
+  # ----------------------------------------------------------------
+  # Local Podman (module default socket)
+  # ----------------------------------------------------------------
 
-  # Log container lifecycle
-  containers->on_start => log->write_info("container started: {container_name} ({container_id}) image={image}");
-  containers->on_stop => log->write_info("container stopped: {container_name} ({container_id})");
-  containers->on_die => log->write_error("container died: {container_name} ({container_id}) status={status}");
-  containers->on_health => log->write_info("health status: {container_name} ({container_id}) status={status}");
+  pod local = container->new();
 
-  # Alert on unexpected container deaths
-  containers->on_die => webhook->post("https://hooks.example.com/container-alerts");
+  # Lifecycle logging
+  local->on_start   => log->write_info("started:  {container_name} ({container_id}) image={image}");
+  local->on_stop    => log->write_info("stopped:  {container_name} ({container_id})");
+  local->on_create  => log->write_debug("created:  {container_name} image={image}");
+  local->on_destroy => log->write_debug("removed:  {container_name}");
 
-  # Track container metrics
-  containers->on_start => metrics->counter("container_starts_total");
-  containers->on_die => metrics->counter("container_deaths_total");
-
-  # Auto-restart a critical container when it dies
-  # (Use with caution -- include rate limiting to avoid restart loops)
-  res limit := containers->on_die => rate_limiter->check("restart_limiter");
-  if limit->allowed == "true" {
-    containers->on_die => container->restart("{container_id}");
-    containers->on_die => log->write_warn("auto-restarting {container_name}");
+  # Unexpected deaths with rate-limited auto-restart
+  res restart_ok := local->on_die => rate_limiter->check("autorestart");
+  if restart_ok->allowed == "true" {
+    local->on_die => container->restart("{container_id}");
+    local->on_die => log->write_warning("died — restarting {container_name} status={status}");
   }
+
+  # OOM kills — always alert
+  local->on_oom => log->write_error("OOM killed: {container_name} ({container_id})");
+  local->on_oom => webhook->post("https://hooks.example.com/alerts");
+
+  # Granular health events
+  local->on_health_unhealthy => log->write_warning("unhealthy: {container_name} message={message}");
+  local->on_health_healthy   => log->write_info("recovered: {container_name}");
+
+  # Image and network events
+  local->on_image_pull   => log->write_info("image pulled: {image}");
+  local->on_image_delete => log->write_info("image removed: {image}");
+  local->on_network_connect    => log->write_debug("network connect: {container_name}");
+  local->on_network_disconnect => log->write_debug("network disconnect: {container_name}");
+
+  # ----------------------------------------------------------------
+  # Remote host via SSH tunnel
+  # ----------------------------------------------------------------
+
+  pod remote = container->new("ssh://deploy@prod.example.com:22/run/podman/podman.sock");
+
+  remote->on_die              => log->write_error("prod died: {container_name} ({container_id})");
+  remote->on_oom              => log->write_error("prod OOM: {container_name}");
+  remote->on_health_unhealthy => log->write_warning("prod unhealthy: {container_name}");
+
+  # ----------------------------------------------------------------
+  # Podman named connection (from `podman system connection list`)
+  # ----------------------------------------------------------------
+
+  pod staging = container->new("staging-vm");
+
+  staging->on_start => log->write_info("staging started: {container_name}");
+  staging->on_die   => log->write_warning("staging died: {container_name} status={status}");
+
+  # ----------------------------------------------------------------
+  # Rootless Podman socket
+  # ----------------------------------------------------------------
+
+  pod rootless = container->new("/run/user/1000/podman/podman.sock");
+
+  rootless->on_die => log->write_error("rootless died: {container_name}");
+
+  # ----------------------------------------------------------------
+  # Periodic stats and health inspection
+  # ----------------------------------------------------------------
+
+  pod ticker = timer->new(60000);
+
+  # Parallel fetch: inspect + stats in one dispatch
+  ticker->on_tick => parallel {
+    res info  := container->inspect("myapp");
+    res usage := container->stats("myapp");
+  };
+
+  ticker->on_tick => log->write_info("myapp status={info->status} cpu={usage->cpu_percent}% mem={usage->memory_percent}%");
+
+  # If not running, grab logs and restart
+  if info->status != "running" {
+    res output := ticker->on_tick => container->logs("myapp");
+    ticker->on_tick => log->write_warning("myapp down. stdout={output->stdout} stderr={output->stderr}");
+    ticker->on_tick => container->restart("myapp");
+  }
+
+  # ----------------------------------------------------------------
+  # Nightly image refresh with full redeploy
+  # ----------------------------------------------------------------
+
+  pod nightly = cron->new("0 2 * * *");
+
+  try {
+    res pulled := nightly->on_schedule => container->pull("registry.example.com/myapp:latest");
+    nightly->on_schedule => log->write_info("pulled: {pulled->image}");
+    nightly->on_schedule => container->stop("myapp");
+    nightly->on_schedule => container->remove("myapp");
+    nightly->on_schedule => container->create("registry.example.com/myapp:latest", "myapp", "", "", "");
+    nightly->on_schedule => container->start("myapp");
+    nightly->on_schedule => log->write_info("myapp redeployed");
+  } on_error {
+    nightly->on_schedule => log->write_error("nightly update failed: {error}");
+  };
+
+  # ----------------------------------------------------------------
+  # HTTP API for on-demand container control
+  # ----------------------------------------------------------------
+
+  pod api = http->new(9090);
+
+  api->on_post("/containers/start")   => container->start("{event->body}");
+  api->on_post("/containers/stop")    => container->stop("{event->body}");
+  api->on_post("/containers/restart") => container->restart("{event->body}");
+
+  # Pause/unpause for maintenance windows
+  api->on_post("/containers/pause")   => container->pause("{event->body}");
+  api->on_post("/containers/unpause") => container->unpause("{event->body}");
 
 modules:
   container:
     enabled: true
-    # Container runtime: "podman" or "docker"
-    runtime: podman
-    # Optional: path to container runtime socket
-    # socket_path: /run/podman/podman.sock
+    socket_path: /run/podman/podman.sock
+    reconnect_delay_ms: 5000
+    max_reconnects: 0
   rate_limiter:
     enabled: true
     default_max_events: 3
     default_window_seconds: 300
-  metrics:
-    enabled: true
-    endpoint: "127.0.0.1:8125"
-    protocol: statsd
   webhook:
     enabled: true
     timeout_seconds: 10
+  http:
+    enabled: true
+    default_port: 9090
+    bind_address: "127.0.0.1"
+  cron:
+    enabled: true
+  timer:
+    enabled: true
   log:
     enabled: true

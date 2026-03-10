@@ -148,6 +148,11 @@ pod_config_clear_strings(PodConfig *self)
 	/* log */
 	g_clear_pointer(&m->log.log_file, g_free);
 
+	/* container */
+	g_clear_pointer(&m->container.runtime, g_free);
+	g_clear_pointer(&m->container.socket_path, g_free);
+	g_clear_pointer(&m->container.default_connection, g_free);
+
 	/* fifo */
 	g_clear_pointer(&m->mq_fifo.fifo_dir, g_free);
 
@@ -432,6 +437,14 @@ pod_config_set_defaults(PodConfig *self)
 
 	/* engine_event */
 	m->engine_event.enabled = TRUE;
+
+	/* container (disabled by default) */
+	m->container.enabled            = FALSE;
+	m->container.runtime            = g_strdup("podman");
+	m->container.socket_path        = g_strdup("/run/podman/podman.sock");
+	m->container.default_connection = NULL;
+	m->container.reconnect_delay_ms = 5000;
+	m->container.max_reconnects     = 0;
 
 	/* fifo (disabled by default) */
 	m->mq_fifo.enabled             = FALSE;
@@ -1995,6 +2008,12 @@ pod_config_load_module_configs(PodConfig   *self,
 		pod_config_read_module_string(mod, "runtime", &m->container.runtime);
 		pod_config_read_module_string(mod, "socket_path",
 		                              &m->container.socket_path);
+		pod_config_read_module_string(mod, "default_connection",
+		                              &m->container.default_connection);
+		pod_config_read_module_uint(mod, "reconnect_delay_ms",
+		                            (guint *)&m->container.reconnect_delay_ms);
+		pod_config_read_module_uint(mod, "max_reconnects",
+		                            (guint *)&m->container.max_reconnects);
 	}
 
 	/* matrix */

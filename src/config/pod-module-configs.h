@@ -314,8 +314,11 @@ typedef struct _PodTransformConfig {
 
 typedef struct _PodContainerConfig {
 	gboolean  enabled;
-	gchar    *runtime;
-	gchar    *socket_path;
+	gchar    *runtime;              /* "podman" or "docker" — subprocess fallback only */
+	gchar    *socket_path;          /* default unix socket path */
+	gchar    *default_connection;   /* default Podman named connection (overrides socket_path) */
+	gint      reconnect_delay_ms;   /* delay between event stream reconnects (ms) */
+	gint      max_reconnects;       /* 0 = unlimited */
 } PodContainerConfig;
 
 typedef struct _PodMatrixConfig {

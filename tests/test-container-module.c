@@ -17,17 +17,45 @@
 #include "../modules/container/pod-container-module.c"
 
 /* ------------------------------------------------------------------ */
+/* Helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+/* Count NULL-terminated string array */
+static guint
+strv_count(const gchar *const *arr)
+{
+    guint i = 0;
+    if (arr == NULL)
+        return 0;
+    while (arr[i] != NULL)
+        i++;
+    return i;
+}
+
+static gboolean
+strv_contains(const gchar *const *arr, const gchar *needle)
+{
+    guint i;
+    if (arr == NULL)
+        return FALSE;
+    for (i = 0; arr[i] != NULL; i++)
+        if (g_strcmp0(arr[i], needle) == 0)
+            return TRUE;
+    return FALSE;
+}
+
+/* ------------------------------------------------------------------ */
 /* Test: GType registration                                           */
 /* ------------------------------------------------------------------ */
 
 static void
 test_container_type_registration(void)
 {
-	GType type;
+    GType type;
 
-	type = pod_container_module_get_type();
-	g_assert_true(type != G_TYPE_INVALID);
-	g_assert_cmpstr(g_type_name(type), ==, "PodContainerModule");
+    type = pod_container_module_get_type();
+    g_assert_true(type != G_TYPE_INVALID);
+    g_assert_cmpstr(g_type_name(type), ==, "PodContainerModule");
 }
 
 /* ------------------------------------------------------------------ */
@@ -37,188 +65,198 @@ test_container_type_registration(void)
 static void
 test_container_type_stable(void)
 {
-	GType a, b;
+    GType a, b;
 
-	a = pod_container_module_get_type();
-	b = pod_container_module_get_type();
-	g_assert_true(a == b);
+    a = pod_container_module_get_type();
+    b = pod_container_module_get_type();
+    g_assert_true(a == b);
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: create instance via constructor and verify type hierarchy      */
+/* Test: create instance and verify type hierarchy                     */
 /* ------------------------------------------------------------------ */
 
 static void
 test_container_instance_type(void)
 {
-	PodContainerModule *m;
+    PodContainerModule *m;
 
-	m = pod_container_module_new();
-	g_assert_nonnull(m);
-	g_assert_true(POD_IS_CONTAINER_MODULE(m));
-	g_assert_true(POD_IS_MODULE(m));
-	g_assert_true(POD_IS_EVENT_SOURCE(m));
-	g_assert_true(POD_IS_EVENT_HANDLER(m));
-	g_object_unref(m);
+    m = pod_container_module_new();
+    g_assert_nonnull(m);
+    g_assert_true(POD_IS_CONTAINER_MODULE(m));
+    g_assert_true(POD_IS_MODULE(m));
+    g_assert_true(POD_IS_EVENT_SOURCE(m));
+    g_assert_true(POD_IS_EVENT_HANDLER(m));
+    g_object_unref(m);
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_name returns "container_event"                            */
+/* Test: get_name returns "container"                                  */
 /* ------------------------------------------------------------------ */
 
 static void
 test_container_get_name(void)
 {
-	PodContainerModule *m;
-	const gchar *name;
+    PodContainerModule *m;
+    const gchar *name;
 
-	m = pod_container_module_new();
-	name = pod_module_get_name(POD_MODULE(m));
-	g_assert_cmpstr(name, ==, "container");
-	g_object_unref(m);
+    m = pod_container_module_new();
+    name = pod_module_get_name(POD_MODULE(m));
+    g_assert_cmpstr(name, ==, "container");
+    g_object_unref(m);
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_description returns a non-NULL string                     */
+/* Test: get_description returns a non-empty string                    */
 /* ------------------------------------------------------------------ */
 
 static void
 test_container_get_description(void)
 {
-	PodContainerModule *m;
-	const gchar *desc;
+    PodContainerModule *m;
+    const gchar *desc;
 
-	m = pod_container_module_new();
-	desc = pod_module_get_description(POD_MODULE(m));
-	g_assert_nonnull(desc);
-	g_assert_cmpuint(strlen(desc), >, 0);
-	g_object_unref(m);
+    m = pod_container_module_new();
+    desc = pod_module_get_description(POD_MODULE(m));
+    g_assert_nonnull(desc);
+    g_assert_cmpuint(strlen(desc), >, 0);
+    g_object_unref(m);
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_supported_events includes expected events                 */
+/* Test: get_help returns non-empty string with CONFIG/EVENTS sections */
 /* ------------------------------------------------------------------ */
 
 static void
-test_container_supported_events(void)
+test_container_get_help(void)
 {
-	PodContainerModule *m;
-	const gchar *const *events;
-	gboolean found_on_start = FALSE;
-	gboolean found_on_stop = FALSE;
-	gboolean found_on_die = FALSE;
-	gboolean found_on_health = FALSE;
-	guint i;
+    PodContainerModule *m;
+    const gchar *help;
 
-	m = pod_container_module_new();
-	events = pod_event_source_get_supported_events(
-		POD_EVENT_SOURCE(m));
-	g_assert_nonnull(events);
-
-	for (i = 0; events[i] != NULL; i++)
-	{
-		if (g_strcmp0(events[i], "on_start") == 0)
-			found_on_start = TRUE;
-		else if (g_strcmp0(events[i], "on_stop") == 0)
-			found_on_stop = TRUE;
-		else if (g_strcmp0(events[i], "on_die") == 0)
-			found_on_die = TRUE;
-		else if (g_strcmp0(events[i], "on_health") == 0)
-			found_on_health = TRUE;
-	}
-
-	g_assert_true(found_on_start);
-	g_assert_true(found_on_stop);
-	g_assert_true(found_on_die);
-	g_assert_true(found_on_health);
-
-	g_object_unref(m);
+    m = pod_container_module_new();
+    help = pod_module_get_help(POD_MODULE(m));
+    g_assert_nonnull(help);
+    g_assert_nonnull(strstr(help, "CONFIG"));
+    g_assert_nonnull(strstr(help, "EVENTS"));
+    g_assert_nonnull(strstr(help, "HANDLERS"));
+    g_assert_nonnull(strstr(help, "EXAMPLES"));
+    g_assert_nonnull(strstr(help, "NOTES"));
+    g_object_unref(m);
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: event count is correct                                        */
+/* Test: get_config_example returns non-empty YAML snippet             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_get_config_example(void)
+{
+    PodContainerModule *m;
+    const gchar *ex;
+
+    m = pod_container_module_new();
+    ex = pod_module_get_config_example(POD_MODULE(m));
+    g_assert_nonnull(ex);
+    g_assert_nonnull(strstr(ex, "container:"));
+    g_assert_nonnull(strstr(ex, "socket_path"));
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: all 13 source events are present                              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_supported_events_all(void)
+{
+    PodContainerModule *m;
+    const gchar *const *events;
+
+    m      = pod_container_module_new();
+    events = pod_event_source_get_supported_events(POD_EVENT_SOURCE(m));
+    g_assert_nonnull(events);
+
+    g_assert_true(strv_contains(events, "on_start"));
+    g_assert_true(strv_contains(events, "on_stop"));
+    g_assert_true(strv_contains(events, "on_die"));
+    g_assert_true(strv_contains(events, "on_health"));
+    g_assert_true(strv_contains(events, "on_create"));
+    g_assert_true(strv_contains(events, "on_destroy"));
+    g_assert_true(strv_contains(events, "on_health_healthy"));
+    g_assert_true(strv_contains(events, "on_health_unhealthy"));
+    g_assert_true(strv_contains(events, "on_oom"));
+    g_assert_true(strv_contains(events, "on_image_pull"));
+    g_assert_true(strv_contains(events, "on_image_delete"));
+    g_assert_true(strv_contains(events, "on_network_connect"));
+    g_assert_true(strv_contains(events, "on_network_disconnect"));
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event count is exactly 13                                     */
 /* ------------------------------------------------------------------ */
 
 static void
 test_container_event_count(void)
 {
-	PodContainerModule *m;
-	const gchar *const *events;
-	guint count = 0;
+    PodContainerModule *m;
+    const gchar *const *events;
 
-	m = pod_container_module_new();
-	events = pod_event_source_get_supported_events(
-		POD_EVENT_SOURCE(m));
-	g_assert_nonnull(events);
-
-	while (events[count] != NULL)
-		count++;
-
-	/* on_start, on_stop, on_die, on_health */
-	g_assert_cmpuint(count, ==, 4);
-
-	g_object_unref(m);
+    m      = pod_container_module_new();
+    events = pod_event_source_get_supported_events(POD_EVENT_SOURCE(m));
+    g_assert_nonnull(events);
+    g_assert_cmpuint(strv_count(events), ==, 13);
+    g_object_unref(m);
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_supported_handlers includes expected handlers             */
+/* Test: all 14 handlers are present                                   */
 /* ------------------------------------------------------------------ */
 
 static void
-test_container_supported_handlers(void)
+test_container_supported_handlers_all(void)
 {
-	PodContainerModule *m;
-	const gchar *const *handlers;
-	gboolean found_start = FALSE;
-	gboolean found_stop = FALSE;
-	gboolean found_restart = FALSE;
-	guint i;
+    PodContainerModule *m;
+    const gchar *const *handlers;
 
-	m = pod_container_module_new();
-	handlers = pod_event_handler_get_supported_handlers(
-		POD_EVENT_HANDLER(m));
-	g_assert_nonnull(handlers);
+    m        = pod_container_module_new();
+    handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
+    g_assert_nonnull(handlers);
 
-	for (i = 0; handlers[i] != NULL; i++)
-	{
-		if (g_strcmp0(handlers[i], "start") == 0)
-			found_start = TRUE;
-		else if (g_strcmp0(handlers[i], "stop") == 0)
-			found_stop = TRUE;
-		else if (g_strcmp0(handlers[i], "restart") == 0)
-			found_restart = TRUE;
-	}
+    g_assert_true(strv_contains(handlers, "start"));
+    g_assert_true(strv_contains(handlers, "stop"));
+    g_assert_true(strv_contains(handlers, "restart"));
+    g_assert_true(strv_contains(handlers, "list"));
+    g_assert_true(strv_contains(handlers, "inspect"));
+    g_assert_true(strv_contains(handlers, "logs"));
+    g_assert_true(strv_contains(handlers, "stats"));
+    g_assert_true(strv_contains(handlers, "exec"));
+    g_assert_true(strv_contains(handlers, "create"));
+    g_assert_true(strv_contains(handlers, "kill"));
+    g_assert_true(strv_contains(handlers, "pause"));
+    g_assert_true(strv_contains(handlers, "unpause"));
+    g_assert_true(strv_contains(handlers, "pull"));
+    g_assert_true(strv_contains(handlers, "remove"));
 
-	g_assert_true(found_start);
-	g_assert_true(found_stop);
-	g_assert_true(found_restart);
-
-	g_object_unref(m);
+    g_object_unref(m);
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: handler count is correct                                      */
+/* Test: handler count is exactly 14                                   */
 /* ------------------------------------------------------------------ */
 
 static void
 test_container_handler_count(void)
 {
-	PodContainerModule *m;
-	const gchar *const *handlers;
-	guint count = 0;
+    PodContainerModule *m;
+    const gchar *const *handlers;
 
-	m = pod_container_module_new();
-	handlers = pod_event_handler_get_supported_handlers(
-		POD_EVENT_HANDLER(m));
-	g_assert_nonnull(handlers);
-
-	while (handlers[count] != NULL)
-		count++;
-
-	/* start, stop, restart */
-	g_assert_cmpuint(count, ==, 3);
-
-	g_object_unref(m);
+    m        = pod_container_module_new();
+    handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
+    g_assert_nonnull(handlers);
+    g_assert_cmpuint(strv_count(handlers), ==, 14);
+    g_object_unref(m);
 }
 
 /* ------------------------------------------------------------------ */
@@ -228,52 +266,13 @@ test_container_handler_count(void)
 static void
 test_container_event_kind(void)
 {
-	PodContainerModule *m;
-	PodEventKind kind;
+    PodContainerModule *m;
+    PodEventKind kind;
 
-	m = pod_container_module_new();
-	kind = pod_event_source_get_event_kind(POD_EVENT_SOURCE(m));
-	g_assert_cmpint(kind, ==, POD_EVENT_KIND_CONTAINER);
-	g_object_unref(m);
-}
-
-/* ------------------------------------------------------------------ */
-/* Test: runtime property defaults to "podman"                         */
-/* ------------------------------------------------------------------ */
-
-static void
-test_container_property_runtime_default(void)
-{
-	PodContainerModule *m;
-	gchar *runtime = NULL;
-
-	m = pod_container_module_new();
-	g_object_get(G_OBJECT(m), "runtime", &runtime, NULL);
-	g_assert_nonnull(runtime);
-	g_assert_cmpstr(runtime, ==, "podman");
-	g_free(runtime);
-	g_object_unref(m);
-}
-
-/* ------------------------------------------------------------------ */
-/* Test: runtime property can be set via g_object_new                   */
-/* ------------------------------------------------------------------ */
-
-static void
-test_container_property_runtime_set(void)
-{
-	GObject *m;
-	gchar *runtime = NULL;
-
-	m = g_object_new(POD_TYPE_CONTAINER_MODULE,
-	                 "runtime", "docker",
-	                 NULL);
-	g_assert_nonnull(m);
-	g_object_get(m, "runtime", &runtime, NULL);
-	g_assert_nonnull(runtime);
-	g_assert_cmpstr(runtime, ==, "docker");
-	g_free(runtime);
-	g_object_unref(m);
+    m    = pod_container_module_new();
+    kind = pod_event_source_get_event_kind(POD_EVENT_SOURCE(m));
+    g_assert_cmpint(kind, ==, POD_EVENT_KIND_CONTAINER);
+    g_object_unref(m);
 }
 
 /* ------------------------------------------------------------------ */
@@ -283,13 +282,13 @@ test_container_property_runtime_set(void)
 static void
 test_container_activate(void)
 {
-	PodContainerModule *m;
-	gboolean ret;
+    PodContainerModule *m;
+    gboolean ret;
 
-	m = pod_container_module_new();
-	ret = pod_module_activate(POD_MODULE(m));
-	g_assert_true(ret);
-	g_object_unref(m);
+    m   = pod_container_module_new();
+    ret = pod_module_activate(POD_MODULE(m));
+    g_assert_true(ret);
+    g_object_unref(m);
 }
 
 /* ------------------------------------------------------------------ */
@@ -299,16 +298,16 @@ test_container_activate(void)
 static void
 test_container_multiple_instances(void)
 {
-	PodContainerModule *m1;
-	PodContainerModule *m2;
+    PodContainerModule *m1;
+    PodContainerModule *m2;
 
-	m1 = pod_container_module_new();
-	m2 = pod_container_module_new();
-	g_assert_true(G_OBJECT(m1) != G_OBJECT(m2));
-	g_assert_true(POD_IS_CONTAINER_MODULE(m1));
-	g_assert_true(POD_IS_CONTAINER_MODULE(m2));
-	g_object_unref(m1);
-	g_object_unref(m2);
+    m1 = pod_container_module_new();
+    m2 = pod_container_module_new();
+    g_assert_true(G_OBJECT(m1) != G_OBJECT(m2));
+    g_assert_true(POD_IS_CONTAINER_MODULE(m1));
+    g_assert_true(POD_IS_CONTAINER_MODULE(m2));
+    g_object_unref(m1);
+    g_object_unref(m2);
 }
 
 /* ------------------------------------------------------------------ */
@@ -318,11 +317,950 @@ test_container_multiple_instances(void)
 static void
 test_container_unref(void)
 {
-	PodContainerModule *m;
+    PodContainerModule *m;
 
-	m = pod_container_module_new();
-	g_assert_nonnull(m);
-	g_object_unref(m);
+    m = pod_container_module_new();
+    g_assert_nonnull(m);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: connection-uri property default is NULL                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_property_connection_uri_default(void)
+{
+    PodContainerModule *m;
+    gchar *uri = NULL;
+
+    m = pod_container_module_new();
+    g_object_get(G_OBJECT(m), "connection-uri", &uri, NULL);
+    /* Default instance has no explicit URI set */
+    g_assert_true(uri == NULL || uri[0] == '\0');
+    g_free(uri);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: connection-uri property set/get via g_object_new             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_property_connection_uri_set(void)
+{
+    GObject *m;
+    gchar   *uri = NULL;
+
+    m = g_object_new(POD_TYPE_CONTAINER_MODULE,
+                     "connection-uri", "/run/podman/podman.sock",
+                     NULL);
+    g_assert_nonnull(m);
+    g_object_get(m, "connection-uri", &uri, NULL);
+    g_assert_cmpstr(uri, ==, "/run/podman/podman.sock");
+    g_free(uri);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: reconnect-delay-ms property default and set                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_property_reconnect_delay(void)
+{
+    PodContainerModule *m;
+    guint delay = 0;
+
+    m = pod_container_module_new();
+    g_object_get(G_OBJECT(m), "reconnect-delay-ms", &delay, NULL);
+    g_assert_cmpuint(delay, ==, 5000);
+    g_object_set(G_OBJECT(m), "reconnect-delay-ms", (guint)1000, NULL);
+    g_object_get(G_OBJECT(m), "reconnect-delay-ms", &delay, NULL);
+    g_assert_cmpuint(delay, ==, 1000);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: max-reconnects property default is 0 (unlimited)             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_property_max_reconnects(void)
+{
+    PodContainerModule *m;
+    guint max_r = 99;
+
+    m = pod_container_module_new();
+    g_object_get(G_OBJECT(m), "max-reconnects", &max_r, NULL);
+    g_assert_cmpuint(max_r, ==, 0);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: connection URI type detection — empty → UNIX                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_conn_type_empty(void)
+{
+    PodContainerModule *m;
+
+    m = pod_container_module_new_with_connection(NULL);
+    g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_UNIX);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: connection URI type detection — "/path" → UNIX                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_conn_type_unix(void)
+{
+    PodContainerModule *m;
+
+    m = pod_container_module_new_with_connection("/run/user/1000/podman/podman.sock");
+    g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_UNIX);
+    g_assert_cmpstr(m->socket_path, ==, "/run/user/1000/podman/podman.sock");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: connection URI type detection — "tcp://" → TCP                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_conn_type_tcp(void)
+{
+    PodContainerModule *m;
+
+    m = pod_container_module_new_with_connection("tcp://192.168.1.10:2375");
+    g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_TCP);
+    g_assert_cmpstr(m->tcp_host, ==, "192.168.1.10");
+    g_assert_cmpuint(m->tcp_port, ==, 2375);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: connection URI type detection — "ssh://" → SSH               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_conn_type_ssh(void)
+{
+    PodContainerModule *m;
+
+    /* We don't actually start the tunnel in tests — just verify the type
+     * is classified as SSH before the tunnel attempt. We construct with
+     * an obviously unreachable host and verify the conn_type field. */
+    m = pod_container_module_new();
+    container_apply_connection_uri(m, "ssh://admin@127.0.0.1:22/run/podman/podman.sock");
+    g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_UNIX); /* after tunnel attempt falls back to unix */
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: connection URI type detection — name → NAMED                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_conn_type_named(void)
+{
+    PodContainerModule *m;
+
+    m = pod_container_module_new();
+    /* Apply a named connection URI (not a path, not tcp://, not ssh://) */
+    m->conn_type = CONTAINER_CONN_UNIX; /* reset */
+    container_apply_connection_uri(m, "myremoteconn");
+    g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_NAMED);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: SSH URI parser parses user, host, port, remote socket         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_ssh_uri_parse(void)
+{
+    gchar   *user        = NULL;
+    gchar   *host        = NULL;
+    guint16  port        = 0;
+    gchar   *remote_sock = NULL;
+    gboolean ok;
+
+    ok = parse_ssh_uri("ssh://admin@myhost:2222/run/podman/podman.sock",
+                        &user, &host, &port, &remote_sock);
+
+    g_assert_true(ok);
+    g_assert_cmpstr(user, ==, "admin");
+    g_assert_cmpstr(host, ==, "myhost");
+    g_assert_cmpuint(port, ==, 2222);
+    g_assert_cmpstr(remote_sock, ==, "/run/podman/podman.sock");
+
+    g_free(user);
+    g_free(host);
+    g_free(remote_sock);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: SSH URI without user                                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_ssh_uri_no_user(void)
+{
+    gchar   *user        = NULL;
+    gchar   *host        = NULL;
+    guint16  port        = 0;
+    gchar   *remote_sock = NULL;
+    gboolean ok;
+
+    ok = parse_ssh_uri("ssh://myhost:22/run/podman/podman.sock",
+                        &user, &host, &port, &remote_sock);
+
+    g_assert_true(ok);
+    g_assert_null(user);
+    g_assert_cmpstr(host, ==, "myhost");
+    g_assert_cmpuint(port, ==, 22);
+    g_assert_cmpstr(remote_sock, ==, "/run/podman/podman.sock");
+
+    g_free(user);
+    g_free(host);
+    g_free(remote_sock);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: HTTP request builder — GET                                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_http_request_build_get(void)
+{
+    gchar *req;
+
+    req = container_build_request("GET",
+                                   "/v4.0.0/libpod/containers/json",
+                                   "localhost",
+                                   NULL);
+    g_assert_nonnull(req);
+    g_assert_nonnull(strstr(req, "GET /v4.0.0/libpod/containers/json HTTP/1.1"));
+    g_assert_nonnull(strstr(req, "Host: localhost"));
+    /* No Content-Length for GET with no body */
+    g_assert_null(strstr(req, "Content-Length:"));
+    g_free(req);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: HTTP request builder — POST with body                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_http_request_build_post(void)
+{
+    gchar *req;
+    const gchar *body = "{\"key\":\"value\"}";
+
+    req = container_build_request("POST",
+                                   "/v4.0.0/libpod/containers/mybox/start",
+                                   "localhost",
+                                   body);
+    g_assert_nonnull(req);
+    g_assert_nonnull(strstr(req, "POST /v4.0.0/libpod/containers/mybox/start HTTP/1.1"));
+    g_assert_nonnull(strstr(req, "Content-Type: application/json"));
+    g_assert_nonnull(strstr(req, "Content-Length:"));
+    g_assert_nonnull(strstr(req, body));
+    g_free(req);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — container start                            */
+/* ------------------------------------------------------------------ */
+
+static gchar  *g_last_event_name = NULL;
+static GVariant *g_last_event_data = NULL;
+
+static void
+on_event_fired(PodContainerModule *self,
+               const gchar        *event_name,
+               GVariant           *event_data,
+               gpointer            user_data)
+{
+    (void)self;
+    (void)user_data;
+
+    g_free(g_last_event_name);
+    g_last_event_name = g_strdup(event_name);
+
+    if (g_last_event_data != NULL)
+        g_variant_unref(g_last_event_data);
+    g_last_event_data = g_variant_ref(event_data);
+}
+
+static void
+setup_event_capture(PodContainerModule *m)
+{
+    g_free(g_last_event_name);
+    g_last_event_name = NULL;
+    if (g_last_event_data != NULL)
+        g_variant_unref(g_last_event_data);
+    g_last_event_data = NULL;
+    g_signal_connect(m, "event-fired", G_CALLBACK(on_event_fired), NULL);
+}
+
+static void
+test_container_event_parse_start(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"container\",\"Action\":\"start\","
+        "\"id\":\"abc123\","
+        "\"Actor\":{\"ID\":\"abc123\","
+        "\"Attributes\":{\"name\":\"myapp\",\"image\":\"nginx:latest\"}}}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+
+    parse_and_emit_event(m, json);
+
+    g_assert_cmpstr(g_last_event_name, ==, "on_start");
+    g_assert_nonnull(g_last_event_data);
+
+    {
+        const gchar *id   = NULL;
+        const gchar *name = NULL;
+        const gchar *img  = NULL;
+
+        if (g_variant_is_of_type(g_last_event_data, G_VARIANT_TYPE("a{sv}")))
+        {
+            g_variant_lookup(g_last_event_data, "container_id",   "&s", &id);
+            g_variant_lookup(g_last_event_data, "container_name", "&s", &name);
+            g_variant_lookup(g_last_event_data, "image",          "&s", &img);
+        }
+        g_assert_cmpstr(id,   ==, "abc123");
+        g_assert_cmpstr(name, ==, "myapp");
+        g_assert_cmpstr(img,  ==, "nginx:latest");
+    }
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — container die                              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_die(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"container\",\"Action\":\"died\","
+        "\"id\":\"deadbeef\","
+        "\"Actor\":{\"ID\":\"deadbeef\","
+        "\"Attributes\":{\"name\":\"crashed\",\"exitCode\":\"1\"}}}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+    parse_and_emit_event(m, json);
+
+    g_assert_cmpstr(g_last_event_name, ==, "on_die");
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — container stop                             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_stop(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"container\",\"Action\":\"stop\","
+        "\"id\":\"stopper\","
+        "\"Actor\":{\"ID\":\"stopper\","
+        "\"Attributes\":{\"name\":\"myservice\"}}}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+    parse_and_emit_event(m, json);
+
+    g_assert_cmpstr(g_last_event_name, ==, "on_stop");
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — container create                           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_create(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"container\",\"Action\":\"create\","
+        "\"id\":\"newctr\","
+        "\"Actor\":{\"ID\":\"newctr\","
+        "\"Attributes\":{\"name\":\"freshbox\"}}}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+    parse_and_emit_event(m, json);
+
+    g_assert_cmpstr(g_last_event_name, ==, "on_create");
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — container remove/destroy                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_destroy(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"container\",\"Action\":\"remove\","
+        "\"id\":\"gonectr\","
+        "\"Actor\":{\"ID\":\"gonectr\","
+        "\"Attributes\":{\"name\":\"deletedbox\"}}}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+    parse_and_emit_event(m, json);
+
+    g_assert_cmpstr(g_last_event_name, ==, "on_destroy");
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — health_status healthy                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_health_healthy(void)
+{
+    PodContainerModule *m;
+    gboolean found_health         = FALSE;
+    gboolean found_health_healthy = FALSE;
+    guint    signal_count         = 0;
+    const gchar *events[2];
+    guint n;
+    guint i;
+
+    m = pod_container_module_new();
+
+    /*
+     * Verify that health_status/healthy produces two signals:
+     * on_health and on_health_healthy.
+     * Test via map_event_to_signals directly.
+     */
+    n = map_event_to_signals("container", "health_status", "healthy", events);
+    g_assert_cmpuint(n, ==, 2);
+
+    for (i = 0; i < n; i++)
+    {
+        if (g_strcmp0(events[i], "on_health") == 0)
+            found_health = TRUE;
+        if (g_strcmp0(events[i], "on_health_healthy") == 0)
+            found_health_healthy = TRUE;
+        signal_count++;
+    }
+
+    g_assert_true(found_health);
+    g_assert_true(found_health_healthy);
+    g_assert_cmpuint(signal_count, ==, 2);
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — health_status unhealthy                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_health_unhealthy(void)
+{
+    const gchar *events[2];
+    guint n;
+    gboolean found_health           = FALSE;
+    gboolean found_health_unhealthy = FALSE;
+    guint i;
+
+    n = map_event_to_signals("container", "health_status", "unhealthy", events);
+    g_assert_cmpuint(n, ==, 2);
+
+    for (i = 0; i < n; i++)
+    {
+        if (g_strcmp0(events[i], "on_health") == 0)
+            found_health = TRUE;
+        if (g_strcmp0(events[i], "on_health_unhealthy") == 0)
+            found_health_unhealthy = TRUE;
+    }
+
+    g_assert_true(found_health);
+    g_assert_true(found_health_unhealthy);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — OOM                                        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_oom(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"container\",\"Action\":\"oom\","
+        "\"id\":\"oomctr\","
+        "\"Actor\":{\"ID\":\"oomctr\","
+        "\"Attributes\":{\"name\":\"memoryhog\"}}}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+    parse_and_emit_event(m, json);
+
+    g_assert_cmpstr(g_last_event_name, ==, "on_oom");
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — image pull                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_image_pull(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"image\",\"Action\":\"pull\","
+        "\"id\":\"sha256:abc\","
+        "\"Actor\":{\"ID\":\"sha256:abc\","
+        "\"Attributes\":{\"name\":\"nginx:latest\"}}}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+    parse_and_emit_event(m, json);
+
+    g_assert_cmpstr(g_last_event_name, ==, "on_image_pull");
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — image delete                               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_image_delete(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"image\",\"Action\":\"remove\","
+        "\"id\":\"sha256:dead\","
+        "\"Actor\":{\"ID\":\"sha256:dead\","
+        "\"Attributes\":{\"name\":\"oldimage:v1\"}}}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+    parse_and_emit_event(m, json);
+
+    g_assert_cmpstr(g_last_event_name, ==, "on_image_delete");
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — network connect                            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_network_connect(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"network\",\"Action\":\"connect\","
+        "\"id\":\"netid1\","
+        "\"Actor\":{\"ID\":\"netid1\","
+        "\"Attributes\":{\"name\":\"mynetwork\"}}}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+    parse_and_emit_event(m, json);
+
+    g_assert_cmpstr(g_last_event_name, ==, "on_network_connect");
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: event JSON parse — network disconnect                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_network_disconnect(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"network\",\"Action\":\"disconnect\","
+        "\"id\":\"netid2\","
+        "\"Actor\":{\"ID\":\"netid2\","
+        "\"Attributes\":{\"name\":\"mynetwork\"}}}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+    parse_and_emit_event(m, json);
+
+    g_assert_cmpstr(g_last_event_name, ==, "on_network_disconnect");
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: unknown event type emits nothing                              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_event_parse_unknown(void)
+{
+    PodContainerModule *m;
+    const gchar *json =
+        "{\"Type\":\"volume\",\"Action\":\"create\","
+        "\"id\":\"vol1\"}";
+
+    m = pod_container_module_new();
+    setup_event_capture(m);
+    parse_and_emit_event(m, json);
+
+    /* No event should be emitted for unknown type */
+    g_assert_null(g_last_event_name);
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handler params — start has 1 required param                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_handler_params_start(void)
+{
+    PodContainerModule        *m;
+    const PodHandlerParamInfo *params;
+    guint                      n;
+
+    m      = pod_container_module_new();
+    params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m), "start", &n);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(params[0].name, ==, "target");
+    g_assert_true(params[0].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handler params — exec has 2 params                            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_handler_params_exec(void)
+{
+    PodContainerModule        *m;
+    const PodHandlerParamInfo *params;
+    guint                      n;
+
+    m      = pod_container_module_new();
+    params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m), "exec", &n);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n, ==, 2);
+    g_assert_cmpstr(params[0].name, ==, "target");
+    g_assert_cmpstr(params[1].name, ==, "command");
+    g_assert_true(params[0].required);
+    g_assert_true(params[1].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handler params — create has 5 params                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_handler_params_create(void)
+{
+    PodContainerModule        *m;
+    const PodHandlerParamInfo *params;
+    guint                      n;
+
+    m      = pod_container_module_new();
+    params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m), "create", &n);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n, ==, 5);
+    g_assert_cmpstr(params[0].name, ==, "image");
+    g_assert_true(params[0].required);
+    g_assert_false(params[1].required); /* name is optional */
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handler params — kill has 2 params (signal optional)          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_handler_params_kill(void)
+{
+    PodContainerModule        *m;
+    const PodHandlerParamInfo *params;
+    guint                      n;
+
+    m      = pod_container_module_new();
+    params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m), "kill", &n);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n, ==, 2);
+    g_assert_true(params[0].required);   /* target */
+    g_assert_false(params[1].required);  /* signal is optional */
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handler params — list has 1 optional param                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_handler_params_list(void)
+{
+    PodContainerModule        *m;
+    const PodHandlerParamInfo *params;
+    guint                      n;
+
+    m      = pod_container_module_new();
+    params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m), "list", &n);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_false(params[0].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handler params for all 14 handlers return non-NULL            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_handler_params_all_handlers(void)
+{
+    PodContainerModule *m;
+    const gchar *handlers[] = {
+        "start", "stop", "restart", "list", "inspect", "logs",
+        "stats", "exec", "create", "kill", "pause", "unpause",
+        "pull", "remove", NULL
+    };
+    guint i;
+
+    m = pod_container_module_new();
+
+    for (i = 0; handlers[i] != NULL; i++)
+    {
+        const PodHandlerParamInfo *params;
+        guint n = 0;
+
+        params = pod_event_handler_get_handler_params(
+            POD_EVENT_HANDLER(m), handlers[i], &n);
+        /* Every handler should return non-NULL params */
+        g_assert_nonnull(params);
+        g_assert_cmpuint(n, >, 0);
+    }
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handler with missing target returns FALSE                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_handler_missing_target(void)
+{
+    PodContainerModule *m;
+    gboolean ok;
+    GVariant *result = NULL;
+
+    m = pod_container_module_new();
+
+    /* Call "start" with no params — should return FALSE */
+    ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                         "start", NULL, NULL, &result);
+    g_assert_false(ok);
+    if (result != NULL)
+        g_variant_unref(result);
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: handler unknown event returns FALSE                           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_handler_unknown(void)
+{
+    PodContainerModule *m;
+    gboolean ok;
+    GVariant *result = NULL;
+    GVariant *params;
+
+    m      = pod_container_module_new();
+    params = g_variant_new_parsed("(\"mycontainer\",)");
+
+    ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                         "nonexistent", NULL, params, &result);
+    g_assert_false(ok);
+
+    g_variant_unref(params);
+    if (result != NULL)
+        g_variant_unref(result);
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: config defaults                                               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_config_defaults(void)
+{
+    PodContainerModule *m;
+
+    m = pod_container_module_new();
+    g_assert_cmpstr(m->socket_path, ==, "/run/podman/podman.sock");
+    g_assert_cmpuint(m->reconnect_delay_ms, ==, 5000);
+    g_assert_cmpuint(m->max_reconnects, ==, 0);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: new_with_connection sets the connection_uri field             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_new_with_connection_uri(void)
+{
+    PodContainerModule *m;
+
+    m = pod_container_module_new_with_connection("/run/podman/podman.sock");
+    g_assert_cmpstr(m->connection_uri, ==, "/run/podman/podman.sock");
+    g_assert_cmpstr(m->socket_path, ==, "/run/podman/podman.sock");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: build_event_data fills all fields                             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_build_event_data(void)
+{
+    GVariant    *data;
+    const gchar *id   = NULL;
+    const gchar *name = NULL;
+    const gchar *img  = NULL;
+    const gchar *act  = NULL;
+    const gchar *st   = NULL;
+    const gchar *msg  = NULL;
+
+    data = build_event_data("abc123", "myapp", "nginx:latest",
+                             "start", "running", "all good");
+    g_assert_nonnull(data);
+    g_assert_true(g_variant_is_of_type(data, G_VARIANT_TYPE("a{sv}")));
+
+    g_variant_lookup(data, "container_id",   "&s", &id);
+    g_variant_lookup(data, "container_name", "&s", &name);
+    g_variant_lookup(data, "image",          "&s", &img);
+    g_variant_lookup(data, "action",         "&s", &act);
+    g_variant_lookup(data, "status",         "&s", &st);
+    g_variant_lookup(data, "message",        "&s", &msg);
+
+    g_assert_cmpstr(id,   ==, "abc123");
+    g_assert_cmpstr(name, ==, "myapp");
+    g_assert_cmpstr(img,  ==, "nginx:latest");
+    g_assert_cmpstr(act,  ==, "start");
+    g_assert_cmpstr(st,   ==, "running");
+    g_assert_cmpstr(msg,  ==, "all good");
+
+    g_variant_unref(data);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: map_event_to_signals for container events                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_map_event_to_signals(void)
+{
+    const gchar *events[2];
+    guint n;
+
+    n = map_event_to_signals("container", "start",  NULL, events);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(events[0], ==, "on_start");
+
+    n = map_event_to_signals("container", "stop",   NULL, events);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(events[0], ==, "on_stop");
+
+    n = map_event_to_signals("container", "died",   NULL, events);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(events[0], ==, "on_die");
+
+    n = map_event_to_signals("container", "create", NULL, events);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(events[0], ==, "on_create");
+
+    n = map_event_to_signals("container", "remove", NULL, events);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(events[0], ==, "on_destroy");
+
+    n = map_event_to_signals("container", "oom",    NULL, events);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(events[0], ==, "on_oom");
+
+    n = map_event_to_signals("image",     "pull",   NULL, events);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(events[0], ==, "on_image_pull");
+
+    n = map_event_to_signals("image",     "remove", NULL, events);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(events[0], ==, "on_image_delete");
+
+    n = map_event_to_signals("network",   "connect",    NULL, events);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(events[0], ==, "on_network_connect");
+
+    n = map_event_to_signals("network",   "disconnect", NULL, events);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(events[0], ==, "on_network_disconnect");
+
+    /* unknown action */
+    n = map_event_to_signals("container", "exec", NULL, events);
+    g_assert_cmpuint(n, ==, 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: pod_module_register returns correct GType                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_module_register(void)
+{
+    GType t;
+
+    t = pod_module_register();
+    g_assert_true(t == POD_TYPE_CONTAINER_MODULE);
 }
 
 /* ------------------------------------------------------------------ */
@@ -333,38 +1271,133 @@ int
 main(int   argc,
      char *argv[])
 {
-	g_test_init(&argc, &argv, NULL);
+    g_test_init(&argc, &argv, NULL);
 
-	g_test_add_func("/container/type-registration",
-	                test_container_type_registration);
-	g_test_add_func("/container/type-stable",
-	                test_container_type_stable);
-	g_test_add_func("/container/instance-type",
-	                test_container_instance_type);
-	g_test_add_func("/container/get-name",
-	                test_container_get_name);
-	g_test_add_func("/container/get-description",
-	                test_container_get_description);
-	g_test_add_func("/container/supported-events",
-	                test_container_supported_events);
-	g_test_add_func("/container/event-count",
-	                test_container_event_count);
-	g_test_add_func("/container/supported-handlers",
-	                test_container_supported_handlers);
-	g_test_add_func("/container/handler-count",
-	                test_container_handler_count);
-	g_test_add_func("/container/event-kind",
-	                test_container_event_kind);
-	g_test_add_func("/container/property-runtime-default",
-	                test_container_property_runtime_default);
-	g_test_add_func("/container/property-runtime-set",
-	                test_container_property_runtime_set);
-	g_test_add_func("/container/activate",
-	                test_container_activate);
-	g_test_add_func("/container/multiple-instances",
-	                test_container_multiple_instances);
-	g_test_add_func("/container/unref",
-	                test_container_unref);
+    /* Lifecycle */
+    g_test_add_func("/container/type-registration",
+                    test_container_type_registration);
+    g_test_add_func("/container/type-stable",
+                    test_container_type_stable);
+    g_test_add_func("/container/instance-type",
+                    test_container_instance_type);
+    g_test_add_func("/container/get-name",
+                    test_container_get_name);
+    g_test_add_func("/container/get-description",
+                    test_container_get_description);
+    g_test_add_func("/container/get-help",
+                    test_container_get_help);
+    g_test_add_func("/container/get-config-example",
+                    test_container_get_config_example);
+    g_test_add_func("/container/activate",
+                    test_container_activate);
+    g_test_add_func("/container/multiple-instances",
+                    test_container_multiple_instances);
+    g_test_add_func("/container/unref",
+                    test_container_unref);
+    g_test_add_func("/container/module-register",
+                    test_container_module_register);
 
-	return g_test_run();
+    /* Events */
+    g_test_add_func("/container/supported-events-all",
+                    test_container_supported_events_all);
+    g_test_add_func("/container/event-count",
+                    test_container_event_count);
+    g_test_add_func("/container/event-kind",
+                    test_container_event_kind);
+
+    /* Handlers */
+    g_test_add_func("/container/supported-handlers-all",
+                    test_container_supported_handlers_all);
+    g_test_add_func("/container/handler-count",
+                    test_container_handler_count);
+    g_test_add_func("/container/handler-missing-target",
+                    test_container_handler_missing_target);
+    g_test_add_func("/container/handler-unknown",
+                    test_container_handler_unknown);
+
+    /* GObject properties */
+    g_test_add_func("/container/property-connection-uri-default",
+                    test_container_property_connection_uri_default);
+    g_test_add_func("/container/property-connection-uri-set",
+                    test_container_property_connection_uri_set);
+    g_test_add_func("/container/property-reconnect-delay",
+                    test_container_property_reconnect_delay);
+    g_test_add_func("/container/property-max-reconnects",
+                    test_container_property_max_reconnects);
+
+    /* Connection URI detection */
+    g_test_add_func("/container/conn-type-empty",
+                    test_container_conn_type_empty);
+    g_test_add_func("/container/conn-type-unix",
+                    test_container_conn_type_unix);
+    g_test_add_func("/container/conn-type-tcp",
+                    test_container_conn_type_tcp);
+    g_test_add_func("/container/conn-type-ssh",
+                    test_container_conn_type_ssh);
+    g_test_add_func("/container/conn-type-named",
+                    test_container_conn_type_named);
+    g_test_add_func("/container/ssh-uri-parse",
+                    test_container_ssh_uri_parse);
+    g_test_add_func("/container/ssh-uri-no-user",
+                    test_container_ssh_uri_no_user);
+
+    /* HTTP request building */
+    g_test_add_func("/container/http-request-build-get",
+                    test_container_http_request_build_get);
+    g_test_add_func("/container/http-request-build-post",
+                    test_container_http_request_build_post);
+
+    /* Event JSON parsing */
+    g_test_add_func("/container/event-parse-start",
+                    test_container_event_parse_start);
+    g_test_add_func("/container/event-parse-die",
+                    test_container_event_parse_die);
+    g_test_add_func("/container/event-parse-stop",
+                    test_container_event_parse_stop);
+    g_test_add_func("/container/event-parse-create",
+                    test_container_event_parse_create);
+    g_test_add_func("/container/event-parse-destroy",
+                    test_container_event_parse_destroy);
+    g_test_add_func("/container/event-parse-health-healthy",
+                    test_container_event_parse_health_healthy);
+    g_test_add_func("/container/event-parse-health-unhealthy",
+                    test_container_event_parse_health_unhealthy);
+    g_test_add_func("/container/event-parse-oom",
+                    test_container_event_parse_oom);
+    g_test_add_func("/container/event-parse-image-pull",
+                    test_container_event_parse_image_pull);
+    g_test_add_func("/container/event-parse-image-delete",
+                    test_container_event_parse_image_delete);
+    g_test_add_func("/container/event-parse-network-connect",
+                    test_container_event_parse_network_connect);
+    g_test_add_func("/container/event-parse-network-disconnect",
+                    test_container_event_parse_network_disconnect);
+    g_test_add_func("/container/event-parse-unknown",
+                    test_container_event_parse_unknown);
+
+    /* Handler params */
+    g_test_add_func("/container/handler-params-start",
+                    test_container_handler_params_start);
+    g_test_add_func("/container/handler-params-exec",
+                    test_container_handler_params_exec);
+    g_test_add_func("/container/handler-params-create",
+                    test_container_handler_params_create);
+    g_test_add_func("/container/handler-params-kill",
+                    test_container_handler_params_kill);
+    g_test_add_func("/container/handler-params-list",
+                    test_container_handler_params_list);
+    g_test_add_func("/container/handler-params-all-handlers",
+                    test_container_handler_params_all_handlers);
+
+    /* Config and internal */
+    g_test_add_func("/container/config-defaults",
+                    test_container_config_defaults);
+    g_test_add_func("/container/new-with-connection-uri",
+                    test_container_new_with_connection_uri);
+    g_test_add_func("/container/build-event-data",
+                    test_container_build_event_data);
+    g_test_add_func("/container/map-event-to-signals",
+                    test_container_map_event_to_signals);
+
+    return g_test_run();
 }

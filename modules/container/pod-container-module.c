@@ -6,16 +6,37 @@
  *
  * This file is part of podomation.
  *
- * Watches container runtime events (podman/docker) via subprocess and
- * emits source events. Handles start/stop/restart commands.
+ * Watches container runtime events via the Podman/Docker REST API and
+ * emits source events. Handles container lifecycle management commands.
+ *
+ * Connection types (per-pod override via constructor arg):
+ *   NULL / ""        -> use module default (socket_path)
+ *   "/path"          -> Unix socket
+ *   "ssh://..."      -> SSH tunnel (spawns ssh -N -L ...)
+ *   "tcp://host:port"-> TCP direct
+ *   other            -> Podman named connection name
  */
 
 #include <podomation.h>
 
+#include <gio/gio.h>
+#include <gio/gunixsocketaddress.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include "pod-container-module.h"
+
+/* ------------------------------------------------------------------ */
+/* Connection type enum                                               */
+/* ------------------------------------------------------------------ */
+
+typedef enum {
+    CONTAINER_CONN_UNIX = 0,
+    CONTAINER_CONN_TCP,
+    CONTAINER_CONN_SSH,
+    CONTAINER_CONN_NAMED
+} ContainerConnType;
 
 /* ------------------------------------------------------------------ */
 /* PodContainerModule instance                                        */
@@ -23,100 +44,646 @@
 
 struct _PodContainerModule
 {
-    PodModule parent_instance;
+    PodModule       parent_instance;
 
-    gchar       *runtime;       /* "podman" or "docker" */
-    gchar       *socket_path;
+    /* Connection config */
+    gchar          *connection_uri;      /* resolved/effective URI */
+    gchar          *socket_path;         /* unix socket path (default or resolved) */
+    gchar          *tcp_host;            /* TCP host */
+    guint16         tcp_port;            /* TCP port */
+    ContainerConnType conn_type;
 
-    GSubprocess *watcher;
-    gboolean     watching;
-    GCancellable *cancellable;
+    /* SSH tunnel state */
+    GSubprocess    *ssh_proc;            /* ssh -N -L process */
+    gchar          *ssh_tunnel_socket;   /* /tmp/podman-HASH.sock */
+
+    /* Reconnect config */
+    guint           reconnect_delay_ms;
+    guint           max_reconnects;
+
+    /* Event stream state */
+    GThread        *stream_thread;
+    GMainContext   *stream_context;
+    GMainLoop      *stream_loop;
+    gboolean        streaming;
+    guint           reconnect_count;
+
+    /* State */
+    gboolean        connected;
 };
 
-/* Forward declarations for interface inits */
+/* ------------------------------------------------------------------ */
+/* Forward declarations                                               */
+/* ------------------------------------------------------------------ */
+
 static void pod_container_module_event_source_init (PodEventSourceInterface  *iface);
 static void pod_container_module_event_handler_init(PodEventHandlerInterface *iface);
+static gpointer container_stream_thread_func(gpointer user_data);
 
 G_DEFINE_FINAL_TYPE_WITH_CODE(PodContainerModule, pod_container_module, POD_TYPE_MODULE,
     G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_SOURCE, pod_container_module_event_source_init)
     G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER, pod_container_module_event_handler_init))
 
+/* ------------------------------------------------------------------ */
+/* GObject properties                                                 */
+/* ------------------------------------------------------------------ */
+
 enum
 {
     PROP_0,
-    PROP_RUNTIME,
+    PROP_CONNECTION_URI,
+    PROP_RECONNECT_DELAY_MS,
+    PROP_MAX_RECONNECTS,
     N_PROPERTIES
 };
 
 static GParamSpec *container_properties[N_PROPERTIES] = { NULL };
 
-/* Supported source events */
+/* ------------------------------------------------------------------ */
+/* Supported events and handlers                                      */
+/* ------------------------------------------------------------------ */
+
 static const gchar *source_events[] = {
-    "on_start", "on_stop", "on_die", "on_health", NULL
+    "on_start",
+    "on_stop",
+    "on_die",
+    "on_health",
+    "on_create",
+    "on_destroy",
+    "on_health_healthy",
+    "on_health_unhealthy",
+    "on_oom",
+    "on_image_pull",
+    "on_image_delete",
+    "on_network_connect",
+    "on_network_disconnect",
+    NULL
 };
 
-/* Supported handler events */
 static const gchar *handler_events[] = {
-    "start", "stop", "restart", NULL
+    "start",
+    "stop",
+    "restart",
+    "list",
+    "inspect",
+    "logs",
+    "stats",
+    "exec",
+    "create",
+    "kill",
+    "pause",
+    "unpause",
+    "pull",
+    "remove",
+    NULL
 };
 
 /* ------------------------------------------------------------------ */
-/* Helpers                                                            */
+/* HTTP over Unix socket / TCP helpers                                */
 /* ------------------------------------------------------------------ */
+
+/*
+ * Build raw HTTP/1.1 request string.
+ * Returns newly-allocated string; caller must g_free().
+ */
+static gchar *
+container_build_request(const gchar *method,
+                         const gchar *path,
+                         const gchar *host,
+                         const gchar *body)
+{
+    GString *req = g_string_new(NULL);
+    gsize    body_len = (body != NULL) ? strlen(body) : 0;
+
+    g_string_append_printf(req, "%s %s HTTP/1.1\r\n", method, path);
+    g_string_append_printf(req, "Host: %s\r\n", host);
+    g_string_append(req, "Accept: application/json\r\n");
+    g_string_append(req, "Connection: close\r\n");
+
+    if (body != NULL && body_len > 0)
+    {
+        g_string_append(req, "Content-Type: application/json\r\n");
+        g_string_append_printf(req, "Content-Length: %" G_GSIZE_FORMAT "\r\n",
+                               body_len);
+    }
+
+    g_string_append(req, "\r\n");
+
+    if (body != NULL && body_len > 0)
+        g_string_append(req, body);
+
+    return g_string_free(req, FALSE);
+}
+
+/*
+ * Open a GIOStream to the container API endpoint.
+ * For unix sockets uses GUnixSocketAddress; for TCP uses GSocketClient.
+ * Returns (transfer full) IOStream on success, NULL on error.
+ */
+static GIOStream *
+container_open_stream(PodContainerModule *self,
+                      GError            **error)
+{
+    GSocketClient *client;
+    GSocketConnection *conn = NULL;
+
+    client = g_socket_client_new();
+
+    if (self->conn_type == CONTAINER_CONN_TCP)
+    {
+        conn = g_socket_client_connect_to_host(client,
+                                               self->tcp_host,
+                                               self->tcp_port,
+                                               NULL, error);
+    }
+    else
+    {
+        /* Unix socket — ssh_tunnel_socket or socket_path */
+        const gchar *sock_path;
+        GSocketAddress *addr;
+
+        sock_path = (self->ssh_tunnel_socket != NULL)
+                    ? self->ssh_tunnel_socket
+                    : self->socket_path;
+
+        if (sock_path == NULL || sock_path[0] == '\0')
+        {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                                "container: no socket path configured");
+            g_object_unref(client);
+            return NULL;
+        }
+
+        addr = g_unix_socket_address_new(sock_path);
+        conn = g_socket_client_connect(client, G_SOCKET_CONNECTABLE(addr),
+                                       NULL, error);
+        g_object_unref(addr);
+    }
+
+    g_object_unref(client);
+
+    if (conn == NULL)
+        return NULL;
+
+    return G_IO_STREAM(conn);
+}
+
+/*
+ * Parse HTTP response from a GDataInputStream.
+ * Reads status line, headers, then body.
+ * Returns the HTTP status code, or -1 on error.
+ * *body_out is set to a newly-allocated string with the response body.
+ */
+static gint
+container_read_http_response(GDataInputStream  *din,
+                              gchar            **body_out,
+                              GError           **error)
+{
+    gchar  *line    = NULL;
+    gsize   len     = 0;
+    gint    status  = -1;
+    gsize   content_length = 0;
+    gboolean chunked = FALSE;
+    GString *body;
+
+    /* Status line */
+    line = g_data_input_stream_read_line(din, &len, NULL, error);
+    if (line == NULL)
+        return -1;
+
+    /* HTTP/1.x STATUS_CODE REASON */
+    {
+        const gchar *p = line;
+        while (*p && *p != ' ') p++;
+        if (*p == ' ')
+        {
+            p++;
+            status = atoi(p);
+        }
+    }
+    g_free(line);
+
+    /* Headers */
+    for (;;)
+    {
+        line = g_data_input_stream_read_line(din, &len, NULL, error);
+        if (line == NULL)
+            return -1;
+        if (line[0] == '\0')
+        {
+            g_free(line);
+            break;
+        }
+        if (g_ascii_strncasecmp(line, "Content-Length:", 15) == 0)
+            content_length = (gsize)atol(line + 15);
+        if (g_ascii_strncasecmp(line, "Transfer-Encoding:", 18) == 0 &&
+            strstr(line + 18, "chunked") != NULL)
+            chunked = TRUE;
+        g_free(line);
+    }
+
+    body = g_string_new(NULL);
+
+    if (chunked)
+    {
+        /* Read chunked body */
+        for (;;)
+        {
+            gsize chunk_size;
+
+            line = g_data_input_stream_read_line(din, &len, NULL, error);
+            if (line == NULL)
+            {
+                g_string_free(body, TRUE);
+                return -1;
+            }
+            chunk_size = (gsize)strtoul(line, NULL, 16);
+            g_free(line);
+
+            if (chunk_size == 0)
+                break;
+
+            {
+                gchar *chunk_data = g_new0(gchar, chunk_size + 1);
+                gsize  bytes_read = 0;
+
+                if (!g_input_stream_read_all(G_INPUT_STREAM(din),
+                                             chunk_data, chunk_size,
+                                             &bytes_read, NULL, error))
+                {
+                    g_free(chunk_data);
+                    g_string_free(body, TRUE);
+                    return -1;
+                }
+                g_string_append_len(body, chunk_data, (gssize)bytes_read);
+                g_free(chunk_data);
+            }
+
+            /* Read trailing CRLF */
+            line = g_data_input_stream_read_line(din, &len, NULL, error);
+            g_free(line);
+        }
+    }
+    else if (content_length > 0)
+    {
+        gchar *buf = g_new0(gchar, content_length + 1);
+        gsize  bytes_read = 0;
+
+        if (!g_input_stream_read_all(G_INPUT_STREAM(din),
+                                     buf, content_length,
+                                     &bytes_read, NULL, error))
+        {
+            g_free(buf);
+            g_string_free(body, TRUE);
+            return -1;
+        }
+        g_string_append_len(body, buf, (gssize)bytes_read);
+        g_free(buf);
+    }
+    else
+    {
+        /* Read until EOF */
+        for (;;)
+        {
+            gchar tmp[4096];
+            gssize n;
+
+            n = g_input_stream_read(G_INPUT_STREAM(din), tmp, sizeof(tmp),
+                                    NULL, NULL);
+            if (n <= 0)
+                break;
+            g_string_append_len(body, tmp, n);
+        }
+    }
+
+    if (body_out != NULL)
+        *body_out = g_string_free(body, FALSE);
+    else
+        g_string_free(body, TRUE);
+
+    return status;
+}
+
+/*
+ * Perform an HTTP request and parse the JSON response body into a GVariant.
+ * method: "GET", "POST", "DELETE"
+ * path: API path e.g. "/v4.0.0/libpod/containers/json"
+ * body: (nullable) JSON body for POST requests
+ * Returns (transfer full) GVariant or NULL on error.
+ */
+static GVariant *
+container_http_request(PodContainerModule *self,
+                        const gchar        *method,
+                        const gchar        *path,
+                        const gchar        *body,
+                        GError            **error)
+{
+    GIOStream        *stream;
+    GOutputStream    *out;
+    GInputStream     *in;
+    GDataInputStream *din;
+    gchar            *req_str;
+    const gchar      *host;
+    gsize             written;
+    gint              status;
+    gchar            *resp_body = NULL;
+    GVariant         *result    = NULL;
+    JsonParser       *parser;
+
+    stream = container_open_stream(self, error);
+    if (stream == NULL)
+        return NULL;
+
+    out = g_io_stream_get_output_stream(stream);
+    in  = g_io_stream_get_input_stream(stream);
+
+    host = (self->conn_type == CONTAINER_CONN_TCP && self->tcp_host != NULL)
+           ? self->tcp_host
+           : "localhost";
+
+    req_str = container_build_request(method, path, host, body);
+
+    if (!g_output_stream_write_all(out, req_str, strlen(req_str),
+                                   &written, NULL, error))
+    {
+        g_free(req_str);
+        g_io_stream_close(stream, NULL, NULL);
+        g_object_unref(stream);
+        return NULL;
+    }
+    g_free(req_str);
+
+    din = g_data_input_stream_new(in);
+    g_data_input_stream_set_newline_type(din, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+    g_filter_input_stream_set_close_base_stream(G_FILTER_INPUT_STREAM(din), FALSE);
+
+    status = container_read_http_response(din, &resp_body, error);
+    g_object_unref(din);
+    g_io_stream_close(stream, NULL, NULL);
+    g_object_unref(stream);
+
+    if (status < 0)
+    {
+        g_free(resp_body);
+        return NULL;
+    }
+
+    if (resp_body == NULL || resp_body[0] == '\0')
+    {
+        /* Empty body — return empty dict */
+        g_free(resp_body);
+        return g_variant_new_parsed("@a{sv} {}");
+    }
+
+    /*
+     * Try to deserialize the JSON body.
+     * json_gvariant_deserialize with NULL signature infers the type.
+     * For a JSON object this gives a{sv}; for array, av.
+     * Wrap in a ref_sink to take ownership.
+     */
+    parser = json_parser_new();
+    if (json_parser_load_from_data(parser, resp_body, -1, NULL))
+    {
+        JsonNode *root = json_parser_get_root(parser);
+        if (root != NULL)
+            result = json_gvariant_deserialize(root, NULL, NULL);
+    }
+    g_object_unref(parser);
+    g_free(resp_body);
+
+    if (result != NULL)
+        g_variant_ref_sink(result);
+    else
+        result = g_variant_ref_sink(g_variant_new_parsed("@a{sv} {}"));
+
+    return result;
+}
 
 static GVariant *
-build_container_event_data(const gchar *container_id,
-                           const gchar *container_name,
-                           const gchar *image,
-                           const gchar *action,
-                           const gchar *status)
+container_http_get(PodContainerModule *self,
+                    const gchar        *path,
+                    GError            **error)
+{
+    return container_http_request(self, "GET", path, NULL, error);
+}
+
+static GVariant *
+container_http_post(PodContainerModule *self,
+                     const gchar        *path,
+                     const gchar        *json_body,
+                     GError            **error)
+{
+    return container_http_request(self, "POST", path, json_body, error);
+}
+
+static GVariant *
+container_http_delete(PodContainerModule *self,
+                       const gchar        *path,
+                       GError            **error)
+{
+    return container_http_request(self, "DELETE", path, NULL, error);
+}
+
+/*
+ * Open a streaming HTTP connection (for ndjson event stream).
+ * Returns (transfer full) GIOStream ready for line-by-line reading,
+ * or NULL on error.
+ */
+static GIOStream *
+container_http_stream(PodContainerModule *self,
+                       const gchar        *path,
+                       GError            **error)
+{
+    GIOStream     *stream;
+    GOutputStream *out;
+    GInputStream  *in;
+    GDataInputStream *din;
+    gchar         *req_str;
+    const gchar   *host;
+    gsize          written;
+    gchar         *line;
+    gsize          len;
+
+    stream = container_open_stream(self, error);
+    if (stream == NULL)
+        return NULL;
+
+    out  = g_io_stream_get_output_stream(stream);
+    in   = g_io_stream_get_input_stream(stream);
+    host = (self->conn_type == CONTAINER_CONN_TCP && self->tcp_host != NULL)
+           ? self->tcp_host
+           : "localhost";
+
+    req_str = container_build_request("GET", path, host, NULL);
+
+    if (!g_output_stream_write_all(out, req_str, strlen(req_str),
+                                   &written, NULL, error))
+    {
+        g_free(req_str);
+        g_io_stream_close(stream, NULL, NULL);
+        g_object_unref(stream);
+        return NULL;
+    }
+    g_free(req_str);
+
+    /* Read and discard response headers */
+    din = g_data_input_stream_new(in);
+    g_data_input_stream_set_newline_type(din, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+    g_filter_input_stream_set_close_base_stream(G_FILTER_INPUT_STREAM(din), FALSE);
+
+    for (;;)
+    {
+        line = g_data_input_stream_read_line(din, &len, NULL, error);
+        if (line == NULL)
+        {
+            g_object_unref(din);
+            g_io_stream_close(stream, NULL, NULL);
+            g_object_unref(stream);
+            return NULL;
+        }
+        if (line[0] == '\0')
+        {
+            g_free(line);
+            break;
+        }
+        g_free(line);
+    }
+
+    g_object_unref(din);
+    /* Stream is now positioned at the start of the ndjson body */
+    return stream;
+}
+
+/* ------------------------------------------------------------------ */
+/* Event JSON parsing                                                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Build event data GVariant dict from parsed fields.
+ */
+static GVariant *
+build_event_data(const gchar *container_id,
+                 const gchar *container_name,
+                 const gchar *image,
+                 const gchar *action,
+                 const gchar *status,
+                 const gchar *message)
 {
     GVariantBuilder builder;
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "container_id",
-                          g_variant_new_string(container_id != NULL ? container_id : ""));
+                          g_variant_new_string(container_id   != NULL ? container_id   : ""));
     g_variant_builder_add(&builder, "{sv}", "container_name",
                           g_variant_new_string(container_name != NULL ? container_name : ""));
     g_variant_builder_add(&builder, "{sv}", "image",
-                          g_variant_new_string(image != NULL ? image : ""));
+                          g_variant_new_string(image          != NULL ? image          : ""));
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action != NULL ? action : ""));
+                          g_variant_new_string(action         != NULL ? action         : ""));
     g_variant_builder_add(&builder, "{sv}", "status",
-                          g_variant_new_string(status != NULL ? status : ""));
-
+                          g_variant_new_string(status         != NULL ? status         : ""));
+    g_variant_builder_add(&builder, "{sv}", "message",
+                          g_variant_new_string(message        != NULL ? message        : ""));
     return g_variant_builder_end(&builder);
 }
 
-static const gchar *
-map_action_to_event(const gchar *action)
+/*
+ * Determine the signal name(s) to emit for a given event type/action.
+ * The API event JSON has fields: Type, Action, Actor{ID, Attributes{name,image,...}}.
+ *
+ * Fills event_names[0..1] (at most two signals per event).
+ * Returns the number of events to emit.
+ */
+static guint
+map_event_to_signals(const gchar  *type,
+                     const gchar  *action,
+                     const gchar  *status,
+                     const gchar **event_names)
 {
-    if (g_strcmp0(action, "start") == 0)
-        return "on_start";
-    if (g_strcmp0(action, "stop") == 0 || g_strcmp0(action, "kill") == 0)
-        return "on_stop";
-    if (g_strcmp0(action, "die") == 0)
-        return "on_die";
-    if (g_strcmp0(action, "health_status") == 0)
-        return "on_health";
+    guint count = 0;
 
-    return NULL;
+    if (type == NULL || action == NULL)
+        return 0;
+
+    if (g_strcmp0(type, "container") == 0)
+    {
+        if (g_strcmp0(action, "start") == 0)
+        {
+            event_names[count++] = "on_start";
+        }
+        else if (g_strcmp0(action, "stop") == 0 ||
+                 g_strcmp0(action, "kill") == 0)
+        {
+            event_names[count++] = "on_stop";
+        }
+        else if (g_strcmp0(action, "died") == 0 ||
+                 g_strcmp0(action, "die") == 0)
+        {
+            event_names[count++] = "on_die";
+        }
+        else if (g_strcmp0(action, "create") == 0)
+        {
+            event_names[count++] = "on_create";
+        }
+        else if (g_strcmp0(action, "remove") == 0 ||
+                 g_strcmp0(action, "destroy") == 0)
+        {
+            event_names[count++] = "on_destroy";
+        }
+        else if (g_strcmp0(action, "oom") == 0)
+        {
+            event_names[count++] = "on_oom";
+        }
+        else if (g_strcmp0(action, "health_status") == 0)
+        {
+            event_names[count++] = "on_health";
+            /* Also emit specific healthy/unhealthy */
+            if (status != NULL && strstr(status, "unhealthy") != NULL)
+                event_names[count++] = "on_health_unhealthy";
+            else if (status != NULL && strstr(status, "healthy") != NULL)
+                event_names[count++] = "on_health_healthy";
+        }
+    }
+    else if (g_strcmp0(type, "image") == 0)
+    {
+        if (g_strcmp0(action, "pull") == 0)
+            event_names[count++] = "on_image_pull";
+        else if (g_strcmp0(action, "remove") == 0 ||
+                 g_strcmp0(action, "delete") == 0)
+            event_names[count++] = "on_image_delete";
+    }
+    else if (g_strcmp0(type, "network") == 0)
+    {
+        if (g_strcmp0(action, "connect") == 0)
+            event_names[count++] = "on_network_connect";
+        else if (g_strcmp0(action, "disconnect") == 0)
+            event_names[count++] = "on_network_disconnect";
+    }
+
+    return count;
 }
 
+/*
+ * Parse a single ndjson event line and emit signal(s) on self.
+ */
 static void
 parse_and_emit_event(PodContainerModule *self,
                      const gchar        *json_line)
 {
-    JsonParser *parser;
-    JsonNode   *root;
-    JsonObject *obj;
-    const gchar *action       = NULL;
-    const gchar *container_id = NULL;
-    const gchar *container_name = NULL;
-    const gchar *image        = NULL;
-    const gchar *status       = NULL;
-    const gchar *event_name;
-    GVariant    *event_data;
+    JsonParser   *parser;
+    JsonNode     *root;
+    JsonObject   *obj;
+    const gchar  *type           = NULL;
+    const gchar  *action         = NULL;
+    const gchar  *container_id   = NULL;
+    const gchar  *container_name = NULL;
+    const gchar  *image          = NULL;
+    const gchar  *status_str     = NULL;
+    const gchar  *message        = NULL;
+    const gchar  *event_names[2];
+    guint         n_events;
+    guint         i;
+    GVariant     *event_data;
 
     if (json_line == NULL || json_line[0] == '\0')
         return;
@@ -137,12 +704,17 @@ parse_and_emit_event(PodContainerModule *self,
 
     obj = json_node_get_object(root);
 
-    /* Podman uses "Action", Docker uses "Action" or "status" */
+    /* Type field: "container", "image", "network" */
+    if (json_object_has_member(obj, "Type"))
+        type = json_object_get_string_member(obj, "Type");
+
+    /* Action field */
     if (json_object_has_member(obj, "Action"))
         action = json_object_get_string_member(obj, "Action");
     else if (json_object_has_member(obj, "status"))
         action = json_object_get_string_member(obj, "status");
 
+    /* ID / Actor */
     if (json_object_has_member(obj, "id"))
         container_id = json_object_get_string_member(obj, "id");
     else if (json_object_has_member(obj, "ID"))
@@ -151,130 +723,457 @@ parse_and_emit_event(PodContainerModule *self,
     if (json_object_has_member(obj, "Actor"))
     {
         JsonObject *actor = json_object_get_object_member(obj, "Actor");
-        if (actor != NULL && json_object_has_member(actor, "Attributes"))
+        if (actor != NULL)
         {
-            JsonObject *attrs = json_object_get_object_member(actor, "Attributes");
-            if (attrs != NULL)
+            if (container_id == NULL && json_object_has_member(actor, "ID"))
+                container_id = json_object_get_string_member(actor, "ID");
+
+            if (json_object_has_member(actor, "Attributes"))
             {
-                if (json_object_has_member(attrs, "name"))
-                    container_name = json_object_get_string_member(attrs, "name");
-                if (json_object_has_member(attrs, "image"))
-                    image = json_object_get_string_member(attrs, "image");
+                JsonObject *attrs = json_object_get_object_member(actor, "Attributes");
+                if (attrs != NULL)
+                {
+                    if (json_object_has_member(attrs, "name"))
+                        container_name = json_object_get_string_member(attrs, "name");
+                    if (json_object_has_member(attrs, "image"))
+                        image = json_object_get_string_member(attrs, "image");
+                    if (json_object_has_member(attrs, "exitCode"))
+                        message = json_object_get_string_member(attrs, "exitCode");
+                    if (message == NULL && json_object_has_member(attrs, "healthStatus"))
+                        message = json_object_get_string_member(attrs, "healthStatus");
+                }
             }
         }
     }
 
-    if (json_object_has_member(obj, "Image"))
-        image = json_object_get_string_member(obj, "Image");
+    if (image == NULL && json_object_has_member(obj, "from"))
+        image = json_object_get_string_member(obj, "from");
 
-    if (json_object_has_member(obj, "Status"))
-        status = json_object_get_string_member(obj, "Status");
-    else
-        status = action;
+    if (json_object_has_member(obj, "status"))
+        status_str = json_object_get_string_member(obj, "status");
 
-    event_name = map_action_to_event(action);
-    if (event_name != NULL)
+    /* Default type to "container" when not present (older API) */
+    if (type == NULL)
+        type = "container";
+
+    n_events = map_event_to_signals(type, action, status_str, event_names);
+    if (n_events == 0)
     {
-        event_data = g_variant_ref_sink(
-            build_container_event_data(container_id, container_name,
-                                       image, action, status));
-        g_signal_emit_by_name(self, "event-fired", event_name, event_data);
-        g_variant_unref(event_data);
+        g_object_unref(parser);
+        return;
     }
 
+    event_data = g_variant_ref_sink(
+        build_event_data(container_id, container_name, image,
+                         action, status_str, message));
+
+    for (i = 0; i < n_events; i++)
+        g_signal_emit_by_name(self, "event-fired", event_names[i], event_data);
+
+    g_variant_unref(event_data);
     g_object_unref(parser);
 }
 
-/* --- Async line reader callback --- */
+/* ------------------------------------------------------------------ */
+/* Connection URI parsing and SSH tunnel setup                         */
+/* ------------------------------------------------------------------ */
 
-static void pod_container_module_read_line_cb(GObject      *source_object,
-                                               GAsyncResult *res,
-                                               gpointer      user_data);
-
-static void
-pod_container_module_read_next_line(PodContainerModule *self,
-                                    GDataInputStream   *stream)
+/*
+ * Parse an ssh:// URI into user, host, port, remote_socket components.
+ * ssh://[user@]host[:port][/remote/socket/path]
+ * Returns TRUE on success.
+ */
+static gboolean
+parse_ssh_uri(const gchar *uri,
+              gchar      **user_out,
+              gchar      **host_out,
+              guint16     *port_out,
+              gchar      **remote_sock_out)
 {
-    if (!self->watching)
-        return;
+    const gchar *p = uri + 6; /* skip "ssh://" */
+    const gchar *at;
+    const gchar *colon;
+    const gchar *slash;
+    gchar       *host_part;
 
-    g_data_input_stream_read_line_async(stream,
-                                         G_PRIORITY_DEFAULT,
-                                         self->cancellable,
-                                         pod_container_module_read_line_cb,
-                                         self);
-}
+    *user_out        = NULL;
+    *host_out        = NULL;
+    *port_out        = 22;
+    *remote_sock_out = NULL;
 
-static void
-pod_container_module_read_line_cb(GObject      *source_object,
-                                   GAsyncResult *res,
-                                   gpointer      user_data)
-{
-    PodContainerModule *self = POD_CONTAINER_MODULE(user_data);
-    GDataInputStream   *stream = G_DATA_INPUT_STREAM(source_object);
-    gchar              *line;
-    gsize               length;
-    GError             *error = NULL;
+    /* Check for user@ */
+    at = strchr(p, '@');
+    slash = strchr(p, '/');
 
-    line = g_data_input_stream_read_line_finish(stream, res, &length, &error);
-
-    if (line == NULL)
+    if (at != NULL && (slash == NULL || at < slash))
     {
-        if (error != NULL)
-        {
-            if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-                g_warning("ContainerModule: read error: %s", error->message);
-            g_error_free(error);
-        }
-        return;
+        *user_out = g_strndup(p, (gsize)(at - p));
+        p = at + 1;
     }
 
-    parse_and_emit_event(self, line);
-    g_free(line);
+    /* Remaining: host[:port][/path] */
+    slash = strchr(p, '/');
+    if (slash != NULL)
+    {
+        host_part = g_strndup(p, (gsize)(slash - p));
+        *remote_sock_out = g_strdup(slash);
+    }
+    else
+    {
+        host_part = g_strdup(p);
+    }
 
-    pod_container_module_read_next_line(self, stream);
+    /* host:port */
+    colon = strchr(host_part, ':');
+    if (colon != NULL)
+    {
+        *host_out = g_strndup(host_part, (gsize)(colon - host_part));
+        *port_out = (guint16)atoi(colon + 1);
+    }
+    else
+    {
+        *host_out = host_part;
+        host_part = NULL;
+    }
+    g_free(host_part);
+
+    return (*host_out != NULL && (*host_out)[0] != '\0');
 }
 
-/* ------------------------------------------------------------------ */
-/* Helper: run a container command synchronously                      */
-/* ------------------------------------------------------------------ */
-
+/*
+ * Spawn an SSH tunnel: ssh -N -L /tmp/podman-HASH.sock:remote_sock user@host -p port
+ * Sets self->ssh_proc and self->ssh_tunnel_socket.
+ * Returns TRUE on success.
+ */
 static gboolean
-run_container_command(PodContainerModule  *self,
-                      const gchar         *action,
-                      const gchar         *target,
-                      gchar              **stdout_out,
-                      GError             **error)
+container_start_ssh_tunnel(PodContainerModule *self,
+                             const gchar        *ssh_uri,
+                             GError            **error)
+{
+    gchar    *user         = NULL;
+    gchar    *host         = NULL;
+    guint16   port         = 22;
+    gchar    *remote_sock  = NULL;
+    gchar    *port_str     = NULL;
+    gchar    *tunnel_sock  = NULL;
+    gchar    *tunnel_arg   = NULL;
+    gchar    *hash_str     = NULL;
+    guint32   hash_val;
+    GSubprocess *proc;
+
+    if (!parse_ssh_uri(ssh_uri, &user, &host, &port, &remote_sock))
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "container: cannot parse SSH URI: %s", ssh_uri);
+        g_free(user);
+        g_free(host);
+        g_free(remote_sock);
+        return FALSE;
+    }
+
+    hash_val  = g_str_hash(ssh_uri);
+    hash_str  = g_strdup_printf("%08x", hash_val);
+    tunnel_sock = g_strdup_printf("/tmp/podman-%s.sock", hash_str);
+    g_free(hash_str);
+
+    /* Build: /remote/sock (default if none given) */
+    if (remote_sock == NULL || remote_sock[0] == '\0')
+    {
+        g_free(remote_sock);
+        remote_sock = g_strdup("/run/podman/podman.sock");
+    }
+
+    tunnel_arg = g_strdup_printf("%s:%s", tunnel_sock, remote_sock);
+    port_str   = g_strdup_printf("%u", (guint)port);
+
+    if (user != NULL && user[0] != '\0')
+    {
+        gchar *user_host = g_strdup_printf("%s@%s", user, host);
+        proc = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
+                                error,
+                                "ssh", "-N", "-L", tunnel_arg,
+                                user_host, "-p", port_str,
+                                NULL);
+        g_free(user_host);
+    }
+    else
+    {
+        proc = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
+                                error,
+                                "ssh", "-N", "-L", tunnel_arg,
+                                host, "-p", port_str,
+                                NULL);
+    }
+
+    g_free(user);
+    g_free(host);
+    g_free(remote_sock);
+    g_free(tunnel_arg);
+    g_free(port_str);
+
+    if (proc == NULL)
+    {
+        g_free(tunnel_sock);
+        return FALSE;
+    }
+
+    /* Give the tunnel a moment to establish */
+    g_usleep(500000);
+
+    self->ssh_proc          = proc;
+    self->ssh_tunnel_socket = tunnel_sock;
+    self->conn_type         = CONTAINER_CONN_UNIX;
+
+    return TRUE;
+}
+
+/*
+ * Resolve a Podman named connection to a URI by running:
+ *   podman system connection inspect NAME --format json
+ * Then sets up self->socket_path or SSH tunnel accordingly.
+ */
+static gboolean
+container_resolve_named_connection(PodContainerModule *self,
+                                    const gchar        *name,
+                                    GError            **error)
 {
     GSubprocess *proc;
     gchar       *stdout_buf = NULL;
     gboolean     ok;
+    JsonParser  *parser;
+    gchar       *resolved_uri = NULL;
 
     proc = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                            G_SUBPROCESS_FLAGS_STDERR_PIPE,
+                            G_SUBPROCESS_FLAGS_STDERR_SILENCE,
                             error,
-                            self->runtime, action, target, NULL);
+                            "podman", "system", "connection", "inspect",
+                            name, "--format", "json",
+                            NULL);
     if (proc == NULL)
         return FALSE;
 
     ok = g_subprocess_communicate_utf8(proc, NULL, NULL,
                                         &stdout_buf, NULL, error);
-    if (ok && !g_subprocess_get_successful(proc))
+    g_object_unref(proc);
+
+    if (!ok || stdout_buf == NULL)
     {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    "ContainerModule: %s %s exited with status %d",
-                    action, target,
-                    g_subprocess_get_exit_status(proc));
+        g_free(stdout_buf);
+        return FALSE;
+    }
+
+    parser = json_parser_new();
+    if (json_parser_load_from_data(parser, stdout_buf, -1, NULL))
+    {
+        JsonNode *root = json_parser_get_root(parser);
+        if (root != NULL && JSON_NODE_HOLDS_ARRAY(root))
+        {
+            JsonArray *arr = json_node_get_array(root);
+            if (json_array_get_length(arr) > 0)
+            {
+                JsonNode   *elem = json_array_get_element(arr, 0);
+                JsonObject *obj  = json_node_get_object(elem);
+                if (obj != NULL && json_object_has_member(obj, "URI"))
+                    resolved_uri = g_strdup(json_object_get_string_member(obj, "URI"));
+            }
+        }
+    }
+    g_object_unref(parser);
+    g_free(stdout_buf);
+
+    if (resolved_uri == NULL)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                    "container: named connection '%s' not found", name);
+        return FALSE;
+    }
+
+    /* Resolve the URI */
+    if (g_str_has_prefix(resolved_uri, "ssh://"))
+    {
+        ok = container_start_ssh_tunnel(self, resolved_uri, error);
+    }
+    else if (g_str_has_prefix(resolved_uri, "/"))
+    {
+        g_free(self->socket_path);
+        self->socket_path = resolved_uri;
+        resolved_uri      = NULL;
+        self->conn_type   = CONTAINER_CONN_UNIX;
+        ok = TRUE;
+    }
+    else
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "container: unsupported connection URI from named connection: %s",
+                    resolved_uri);
         ok = FALSE;
     }
 
-    if (stdout_out != NULL)
-        *stdout_out = stdout_buf;
-    else
-        g_free(stdout_buf);
-
-    g_object_unref(proc);
+    g_free(resolved_uri);
     return ok;
+}
+
+/*
+ * Apply a connection_uri to self, setting up socket_path / tcp_host / ssh_proc.
+ * NULL or "" → use current socket_path (already set from config).
+ */
+static void
+container_apply_connection_uri(PodContainerModule *self,
+                                 const gchar        *uri)
+{
+    if (uri == NULL || uri[0] == '\0')
+    {
+        /* Use the default — conn_type stays UNIX, socket_path already set */
+        self->conn_type = CONTAINER_CONN_UNIX;
+        return;
+    }
+
+    if (uri[0] == '/')
+    {
+        /* Unix socket path */
+        g_free(self->socket_path);
+        self->socket_path = g_strdup(uri);
+        self->conn_type   = CONTAINER_CONN_UNIX;
+        return;
+    }
+
+    if (g_str_has_prefix(uri, "tcp://"))
+    {
+        /* tcp://host:port */
+        const gchar *p = uri + 6;
+        const gchar *colon = strchr(p, ':');
+
+        g_free(self->tcp_host);
+        if (colon != NULL)
+        {
+            self->tcp_host = g_strndup(p, (gsize)(colon - p));
+            self->tcp_port = (guint16)atoi(colon + 1);
+        }
+        else
+        {
+            self->tcp_host = g_strdup(p);
+            self->tcp_port = 2375;
+        }
+        self->conn_type = CONTAINER_CONN_TCP;
+        return;
+    }
+
+    if (g_str_has_prefix(uri, "ssh://"))
+    {
+        GError *ssh_error = NULL;
+
+        self->conn_type = CONTAINER_CONN_SSH;
+        if (!container_start_ssh_tunnel(self, uri, &ssh_error))
+        {
+            g_info("ContainerModule: SSH tunnel failed: %s", ssh_error->message);
+            g_error_free(ssh_error);
+        }
+        return;
+    }
+
+    /* Anything else: Podman named connection */
+    self->conn_type = CONTAINER_CONN_NAMED;
+
+    /* Store the name for deferred resolve */
+    g_free(self->socket_path);
+    self->socket_path = g_strdup(uri);
+}
+
+/* ------------------------------------------------------------------ */
+/* Event streaming thread                                             */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    PodContainerModule *self;  /* not ref'd; thread lifetime == stream lifetime */
+} StreamData;
+
+static gpointer
+container_stream_thread_func(gpointer user_data)
+{
+    PodContainerModule *self = (PodContainerModule *)user_data;
+    GError             *error = NULL;
+
+    while (self->streaming)
+    {
+        GIOStream        *stream;
+        GInputStream     *in;
+        GDataInputStream *din;
+        gchar            *line;
+        gsize             len;
+        const gchar      *events_path =
+            "/v4.0.0/libpod/events?stream=true"
+            "&filters=%7B%22type%22%3A%5B%22container%22%2C%22image%22%2C%22network%22%5D%7D";
+
+        /* If using a named connection, resolve it first */
+        if (self->conn_type == CONTAINER_CONN_NAMED)
+        {
+            if (!container_resolve_named_connection(self, self->socket_path, &error))
+            {
+                g_info("ContainerModule: resolve named connection failed: %s",
+                       error->message);
+                g_clear_error(&error);
+            }
+        }
+
+        stream = container_http_stream(self, events_path, &error);
+        if (stream == NULL)
+        {
+            if (!self->streaming)
+                break;
+            g_info("ContainerModule: stream connect failed: %s",
+                   error != NULL ? error->message : "unknown");
+            g_clear_error(&error);
+            goto reconnect;
+        }
+
+        in  = g_io_stream_get_input_stream(stream);
+        din = g_data_input_stream_new(in);
+        g_data_input_stream_set_newline_type(din, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+        g_filter_input_stream_set_close_base_stream(G_FILTER_INPUT_STREAM(din), FALSE);
+
+        self->connected      = TRUE;
+        self->reconnect_count = 0;
+
+        for (;;)
+        {
+            if (!self->streaming)
+                break;
+
+            line = g_data_input_stream_read_line(din, &len, NULL, &error);
+            if (line == NULL)
+                break;
+
+            if (line[0] != '\0')
+                parse_and_emit_event(self, line);
+
+            g_free(line);
+        }
+
+        g_clear_error(&error);
+        g_object_unref(din);
+        g_io_stream_close(stream, NULL, NULL);
+        g_object_unref(stream);
+        self->connected = FALSE;
+
+        if (!self->streaming)
+            break;
+
+reconnect:
+        self->reconnect_count++;
+
+        if (self->max_reconnects > 0 &&
+            self->reconnect_count > self->max_reconnects)
+        {
+            g_info("ContainerModule: max reconnects reached (%u), stopping",
+                   self->max_reconnects);
+            self->streaming = FALSE;
+            break;
+        }
+
+        g_usleep((gulong)self->reconnect_delay_ms * 1000);
+    }
+
+    return NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -283,49 +1182,23 @@ run_container_command(PodContainerModule  *self,
 
 static gboolean
 pod_container_module_start(PodEventSource  *source,
-                           GMainContext    *context,
-                           GError         **error)
+                            GMainContext    *context,
+                            GError         **error)
 {
     PodContainerModule *self = POD_CONTAINER_MODULE(source);
-    GInputStream       *stdout_stream;
-    GDataInputStream   *data_stream;
-    const gchar        *format_arg;
 
     (void)context;
+    (void)error;
 
-    if (self->watching)
+    if (self->streaming)
         return TRUE;
 
-    /* Podman and Docker use different --format flags */
-    if (g_strcmp0(self->runtime, "docker") == 0)
-        format_arg = "{{json .}}";
-    else
-        format_arg = "json";
+    self->streaming      = TRUE;
+    self->reconnect_count = 0;
 
-    self->cancellable = g_cancellable_new();
-
-    self->watcher = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                                     G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                                     error,
-                                     self->runtime, "events",
-                                     "--format", format_arg,
-                                     NULL);
-    if (self->watcher == NULL)
-    {
-        g_clear_object(&self->cancellable);
-        return FALSE;
-    }
-
-    self->watching = TRUE;
-
-    stdout_stream = g_subprocess_get_stdout_pipe(self->watcher);
-    data_stream   = g_data_input_stream_new(stdout_stream);
-
-    pod_container_module_read_next_line(self, data_stream);
-
-    /* data_stream holds a ref on stdout_stream; we let it float
-     * (the async callback chain keeps it alive) */
-
+    self->stream_thread = g_thread_new("container-events",
+                                        container_stream_thread_func,
+                                        self);
     return TRUE;
 }
 
@@ -334,15 +1207,16 @@ pod_container_module_stop(PodEventSource *source)
 {
     PodContainerModule *self = POD_CONTAINER_MODULE(source);
 
-    if (self->cancellable != NULL)
-        g_cancellable_cancel(self->cancellable);
+    if (!self->streaming)
+        return;
 
-    if (self->watcher != NULL && self->watching)
-        g_subprocess_force_exit(self->watcher);
+    self->streaming = FALSE;
 
-    self->watching = FALSE;
-    g_clear_object(&self->watcher);
-    g_clear_object(&self->cancellable);
+    if (self->stream_thread != NULL)
+    {
+        g_thread_join(self->stream_thread);
+        self->stream_thread = NULL;
+    }
 }
 
 static PodEventKind
@@ -369,41 +1243,721 @@ pod_container_module_event_source_init(PodEventSourceInterface *iface)
 }
 
 /* ------------------------------------------------------------------ */
+/* Handler helpers                                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Extract the "target" (first positional param) from a handler params variant.
+ * The variant may be a tuple or an a{sv} dict.
+ */
+static const gchar *
+handler_get_param_target(GVariant *params)
+{
+    const gchar *target = NULL;
+
+    if (params == NULL)
+        return NULL;
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        g_variant_lookup(params, "target", "&s", &target);
+        return target;
+    }
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
+        g_variant_n_children(params) >= 1)
+    {
+        GVariant *v0 = g_variant_get_child_value(params, 0);
+        if (g_variant_is_of_type(v0, G_VARIANT_TYPE_STRING))
+            target = g_variant_get_string(v0, NULL);
+        g_variant_unref(v0);
+    }
+
+    return target;
+}
+
+/*
+ * Extract an optional string param by key from a{sv} or positional index.
+ */
+static const gchar *
+handler_get_param_string(GVariant    *params,
+                          const gchar *key,
+                          guint        positional_idx)
+{
+    const gchar *val = NULL;
+
+    if (params == NULL)
+        return NULL;
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        g_variant_lookup(params, key, "&s", &val);
+        return val;
+    }
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
+        g_variant_n_children(params) > positional_idx)
+    {
+        GVariant *v = g_variant_get_child_value(params, positional_idx);
+        if (g_variant_is_of_type(v, G_VARIANT_TYPE_STRING))
+            val = g_variant_get_string(v, NULL);
+        g_variant_unref(v);
+    }
+
+    return val;
+}
+
+/*
+ * Build a simple result dict with a boolean success flag and container_id.
+ */
+static GVariant *
+build_simple_result(const gchar *key_name,
+                     gboolean     success,
+                     const gchar *container_id)
+{
+    GVariantBuilder rb;
+
+    g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+    if (container_id != NULL)
+        g_variant_builder_add(&rb, "{sv}", "container_id",
+                              g_variant_new_string(container_id));
+    g_variant_builder_add(&rb, "{sv}", key_name,
+                          g_variant_new_string(success ? "true" : "false"));
+    return g_variant_builder_end(&rb);
+}
+
+/* ------------------------------------------------------------------ */
+/* Handler dispatch                                                    */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+handle_start(PodContainerModule *self,
+              const gchar        *target,
+              GVariant          **result,
+              GError            **error)
+{
+    GVariant *resp;
+    gchar     path[512];
+    gboolean  success;
+    const gchar *id_str = NULL;
+
+    g_snprintf(path, sizeof(path),
+               "/v4.0.0/libpod/containers/%s/start", target);
+
+    resp = container_http_post(self, path, NULL, error);
+    success = (resp != NULL);
+
+    if (resp != NULL && g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
+        g_variant_lookup(resp, "Id", "&s", &id_str);
+
+    if (result != NULL)
+        *result = build_simple_result("started", success,
+                                      id_str != NULL ? id_str : target);
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    return success;
+}
+
+static gboolean
+handle_stop(PodContainerModule *self,
+             const gchar        *target,
+             GVariant          **result,
+             GError            **error)
+{
+    GVariant *resp;
+    gchar     path[512];
+    gboolean  success;
+
+    g_snprintf(path, sizeof(path),
+               "/v4.0.0/libpod/containers/%s/stop", target);
+
+    resp    = container_http_post(self, path, NULL, error);
+    success = (resp != NULL);
+
+    if (result != NULL)
+        *result = build_simple_result("stopped", success, target);
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    return success;
+}
+
+static gboolean
+handle_restart(PodContainerModule *self,
+                const gchar        *target,
+                GVariant          **result,
+                GError            **error)
+{
+    GVariant *resp;
+    gchar     path[512];
+    gboolean  success;
+
+    g_snprintf(path, sizeof(path),
+               "/v4.0.0/libpod/containers/%s/restart", target);
+
+    resp    = container_http_post(self, path, NULL, error);
+    success = (resp != NULL);
+
+    if (result != NULL)
+        *result = build_simple_result("restarted", success, target);
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    return success;
+}
+
+static gboolean
+handle_list(PodContainerModule *self,
+             GVariant          **result,
+             GError            **error)
+{
+    GVariant *resp;
+    gboolean  ok = FALSE;
+
+    resp = container_http_get(self,
+                               "/v4.0.0/libpod/containers/json",
+                               error);
+    if (resp != NULL)
+    {
+        GVariantBuilder rb;
+        guint           count = 0;
+        GString        *names = g_string_new(NULL);
+        GString        *ids   = g_string_new(NULL);
+
+        if (g_variant_is_of_type(resp, G_VARIANT_TYPE("av")))
+        {
+            GVariantIter iter;
+            GVariant    *item;
+
+            g_variant_iter_init(&iter, resp);
+            while ((item = g_variant_iter_next_value(&iter)) != NULL)
+            {
+                const gchar *name = NULL;
+                const gchar *id   = NULL;
+
+                if (g_variant_is_of_type(item, G_VARIANT_TYPE("v")))
+                {
+                    GVariant *inner = g_variant_get_variant(item);
+                    if (g_variant_is_of_type(inner, G_VARIANT_TYPE("a{sv}")))
+                    {
+                        g_variant_lookup(inner, "Id", "&s", &id);
+                        g_variant_lookup(inner, "Names", "&s", &name);
+                    }
+                    g_variant_unref(inner);
+                }
+
+                if (count > 0)
+                {
+                    g_string_append_c(names, ',');
+                    g_string_append_c(ids, ',');
+                }
+                g_string_append(names, name != NULL ? name : "");
+                g_string_append(ids, id != NULL ? id : "");
+                count++;
+
+                g_variant_unref(item);
+            }
+        }
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "count",
+                              g_variant_new_string(
+                                  g_strdup_printf("%u", count)));
+        g_variant_builder_add(&rb, "{sv}", "names",
+                              g_variant_new_string(names->str));
+        g_variant_builder_add(&rb, "{sv}", "ids",
+                              g_variant_new_string(ids->str));
+
+        if (result != NULL)
+            *result = g_variant_builder_end(&rb);
+        else
+            g_variant_builder_clear(&rb);
+
+        g_string_free(names, TRUE);
+        g_string_free(ids, TRUE);
+        g_variant_unref(resp);
+        ok = TRUE;
+    }
+    else if (result != NULL)
+    {
+        *result = NULL;
+    }
+
+    return ok;
+}
+
+static gboolean
+handle_inspect(PodContainerModule *self,
+                const gchar        *target,
+                GVariant          **result,
+                GError            **error)
+{
+    GVariant *resp;
+    gchar     path[512];
+    gboolean  ok = FALSE;
+
+    g_snprintf(path, sizeof(path),
+               "/v4.0.0/libpod/containers/%s/json", target);
+
+    resp = container_http_get(self, path, error);
+    if (resp != NULL)
+    {
+        GVariantBuilder rb;
+        const gchar *id      = NULL;
+        const gchar *name    = NULL;
+        const gchar *image   = NULL;
+        const gchar *status  = NULL;
+        const gchar *created = NULL;
+
+        if (g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
+        {
+            g_variant_lookup(resp, "Id",      "&s", &id);
+            g_variant_lookup(resp, "Name",    "&s", &name);
+            g_variant_lookup(resp, "Image",   "&s", &image);
+            g_variant_lookup(resp, "Created", "&s", &created);
+        }
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "container_id",
+                              g_variant_new_string(id      != NULL ? id      : target));
+        g_variant_builder_add(&rb, "{sv}", "name",
+                              g_variant_new_string(name    != NULL ? name    : ""));
+        g_variant_builder_add(&rb, "{sv}", "image",
+                              g_variant_new_string(image   != NULL ? image   : ""));
+        g_variant_builder_add(&rb, "{sv}", "status",
+                              g_variant_new_string(status  != NULL ? status  : ""));
+        g_variant_builder_add(&rb, "{sv}", "created",
+                              g_variant_new_string(created != NULL ? created : ""));
+
+        if (result != NULL)
+            *result = g_variant_builder_end(&rb);
+        else
+            g_variant_builder_clear(&rb);
+
+        g_variant_unref(resp);
+        ok = TRUE;
+    }
+    else if (result != NULL)
+    {
+        *result = NULL;
+    }
+
+    return ok;
+}
+
+static gboolean
+handle_logs(PodContainerModule *self,
+             const gchar        *target,
+             GVariant          **result,
+             GError            **error)
+{
+    GVariant *resp;
+    gchar     path[512];
+    gboolean  ok = FALSE;
+
+    g_snprintf(path, sizeof(path),
+               "/v4.0.0/libpod/containers/%s/logs?stdout=true&stderr=true&tail=100",
+               target);
+
+    resp = container_http_get(self, path, error);
+    if (resp != NULL)
+    {
+        GVariantBuilder rb;
+        const gchar *stdout_str = NULL;
+        const gchar *stderr_str = NULL;
+
+        if (g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
+        {
+            g_variant_lookup(resp, "stdout", "&s", &stdout_str);
+            g_variant_lookup(resp, "stderr", "&s", &stderr_str);
+        }
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "stdout",
+                              g_variant_new_string(stdout_str != NULL ? stdout_str : ""));
+        g_variant_builder_add(&rb, "{sv}", "stderr",
+                              g_variant_new_string(stderr_str != NULL ? stderr_str : ""));
+
+        if (result != NULL)
+            *result = g_variant_builder_end(&rb);
+        else
+            g_variant_builder_clear(&rb);
+
+        g_variant_unref(resp);
+        ok = TRUE;
+    }
+    else if (result != NULL)
+    {
+        *result = NULL;
+    }
+
+    return ok;
+}
+
+static gboolean
+handle_stats(PodContainerModule *self,
+              const gchar        *target,
+              GVariant          **result,
+              GError            **error)
+{
+    GVariant *resp;
+    gchar     path[512];
+    gboolean  ok = FALSE;
+
+    g_snprintf(path, sizeof(path),
+               "/v4.0.0/libpod/containers/%s/stats?stream=false", target);
+
+    resp = container_http_get(self, path, error);
+    if (resp != NULL)
+    {
+        GVariantBuilder rb;
+        const gchar *cpu  = NULL;
+        const gchar *mem  = NULL;
+
+        if (g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
+        {
+            g_variant_lookup(resp, "cpu_percent",    "&s", &cpu);
+            g_variant_lookup(resp, "memory_percent", "&s", &mem);
+        }
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "cpu_percent",
+                              g_variant_new_string(cpu != NULL ? cpu : "0"));
+        g_variant_builder_add(&rb, "{sv}", "memory_percent",
+                              g_variant_new_string(mem != NULL ? mem : "0"));
+
+        if (result != NULL)
+            *result = g_variant_builder_end(&rb);
+        else
+            g_variant_builder_clear(&rb);
+
+        g_variant_unref(resp);
+        ok = TRUE;
+    }
+    else if (result != NULL)
+    {
+        *result = NULL;
+    }
+
+    return ok;
+}
+
+static gboolean
+handle_exec(PodContainerModule *self,
+             const gchar        *target,
+             const gchar        *command,
+             GVariant          **result,
+             GError            **error)
+{
+    GVariant  *resp;
+    gchar      create_path[512];
+    gchar      start_path[512];
+    gchar     *body;
+    gboolean   ok = FALSE;
+    const gchar *exec_id = NULL;
+
+    /* Step 1: create exec instance */
+    g_snprintf(create_path, sizeof(create_path),
+               "/v4.0.0/libpod/containers/%s/exec", target);
+
+    body = g_strdup_printf(
+        "{\"Cmd\":[\"/bin/sh\",\"-c\",\"%s\"],"
+        "\"AttachStdout\":true,\"AttachStderr\":true}",
+        command != NULL ? command : "");
+
+    resp = container_http_post(self, create_path, body, error);
+    g_free(body);
+
+    if (resp != NULL && g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
+        g_variant_lookup(resp, "Id", "&s", &exec_id);
+
+    if (exec_id == NULL || exec_id[0] == '\0')
+    {
+        if (resp != NULL)
+            g_variant_unref(resp);
+        if (result != NULL)
+            *result = build_simple_result("exit_code", FALSE, target);
+        return FALSE;
+    }
+
+    g_snprintf(start_path, sizeof(start_path),
+               "/v4.0.0/libpod/exec/%s/start", exec_id);
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    resp = container_http_post(self, start_path, "{\"Detach\":false}", error);
+    ok   = (resp != NULL);
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "exit_code",
+                              g_variant_new_string(ok ? "0" : "1"));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    return ok;
+}
+
+static gboolean
+handle_create(PodContainerModule *self,
+               const gchar        *image,
+               GVariant           *params,
+               GVariant          **result,
+               GError            **error)
+{
+    GVariant  *resp;
+    gchar     *body;
+    const gchar *name  = handler_get_param_string(params, "name",    2);
+    const gchar *env   = handler_get_param_string(params, "env",     3);
+    const gchar *ports = handler_get_param_string(params, "ports",   4);
+    gboolean    ok;
+    const gchar *id_str = NULL;
+
+    (void)env;
+    (void)ports;
+
+    body = g_strdup_printf("{\"image\":\"%s\"%s%s}",
+                           image != NULL ? image : "",
+                           name != NULL ? ",\"name\":\"" : "",
+                           name != NULL ? name : "");
+
+    /* Append closing quote if name was given */
+    if (name != NULL)
+    {
+        gchar *tmp = g_strdup_printf("{\"image\":\"%s\",\"name\":\"%s\"}",
+                                     image != NULL ? image : "", name);
+        g_free(body);
+        body = tmp;
+    }
+
+    resp = container_http_post(self,
+                                "/v4.0.0/libpod/containers/create",
+                                body, error);
+    g_free(body);
+
+    ok = (resp != NULL);
+
+    if (resp != NULL && g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
+        g_variant_lookup(resp, "Id", "&s", &id_str);
+
+    if (result != NULL)
+        *result = build_simple_result("created", ok,
+                                      id_str != NULL ? id_str : "");
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    return ok;
+}
+
+static gboolean
+handle_kill(PodContainerModule *self,
+             const gchar        *target,
+             const gchar        *signal,
+             GVariant          **result,
+             GError            **error)
+{
+    GVariant *resp;
+    gchar     path[512];
+    gboolean  ok;
+
+    g_snprintf(path, sizeof(path),
+               "/v4.0.0/libpod/containers/%s/kill?signal=%s",
+               target,
+               (signal != NULL && signal[0] != '\0') ? signal : "SIGKILL");
+
+    resp = container_http_post(self, path, NULL, error);
+    ok   = (resp != NULL);
+
+    if (result != NULL)
+        *result = build_simple_result("killed", ok, target);
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    return ok;
+}
+
+static gboolean
+handle_pause(PodContainerModule *self,
+              const gchar        *target,
+              GVariant          **result,
+              GError            **error)
+{
+    GVariant *resp;
+    gchar     path[512];
+    gboolean  ok;
+
+    g_snprintf(path, sizeof(path),
+               "/v4.0.0/libpod/containers/%s/pause", target);
+
+    resp = container_http_post(self, path, NULL, error);
+    ok   = (resp != NULL);
+
+    if (result != NULL)
+        *result = build_simple_result("paused", ok, target);
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    return ok;
+}
+
+static gboolean
+handle_unpause(PodContainerModule *self,
+                const gchar        *target,
+                GVariant          **result,
+                GError            **error)
+{
+    GVariant *resp;
+    gchar     path[512];
+    gboolean  ok;
+
+    g_snprintf(path, sizeof(path),
+               "/v4.0.0/libpod/containers/%s/unpause", target);
+
+    resp = container_http_post(self, path, NULL, error);
+    ok   = (resp != NULL);
+
+    if (result != NULL)
+        *result = build_simple_result("unpaused", ok, target);
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    return ok;
+}
+
+static gboolean
+handle_pull(PodContainerModule *self,
+             const gchar        *image,
+             GVariant          **result,
+             GError            **error)
+{
+    GVariant *resp;
+    gchar    *path;
+    gboolean  ok;
+
+    path = g_strdup_printf("/v4.0.0/libpod/images/pull?reference=%s", image);
+    resp = container_http_post(self, path, NULL, error);
+    g_free(path);
+    ok = (resp != NULL);
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "image",
+                              g_variant_new_string(image != NULL ? image : ""));
+        g_variant_builder_add(&rb, "{sv}", "pulled",
+                              g_variant_new_string(ok ? "true" : "false"));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    return ok;
+}
+
+static gboolean
+handle_remove(PodContainerModule *self,
+               const gchar        *target,
+               GVariant          **result,
+               GError            **error)
+{
+    GVariant *resp;
+    gchar     path[512];
+    gboolean  ok;
+
+    g_snprintf(path, sizeof(path),
+               "/v4.0.0/libpod/containers/%s", target);
+
+    resp = container_http_delete(self, path, error);
+    ok   = (resp != NULL);
+
+    if (result != NULL)
+        *result = build_simple_result("removed", ok, target);
+
+    if (resp != NULL)
+        g_variant_unref(resp);
+
+    return ok;
+}
+
+/* ------------------------------------------------------------------ */
 /* PodEventHandler interface                                          */
 /* ------------------------------------------------------------------ */
 
 static gboolean
 pod_container_module_handle_event(PodEventHandler  *handler,
-                                  const gchar      *event_name,
-                                  GVariant         *event_data,
-                                  GVariant         *params,
-                                  GVariant        **result)
+                                   const gchar      *event_name,
+                                   GVariant         *event_data,
+                                   GVariant         *params,
+                                   GVariant        **result)
 {
     PodContainerModule *self = POD_CONTAINER_MODULE(handler);
-    const gchar        *target = NULL;
-    GError             *error  = NULL;
-    gboolean            success;
-    gchar              *stdout_buf = NULL;
+    GError             *error = NULL;
+    const gchar        *target;
+    gboolean            ok = FALSE;
 
     (void)event_data;
 
     g_return_val_if_fail(event_name != NULL, FALSE);
 
-    if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
+    /* "list" and "pull" and "create" don't need a target */
+    if (g_strcmp0(event_name, "list") == 0)
     {
-        gsize n_children = g_variant_n_children(params);
-        if (n_children >= 1)
-        {
-            GVariant *v0 = g_variant_get_child_value(params, 0);
-            if (g_variant_is_of_type(v0, G_VARIANT_TYPE_STRING))
-                target = g_variant_get_string(v0, NULL);
-            g_variant_unref(v0);
-        }
+        ok = handle_list(self, result, &error);
+        g_clear_error(&error);
+        return ok;
     }
 
+    if (g_strcmp0(event_name, "pull") == 0)
+    {
+        const gchar *image = handler_get_param_target(params);
+        if (image == NULL || image[0] == '\0')
+        {
+            if (result != NULL)
+                *result = NULL;
+            return FALSE;
+        }
+        ok = handle_pull(self, image, result, &error);
+        g_clear_error(&error);
+        return ok;
+    }
+
+    if (g_strcmp0(event_name, "create") == 0)
+    {
+        const gchar *image = handler_get_param_target(params);
+        if (image == NULL || image[0] == '\0')
+        {
+            if (result != NULL)
+                *result = NULL;
+            return FALSE;
+        }
+        ok = handle_create(self, image, params, result, &error);
+        g_clear_error(&error);
+        return ok;
+    }
+
+    /* All other handlers require a target */
+    target = handler_get_param_target(params);
     if (target == NULL || target[0] == '\0')
     {
-        g_warning("ContainerModule: %s requires a target parameter", event_name);
+        g_info("ContainerModule: %s requires a target parameter", event_name);
         if (result != NULL)
         {
             GVariantBuilder rb;
@@ -417,103 +1971,42 @@ pod_container_module_handle_event(PodEventHandler  *handler,
     }
 
     if (g_strcmp0(event_name, "start") == 0)
-    {
-        /* target is image_name for start; use "run -d" */
-        GSubprocess *proc;
-
-        proc = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                                G_SUBPROCESS_FLAGS_STDERR_PIPE,
-                                &error,
-                                self->runtime, "run", "-d", target, NULL);
-        if (proc == NULL)
-        {
-            g_warning("ContainerModule: start failed: %s", error->message);
-            if (result != NULL)
-            {
-                GVariantBuilder rb;
-
-                g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
-                g_variant_builder_add(&rb, "{sv}", "started",
-                                      g_variant_new_boolean(FALSE));
-                g_variant_builder_add(&rb, "{sv}", "error",
-                                      g_variant_new_string(error->message));
-                *result = g_variant_builder_end(&rb);
-            }
-            g_error_free(error);
-            return FALSE;
-        }
-
-        success = g_subprocess_communicate_utf8(proc, NULL, NULL,
-                                                 &stdout_buf, NULL, &error);
-        if (success)
-            success = g_subprocess_get_successful(proc);
-
-        if (result != NULL)
-        {
-            GVariantBuilder rb;
-            gchar *cid = NULL;
-
-            if (stdout_buf != NULL)
-                cid = g_strstrip(g_strdup(stdout_buf));
-
-            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&rb, "{sv}", "container_id",
-                                  g_variant_new_string(cid != NULL ? cid : ""));
-            g_variant_builder_add(&rb, "{sv}", "started",
-                                  g_variant_new_boolean(success));
-            *result = g_variant_builder_end(&rb);
-
-            g_free(cid);
-        }
-
-        g_free(stdout_buf);
-        g_clear_error(&error);
-        g_object_unref(proc);
-        return success;
-    }
+        ok = handle_start(self, target, result, &error);
     else if (g_strcmp0(event_name, "stop") == 0)
-    {
-        success = run_container_command(self, "stop", target, NULL, &error);
-
-        if (result != NULL)
-        {
-            GVariantBuilder rb;
-
-            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&rb, "{sv}", "container_id",
-                                  g_variant_new_string(target));
-            g_variant_builder_add(&rb, "{sv}", "stopped",
-                                  g_variant_new_boolean(success));
-            *result = g_variant_builder_end(&rb);
-        }
-
-        g_clear_error(&error);
-        return success;
-    }
+        ok = handle_stop(self, target, result, &error);
     else if (g_strcmp0(event_name, "restart") == 0)
+        ok = handle_restart(self, target, result, &error);
+    else if (g_strcmp0(event_name, "inspect") == 0)
+        ok = handle_inspect(self, target, result, &error);
+    else if (g_strcmp0(event_name, "logs") == 0)
+        ok = handle_logs(self, target, result, &error);
+    else if (g_strcmp0(event_name, "stats") == 0)
+        ok = handle_stats(self, target, result, &error);
+    else if (g_strcmp0(event_name, "exec") == 0)
     {
-        success = run_container_command(self, "restart", target, NULL, &error);
-
+        const gchar *command = handler_get_param_string(params, "command", 1);
+        ok = handle_exec(self, target, command, result, &error);
+    }
+    else if (g_strcmp0(event_name, "kill") == 0)
+    {
+        const gchar *signal = handler_get_param_string(params, "signal", 1);
+        ok = handle_kill(self, target, signal, result, &error);
+    }
+    else if (g_strcmp0(event_name, "pause") == 0)
+        ok = handle_pause(self, target, result, &error);
+    else if (g_strcmp0(event_name, "unpause") == 0)
+        ok = handle_unpause(self, target, result, &error);
+    else if (g_strcmp0(event_name, "remove") == 0)
+        ok = handle_remove(self, target, result, &error);
+    else
+    {
+        g_info("ContainerModule: unsupported handler '%s'", event_name);
         if (result != NULL)
-        {
-            GVariantBuilder rb;
-
-            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&rb, "{sv}", "container_id",
-                                  g_variant_new_string(target));
-            g_variant_builder_add(&rb, "{sv}", "restarted",
-                                  g_variant_new_boolean(success));
-            *result = g_variant_builder_end(&rb);
-        }
-
-        g_clear_error(&error);
-        return success;
+            *result = NULL;
     }
 
-    g_warning("ContainerModule: unsupported event '%s'", event_name);
-    if (result != NULL)
-        *result = NULL;
-    return FALSE;
+    g_clear_error(&error);
+    return ok;
 }
 
 static const gchar *const *
@@ -525,39 +2018,133 @@ pod_container_module_get_supported_handlers(PodEventHandler *handler)
 
 static const PodHandlerParamInfo *
 pod_container_module_get_handler_params(PodEventHandler *self,
-                                        const gchar     *handler_name,
-                                        guint           *n_params)
+                                         const gchar     *handler_name,
+                                         guint           *n_params)
 {
-	static const PodHandlerParamInfo start_params[] = {
-		{ "target", "string", "Image name to start a container from", TRUE }
-	};
-	static const PodHandlerParamInfo stop_params[] = {
-		{ "target", "string", "Container name or ID to stop", TRUE }
-	};
-	static const PodHandlerParamInfo restart_params[] = {
-		{ "target", "string", "Container name or ID to restart", TRUE }
-	};
+    static const PodHandlerParamInfo start_params[] = {
+        { "target", "string", "Container name or ID to start", TRUE }
+    };
+    static const PodHandlerParamInfo stop_params[] = {
+        { "target", "string", "Container name or ID to stop", TRUE }
+    };
+    static const PodHandlerParamInfo restart_params[] = {
+        { "target", "string", "Container name or ID to restart", TRUE }
+    };
+    static const PodHandlerParamInfo list_params[] = {
+        { "filters", "string", "JSON filters (optional)", FALSE }
+    };
+    static const PodHandlerParamInfo inspect_params[] = {
+        { "target", "string", "Container name or ID to inspect", TRUE }
+    };
+    static const PodHandlerParamInfo logs_params[] = {
+        { "target", "string", "Container name or ID", TRUE }
+    };
+    static const PodHandlerParamInfo stats_params[] = {
+        { "target", "string", "Container name or ID", TRUE }
+    };
+    static const PodHandlerParamInfo exec_params[] = {
+        { "target",  "string", "Container name or ID",         TRUE  },
+        { "command", "string", "Shell command to execute",      TRUE  }
+    };
+    static const PodHandlerParamInfo create_params[] = {
+        { "image",   "string", "Image name to create from",    TRUE  },
+        { "name",    "string", "Container name",               FALSE },
+        { "env",     "string", "Environment variables (JSON)", FALSE },
+        { "ports",   "string", "Port mappings (JSON)",         FALSE },
+        { "volumes", "string", "Volume mounts (JSON)",         FALSE }
+    };
+    static const PodHandlerParamInfo kill_params[] = {
+        { "target", "string", "Container name or ID",          TRUE  },
+        { "signal", "string", "Signal name (default SIGKILL)", FALSE }
+    };
+    static const PodHandlerParamInfo pause_params[] = {
+        { "target", "string", "Container name or ID to pause", TRUE }
+    };
+    static const PodHandlerParamInfo unpause_params[] = {
+        { "target", "string", "Container name or ID to unpause", TRUE }
+    };
+    static const PodHandlerParamInfo pull_params[] = {
+        { "image", "string", "Image reference to pull", TRUE }
+    };
+    static const PodHandlerParamInfo remove_params[] = {
+        { "target", "string", "Container name or ID to remove", TRUE }
+    };
 
-	(void)self;
+    (void)self;
 
-	if (g_strcmp0(handler_name, "start") == 0)
-	{
-		*n_params = G_N_ELEMENTS(start_params);
-		return start_params;
-	}
-	else if (g_strcmp0(handler_name, "stop") == 0)
-	{
-		*n_params = G_N_ELEMENTS(stop_params);
-		return stop_params;
-	}
-	else if (g_strcmp0(handler_name, "restart") == 0)
-	{
-		*n_params = G_N_ELEMENTS(restart_params);
-		return restart_params;
-	}
+    if (g_strcmp0(handler_name, "start") == 0)
+    {
+        *n_params = G_N_ELEMENTS(start_params);
+        return start_params;
+    }
+    if (g_strcmp0(handler_name, "stop") == 0)
+    {
+        *n_params = G_N_ELEMENTS(stop_params);
+        return stop_params;
+    }
+    if (g_strcmp0(handler_name, "restart") == 0)
+    {
+        *n_params = G_N_ELEMENTS(restart_params);
+        return restart_params;
+    }
+    if (g_strcmp0(handler_name, "list") == 0)
+    {
+        *n_params = G_N_ELEMENTS(list_params);
+        return list_params;
+    }
+    if (g_strcmp0(handler_name, "inspect") == 0)
+    {
+        *n_params = G_N_ELEMENTS(inspect_params);
+        return inspect_params;
+    }
+    if (g_strcmp0(handler_name, "logs") == 0)
+    {
+        *n_params = G_N_ELEMENTS(logs_params);
+        return logs_params;
+    }
+    if (g_strcmp0(handler_name, "stats") == 0)
+    {
+        *n_params = G_N_ELEMENTS(stats_params);
+        return stats_params;
+    }
+    if (g_strcmp0(handler_name, "exec") == 0)
+    {
+        *n_params = G_N_ELEMENTS(exec_params);
+        return exec_params;
+    }
+    if (g_strcmp0(handler_name, "create") == 0)
+    {
+        *n_params = G_N_ELEMENTS(create_params);
+        return create_params;
+    }
+    if (g_strcmp0(handler_name, "kill") == 0)
+    {
+        *n_params = G_N_ELEMENTS(kill_params);
+        return kill_params;
+    }
+    if (g_strcmp0(handler_name, "pause") == 0)
+    {
+        *n_params = G_N_ELEMENTS(pause_params);
+        return pause_params;
+    }
+    if (g_strcmp0(handler_name, "unpause") == 0)
+    {
+        *n_params = G_N_ELEMENTS(unpause_params);
+        return unpause_params;
+    }
+    if (g_strcmp0(handler_name, "pull") == 0)
+    {
+        *n_params = G_N_ELEMENTS(pull_params);
+        return pull_params;
+    }
+    if (g_strcmp0(handler_name, "remove") == 0)
+    {
+        *n_params = G_N_ELEMENTS(remove_params);
+        return remove_params;
+    }
 
-	*n_params = 0;
-	return NULL;
+    *n_params = 0;
+    return NULL;
 }
 
 static void
@@ -583,7 +2170,7 @@ static const gchar *
 pod_container_module_get_description(PodModule *module)
 {
     (void)module;
-    return "Container lifecycle event source and management handler";
+    return "Container lifecycle event source and REST API management handler";
 }
 
 static const gchar *
@@ -592,9 +2179,18 @@ pod_container_module_get_config_example(PodModule *module)
     (void)module;
     return
         "  container:\n"
-        "    enabled: false\n"
-        "    runtime: \"podman\"\n"
-        "    socket_path: \"\"\n";
+        "    enabled: true\n"
+        "    socket_path: \"/run/podman/podman.sock\"\n"
+        "    default_connection: \"\"   # Podman named connection (overrides socket_path)\n"
+        "    reconnect_delay_ms: 5000\n"
+        "    max_reconnects: 0         # 0 = unlimited\n"
+        "\n"
+        "# Per-pod connection override:\n"
+        "#   pod local = container->new();                     # default socket\n"
+        "#   pod remote = container->new(\"/run/podman.sock\"); # custom unix socket\n"
+        "#   pod ssh = container->new(\"ssh://user@host:22/run/podman/podman.sock\");\n"
+        "#   pod tcp = container->new(\"tcp://host:2375\");\n"
+        "#   pod named = container->new(\"myconn\");           # Podman named connection\n";
 }
 
 static const gchar *
@@ -603,54 +2199,61 @@ pod_container_module_get_help(PodModule *module)
     (void)module;
     return
         "CONFIG\n"
-        "  container_event:\n"
+        "  container:\n"
         "    enabled: true\n"
-        "    runtime: \"podman\"           # \"podman\" or \"docker\"\n"
-        "    socket_path: \"\"             # Override default socket path\n"
+        "    socket_path: \"/run/podman/podman.sock\"  # default unix socket\n"
+        "    default_connection: \"\"                  # Podman named connection\n"
+        "    reconnect_delay_ms: 5000                 # event stream reconnect delay\n"
+        "    max_reconnects: 0                        # 0 = unlimited\n"
         "\n"
         "EVENTS (source)\n"
         "  on_start          Container started\n"
-        "    Data: container_id (string), container_name (string),\n"
-        "          image (string), action (string), status (string)\n"
-        "\n"
         "  on_stop           Container stopped\n"
-        "    Data: same as on_start\n"
-        "\n"
         "  on_die            Container died (exited)\n"
-        "    Data: same as on_start\n"
+        "  on_create         Container created\n"
+        "  on_destroy        Container removed\n"
+        "  on_health         Health check status changed\n"
+        "  on_health_healthy Health check became healthy\n"
+        "  on_health_unhealthy Health check became unhealthy\n"
+        "  on_oom            Container OOM killed\n"
+        "  on_image_pull     Image pulled\n"
+        "  on_image_delete   Image deleted\n"
+        "  on_network_connect    Network connected\n"
+        "  on_network_disconnect Network disconnected\n"
         "\n"
-        "  on_health         Container health check status change\n"
-        "    Data: same as on_start\n"
+        "  Event data (a{sv}):\n"
+        "    container_id (s), container_name (s), image (s),\n"
+        "    action (s), status (s), message (s)\n"
         "\n"
         "HANDLERS\n"
-        "  start             Start/create a container from an image\n"
-        "    Params: target (string, required — image name)\n"
-        "\n"
-        "  stop              Stop a running container\n"
-        "    Params: target (string, required — container name or ID)\n"
-        "\n"
-        "  restart           Restart a container\n"
-        "    Params: target (string, required — container name or ID)\n"
+        "  start(target)        Start a container\n"
+        "  stop(target)         Stop a container\n"
+        "  restart(target)      Restart a container\n"
+        "  list([filters])      List running containers -> {count, names, ids}\n"
+        "  inspect(target)      Inspect container -> {container_id, name, image, ...}\n"
+        "  logs(target)         Fetch container logs -> {stdout, stderr}\n"
+        "  stats(target)        Container stats -> {cpu_percent, memory_percent, ...}\n"
+        "  exec(target, cmd)    Execute command -> {exit_code, stdout, stderr}\n"
+        "  create(image, ...)   Create container -> {container_id, created}\n"
+        "  kill(target, sig)    Send signal (default SIGKILL) -> {container_id, killed}\n"
+        "  pause(target)        Pause container -> {container_id, paused}\n"
+        "  unpause(target)      Unpause container -> {container_id, unpaused}\n"
+        "  pull(image)          Pull image -> {image, pulled}\n"
+        "  remove(target)       Remove container -> {container_id, removed}\n"
         "\n"
         "EXAMPLES\n"
-        "  # Log container lifecycle events\n"
-        "  pod containers = container_event->new();\n"
+        "  pod containers = container->new();\n"
         "  containers->on_start => log->write_info(\"started: {container_name}\");\n"
-        "  containers->on_die => log->write_error(\"died: {container_name}\");\n"
+        "  containers->on_die => container->restart(\"{container_id}\");\n"
         "\n"
-        "  # Auto-restart a critical container when it dies\n"
-        "  containers->on_die => container_event->restart(\"{container_id}\");\n"
-        "\n"
-        "  # Notify on health check failures\n"
-        "  containers->on_health\n"
-        "    => gotify->send_message(\"{container_name}\", \"title: Health Alert\", \"priority: 8\");\n"
+        "  # Remote Podman via SSH tunnel\n"
+        "  pod remote = container->new(\"ssh://admin@server:22/run/podman/podman.sock\");\n"
+        "  remote->on_health_unhealthy => gotify->send_message(\"{container_name}\", \"title: Unhealthy\");\n"
         "\n"
         "NOTES\n"
-        "  - Monitors container events via the Podman/Docker socket API.\n"
-        "  - Default socket: /run/podman/podman.sock (Podman) or\n"
-        "    /var/run/docker.sock (Docker).\n"
-        "  - Events are filtered to container lifecycle types only.\n"
-        "  - The start handler creates and runs a new container from an image.\n";
+        "  - Uses Podman/Docker REST API (not subprocess).\n"
+        "  - SSH tunnels are spawned automatically for ssh:// URIs.\n"
+        "  - Event streaming auto-reconnects on disconnect.\n";
 }
 
 static gboolean
@@ -670,7 +2273,7 @@ pod_container_module_deactivate(PodModule *module)
 
 static void
 pod_container_module_configure_impl(PodModule *module,
-                                     gpointer   config)
+                                      gpointer   config)
 {
     PodContainerModule *self;
     PodConfig          *cfg;
@@ -683,29 +2286,42 @@ pod_container_module_configure_impl(PodModule *module,
     cfg  = POD_CONFIG(config);
     cc   = &cfg->modules.container;
 
-    if (cc->runtime != NULL)
-    {
-        g_free(self->runtime);
-        self->runtime = g_strdup(cc->runtime);
-    }
-
     if (cc->socket_path != NULL)
     {
         g_free(self->socket_path);
         self->socket_path = g_strdup(cc->socket_path);
     }
+
+    if (cc->reconnect_delay_ms > 0)
+        self->reconnect_delay_ms = (guint)cc->reconnect_delay_ms;
+
+    self->max_reconnects = (guint)cc->max_reconnects;
+
+    /* If a named connection is configured at module level, apply it */
+    if (cc->default_connection != NULL && cc->default_connection[0] != '\0')
+    {
+        g_free(self->connection_uri);
+        self->connection_uri = g_strdup(cc->default_connection);
+        container_apply_connection_uri(self, cc->default_connection);
+    }
 }
 
 static PodModule *
 pod_container_module_create_instance(PodModule   *self,
-                                      const gchar *constructor_name,
-                                      GPtrArray   *constructor_args)
+                                       const gchar *constructor_name,
+                                       GPtrArray   *constructor_args)
 {
+    const gchar        *uri = NULL;
+    PodContainerModule *inst;
+
     (void)self;
     (void)constructor_name;
-    (void)constructor_args;
 
-    return POD_MODULE(pod_container_module_new());
+    if (constructor_args != NULL && constructor_args->len >= 1)
+        uri = (const gchar *)g_ptr_array_index(constructor_args, 0);
+
+    inst = pod_container_module_new_with_connection(uri);
+    return POD_MODULE(inst);
 }
 
 /* ------------------------------------------------------------------ */
@@ -714,16 +2330,22 @@ pod_container_module_create_instance(PodModule   *self,
 
 static void
 pod_container_module_get_property(GObject    *object,
-                                   guint       prop_id,
-                                   GValue     *value,
-                                   GParamSpec *pspec)
+                                    guint       prop_id,
+                                    GValue     *value,
+                                    GParamSpec *pspec)
 {
     PodContainerModule *self = POD_CONTAINER_MODULE(object);
 
     switch (prop_id)
     {
-    case PROP_RUNTIME:
-        g_value_set_string(value, self->runtime);
+    case PROP_CONNECTION_URI:
+        g_value_set_string(value, self->connection_uri);
+        break;
+    case PROP_RECONNECT_DELAY_MS:
+        g_value_set_uint(value, self->reconnect_delay_ms);
+        break;
+    case PROP_MAX_RECONNECTS:
+        g_value_set_uint(value, self->max_reconnects);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -733,17 +2355,24 @@ pod_container_module_get_property(GObject    *object,
 
 static void
 pod_container_module_set_property(GObject      *object,
-                                   guint         prop_id,
-                                   const GValue *value,
-                                   GParamSpec   *pspec)
+                                    guint         prop_id,
+                                    const GValue *value,
+                                    GParamSpec   *pspec)
 {
     PodContainerModule *self = POD_CONTAINER_MODULE(object);
 
     switch (prop_id)
     {
-    case PROP_RUNTIME:
-        g_free(self->runtime);
-        self->runtime = g_value_dup_string(value);
+    case PROP_CONNECTION_URI:
+        g_free(self->connection_uri);
+        self->connection_uri = g_value_dup_string(value);
+        container_apply_connection_uri(self, self->connection_uri);
+        break;
+    case PROP_RECONNECT_DELAY_MS:
+        self->reconnect_delay_ms = g_value_get_uint(value);
+        break;
+    case PROP_MAX_RECONNECTS:
+        self->max_reconnects = g_value_get_uint(value);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -756,16 +2385,23 @@ pod_container_module_dispose(GObject *object)
 {
     PodContainerModule *self = POD_CONTAINER_MODULE(object);
 
-    if (self->cancellable != NULL)
-        g_cancellable_cancel(self->cancellable);
-
-    if (self->watcher != NULL && self->watching)
+    /* Stop event streaming */
+    if (self->streaming)
     {
-        g_subprocess_force_exit(self->watcher);
-        self->watching = FALSE;
+        self->streaming = FALSE;
+        if (self->stream_thread != NULL)
+        {
+            g_thread_join(self->stream_thread);
+            self->stream_thread = NULL;
+        }
     }
-    g_clear_object(&self->watcher);
-    g_clear_object(&self->cancellable);
+
+    /* Terminate SSH tunnel if running */
+    if (self->ssh_proc != NULL)
+    {
+        g_subprocess_force_exit(self->ssh_proc);
+        g_clear_object(&self->ssh_proc);
+    }
 
     G_OBJECT_CLASS(pod_container_module_parent_class)->dispose(object);
 }
@@ -775,8 +2411,10 @@ pod_container_module_finalize(GObject *object)
 {
     PodContainerModule *self = POD_CONTAINER_MODULE(object);
 
-    g_free(self->runtime);
+    g_free(self->connection_uri);
     g_free(self->socket_path);
+    g_free(self->tcp_host);
+    g_free(self->ssh_tunnel_socket);
 
     G_OBJECT_CLASS(pod_container_module_parent_class)->finalize(object);
 }
@@ -796,28 +2434,59 @@ pod_container_module_class_init(PodContainerModuleClass *klass)
     object_class->dispose      = pod_container_module_dispose;
     object_class->finalize     = pod_container_module_finalize;
 
-    module_class->get_name        = pod_container_module_get_name;
+    module_class->get_name           = pod_container_module_get_name;
     module_class->get_description    = pod_container_module_get_description;
     module_class->get_config_example = pod_container_module_get_config_example;
     module_class->get_help           = pod_container_module_get_help;
     module_class->activate           = pod_container_module_activate;
-    module_class->deactivate      = pod_container_module_deactivate;
-    module_class->configure       = pod_container_module_configure_impl;
-    module_class->create_instance = pod_container_module_create_instance;
+    module_class->deactivate         = pod_container_module_deactivate;
+    module_class->configure          = pod_container_module_configure_impl;
+    module_class->create_instance    = pod_container_module_create_instance;
 
     /**
-     * PodContainerModule:runtime:
+     * PodContainerModule:connection-uri:
      *
-     * The container runtime to use ("podman" or "docker").
+     * The connection URI for this module instance.
+     * NULL means use the module-level default socket.
      */
-    container_properties[PROP_RUNTIME] =
-        g_param_spec_string("runtime",
-                            "Runtime",
-                            "Container runtime (podman or docker)",
-                            "podman",
+    container_properties[PROP_CONNECTION_URI] =
+        g_param_spec_string("connection-uri",
+                            "Connection URI",
+                            "Connection URI for this container module instance",
+                            NULL,
                             G_PARAM_READWRITE |
                             G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
+
+    /**
+     * PodContainerModule:reconnect-delay-ms:
+     *
+     * Milliseconds to wait between event stream reconnect attempts.
+     */
+    container_properties[PROP_RECONNECT_DELAY_MS] =
+        g_param_spec_uint("reconnect-delay-ms",
+                          "Reconnect Delay (ms)",
+                          "Delay in milliseconds between event stream reconnects",
+                          0, G_MAXUINT,
+                          5000,
+                          G_PARAM_READWRITE |
+                          G_PARAM_CONSTRUCT |
+                          G_PARAM_STATIC_STRINGS);
+
+    /**
+     * PodContainerModule:max-reconnects:
+     *
+     * Maximum number of reconnect attempts (0 = unlimited).
+     */
+    container_properties[PROP_MAX_RECONNECTS] =
+        g_param_spec_uint("max-reconnects",
+                          "Max Reconnects",
+                          "Maximum reconnect attempts (0 = unlimited)",
+                          0, G_MAXUINT,
+                          0,
+                          G_PARAM_READWRITE |
+                          G_PARAM_CONSTRUCT |
+                          G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,
                                       container_properties);
@@ -826,11 +2495,21 @@ pod_container_module_class_init(PodContainerModuleClass *klass)
 static void
 pod_container_module_init(PodContainerModule *self)
 {
-    self->runtime     = g_strdup("podman");
-    self->socket_path = NULL;
-    self->watcher     = NULL;
-    self->watching    = FALSE;
-    self->cancellable = NULL;
+    self->connection_uri     = NULL;
+    self->socket_path        = g_strdup("/run/podman/podman.sock");
+    self->tcp_host           = NULL;
+    self->tcp_port           = 2375;
+    self->conn_type          = CONTAINER_CONN_UNIX;
+    self->ssh_proc           = NULL;
+    self->ssh_tunnel_socket  = NULL;
+    self->reconnect_delay_ms = 5000;
+    self->max_reconnects     = 0;
+    self->stream_thread      = NULL;
+    self->stream_context     = NULL;
+    self->stream_loop        = NULL;
+    self->streaming          = FALSE;
+    self->reconnect_count    = 0;
+    self->connected          = FALSE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -841,6 +2520,23 @@ PodContainerModule *
 pod_container_module_new(void)
 {
     return g_object_new(POD_TYPE_CONTAINER_MODULE, NULL);
+}
+
+PodContainerModule *
+pod_container_module_new_with_connection(const gchar *connection_uri)
+{
+    PodContainerModule *self;
+
+    self = g_object_new(POD_TYPE_CONTAINER_MODULE, NULL);
+
+    if (connection_uri != NULL && connection_uri[0] != '\0')
+    {
+        g_free(self->connection_uri);
+        self->connection_uri = g_strdup(connection_uri);
+        container_apply_connection_uri(self, connection_uri);
+    }
+
+    return self;
 }
 
 G_MODULE_EXPORT GType
