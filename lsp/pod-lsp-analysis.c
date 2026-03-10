@@ -444,6 +444,301 @@ add_handler_completions(JsonArray        *arr,
 }
 
 /*
+ * Parse "CONSTRUCTOR" section from module help text to extract parameter info.
+ *
+ * Expected format (one line per param, leading spaces):
+ *   CONSTRUCTOR
+ *     new([param1, param2])   Description of constructor
+ *       param1 (type, optional): description
+ *       param2 (type): description
+ *
+ * Returns a GPtrArray of newly-allocated PodHandlerParamInfo-compatible
+ * structs (we reuse PodHandlerParamInfo since the fields are identical).
+ * Caller must free with g_ptr_array_unref().
+ */
+static GPtrArray *
+parse_constructor_params_from_help(const gchar *help_text)
+{
+    GPtrArray   *params;
+    const gchar *section;
+    const gchar *p;
+    const gchar *line_end;
+
+    /* Each element is a heap-allocated PodHandlerParamInfo */
+    params = g_ptr_array_new_with_free_func(g_free);
+
+    if (help_text == NULL)
+        return params;
+
+    section = strstr(help_text, "CONSTRUCTOR");
+    if (section == NULL)
+        return params;
+
+    /* Advance past the section header line */
+    p = strchr(section, '\n');
+    if (p == NULL)
+        return params;
+    p++;
+
+    /* Parse lines that look like "    param_name (type[, optional]): desc" */
+    while (*p != '\0') {
+        const gchar *line_start;
+        const gchar *name_start;
+        const gchar *name_end;
+        const gchar *paren_open;
+        const gchar *paren_close;
+        const gchar *colon;
+        gboolean     required;
+        PodHandlerParamInfo *info;
+
+        line_end = strchr(p, '\n');
+        if (line_end == NULL)
+            line_end = p + strlen(p);
+
+        /* Stop at a new top-level section (non-indented line that isn't blank) */
+        if (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\0') {
+            /* Check if it's a new section header (all-caps word at start) */
+            const gchar *q = p;
+            while (g_ascii_isupper(*q) || *q == '_')
+                q++;
+            if (q > p && (*q == '\n' || *q == ' ' || *q == '\0'))
+                break;
+        }
+
+        line_start = p;
+
+        /* Skip blank lines */
+        if (*line_start == '\n') {
+            p = line_end + 1;
+            continue;
+        }
+
+        /* Only look at lines with enough leading whitespace to be a param line
+         * (at least 4 spaces, not a "new(" line which starts with "  new") */
+        name_start = line_start;
+        while (*name_start == ' ' || *name_start == '\t')
+            name_start++;
+
+        /* Skip the "new(..." line itself */
+        if (g_str_has_prefix(name_start, "new(") ||
+            g_str_has_prefix(name_start, "new()")) {
+            p = line_end + (*line_end == '\n' ? 1 : 0);
+            continue;
+        }
+
+        /* Param lines: "param_name (type[, optional]): description" */
+        if (!g_ascii_isalpha(*name_start) && *name_start != '_') {
+            p = line_end + (*line_end == '\n' ? 1 : 0);
+            continue;
+        }
+
+        /* Find end of param name */
+        name_end = name_start;
+        while (g_ascii_isalnum(*name_end) || *name_end == '_')
+            name_end++;
+
+        if (name_end == name_start || *name_end != ' ') {
+            p = line_end + (*line_end == '\n' ? 1 : 0);
+            continue;
+        }
+
+        /* Find the "(type, ...): desc" portion */
+        paren_open = memchr(name_end, '(', (size_t)(line_end - name_end));
+        if (paren_open == NULL) {
+            p = line_end + (*line_end == '\n' ? 1 : 0);
+            continue;
+        }
+
+        paren_close = memchr(paren_open, ')', (size_t)(line_end - paren_open));
+        if (paren_close == NULL) {
+            p = line_end + (*line_end == '\n' ? 1 : 0);
+            continue;
+        }
+
+        colon = memchr(paren_close, ':', (size_t)(line_end - paren_close));
+        if (colon == NULL) {
+            p = line_end + (*line_end == '\n' ? 1 : 0);
+            continue;
+        }
+
+        /* Extract type (text between parens, before any comma) */
+        {
+            const gchar *type_start = paren_open + 1;
+            const gchar *type_end;
+            gchar       *type_str;
+            gchar       *name_str;
+            gchar       *desc_str;
+            const gchar *desc_start;
+
+            /* Skip whitespace */
+            while (*type_start == ' ')
+                type_start++;
+
+            /* End at comma or closing paren */
+            type_end = type_start;
+            while (*type_end != ',' && *type_end != ')' && type_end < paren_close)
+                type_end++;
+
+            /* Trim trailing spaces */
+            while (type_end > type_start && *(type_end - 1) == ' ')
+                type_end--;
+
+            type_str = g_strndup(type_start, (gsize)(type_end - type_start));
+
+            /* Check for "optional" in the paren */
+            required = (strstr(paren_open, "optional") == NULL);
+
+            /* Extract description (after ": ") */
+            desc_start = colon + 1;
+            while (*desc_start == ' ')
+                desc_start++;
+
+            /* Trim at line end */
+            {
+                gssize desc_len = (gssize)(line_end - desc_start);
+                if (desc_len < 0)
+                    desc_len = 0;
+                desc_str = g_strndup(desc_start, (gsize)desc_len);
+            }
+
+            name_str = g_strndup(name_start, (gsize)(name_end - name_start));
+
+            /* Allocate as PodHandlerParamInfo (same layout as PodConstructorParamInfo) */
+            info            = g_new0(PodHandlerParamInfo, 1);
+            info->name        = g_intern_string(name_str);
+            info->type_name   = g_intern_string(type_str);
+            info->description = g_intern_string(desc_str);
+            info->required    = required;
+
+            g_ptr_array_add(params, info);
+
+            g_free(name_str);
+            g_free(type_str);
+            g_free(desc_str);
+        }
+
+        p = line_end + (*line_end == '\n' ? 1 : 0);
+    }
+
+    return params;
+}
+
+/*
+ * Get constructor parameter info for @module_name.
+ * Tries the vfunc first; falls back to help-text parsing.
+ *
+ * Returns a GPtrArray of PodHandlerParamInfo (same field layout as
+ * PodConstructorParamInfo). Caller must unref.
+ */
+static GPtrArray *
+get_constructor_params_for_module(PodModuleManager *mgr,
+                                   const gchar      *module_name)
+{
+    PodModule *mod;
+
+    if (mgr == NULL || module_name == NULL)
+        return g_ptr_array_new();
+
+    mod = pod_module_manager_get_module(mgr, module_name);
+    if (mod == NULL)
+        return g_ptr_array_new();
+
+    /* Try native vfunc first */
+    {
+        const PodConstructorParamInfo *native;
+        guint n = 0;
+
+        native = pod_module_get_constructor_params(mod, &n);
+        if (native != NULL && n > 0) {
+            GPtrArray *result = g_ptr_array_new();
+            guint k;
+            for (k = 0; k < n; k++) {
+                /* Cast: PodConstructorParamInfo and PodHandlerParamInfo
+                 * have identical field layout — same 4 fields in same order. */
+                g_ptr_array_add(result, (gpointer)&native[k]);
+            }
+            /* Don't set free_func — we don't own these static entries */
+            return result;
+        }
+    }
+
+    /* Fallback: parse CONSTRUCTOR section from help text */
+    {
+        const gchar *help = pod_module_get_help(mod);
+        return parse_constructor_params_from_help(help);
+    }
+}
+
+/*
+ * Add a "new" completion item for the constructor of @module_name.
+ * Looks up constructor params and builds a snippet.
+ */
+static void
+add_constructor_completions(JsonArray        *arr,
+                             PodModuleManager *mgr,
+                             const gchar      *module_name)
+{
+    GPtrArray  *params;
+    JsonObject *item;
+    JsonNode   *node;
+
+    params = get_constructor_params_for_module(mgr, module_name);
+
+    if (params != NULL && params->len > 0) {
+        /* Build snippet / signature from params (reuse handler helpers) */
+        const PodHandlerParamInfo *parray =
+            (const PodHandlerParamInfo *)params->pdata;
+        gchar      *sig;
+        gchar      *docs;
+        gchar      *snippet;
+        JsonObject *doc_obj;
+
+        /* build_signature etc. take a flat C array, not GPtrArray — build one */
+        PodHandlerParamInfo *flat = g_new0(PodHandlerParamInfo, params->len);
+        guint k;
+        for (k = 0; k < params->len; k++) {
+            const PodHandlerParamInfo *src =
+                (const PodHandlerParamInfo *)g_ptr_array_index(params, k);
+            flat[k] = *src;
+        }
+        (void)parray;
+
+        sig     = build_signature(flat, params->len);
+        docs    = build_param_docs(flat, params->len);
+        snippet = build_snippet("new", flat, params->len);
+
+        item = make_completion_item("new", COMPLETION_KIND_SNIPPET, sig);
+        json_object_set_string_member(item, "insertText", snippet);
+        json_object_set_int_member(item, "insertTextFormat", 2);
+
+        if (docs != NULL) {
+            doc_obj = json_object_new();
+            json_object_set_string_member(doc_obj, "kind", "markdown");
+            json_object_set_string_member(doc_obj, "value", docs);
+            json_object_set_object_member(item, "documentation", doc_obj);
+        }
+
+        g_free(sig);
+        g_free(docs);
+        g_free(snippet);
+        g_free(flat);
+    } else {
+        /* No params — just show "new()" */
+        item = make_completion_item("new", COMPLETION_KIND_FUNCTION, module_name);
+        json_object_set_string_member(item, "insertText", "new()");
+        json_object_set_int_member(item, "insertTextFormat", 2);
+    }
+
+    node = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(node, item);
+    json_object_unref(item);
+    json_array_add_element(arr, node);
+
+    if (params != NULL)
+        g_ptr_array_unref(params);
+}
+
+/*
  * Add event-name completions from source modules to @arr.
  * If @module_name is non-NULL, only add events from that specific module.
  */
@@ -1383,7 +1678,8 @@ typedef enum {
     CTX_AFTER_BIND_ARROW,     /* typed "=> module->" — want handler function */
     CTX_AFTER_WHERE,          /* just typed "where " */
     CTX_BINDING_LHS,          /* at the pod_name side of a binding */
-    CTX_LINE_START            /* beginning of a new statement */
+    CTX_LINE_START,           /* beginning of a new statement */
+    CTX_CONSTRUCTOR           /* "pod name = module->" — want constructor name */
 } CompletionContext;
 
 /*
@@ -1449,6 +1745,15 @@ detect_completion_context(const gchar *text, guint line, guint col)
         g_str_has_suffix(trimmed, " where") ||
         g_str_has_suffix(trimmed, "\twhere")) {
         ctx = CTX_AFTER_WHERE;
+        goto done;
+    }
+
+    /* Check for pod declaration with constructor: "pod name = module->"
+     * Must come before the generic CTX_AFTER_ARROW check. */
+    if (g_str_has_prefix(trimmed, "pod ") &&
+        strstr(trimmed, " = ") != NULL &&
+        strstr(trimmed, "->") != NULL) {
+        ctx = CTX_CONSTRUCTOR;
         goto done;
     }
 
@@ -1554,6 +1859,17 @@ pod_lsp_complete(PodLspDocument   *doc,
     case CTX_AFTER_POD_KEYWORD:
         /* Suggest module names for the "pod name = Module->..." position. */
         add_module_name_completions(arr, mgr);
+        break;
+
+    case CTX_CONSTRUCTOR:
+        /* "pod name = module->": show only the constructor ("new") with params.
+         * The identifier directly before "->" is the module type name. */
+        {
+            gchar *mod_name;
+            mod_name = extract_pod_name_before_arrow(line_prefix);
+            add_constructor_completions(arr, mgr, mod_name);
+            g_free(mod_name);
+        }
         break;
 
     case CTX_AFTER_ARROW:

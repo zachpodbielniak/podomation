@@ -154,6 +154,10 @@ pod_timer_module_get_help(PodModule *module)
         "  No module-level configuration. The interval is set per-pod via\n"
         "  the DSL constructor argument.\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([interval_ms])    Create a periodic timer event source\n"
+        "    interval_ms (integer, optional): Tick interval in milliseconds. Default: 1000\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_tick           Fired periodically at the configured interval\n"
         "    Data: (none)\n"
@@ -229,6 +233,25 @@ pod_timer_module_create_instance(PodModule   *self,
     return POD_MODULE(pod_timer_module_new(interval_ms));
 }
 
+/* --- Constructor parameter introspection --- */
+
+static const PodConstructorParamInfo timer_constructor_params[] = {
+    {
+        "interval_ms",
+        "integer",
+        "Tick interval in milliseconds. Default: 1000.",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_timer_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(timer_constructor_params);
+    return timer_constructor_params;
+}
+
 /* --- GObject overrides --- */
 
 static void
@@ -301,8 +324,9 @@ pod_timer_module_class_init(PodTimerModuleClass *klass)
     module_class->get_help           = pod_timer_module_get_help;
     module_class->activate           = pod_timer_module_activate;
     module_class->deactivate       = pod_timer_module_deactivate;
-    module_class->configure        = pod_timer_module_configure_impl;
-    module_class->create_instance  = pod_timer_module_create_instance;
+    module_class->configure               = pod_timer_module_configure_impl;
+    module_class->create_instance         = pod_timer_module_create_instance;
+    module_class->get_constructor_params  = pod_timer_module_get_constructor_params;
 
     /**
      * PodTimerModule:interval-ms:

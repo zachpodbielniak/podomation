@@ -22,6 +22,23 @@ G_BEGIN_DECLS
 G_DECLARE_DERIVABLE_TYPE(PodModule, pod_module, POD, MODULE, GObject)
 
 /**
+ * PodConstructorParamInfo:
+ * @name: parameter name (e.g. "connection_uri")
+ * @type_name: human-readable type (e.g. "string", "integer", "boolean")
+ * @description: short description of the parameter
+ * @required: %TRUE if the parameter is required
+ *
+ * Describes a single positional parameter accepted by a module constructor
+ * (e.g. `container->new(uri)`). Returned by pod_module_get_constructor_params().
+ */
+typedef struct {
+    const gchar *name;
+    const gchar *type_name;
+    const gchar *description;
+    gboolean     required;
+} PodConstructorParamInfo;
+
+/**
  * PodModuleClass:
  * @parent_class: the parent class structure
  * @activate: virtual method to activate the module
@@ -113,8 +130,23 @@ struct _PodModuleClass
      */
     const gchar *(*get_help) (PodModule *self);
 
+    /**
+     * get_constructor_params: (virtual)
+     * @self: a #PodModule
+     * @n_params: (out): return location for the number of parameters
+     *
+     * Returns parameter metadata describing what arguments the module's
+     * constructor (new()) accepts. The default implementation returns %NULL,
+     * indicating that new() takes no arguments.
+     *
+     * Returns: (transfer none) (nullable) (array length=n_params):
+     *   a static array of #PodConstructorParamInfo, or %NULL
+     */
+    const PodConstructorParamInfo *(*get_constructor_params) (PodModule *self,
+                                                               guint     *n_params);
+
     /* ABI stability padding */
-    gpointer padding[4];
+    gpointer padding[3];
 };
 
 /* Public API */
@@ -249,5 +281,19 @@ const gchar *pod_module_get_config_example (PodModule *self);
  * Returns: (transfer none) (nullable): a static help string, or %NULL
  */
 const gchar *pod_module_get_help (PodModule *self);
+
+/**
+ * pod_module_get_constructor_params:
+ * @self: a #PodModule
+ * @n_params: (out): return location for the number of parameters
+ *
+ * Returns parameter metadata for the module constructor (new()), or %NULL
+ * if the constructor takes no arguments.
+ *
+ * Returns: (transfer none) (nullable) (array length=n_params):
+ *   a static array of #PodConstructorParamInfo, or %NULL
+ */
+const PodConstructorParamInfo *pod_module_get_constructor_params (PodModule *self,
+                                                                   guint     *n_params);
 
 G_END_DECLS

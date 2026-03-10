@@ -389,3 +389,20 @@ pod_module_get_help(PodModule *self)
 
     return POD_MODULE_GET_CLASS(self)->get_help(self);
 }
+
+const PodConstructorParamInfo *
+pod_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    PodModuleClass *klass;
+
+    g_return_val_if_fail(POD_IS_MODULE(self), NULL);
+    g_return_val_if_fail(n_params != NULL, NULL);
+
+    *n_params = 0;
+    klass = POD_MODULE_GET_CLASS(self);
+
+    if (klass->get_constructor_params == NULL)
+        return NULL;
+
+    return klass->get_constructor_params(self, n_params);
+}

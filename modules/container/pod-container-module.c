@@ -2285,6 +2285,30 @@ pod_container_module_event_handler_init(PodEventHandlerInterface *iface)
 }
 
 /* ------------------------------------------------------------------ */
+/* Constructor parameter introspection                                */
+/* ------------------------------------------------------------------ */
+
+static const PodConstructorParamInfo container_constructor_params[] = {
+    {
+        "connection_uri",
+        "string",
+        "Docker/Podman connection URI. Supported schemes: unix:// (socket path), "
+        "ssh://user@host:port/socket, tcp://host:port, or a Podman named connection. "
+        "Defaults to the module-level socket_path when omitted.",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_container_module_get_constructor_params(PodModule *self,
+                                             guint     *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(container_constructor_params);
+    return container_constructor_params;
+}
+
+/* ------------------------------------------------------------------ */
 /* PodModule virtual method overrides                                 */
 /* ------------------------------------------------------------------ */
 
@@ -2334,6 +2358,13 @@ pod_container_module_get_help(PodModule *module)
         "    default_connection: \"\"                  # Podman named connection\n"
         "    reconnect_delay_ms: 5000                 # event stream reconnect delay\n"
         "    max_reconnects: 0                        # 0 = unlimited\n"
+        "\n"
+        "CONSTRUCTOR\n"
+        "  new([connection_uri])   Create a container event source instance\n"
+        "    connection_uri (string, optional): Docker/Podman connection URI\n"
+        "      Schemes: unix:// (socket path), ssh://user@host:port/socket,\n"
+        "               tcp://host:port, or a Podman named connection name.\n"
+        "      Default: module-level socket_path config.\n"
         "\n"
         "EVENTS (source)\n"
         "  on_start          Container started\n"
@@ -2563,14 +2594,15 @@ pod_container_module_class_init(PodContainerModuleClass *klass)
     object_class->dispose      = pod_container_module_dispose;
     object_class->finalize     = pod_container_module_finalize;
 
-    module_class->get_name           = pod_container_module_get_name;
-    module_class->get_description    = pod_container_module_get_description;
-    module_class->get_config_example = pod_container_module_get_config_example;
-    module_class->get_help           = pod_container_module_get_help;
-    module_class->activate           = pod_container_module_activate;
-    module_class->deactivate         = pod_container_module_deactivate;
-    module_class->configure          = pod_container_module_configure_impl;
-    module_class->create_instance    = pod_container_module_create_instance;
+    module_class->get_name                = pod_container_module_get_name;
+    module_class->get_description         = pod_container_module_get_description;
+    module_class->get_config_example      = pod_container_module_get_config_example;
+    module_class->get_help                = pod_container_module_get_help;
+    module_class->activate                = pod_container_module_activate;
+    module_class->deactivate              = pod_container_module_deactivate;
+    module_class->configure               = pod_container_module_configure_impl;
+    module_class->create_instance         = pod_container_module_create_instance;
+    module_class->get_constructor_params  = pod_container_module_get_constructor_params;
 
     /**
      * PodContainerModule:connection-uri:
