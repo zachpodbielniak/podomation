@@ -333,6 +333,11 @@ pod_cert_monitor_module_get_help(PodModule *module)
         "    warning_days: 30            # Fire on_expiring when <= this many days remain\n"
         "    check_interval_seconds: 86400   # Seconds between checks (default: 1 day)\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new(hostname[, port])   Monitor TLS certificate on a remote host\n"
+        "    hostname (string): Hostname or IP address to monitor\n"
+        "    port (integer, optional): TLS port to connect on. Default: 443\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_expiring        Certificate expires within warning_days\n"
         "    Data: hostname (string), port (uint32), days_remaining (int32),\n"
@@ -430,6 +435,31 @@ pod_cert_monitor_module_create_instance(PodModule   *self,
     return POD_MODULE(pod_cert_monitor_module_new(hostname, port));
 }
 
+/* --- Constructor parameter introspection --- */
+
+static const PodConstructorParamInfo cert_monitor_constructor_params[] = {
+    {
+        "hostname",
+        "string",
+        "Hostname or IP address to monitor.",
+        TRUE  /* required */
+    },
+    {
+        "port",
+        "integer",
+        "TLS port to connect on. Default: 443.",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_cert_monitor_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(cert_monitor_constructor_params);
+    return cert_monitor_constructor_params;
+}
+
 /* --- GObject overrides --- */
 
 static void
@@ -521,7 +551,8 @@ pod_cert_monitor_module_class_init(PodCertMonitorModuleClass *klass)
     module_class->activate           = pod_cert_monitor_module_activate;
     module_class->deactivate      = pod_cert_monitor_module_deactivate;
     module_class->configure       = pod_cert_monitor_module_configure_impl;
-    module_class->create_instance = pod_cert_monitor_module_create_instance;
+    module_class->create_instance        = pod_cert_monitor_module_create_instance;
+    module_class->get_constructor_params = pod_cert_monitor_module_get_constructor_params;
 
     /**
      * PodCertMonitorModule:hostname:

@@ -2611,6 +2611,10 @@ pod_matrix_module_get_help(PodModule *module)
         "    access_token: \"syt_...\"                    # Matrix access token\n"
         "    user_id: \"@bot:example.com\"                # Bot's Matrix user ID\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([room_id])   Create a Matrix client event source\n"
+        "    room_id (string, optional): Matrix room ID to monitor (e.g. \"!abc:server.com\"). Monitors all rooms if omitted\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_message          Text message received\n"
         "    Data: sender, body, room_id, event_id, msgtype, format (opt),\n"
@@ -2823,6 +2827,27 @@ pod_matrix_module_create_instance(PodModule   *self,
 }
 
 /* ------------------------------------------------------------------ */
+/* Constructor parameter introspection                                */
+/* ------------------------------------------------------------------ */
+
+static const PodConstructorParamInfo matrix_constructor_params[] = {
+    {
+        "room_id",
+        "string",
+        "Matrix room ID to monitor (e.g. \"!abc:server.com\"). Monitors all rooms if omitted.",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_matrix_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(matrix_constructor_params);
+    return matrix_constructor_params;
+}
+
+/* ------------------------------------------------------------------ */
 /* GObject overrides                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -2917,7 +2942,8 @@ pod_matrix_module_class_init(PodMatrixModuleClass *klass)
     module_class->activate           = pod_matrix_module_activate;
     module_class->deactivate         = pod_matrix_module_deactivate;
     module_class->configure          = pod_matrix_module_configure_impl;
-    module_class->create_instance    = pod_matrix_module_create_instance;
+    module_class->create_instance        = pod_matrix_module_create_instance;
+    module_class->get_constructor_params = pod_matrix_module_get_constructor_params;
 
     /**
      * PodMatrixModule:room-id:

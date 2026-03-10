@@ -2273,6 +2273,10 @@ pod_git_module_get_help(PodModule *module)
         "  The repository path is set per-pod via the DSL constructor argument.\n"
         "  Uses GFileMonitor (gio) to watch .git/HEAD, .git/refs/, and .git/index.\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new(repo_path)   Watch a git repository for changes\n"
+        "    repo_path (string): Path to the git repository root to watch\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_commit          New commit detected (HEAD moved to new hash)\n"
         "    Data: hash (string), short_hash (string), message (string),\n"
@@ -2399,6 +2403,27 @@ pod_git_module_create_instance(PodModule   *self,
 }
 
 /* ------------------------------------------------------------------ */
+/* Constructor parameter introspection                                */
+/* ------------------------------------------------------------------ */
+
+static const PodConstructorParamInfo git_constructor_params[] = {
+    {
+        "repo_path",
+        "string",
+        "Path to the git repository root to watch.",
+        TRUE  /* required */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_git_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(git_constructor_params);
+    return git_constructor_params;
+}
+
+/* ------------------------------------------------------------------ */
 /* GObject overrides                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -2503,7 +2528,8 @@ pod_git_module_class_init(PodGitModuleClass *klass)
     module_class->activate           = pod_git_module_activate;
     module_class->deactivate      = pod_git_module_deactivate;
     module_class->configure       = pod_git_module_configure_impl;
-    module_class->create_instance = pod_git_module_create_instance;
+    module_class->create_instance        = pod_git_module_create_instance;
+    module_class->get_constructor_params = pod_git_module_get_constructor_params;
 
     /**
      * PodGitModule:repo-path:

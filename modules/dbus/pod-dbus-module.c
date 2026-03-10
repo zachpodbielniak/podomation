@@ -209,6 +209,12 @@ pod_dbus_module_get_help(PodModule *module)
         "    enabled: true\n"
         "    use_system_bus: false    # true = system bus, false = session bus\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new(bus_name, object_path, interface_name)   Subscribe to D-Bus signals\n"
+        "    bus_name (string): D-Bus well-known name (e.g. \"org.freedesktop.NetworkManager\")\n"
+        "    object_path (string): D-Bus object path (e.g. \"/org/freedesktop/NetworkManager\")\n"
+        "    interface_name (string): D-Bus interface name to subscribe to\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_signal          D-Bus signal received matching the subscription\n"
         "    Data: sender (string), signal_name (string),\n"
@@ -290,6 +296,37 @@ pod_dbus_module_create_instance(PodModule   *self,
     }
 
     return POD_MODULE(pod_dbus_module_new(bus_name, object_path, interface_name));
+}
+
+/* --- Constructor parameter introspection --- */
+
+static const PodConstructorParamInfo dbus_constructor_params[] = {
+    {
+        "bus_name",
+        "string",
+        "D-Bus well-known name (e.g. \"org.freedesktop.NetworkManager\").",
+        TRUE  /* required */
+    },
+    {
+        "object_path",
+        "string",
+        "D-Bus object path (e.g. \"/org/freedesktop/NetworkManager\").",
+        TRUE  /* required */
+    },
+    {
+        "interface_name",
+        "string",
+        "D-Bus interface name to subscribe to.",
+        TRUE  /* required */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_dbus_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(dbus_constructor_params);
+    return dbus_constructor_params;
 }
 
 /* --- GObject overrides --- */
@@ -389,7 +426,8 @@ pod_dbus_module_class_init(PodDbusModuleClass *klass)
     module_class->activate           = pod_dbus_module_activate;
     module_class->deactivate      = pod_dbus_module_deactivate;
     module_class->configure       = pod_dbus_module_configure_impl;
-    module_class->create_instance = pod_dbus_module_create_instance;
+    module_class->create_instance        = pod_dbus_module_create_instance;
+    module_class->get_constructor_params = pod_dbus_module_get_constructor_params;
 
     /**
      * PodDbusModule:bus-name:

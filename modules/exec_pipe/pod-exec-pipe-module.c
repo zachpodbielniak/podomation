@@ -290,6 +290,10 @@ pod_exec_pipe_module_get_help(PodModule *module)
         "    enabled: true\n"
         "    max_line_length: 65536    # Truncate lines exceeding this length (0=no limit)\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new(command)   Spawn a process and stream its stdout as events\n"
+        "    command (string): Shell command whose stdout is piped as line events\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_line            New line read from the child process stdout\n"
         "    Data: line (string), line_number (uint32)\n"
@@ -363,6 +367,25 @@ pod_exec_pipe_module_create_instance(PodModule   *self,
         command = g_ptr_array_index(constructor_args, 0);
 
     return POD_MODULE(pod_exec_pipe_module_new(command));
+}
+
+/* --- Constructor parameter introspection --- */
+
+static const PodConstructorParamInfo exec_pipe_constructor_params[] = {
+    {
+        "command",
+        "string",
+        "Shell command whose stdout is streamed as line events.",
+        TRUE  /* required */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_exec_pipe_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(exec_pipe_constructor_params);
+    return exec_pipe_constructor_params;
 }
 
 /* --- GObject overrides --- */
@@ -446,7 +469,8 @@ pod_exec_pipe_module_class_init(PodExecPipeModuleClass *klass)
     module_class->activate           = pod_exec_pipe_module_activate;
     module_class->deactivate      = pod_exec_pipe_module_deactivate;
     module_class->configure       = pod_exec_pipe_module_configure_impl;
-    module_class->create_instance = pod_exec_pipe_module_create_instance;
+    module_class->create_instance        = pod_exec_pipe_module_create_instance;
+    module_class->get_constructor_params = pod_exec_pipe_module_get_constructor_params;
 
     /**
      * PodExecPipeModule:command:

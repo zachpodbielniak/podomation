@@ -68,6 +68,11 @@ pod_socket_module_get_help(PodModule *module)
         "    default_port: 0                # Port (0 = auto-assign)\n"
         "    socket_type: \"tcp\"             # \"tcp\" or \"udp\"\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([address[, port]])   Create a socket server event source\n"
+        "    address (string, optional): Bind address. Default: \"0.0.0.0\"\n"
+        "    port (integer, optional): Port to listen on. Default: from config\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_message        Data received from a client\n"
         "    Data: message (string), remote_address (string), remote_port (uint)\n"
@@ -169,6 +174,31 @@ pod_socket_module_create_instance(PodModule   *self,
     }
 
     return POD_MODULE(pod_socket_module_new(address, port));
+}
+
+/* --- Constructor parameter introspection --- */
+
+static const PodConstructorParamInfo socket_constructor_params[] = {
+    {
+        "address",
+        "string",
+        "Bind address for the socket server. Default: \"0.0.0.0\".",
+        FALSE  /* optional */
+    },
+    {
+        "port",
+        "integer",
+        "Port to listen on. Default: from config (0 = auto-assign).",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_socket_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(socket_constructor_params);
+    return socket_constructor_params;
 }
 
 /* --- GObject overrides --- */
@@ -281,7 +311,8 @@ pod_socket_module_class_init(PodSocketModuleClass *klass)
     module_class->activate           = pod_socket_module_activate;
     module_class->deactivate      = pod_socket_module_deactivate;
     module_class->configure       = pod_socket_module_configure_impl;
-    module_class->create_instance = pod_socket_module_create_instance;
+    module_class->create_instance        = pod_socket_module_create_instance;
+    module_class->get_constructor_params = pod_socket_module_get_constructor_params;
 
     /**
      * PodSocketModule:address:

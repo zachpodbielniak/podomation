@@ -341,6 +341,10 @@ pod_journal_module_get_help(PodModule *module)
         "  Spawns 'journalctl --follow --output=json' and reads lines async.\n"
         "  Requires journalctl available in PATH.\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([match])   Watch the systemd journal for log entries\n"
+        "    match (string, optional): Systemd unit name filter (e.g. \"sshd\" matches \"sshd.service\")\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_entry           New journal entry matching filters\n"
         "    Data: message (string), unit (string), priority (string),\n"
@@ -414,6 +418,25 @@ pod_journal_module_create_instance(PodModule   *self,
         match = g_ptr_array_index(constructor_args, 0);
 
     return POD_MODULE(pod_journal_module_new(match));
+}
+
+/* --- Constructor parameter introspection --- */
+
+static const PodConstructorParamInfo journal_constructor_params[] = {
+    {
+        "match",
+        "string",
+        "Systemd unit name filter (e.g. \"sshd\" matches \"sshd.service\"). Optional.",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_journal_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(journal_constructor_params);
+    return journal_constructor_params;
 }
 
 /* --- GObject overrides --- */
@@ -499,7 +522,8 @@ pod_journal_module_class_init(PodJournalModuleClass *klass)
     module_class->activate           = pod_journal_module_activate;
     module_class->deactivate      = pod_journal_module_deactivate;
     module_class->configure       = pod_journal_module_configure_impl;
-    module_class->create_instance = pod_journal_module_create_instance;
+    module_class->create_instance        = pod_journal_module_create_instance;
+    module_class->get_constructor_params = pod_journal_module_get_constructor_params;
 
     /**
      * PodJournalModule:match-filter:

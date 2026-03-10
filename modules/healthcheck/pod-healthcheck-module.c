@@ -355,6 +355,11 @@ pod_healthcheck_module_get_help(PodModule *module)
         "    default_timeout_seconds: 10     # HTTP request timeout\n"
         "    consecutive_failures: 3         # Failures before UNHEALTHY state\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([url[, interval_seconds]])   Create a health-check poller\n"
+        "    url (string, optional): URL to poll for health status\n"
+        "    interval_seconds (integer, optional): Polling interval in seconds. Default: 30\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_healthy         HTTP 2xx received while in HEALTHY state\n"
         "    Data: url (string), status_code (uint32), state (string),\n"
@@ -461,6 +466,33 @@ pod_healthcheck_module_create_instance(PodModule   *self,
 }
 
 /* ------------------------------------------------------------------ */
+/* Constructor parameter introspection                                */
+/* ------------------------------------------------------------------ */
+
+static const PodConstructorParamInfo healthcheck_constructor_params[] = {
+    {
+        "url",
+        "string",
+        "URL to poll for health status.",
+        FALSE  /* optional */
+    },
+    {
+        "interval_seconds",
+        "integer",
+        "Polling interval in seconds. Default: 30.",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_healthcheck_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(healthcheck_constructor_params);
+    return healthcheck_constructor_params;
+}
+
+/* ------------------------------------------------------------------ */
 /* GObject overrides                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -557,7 +589,8 @@ pod_healthcheck_module_class_init(PodHealthcheckModuleClass *klass)
     module_class->activate           = pod_healthcheck_module_activate;
     module_class->deactivate      = pod_healthcheck_module_deactivate;
     module_class->configure       = pod_healthcheck_module_configure_impl;
-    module_class->create_instance = pod_healthcheck_module_create_instance;
+    module_class->create_instance        = pod_healthcheck_module_create_instance;
+    module_class->get_constructor_params = pod_healthcheck_module_get_constructor_params;
 
     /**
      * PodHealthcheckModule:url:

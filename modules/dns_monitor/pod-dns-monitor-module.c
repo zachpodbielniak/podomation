@@ -384,6 +384,11 @@ pod_dns_monitor_module_get_help(PodModule *module)
         "    dns_server: \"\"                  # (reserved, uses system resolver)\n"
         "    check_interval_seconds: 300      # Seconds between DNS lookups\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new(hostname[, record_type])   Monitor DNS records for a hostname\n"
+        "    hostname (string): Hostname to monitor for DNS record changes\n"
+        "    record_type (string, optional): DNS record type (A, AAAA, MX, SRV, TXT, NS, SOA). Default: \"A\"\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_changed         DNS records differ from previous check\n"
         "    Data: hostname (string), record_type (string),\n"
@@ -470,6 +475,31 @@ pod_dns_monitor_module_create_instance(PodModule   *self,
     }
 
     return POD_MODULE(pod_dns_monitor_module_new(hostname, record_type));
+}
+
+/* --- Constructor parameter introspection --- */
+
+static const PodConstructorParamInfo dns_monitor_constructor_params[] = {
+    {
+        "hostname",
+        "string",
+        "Hostname to monitor for DNS record changes.",
+        TRUE  /* required */
+    },
+    {
+        "record_type",
+        "string",
+        "DNS record type to query (A, AAAA, MX, SRV, TXT, NS, SOA). Default: \"A\".",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_dns_monitor_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(dns_monitor_constructor_params);
+    return dns_monitor_constructor_params;
 }
 
 /* --- GObject overrides --- */
@@ -566,7 +596,8 @@ pod_dns_monitor_module_class_init(PodDnsMonitorModuleClass *klass)
     module_class->activate           = pod_dns_monitor_module_activate;
     module_class->deactivate      = pod_dns_monitor_module_deactivate;
     module_class->configure       = pod_dns_monitor_module_configure_impl;
-    module_class->create_instance = pod_dns_monitor_module_create_instance;
+    module_class->create_instance        = pod_dns_monitor_module_create_instance;
+    module_class->get_constructor_params = pod_dns_monitor_module_get_constructor_params;
 
     /**
      * PodDnsMonitorModule:hostname:
