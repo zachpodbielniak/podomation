@@ -105,3 +105,24 @@ pod_event_source_get_supported_events(PodEventSource *self)
 
     return iface->get_supported_events(self);
 }
+
+const PodEventDataFieldInfo *
+pod_event_source_get_event_data_fields(PodEventSource *self,
+                                        const gchar    *event_name,
+                                        guint          *n_fields)
+{
+    PodEventSourceInterface *iface;
+
+    g_return_val_if_fail(POD_IS_EVENT_SOURCE(self), NULL);
+    g_return_val_if_fail(event_name != NULL, NULL);
+    g_return_val_if_fail(n_fields != NULL, NULL);
+
+    *n_fields = 0;
+
+    iface = POD_EVENT_SOURCE_GET_IFACE(self);
+
+    if (iface->get_event_data_fields == NULL)
+        return NULL;
+
+    return iface->get_event_data_fields(self, event_name, n_fields);
+}

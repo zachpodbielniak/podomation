@@ -1233,13 +1233,37 @@ pod_container_module_get_supported_events(PodEventSource *source)
     return source_events;
 }
 
+/* All container events share the same data fields */
+static const PodEventDataFieldInfo container_event_fields[] = {
+    { "container_id",   "string", "Container ID (short hash)" },
+    { "container_name", "string", "Container name" },
+    { "image",          "string", "Container image name" },
+    { "action",         "string", "Event action (start, stop, die, etc.)" },
+    { "status",         "string", "Container status string" },
+    { "message",        "string", "Event message or description" }
+};
+
+static const PodEventDataFieldInfo *
+pod_container_module_get_event_data_fields(PodEventSource *source,
+                                            const gchar    *event_name,
+                                            guint          *n_fields)
+{
+    (void)source;
+    (void)event_name;
+
+    /* All container events carry the same fields */
+    *n_fields = G_N_ELEMENTS(container_event_fields);
+    return container_event_fields;
+}
+
 static void
 pod_container_module_event_source_init(PodEventSourceInterface *iface)
 {
-    iface->start                = pod_container_module_start;
-    iface->stop                 = pod_container_module_stop;
-    iface->get_event_kind       = pod_container_module_get_event_kind;
-    iface->get_supported_events = pod_container_module_get_supported_events;
+    iface->start                  = pod_container_module_start;
+    iface->stop                   = pod_container_module_stop;
+    iface->get_event_kind         = pod_container_module_get_event_kind;
+    iface->get_supported_events   = pod_container_module_get_supported_events;
+    iface->get_event_data_fields  = pod_container_module_get_event_data_fields;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2147,12 +2171,117 @@ pod_container_module_get_handler_params(PodEventHandler *self,
     return NULL;
 }
 
+/* Handler return field definitions */
+static const PodHandlerReturnInfo start_return_fields[] = {
+    { "container_id", "string", "Container ID" },
+    { "started",      "boolean", "Whether start succeeded" }
+};
+static const PodHandlerReturnInfo stop_return_fields[] = {
+    { "container_id", "string", "Container ID" },
+    { "stopped",      "boolean", "Whether stop succeeded" }
+};
+static const PodHandlerReturnInfo restart_return_fields[] = {
+    { "container_id", "string", "Container ID" },
+    { "restarted",    "boolean", "Whether restart succeeded" }
+};
+static const PodHandlerReturnInfo list_return_fields[] = {
+    { "count", "integer", "Number of containers" },
+    { "names", "string",  "Comma-separated container names" },
+    { "ids",   "string",  "Comma-separated container IDs" }
+};
+static const PodHandlerReturnInfo inspect_return_fields[] = {
+    { "container_id", "string",  "Container ID" },
+    { "name",         "string",  "Container name" },
+    { "image",        "string",  "Image name" },
+    { "state",        "string",  "Container state (running, exited, etc.)" },
+    { "status",       "string",  "Human-readable status" },
+    { "pid",          "integer", "Container PID" },
+    { "created",      "string",  "Creation timestamp" }
+};
+static const PodHandlerReturnInfo logs_return_fields[] = {
+    { "stdout", "string", "Standard output" },
+    { "stderr", "string", "Standard error" }
+};
+static const PodHandlerReturnInfo stats_return_fields[] = {
+    { "cpu_percent",    "string",  "CPU usage percentage" },
+    { "memory_percent", "string",  "Memory usage percentage" },
+    { "memory_usage",   "string",  "Memory usage (bytes)" },
+    { "memory_limit",   "string",  "Memory limit (bytes)" },
+    { "net_input",      "string",  "Network input (bytes)" },
+    { "net_output",     "string",  "Network output (bytes)" },
+    { "block_input",    "string",  "Block I/O input (bytes)" },
+    { "block_output",   "string",  "Block I/O output (bytes)" },
+    { "pids",           "integer", "Number of PIDs" }
+};
+static const PodHandlerReturnInfo exec_return_fields[] = {
+    { "exit_code", "integer", "Command exit code" },
+    { "stdout",    "string",  "Command standard output" },
+    { "stderr",    "string",  "Command standard error" }
+};
+static const PodHandlerReturnInfo create_return_fields[] = {
+    { "container_id", "string",  "Created container ID" },
+    { "created",      "boolean", "Whether creation succeeded" }
+};
+static const PodHandlerReturnInfo kill_return_fields[] = {
+    { "container_id", "string",  "Container ID" },
+    { "killed",       "boolean", "Whether kill succeeded" }
+};
+static const PodHandlerReturnInfo pause_return_fields[] = {
+    { "container_id", "string",  "Container ID" },
+    { "paused",       "boolean", "Whether pause succeeded" }
+};
+static const PodHandlerReturnInfo unpause_return_fields[] = {
+    { "container_id", "string",  "Container ID" },
+    { "unpaused",     "boolean", "Whether unpause succeeded" }
+};
+static const PodHandlerReturnInfo pull_return_fields[] = {
+    { "image",  "string",  "Pulled image name" },
+    { "pulled", "boolean", "Whether pull succeeded" }
+};
+static const PodHandlerReturnInfo remove_return_fields[] = {
+    { "container_id", "string",  "Container ID" },
+    { "removed",      "boolean", "Whether removal succeeded" }
+};
+
+#define RETURN_FIELDS_CASE(name, arr) \
+    if (g_strcmp0(handler_name, #name) == 0) { \
+        *n_fields = G_N_ELEMENTS(arr); \
+        return arr; \
+    }
+
+static const PodHandlerReturnInfo *
+pod_container_module_get_handler_return_fields(PodEventHandler *handler,
+                                                const gchar     *handler_name,
+                                                guint           *n_fields)
+{
+    (void)handler;
+
+    RETURN_FIELDS_CASE(start,   start_return_fields);
+    RETURN_FIELDS_CASE(stop,    stop_return_fields);
+    RETURN_FIELDS_CASE(restart, restart_return_fields);
+    RETURN_FIELDS_CASE(list,    list_return_fields);
+    RETURN_FIELDS_CASE(inspect, inspect_return_fields);
+    RETURN_FIELDS_CASE(logs,    logs_return_fields);
+    RETURN_FIELDS_CASE(stats,   stats_return_fields);
+    RETURN_FIELDS_CASE(exec,    exec_return_fields);
+    RETURN_FIELDS_CASE(create,  create_return_fields);
+    RETURN_FIELDS_CASE(kill,    kill_return_fields);
+    RETURN_FIELDS_CASE(pause,   pause_return_fields);
+    RETURN_FIELDS_CASE(unpause, unpause_return_fields);
+    RETURN_FIELDS_CASE(pull,    pull_return_fields);
+    RETURN_FIELDS_CASE(remove,  remove_return_fields);
+
+    *n_fields = 0;
+    return NULL;
+}
+
 static void
 pod_container_module_event_handler_init(PodEventHandlerInterface *iface)
 {
-    iface->handle_event           = pod_container_module_handle_event;
-    iface->get_supported_handlers = pod_container_module_get_supported_handlers;
-    iface->get_handler_params     = pod_container_module_get_handler_params;
+    iface->handle_event              = pod_container_module_handle_event;
+    iface->get_supported_handlers    = pod_container_module_get_supported_handlers;
+    iface->get_handler_params        = pod_container_module_get_handler_params;
+    iface->get_handler_return_fields = pod_container_module_get_handler_return_fields;
 }
 
 /* ------------------------------------------------------------------ */

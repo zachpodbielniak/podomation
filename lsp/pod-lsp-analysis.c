@@ -631,6 +631,714 @@ resolve_pod_module(PodLspDocument *doc, const gchar *pod_name)
 }
 
 /* ------------------------------------------------------------------ */
+/* Interpolation field helpers                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Interpolation context types inside string literals.
+ */
+typedef enum {
+    INTERP_NONE = 0,
+    INTERP_EVENT,     /* {event->  — event data fields */
+    INTERP_PIPE,      /* {pipe->   — previous pipe stage return fields */
+    INTERP_MATCH,     /* {match->  — regex capture groups */
+    INTERP_RESULT     /* {name->   — result variable fields */
+} InterpKind;
+
+/*
+ * Check if cursor is inside a string literal and after an interpolation
+ * trigger like {event->, {pipe->, {match->, or {name->.
+ *
+ * Returns the interpolation kind and sets *out_prefix to the text
+ * between "{" and "->" (e.g. "event", "pipe", "match", or a result name).
+ * Caller must g_free(*out_prefix) if non-NULL.
+ */
+static InterpKind
+detect_interpolation(const gchar *line_prefix, gchar **out_prefix)
+{
+    const gchar *last_open_brace;
+    const gchar *arrow;
+    const gchar *p;
+    gboolean     in_string;
+    gchar        quote_char;
+
+    *out_prefix = NULL;
+
+    if (line_prefix == NULL)
+        return INTERP_NONE;
+
+    /* Check if cursor is inside a string literal by counting unescaped quotes */
+    in_string  = FALSE;
+    quote_char = 0;
+    for (p = line_prefix; *p != '\0'; p++) {
+        if (*p == '\\' && *(p + 1) != '\0') {
+            p++; /* skip escaped char */
+            continue;
+        }
+        if (!in_string && (*p == '"' || *p == '\'')) {
+            in_string  = TRUE;
+            quote_char = *p;
+        } else if (in_string && *p == quote_char) {
+            in_string = FALSE;
+        }
+    }
+
+    if (!in_string)
+        return INTERP_NONE;
+
+    /* Find the last '{' followed by identifier+'->' within the string */
+    last_open_brace = NULL;
+    for (p = line_prefix; *p != '\0'; p++) {
+        if (*p == '{')
+            last_open_brace = p;
+    }
+
+    if (last_open_brace == NULL)
+        return INTERP_NONE;
+
+    /* Check for "identifier->" after the brace */
+    arrow = strstr(last_open_brace + 1, "->");
+    if (arrow == NULL)
+        return INTERP_NONE;
+
+    /* Make sure there's no '}' between brace and arrow */
+    for (p = last_open_brace + 1; p < arrow; p++) {
+        if (*p == '}')
+            return INTERP_NONE;
+    }
+
+    /* Verify the text between '{' and '->' is an identifier */
+    {
+        const gchar *id_start = last_open_brace + 1;
+        const gchar *id_end   = arrow;
+
+        if (id_end <= id_start)
+            return INTERP_NONE;
+
+        /* Check all chars are valid identifier chars */
+        for (p = id_start; p < id_end; p++) {
+            if (!g_ascii_isalnum(*p) && *p != '_')
+                return INTERP_NONE;
+        }
+
+        *out_prefix = g_strndup(id_start, (gsize)(id_end - id_start));
+    }
+
+    if (g_strcmp0(*out_prefix, "event") == 0)
+        return INTERP_EVENT;
+    if (g_strcmp0(*out_prefix, "pipe") == 0)
+        return INTERP_PIPE;
+    if (g_strcmp0(*out_prefix, "match") == 0)
+        return INTERP_MATCH;
+
+    return INTERP_RESULT;
+}
+
+/*
+ * Parse "Event data (a{sv}):" section from module help text.
+ * Extracts field names like "container_id", "container_name", etc.
+ *
+ * Returns a GPtrArray of gchar* (field names). Caller must free with
+ * g_ptr_array_unref().
+ */
+static GPtrArray *
+parse_event_fields_from_help(const gchar *help_text)
+{
+    GPtrArray   *fields;
+    const gchar *section;
+    const gchar *p;
+    const gchar *line_end;
+
+    fields = g_ptr_array_new_with_free_func(g_free);
+
+    if (help_text == NULL)
+        return fields;
+
+    section = strstr(help_text, "Event data");
+    if (section == NULL)
+        return fields;
+
+    /* Skip to the next line after "Event data" */
+    p = strchr(section, '\n');
+    if (p == NULL)
+        return fields;
+    p++;
+
+    /* Parse lines that look like "    field_name (type), field_name (type), ..." */
+    while (*p != '\0') {
+        /* Stop at the next blank line or section header */
+        if (*p == '\n' || (*p != ' ' && *p != '\t'))
+            break;
+
+        line_end = strchr(p, '\n');
+        if (line_end == NULL)
+            line_end = p + strlen(p);
+
+        /* Extract field names: word followed by optional "(type)" */
+        {
+            const gchar *s = p;
+
+            while (s < line_end) {
+                const gchar *id_start;
+                const gchar *id_end;
+
+                /* Skip whitespace and commas */
+                while (s < line_end && (*s == ' ' || *s == '\t' || *s == ','))
+                    s++;
+
+                if (s >= line_end || *s == '\n')
+                    break;
+
+                /* Read identifier */
+                id_start = s;
+                while (s < line_end && (g_ascii_isalnum(*s) || *s == '_'))
+                    s++;
+                id_end = s;
+
+                if (id_end > id_start) {
+                    g_ptr_array_add(fields,
+                                    g_strndup(id_start,
+                                              (gsize)(id_end - id_start)));
+                }
+
+                /* Skip "(type)" if present */
+                while (s < line_end && *s == ' ')
+                    s++;
+                if (s < line_end && *s == '(') {
+                    while (s < line_end && *s != ')')
+                        s++;
+                    if (s < line_end)
+                        s++; /* skip ')' */
+                }
+            }
+        }
+
+        p = (line_end < p + strlen(p)) ? line_end + 1 : line_end;
+    }
+
+    return fields;
+}
+
+/*
+ * Parse handler return fields from module help text.
+ * Looks for patterns like "handler_name(args) description -> {field1, field2}"
+ *
+ * Returns a GPtrArray of gchar* (field names). Caller must free with
+ * g_ptr_array_unref().
+ */
+static GPtrArray *
+parse_handler_return_fields_from_help(const gchar *help_text,
+                                       const gchar *handler_name)
+{
+    GPtrArray   *fields;
+    const gchar *p;
+    gchar       *pattern;
+
+    fields = g_ptr_array_new_with_free_func(g_free);
+
+    if (help_text == NULL || handler_name == NULL)
+        return fields;
+
+    /* Find the handler line: "  handler_name(" */
+    pattern = g_strdup_printf("  %s(", handler_name);
+    p = strstr(help_text, pattern);
+    g_free(pattern);
+
+    if (p == NULL)
+        return fields;
+
+    /* Find "-> {" on this line */
+    {
+        const gchar *line_end;
+        const gchar *arrow;
+        const gchar *brace;
+        const gchar *close;
+        const gchar *s;
+
+        line_end = strchr(p, '\n');
+        if (line_end == NULL)
+            line_end = p + strlen(p);
+
+        arrow = strstr(p, "-> {");
+        if (arrow == NULL || arrow > line_end)
+            goto done;
+
+        brace = arrow + 3; /* skip "-> " */
+        close = strchr(brace, '}');
+        if (close == NULL || close > line_end)
+            goto done;
+
+        /* Parse comma-separated field names between { and } */
+        s = brace + 1;
+        while (s < close) {
+            const gchar *id_start;
+            const gchar *id_end;
+
+            while (s < close && (*s == ' ' || *s == ','))
+                s++;
+
+            if (s >= close)
+                break;
+
+            /* Skip "..." (ellipsis) */
+            if (*s == '.') {
+                while (s < close && *s == '.')
+                    s++;
+                continue;
+            }
+
+            id_start = s;
+            while (s < close && (g_ascii_isalnum(*s) || *s == '_'))
+                s++;
+            id_end = s;
+
+            if (id_end > id_start)
+                g_ptr_array_add(fields,
+                                g_strndup(id_start,
+                                          (gsize)(id_end - id_start)));
+        }
+    }
+
+done:
+    return fields;
+}
+
+/*
+ * Get event data fields for a module. Tries the vfunc first, then falls
+ * back to parsing the help text.
+ *
+ * Returns a GPtrArray of gchar* (field names). Caller owns the array.
+ */
+static GPtrArray *
+get_event_fields_for_module(PodModuleManager *mgr,
+                             const gchar      *module_name,
+                             const gchar      *event_name)
+{
+    PodModule   *mod;
+    GPtrArray   *fields;
+
+    if (mgr == NULL || module_name == NULL)
+        return g_ptr_array_new_with_free_func(g_free);
+
+    mod = pod_module_manager_get_module(mgr, module_name);
+    if (mod == NULL)
+        return g_ptr_array_new_with_free_func(g_free);
+
+    /* Try the introspection vfunc first */
+    if (POD_IS_EVENT_SOURCE(mod)) {
+        PodEventSource              *es;
+        const PodEventDataFieldInfo *info;
+        guint                        n_fields = 0;
+        guint                        i;
+
+        es   = POD_EVENT_SOURCE(mod);
+        info = pod_event_source_get_event_data_fields(es,
+                                                       event_name ? event_name : "",
+                                                       &n_fields);
+        if (info != NULL && n_fields > 0) {
+            fields = g_ptr_array_new_with_free_func(g_free);
+            for (i = 0; i < n_fields; i++)
+                g_ptr_array_add(fields, g_strdup(info[i].name));
+            return fields;
+        }
+    }
+
+    /* Fallback: parse help text */
+    {
+        const gchar *help;
+
+        help = pod_module_get_help(mod);
+        return parse_event_fields_from_help(help);
+    }
+}
+
+/*
+ * Get handler return fields for a module+handler. Tries the vfunc first,
+ * then falls back to parsing the help text.
+ *
+ * Returns a GPtrArray of gchar* (field names). Caller owns the array.
+ */
+static GPtrArray *
+get_handler_return_fields_for_module(PodModuleManager *mgr,
+                                      const gchar      *module_name,
+                                      const gchar      *handler_name)
+{
+    PodModule   *mod;
+    GPtrArray   *fields;
+
+    if (mgr == NULL || module_name == NULL || handler_name == NULL)
+        return g_ptr_array_new_with_free_func(g_free);
+
+    mod = pod_module_manager_get_module(mgr, module_name);
+    if (mod == NULL)
+        return g_ptr_array_new_with_free_func(g_free);
+
+    /* Try the introspection vfunc first */
+    if (POD_IS_EVENT_HANDLER(mod)) {
+        PodEventHandler             *eh;
+        const PodHandlerReturnInfo  *info;
+        guint                        n_fields = 0;
+        guint                        i;
+
+        eh   = POD_EVENT_HANDLER(mod);
+        info = pod_event_handler_get_handler_return_fields(eh,
+                                                            handler_name,
+                                                            &n_fields);
+        if (info != NULL && n_fields > 0) {
+            fields = g_ptr_array_new_with_free_func(g_free);
+            for (i = 0; i < n_fields; i++)
+                g_ptr_array_add(fields, g_strdup(info[i].name));
+            return fields;
+        }
+    }
+
+    /* Fallback: parse help text */
+    {
+        const gchar *help;
+
+        help = pod_module_get_help(mod);
+        return parse_handler_return_fields_from_help(help, handler_name);
+    }
+}
+
+/*
+ * From a binding line like:
+ *   c->on_start => print->string_line("Container: {event->
+ *
+ * Extract the source pod name ("c") and event name ("on_start").
+ * Both output pointers will be newly allocated or NULL. Caller must g_free.
+ */
+static void
+extract_binding_source(const gchar *line_prefix,
+                        gchar      **out_pod_name,
+                        gchar      **out_event_name)
+{
+    const gchar *arrow;
+    const gchar *bind;
+    const gchar *id_start;
+    const gchar *id_end;
+    const gchar *p;
+
+    *out_pod_name    = NULL;
+    *out_event_name  = NULL;
+
+    if (line_prefix == NULL)
+        return;
+
+    /* Find first "->" (event arrow, before "=>") */
+    bind  = strstr(line_prefix, "=>");
+    arrow = strstr(line_prefix, "->");
+
+    if (arrow == NULL)
+        return;
+
+    /* If bind exists and arrow is after it, find the first arrow before bind */
+    if (bind != NULL && arrow >= bind) {
+        /* Search for "->" only in the portion before "=>" */
+        gchar *before_bind;
+
+        before_bind = g_strndup(line_prefix, (gsize)(bind - line_prefix));
+        arrow = strstr(before_bind, "->");
+
+        if (arrow != NULL) {
+            gsize arrow_offset = (gsize)(arrow - before_bind);
+
+            g_free(before_bind);
+            arrow = line_prefix + arrow_offset;
+        } else {
+            g_free(before_bind);
+            return;
+        }
+    }
+
+    /* Extract pod name: identifier before the arrow */
+    id_end = arrow;
+    while (id_end > line_prefix && *(id_end - 1) == ' ')
+        id_end--;
+
+    id_start = id_end;
+    while (id_start > line_prefix &&
+           (g_ascii_isalnum(*(id_start - 1)) || *(id_start - 1) == '_'))
+        id_start--;
+
+    if (id_end > id_start)
+        *out_pod_name = g_strndup(id_start, (gsize)(id_end - id_start));
+
+    /* Extract event name: identifier after the arrow */
+    p = arrow + 2;
+    while (*p == ' ')
+        p++;
+
+    id_start = p;
+    while (g_ascii_isalnum(*p) || *p == '_')
+        p++;
+
+    if (p > id_start)
+        *out_event_name = g_strndup(id_start, (gsize)(p - id_start));
+}
+
+/*
+ * From a binding line with pipe stages, extract the module and handler
+ * of the previous pipe stage (the one whose output feeds into {pipe->}).
+ *
+ * For: c->on_start => container->start("x") | print->string_line("{pipe->
+ * The previous stage is container->start.
+ *
+ * Sets *out_module and *out_handler to newly-allocated strings or NULL.
+ */
+static void
+extract_previous_pipe_stage(const gchar *line_prefix,
+                             gchar      **out_module,
+                             gchar      **out_handler)
+{
+    const gchar *last_pipe;
+    const gchar *arrow;
+    const gchar *p;
+    const gchar *id_start;
+    const gchar *id_end;
+    gchar       *before_pipe;
+
+    *out_module  = NULL;
+    *out_handler = NULL;
+
+    if (line_prefix == NULL)
+        return;
+
+    /* Find the last '|' before cursor */
+    last_pipe = g_strrstr(line_prefix, "|");
+
+    if (last_pipe == NULL) {
+        /* No pipe: the handler after => is the source.
+         * Look for "=> module->handler(" */
+        const gchar *bind = strstr(line_prefix, "=>");
+
+        if (bind == NULL)
+            return;
+
+        before_pipe = g_strdup(bind + 2);
+    } else {
+        /* Get the stage before the last pipe */
+        before_pipe = g_strndup(line_prefix, (gsize)(last_pipe - line_prefix));
+    }
+
+    /* Find the last "->" in the before_pipe section (handler arrow) */
+    {
+        const gchar *bind;
+        const gchar *search_from;
+
+        bind = strstr(before_pipe, "=>");
+        search_from = (bind != NULL) ? bind + 2 : before_pipe;
+
+        /* Find the LAST "->" in this section */
+        arrow = NULL;
+        for (p = search_from; *p != '\0'; p++) {
+            if (p[0] == '-' && p[1] == '>')
+                arrow = p;
+        }
+    }
+
+    if (arrow == NULL) {
+        g_free(before_pipe);
+        return;
+    }
+
+    /* Module name: identifier before arrow */
+    id_end = arrow;
+    while (id_end > before_pipe && *(id_end - 1) == ' ')
+        id_end--;
+
+    id_start = id_end;
+    while (id_start > before_pipe &&
+           (g_ascii_isalnum(*(id_start - 1)) || *(id_start - 1) == '_'))
+        id_start--;
+
+    if (id_end > id_start)
+        *out_module = g_strndup(id_start, (gsize)(id_end - id_start));
+
+    /* Handler name: identifier after arrow, before '(' */
+    p = arrow + 2;
+    while (*p == ' ')
+        p++;
+
+    id_start = p;
+    while (g_ascii_isalnum(*p) || *p == '_')
+        p++;
+
+    if (p > id_start)
+        *out_handler = g_strndup(id_start, (gsize)(p - id_start));
+
+    g_free(before_pipe);
+}
+
+/*
+ * Look up a result variable's handler and module from the AST.
+ * Sets *out_module and *out_handler (newly allocated or NULL).
+ */
+static void
+resolve_result_handler(PodLspDocument *doc,
+                        PodModuleManager *mgr,
+                        const gchar    *result_name,
+                        gchar         **out_module,
+                        gchar         **out_handler)
+{
+    guint i;
+
+    *out_module  = NULL;
+    *out_handler = NULL;
+
+    if (doc == NULL || doc->program == NULL ||
+        doc->program->bindings == NULL || result_name == NULL)
+        return;
+
+    for (i = 0; i < doc->program->bindings->len; i++) {
+        PodDslBinding *b;
+
+        b = g_ptr_array_index(doc->program->bindings, i);
+        if (g_strcmp0(b->result_name, result_name) == 0) {
+            if (b->module_name != NULL)
+                *out_module = g_strdup(b->module_name);
+            if (b->handler_name != NULL)
+                *out_handler = g_strdup(b->handler_name);
+            return;
+        }
+    }
+}
+
+/*
+ * Add interpolation field completions to @arr.
+ * Returns TRUE if completions were added (and the caller should skip
+ * normal context-based completion).
+ */
+static gboolean
+add_interpolation_completions(JsonArray        *arr,
+                               PodLspDocument   *doc,
+                               PodModuleManager *mgr,
+                               const gchar      *line_prefix)
+{
+    InterpKind  kind;
+    gchar      *prefix = NULL;
+    GPtrArray  *fields = NULL;
+    guint       i;
+
+    kind = detect_interpolation(line_prefix, &prefix);
+
+    if (kind == INTERP_NONE) {
+        g_free(prefix);
+        return FALSE;
+    }
+
+    switch (kind) {
+    case INTERP_EVENT:
+        /* Get event data fields from the source module on this binding */
+        {
+            gchar *pod_name   = NULL;
+            gchar *event_name = NULL;
+            gchar *mod_name   = NULL;
+
+            extract_binding_source(line_prefix, &pod_name, &event_name);
+            mod_name = resolve_pod_module(doc, pod_name);
+            fields   = get_event_fields_for_module(mgr, mod_name, event_name);
+
+            g_free(pod_name);
+            g_free(event_name);
+            g_free(mod_name);
+        }
+        break;
+
+    case INTERP_PIPE:
+        /* Get return fields from the previous pipe stage */
+        {
+            gchar *mod_name     = NULL;
+            gchar *handler_name = NULL;
+
+            extract_previous_pipe_stage(line_prefix, &mod_name, &handler_name);
+            fields = get_handler_return_fields_for_module(mgr, mod_name,
+                                                           handler_name);
+
+            g_free(mod_name);
+            g_free(handler_name);
+        }
+        break;
+
+    case INTERP_MATCH:
+        /* Regex capture groups — offer numbered groups */
+        fields = g_ptr_array_new_with_free_func(g_free);
+        g_ptr_array_add(fields, g_strdup("0"));
+        g_ptr_array_add(fields, g_strdup("1"));
+        g_ptr_array_add(fields, g_strdup("2"));
+        g_ptr_array_add(fields, g_strdup("3"));
+        g_ptr_array_add(fields, g_strdup("4"));
+        g_ptr_array_add(fields, g_strdup("5"));
+        break;
+
+    case INTERP_RESULT:
+        /* Result variable — look up the handler that produced it */
+        {
+            gchar *mod_name     = NULL;
+            gchar *handler_name = NULL;
+
+            resolve_result_handler(doc, mgr, prefix, &mod_name, &handler_name);
+            fields = get_handler_return_fields_for_module(mgr, mod_name,
+                                                           handler_name);
+
+            g_free(mod_name);
+            g_free(handler_name);
+        }
+        break;
+
+    default:
+        break;
+    }
+
+    /* Build completion items from field names */
+    if (fields != NULL) {
+        for (i = 0; i < fields->len; i++) {
+            const gchar *name;
+            JsonObject  *item;
+            JsonNode    *node;
+            gchar       *detail;
+
+            name = g_ptr_array_index(fields, i);
+
+            switch (kind) {
+            case INTERP_EVENT:
+                detail = g_strdup("event data field");
+                break;
+            case INTERP_PIPE:
+                detail = g_strdup("pipe result field");
+                break;
+            case INTERP_MATCH:
+                detail = g_strdup("regex capture group");
+                break;
+            case INTERP_RESULT:
+                detail = g_strdup_printf("{%s->} result field", prefix);
+                break;
+            default:
+                detail = g_strdup("field");
+                break;
+            }
+
+            item = make_completion_item(name, COMPLETION_KIND_FIELD, detail);
+
+            /* Set insertText to just the field name (closing } added by user) */
+            json_object_set_string_member(item, "insertText", name);
+
+            node = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(node, item);
+            json_object_unref(item);
+            json_array_add_element(arr, node);
+
+            g_free(detail);
+        }
+
+        g_ptr_array_unref(fields);
+    }
+
+    g_free(prefix);
+    return (json_array_get_length(arr) > 0);
+}
+
+/* ------------------------------------------------------------------ */
 /* Context detection for completion                                    */
 /* ------------------------------------------------------------------ */
 
@@ -800,8 +1508,17 @@ pod_lsp_complete(PodLspDocument   *doc,
     if (doc == NULL || doc->text == NULL)
         return arr;
 
-    ctx         = detect_completion_context(doc->text, line, col);
     line_prefix = extract_line_prefix(doc->text, line, col);
+
+    /* Check for interpolation context FIRST — if inside a string with
+     * {event->, {pipe->, {match->, or {result->, provide field completions
+     * instead of the normal context-based completions. */
+    if (add_interpolation_completions(arr, doc, mgr, line_prefix)) {
+        g_free(line_prefix);
+        return arr;
+    }
+
+    ctx = detect_completion_context(doc->text, line, col);
 
     switch (ctx) {
     case CTX_AFTER_POD_KEYWORD:

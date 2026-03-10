@@ -1,0 +1,285 @@
+/*
+ * test-lsp-interpolation.c - Tests for LSP interpolation field completion
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#include <podomation.h>
+#include <json-glib/json-glib.h>
+
+/*
+ * We test the pod_lsp_complete() function with a document containing
+ * interpolation patterns like {event->, {pipe->, etc.
+ *
+ * Since the completion function needs a PodLspDocument and PodModuleManager,
+ * we test through the public API by constructing the right inputs.
+ *
+ * For unit testing the interpolation logic itself, we include the analysis
+ * source and test internal functions.
+ */
+
+/* Pull in the analysis source to test static helpers directly */
+#define POD_INSIDE 1
+#include "../lsp/pod-lsp-analysis.c"
+
+/* ------------------------------------------------------------------ */
+/* Test: detect_interpolation — event context                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_detect_interp_event(void)
+{
+	gchar     *prefix = NULL;
+	InterpKind kind;
+
+	kind = detect_interpolation(
+		"c->on_start => print->string_line(\"Started: {event->",
+		&prefix);
+
+	g_assert_cmpint(kind, ==, INTERP_EVENT);
+	g_assert_cmpstr(prefix, ==, "event");
+	g_free(prefix);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: detect_interpolation — pipe context                           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_detect_interp_pipe(void)
+{
+	gchar     *prefix = NULL;
+	InterpKind kind;
+
+	kind = detect_interpolation(
+		"c->on_start => container->start(\"x\") | print->string_line(\"{pipe->",
+		&prefix);
+
+	g_assert_cmpint(kind, ==, INTERP_PIPE);
+	g_assert_cmpstr(prefix, ==, "pipe");
+	g_free(prefix);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: detect_interpolation — match context                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_detect_interp_match(void)
+{
+	gchar     *prefix = NULL;
+	InterpKind kind;
+
+	kind = detect_interpolation(
+		"x->on_data => print->string_line(\"{match->",
+		&prefix);
+
+	g_assert_cmpint(kind, ==, INTERP_MATCH);
+	g_assert_cmpstr(prefix, ==, "match");
+	g_free(prefix);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: detect_interpolation — result variable context                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_detect_interp_result(void)
+{
+	gchar     *prefix = NULL;
+	InterpKind kind;
+
+	kind = detect_interpolation(
+		"x->on_data => print->string_line(\"{myresult->",
+		&prefix);
+
+	g_assert_cmpint(kind, ==, INTERP_RESULT);
+	g_assert_cmpstr(prefix, ==, "myresult");
+	g_free(prefix);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: detect_interpolation — not inside string                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_detect_interp_not_in_string(void)
+{
+	gchar     *prefix = NULL;
+	InterpKind kind;
+
+	/* No quotes — not inside a string */
+	kind = detect_interpolation(
+		"c->on_start => print->string_line({event->",
+		&prefix);
+
+	g_assert_cmpint(kind, ==, INTERP_NONE);
+	g_free(prefix);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: detect_interpolation — closed string                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_detect_interp_closed_string(void)
+{
+	gchar     *prefix = NULL;
+	InterpKind kind;
+
+	/* String is closed — cursor is outside */
+	kind = detect_interpolation(
+		"c->on_start => print->string_line(\"hello\") | foo->bar(\"{event->",
+		&prefix);
+
+	/* The second string is still open at the end, so this should work */
+	g_assert_cmpint(kind, ==, INTERP_EVENT);
+	g_free(prefix);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parse_event_fields_from_help                                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parse_event_fields_from_help(void)
+{
+	GPtrArray *fields;
+
+	const gchar *help =
+		"EVENTS (source)\n"
+		"  on_start          Container started\n"
+		"\n"
+		"  Event data (a{sv}):\n"
+		"    container_id (s), container_name (s), image (s),\n"
+		"    action (s), status (s), message (s)\n"
+		"\n"
+		"HANDLERS\n";
+
+	fields = parse_event_fields_from_help(help);
+
+	g_assert_nonnull(fields);
+	g_assert_cmpuint(fields->len, ==, 6);
+	g_assert_cmpstr(g_ptr_array_index(fields, 0), ==, "container_id");
+	g_assert_cmpstr(g_ptr_array_index(fields, 1), ==, "container_name");
+	g_assert_cmpstr(g_ptr_array_index(fields, 2), ==, "image");
+	g_assert_cmpstr(g_ptr_array_index(fields, 3), ==, "action");
+	g_assert_cmpstr(g_ptr_array_index(fields, 4), ==, "status");
+	g_assert_cmpstr(g_ptr_array_index(fields, 5), ==, "message");
+
+	g_ptr_array_unref(fields);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parse_handler_return_fields_from_help                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parse_handler_return_fields_from_help(void)
+{
+	GPtrArray *fields;
+
+	const gchar *help =
+		"HANDLERS\n"
+		"  start(target)        Start a container -> {container_id, started}\n"
+		"  inspect(target)      Inspect container -> {container_id, name, image, ...}\n"
+		"  logs(target)         Fetch container logs -> {stdout, stderr}\n";
+
+	fields = parse_handler_return_fields_from_help(help, "start");
+	g_assert_nonnull(fields);
+	g_assert_cmpuint(fields->len, ==, 2);
+	g_assert_cmpstr(g_ptr_array_index(fields, 0), ==, "container_id");
+	g_assert_cmpstr(g_ptr_array_index(fields, 1), ==, "started");
+	g_ptr_array_unref(fields);
+
+	fields = parse_handler_return_fields_from_help(help, "inspect");
+	g_assert_nonnull(fields);
+	g_assert_cmpuint(fields->len, ==, 3);
+	g_assert_cmpstr(g_ptr_array_index(fields, 0), ==, "container_id");
+	g_assert_cmpstr(g_ptr_array_index(fields, 1), ==, "name");
+	g_assert_cmpstr(g_ptr_array_index(fields, 2), ==, "image");
+	g_ptr_array_unref(fields);
+
+	fields = parse_handler_return_fields_from_help(help, "logs");
+	g_assert_nonnull(fields);
+	g_assert_cmpuint(fields->len, ==, 2);
+	g_assert_cmpstr(g_ptr_array_index(fields, 0), ==, "stdout");
+	g_assert_cmpstr(g_ptr_array_index(fields, 1), ==, "stderr");
+	g_ptr_array_unref(fields);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: extract_binding_source                                        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_extract_binding_source(void)
+{
+	gchar *pod_name   = NULL;
+	gchar *event_name = NULL;
+
+	extract_binding_source(
+		"c->on_start => print->string_line(\"hello {event->",
+		&pod_name, &event_name);
+
+	g_assert_cmpstr(pod_name, ==, "c");
+	g_assert_cmpstr(event_name, ==, "on_start");
+
+	g_free(pod_name);
+	g_free(event_name);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: extract_previous_pipe_stage                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_extract_previous_pipe_stage(void)
+{
+	gchar *mod_name     = NULL;
+	gchar *handler_name = NULL;
+
+	extract_previous_pipe_stage(
+		"c->on_start => container->start(\"x\") | print->string_line(\"{pipe->",
+		&mod_name, &handler_name);
+
+	g_assert_cmpstr(mod_name, ==, "container");
+	g_assert_cmpstr(handler_name, ==, "start");
+
+	g_free(mod_name);
+	g_free(handler_name);
+}
+
+/* ------------------------------------------------------------------ */
+/* main                                                                */
+/* ------------------------------------------------------------------ */
+
+int
+main(int argc, char *argv[])
+{
+	g_test_init(&argc, &argv, NULL);
+
+	g_test_add_func("/lsp/interpolation/detect-event",
+	                test_detect_interp_event);
+	g_test_add_func("/lsp/interpolation/detect-pipe",
+	                test_detect_interp_pipe);
+	g_test_add_func("/lsp/interpolation/detect-match",
+	                test_detect_interp_match);
+	g_test_add_func("/lsp/interpolation/detect-result",
+	                test_detect_interp_result);
+	g_test_add_func("/lsp/interpolation/detect-not-in-string",
+	                test_detect_interp_not_in_string);
+	g_test_add_func("/lsp/interpolation/detect-closed-string",
+	                test_detect_interp_closed_string);
+	g_test_add_func("/lsp/interpolation/parse-event-fields",
+	                test_parse_event_fields_from_help);
+	g_test_add_func("/lsp/interpolation/parse-handler-return-fields",
+	                test_parse_handler_return_fields_from_help);
+	g_test_add_func("/lsp/interpolation/extract-binding-source",
+	                test_extract_binding_source);
+	g_test_add_func("/lsp/interpolation/extract-previous-pipe-stage",
+	                test_extract_previous_pipe_stage);
+
+	return g_test_run();
+}

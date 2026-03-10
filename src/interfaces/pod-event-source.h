@@ -25,13 +25,29 @@ G_BEGIN_DECLS
 G_DECLARE_INTERFACE(PodEventSource, pod_event_source, POD, EVENT_SOURCE, GObject)
 
 /**
+ * PodEventDataFieldInfo:
+ * @name: field name (e.g. "container_id")
+ * @type_name: human-readable type (e.g. "string", "integer", "boolean")
+ * @description: short description of the field
+ *
+ * Describes a single data field carried in an event's GVariant payload.
+ * Returned by pod_event_source_get_event_data_fields().
+ */
+typedef struct {
+    const gchar *name;
+    const gchar *type_name;
+    const gchar *description;
+} PodEventDataFieldInfo;
+
+/**
  * PodEventSourceInterface:
  * @parent_iface: the parent interface
  * @start: begin producing events on the given #GMainContext
  * @stop: cease producing events
  * @get_event_kind: return the primary #PodEventKind this source emits
  * @get_supported_events: return a %NULL-terminated array of event names
- * @padding: reserved for ABI stability
+ * @get_event_data_fields: return field metadata for a given event name
+ * @padding: reserved for ABI stability (3 remaining)
  *
  * The interface vtable for #PodEventSource. Implementations provide
  * an event-producing backend (timer, cron, inotify, HTTP, etc.).
@@ -47,8 +63,13 @@ struct _PodEventSourceInterface
     PodEventKind        (*get_event_kind)       (PodEventSource  *self);
     const gchar *const *(*get_supported_events) (PodEventSource  *self);
 
-    /* ABI stability padding */
-    gpointer padding[4];
+    /* Event data introspection (consumes 1 of 4 original padding slots) */
+    const PodEventDataFieldInfo *(*get_event_data_fields) (PodEventSource *self,
+                                                           const gchar    *event_name,
+                                                           guint          *n_fields);
+
+    /* ABI stability padding (3 remaining) */
+    gpointer padding[3];
 };
 
 /**
@@ -95,6 +116,25 @@ PodEventKind         pod_event_source_get_event_kind     (PodEventSource  *self)
  * Returns: (transfer none): a %NULL-terminated array of event name strings
  */
 const gchar *const  *pod_event_source_get_supported_events (PodEventSource *self);
+
+/**
+ * pod_event_source_get_event_data_fields:
+ * @self: a #PodEventSource
+ * @event_name: the name of the event to query (e.g. "on_start")
+ * @n_fields: (out): return location for the number of fields
+ *
+ * Returns field metadata for the data payload of the given event,
+ * or %NULL if the source does not provide field introspection.
+ *
+ * The returned array is owned by the implementation and must not be
+ * freed.  It remains valid for the lifetime of @self.
+ *
+ * Returns: (transfer none) (nullable) (array length=n_fields): an array
+ *   of #PodEventDataFieldInfo, or %NULL
+ */
+const PodEventDataFieldInfo *pod_event_source_get_event_data_fields (PodEventSource *self,
+                                                                      const gchar    *event_name,
+                                                                      guint          *n_fields);
 
 /*
  * Signal: "event-fired"

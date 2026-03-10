@@ -23,6 +23,21 @@ G_BEGIN_DECLS
 G_DECLARE_INTERFACE(PodEventHandler, pod_event_handler, POD, EVENT_HANDLER, GObject)
 
 /**
+ * PodHandlerReturnInfo:
+ * @name: field name (e.g. "container_id")
+ * @type_name: human-readable type (e.g. "string", "integer", "boolean")
+ * @description: short description of the field
+ *
+ * Describes a single field in the GVariant result returned by a handler.
+ * Returned by pod_event_handler_get_handler_return_fields().
+ */
+typedef struct {
+    const gchar *name;
+    const gchar *type_name;
+    const gchar *description;
+} PodHandlerReturnInfo;
+
+/**
  * PodHandlerParamInfo:
  * @name: parameter name (e.g. "url")
  * @type_name: human-readable type (e.g. "string", "integer", "boolean")
@@ -79,13 +94,15 @@ struct _PodEventHandlerInterface
                                                   GVariant        **out_result,
                                                   GError          **error);
 
-    /* Parameter introspection (consumes 1 of 2 remaining padding slots) */
+    /* Parameter introspection (consumes 1 of 2 original padding slots) */
     const PodHandlerParamInfo *(*get_handler_params)(PodEventHandler *self,
                                                      const gchar     *handler_name,
                                                      guint           *n_params);
 
-    /* ABI stability padding (1 remaining) */
-    gpointer padding[1];
+    /* Return field introspection (consumes last padding slot) */
+    const PodHandlerReturnInfo *(*get_handler_return_fields)(PodEventHandler *self,
+                                                              const gchar     *handler_name,
+                                                              guint           *n_fields);
 };
 
 /**
@@ -191,5 +208,25 @@ gboolean             pod_event_handler_supports_async      (PodEventHandler *sel
 const PodHandlerParamInfo *pod_event_handler_get_handler_params (PodEventHandler *self,
                                                                   const gchar     *handler_name,
                                                                   guint           *n_params);
+
+/**
+ * pod_event_handler_get_handler_return_fields:
+ * @self: a #PodEventHandler
+ * @handler_name: the name of the handler function to query
+ * @n_fields: (out): return location for the number of fields
+ *
+ * Returns field metadata for the GVariant result returned by the given
+ * handler function, or %NULL if the handler does not provide return
+ * field introspection.
+ *
+ * The returned array is owned by the implementation and must not be
+ * freed.  It remains valid for the lifetime of @self.
+ *
+ * Returns: (transfer none) (nullable) (array length=n_fields): an array
+ *   of #PodHandlerReturnInfo, or %NULL
+ */
+const PodHandlerReturnInfo *pod_event_handler_get_handler_return_fields (PodEventHandler *self,
+                                                                          const gchar     *handler_name,
+                                                                          guint           *n_fields);
 
 G_END_DECLS
