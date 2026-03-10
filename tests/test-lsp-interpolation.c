@@ -252,6 +252,67 @@ test_extract_previous_pipe_stage(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: detect_interpolation — pipe with array index                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_detect_interp_pipe_array_index(void)
+{
+	gchar     *prefix = NULL;
+	InterpKind kind;
+
+	kind = detect_interpolation(
+		"c->on_start => container->start(\"x\") | print->string_line(\"{pipe[-1]->",
+		&prefix);
+
+	g_assert_cmpint(kind, ==, INTERP_PIPE);
+	g_assert_cmpstr(prefix, ==, "pipe");
+	g_free(prefix);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: detect_interpolation — match with array index                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_detect_interp_match_array_index(void)
+{
+	gchar     *prefix = NULL;
+	InterpKind kind;
+
+	kind = detect_interpolation(
+		"x->on_data => print->string_line(\"{match[-1]->",
+		&prefix);
+
+	g_assert_cmpint(kind, ==, INTERP_MATCH);
+	g_assert_cmpstr(prefix, ==, "match");
+	g_free(prefix);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: extract_previous_pipe_stage — arrow inside string args        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_extract_pipe_stage_arrow_in_string(void)
+{
+	gchar *mod_name     = NULL;
+	gchar *handler_name = NULL;
+
+	/* The {event->container_id} inside the string must not confuse
+	 * the pipe stage extraction */
+	extract_previous_pipe_stage(
+		"c->on_destroy => container->inspect(\"{event->container_id}\") | print->string_line(\"{pipe->",
+		&mod_name, &handler_name);
+
+	g_assert_cmpstr(mod_name, ==, "container");
+	g_assert_cmpstr(handler_name, ==, "inspect");
+
+	g_free(mod_name);
+	g_free(handler_name);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -280,6 +341,12 @@ main(int argc, char *argv[])
 	                test_extract_binding_source);
 	g_test_add_func("/lsp/interpolation/extract-previous-pipe-stage",
 	                test_extract_previous_pipe_stage);
+	g_test_add_func("/lsp/interpolation/detect-pipe-array-index",
+	                test_detect_interp_pipe_array_index);
+	g_test_add_func("/lsp/interpolation/detect-match-array-index",
+	                test_detect_interp_match_array_index);
+	g_test_add_func("/lsp/interpolation/extract-pipe-stage-arrow-in-string",
+	                test_extract_pipe_stage_arrow_in_string);
 
 	return g_test_run();
 }

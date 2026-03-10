@@ -707,21 +707,36 @@ detect_interpolation(const gchar *line_prefix, gchar **out_prefix)
             return INTERP_NONE;
     }
 
-    /* Verify the text between '{' and '->' is an identifier */
+    /* Verify the text between '{' and '->' is an identifier,
+     * optionally followed by an array index like [-1] */
     {
         const gchar *id_start = last_open_brace + 1;
         const gchar *id_end   = arrow;
+        const gchar *name_end;
 
         if (id_end <= id_start)
             return INTERP_NONE;
 
-        /* Check all chars are valid identifier chars */
-        for (p = id_start; p < id_end; p++) {
-            if (!g_ascii_isalnum(*p) && *p != '_')
+        /* Find where the identifier part ends (before optional [index]) */
+        name_end = id_start;
+        while (name_end < id_end && (g_ascii_isalnum(*name_end) || *name_end == '_'))
+            name_end++;
+
+        if (name_end == id_start)
+            return INTERP_NONE;
+
+        /* If there's more after the identifier, it must be [index] */
+        if (name_end < id_end) {
+            if (*name_end != '[')
+                return INTERP_NONE;
+
+            /* Find matching ']' */
+            const gchar *bracket_end = memchr(name_end, ']', (size_t)(id_end - name_end));
+            if (bracket_end == NULL || bracket_end + 1 != id_end)
                 return INTERP_NONE;
         }
 
-        *out_prefix = g_strndup(id_start, (gsize)(id_end - id_start));
+        *out_prefix = g_strndup(id_start, (gsize)(name_end - id_start));
     }
 
     if (g_strcmp0(*out_prefix, "event") == 0)
@@ -1121,19 +1136,34 @@ extract_previous_pipe_stage(const gchar *line_prefix,
         before_pipe = g_strndup(line_prefix, (gsize)(last_pipe - line_prefix));
     }
 
-    /* Find the last "->" in the before_pipe section (handler arrow) */
+    /* Find the last "->" in the before_pipe section (handler arrow),
+     * skipping any "->" that appear inside string literals */
     {
         const gchar *bind;
         const gchar *search_from;
+        gboolean     in_str;
+        gchar        qch;
 
         bind = strstr(before_pipe, "=>");
         search_from = (bind != NULL) ? bind + 2 : before_pipe;
 
-        /* Find the LAST "->" in this section */
-        arrow = NULL;
+        /* Find the LAST "->" outside of string literals */
+        arrow  = NULL;
+        in_str = FALSE;
+        qch    = 0;
         for (p = search_from; *p != '\0'; p++) {
-            if (p[0] == '-' && p[1] == '>')
+            if (*p == '\\' && *(p + 1) != '\0') {
+                p++; /* skip escaped char */
+                continue;
+            }
+            if (!in_str && (*p == '"' || *p == '\'')) {
+                in_str = TRUE;
+                qch    = *p;
+            } else if (in_str && *p == qch) {
+                in_str = FALSE;
+            } else if (!in_str && p[0] == '-' && p[1] == '>') {
                 arrow = p;
+            }
         }
     }
 
