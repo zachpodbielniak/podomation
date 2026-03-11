@@ -196,6 +196,10 @@ pod_ai_claude_code_module_get_help(PodModule *module)
         "    skip_permissions: true        # Skip tool permission prompts\n"
         "    working_directory: \"\"         # Working directory for the agent\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([session_id])     Create a Claude Code AI agent instance\n"
+        "    session_id (string, optional): Resume a previous session by UUID\n"
+        "\n"
         "EVENTS (source, inherited from PodAiModule)\n"
         "  on_response       Agent response completed\n"
         "    Data: text (string), model (string), stop_reason (string),\n"
@@ -241,6 +245,25 @@ pod_ai_claude_code_module_get_help(PodModule *module)
         "    ai_claude_code->new(\"session-abc123\")\n"
         "  - skip_permissions bypasses tool approval prompts.\n"
         "  - cost_usd is included in on_response data when available.\n";
+}
+
+/* --- Constructor parameter introspection --- */
+
+static const PodConstructorParamInfo claude_code_constructor_params[] = {
+    {
+        "session_id",
+        "string",
+        "Resume a previous session by UUID. Starts a fresh session if omitted.",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_ai_claude_code_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(claude_code_constructor_params);
+    return claude_code_constructor_params;
 }
 
 /* --- PodModule::create_instance --- */
@@ -320,7 +343,8 @@ pod_ai_claude_code_module_class_init(PodAiClaudeCodeModuleClass *klass)
     module_class->get_description    = pod_ai_claude_code_module_get_description;
     module_class->get_config_example = pod_ai_claude_code_module_get_config_example;
     module_class->get_help           = pod_ai_claude_code_module_get_help;
-    module_class->create_instance    = pod_ai_claude_code_module_create_instance;
+    module_class->create_instance         = pod_ai_claude_code_module_create_instance;
+    module_class->get_constructor_params  = pod_ai_claude_code_module_get_constructor_params;
 
     ai_class->create_provider = pod_ai_claude_code_module_create_provider;
     ai_class->build_result    = pod_ai_claude_code_module_build_result;

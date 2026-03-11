@@ -909,6 +909,11 @@ pod_sqlite_module_get_help(PodModule *module)
         "    busy_timeout_ms: 5000        # Busy timeout in milliseconds\n"
         "    foreign_keys: true           # Enable foreign key constraints\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([db_path])        Create a SQLite database instance\n"
+        "    db_path (string, optional): Path to SQLite database file.\n"
+        "      Default: uses module-level db_path config.\n"
+        "\n"
         "EVENTS (source, inherited from PodDbModule)\n"
         "  on_change          Row changed via SQLite update hook\n"
         "    Data: table (string), operation (string — INSERT/UPDATE/DELETE),\n"
@@ -979,6 +984,25 @@ pod_sqlite_module_get_help(PodModule *module)
         "  - subscribe/unsubscribe control which tables emit on_change.\n";
 }
 
+/* --- Constructor parameter introspection --- */
+
+static const PodConstructorParamInfo sqlite_constructor_params[] = {
+    {
+        "db_path",
+        "string",
+        "Path to SQLite database file. Default: module-level db_path config.",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_sqlite_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(sqlite_constructor_params);
+    return sqlite_constructor_params;
+}
+
 /* --- PodModule::create_instance --- */
 
 static PodModule *
@@ -1047,7 +1071,8 @@ pod_sqlite_module_class_init(PodSqliteModuleClass *klass)
     module_class->get_description    = pod_sqlite_module_get_description;
     module_class->get_config_example = pod_sqlite_module_get_config_example;
     module_class->get_help           = pod_sqlite_module_get_help;
-    module_class->create_instance    = pod_sqlite_module_create_instance;
+    module_class->create_instance         = pod_sqlite_module_create_instance;
+    module_class->get_constructor_params  = pod_sqlite_module_get_constructor_params;
 
     db_class->db_open        = pod_sqlite_module_db_open;
     db_class->db_close       = pod_sqlite_module_db_close;

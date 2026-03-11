@@ -1095,6 +1095,12 @@ pod_postgres_module_get_help(PodModule *module)
         "    sslmode: \"prefer\"\n"
         "    listen_channels: \"\"     # Comma-separated LISTEN channels\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([connection_string])   Create a PostgreSQL database instance\n"
+        "    connection_string (string, optional): Full libpq connection string override\n"
+        "      Example: \"host=localhost port=5432 dbname=mydb user=admin\"\n"
+        "      Default: uses module-level config fields (host, port, dbname, etc.)\n"
+        "\n"
         "EVENTS (source, inherited from PodDbModule)\n"
         "  on_change          Notification received via LISTEN/NOTIFY\n"
         "    Data: channel (string), payload (string), pid (int)\n"
@@ -1172,6 +1178,25 @@ pod_postgres_module_get_help(PodModule *module)
         "    db_postgres->new(\"host=db dbname=myapp\")\n"
         "  - LISTEN/NOTIFY provides real-time change notifications.\n"
         "  - Prepared statements persist for the connection lifetime.\n";
+}
+
+/* --- Constructor parameter introspection --- */
+
+static const PodConstructorParamInfo postgres_constructor_params[] = {
+    {
+        "connection_string",
+        "string",
+        "Full libpq connection string override. Default: module-level config.",
+        FALSE  /* optional */
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_postgres_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(postgres_constructor_params);
+    return postgres_constructor_params;
 }
 
 /* --- PodModule::create_instance --- */
@@ -1255,7 +1280,8 @@ pod_postgres_module_class_init(PodPostgresModuleClass *klass)
     module_class->get_description    = pod_postgres_module_get_description;
     module_class->get_config_example = pod_postgres_module_get_config_example;
     module_class->get_help           = pod_postgres_module_get_help;
-    module_class->create_instance    = pod_postgres_module_create_instance;
+    module_class->create_instance         = pod_postgres_module_create_instance;
+    module_class->get_constructor_params  = pod_postgres_module_get_constructor_params;
 
     db_class->db_open        = pod_postgres_module_db_open;
     db_class->db_close       = pod_postgres_module_db_close;
