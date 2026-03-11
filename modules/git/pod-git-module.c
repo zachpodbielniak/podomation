@@ -60,9 +60,11 @@ struct _PodGitModule
     gboolean     watch_index;
 
     /* Runtime state */
-    GFileMonitor *head_monitor;    /* watches .git/HEAD */
-    GFileMonitor *refs_monitor;    /* watches .git/refs/ */
-    GFileMonitor *index_monitor;   /* watches .git/index */
+    GFileMonitor *head_monitor;         /* watches .git/HEAD */
+    GFileMonitor *refs_monitor;         /* watches .git/refs/ */
+    GFileMonitor *index_monitor;        /* watches .git/index */
+    GFileMonitor *packed_refs_monitor;  /* watches .git/packed-refs */
+    GFileMonitor *reftable_monitor;     /* watches .git/reftable/ (reftable backend) */
     guint         debounce_timer;  /* coalesce rapid changes */
     gchar        *last_head;       /* last known HEAD ref */
     gchar        *last_commit;     /* last known commit hash */
@@ -571,6 +573,47 @@ on_index_changed(GFileMonitor      *monitor,
     }
 }
 
+static void
+on_packed_refs_changed(GFileMonitor      *monitor,
+                       GFile             *file,
+                       GFile             *other_file,
+                       GFileMonitorEvent  event_type,
+                       gpointer           user_data)
+{
+    PodGitModule *self = POD_GIT_MODULE(user_data);
+
+    (void)monitor;
+    (void)file;
+    (void)other_file;
+
+    if (event_type == G_FILE_MONITOR_EVENT_CHANGED ||
+        event_type == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT)
+    {
+        schedule_debounce(self, CHANGE_HEAD);
+    }
+}
+
+static void
+on_reftable_changed(GFileMonitor      *monitor,
+                    GFile             *file,
+                    GFile             *other_file,
+                    GFileMonitorEvent  event_type,
+                    gpointer           user_data)
+{
+    PodGitModule *self = POD_GIT_MODULE(user_data);
+
+    (void)monitor;
+    (void)file;
+    (void)other_file;
+
+    if (event_type == G_FILE_MONITOR_EVENT_CHANGED ||
+        event_type == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT ||
+        event_type == G_FILE_MONITOR_EVENT_CREATED)
+    {
+        schedule_debounce(self, CHANGE_HEAD);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* PodEventSource interface                                           */
 /* ------------------------------------------------------------------ */
@@ -684,6 +727,48 @@ pod_git_module_start(PodEventSource  *source,
         }
     }
 
+    /* Monitor .git/packed-refs (used when refs are packed, e.g. after gc) */
+    {
+        GFile *packed_refs_file;
+
+        path = g_build_filename(git_dir, "packed-refs", NULL);
+        packed_refs_file = g_file_new_for_path(path);
+        g_free(path);
+
+        self->packed_refs_monitor = g_file_monitor_file(packed_refs_file,
+                                                         G_FILE_MONITOR_NONE,
+                                                         NULL, NULL);
+        g_object_unref(packed_refs_file);
+
+        if (self->packed_refs_monitor != NULL)
+        {
+            g_signal_connect(self->packed_refs_monitor, "changed",
+                             G_CALLBACK(on_packed_refs_changed), self);
+        }
+    }
+
+    /* Monitor .git/reftable/ (reftable ref backend, git >= 2.41) */
+    {
+        GFile *reftable_dir;
+
+        path = g_build_filename(git_dir, "reftable", NULL);
+        reftable_dir = g_file_new_for_path(path);
+        g_free(path);
+
+        if (g_file_query_exists(reftable_dir, NULL))
+        {
+            self->reftable_monitor = g_file_monitor_directory(reftable_dir,
+                                                               G_FILE_MONITOR_NONE,
+                                                               NULL, NULL);
+            if (self->reftable_monitor != NULL)
+            {
+                g_signal_connect(self->reftable_monitor, "changed",
+                                 G_CALLBACK(on_reftable_changed), self);
+            }
+        }
+        g_object_unref(reftable_dir);
+    }
+
     g_free(git_dir);
     self->started = TRUE;
 
@@ -720,6 +805,18 @@ pod_git_module_stop(PodEventSource *source)
     {
         g_file_monitor_cancel(self->index_monitor);
         g_clear_object(&self->index_monitor);
+    }
+
+    if (self->packed_refs_monitor != NULL)
+    {
+        g_file_monitor_cancel(self->packed_refs_monitor);
+        g_clear_object(&self->packed_refs_monitor);
+    }
+
+    if (self->reftable_monitor != NULL)
+    {
+        g_file_monitor_cancel(self->reftable_monitor);
+        g_clear_object(&self->reftable_monitor);
     }
 
     self->pending_changes = 0;
