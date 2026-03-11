@@ -4017,6 +4017,35 @@ pod_engine_parse_dsl(PodEngine   *self,
                 ctor_args = mapped_args;
             }
 
+            /* Interpolate constructor args (resolves ${ENV_VAR}, etc.) */
+            if (ctor_args != NULL && ctor_args->len > 0)
+            {
+                GPtrArray *interp_args;
+                guint      ai;
+
+                interp_args =
+                    g_ptr_array_new_with_free_func(g_free);
+                for (ai = 0; ai < ctor_args->len; ai++)
+                {
+                    const gchar *raw;
+                    gchar       *expanded;
+
+                    raw = (const gchar *)g_ptr_array_index(
+                                             ctor_args, ai);
+                    expanded = pod_interpolate_string(raw, NULL);
+                    g_ptr_array_add(interp_args,
+                                    expanded != NULL
+                                        ? expanded
+                                        : g_strdup(raw));
+                }
+
+                if (mapped_args != NULL)
+                    g_ptr_array_unref(mapped_args);
+
+                mapped_args = interp_args;
+                ctor_args   = interp_args;
+            }
+
             instance = pod_module_create_instance(
                 source_module,
                 pod_pod_get_constructor_name(pod),

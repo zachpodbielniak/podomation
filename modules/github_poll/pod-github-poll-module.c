@@ -123,9 +123,12 @@ static const PodEventDataFieldInfo on_release_fields[] = {
 /* ------------------------------------------------------------------ */
 
 static const PodConstructorParamInfo github_poll_constructor_params[] = {
-    { "access_token", "string", "GitHub personal access token (ghp_...)",       TRUE  },
-    { "scope",        "string", "Repository (owner/repo) or organisation name", TRUE  },
-    { "scope_type",   "string", "\"repo\" (default) or \"org\"",                FALSE },
+    { "access_token",  "string",  "GitHub personal access token (ghp_...)",       TRUE  },
+    { "scope",         "string",  "Repository (owner/repo) or organisation name", TRUE  },
+    { "scope_type",    "string",  "\"repo\" (default) or \"org\"",                FALSE },
+    { "api_url",       "string",  "GitHub API base URL (default: https://api.github.com)", FALSE },
+    { "poll_interval", "integer", "Polling interval in seconds (default: 60)",    FALSE },
+    { "branch_filter", "string",  "Only monitor commits on this branch",          FALSE },
 };
 
 /* ------------------------------------------------------------------ */
@@ -897,9 +900,13 @@ pod_github_poll_module_create_instance(PodModule   *self,
                                        const gchar *constructor_name,
                                        GPtrArray   *constructor_args)
 {
-    const gchar *access_token = NULL;
-    const gchar *scope        = NULL;
-    const gchar *scope_type   = NULL;
+    PodGithubPollModule *instance;
+    const gchar         *access_token  = NULL;
+    const gchar         *scope         = NULL;
+    const gchar         *scope_type    = NULL;
+    const gchar         *api_url       = NULL;
+    const gchar         *poll_str      = NULL;
+    const gchar         *branch_filter = NULL;
 
     (void)self;
     (void)constructor_name;
@@ -912,9 +919,25 @@ pod_github_poll_module_create_instance(PodModule   *self,
             scope = g_ptr_array_index(constructor_args, 1);
         if (constructor_args->len > 2)
             scope_type = g_ptr_array_index(constructor_args, 2);
+        if (constructor_args->len > 3)
+            api_url = g_ptr_array_index(constructor_args, 3);
+        if (constructor_args->len > 4)
+            poll_str = g_ptr_array_index(constructor_args, 4);
+        if (constructor_args->len > 5)
+            branch_filter = g_ptr_array_index(constructor_args, 5);
     }
 
-    return POD_MODULE(pod_github_poll_module_new(access_token, scope, scope_type));
+    instance = pod_github_poll_module_new(access_token, scope, scope_type);
+
+    if (api_url != NULL && api_url[0] != '\0')
+        g_object_set(instance, "api-url", api_url, NULL);
+    if (poll_str != NULL && poll_str[0] != '\0')
+        g_object_set(instance, "poll-interval",
+                     (guint)g_ascii_strtoull(poll_str, NULL, 10), NULL);
+    if (branch_filter != NULL && branch_filter[0] != '\0')
+        g_object_set(instance, "branch-filter", branch_filter, NULL);
+
+    return POD_MODULE(instance);
 }
 
 static const PodConstructorParamInfo *
