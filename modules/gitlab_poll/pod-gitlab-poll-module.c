@@ -215,6 +215,7 @@ process_commits(PodGitlabPollModule *self,
 {
     guint        n          = json_array_get_length(array);
     const gchar *new_cursor = NULL;
+    const gchar *cursor     = get_cursor(self, project, "commits");
     guint        i;
 
     for (i = 0; i < n; i++)
@@ -236,10 +237,15 @@ process_commits(PodGitlabPollModule *self,
         author_email = json_object_get_string_member_with_default(item, "author_email",   "");
         date         = json_object_get_string_member_with_default(item, "authored_date",  "");
 
-        if (i == 0)
-            new_cursor = sha;
+        /* Store authored_date as cursor (since= API param needs ISO 8601) */
+        if (i == 0 && date[0] != '\0')
+            new_cursor = date;
 
         if (!self->initialized)
+            continue;
+
+        /* Skip commits at or before cursor date */
+        if (cursor != NULL && g_strcmp0(date, cursor) <= 0)
             continue;
 
         branch = (self->branch_filter != NULL && self->branch_filter[0] != '\0')
