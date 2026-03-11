@@ -623,9 +623,28 @@ parse_constructor_params_from_help(const gchar *help_text)
     return params;
 }
 
+/* Forward declarations — defined after config helpers below */
+static PodHandlerParamInfo *build_config_params(PodModule *mod,
+                                                 guint     *out_count);
+static void free_config_params(PodHandlerParamInfo *params, guint count);
+
+/*
+ * Free a PodHandlerParamInfo entry that has a heap-allocated name.
+ * Used as a GPtrArray free_func for entries derived from GObject properties.
+ */
+static void
+free_gobject_param_entry(gpointer data)
+{
+    PodHandlerParamInfo *p = (PodHandlerParamInfo *)data;
+
+    g_free((gchar *)p->name);
+    g_free(p);
+}
+
 /*
  * Get constructor parameter info for @module_name.
- * Tries the vfunc first; falls back to help-text parsing.
+ * Tries the vfunc first; falls back to help-text parsing;
+ * last resort: derives from GObject properties.
  *
  * Returns a GPtrArray of PodHandlerParamInfo (same field layout as
  * PodConstructorParamInfo). Caller must unref.
@@ -664,9 +683,48 @@ get_constructor_params_for_module(PodModuleManager *mgr,
 
     /* Fallback: parse CONSTRUCTOR section from help text */
     {
-        const gchar *help = pod_module_get_help(mod);
-        return parse_constructor_params_from_help(help);
+        const gchar *help;
+        GPtrArray   *parsed;
+
+        help   = pod_module_get_help(mod);
+        parsed = parse_constructor_params_from_help(help);
+        if (parsed != NULL && parsed->len > 0)
+            return parsed;
+        if (parsed != NULL)
+            g_ptr_array_unref(parsed);
     }
+
+    /* Last resort: derive from GObject properties.
+     * This lets modules without explicit constructor param metadata
+     * still show their configurable properties for ->new() completions. */
+    {
+        PodHandlerParamInfo *cfg_params;
+        guint                n_cfg;
+        GPtrArray           *result;
+
+        cfg_params = build_config_params(mod, &n_cfg);
+        if (cfg_params != NULL && n_cfg > 0) {
+            guint k;
+
+            result = g_ptr_array_new_with_free_func(free_gobject_param_entry);
+            for (k = 0; k < n_cfg; k++) {
+                PodHandlerParamInfo *copy;
+
+                copy = g_new0(PodHandlerParamInfo, 1);
+                copy->name        = g_strdup(cfg_params[k].name);
+                copy->type_name   = cfg_params[k].type_name;
+                copy->description = cfg_params[k].description;
+                copy->required    = FALSE;
+                g_ptr_array_add(result, copy);
+            }
+            free_config_params(cfg_params, n_cfg);
+            return result;
+        }
+        if (cfg_params != NULL)
+            free_config_params(cfg_params, n_cfg);
+    }
+
+    return g_ptr_array_new();
 }
 
 /*
