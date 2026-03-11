@@ -209,6 +209,144 @@ req_ctx_free(ReqCtx *ctx)
     g_slice_free(ReqCtx, ctx);
 }
 
+/* Forward declarations for functions used in commit refs lookup */
+static SoupMessage *make_authed_request(PodGitlabPollModule *self,
+                                        const gchar         *url);
+static gchar       *encode_project_path(const gchar *path);
+
+/* ------------------------------------------------------------------ */
+/* Commit refs lookup (secondary request per new commit)               */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+    PodGitlabPollModule *module;
+    gchar               *project;
+    gchar               *sha;
+    gchar               *message;
+    gchar               *author_name;
+    gchar               *author_email;
+    gchar               *date;
+    gchar               *fallback_branch; /* branch_filter or default_branch */
+} CommitRefCtx;
+
+static void
+commit_ref_ctx_free(CommitRefCtx *ctx)
+{
+    g_object_unref(ctx->module);
+    g_free(ctx->project);
+    g_free(ctx->sha);
+    g_free(ctx->message);
+    g_free(ctx->author_name);
+    g_free(ctx->author_email);
+    g_free(ctx->date);
+    g_free(ctx->fallback_branch);
+    g_slice_free(CommitRefCtx, ctx);
+}
+
+static void
+emit_push_event(PodGitlabPollModule *self,
+                const gchar         *project,
+                const gchar         *branch,
+                const gchar         *sha,
+                const gchar         *message,
+                const gchar         *author_name,
+                const gchar         *author_email,
+                const gchar         *date)
+{
+    GVariantBuilder b;
+    GVariant       *ev;
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "project",        g_variant_new_string(project));
+    g_variant_builder_add(&b, "{sv}", "branch",         g_variant_new_string(branch));
+    g_variant_builder_add(&b, "{sv}", "commit_sha",     g_variant_new_string(sha));
+    g_variant_builder_add(&b, "{sv}", "commit_message", g_variant_new_string(message));
+    g_variant_builder_add(&b, "{sv}", "author_name",    g_variant_new_string(author_name));
+    g_variant_builder_add(&b, "{sv}", "author_email",   g_variant_new_string(author_email));
+    g_variant_builder_add(&b, "{sv}", "pushed_at",      g_variant_new_string(date));
+    ev = g_variant_ref_sink(g_variant_builder_end(&b));
+    g_signal_emit_by_name(self, "event-fired", "on_push", ev);
+    g_variant_unref(ev);
+}
+
+static void
+on_commit_refs_response(GObject      *source,
+                        GAsyncResult *result,
+                        gpointer      user_data)
+{
+    CommitRefCtx        *ctx   = (CommitRefCtx *)user_data;
+    PodGitlabPollModule *self  = ctx->module;
+    GBytes              *bytes;
+    GError              *error = NULL;
+    const gchar         *data;
+    gsize                data_len;
+    const gchar         *branch = ctx->fallback_branch;
+
+    bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &error);
+
+    if (bytes == NULL || error != NULL)
+    {
+        /* Refs lookup failed; emit with fallback branch */
+        if (error != NULL)
+            g_error_free(error);
+        emit_push_event(self, ctx->project, branch,
+                        ctx->sha, ctx->message,
+                        ctx->author_name, ctx->author_email, ctx->date);
+        commit_ref_ctx_free(ctx);
+        return;
+    }
+
+    data = g_bytes_get_data(bytes, &data_len);
+
+    if (data != NULL && data_len > 0 && data[0] == '[')
+    {
+        JsonParser *parser    = json_parser_new();
+        GError     *parse_err = NULL;
+
+        if (json_parser_load_from_data(parser, data, (gssize)data_len, &parse_err))
+        {
+            JsonNode *root = json_parser_get_root(parser);
+
+            if (root != NULL && JSON_NODE_TYPE(root) == JSON_NODE_ARRAY)
+            {
+                JsonArray *arr = json_node_get_array(root);
+                guint      len = json_array_get_length(arr);
+
+                if (len > 0)
+                {
+                    /* Use first branch ref returned */
+                    JsonObject  *ref_obj = json_array_get_object_element(arr, 0);
+                    const gchar *name    = json_object_get_string_member_with_default(
+                                               ref_obj, "name", "");
+                    if (name[0] != '\0')
+                        branch = name;
+                }
+            }
+        }
+        else
+        {
+            if (parse_err != NULL)
+                g_error_free(parse_err);
+        }
+
+        /* Emit before freeing parser (branch may point into parsed data) */
+        emit_push_event(self, ctx->project, branch,
+                        ctx->sha, ctx->message,
+                        ctx->author_name, ctx->author_email, ctx->date);
+        g_object_unref(parser);
+    }
+    else
+    {
+        emit_push_event(self, ctx->project, branch,
+                        ctx->sha, ctx->message,
+                        ctx->author_name, ctx->author_email, ctx->date);
+    }
+
+    g_bytes_unref(bytes);
+    commit_ref_ctx_free(ctx);
+}
+
 /* ------------------------------------------------------------------ */
 /* JSON processing per event type                                      */
 /* ------------------------------------------------------------------ */
@@ -231,9 +369,12 @@ process_commits(PodGitlabPollModule *self,
         const gchar     *author_name;
         const gchar     *author_email;
         const gchar     *date;
-        const gchar     *branch;
-        GVariantBuilder  b;
-        GVariant        *ev;
+        const gchar     *fallback;
+        CommitRefCtx    *ref_ctx;
+        gchar           *enc;
+        gchar           *url;
+        const gchar     *base_url;
+        SoupMessage     *msg;
 
         item         = json_array_get_object_element(array, i);
         sha          = json_object_get_string_member_with_default(item, "id",             "");
@@ -253,26 +394,52 @@ process_commits(PodGitlabPollModule *self,
         if (cursor != NULL && g_strcmp0(date, cursor) <= 0)
             continue;
 
+        /* Determine fallback branch in case refs lookup fails */
         if (self->branch_filter != NULL && self->branch_filter[0] != '\0')
-            branch = self->branch_filter;
+            fallback = self->branch_filter;
         else
         {
-            branch = g_hash_table_lookup(self->default_branches, project);
-            if (branch == NULL)
-                branch = "";
+            fallback = g_hash_table_lookup(self->default_branches, project);
+            if (fallback == NULL)
+                fallback = "";
         }
 
-        g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&b, "{sv}", "project",        g_variant_new_string(project));
-        g_variant_builder_add(&b, "{sv}", "branch",         g_variant_new_string(branch));
-        g_variant_builder_add(&b, "{sv}", "commit_sha",     g_variant_new_string(sha));
-        g_variant_builder_add(&b, "{sv}", "commit_message", g_variant_new_string(message));
-        g_variant_builder_add(&b, "{sv}", "author_name",    g_variant_new_string(author_name));
-        g_variant_builder_add(&b, "{sv}", "author_email",   g_variant_new_string(author_email));
-        g_variant_builder_add(&b, "{sv}", "pushed_at",      g_variant_new_string(date));
-        ev = g_variant_ref_sink(g_variant_builder_end(&b));
-        g_signal_emit_by_name(self, "event-fired", "on_push", ev);
-        g_variant_unref(ev);
+        /* Fire async request to look up which branch(es) contain this commit */
+        base_url = self->api_url ? self->api_url : "https://gitlab.com";
+        enc      = encode_project_path(project);
+        url      = g_strdup_printf(
+            "%s/api/v4/projects/%s/repository/commits/%s/refs?type=branch",
+            base_url, enc, sha);
+        g_free(enc);
+
+        msg = make_authed_request(self, url);
+        g_free(url);
+
+        if (msg != NULL)
+        {
+            ref_ctx = g_slice_new0(CommitRefCtx);
+            ref_ctx->module          = g_object_ref(self);
+            ref_ctx->project         = g_strdup(project);
+            ref_ctx->sha             = g_strdup(sha);
+            ref_ctx->message         = g_strdup(message);
+            ref_ctx->author_name     = g_strdup(author_name);
+            ref_ctx->author_email    = g_strdup(author_email);
+            ref_ctx->date            = g_strdup(date);
+            ref_ctx->fallback_branch = g_strdup(fallback);
+
+            soup_session_send_and_read_async(self->session, msg,
+                                             G_PRIORITY_DEFAULT,
+                                             NULL,
+                                             on_commit_refs_response,
+                                             ref_ctx);
+            g_object_unref(msg);
+        }
+        else
+        {
+            /* Can't make request; emit with fallback */
+            emit_push_event(self, project, fallback,
+                            sha, message, author_name, author_email, date);
+        }
     }
 
     if (new_cursor != NULL && new_cursor[0] != '\0')
