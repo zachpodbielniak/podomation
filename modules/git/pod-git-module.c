@@ -62,6 +62,8 @@ struct _PodGitModule
     /* Runtime state */
     GFileMonitor *head_monitor;         /* watches .git/HEAD */
     GFileMonitor *refs_monitor;         /* watches .git/refs/ */
+    GFileMonitor *heads_monitor;        /* watches .git/refs/heads/ */
+    GFileMonitor *tags_monitor;         /* watches .git/refs/tags/ */
     GFileMonitor *index_monitor;        /* watches .git/index */
     GFileMonitor *packed_refs_monitor;  /* watches .git/packed-refs */
     GFileMonitor *reftable_monitor;     /* watches .git/reftable/ (reftable backend) */
@@ -573,6 +575,36 @@ on_index_changed(GFileMonitor      *monitor,
     }
 }
 
+/*
+ * on_heads_changed:
+ *
+ * Monitors .git/refs/heads/ directly. The refs/ monitor only sees its own
+ * direct children via inotify; files inside refs/heads/ (branch tip refs
+ * updated on every commit) are grandchildren and invisible to it.
+ */
+static void
+on_heads_changed(GFileMonitor      *monitor,
+                 GFile             *file,
+                 GFile             *other_file,
+                 GFileMonitorEvent  event_type,
+                 gpointer           user_data)
+{
+    PodGitModule *self = POD_GIT_MODULE(user_data);
+
+    (void)monitor;
+    (void)other_file;
+
+    if (event_type == G_FILE_MONITOR_EVENT_CHANGED ||
+        event_type == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT ||
+        event_type == G_FILE_MONITOR_EVENT_CREATED)
+    {
+        schedule_debounce(self, CHANGE_HEAD);
+    }
+
+    /* Also pass through to the refs handler for ref_update events */
+    on_refs_changed(monitor, file, other_file, event_type, user_data);
+}
+
 static void
 on_packed_refs_changed(GFileMonitor      *monitor,
                        GFile             *file,
@@ -677,7 +709,7 @@ pod_git_module_start(PodEventSource  *source,
     g_signal_connect(self->head_monitor, "changed",
                      G_CALLBACK(on_head_changed), self);
 
-    /* Monitor .git/refs/ */
+    /* Monitor .git/refs/ (stash and other direct children) */
     if (self->watch_refs)
     {
         path = g_build_filename(git_dir, "refs", NULL);
@@ -700,6 +732,58 @@ pod_git_module_start(PodEventSource  *source,
             g_signal_connect(self->refs_monitor, "changed",
                              G_CALLBACK(on_refs_changed), self);
         }
+    }
+
+    /*
+     * Monitor .git/refs/heads/ directly.
+     *
+     * inotify only reports events on direct children of a watched directory.
+     * Branch tip refs (e.g. refs/heads/main) are grandchildren of refs/,
+     * so the refs/ monitor never sees commits that update them. Watching
+     * refs/heads/ catches branch ref writes, which is the primary signal
+     * for on_commit detection.
+     */
+    {
+        GFile *heads_dir;
+
+        path = g_build_filename(git_dir, "refs", "heads", NULL);
+        heads_dir = g_file_new_for_path(path);
+        g_free(path);
+
+        if (g_file_query_exists(heads_dir, NULL))
+        {
+            self->heads_monitor = g_file_monitor_directory(heads_dir,
+                                                            G_FILE_MONITOR_NONE,
+                                                            NULL, NULL);
+            if (self->heads_monitor != NULL)
+            {
+                g_signal_connect(self->heads_monitor, "changed",
+                                 G_CALLBACK(on_heads_changed), self);
+            }
+        }
+        g_object_unref(heads_dir);
+    }
+
+    /* Monitor .git/refs/tags/ directly (same inotify depth issue) */
+    {
+        GFile *tags_dir;
+
+        path = g_build_filename(git_dir, "refs", "tags", NULL);
+        tags_dir = g_file_new_for_path(path);
+        g_free(path);
+
+        if (g_file_query_exists(tags_dir, NULL))
+        {
+            self->tags_monitor = g_file_monitor_directory(tags_dir,
+                                                           G_FILE_MONITOR_NONE,
+                                                           NULL, NULL);
+            if (self->tags_monitor != NULL)
+            {
+                g_signal_connect(self->tags_monitor, "changed",
+                                 G_CALLBACK(on_refs_changed), self);
+            }
+        }
+        g_object_unref(tags_dir);
     }
 
     /* Monitor .git/index */
@@ -799,6 +883,18 @@ pod_git_module_stop(PodEventSource *source)
     {
         g_file_monitor_cancel(self->refs_monitor);
         g_clear_object(&self->refs_monitor);
+    }
+
+    if (self->heads_monitor != NULL)
+    {
+        g_file_monitor_cancel(self->heads_monitor);
+        g_clear_object(&self->heads_monitor);
+    }
+
+    if (self->tags_monitor != NULL)
+    {
+        g_file_monitor_cancel(self->tags_monitor);
+        g_clear_object(&self->tags_monitor);
     }
 
     if (self->index_monitor != NULL)
