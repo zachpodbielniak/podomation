@@ -871,6 +871,111 @@ add_kwarg_completions(JsonArray                 *arr,
 }
 
 /*
+ * Map a GType to a human-readable type string for display.
+ * Returns a static string — do not free.
+ */
+static const gchar *
+gtype_to_dsl_type_name(GType vtype)
+{
+    if (vtype == G_TYPE_STRING)
+        return "string";
+    if (vtype == G_TYPE_BOOLEAN)
+        return "boolean";
+    if (vtype == G_TYPE_INT || vtype == G_TYPE_INT64 ||
+        vtype == G_TYPE_UINT || vtype == G_TYPE_UINT64 ||
+        vtype == G_TYPE_LONG || vtype == G_TYPE_ULONG)
+        return "integer";
+    if (vtype == G_TYPE_FLOAT || vtype == G_TYPE_DOUBLE)
+        return "number";
+    return g_type_name(vtype);
+}
+
+/*
+ * Build a PodHandlerParamInfo array from a module's GObject properties.
+ * Filters out non-writable and base-class "name" property.
+ * Caller must free the returned array (and each name/type_name/description
+ * string inside it) with free_config_params().
+ * Sets @out_count to the number of entries.
+ */
+static PodHandlerParamInfo *
+build_config_params(PodModule *mod, guint *out_count)
+{
+    GObjectClass        *klass;
+    GParamSpec         **specs;
+    guint                n_props;
+    guint                k;
+    guint                count;
+    PodHandlerParamInfo *result;
+
+    *out_count = 0;
+    klass = G_OBJECT_GET_CLASS(mod);
+    specs = g_object_class_list_properties(klass, &n_props);
+
+    /* First pass: count eligible properties */
+    count = 0;
+    for (k = 0; k < n_props; k++) {
+        if (!(specs[k]->flags & G_PARAM_WRITABLE))
+            continue;
+        if (g_strcmp0(specs[k]->name, "name") == 0)
+            continue;
+        count++;
+    }
+
+    if (count == 0) {
+        g_free(specs);
+        return NULL;
+    }
+
+    result = g_new0(PodHandlerParamInfo, count);
+    count = 0;
+
+    for (k = 0; k < n_props; k++) {
+        GParamSpec *pspec;
+        gchar      *dsl_name;
+        gchar      *p;
+
+        pspec = specs[k];
+        if (!(pspec->flags & G_PARAM_WRITABLE))
+            continue;
+        if (g_strcmp0(pspec->name, "name") == 0)
+            continue;
+
+        /* Convert dash to underscore for DSL */
+        dsl_name = g_strdup(pspec->name);
+        for (p = dsl_name; *p != '\0'; p++) {
+            if (*p == '-')
+                *p = '_';
+        }
+
+        result[count].name        = dsl_name;
+        result[count].type_name   = gtype_to_dsl_type_name(pspec->value_type);
+        result[count].description = g_param_spec_get_blurb(pspec)
+                                    ? g_param_spec_get_blurb(pspec) : "";
+        result[count].required    = FALSE; /* all config props are optional */
+        count++;
+    }
+
+    g_free(specs);
+    *out_count = count;
+    return result;
+}
+
+/*
+ * Free a PodHandlerParamInfo array from build_config_params().
+ * Only frees the allocated name strings; type_name and description
+ * point to static/owned-by-GParamSpec memory.
+ */
+static void
+free_config_params(PodHandlerParamInfo *params, guint count)
+{
+    guint k;
+
+    for (k = 0; k < count; k++)
+        g_free((gchar *)params[k].name);
+    g_free(params);
+}
+
+/*
  * Add GObject property completions for a module's ->config() call.
  * Lists all writable properties (excluding base-class "name") with
  * underscore-separated names and type info.
@@ -880,11 +985,9 @@ add_config_property_completions(JsonArray        *arr,
                                 PodModuleManager *mgr,
                                 const gchar      *module_name)
 {
-    PodModule    *mod;
-    GObjectClass *klass;
-    GParamSpec  **specs;
-    guint         n_props;
-    guint         k;
+    PodModule           *mod;
+    PodHandlerParamInfo *params;
+    guint                n_params;
 
     if (mgr == NULL || module_name == NULL)
         return;
@@ -893,82 +996,128 @@ add_config_property_completions(JsonArray        *arr,
     if (mod == NULL)
         return;
 
-    klass = G_OBJECT_GET_CLASS(mod);
-    specs = g_object_class_list_properties(klass, &n_props);
+    params = build_config_params(mod, &n_params);
+    if (params != NULL && n_params > 0)
+        add_kwarg_completions(arr, params, n_params);
 
-    for (k = 0; k < n_props; k++) {
-        GParamSpec *pspec;
-        JsonObject *item;
-        JsonNode   *node;
-        gchar      *dsl_name;
-        gchar      *insert;
-        gchar      *detail;
-        gchar      *p;
-        const gchar *type_str;
+    if (params != NULL)
+        free_config_params(params, n_params);
+}
 
-        pspec = specs[k];
+/*
+ * Add rich config() and config_from_file() completion items for a module.
+ * Shows signature with all configurable properties, markdown docs,
+ * and a snippet with tab stops.
+ */
+static void
+add_config_method_completions(JsonArray        *arr,
+                              PodModuleManager *mgr,
+                              const gchar      *module_name)
+{
+    PodModule           *mod;
+    PodHandlerParamInfo *params;
+    guint                n_params;
+    JsonObject          *item;
+    JsonNode            *node;
 
-        /* Skip non-writable and base-class "name" property */
-        if (!(pspec->flags & G_PARAM_WRITABLE))
-            continue;
-        if (g_strcmp0(pspec->name, "name") == 0)
-            continue;
+    if (mgr == NULL)
+        return;
 
-        /* Convert dash-separated GObject name to underscore for DSL */
-        dsl_name = g_strdup(pspec->name);
-        for (p = dsl_name; *p != '\0'; p++) {
-            if (*p == '-')
-                *p = '_';
-        }
+    mod = (module_name != NULL)
+        ? pod_module_manager_get_module(mgr, module_name)
+        : NULL;
 
-        /* Map GType to a human-readable type string */
-        if (pspec->value_type == G_TYPE_STRING)
-            type_str = "string";
-        else if (pspec->value_type == G_TYPE_BOOLEAN)
-            type_str = "boolean";
-        else if (pspec->value_type == G_TYPE_INT ||
-                 pspec->value_type == G_TYPE_INT64 ||
-                 pspec->value_type == G_TYPE_UINT ||
-                 pspec->value_type == G_TYPE_UINT64 ||
-                 pspec->value_type == G_TYPE_LONG ||
-                 pspec->value_type == G_TYPE_ULONG)
-            type_str = "integer";
-        else if (pspec->value_type == G_TYPE_FLOAT ||
-                 pspec->value_type == G_TYPE_DOUBLE)
-            type_str = "number";
-        else
-            type_str = g_type_name(pspec->value_type);
+    /* config() — show module properties if we can resolve the module */
+    if (mod != NULL) {
+        params = build_config_params(mod, &n_params);
 
-        detail = g_strdup_printf("%s (config property)", type_str);
-        insert = g_strdup_printf("%s: ", dsl_name);
-
-        item = make_completion_item(dsl_name, COMPLETION_KIND_FIELD, detail);
-        json_object_set_string_member(item, "insertText", insert);
-        json_object_set_int_member(item, "insertTextFormat", 1);
-
-        if (g_param_spec_get_blurb(pspec) != NULL &&
-            strlen(g_param_spec_get_blurb(pspec)) > 0)
-        {
+        if (params != NULL && n_params > 0) {
+            gchar      *sig;
+            gchar      *docs;
+            gchar      *snippet;
             JsonObject *doc_obj;
 
-            doc_obj = json_object_new();
-            json_object_set_string_member(doc_obj, "kind", "plaintext");
-            json_object_set_string_member(doc_obj, "value",
-                                          g_param_spec_get_blurb(pspec));
-            json_object_set_object_member(item, "documentation", doc_obj);
+            sig     = build_signature(params, n_params);
+            docs    = build_param_docs(params, n_params);
+
+            /* All config props are optional, so build_snippet would
+             * produce "config()". Use a tab stop inside the parens
+             * so the cursor lands where kwargs go. */
+            snippet = g_strdup("config(${1})");
+
+            item = make_completion_item("config", COMPLETION_KIND_SNIPPET, sig);
+            json_object_set_string_member(item, "insertText", snippet);
+            json_object_set_int_member(item, "insertTextFormat", 2);
+
+            if (docs != NULL) {
+                doc_obj = json_object_new();
+                json_object_set_string_member(doc_obj, "kind", "markdown");
+                json_object_set_string_member(doc_obj, "value", docs);
+                json_object_set_object_member(item, "documentation", doc_obj);
+            }
+
+            g_free(sig);
+            g_free(docs);
+            g_free(snippet);
+        } else {
+            item = make_completion_item("config",
+                                        COMPLETION_KIND_METHOD,
+                                        "Configure module properties");
+            json_object_set_string_member(item, "insertText", "config(${1})");
+            json_object_set_int_member(item, "insertTextFormat", 2);
         }
 
-        node = json_node_new(JSON_NODE_OBJECT);
-        json_node_set_object(node, item);
-        json_object_unref(item);
-        json_array_add_element(arr, node);
-
-        g_free(dsl_name);
-        g_free(insert);
-        g_free(detail);
+        if (params != NULL)
+            free_config_params(params, n_params);
+    } else {
+        item = make_completion_item("config",
+                                    COMPLETION_KIND_METHOD,
+                                    "Configure module properties");
+        json_object_set_string_member(item, "insertText", "config(${1})");
+        json_object_set_int_member(item, "insertTextFormat", 2);
     }
 
-    g_free(specs);
+    node = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(node, item);
+    json_object_unref(item);
+    json_array_add_element(arr, node);
+
+    /* config_from_file() — always the same: takes a YAML path */
+    {
+        PodHandlerParamInfo file_param;
+        gchar *sig;
+        gchar *docs;
+        gchar *snippet;
+        JsonObject *doc_obj;
+
+        file_param.name        = "path";
+        file_param.type_name   = "string";
+        file_param.description = "Path to YAML configuration file";
+        file_param.required    = TRUE;
+
+        sig     = build_signature(&file_param, 1);
+        docs    = build_param_docs(&file_param, 1);
+        snippet = build_snippet("config_from_file", &file_param, 1);
+
+        item = make_completion_item("config_from_file",
+                                    COMPLETION_KIND_SNIPPET, sig);
+        json_object_set_string_member(item, "insertText", snippet);
+        json_object_set_int_member(item, "insertTextFormat", 2);
+
+        doc_obj = json_object_new();
+        json_object_set_string_member(doc_obj, "kind", "markdown");
+        json_object_set_string_member(doc_obj, "value", docs);
+        json_object_set_object_member(item, "documentation", doc_obj);
+
+        g_free(sig);
+        g_free(docs);
+        g_free(snippet);
+    }
+
+    node = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(node, item);
+    json_object_unref(item);
+    json_array_add_element(arr, node);
 }
 
 /*
@@ -2251,42 +2400,23 @@ pod_lsp_complete(PodLspDocument   *doc,
         /* After "->": resolve the pod name to its module and show
          * only that module's events; fall back to all events if
          * the pod name cannot be resolved.
-         * Also suggest config() and config_from_file() methods. */
+         * Also suggest config() and config_from_file() with rich
+         * signatures, parameter docs, and snippets. */
         {
-            gchar      *pod_name;
-            gchar      *mod_name;
-            JsonObject *cfg_item;
-            JsonObject *cfg_file_item;
-            JsonNode   *cfg_node;
-            JsonNode   *cfg_file_node;
+            gchar *pod_name;
+            gchar *mod_name;
 
             pod_name = extract_pod_name_before_arrow(line_prefix);
             mod_name = resolve_pod_module(doc, pod_name);
 
             add_event_name_completions(arr, mgr, mod_name);
 
-            /* Add config() and config_from_file() method completions */
-            cfg_item = make_completion_item("config",
-                                            COMPLETION_KIND_METHOD,
-                                            "Configure module properties");
-            json_object_set_string_member(cfg_item, "insertText",
-                                          "config(${1})");
-            json_object_set_int_member(cfg_item, "insertTextFormat", 2);
-            cfg_node = json_node_new(JSON_NODE_OBJECT);
-            json_node_set_object(cfg_node, cfg_item);
-            json_object_unref(cfg_item);
-            json_array_add_element(arr, cfg_node);
-
-            cfg_file_item = make_completion_item("config_from_file",
-                                                  COMPLETION_KIND_METHOD,
-                                                  "Load config from YAML file");
-            json_object_set_string_member(cfg_file_item, "insertText",
-                                          "config_from_file(\"${1}\")");
-            json_object_set_int_member(cfg_file_item, "insertTextFormat", 2);
-            cfg_file_node = json_node_new(JSON_NODE_OBJECT);
-            json_node_set_object(cfg_file_node, cfg_file_item);
-            json_object_unref(cfg_file_item);
-            json_array_add_element(arr, cfg_file_node);
+            /* The identifier before -> might be a module name (for config
+             * statements) rather than a pod name.  Try the raw identifier
+             * first; fall back to the resolved module name. */
+            add_config_method_completions(arr, mgr,
+                pod_module_manager_get_module(mgr, pod_name)
+                    ? pod_name : mod_name);
 
             g_free(mod_name);
             g_free(pod_name);
