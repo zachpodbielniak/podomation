@@ -219,7 +219,7 @@ emit_commit_event(PodGitModule *self,
     guint parent_count = 0;
 
     log_output = run_git_command(self->repo_path,
-                                "log -1 --format=%H%n%h%n%s%n%an <%ae>%n%P%n%aI");
+                                "log -1 '--format=%H%n%h%n%s%n%an <%ae>%n%P%n%aI'");
     if (log_output == NULL)
         return;
 
