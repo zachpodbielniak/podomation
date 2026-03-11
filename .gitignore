@@ -11,3 +11,4 @@ pod-default-config.h
 *.swp
 *~
 .vscode/
+compile_commands.json
