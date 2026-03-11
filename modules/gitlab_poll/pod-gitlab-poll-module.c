@@ -40,8 +40,9 @@ struct _PodGitlabPollModule
     gboolean     running;
     gboolean     initialized;
 
-    GHashTable  *cursors;  /* "project_path:type" -> timestamp or id */
-    GList       *projects; /* list of gchar* project paths (group scope) */
+    GHashTable  *cursors;          /* "project_path:type" -> timestamp or id */
+    GHashTable  *default_branches; /* project_path -> default branch name */
+    GList       *projects;         /* list of gchar* project paths (group/user scope) */
 };
 
 /* ------------------------------------------------------------------ */
@@ -252,9 +253,14 @@ process_commits(PodGitlabPollModule *self,
         if (cursor != NULL && g_strcmp0(date, cursor) <= 0)
             continue;
 
-        branch = (self->branch_filter != NULL && self->branch_filter[0] != '\0')
-                     ? self->branch_filter
-                     : "";
+        if (self->branch_filter != NULL && self->branch_filter[0] != '\0')
+            branch = self->branch_filter;
+        else
+        {
+            branch = g_hash_table_lookup(self->default_branches, project);
+            if (branch == NULL)
+                branch = "";
+        }
 
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&b, "{sv}", "project",        g_variant_new_string(project));
@@ -551,39 +557,56 @@ on_api_response(GObject      *source,
 
     if (data != NULL && data_len > 0)
     {
-        JsonParser *parser    = json_parser_new();
-        GError     *parse_err = NULL;
-
-        if (json_parser_load_from_data(parser, data, (gssize)data_len, &parse_err))
+        /* Skip non-JSON error responses (e.g. 401/403/404 plain text) */
+        if (data[0] != '[' && data[0] != '{')
         {
-            JsonNode *root = json_parser_get_root(parser);
-
-            if (root != NULL && JSON_NODE_TYPE(root) == JSON_NODE_ARRAY)
-            {
-                JsonArray *array = json_node_get_array(root);
-
-                if (g_strcmp0(ctx->type, "commits") == 0)
-                    process_commits(self, ctx->project, array);
-                else if (g_strcmp0(ctx->type, "mrs") == 0)
-                    process_merge_requests(self, ctx->project, array);
-                else if (g_strcmp0(ctx->type, "issues") == 0)
-                    process_issues(self, ctx->project, array);
-                else if (g_strcmp0(ctx->type, "releases") == 0)
-                    process_releases(self, ctx->project, array);
-                else if (g_strcmp0(ctx->type, "pipelines") == 0)
-                    process_pipelines(self, ctx->project, array);
-            }
+            g_warning("gitlab_poll: non-JSON response for %s/%s: %.80s",
+                      ctx->project, ctx->type, data);
         }
         else
         {
-            g_warning("gitlab_poll: JSON parse error for %s/%s: %s",
-                      ctx->project, ctx->type,
-                      parse_err != NULL ? parse_err->message : "unknown");
-            if (parse_err != NULL)
-                g_error_free(parse_err);
-        }
+            JsonParser *parser    = json_parser_new();
+            GError     *parse_err = NULL;
 
-        g_object_unref(parser);
+            if (json_parser_load_from_data(parser, data, (gssize)data_len, &parse_err))
+            {
+                JsonNode *root = json_parser_get_root(parser);
+
+                if (root != NULL && JSON_NODE_TYPE(root) == JSON_NODE_ARRAY)
+                {
+                    JsonArray *array = json_node_get_array(root);
+
+                    if (g_strcmp0(ctx->type, "commits") == 0)
+                        process_commits(self, ctx->project, array);
+                    else if (g_strcmp0(ctx->type, "mrs") == 0)
+                        process_merge_requests(self, ctx->project, array);
+                    else if (g_strcmp0(ctx->type, "issues") == 0)
+                        process_issues(self, ctx->project, array);
+                    else if (g_strcmp0(ctx->type, "releases") == 0)
+                        process_releases(self, ctx->project, array);
+                    else if (g_strcmp0(ctx->type, "pipelines") == 0)
+                        process_pipelines(self, ctx->project, array);
+                }
+                else if (root != NULL && JSON_NODE_TYPE(root) == JSON_NODE_OBJECT)
+                {
+                    JsonObject  *obj = json_node_get_object(root);
+                    const gchar *msg = json_object_get_string_member_with_default(
+                                           obj, "message", NULL);
+                    if (msg != NULL)
+                        g_info("gitlab_poll: %s/%s: %s", ctx->project, ctx->type, msg);
+                }
+            }
+            else
+            {
+                g_warning("gitlab_poll: JSON parse error for %s/%s: %s",
+                          ctx->project, ctx->type,
+                          parse_err != NULL ? parse_err->message : "unknown");
+                if (parse_err != NULL)
+                    g_error_free(parse_err);
+            }
+
+            g_object_unref(parser);
+        }
     }
 
     g_bytes_unref(bytes);
@@ -652,8 +675,15 @@ on_project_list_response(GObject      *source,
                     JsonObject  *obj  = json_array_get_object_element(array, i);
                     const gchar *path = json_object_get_string_member_with_default(
                                             obj, "path_with_namespace", "");
+                    const gchar *defbr = json_object_get_string_member_with_default(
+                                             obj, "default_branch", "");
                     if (path[0] != '\0')
+                    {
                         self->projects = g_list_append(self->projects, g_strdup(path));
+                        if (defbr[0] != '\0')
+                            g_hash_table_replace(self->default_branches,
+                                                 g_strdup(path), g_strdup(defbr));
+                    }
                 }
 
                 for (l = self->projects; l != NULL; l = l->next)
@@ -1139,6 +1169,7 @@ pod_gitlab_poll_module_finalize(GObject *object)
     g_free(self->scope_type);
     g_free(self->branch_filter);
     g_hash_table_destroy(self->cursors);
+    g_hash_table_destroy(self->default_branches);
     g_list_free_full(self->projects, g_free);
 
     G_OBJECT_CLASS(pod_gitlab_poll_module_parent_class)->finalize(object);
@@ -1209,7 +1240,8 @@ pod_gitlab_poll_module_init(PodGitlabPollModule *self)
     self->poll_interval = 60;
     self->scope_type    = g_strdup("project");
     self->api_url       = g_strdup("https://gitlab.com");
-    self->cursors       = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    self->cursors           = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    self->default_branches  = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     self->running       = FALSE;
     self->initialized   = FALSE;
     self->projects      = NULL;
