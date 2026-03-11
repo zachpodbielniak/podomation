@@ -957,6 +957,146 @@ event_name_matches(const gchar *pattern,
     return FALSE;
 }
 
+/*
+ * variant_value_to_string:
+ *
+ * Converts a typed GVariant value to a plain string for handler
+ * consumption. String values are returned as-is; booleans, integers,
+ * and doubles are converted to their natural string representation.
+ */
+static gchar *
+variant_value_to_string(GVariant *val)
+{
+    if (g_variant_is_of_type(val, G_VARIANT_TYPE_STRING))
+        return g_strdup(g_variant_get_string(val, NULL));
+    if (g_variant_is_of_type(val, G_VARIANT_TYPE_BOOLEAN))
+        return g_strdup(g_variant_get_boolean(val) ? "true" : "false");
+    if (g_variant_is_of_type(val, G_VARIANT_TYPE_INT64))
+        return g_strdup_printf("%" G_GINT64_FORMAT,
+                               g_variant_get_int64(val));
+    if (g_variant_is_of_type(val, G_VARIANT_TYPE_DOUBLE))
+        return g_strdup_printf("%g", g_variant_get_double(val));
+
+    return g_variant_print(val, FALSE);
+}
+
+/*
+ * build_params_from_kwargs:
+ *
+ * Maps keyword arguments to positional order using the handler's
+ * parameter metadata. String values are interpolated against the
+ * result scope. Returns a GVariant tuple matching the handler's
+ * expected positional parameter order, or %NULL on error.
+ */
+static GVariant *
+build_params_from_kwargs(PodEngine       *self,
+                         PodEventHandler *eh,
+                         const gchar     *func_name,
+                         GHashTable      *kwargs,
+                         GHashTable      *result_scope,
+                         const gchar     *event_name)
+{
+    const PodHandlerParamInfo *param_info;
+    guint       n_params = 0;
+    GVariant  **children;
+    guint       k;
+
+    param_info = pod_event_handler_get_handler_params(
+        eh, func_name, &n_params);
+    if (param_info == NULL || n_params == 0)
+    {
+        g_warning("pod-engine: handler '%s' provides no parameter "
+                  "metadata; cannot map keyword arguments",
+                  func_name);
+        self->stats->handlers_failed++;
+        return NULL;
+    }
+
+    children = g_new(GVariant *, n_params);
+
+    for (k = 0; k < n_params; k++)
+    {
+        GVariant *val;
+
+        val = g_hash_table_lookup(kwargs, param_info[k].name);
+        if (val != NULL)
+        {
+            gchar *str_val;
+
+            str_val = variant_value_to_string(val);
+
+            /* Interpolate string values (they may contain {event->x}) */
+            if (g_variant_is_of_type(val, G_VARIANT_TYPE_STRING))
+            {
+                gchar *interpolated;
+
+                if (self->config->interpolation_strict)
+                {
+                    GError *ie = NULL;
+
+                    interpolated = pod_interpolate_string_strict(
+                        str_val, result_scope, &ie);
+                    if (interpolated == NULL)
+                    {
+                        guint m;
+
+                        self->stats->interpolation_errors++;
+                        g_warning("pod-engine: strict interpolation "
+                                  "failed for kwarg '%s' in '%s': %s",
+                                  param_info[k].name, event_name,
+                                  ie->message);
+                        g_error_free(ie);
+                        g_free(str_val);
+                        for (m = 0; m < k; m++)
+                            g_variant_unref(children[m]);
+                        g_free(children);
+                        self->stats->handlers_failed++;
+                        return NULL;
+                    }
+                    g_free(str_val);
+                    str_val = interpolated;
+                }
+                else
+                {
+                    interpolated = pod_interpolate_string(
+                        str_val, result_scope);
+                    g_free(str_val);
+                    str_val = interpolated;
+                }
+                self->stats->interpolations_performed++;
+            }
+
+            children[k] = g_variant_new_string(str_val);
+            g_free(str_val);
+        }
+        else if (param_info[k].required)
+        {
+            guint m;
+
+            g_warning("pod-engine: missing required kwarg '%s' "
+                      "for handler '%s'",
+                      param_info[k].name, func_name);
+            for (m = 0; m < k; m++)
+                g_variant_unref(children[m]);
+            g_free(children);
+            self->stats->handlers_failed++;
+            return NULL;
+        }
+        else
+        {
+            /* Optional param not provided — pass empty string */
+            children[k] = g_variant_new_string("");
+        }
+    }
+
+    {
+        GVariant *result;
+        result = g_variant_new_tuple(children, n_params);
+        g_free(children);
+        return result;
+    }
+}
+
 /* --- Binding dispatch helper --- */
 
 /**
@@ -1076,66 +1216,83 @@ dispatch_binding(PodEngine   *self,
 
     self->stats->handlers_called++;
 
-    /* Convert handler_args to GVariant tuple, interpolating expressions */
+    /* Convert handler_args/kwargs to GVariant tuple, interpolating expressions */
     params = NULL;
     {
-        GPtrArray *args = pod_binding_get_handler_args(binding);
-        if (args != NULL && args->len > 0)
+        GHashTable *kwargs = pod_binding_get_handler_kwargs(binding);
+
+        if (kwargs != NULL && g_hash_table_size(kwargs) > 0)
         {
-            GVariant **children;
-            guint      k;
-            gboolean   interp_ok = TRUE;
-
-            children = g_new(GVariant *, args->len);
-            for (k = 0; k < args->len; k++)
-            {
-                const gchar *raw_arg;
-                gchar       *interpolated;
-
-                raw_arg = (const gchar *)g_ptr_array_index(args, k);
-
-                if (self->config->interpolation_strict)
-                {
-                    GError *interp_error = NULL;
-
-                    interpolated = pod_interpolate_string_strict(
-                        raw_arg, result_scope, &interp_error);
-                    if (interpolated == NULL)
-                    {
-                        self->stats->interpolation_errors++;
-                        g_warning("pod-engine: strict interpolation "
-                                  "failed for binding event '%s': %s",
-                                  event_name,
-                                  interp_error->message);
-                        g_error_free(interp_error);
-                        {
-                            guint m;
-                            for (m = 0; m < k; m++)
-                                g_variant_unref(children[m]);
-                        }
-                        g_free(children);
-                        interp_ok = FALSE;
-                        self->stats->handlers_failed++;
-                        break;
-                    }
-                    self->stats->interpolations_performed++;
-                }
-                else
-                {
-                    interpolated = pod_interpolate_string(raw_arg,
-                                                           result_scope);
-                    self->stats->interpolations_performed++;
-                }
-
-                children[k] = g_variant_new_string(interpolated);
-                g_free(interpolated);
-            }
-
-            if (!interp_ok)
+            /* Kwargs mode: map named args to positional via handler metadata */
+            params = build_params_from_kwargs(
+                self,
+                POD_EVENT_HANDLER(handler),
+                pod_binding_get_handler_func_name(binding),
+                kwargs, result_scope, event_name);
+            if (params == NULL)
                 return FALSE;
+        }
+        else
+        {
+            /* Positional mode: interpolate and build tuple as before */
+            GPtrArray *args = pod_binding_get_handler_args(binding);
+            if (args != NULL && args->len > 0)
+            {
+                GVariant **children;
+                guint      k;
+                gboolean   interp_ok = TRUE;
 
-            params = g_variant_new_tuple(children, args->len);
-            g_free(children);
+                children = g_new(GVariant *, args->len);
+                for (k = 0; k < args->len; k++)
+                {
+                    const gchar *raw_arg;
+                    gchar       *interpolated;
+
+                    raw_arg = (const gchar *)g_ptr_array_index(args, k);
+
+                    if (self->config->interpolation_strict)
+                    {
+                        GError *interp_error = NULL;
+
+                        interpolated = pod_interpolate_string_strict(
+                            raw_arg, result_scope, &interp_error);
+                        if (interpolated == NULL)
+                        {
+                            self->stats->interpolation_errors++;
+                            g_warning("pod-engine: strict interpolation "
+                                      "failed for binding event '%s': %s",
+                                      event_name,
+                                      interp_error->message);
+                            g_error_free(interp_error);
+                            {
+                                guint m;
+                                for (m = 0; m < k; m++)
+                                    g_variant_unref(children[m]);
+                            }
+                            g_free(children);
+                            interp_ok = FALSE;
+                            self->stats->handlers_failed++;
+                            break;
+                        }
+                        self->stats->interpolations_performed++;
+                    }
+                    else
+                    {
+                        interpolated = pod_interpolate_string(raw_arg,
+                                                               result_scope);
+                        self->stats->interpolations_performed++;
+                    }
+
+                    children[k] = g_variant_new_string(interpolated);
+                    g_free(interpolated);
+                }
+
+                if (!interp_ok)
+                    return FALSE;
+
+                params = g_variant_new_tuple(children, args->len);
+                g_free(children);
+            }
         }
     }
 
@@ -3134,6 +3291,10 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                                               dsl_b->handler_name,
                                               dsl_b->args);
 
+                    if (dsl_b->kwargs != NULL)
+                        pod_binding_set_handler_kwargs(binding,
+                                                      dsl_b->kwargs);
+
                     if (dsl_b->result_name != NULL)
                         pod_binding_set_result_name(binding,
                                                     dsl_b->result_name);
@@ -3193,6 +3354,9 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                                 href->module_name,
                                 href->handler_name,
                                 href->args);
+                            if (href->kwargs != NULL)
+                                pod_binding_set_handler_kwargs(stage_b,
+                                                              href->kwargs);
                             pod_binding_set_result_name(stage_b, sname);
                             g_free(sname);
 
@@ -3274,6 +3438,9 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                         retry->on_failure->module_name,
                         retry->on_failure->handler_name,
                         retry->on_failure->args);
+                    if (retry->on_failure->kwargs != NULL)
+                        pod_binding_set_handler_kwargs(
+                            fb, retry->on_failure->kwargs);
 
                     pod_pod_add_binding(fail_pod, fb);
                     retry->on_failure->rt_binding = fb;
@@ -3392,6 +3559,9 @@ pod_engine_parse_dsl(PodEngine   *self,
                           decl->constructor_name,
                           decl->args);
 
+        if (decl->kwargs != NULL)
+            pod_pod_set_constructor_kwargs(pod, decl->kwargs);
+
         /* Add to our arrays */
         g_ptr_array_add(self->pods, pod);
         g_hash_table_insert(self->pods_by_name,
@@ -3438,6 +3608,9 @@ pod_engine_parse_dsl(PodEngine   *self,
                                   dsl_binding->module_name,
                                   dsl_binding->handler_name,
                                   dsl_binding->args);
+
+        if (dsl_binding->kwargs != NULL)
+            pod_binding_set_handler_kwargs(binding, dsl_binding->kwargs);
 
         if (dsl_binding->result_name != NULL)
             pod_binding_set_result_name(binding, dsl_binding->result_name);
@@ -3495,6 +3668,9 @@ pod_engine_parse_dsl(PodEngine   *self,
                     href->module_name,
                     href->handler_name,
                     href->args);
+                if (href->kwargs != NULL)
+                    pod_binding_set_handler_kwargs(stage_binding,
+                                                  href->kwargs);
                 pod_binding_set_result_name(stage_binding,
                                             stage_result_name);
                 g_free(stage_result_name);
@@ -3566,12 +3742,78 @@ pod_engine_parse_dsl(PodEngine   *self,
          * these instances via pod_instances; pod holds a weak ref only.
          */
         {
-            PodModule *instance;
+            PodModule  *instance;
+            GPtrArray  *ctor_args;
+            GHashTable *ctor_kwargs;
+            GPtrArray  *mapped_args = NULL;
+
+            ctor_args   = pod_pod_get_constructor_args(pod);
+            ctor_kwargs = pod_pod_get_constructor_kwargs(pod);
+
+            /* Map kwargs to positional args via constructor param metadata */
+            if (ctor_kwargs != NULL &&
+                g_hash_table_size(ctor_kwargs) > 0)
+            {
+                const PodConstructorParamInfo *pi;
+                guint n_params = 0;
+                guint k;
+
+                pi = pod_module_get_constructor_params(source_module,
+                                                       &n_params);
+                if (pi == NULL || n_params == 0)
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_UNKNOWN_MODULE,
+                                "Pod '%s': module '%s' provides no "
+                                "constructor param metadata; cannot "
+                                "map keyword arguments",
+                                pod_pod_get_name(pod),
+                                pod_pod_get_source_module_name(pod));
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+
+                mapped_args =
+                    g_ptr_array_new_with_free_func(g_free);
+                for (k = 0; k < n_params; k++)
+                {
+                    GVariant *val;
+
+                    val = g_hash_table_lookup(ctor_kwargs, pi[k].name);
+                    if (val != NULL)
+                    {
+                        g_ptr_array_add(mapped_args,
+                                        variant_value_to_string(val));
+                    }
+                    else if (pi[k].required)
+                    {
+                        g_set_error(error,
+                                    POD_ERROR,
+                                    POD_ERROR_DSL_INVALID_BINDING,
+                                    "Pod '%s': missing required "
+                                    "constructor kwarg '%s'",
+                                    pod_pod_get_name(pod),
+                                    pi[k].name);
+                        g_ptr_array_unref(mapped_args);
+                        pod_dsl_program_free(program);
+                        return FALSE;
+                    }
+                    else
+                    {
+                        g_ptr_array_add(mapped_args, g_strdup(""));
+                    }
+                }
+                ctor_args = mapped_args;
+            }
 
             instance = pod_module_create_instance(
                 source_module,
                 pod_pod_get_constructor_name(pod),
-                pod_pod_get_constructor_args(pod));
+                ctor_args);
+
+            if (mapped_args != NULL)
+                g_ptr_array_unref(mapped_args);
 
             if (instance == NULL)
             {

@@ -34,6 +34,7 @@ struct _PodBinding
     gchar           *handler_module_name;
     gchar           *handler_func_name;
     GPtrArray       *handler_args;    /* GPtrArray of gchar* */
+    GHashTable      *handler_kwargs;  /* gchar* → GVariant*, nullable */
     gchar           *result_name;     /* NULL if no result capture */
     PodModule       *handler;         /* weak ref to handler module instance */
     PodDslCondition *guard;           /* NULL if no where clause */
@@ -59,6 +60,7 @@ pod_binding_dispose(GObject *object)
     }
 
     g_clear_pointer(&self->handler_args, g_ptr_array_unref);
+    g_clear_pointer(&self->handler_kwargs, g_hash_table_unref);
     g_clear_pointer(&self->pipe_stages, g_ptr_array_unref);
 
     if (self->guard != NULL)
@@ -101,6 +103,7 @@ pod_binding_init(PodBinding *self)
     self->handler_module_name = NULL;
     self->handler_func_name   = NULL;
     self->handler_args        = NULL;
+    self->handler_kwargs      = NULL;
     self->result_name         = NULL;
     self->handler             = NULL;
     self->guard               = NULL;
@@ -285,4 +288,22 @@ pod_binding_get_pipe_stages(PodBinding *self)
 {
     g_return_val_if_fail(POD_IS_BINDING(self), NULL);
     return self->pipe_stages;
+}
+
+void
+pod_binding_set_handler_kwargs(PodBinding *self,
+                               GHashTable *kwargs)
+{
+    g_return_if_fail(POD_IS_BINDING(self));
+
+    g_clear_pointer(&self->handler_kwargs, g_hash_table_unref);
+    if (kwargs != NULL)
+        self->handler_kwargs = g_hash_table_ref(kwargs);
+}
+
+GHashTable *
+pod_binding_get_handler_kwargs(PodBinding *self)
+{
+    g_return_val_if_fail(POD_IS_BINDING(self), NULL);
+    return self->handler_kwargs;
 }

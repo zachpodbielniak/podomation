@@ -31,6 +31,7 @@ struct _PodDslLexer
     guint        line;      /* 1-based current line */
     guint        column;    /* 1-based current column */
     PodToken    *peeked;    /* cached peek token, or NULL */
+    PodToken    *pushed_back; /* token pushed back by parser, or NULL */
 };
 
 G_DEFINE_FINAL_TYPE(PodDslLexer, pod_dsl_lexer, G_TYPE_OBJECT)
@@ -542,6 +543,12 @@ pod_dsl_lexer_finalize(GObject *object)
 {
     PodDslLexer *self = POD_DSL_LEXER(object);
 
+    if (self->pushed_back)
+    {
+        pod_token_free(self->pushed_back);
+        self->pushed_back = NULL;
+    }
+
     if (self->peeked)
     {
         pod_token_free(self->peeked);
@@ -567,6 +574,7 @@ pod_dsl_lexer_init(PodDslLexer *self)
     self->line   = 1;
     self->column = 1;
     self->peeked = NULL;
+    self->pushed_back = NULL;
 }
 
 /* --- Public API --- */
@@ -612,6 +620,13 @@ pod_dsl_lexer_next_token(PodDslLexer *self)
 
     g_return_val_if_fail(POD_IS_DSL_LEXER(self), NULL);
 
+    if (self->pushed_back)
+    {
+        tok = self->pushed_back;
+        self->pushed_back = NULL;
+        return tok;
+    }
+
     if (self->peeked)
     {
         tok = self->peeked;
@@ -636,12 +651,35 @@ pod_dsl_lexer_peek_token(PodDslLexer *self)
 {
     g_return_val_if_fail(POD_IS_DSL_LEXER(self), NULL);
 
+    if (self->pushed_back)
+        return self->pushed_back;
+
     if (!self->peeked)
     {
         self->peeked = lexer_produce_token(self);
     }
 
     return self->peeked;
+}
+
+/**
+ * pod_dsl_lexer_push_back:
+ * @self: a #PodDslLexer
+ * @token: (transfer full): a token to push back into the stream
+ *
+ * Pushes a previously consumed token back into the lexer so that the
+ * next call to pod_dsl_lexer_next_token() or pod_dsl_lexer_peek_token()
+ * returns it. Only one token may be pushed back at a time.
+ */
+void
+pod_dsl_lexer_push_back(PodDslLexer *self,
+                        PodToken    *token)
+{
+    g_return_if_fail(POD_IS_DSL_LEXER(self));
+    g_return_if_fail(token != NULL);
+    g_return_if_fail(self->pushed_back == NULL);
+
+    self->pushed_back = token;
 }
 
 /**

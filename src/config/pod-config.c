@@ -837,10 +837,18 @@ pod_config_reload(PodConfig  *self,
 gchar *
 pod_config_find_yaml_config(void)
 {
+	const gchar *env_config;
 	const gchar *xdg_config;
 	gchar       *path;
 
-	/* 1. $XDG_CONFIG_HOME/podomation/config.yaml */
+	/* 1. $PODOMATION_CONFIG environment variable */
+	env_config = g_getenv("PODOMATION_CONFIG");
+	if (env_config != NULL && env_config[0] != '\0') {
+		if (g_file_test(env_config, G_FILE_TEST_IS_REGULAR))
+			return g_strdup(env_config);
+	}
+
+	/* 2. $XDG_CONFIG_HOME/podomation/config.yaml */
 	xdg_config = g_get_user_config_dir();
 	if (xdg_config != NULL) {
 		path = g_build_filename(xdg_config, "podomation",
@@ -850,13 +858,13 @@ pod_config_find_yaml_config(void)
 		g_free(path);
 	}
 
-	/* 2. /etc/podomation/config.yaml */
+	/* 3. /etc/podomation/config.yaml */
 	path = g_strdup("/etc/podomation/config.yaml");
 	if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
 		return path;
 	g_free(path);
 
-	/* 3. /usr/share/podomation/config.yaml */
+	/* 4. /usr/share/podomation/config.yaml */
 	path = g_strdup("/usr/share/podomation/config.yaml");
 	if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
 		return path;

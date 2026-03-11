@@ -78,6 +78,25 @@ const gchar *pod_binding_get_handler_func_name(PodBinding *self);
 GPtrArray *pod_binding_get_handler_args(PodBinding *self);
 
 /**
+ * pod_binding_set_handler_kwargs:
+ * @self: a #PodBinding
+ * @kwargs: (nullable): a GHashTable mapping gchar* keys to GVariant* values
+ *
+ * Sets keyword arguments for this binding. When set, the engine maps
+ * these to the handler's positional parameters via introspection.
+ */
+void pod_binding_set_handler_kwargs(PodBinding *self,
+                                     GHashTable *kwargs);
+
+/**
+ * pod_binding_get_handler_kwargs:
+ * @self: a #PodBinding
+ *
+ * Returns: (transfer none) (nullable): the keyword arguments, or %NULL
+ */
+GHashTable *pod_binding_get_handler_kwargs(PodBinding *self);
+
+/**
  * pod_binding_set_result_name:
  * @self: a #PodBinding
  * @name: (nullable): the result variable name, or %NULL

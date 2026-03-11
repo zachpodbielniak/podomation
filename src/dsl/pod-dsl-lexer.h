@@ -167,6 +167,17 @@ PodToken *pod_dsl_lexer_next_token(PodDslLexer *self);
 PodToken *pod_dsl_lexer_peek_token(PodDslLexer *self);
 
 /**
+ * pod_dsl_lexer_push_back:
+ * @self: a #PodDslLexer
+ * @token: (transfer full): a previously consumed token to push back
+ *
+ * Pushes a token back into the stream so the next next_token() or
+ * peek_token() call returns it. Only one push-back is supported at
+ * a time; calling this when a token is already pushed back is an error.
+ */
+void pod_dsl_lexer_push_back(PodDslLexer *self, PodToken *token);
+
+/**
  * pod_dsl_lexer_get_line:
  * @self: a #PodDslLexer
  *

@@ -1049,6 +1049,230 @@ test_parser_multiple_vars(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: pod decl with kwargs                                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_pod_kwargs(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslPodDecl *decl;
+    GError        *error = NULL;
+    GVariant      *val;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod t = timer_event->new(interval_ms: 5000, enabled: true);",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+
+    decl = g_ptr_array_index(program->pod_decls, 0);
+    g_assert_cmpstr(decl->pod_name, ==, "t");
+    g_assert_cmpstr(decl->module_name, ==, "timer_event");
+    g_assert_cmpstr(decl->constructor_name, ==, "new");
+
+    /* Positional args should be empty */
+    g_assert_cmpuint(decl->args->len, ==, 0);
+
+    /* kwargs should be populated */
+    g_assert_nonnull(decl->kwargs);
+    g_assert_cmpuint(g_hash_table_size(decl->kwargs), ==, 2);
+
+    val = g_hash_table_lookup(decl->kwargs, "interval_ms");
+    g_assert_nonnull(val);
+    g_assert_true(g_variant_is_of_type(val, G_VARIANT_TYPE_INT64));
+    g_assert_cmpint(g_variant_get_int64(val), ==, 5000);
+
+    val = g_hash_table_lookup(decl->kwargs, "enabled");
+    g_assert_nonnull(val);
+    g_assert_true(g_variant_is_of_type(val, G_VARIANT_TYPE_BOOLEAN));
+    g_assert_true(g_variant_get_boolean(val));
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: binding with kwargs                                           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_binding_kwargs(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslBinding *binding;
+    GError        *error = NULL;
+    GVariant      *val;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod t = timer_event->new();\n"
+        "t -> on_tick => container->run(image: \"nginx\", port: 8080);",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+
+    binding = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpstr(binding->handler_name, ==, "run");
+
+    /* Positional args should be empty */
+    g_assert_cmpuint(binding->args->len, ==, 0);
+
+    /* kwargs should be populated */
+    g_assert_nonnull(binding->kwargs);
+    g_assert_cmpuint(g_hash_table_size(binding->kwargs), ==, 2);
+
+    val = g_hash_table_lookup(binding->kwargs, "image");
+    g_assert_nonnull(val);
+    g_assert_true(g_variant_is_of_type(val, G_VARIANT_TYPE_STRING));
+    g_assert_cmpstr(g_variant_get_string(val, NULL), ==, "nginx");
+
+    val = g_hash_table_lookup(binding->kwargs, "port");
+    g_assert_nonnull(val);
+    g_assert_true(g_variant_is_of_type(val, G_VARIANT_TYPE_INT64));
+    g_assert_cmpint(g_variant_get_int64(val), ==, 8080);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: kwargs with string, int, double, bool values                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_kwargs_typed_values(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslPodDecl *decl;
+    GError        *error = NULL;
+    GVariant      *val;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod x = mod->new(name: \"test\", count: 42, "
+        "rate: 3.14, active: false);",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    decl = g_ptr_array_index(program->pod_decls, 0);
+    g_assert_nonnull(decl->kwargs);
+    g_assert_cmpuint(g_hash_table_size(decl->kwargs), ==, 4);
+
+    val = g_hash_table_lookup(decl->kwargs, "name");
+    g_assert_true(g_variant_is_of_type(val, G_VARIANT_TYPE_STRING));
+    g_assert_cmpstr(g_variant_get_string(val, NULL), ==, "test");
+
+    val = g_hash_table_lookup(decl->kwargs, "count");
+    g_assert_true(g_variant_is_of_type(val, G_VARIANT_TYPE_INT64));
+    g_assert_cmpint(g_variant_get_int64(val), ==, 42);
+
+    val = g_hash_table_lookup(decl->kwargs, "rate");
+    g_assert_true(g_variant_is_of_type(val, G_VARIANT_TYPE_DOUBLE));
+    g_assert_cmpfloat_with_epsilon(g_variant_get_double(val), 3.14, 0.001);
+
+    val = g_hash_table_lookup(decl->kwargs, "active");
+    g_assert_true(g_variant_is_of_type(val, G_VARIANT_TYPE_BOOLEAN));
+    g_assert_false(g_variant_get_boolean(val));
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: positional args still work (no kwargs regression)              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_positional_args_no_regression(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslPodDecl *decl;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod c = container->new(\"unix:///run/podman/podman.sock\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    decl = g_ptr_array_index(program->pod_decls, 0);
+    g_assert_cmpuint(decl->args->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(decl->args, 0), ==,
+                    "unix:///run/podman/podman.sock");
+    g_assert_null(decl->kwargs);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: kwargs in event name params are rejected                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_kwargs_rejected_in_event_name(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    /* Event name params should not allow kwargs */
+    program = pod_dsl_parser_parse(parser,
+        "pod t = timer_event->new();\n"
+        "t -> on_get(path: \"/api\") => container->run();",
+        &error);
+    g_assert_error(error, POD_ERROR, POD_ERROR_DSL_SYNTAX);
+    g_assert_null(program);
+
+    g_error_free(error);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: empty kwargs (just parens)                                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_empty_kwargs(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslPodDecl *decl;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "pod t = timer_event->new();",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    decl = g_ptr_array_index(program->pod_decls, 0);
+    g_assert_cmpuint(decl->args->len, ==, 0);
+    g_assert_null(decl->kwargs);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1116,6 +1340,15 @@ main(int   argc,
     g_test_add_func("/dsl/parser/global-var-decl",
                     test_parser_global_var_decl);
     g_test_add_func("/dsl/parser/multiple-vars", test_parser_multiple_vars);
+    g_test_add_func("/dsl/parser/pod-kwargs", test_parser_pod_kwargs);
+    g_test_add_func("/dsl/parser/binding-kwargs", test_parser_binding_kwargs);
+    g_test_add_func("/dsl/parser/kwargs-typed-values",
+                    test_parser_kwargs_typed_values);
+    g_test_add_func("/dsl/parser/positional-args-no-regression",
+                    test_parser_positional_args_no_regression);
+    g_test_add_func("/dsl/parser/kwargs-rejected-in-event-name",
+                    test_parser_kwargs_rejected_in_event_name);
+    g_test_add_func("/dsl/parser/empty-kwargs", test_parser_empty_kwargs);
 
     return g_test_run();
 }

@@ -270,10 +270,11 @@ struct _PodDslStatement {
  * Free with pod_dsl_pod_decl_free().
  */
 typedef struct _PodDslPodDecl {
-    gchar     *pod_name;
-    gchar     *module_name;
-    gchar     *constructor_name;
-    GPtrArray *args;    /* GPtrArray of gchar* */
+    gchar      *pod_name;
+    gchar      *module_name;
+    gchar      *constructor_name;
+    GPtrArray  *args;      /* GPtrArray of gchar* — positional args */
+    GHashTable *kwargs;    /* gchar* → GVariant* — named args (nullable) */
 } PodDslPodDecl;
 
 /**
@@ -286,10 +287,11 @@ typedef struct _PodDslPodDecl {
  * Free with pod_dsl_handler_ref_free().
  */
 typedef struct _PodDslHandlerRef {
-    gchar     *module_name;
-    gchar     *handler_name;
-    GPtrArray *args;         /* GPtrArray of gchar* */
-    gpointer   rt_binding;  /* Runtime PodBinding*, set by engine init */
+    gchar      *module_name;
+    gchar      *handler_name;
+    GPtrArray  *args;        /* GPtrArray of gchar* — positional args */
+    GHashTable *kwargs;      /* gchar* → GVariant* — named args (nullable) */
+    gpointer    rt_binding;  /* Runtime PodBinding*, set by engine init */
 } PodDslHandlerRef;
 
 /**
@@ -318,7 +320,8 @@ struct _PodDslBinding {
     gchar           *event_name;   /* e.g. "on_tick" or "on_get(/api/v1)" */
     gchar           *module_name;
     gchar           *handler_name;
-    GPtrArray       *args;         /* GPtrArray of gchar* */
+    GPtrArray       *args;         /* GPtrArray of gchar* — positional args */
+    GHashTable      *kwargs;       /* gchar* → GVariant* — named args (nullable) */
     gchar           *result_name;  /* NULL if no result capture */
     PodDslCondition *guard;        /* NULL if no where clause */
     gboolean         is_persistent; /* TRUE if declared with persist */

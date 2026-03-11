@@ -66,7 +66,8 @@ static PodEngine *g_engine = NULL;
 static gchar    *opt_config        = NULL;
 static gchar    *opt_pod_file      = NULL;   /* direct .pod file execution */
 static gchar    *opt_c_config      = NULL;
-static gboolean  opt_no_c_config   = FALSE;
+static gboolean  opt_no_c_config       = FALSE;
+static gboolean  opt_no_builtin_config = FALSE;
 static gchar   **opt_module_paths  = NULL;
 static gchar    *opt_log_level     = NULL;
 static gboolean  opt_gen_config    = FALSE;
@@ -98,6 +99,10 @@ static GOptionEntry entries[] =
     {
         "no-c-config", 0, 0, G_OPTION_ARG_NONE, &opt_no_c_config,
         "Skip C config compilation", NULL
+    },
+    {
+        "no-builtin-config", 0, 0, G_OPTION_ARG_NONE, &opt_no_builtin_config,
+        "Skip default config cascade (.pod mode only)", NULL
     },
     {
         "module-path", 'M', 0, G_OPTION_ARG_FILENAME_ARRAY, &opt_module_paths,
@@ -279,6 +284,20 @@ do_load_pod_file(PodEngine   *engine,
 
     if (!pod_config_load_from_string(cfg, default_config_yaml, error))
         return FALSE;
+
+    /* Apply config cascade: load user config on top of defaults.
+     * Search: $PODOMATION_CONFIG → ~/.config → /etc → /usr/share.
+     * Module-specific settings (connection strings, credentials, etc.)
+     * carry over so .pod scripts can reference them without hardcoding. */
+    if (!opt_no_builtin_config)
+    {
+        g_autofree gchar *found_config = pod_config_find_yaml_config();
+        if (found_config != NULL)
+        {
+            if (!pod_config_load_from_file(cfg, found_config, error))
+                return FALSE;
+        }
+    }
 
     /*
      * Clear the default system module paths from the embedded config.
@@ -1174,15 +1193,30 @@ main(gint    argc,
     g_option_context_set_description(context,
         "Configuration search order:\n"
         "  1. --config PATH argument\n"
-        "  2. $XDG_CONFIG_HOME/podomation/config.yaml\n"
-        "  3. /etc/podomation/config.yaml\n"
-        "  4. /usr/share/podomation/config.yaml\n"
+        "  2. $PODOMATION_CONFIG environment variable\n"
+        "  3. $XDG_CONFIG_HOME/podomation/config.yaml\n"
+        "  4. /etc/podomation/config.yaml\n"
+        "  5. /usr/share/podomation/config.yaml\n"
         "\n"
         "C config search order (unless --no-c-config):\n"
         "  1. --c-config PATH argument\n"
         "  2. $XDG_CONFIG_HOME/podomation/config.c\n"
         "  3. /etc/podomation/config.c\n"
         "  4. /usr/share/podomation/config.c\n"
+        "\n"
+        "Standalone .pod files:\n"
+        "  .pod files use built-in defaults with all modules enabled.\n"
+        "  A config file from the cascade above is applied on top if found,\n"
+        "  providing module credentials and settings without hardcoding.\n"
+        "  Use --no-builtin-config to skip the config cascade.\n"
+        "\n"
+        "  Configuration priority (highest to lowest):\n"
+        "    1. DSL-level config (kwargs in constructor/handler calls)\n"
+        "    2. Config file from cascade (YAML)\n"
+        "    3. Built-in defaults\n"
+        "\n"
+        "  Handler arguments support keyword syntax:\n"
+        "    module->handler(key: \"value\", count: 42, enabled: true)\n"
         "\n"
         "Examples:\n"
         "  podomation\n"

@@ -33,8 +33,9 @@ struct _PodPod
     gchar     *name;
     gchar     *source_module_name;
     gchar     *constructor_name;
-    GPtrArray *constructor_args;    /* GPtrArray of gchar* */
-    GPtrArray *bindings;            /* GPtrArray of PodBinding* */
+    GPtrArray  *constructor_args;    /* GPtrArray of gchar* */
+    GHashTable *constructor_kwargs;  /* gchar* → GVariant*, nullable */
+    GPtrArray  *bindings;            /* GPtrArray of PodBinding* */
     GPtrArray *statements;          /* GPtrArray of PodDslStatement* (nullable) */
     PodModule *source;              /* weak ref to source module instance */
 
@@ -128,6 +129,7 @@ pod_pod_dispose(GObject *object)
     g_clear_pointer(&self->bindings, g_ptr_array_unref);
     g_clear_pointer(&self->statements, g_ptr_array_unref);
     g_clear_pointer(&self->constructor_args, g_ptr_array_unref);
+    g_clear_pointer(&self->constructor_kwargs, g_hash_table_unref);
 
     G_OBJECT_CLASS(pod_pod_parent_class)->dispose(object);
 }
@@ -250,6 +252,7 @@ pod_pod_init(PodPod *self)
     self->source_module_name = NULL;
     self->constructor_name   = NULL;
     self->constructor_args   = NULL;
+    self->constructor_kwargs = NULL;
     self->bindings           = g_ptr_array_new_with_free_func(g_object_unref);
     self->statements         = NULL;
     self->source             = NULL;
@@ -320,6 +323,24 @@ pod_pod_get_constructor_args(PodPod *self)
 {
     g_return_val_if_fail(POD_IS_POD(self), NULL);
     return self->constructor_args;
+}
+
+void
+pod_pod_set_constructor_kwargs(PodPod     *self,
+                               GHashTable *kwargs)
+{
+    g_return_if_fail(POD_IS_POD(self));
+
+    g_clear_pointer(&self->constructor_kwargs, g_hash_table_unref);
+    if (kwargs != NULL)
+        self->constructor_kwargs = g_hash_table_ref(kwargs);
+}
+
+GHashTable *
+pod_pod_get_constructor_kwargs(PodPod *self)
+{
+    g_return_val_if_fail(POD_IS_POD(self), NULL);
+    return self->constructor_kwargs;
 }
 
 void

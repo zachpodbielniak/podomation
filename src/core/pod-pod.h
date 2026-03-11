@@ -79,6 +79,26 @@ const gchar *pod_pod_get_constructor_name(PodPod *self);
 GPtrArray *pod_pod_get_constructor_args(PodPod *self);
 
 /**
+ * pod_pod_set_constructor_kwargs:
+ * @self: a #PodPod
+ * @kwargs: (nullable): a GHashTable mapping gchar* keys to GVariant* values
+ *
+ * Sets keyword arguments for the constructor. When set, the engine maps
+ * these to the module's constructor parameters via introspection.
+ */
+void pod_pod_set_constructor_kwargs(PodPod     *self,
+                                    GHashTable *kwargs);
+
+/**
+ * pod_pod_get_constructor_kwargs:
+ * @self: a #PodPod
+ *
+ * Returns: (transfer none) (nullable): the constructor keyword arguments,
+ *   or %NULL
+ */
+GHashTable *pod_pod_get_constructor_kwargs(PodPod *self);
+
+/**
  * pod_pod_add_binding:
  * @self: a #PodPod
  * @binding: (transfer none): a #PodBinding to attach to this pod

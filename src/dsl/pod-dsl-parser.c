@@ -171,7 +171,8 @@ parser_expect(PodDslParser  *self,
 
 /* --- Forward declarations --- */
 
-static GPtrArray *parse_arg_list(PodDslParser *self, GError **error);
+static GPtrArray *parse_arg_list(PodDslParser *self, GHashTable **out_kwargs,
+                                GError **error);
 static PodDslCondition *parse_condition(PodDslParser *self, GError **error);
 
 /* --- Path accumulation --- */
@@ -325,8 +326,8 @@ parse_event_name(PodDslParser  *self,
             /* Consume '(' */
             pod_token_free(pod_dsl_lexer_next_token(self->lexer));
 
-            /* Reuse the standard arg parser */
-            args = parse_arg_list(self, error);
+            /* Reuse the standard arg parser (no kwargs for event names) */
+            args = parse_arg_list(self, NULL, error);
             if (args == NULL)
             {
                 g_string_free(name, TRUE);
@@ -455,19 +456,175 @@ parse_arg(PodDslParser  *self,
 /* --- Parse: argument list --- */
 
 /*
+ * parse_kwarg_value:
+ *   Parse a typed value for a keyword argument.
+ *   STRING → GVariant string, NUMBER → int64 or double,
+ *   "true"/"false" → boolean, other IDENTIFIER → string.
+ *
+ * Returns a floating GVariant (caller must ref-sink or consume).
+ */
+static GVariant *
+parse_kwarg_value(PodDslParser  *self,
+                  GError       **error)
+{
+    PodToken *peek;
+    PodToken *tok;
+
+    peek = pod_dsl_lexer_peek_token(self->lexer);
+
+    if (!peek || peek->type == POD_TOKEN_ERROR)
+    {
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        parser_error(error, tok, "expected value for keyword argument");
+        pod_token_free(tok);
+        return NULL;
+    }
+
+    switch (peek->type)
+    {
+    case POD_TOKEN_STRING:
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        {
+            GVariant *v = g_variant_new_string(tok->value);
+            pod_token_free(tok);
+            return v;
+        }
+
+    case POD_TOKEN_NUMBER:
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        {
+            GVariant *v;
+
+            /* Detect floating-point vs integer */
+            if (strchr(tok->value, '.') != NULL)
+                v = g_variant_new_double(g_ascii_strtod(tok->value, NULL));
+            else
+                v = g_variant_new_int64(g_ascii_strtoll(tok->value, NULL, 10));
+
+            pod_token_free(tok);
+            return v;
+        }
+
+    case POD_TOKEN_IDENTIFIER:
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        {
+            GVariant *v;
+
+            if (g_strcmp0(tok->value, "true") == 0)
+                v = g_variant_new_boolean(TRUE);
+            else if (g_strcmp0(tok->value, "false") == 0)
+                v = g_variant_new_boolean(FALSE);
+            else
+                v = g_variant_new_string(tok->value);
+
+            pod_token_free(tok);
+            return v;
+        }
+
+    default:
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        parser_error(error, tok,
+                     "expected value (string, number, true, or false), got %s",
+                     token_type_name(tok->type));
+        pod_token_free(tok);
+        return NULL;
+    }
+}
+
+/*
+ * parse_kwargs:
+ *   kwargs = IDENT ":" value { "," IDENT ":" value }
+ *
+ * Called when we've already detected that the first token is an
+ * identifier followed by a colon (kwargs mode). The identifier has
+ * NOT been consumed yet.
+ *
+ * Returns a GHashTable mapping gchar* → GVariant*.
+ */
+static GHashTable *
+parse_kwargs(PodDslParser  *self,
+             GError       **error)
+{
+    GHashTable *kwargs;
+    PodToken   *name_tok;
+    PodToken   *colon_tok;
+    GVariant   *value;
+
+    kwargs = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                   g_free, (GDestroyNotify)g_variant_unref);
+
+    while (TRUE)
+    {
+        /* Parse: IDENTIFIER COLON value */
+        name_tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+        if (!name_tok)
+        {
+            g_hash_table_unref(kwargs);
+            return NULL;
+        }
+
+        colon_tok = parser_expect(self, POD_TOKEN_COLON, error);
+        if (!colon_tok)
+        {
+            pod_token_free(name_tok);
+            g_hash_table_unref(kwargs);
+            return NULL;
+        }
+        pod_token_free(colon_tok);
+
+        value = parse_kwarg_value(self, error);
+        if (!value)
+        {
+            pod_token_free(name_tok);
+            g_hash_table_unref(kwargs);
+            return NULL;
+        }
+
+        g_hash_table_insert(kwargs, g_strdup(name_tok->value),
+                            g_variant_ref_sink(value));
+        pod_token_free(name_tok);
+
+        /* Check for comma to continue, or stop */
+        {
+            PodToken *comma_peek = pod_dsl_lexer_peek_token(self->lexer);
+            if (!comma_peek || comma_peek->type != POD_TOKEN_COMMA)
+                break;
+
+            /* Consume comma */
+            pod_token_free(pod_dsl_lexer_next_token(self->lexer));
+        }
+    }
+
+    return kwargs;
+}
+
+/*
  * parse_arg_list:
- *   arg_list = [ arg { "," arg } ]
+ *   arg_list = [ arg { "," arg } ]          — positional mode
+ *            | [ IDENT ":" value { "," IDENT ":" value } ]  — kwargs mode
  *
  * Called after LPAREN has been consumed. Does NOT consume RPAREN.
- * Returns a GPtrArray of owned gchar* strings.
+ *
+ * If @out_kwargs is non-NULL and kwargs syntax is detected
+ * (IDENTIFIER COLON), the named arguments are stored in *out_kwargs
+ * and the returned GPtrArray will be empty.
+ *
+ * If @out_kwargs is NULL, kwargs are not permitted and an error is
+ * raised if kwargs syntax is encountered.
+ *
+ * Returns a GPtrArray of owned gchar* strings (positional args).
  */
 static GPtrArray *
 parse_arg_list(PodDslParser  *self,
+               GHashTable   **out_kwargs,
                GError       **error)
 {
     GPtrArray *args;
     PodToken  *peek;
     gchar     *arg;
+
+    if (out_kwargs)
+        *out_kwargs = NULL;
 
     args = g_ptr_array_new_with_free_func(g_free);
 
@@ -476,7 +633,54 @@ parse_arg_list(PodDslParser  *self,
     if (peek && peek->type == POD_TOKEN_RPAREN)
         return args;
 
-    /* First argument */
+    /* Detect kwargs: first token is IDENTIFIER, second is COLON.
+     * We need a two-token lookahead. The lexer supports peek (1 ahead),
+     * so check if first is IDENTIFIER then speculatively consume it
+     * and peek the next. */
+    if (peek && peek->type == POD_TOKEN_IDENTIFIER)
+    {
+        /* Don't consume yet — save position. Use the lexer's peek2
+         * if available, or manually check. */
+        PodToken *id_tok;
+        PodToken *after;
+
+        /* Consume the identifier speculatively */
+        id_tok = pod_dsl_lexer_next_token(self->lexer);
+        after  = pod_dsl_lexer_peek_token(self->lexer);
+
+        if (after && after->type == POD_TOKEN_COLON)
+        {
+            /* It's kwargs mode. Push the identifier back and parse kwargs. */
+            GHashTable *kw;
+
+            pod_dsl_lexer_push_back(self->lexer, id_tok);
+
+            if (out_kwargs == NULL)
+            {
+                parser_error(error, after,
+                             "keyword arguments not allowed here");
+                g_ptr_array_unref(args);
+                return NULL;
+            }
+
+            kw = parse_kwargs(self, error);
+            if (!kw)
+            {
+                g_ptr_array_unref(args);
+                return NULL;
+            }
+
+            *out_kwargs = kw;
+            return args;   /* empty positional array */
+        }
+        else
+        {
+            /* Not kwargs — push back the identifier and parse normally */
+            pod_dsl_lexer_push_back(self->lexer, id_tok);
+        }
+    }
+
+    /* Positional mode: parse standard arguments */
     arg = parse_arg(self, error);
     if (!arg)
     {
@@ -569,8 +773,8 @@ parse_pod_decl(PodDslParser  *self,
         goto fail;
     pod_token_free(tok);
 
-    /* arg_list */
-    decl->args = parse_arg_list(self, error);
+    /* arg_list (constructor supports kwargs) */
+    decl->args = parse_arg_list(self, &decl->kwargs, error);
     if (!decl->args)
         goto fail;
 
@@ -671,8 +875,8 @@ parse_binding(PodDslParser  *self,
         goto fail;
     pod_token_free(tok);
 
-    /* arg_list */
-    binding->args = parse_arg_list(self, error);
+    /* arg_list (handler supports kwargs) */
+    binding->args = parse_arg_list(self, &binding->kwargs, error);
     if (!binding->args)
         goto fail;
 
@@ -825,8 +1029,8 @@ parse_binding(PodDslParser  *self,
             }
             pod_token_free(tok);
 
-            /* arg_list */
-            stage->args = parse_arg_list(self, error);
+            /* arg_list (pipe stage supports kwargs) */
+            stage->args = parse_arg_list(self, &stage->kwargs, error);
             if (!stage->args)
             {
                 pod_dsl_handler_ref_free(stage);
@@ -1458,8 +1662,8 @@ parse_retry_block(PodDslParser  *self,
                 goto fail;
             pod_token_free(lparen_tok);
 
-            /* arg_list */
-            block->on_failure->args = parse_arg_list(self, error);
+            /* arg_list (on_failure handler supports kwargs) */
+            block->on_failure->args = parse_arg_list(self, &block->on_failure->kwargs, error);
             if (!block->on_failure->args)
                 goto fail;
 
@@ -2642,6 +2846,9 @@ pod_dsl_pod_decl_free(PodDslPodDecl *decl)
     if (decl->args)
         g_ptr_array_unref(decl->args);
 
+    if (decl->kwargs)
+        g_hash_table_unref(decl->kwargs);
+
     g_free(decl);
 }
 
@@ -2686,6 +2893,9 @@ pod_dsl_binding_free(PodDslBinding *binding)
     if (binding->args)
         g_ptr_array_unref(binding->args);
 
+    if (binding->kwargs)
+        g_hash_table_unref(binding->kwargs);
+
     if (binding->pipe_stages)
         g_ptr_array_unref(binding->pipe_stages);
 
@@ -2703,6 +2913,9 @@ pod_dsl_handler_ref_free(PodDslHandlerRef *ref)
 
     if (ref->args)
         g_ptr_array_unref(ref->args);
+
+    if (ref->kwargs)
+        g_hash_table_unref(ref->kwargs);
 
     g_free(ref);
 }

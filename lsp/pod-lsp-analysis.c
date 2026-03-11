@@ -739,6 +739,138 @@ add_constructor_completions(JsonArray        *arr,
 }
 
 /*
+ * Extract the module name and function name from a line prefix containing
+ * "module->func(". Returns the module name in @out_mod and function name
+ * in @out_func. Caller must g_free() both.
+ *
+ * For constructor: "pod x = timer_event->new(" → mod=timer_event, func=new
+ * For handler: "... => container->run(" → mod=container, func=run
+ */
+static void
+extract_module_func_before_lparen(const gchar  *line,
+                                  const gchar  *search_after,
+                                  gchar       **out_mod,
+                                  gchar       **out_func)
+{
+    const gchar *start;
+    const gchar *lparen;
+    const gchar *arrow;
+    const gchar *p;
+    const gchar *func_start;
+    const gchar *mod_start;
+    const gchar *mod_end;
+
+    *out_mod  = NULL;
+    *out_func = NULL;
+
+    /* Find the last '(' in the line */
+    start = (search_after != NULL) ? search_after : line;
+    lparen = strrchr(start, '(');
+    if (lparen == NULL)
+        return;
+
+    /* Walk backwards from '(' to find the function name and arrow */
+    p = lparen - 1;
+    while (p >= start && g_ascii_isspace(*p))
+        p--;
+
+    /* function name: identifier chars before '(' */
+    func_start = p;
+    while (func_start > start &&
+           (g_ascii_isalnum(*(func_start - 1)) || *(func_start - 1) == '_'))
+        func_start--;
+
+    if (func_start > p)
+        return;
+
+    *out_func = g_strndup(func_start, (gsize)(p - func_start + 1));
+
+    /* Look for "->" before the function name */
+    arrow = func_start - 1;
+    while (arrow >= start && g_ascii_isspace(*arrow))
+        arrow--;
+
+    if (arrow < start + 1 || *(arrow - 1) != '-' || *arrow != '>')
+    {
+        g_free(*out_func);
+        *out_func = NULL;
+        return;
+    }
+
+    arrow -= 1; /* now points to '-' */
+
+    /* Module name: identifier chars before "->" */
+    mod_end = arrow;
+    mod_start = mod_end - 1;
+    while (mod_start >= start &&
+           (g_ascii_isalnum(*mod_start) || *mod_start == '_'))
+        mod_start--;
+    mod_start++;
+
+    if (mod_start >= mod_end)
+    {
+        g_free(*out_func);
+        *out_func = NULL;
+        return;
+    }
+
+    *out_mod = g_strndup(mod_start, (gsize)(mod_end - mod_start));
+}
+
+/*
+ * Add kwarg parameter completions for a handler or constructor.
+ * Each parameter becomes a completion item like "param_name: " with
+ * the type shown in the detail.
+ */
+static void
+add_kwarg_completions(JsonArray                 *arr,
+                      const PodHandlerParamInfo *params,
+                      guint                      n_params)
+{
+    guint k;
+
+    for (k = 0; k < n_params; k++) {
+        JsonObject *item;
+        JsonNode   *node;
+        gchar      *detail;
+        gchar      *insert;
+
+        detail = g_strdup_printf("%s%s",
+                                 params[k].type_name ? params[k].type_name : "",
+                                 params[k].required ? " (required)" : "");
+        insert = g_strdup_printf("%s: ", params[k].name);
+
+        item = make_completion_item(params[k].name,
+                                    COMPLETION_KIND_FIELD,
+                                    detail);
+        json_object_set_string_member(item, "insertText", insert);
+        json_object_set_int_member(item, "insertTextFormat", 1);
+
+        if (params[k].description != NULL) {
+            JsonObject *doc_obj;
+
+            doc_obj = json_object_new();
+            json_object_set_string_member(doc_obj, "kind", "plaintext");
+            json_object_set_string_member(doc_obj, "value",
+                                          params[k].description);
+            json_object_set_object_member(item, "documentation", doc_obj);
+        }
+
+        /* Sort required params first */
+        json_object_set_string_member(item, "sortText",
+                                      params[k].required ? "0" : "1");
+
+        node = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(node, item);
+        json_object_unref(item);
+        json_array_add_element(arr, node);
+
+        g_free(detail);
+        g_free(insert);
+    }
+}
+
+/*
  * Add event-name completions from source modules to @arr.
  * If @module_name is non-NULL, only add events from that specific module.
  */
@@ -1679,7 +1811,9 @@ typedef enum {
     CTX_AFTER_WHERE,          /* just typed "where " */
     CTX_BINDING_LHS,          /* at the pod_name side of a binding */
     CTX_LINE_START,           /* beginning of a new statement */
-    CTX_CONSTRUCTOR           /* "pod name = module->" — want constructor name */
+    CTX_CONSTRUCTOR,          /* "pod name = module->" — want constructor name */
+    CTX_INSIDE_CONSTRUCTOR_ARGS, /* inside "module->new(" — want kwargs */
+    CTX_INSIDE_HANDLER_ARGS  /* inside "=> module->handler(" — want kwargs */
 } CompletionContext;
 
 /*
@@ -1723,6 +1857,39 @@ detect_completion_context(const gchar *text, guint line, guint col)
     if (strlen(trimmed) == 0) {
         ctx = CTX_LINE_START;
         goto done;
+    }
+
+    /* Check for unclosed paren — if cursor is inside "(", offer kwargs.
+     * Count parens (respecting strings) to detect this. */
+    {
+        const gchar *s;
+        gint         paren_depth = 0;
+        gboolean     in_string   = FALSE;
+
+        for (s = trimmed; *s != '\0'; s++) {
+            if (*s == '"' && (s == trimmed || *(s - 1) != '\\'))
+                in_string = !in_string;
+            if (in_string)
+                continue;
+            if (*s == '(')
+                paren_depth++;
+            else if (*s == ')')
+                paren_depth--;
+        }
+
+        if (paren_depth > 0) {
+            /* Cursor is inside an unclosed "(". Determine if it's a
+             * constructor or handler context. */
+            if (g_str_has_prefix(trimmed, "pod ") &&
+                strstr(trimmed, " = ") != NULL) {
+                ctx = CTX_INSIDE_CONSTRUCTOR_ARGS;
+                goto done;
+            }
+            if (strstr(trimmed, "=>") != NULL) {
+                ctx = CTX_INSIDE_HANDLER_ARGS;
+                goto done;
+            }
+        }
     }
 
     /* Check for "=>" (bind operator).
@@ -1869,6 +2036,86 @@ pod_lsp_complete(PodLspDocument   *doc,
             mod_name = extract_pod_name_before_arrow(line_prefix);
             add_constructor_completions(arr, mgr, mod_name);
             g_free(mod_name);
+        }
+        break;
+
+    case CTX_INSIDE_CONSTRUCTOR_ARGS:
+        /* Inside "module->new(": show kwargs for constructor params */
+        {
+            gchar *mod_name = NULL;
+            gchar *func_name = NULL;
+
+            extract_module_func_before_lparen(line_prefix, NULL,
+                                              &mod_name, &func_name);
+            if (mod_name != NULL && mgr != NULL) {
+                GPtrArray *cparams;
+
+                cparams = get_constructor_params_for_module(mgr, mod_name);
+                if (cparams != NULL && cparams->len > 0) {
+                    PodHandlerParamInfo *flat;
+                    guint k;
+
+                    flat = g_new0(PodHandlerParamInfo, cparams->len);
+                    for (k = 0; k < cparams->len; k++) {
+                        const PodHandlerParamInfo *src;
+                        src = g_ptr_array_index(cparams, k);
+                        flat[k] = *src;
+                    }
+                    add_kwarg_completions(arr, flat, cparams->len);
+                    g_free(flat);
+                }
+                if (cparams != NULL)
+                    g_ptr_array_unref(cparams);
+            }
+            g_free(mod_name);
+            g_free(func_name);
+        }
+        break;
+
+    case CTX_INSIDE_HANDLER_ARGS:
+        /* Inside "=> module->handler(": show kwargs for handler params */
+        {
+            gchar *mod_name = NULL;
+            gchar *func_name = NULL;
+            const gchar *after_bind;
+
+            after_bind = strstr(line_prefix, "=>");
+            extract_module_func_before_lparen(
+                line_prefix,
+                after_bind != NULL ? after_bind + 2 : NULL,
+                &mod_name, &func_name);
+
+            if (mod_name != NULL && func_name != NULL && mgr != NULL) {
+                GPtrArray *handler_mods;
+                guint i;
+
+                handler_mods = pod_module_manager_get_event_handlers(mgr);
+                if (handler_mods != NULL) {
+                    for (i = 0; i < handler_mods->len; i++) {
+                        PodModule   *hmod;
+                        const gchar *mname;
+
+                        hmod  = g_ptr_array_index(handler_mods, i);
+                        mname = pod_module_get_name(hmod);
+                        if (g_strcmp0(mname, mod_name) == 0 &&
+                            POD_IS_EVENT_HANDLER(hmod))
+                        {
+                            PodEventHandler *eh;
+                            guint n_params = 0;
+                            const PodHandlerParamInfo *pi;
+
+                            eh = POD_EVENT_HANDLER(hmod);
+                            pi = pod_event_handler_get_handler_params(
+                                eh, func_name, &n_params);
+                            if (pi != NULL && n_params > 0)
+                                add_kwarg_completions(arr, pi, n_params);
+                            break;
+                        }
+                    }
+                }
+            }
+            g_free(mod_name);
+            g_free(func_name);
         }
         break;
 
