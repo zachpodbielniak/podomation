@@ -871,6 +871,107 @@ add_kwarg_completions(JsonArray                 *arr,
 }
 
 /*
+ * Add GObject property completions for a module's ->config() call.
+ * Lists all writable properties (excluding base-class "name") with
+ * underscore-separated names and type info.
+ */
+static void
+add_config_property_completions(JsonArray        *arr,
+                                PodModuleManager *mgr,
+                                const gchar      *module_name)
+{
+    PodModule    *mod;
+    GObjectClass *klass;
+    GParamSpec  **specs;
+    guint         n_props;
+    guint         k;
+
+    if (mgr == NULL || module_name == NULL)
+        return;
+
+    mod = pod_module_manager_get_module(mgr, module_name);
+    if (mod == NULL)
+        return;
+
+    klass = G_OBJECT_GET_CLASS(mod);
+    specs = g_object_class_list_properties(klass, &n_props);
+
+    for (k = 0; k < n_props; k++) {
+        GParamSpec *pspec;
+        JsonObject *item;
+        JsonNode   *node;
+        gchar      *dsl_name;
+        gchar      *insert;
+        gchar      *detail;
+        gchar      *p;
+        const gchar *type_str;
+
+        pspec = specs[k];
+
+        /* Skip non-writable and base-class "name" property */
+        if (!(pspec->flags & G_PARAM_WRITABLE))
+            continue;
+        if (g_strcmp0(pspec->name, "name") == 0)
+            continue;
+
+        /* Convert dash-separated GObject name to underscore for DSL */
+        dsl_name = g_strdup(pspec->name);
+        for (p = dsl_name; *p != '\0'; p++) {
+            if (*p == '-')
+                *p = '_';
+        }
+
+        /* Map GType to a human-readable type string */
+        if (pspec->value_type == G_TYPE_STRING)
+            type_str = "string";
+        else if (pspec->value_type == G_TYPE_BOOLEAN)
+            type_str = "boolean";
+        else if (pspec->value_type == G_TYPE_INT ||
+                 pspec->value_type == G_TYPE_INT64 ||
+                 pspec->value_type == G_TYPE_UINT ||
+                 pspec->value_type == G_TYPE_UINT64 ||
+                 pspec->value_type == G_TYPE_LONG ||
+                 pspec->value_type == G_TYPE_ULONG)
+            type_str = "integer";
+        else if (pspec->value_type == G_TYPE_FLOAT ||
+                 pspec->value_type == G_TYPE_DOUBLE)
+            type_str = "number";
+        else
+            type_str = g_type_name(pspec->value_type);
+
+        detail = g_strdup_printf("%s (config property)", type_str);
+        insert = g_strdup_printf("%s: ", dsl_name);
+
+        item = make_completion_item(dsl_name, COMPLETION_KIND_FIELD, detail);
+        json_object_set_string_member(item, "insertText", insert);
+        json_object_set_int_member(item, "insertTextFormat", 1);
+
+        if (g_param_spec_get_blurb(pspec) != NULL &&
+            strlen(g_param_spec_get_blurb(pspec)) > 0)
+        {
+            JsonObject *doc_obj;
+
+            doc_obj = json_object_new();
+            json_object_set_string_member(doc_obj, "kind", "plaintext");
+            json_object_set_string_member(doc_obj, "value",
+                                          g_param_spec_get_blurb(pspec));
+            json_object_set_object_member(item, "documentation", doc_obj);
+        }
+
+        node = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(node, item);
+        json_object_unref(item);
+        json_array_add_element(arr, node);
+
+        g_free(dsl_name);
+        g_free(insert);
+        g_free(detail);
+    }
+
+    g_free(specs);
+}
+
+/*
  * Add event-name completions from source modules to @arr.
  * If @module_name is non-NULL, only add events from that specific module.
  */
@@ -1813,7 +1914,8 @@ typedef enum {
     CTX_LINE_START,           /* beginning of a new statement */
     CTX_CONSTRUCTOR,          /* "pod name = module->" — want constructor name */
     CTX_INSIDE_CONSTRUCTOR_ARGS, /* inside "module->new(" — want kwargs */
-    CTX_INSIDE_HANDLER_ARGS  /* inside "=> module->handler(" — want kwargs */
+    CTX_INSIDE_HANDLER_ARGS, /* inside "=> module->handler(" — want kwargs */
+    CTX_INSIDE_CONFIG_ARGS   /* inside "module->config(" — want GObject props */
 } CompletionContext;
 
 /*
@@ -1888,6 +1990,17 @@ detect_completion_context(const gchar *text, guint line, guint col)
             if (strstr(trimmed, "=>") != NULL) {
                 ctx = CTX_INSIDE_HANDLER_ARGS;
                 goto done;
+            }
+            /* module->config( without "pod " or "=>" — config statement */
+            if (strstr(trimmed, "->") != NULL) {
+                gchar *conf_check;
+                conf_check = strstr(trimmed, "->config(");
+                if (conf_check != NULL &&
+                    strstr(trimmed, "->config_from_file(") == NULL)
+                {
+                    ctx = CTX_INSIDE_CONFIG_ARGS;
+                    goto done;
+                }
             }
         }
     }
@@ -2119,18 +2232,61 @@ pod_lsp_complete(PodLspDocument   *doc,
         }
         break;
 
+    case CTX_INSIDE_CONFIG_ARGS:
+        /* Inside "module->config(": show GObject properties as kwargs */
+        {
+            gchar *mod_name = NULL;
+            gchar *func_name = NULL;
+
+            extract_module_func_before_lparen(line_prefix, NULL,
+                                              &mod_name, &func_name);
+            if (mod_name != NULL && mgr != NULL)
+                add_config_property_completions(arr, mgr, mod_name);
+            g_free(mod_name);
+            g_free(func_name);
+        }
+        break;
+
     case CTX_AFTER_ARROW:
         /* After "->": resolve the pod name to its module and show
          * only that module's events; fall back to all events if
-         * the pod name cannot be resolved. */
+         * the pod name cannot be resolved.
+         * Also suggest config() and config_from_file() methods. */
         {
-            gchar *pod_name;
-            gchar *mod_name;
+            gchar      *pod_name;
+            gchar      *mod_name;
+            JsonObject *cfg_item;
+            JsonObject *cfg_file_item;
+            JsonNode   *cfg_node;
+            JsonNode   *cfg_file_node;
 
             pod_name = extract_pod_name_before_arrow(line_prefix);
             mod_name = resolve_pod_module(doc, pod_name);
 
             add_event_name_completions(arr, mgr, mod_name);
+
+            /* Add config() and config_from_file() method completions */
+            cfg_item = make_completion_item("config",
+                                            COMPLETION_KIND_METHOD,
+                                            "Configure module properties");
+            json_object_set_string_member(cfg_item, "insertText",
+                                          "config(${1})");
+            json_object_set_int_member(cfg_item, "insertTextFormat", 2);
+            cfg_node = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(cfg_node, cfg_item);
+            json_object_unref(cfg_item);
+            json_array_add_element(arr, cfg_node);
+
+            cfg_file_item = make_completion_item("config_from_file",
+                                                  COMPLETION_KIND_METHOD,
+                                                  "Load config from YAML file");
+            json_object_set_string_member(cfg_file_item, "insertText",
+                                          "config_from_file(\"${1}\")");
+            json_object_set_int_member(cfg_file_item, "insertTextFormat", 2);
+            cfg_file_node = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(cfg_file_node, cfg_file_item);
+            json_object_unref(cfg_file_item);
+            json_array_add_element(arr, cfg_file_node);
 
             g_free(mod_name);
             g_free(pod_name);
@@ -2841,6 +2997,19 @@ typedef struct {
     guint modifiers;
 } RawSemTok;
 
+static gint
+raw_semtok_compare(gconstpointer a, gconstpointer b)
+{
+    const RawSemTok *ta = (const RawSemTok *)a;
+    const RawSemTok *tb = (const RawSemTok *)b;
+
+    if (ta->line != tb->line)
+        return (ta->line < tb->line) ? -1 : 1;
+    if (ta->col != tb->col)
+        return (ta->col < tb->col) ? -1 : 1;
+    return 0;
+}
+
 JsonArray *
 pod_lsp_semantic_tokens(PodLspDocument *doc)
 {
@@ -2895,6 +3064,61 @@ pod_lsp_semantic_tokens(PodLspDocument *doc)
     }
 
     g_object_unref(lexer);
+
+    /* Scan for comments (# to end of line, outside strings).
+     * The lexer strips comments, so we detect them manually. */
+    {
+        const gchar *s;
+        guint        cur_line;
+        guint        cur_col;
+        gboolean     in_string;
+
+        s         = doc->text;
+        cur_line  = 0;
+        cur_col   = 0;
+        in_string = FALSE;
+
+        while (*s != '\0') {
+            if (*s == '"' && !in_string) {
+                in_string = TRUE;
+            } else if (*s == '"' && in_string && (s == doc->text || *(s - 1) != '\\')) {
+                in_string = FALSE;
+            } else if (*s == '#' && !in_string) {
+                RawSemTok entry;
+                const gchar *end;
+                guint comment_len;
+
+                /* Find end of comment (to newline or EOF) */
+                end = s;
+                while (*end != '\0' && *end != '\n')
+                    end++;
+                comment_len = (guint)(end - s);
+
+                entry.line      = cur_line;
+                entry.col       = cur_col;
+                entry.length    = comment_len;
+                entry.tok_type  = SEMTOK_COMMENT;
+                entry.modifiers = 0;
+                g_array_append_val(raw, entry);
+
+                /* Skip to end of comment */
+                cur_col += comment_len;
+                s = end;
+                continue;
+            }
+
+            if (*s == '\n') {
+                cur_line++;
+                cur_col = 0;
+            } else {
+                cur_col++;
+            }
+            s++;
+        }
+    }
+
+    /* Sort by position — comments may interleave with lexer tokens */
+    g_array_sort(raw, raw_semtok_compare);
 
     /* Encode as delta array: [deltaLine, deltaStartChar, length, type, modifiers] */
     prev_line = 0;
