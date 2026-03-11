@@ -24,7 +24,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <json-glib/json-glib.h>
-#include <yaml.h>
+#include <yaml-glib.h>
 
 #include "pod-text-module.h"
 
@@ -449,331 +449,11 @@ append_json_string(GString *out, const gchar *s)
     g_string_append_c(out, '"');
 }
 
-/* ================================================================== */
-/* json_node_to_yaml helpers                                          */
-/* ================================================================== */
-
-static void json_node_to_yaml_r(JsonNode *node, GString *out, gint indent);
-
-static void
-json_object_to_yaml_r(JsonObject *obj, GString *out, gint indent)
-{
-    GList       *members;
-    GList       *m;
-    gchar       *pad;
-
-    if (json_object_get_size(obj) == 0)
-    {
-        g_string_append(out, "{}\n");
-        return;
-    }
-
-    pad     = g_strnfill((gsize)(indent * 2), ' ');
-    members = json_object_get_members(obj);
-
-    for (m = members; m != NULL; m = m->next)
-    {
-        const gchar *key  = (const gchar *)m->data;
-        JsonNode    *val  = json_object_get_member(obj, key);
-        JsonNodeType type = json_node_get_node_type(val);
-
-        g_string_append(out, pad);
-        g_string_append(out, key);
-        g_string_append_c(out, ':');
-
-        if (type == JSON_NODE_OBJECT || type == JSON_NODE_ARRAY)
-        {
-            g_string_append_c(out, '\n');
-            json_node_to_yaml_r(val, out, indent + 1);
-        }
-        else
-        {
-            g_string_append_c(out, ' ');
-            json_node_to_yaml_r(val, out, indent);
-        }
-    }
-
-    g_list_free(members);
-    g_free(pad);
-}
-
-static void
-json_array_to_yaml_r(JsonArray *arr, GString *out, gint indent)
-{
-    guint  i;
-    guint  len;
-    gchar *pad;
-
-    len = json_array_get_length(arr);
-    if (len == 0)
-    {
-        g_string_append(out, "[]\n");
-        return;
-    }
-
-    pad = g_strnfill((gsize)(indent * 2), ' ');
-
-    for (i = 0; i < len; i++)
-    {
-        JsonNode    *elem = json_array_get_element(arr, i);
-        JsonNodeType type = json_node_get_node_type(elem);
-
-        g_string_append(out, pad);
-        g_string_append(out, "- ");
-
-        if (type == JSON_NODE_OBJECT || type == JSON_NODE_ARRAY)
-        {
-            g_string_append_c(out, '\n');
-            json_node_to_yaml_r(elem, out, indent + 1);
-        }
-        else
-        {
-            json_node_to_yaml_r(elem, out, indent);
-        }
-    }
-
-    g_free(pad);
-}
-
-static void
-json_node_to_yaml_r(JsonNode *node, GString *out, gint indent)
-{
-    JsonNodeType type;
-
-    if (node == NULL)
-    {
-        g_string_append(out, "null\n");
-        return;
-    }
-
-    type = json_node_get_node_type(node);
-
-    switch (type)
-    {
-    case JSON_NODE_OBJECT:
-        json_object_to_yaml_r(json_node_get_object(node), out, indent);
-        break;
-
-    case JSON_NODE_ARRAY:
-        json_array_to_yaml_r(json_node_get_array(node), out, indent);
-        break;
-
-    case JSON_NODE_VALUE:
-        {
-            GType vtype = json_node_get_value_type(node);
-
-            if (vtype == G_TYPE_STRING)
-            {
-                const gchar *s = json_node_get_string(node);
-
-                /* Quote if string could be misinterpreted as YAML scalar */
-                if (s == NULL)
-                {
-                    g_string_append(out, "null\n");
-                }
-                else if (strpbrk(s, ":{}&*!|>'\"%@`#") != NULL ||
-                         g_strcmp0(s, "true") == 0 ||
-                         g_strcmp0(s, "false") == 0 ||
-                         g_strcmp0(s, "null") == 0 ||
-                         g_strcmp0(s, "") == 0)
-                {
-                    gchar *escaped = g_strescape(s, NULL);
-                    g_string_append_c(out, '"');
-                    g_string_append(out, escaped);
-                    g_string_append(out, "\"\n");
-                    g_free(escaped);
-                }
-                else
-                {
-                    g_string_append(out, s);
-                    g_string_append_c(out, '\n');
-                }
-            }
-            else if (vtype == G_TYPE_BOOLEAN)
-            {
-                g_string_append(out,
-                    json_node_get_boolean(node) ? "true\n" : "false\n");
-            }
-            else if (vtype == G_TYPE_INT64)
-            {
-                gchar buf[32];
-                g_snprintf(buf, sizeof(buf), "%" G_GINT64_FORMAT "\n",
-                           json_node_get_int(node));
-                g_string_append(out, buf);
-            }
-            else if (vtype == G_TYPE_DOUBLE)
-            {
-                gchar buf[64];
-                g_snprintf(buf, sizeof(buf), "%.17g\n",
-                           json_node_get_double(node));
-                g_string_append(out, buf);
-            }
-            else
-            {
-                g_string_append(out, "null\n");
-            }
-        }
-        break;
-
-    case JSON_NODE_NULL:
-    default:
-        g_string_append(out, "null\n");
-        break;
-    }
-}
-
-/* ================================================================== */
-/* yaml_node_to_json helpers                                          */
-/* ================================================================== */
-
-static void yaml_node_to_json_r(yaml_document_t *doc,
-                                 yaml_node_t     *node,
-                                 GString         *out);
-
-static void
-yaml_sequence_to_json(yaml_document_t *doc,
-                      yaml_node_t     *node,
-                      GString         *out)
-{
-    yaml_node_item_t *item;
-    gboolean          first;
-
-    g_string_append_c(out, '[');
-    first = TRUE;
-
-    for (item = node->data.sequence.items.start;
-         item < node->data.sequence.items.top;
-         item++)
-    {
-        yaml_node_t *child = yaml_document_get_node(doc, *item);
-
-        if (!first)
-            g_string_append_c(out, ',');
-
-        yaml_node_to_json_r(doc, child, out);
-        first = FALSE;
-    }
-
-    g_string_append_c(out, ']');
-}
-
-static void
-yaml_mapping_to_json(yaml_document_t *doc,
-                     yaml_node_t     *node,
-                     GString         *out)
-{
-    yaml_node_pair_t *pair;
-    gboolean          first;
-
-    g_string_append_c(out, '{');
-    first = TRUE;
-
-    for (pair = node->data.mapping.pairs.start;
-         pair < node->data.mapping.pairs.top;
-         pair++)
-    {
-        yaml_node_t *key_node = yaml_document_get_node(doc, pair->key);
-        yaml_node_t *val_node = yaml_document_get_node(doc, pair->value);
-        const gchar *key_str  = NULL;
-
-        if (!first)
-            g_string_append_c(out, ',');
-
-        if (key_node != NULL &&
-            key_node->type == YAML_SCALAR_NODE)
-        {
-            key_str = (const gchar *)key_node->data.scalar.value;
-        }
-
-        append_json_string(out, key_str);
-        g_string_append_c(out, ':');
-        yaml_node_to_json_r(doc, val_node, out);
-        first = FALSE;
-    }
-
-    g_string_append_c(out, '}');
-}
-
-static void
-yaml_node_to_json_r(yaml_document_t *doc,
-                    yaml_node_t     *node,
-                    GString         *out)
-{
-    if (node == NULL)
-    {
-        g_string_append(out, "null");
-        return;
-    }
-
-    switch (node->type)
-    {
-    case YAML_SCALAR_NODE:
-        {
-            const gchar *val = (const gchar *)node->data.scalar.value;
-
-            /* Try to detect booleans and null */
-            if (g_strcmp0(val, "true") == 0 || g_strcmp0(val, "yes") == 0 ||
-                g_strcmp0(val, "on") == 0)
-            {
-                g_string_append(out, "true");
-            }
-            else if (g_strcmp0(val, "false") == 0 ||
-                     g_strcmp0(val, "no") == 0 ||
-                     g_strcmp0(val, "off") == 0)
-            {
-                g_string_append(out, "false");
-            }
-            else if (g_strcmp0(val, "null") == 0 ||
-                     g_strcmp0(val, "~") == 0 ||
-                     g_strcmp0(val, "") == 0)
-            {
-                g_string_append(out, "null");
-            }
-            else
-            {
-                /* Try integer */
-                gchar *end;
-                glong  lval = strtol(val, &end, 10);
-
-                if (end != val && *end == '\0')
-                {
-                    gchar buf[32];
-                    g_snprintf(buf, sizeof(buf), "%ld", lval);
-                    g_string_append(out, buf);
-                }
-                else
-                {
-                    /* Try float */
-                    gdouble dval = strtod(val, &end);
-
-                    if (end != val && *end == '\0')
-                    {
-                        gchar buf[64];
-                        g_snprintf(buf, sizeof(buf), "%.17g", dval);
-                        g_string_append(out, buf);
-                    }
-                    else
-                    {
-                        append_json_string(out, val);
-                    }
-                }
-            }
-        }
-        break;
-
-    case YAML_SEQUENCE_NODE:
-        yaml_sequence_to_json(doc, node, out);
-        break;
-
-    case YAML_MAPPING_NODE:
-        yaml_mapping_to_json(doc, node, out);
-        break;
-
-    default:
-        g_string_append(out, "null");
-        break;
-    }
-}
+/*
+ * JSON ↔ YAML conversion is handled by yaml-glib's built-in interop:
+ *   yaml_node_from_json_node() and yaml_node_to_json_node().
+ * No manual traversal helpers needed.
+ */
 
 /* ================================================================== */
 /* CSV helpers                                                        */
@@ -1917,10 +1597,10 @@ static gboolean
 handle_json_to_yaml(GVariant *event_data, GVariant *params, GVariant **result)
 {
     gchar           *text;
-    JsonParser      *parser;
+    JsonParser      *json_parser;
     GError          *error = NULL;
     gboolean         ok;
-    GString         *yaml;
+    gchar           *yaml_str;
     GVariantBuilder  rb;
 
     text = get_text_input(params, event_data);
@@ -1930,46 +1610,50 @@ handle_json_to_yaml(GVariant *event_data, GVariant *params, GVariant **result)
         return FALSE;
     }
 
-    parser = json_parser_new();
-    ok     = json_parser_load_from_data(parser, text, -1, &error);
-    yaml   = g_string_new(NULL);
+    json_parser = json_parser_new();
+    ok          = json_parser_load_from_data(json_parser, text, -1, &error);
+    yaml_str    = NULL;
+    g_free(text);
+    g_clear_error(&error);
 
     if (ok)
     {
-        JsonNode *root = json_parser_get_root(parser);
-        json_node_to_yaml_r(root, yaml, 0);
-    }
-    else
-    {
+        JsonNode      *json_root = json_parser_get_root(json_parser);
+        YamlNode      *yaml_root = yaml_node_from_json_node(json_root);
+        YamlGenerator *gen       = yaml_generator_new();
+
+        yaml_generator_set_root(gen, yaml_root);
+        yaml_str = yaml_generator_to_data(gen, NULL, &error);
         g_clear_error(&error);
+        g_object_unref(gen);
+        yaml_node_unref(yaml_root);
     }
 
-    g_object_unref(parser);
-    g_free(text);
+    g_object_unref(json_parser);
 
     if (result != NULL)
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(yaml->str));
+                              g_variant_new_string(yaml_str != NULL ? yaml_str : ""));
         g_variant_builder_add(&rb, "{sv}", "ok",
-                              g_variant_new_boolean(ok));
+                              g_variant_new_boolean(ok && yaml_str != NULL));
         *result = g_variant_builder_end(&rb);
     }
 
-    g_string_free(yaml, TRUE);
+    g_free(yaml_str);
     return TRUE;
 }
 
 static gboolean
 handle_yaml_to_json(GVariant *event_data, GVariant *params, GVariant **result)
 {
-    gchar              *text;
-    yaml_parser_t       parser;
-    yaml_document_t     document;
-    gboolean            ok;
-    GString            *json;
-    GVariantBuilder     rb;
+    gchar           *text;
+    YamlParser      *yaml_parser;
+    GError          *error = NULL;
+    gboolean         ok;
+    gchar           *json_str;
+    GVariantBuilder  rb;
 
     text = get_text_input(params, event_data);
     if (text == NULL)
@@ -1978,35 +1662,41 @@ handle_yaml_to_json(GVariant *event_data, GVariant *params, GVariant **result)
         return FALSE;
     }
 
-    yaml_parser_initialize(&parser);
-    yaml_parser_set_input_string(&parser,
-                                 (const unsigned char *)text,
-                                 strlen(text));
-
-    ok   = (gboolean)yaml_parser_load(&parser, &document);
-    json = g_string_new(NULL);
+    yaml_parser = yaml_parser_new();
+    ok          = yaml_parser_load_from_data(yaml_parser, text, -1, &error);
+    json_str    = NULL;
+    g_free(text);
+    g_clear_error(&error);
 
     if (ok)
     {
-        yaml_node_t *root = yaml_document_get_root_node(&document);
-        yaml_node_to_json_r(&document, root, json);
-        yaml_document_delete(&document);
+        YamlNode *yaml_root = yaml_parser_get_root(yaml_parser);
+
+        if (yaml_root != NULL)
+        {
+            JsonNode *json_root = yaml_node_to_json_node(yaml_root);
+            json_str = json_to_string(json_root, FALSE);
+            json_node_unref(json_root);
+        }
+        else
+        {
+            ok = FALSE;
+        }
     }
 
-    yaml_parser_delete(&parser);
-    g_free(text);
+    g_object_unref(yaml_parser);
 
     if (result != NULL)
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(json->str));
+                              g_variant_new_string(json_str != NULL ? json_str : ""));
         g_variant_builder_add(&rb, "{sv}", "ok",
-                              g_variant_new_boolean(ok));
+                              g_variant_new_boolean(ok && json_str != NULL));
         *result = g_variant_builder_end(&rb);
     }
 
-    g_string_free(json, TRUE);
+    g_free(json_str);
     return TRUE;
 }
 
