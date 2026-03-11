@@ -157,7 +157,8 @@ test_parse_event_fields_from_help(void)
 		"\n"
 		"HANDLERS\n";
 
-	fields = parse_event_fields_from_help(help);
+	/* Legacy "Event data" format — pass NULL for event_name */
+	fields = parse_event_fields_from_help(help, NULL);
 
 	g_assert_nonnull(fields);
 	g_assert_cmpuint(fields->len, ==, 6);
@@ -168,6 +169,54 @@ test_parse_event_fields_from_help(void)
 	g_assert_cmpstr(g_ptr_array_index(fields, 4), ==, "status");
 	g_assert_cmpstr(g_ptr_array_index(fields, 5), ==, "message");
 
+	g_ptr_array_unref(fields);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: parse_event_fields_from_help with per-event Data: format      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parse_event_fields_per_event(void)
+{
+	GPtrArray *fields;
+
+	/* Help text using the "  event_name\n    Data:" format
+	 * as used by git, http, matrix, and most other modules. */
+	const gchar *help =
+		"EVENTS (source)\n"
+		"  on_commit          New commit detected\n"
+		"    Data: hash (string), short_hash (string), message (string),\n"
+		"          author (string), branch (string), parent_count (uint32),\n"
+		"          timestamp (string), repo_path (string)\n"
+		"  on_branch_change   Branch switched\n"
+		"    Data: old_branch (string), new_branch (string), repo_path (string)\n"
+		"\n"
+		"HANDLERS\n";
+
+	/* Request on_commit fields */
+	fields = parse_event_fields_from_help(help, "on_commit");
+
+	g_assert_nonnull(fields);
+	g_assert_cmpuint(fields->len, ==, 8);
+	g_assert_cmpstr(g_ptr_array_index(fields, 0), ==, "hash");
+	g_assert_cmpstr(g_ptr_array_index(fields, 1), ==, "short_hash");
+	g_assert_cmpstr(g_ptr_array_index(fields, 2), ==, "message");
+	g_assert_cmpstr(g_ptr_array_index(fields, 3), ==, "author");
+	g_assert_cmpstr(g_ptr_array_index(fields, 4), ==, "branch");
+	g_assert_cmpstr(g_ptr_array_index(fields, 5), ==, "parent_count");
+	g_assert_cmpstr(g_ptr_array_index(fields, 6), ==, "timestamp");
+	g_assert_cmpstr(g_ptr_array_index(fields, 7), ==, "repo_path");
+	g_ptr_array_unref(fields);
+
+	/* Request on_branch_change fields — should NOT include on_commit fields */
+	fields = parse_event_fields_from_help(help, "on_branch_change");
+
+	g_assert_nonnull(fields);
+	g_assert_cmpuint(fields->len, ==, 3);
+	g_assert_cmpstr(g_ptr_array_index(fields, 0), ==, "old_branch");
+	g_assert_cmpstr(g_ptr_array_index(fields, 1), ==, "new_branch");
+	g_assert_cmpstr(g_ptr_array_index(fields, 2), ==, "repo_path");
 	g_ptr_array_unref(fields);
 }
 
@@ -335,6 +384,8 @@ main(int argc, char *argv[])
 	                test_detect_interp_closed_string);
 	g_test_add_func("/lsp/interpolation/parse-event-fields",
 	                test_parse_event_fields_from_help);
+	g_test_add_func("/lsp/interpolation/parse-event-fields-per-event",
+	                test_parse_event_fields_per_event);
 	g_test_add_func("/lsp/interpolation/parse-handler-return-fields",
 	                test_parse_handler_return_fields_from_help);
 	g_test_add_func("/lsp/interpolation/extract-binding-source",

@@ -1485,46 +1485,50 @@ detect_interpolation(const gchar *line_prefix, gchar **out_prefix)
 }
 
 /*
- * Parse "Event data (a{sv}):" section from module help text.
- * Extracts field names like "container_id", "container_name", etc.
+ * Extract identifiers from one logical "Data:" section.
+ * @data_content: pointer to the content AFTER the "    Data:" prefix —
+ *   may be inline on the same line or followed by continuation lines.
+ *   Continuation lines start with more whitespace than a new event header.
  *
- * Returns a GPtrArray of gchar* (field names). Caller must free with
- * g_ptr_array_unref().
+ * Appends field names (gchar*) into @fields.
  */
-static GPtrArray *
-parse_event_fields_from_help(const gchar *help_text)
+static void
+parse_data_section_fields(GPtrArray *fields, const gchar *data_content)
 {
-    GPtrArray   *fields;
-    const gchar *section;
-    const gchar *p;
-    const gchar *line_end;
+    const gchar *p       = data_content;
+    gboolean     is_first = TRUE;
 
-    fields = g_ptr_array_new_with_free_func(g_free);
-
-    if (help_text == NULL)
-        return fields;
-
-    section = strstr(help_text, "Event data");
-    if (section == NULL)
-        return fields;
-
-    /* Skip to the next line after "Event data" */
-    p = strchr(section, '\n');
-    if (p == NULL)
-        return fields;
-    p++;
-
-    /* Parse lines that look like "    field_name (type), field_name (type), ..." */
     while (*p != '\0') {
-        /* Stop at the next blank line or section header */
-        if (*p == '\n' || (*p != ' ' && *p != '\t'))
-            break;
+        const gchar *line_end;
+
+        /* First segment is the inline content on the "Data:" line.
+         * Subsequent segments are continuation lines and must be
+         * indented with more than 3 spaces to distinguish them from
+         * new event headers (which use 2-space indent). */
+        if (!is_first) {
+            /* Stop on blank line */
+            if (*p == '\n')
+                break;
+            /* Stop on non-whitespace at start of line (section header) */
+            if (*p != ' ' && *p != '\t')
+                break;
+            /* Stop on new event line (2–3 space indent + identifier) */
+            {
+                const gchar *s    = p;
+                guint        spc  = 0;
+
+                while (*s == ' ' || *s == '\t') { spc++; s++; }
+                if (spc <= 3 && g_ascii_isalpha(*s))
+                    break;
+            }
+        }
+        is_first = FALSE;
 
         line_end = strchr(p, '\n');
         if (line_end == NULL)
             line_end = p + strlen(p);
 
-        /* Extract field names: word followed by optional "(type)" */
+        /* Parse comma-separated "identifier (type)" entries from this segment */
         {
             const gchar *s = p;
 
@@ -1532,12 +1536,21 @@ parse_event_fields_from_help(const gchar *help_text)
                 const gchar *id_start;
                 const gchar *id_end;
 
-                /* Skip whitespace and commas */
-                while (s < line_end && (*s == ' ' || *s == '\t' || *s == ','))
+                /* Skip whitespace, commas, colons */
+                while (s < line_end &&
+                       (*s == ' ' || *s == '\t' || *s == ',' || *s == ':'))
                     s++;
 
-                if (s >= line_end || *s == '\n')
+                if (s >= line_end)
                     break;
+
+                /* Skip "(none)" — no data fields */
+                if (*s == '(' && strncmp(s, "(none)", 6) == 0)
+                    return;
+
+                /* Skip "same as ..." reference */
+                if (strncmp(s, "same as", 7) == 0)
+                    return;
 
                 /* Read identifier */
                 id_start = s;
@@ -1551,19 +1564,90 @@ parse_event_fields_from_help(const gchar *help_text)
                                               (gsize)(id_end - id_start)));
                 }
 
-                /* Skip "(type)" if present */
+                /* Skip optional "(type)" or "(opt)" annotation */
                 while (s < line_end && *s == ' ')
                     s++;
                 if (s < line_end && *s == '(') {
                     while (s < line_end && *s != ')')
                         s++;
                     if (s < line_end)
-                        s++; /* skip ')' */
+                        s++;
                 }
             }
         }
 
         p = (line_end < p + strlen(p)) ? line_end + 1 : line_end;
+    }
+}
+
+/*
+ * Parse event data fields from module help text.
+ * If @event_name is non-NULL, finds that event's specific "Data:" section.
+ * Falls back to searching for "Event data" (legacy format).
+ *
+ * Returns a GPtrArray of gchar* (field names). Caller must free with
+ * g_ptr_array_unref().
+ */
+static GPtrArray *
+parse_event_fields_from_help(const gchar *help_text, const gchar *event_name)
+{
+    GPtrArray   *fields;
+    const gchar *p;
+
+    fields = g_ptr_array_new_with_free_func(g_free);
+
+    if (help_text == NULL)
+        return fields;
+
+    /* If we know the event name, find its "Data:" line specifically */
+    if (event_name != NULL) {
+        gchar       *ev_pattern;
+        const gchar *ev_pos;
+
+        ev_pattern = g_strdup_printf("  %s", event_name);
+        ev_pos     = help_text;
+
+        while ((ev_pos = strstr(ev_pos, ev_pattern)) != NULL) {
+            /* Verify we're at a line start */
+            if (ev_pos == help_text || *(ev_pos - 1) == '\n') {
+                /* Scan lines after this event header for "    Data:" */
+                const gchar *line;
+
+                line = strchr(ev_pos, '\n');
+                if (line != NULL) {
+                    line++;
+                    while (*line != '\0') {
+                        /* Stop at blank line or non-indented text */
+                        if (*line == '\n' || (*line != ' ' && *line != '\t'))
+                            break;
+                        if (strncmp(line, "    Data:", 9) == 0) {
+                            /* Found it — parse from after "Data:" */
+                            /* line + 9 = past "    Data:" prefix */
+                            parse_data_section_fields(fields, line + 9);
+                            g_free(ev_pattern);
+                            return fields;
+                        }
+                        line = strchr(line, '\n');
+                        if (line == NULL)
+                            break;
+                        line++;
+                    }
+                }
+                break;
+            }
+            ev_pos++;
+        }
+        g_free(ev_pattern);
+    }
+
+    /* Legacy fallback: search for bare "Event data" section header */
+    p = strstr(help_text, "Event data");
+    if (p != NULL) {
+        const gchar *next_line;
+
+        next_line = strchr(p, '\n');
+        if (next_line != NULL)
+            parse_data_section_fields(fields, next_line + 1);
     }
 
     return fields;
@@ -1693,12 +1777,12 @@ get_event_fields_for_module(PodModuleManager *mgr,
         }
     }
 
-    /* Fallback: parse help text */
+    /* Fallback: parse help text for event-specific Data: section */
     {
         const gchar *help;
 
         help = pod_module_get_help(mod);
-        return parse_event_fields_from_help(help);
+        return parse_event_fields_from_help(help, event_name);
     }
 }
 
