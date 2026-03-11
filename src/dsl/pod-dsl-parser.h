@@ -98,7 +98,8 @@ typedef enum {
 	POD_DSL_STMT_SWITCH,
 	POD_DSL_STMT_WAIT,
 	POD_DSL_STMT_INCLUDE,
-	POD_DSL_STMT_TRY
+	POD_DSL_STMT_TRY,
+	POD_DSL_STMT_CONFIG
 } PodDslStmtKind;
 
 typedef struct _PodDslStatement PodDslStatement;
@@ -236,6 +237,27 @@ typedef struct _PodDslTryBlock {
 } PodDslTryBlock;
 
 /**
+ * PodDslConfigStmt:
+ * @module_name: the module to configure
+ * @method_name: "config" or "config_from_file"
+ * @args: (element-type utf8): positional args (e.g. file path for config_from_file)
+ * @kwargs: (nullable): named args (e.g. smtp_host: "...", smtp_port: 587)
+ *
+ * A module configuration statement of the form:
+ *   email->config(smtp_host: "smtp.example.com", smtp_port: 587);
+ * Or:
+ *   email->config_from_file("/etc/podomation/email.yaml");
+ *
+ * Free with pod_dsl_config_stmt_free().
+ */
+typedef struct _PodDslConfigStmt {
+	gchar      *module_name;
+	gchar      *method_name;   /* "config" or "config_from_file" */
+	GPtrArray  *args;          /* GPtrArray of gchar* — positional args */
+	GHashTable *kwargs;        /* gchar* → GVariant* — named args (nullable) */
+} PodDslConfigStmt;
+
+/**
  * PodDslStatement:
  * @kind: discriminator indicating the statement type
  *
@@ -254,6 +276,7 @@ struct _PodDslStatement {
 		PodDslWaitStmt      *wait_stmt;
 		PodDslIncludeStmt   *include_stmt;
 		PodDslTryBlock      *try_block;
+		PodDslConfigStmt    *config_stmt;
 	};
 };
 
@@ -337,15 +360,17 @@ struct _PodDslBinding {
  * @bindings: (element-type PodDslBinding): array of event bindings
  * @statements: (element-type PodDslStatement): ordered statement list
  * @var_decls: (element-type PodDslVarDecl): all variable declarations
+ * @config_stmts: (element-type PodDslConfigStmt): module config statements
  *
  * The complete result of parsing a podomation DSL source file.
  * Free with pod_dsl_program_free().
  */
 typedef struct _PodDslProgram {
-    GPtrArray *pod_decls;   /* GPtrArray of PodDslPodDecl* */
-    GPtrArray *bindings;    /* GPtrArray of PodDslBinding* */
-    GPtrArray *statements;  /* GPtrArray of PodDslStatement* */
-    GPtrArray *var_decls;   /* GPtrArray of PodDslVarDecl* */
+    GPtrArray *pod_decls;    /* GPtrArray of PodDslPodDecl* */
+    GPtrArray *bindings;     /* GPtrArray of PodDslBinding* */
+    GPtrArray *statements;   /* GPtrArray of PodDslStatement* */
+    GPtrArray *var_decls;    /* GPtrArray of PodDslVarDecl* */
+    GPtrArray *config_stmts; /* GPtrArray of PodDslConfigStmt* */
 } PodDslProgram;
 
 /**
@@ -464,6 +489,14 @@ void pod_dsl_wait_stmt_free(PodDslWaitStmt *stmt);
 void pod_dsl_include_stmt_free(PodDslIncludeStmt *stmt);
 
 void pod_dsl_try_block_free(PodDslTryBlock *block);
+
+/**
+ * pod_dsl_config_stmt_free:
+ * @stmt: (nullable): a #PodDslConfigStmt to free
+ *
+ * Frees a config statement and its owned strings and kwargs.
+ */
+void pod_dsl_config_stmt_free(PodDslConfigStmt *stmt);
 
 /**
  * pod_dsl_handler_ref_free:

@@ -302,6 +302,89 @@ test_engine_pod_fields_from_dsl(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: config statement for unknown module returns error             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_engine_config_unknown_module(void)
+{
+    PodEngine *engine;
+    GError    *error = NULL;
+    gboolean   ok;
+    const gchar *dsl =
+        "email->config(smtp_server: \"smtp.example.com\");";
+
+    engine = pod_engine_new();
+
+    ok = pod_engine_parse_dsl(engine, dsl, &error);
+    /*
+     * Without modules loaded, the engine should report unknown module
+     * during config statement processing (step 2b).
+     */
+    g_assert_false(ok);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->domain, ==, POD_ERROR);
+    g_error_free(error);
+
+    g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: config_from_file for unknown module returns error             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_engine_config_from_file_unknown_module(void)
+{
+    PodEngine *engine;
+    GError    *error = NULL;
+    gboolean   ok;
+    const gchar *dsl =
+        "email->config_from_file(\"/etc/podomation/email.yaml\");";
+
+    engine = pod_engine_new();
+
+    ok = pod_engine_parse_dsl(engine, dsl, &error);
+    g_assert_false(ok);
+    g_assert_nonnull(error);
+    g_assert_cmpint(error->domain, ==, POD_ERROR);
+    g_error_free(error);
+
+    g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: config statement mixed with pods — config error first         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_engine_config_with_pods(void)
+{
+    PodEngine *engine;
+    GError    *error = NULL;
+    const gchar *dsl =
+        "email->config(smtp_server: \"smtp.example.com\");\n"
+        "pod t = timer_event->new(1000);\n"
+        "t->on_tick => print->string_line(\"tick\");\n";
+
+    engine = pod_engine_new();
+
+    /*
+     * Config processing (step 2b) runs after pod creation (step 2)
+     * but before module resolution (step 3+). Pod should exist even
+     * though config fails for unknown module.
+     */
+    (void)pod_engine_parse_dsl(engine, dsl, &error);
+    if (error != NULL)
+        g_error_free(error);
+
+    /* Pod 't' should still have been created before config processing */
+    g_assert_nonnull(pod_engine_get_pod(engine, "t"));
+
+    g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -329,6 +412,12 @@ main(int   argc,
                     test_engine_parse_dsl_whitespace);
     g_test_add_func("/engine/pod-fields-from-dsl",
                     test_engine_pod_fields_from_dsl);
+    g_test_add_func("/engine/config-unknown-module",
+                    test_engine_config_unknown_module);
+    g_test_add_func("/engine/config-from-file-unknown-module",
+                    test_engine_config_from_file_unknown_module);
+    g_test_add_func("/engine/config-with-pods",
+                    test_engine_config_with_pods);
 
     return g_test_run();
 }

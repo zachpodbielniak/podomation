@@ -3,8 +3,12 @@
 # Run directly:  podomation hello.pod
 # With tracing:  podomation run hello.pod --trace
 
+# Positional args (classic style):
 pod ticker = timer->new(2000);
 ticker->on_tick => print->string_line("Hello from podomation!");
+
+# Named args (kwargs style) — equivalent to the above:
+# pod ticker = timer->new(interval_ms: 2000);
 
 pod startup = engine->new();
 startup->on_startup => print->string_line("Engine started. Press Ctrl+C to stop.");

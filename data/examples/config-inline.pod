@@ -1,0 +1,33 @@
+# config-inline.pod - Demonstrates inline module configuration via DSL
+#
+# Modules can be configured directly in the .pod file using ->config()
+# or ->config_from_file(), without needing a separate YAML config.
+#
+# Run:  podomation config-inline.pod --no-builtin-config
+
+# ---- Inline configuration with kwargs ----
+#
+# Configure SMTP settings for the email module
+email->config(smtp_server: "smtp.example.com", smtp_port: 587,
+              smtp_protocol: "starttls");
+
+# Configure HTTP listener
+http->config(port: 8080, bind_address: "0.0.0.0");
+
+# ---- Configuration from a YAML file ----
+#
+# Load module settings from an external YAML file
+# email->config_from_file("/etc/podomation/email.yaml");
+
+# ---- Pod declarations with kwargs ----
+#
+# Pod constructors also accept kwargs
+pod ticker = timer->new(interval_ms: 5000);
+pod health = healthcheck->new(url: "https://example.com", interval_seconds: 30);
+
+# ---- Bindings ----
+ticker->on_tick => print->string_line("tick");
+health->on_failure => email->send(to: "admin@example.com",
+                                  from: "bot@example.com",
+                                  subject: "Health check failed",
+                                  body: "{event->url} is down!");

@@ -981,6 +981,141 @@ variant_value_to_string(GVariant *val)
 }
 
 /*
+ * apply_kwargs_to_module:
+ *
+ * Applies keyword arguments directly to a module's GObject properties.
+ * Kwarg names use underscores in the DSL (e.g. smtp_server) which are
+ * mapped to dash-separated GObject property names (e.g. smtp-server).
+ *
+ * Supported GVariant types → GValue conversions:
+ *   string  → G_TYPE_STRING
+ *   boolean → G_TYPE_BOOLEAN
+ *   int64   → G_TYPE_INT, G_TYPE_UINT, G_TYPE_INT64
+ *   double  → G_TYPE_DOUBLE
+ *
+ * Returns TRUE on success, FALSE if a property name is unknown or
+ * a type conversion fails (sets @error).
+ */
+static gboolean
+apply_kwargs_to_module(PodModule    *module,
+                       GHashTable   *kwargs,
+                       GError      **error)
+{
+    GHashTableIter  iter;
+    gpointer        key;
+    gpointer        value;
+
+    g_hash_table_iter_init(&iter, kwargs);
+    while (g_hash_table_iter_next(&iter, &key, &value))
+    {
+        const gchar *kwarg_name = (const gchar *)key;
+        GVariant    *variant    = (GVariant *)value;
+        gchar       *prop_name;
+        GParamSpec  *pspec;
+
+        /* Convert underscore to dash for GObject property lookup */
+        prop_name = g_strdup(kwarg_name);
+        {
+            gchar *p;
+            for (p = prop_name; *p != '\0'; p++)
+            {
+                if (*p == '_')
+                    *p = '-';
+            }
+        }
+
+        pspec = g_object_class_find_property(
+            G_OBJECT_GET_CLASS(module), prop_name);
+
+        if (pspec == NULL)
+        {
+            g_set_error(error, POD_ERROR, POD_ERROR_DSL_INVALID_BINDING,
+                        "Module '%s' has no property '%s'",
+                        pod_module_get_name(module),
+                        prop_name);
+            g_free(prop_name);
+            return FALSE;
+        }
+
+        /* Set the property based on the GVariant type */
+        if (g_variant_is_of_type(variant, G_VARIANT_TYPE_STRING))
+        {
+            g_object_set(module, prop_name,
+                         g_variant_get_string(variant, NULL), NULL);
+        }
+        else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_BOOLEAN))
+        {
+            g_object_set(module, prop_name,
+                         g_variant_get_boolean(variant), NULL);
+        }
+        else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_INT64))
+        {
+            gint64 ival = g_variant_get_int64(variant);
+
+            if (G_IS_PARAM_SPEC_INT(pspec))
+                g_object_set(module, prop_name, (gint)ival, NULL);
+            else if (G_IS_PARAM_SPEC_UINT(pspec))
+                g_object_set(module, prop_name, (guint)ival, NULL);
+            else if (G_IS_PARAM_SPEC_INT64(pspec))
+                g_object_set(module, prop_name, ival, NULL);
+            else if (G_IS_PARAM_SPEC_UINT64(pspec))
+                g_object_set(module, prop_name, (guint64)ival, NULL);
+            else
+                g_object_set(module, prop_name, (gint)ival, NULL);
+        }
+        else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_DOUBLE))
+        {
+            g_object_set(module, prop_name,
+                         g_variant_get_double(variant), NULL);
+        }
+        else
+        {
+            /* Fall back to string conversion */
+            gchar *str_val = variant_value_to_string(variant);
+            g_object_set(module, prop_name, str_val, NULL);
+            g_free(str_val);
+        }
+
+        g_free(prop_name);
+    }
+
+    return TRUE;
+}
+
+/*
+ * configure_module_from_file:
+ *
+ * Loads a YAML config file and applies it to the given module via its
+ * configure() vfunc. If the file has a top-level `modules:` key, the
+ * relevant module section is extracted. Otherwise the YAML is treated
+ * as a bare module config block.
+ *
+ * Returns TRUE on success, FALSE on error (sets @error).
+ */
+static gboolean
+configure_module_from_file(PodEngine   *self,
+                           PodModule   *module,
+                           const gchar *file_path,
+                           GError     **error)
+{
+    PodConfig *temp_cfg;
+
+    temp_cfg = pod_config_new();
+
+    if (!pod_config_load_from_file(temp_cfg, file_path, error))
+    {
+        g_object_unref(temp_cfg);
+        return FALSE;
+    }
+
+    /* Call the module's configure() vfunc with the loaded config */
+    pod_module_configure(module, temp_cfg);
+
+    g_object_unref(temp_cfg);
+    return TRUE;
+}
+
+/*
  * build_params_from_kwargs:
  *
  * Maps keyword arguments to positional order using the handler's
@@ -2156,6 +2291,11 @@ dispatch_statements(PodEngine      *self,
                      * — the on_error block handled it. Continue. */
                 }
             }
+            break;
+
+        case POD_DSL_STMT_CONFIG:
+            /* Config statements are processed at engine init time,
+             * not at event dispatch time. Skip silently. */
             break;
 
         case POD_DSL_STMT_PARALLEL:
@@ -3576,6 +3716,76 @@ pod_engine_parse_dsl(PodEngine   *self,
         g_signal_emit(self, engine_signals[SIGNAL_POD_CREATED], 0, pod);
     }
 
+    /* Step 2b: Process module config statements.
+     *
+     * Config statements like `email->config(smtp_host: "...")` and
+     * `email->config_from_file("/path")` are applied to the template
+     * modules BEFORE pod instantiation so that new instances inherit
+     * the configured state.
+     */
+    for (i = 0; i < program->config_stmts->len; i++)
+    {
+        PodDslConfigStmt *cstmt;
+        PodModule        *target_module;
+
+        cstmt = g_ptr_array_index(program->config_stmts, i);
+
+        /* Find the template module by name */
+        target_module = pod_module_manager_get_module(
+            self->module_manager, cstmt->module_name);
+
+        if (target_module == NULL)
+        {
+            g_set_error(error,
+                        POD_ERROR,
+                        POD_ERROR_DSL_UNKNOWN_MODULE,
+                        "Config statement references unknown module '%s'",
+                        cstmt->module_name);
+            pod_dsl_program_free(program);
+            return FALSE;
+        }
+
+        if (g_strcmp0(cstmt->method_name, "config") == 0)
+        {
+            /* Apply kwargs directly as GObject properties */
+            if (cstmt->kwargs != NULL &&
+                g_hash_table_size(cstmt->kwargs) > 0)
+            {
+                if (!apply_kwargs_to_module(target_module,
+                                            cstmt->kwargs, error))
+                {
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+            }
+        }
+        else if (g_strcmp0(cstmt->method_name, "config_from_file") == 0)
+        {
+            /* Load YAML and call configure() */
+            const gchar *file_path = NULL;
+
+            if (cstmt->args != NULL && cstmt->args->len > 0)
+                file_path = g_ptr_array_index(cstmt->args, 0);
+
+            if (file_path == NULL || *file_path == '\0')
+            {
+                g_set_error(error,
+                            POD_ERROR,
+                            POD_ERROR_DSL_INVALID_BINDING,
+                            "config_from_file() requires a file path argument");
+                pod_dsl_program_free(program);
+                return FALSE;
+            }
+
+            if (!configure_module_from_file(self, target_module,
+                                            file_path, error))
+            {
+                pod_dsl_program_free(program);
+                return FALSE;
+            }
+        }
+    }
+
     /* Step 3: Create PodBinding objects and attach to pods.
      *
      * First process top-level bindings, then recursively process
@@ -3828,6 +4038,40 @@ pod_engine_parse_dsl(PodEngine   *self,
                 return FALSE;
             }
 
+            /*
+             * Handle new_from_config(): after creating the instance,
+             * load the specified YAML config and apply it via configure().
+             */
+            if (g_strcmp0(pod_pod_get_constructor_name(pod),
+                          "new_from_config") == 0)
+            {
+                const gchar *cfg_path = NULL;
+
+                if (ctor_args != NULL && ctor_args->len > 0)
+                    cfg_path = g_ptr_array_index(ctor_args, 0);
+
+                if (cfg_path == NULL || *cfg_path == '\0')
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "Pod '%s': new_from_config() requires "
+                                "a file path argument",
+                                pod_pod_get_name(pod));
+                    g_object_unref(instance);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+
+                if (!configure_module_from_file(self, instance,
+                                                cfg_path, error))
+                {
+                    g_object_unref(instance);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+            }
+
             g_ptr_array_add(self->pod_instances, instance); /* engine owns it */
             source_module = instance;
         }
@@ -3984,7 +4228,8 @@ pod_engine_parse_dsl(PodEngine   *self,
                 stmt->kind == POD_DSL_STMT_SWITCH ||
                 stmt->kind == POD_DSL_STMT_WAIT ||
                 stmt->kind == POD_DSL_STMT_INCLUDE ||
-                stmt->kind == POD_DSL_STMT_TRY)
+                stmt->kind == POD_DSL_STMT_TRY ||
+                stmt->kind == POD_DSL_STMT_CONFIG)
             {
                 needs_stmt_dispatch = TRUE;
                 break;

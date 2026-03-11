@@ -1273,6 +1273,197 @@ test_parser_empty_kwargs(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: config statement with kwargs                                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_config_kwargs(void)
+{
+    PodDslParser    *parser;
+    PodDslProgram   *program;
+    PodDslConfigStmt *cs;
+    PodDslStatement *stmt;
+    GVariant        *val;
+    GError          *error = NULL;
+    const gchar     *dsl =
+        "email->config(smtp_server: \"smtp.example.com\", smtp_port: 587);";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    /* Should be in config_stmts */
+    g_assert_cmpuint(program->config_stmts->len, ==, 1);
+    cs = g_ptr_array_index(program->config_stmts, 0);
+    g_assert_cmpstr(cs->module_name, ==, "email");
+    g_assert_cmpstr(cs->method_name, ==, "config");
+    g_assert_cmpuint(cs->args->len, ==, 0);
+    g_assert_nonnull(cs->kwargs);
+    g_assert_cmpuint(g_hash_table_size(cs->kwargs), ==, 2);
+
+    val = g_hash_table_lookup(cs->kwargs, "smtp_server");
+    g_assert_nonnull(val);
+    g_assert_true(g_variant_is_of_type(val, G_VARIANT_TYPE_STRING));
+    g_assert_cmpstr(g_variant_get_string(val, NULL), ==, "smtp.example.com");
+
+    val = g_hash_table_lookup(cs->kwargs, "smtp_port");
+    g_assert_nonnull(val);
+    g_assert_true(g_variant_is_of_type(val, G_VARIANT_TYPE_INT64));
+    g_assert_cmpint(g_variant_get_int64(val), ==, 587);
+
+    /* Should also be in statements */
+    g_assert_cmpuint(program->statements->len, ==, 1);
+    stmt = g_ptr_array_index(program->statements, 0);
+    g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONFIG);
+    g_assert_nonnull(stmt->config_stmt);
+    g_assert_cmpstr(stmt->config_stmt->module_name, ==, "email");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: config_from_file statement                                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_config_from_file(void)
+{
+    PodDslParser     *parser;
+    PodDslProgram    *program;
+    PodDslConfigStmt *cs;
+    GError           *error = NULL;
+    const gchar      *dsl =
+        "email->config_from_file(\"/etc/podomation/email.yaml\");";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->config_stmts->len, ==, 1);
+    cs = g_ptr_array_index(program->config_stmts, 0);
+    g_assert_cmpstr(cs->module_name, ==, "email");
+    g_assert_cmpstr(cs->method_name, ==, "config_from_file");
+    g_assert_cmpuint(cs->args->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(cs->args, 0), ==,
+                    "/etc/podomation/email.yaml");
+    g_assert_null(cs->kwargs);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: config with bool and string kwargs                            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_config_mixed_types(void)
+{
+    PodDslParser     *parser;
+    PodDslProgram    *program;
+    PodDslConfigStmt *cs;
+    GVariant         *val;
+    GError           *error = NULL;
+    const gchar      *dsl =
+        "http->config(port: 8080, bind_address: \"0.0.0.0\", tls_enabled: false);";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->config_stmts->len, ==, 1);
+    cs = g_ptr_array_index(program->config_stmts, 0);
+    g_assert_cmpstr(cs->module_name, ==, "http");
+    g_assert_cmpstr(cs->method_name, ==, "config");
+    g_assert_nonnull(cs->kwargs);
+    g_assert_cmpuint(g_hash_table_size(cs->kwargs), ==, 3);
+
+    val = g_hash_table_lookup(cs->kwargs, "port");
+    g_assert_nonnull(val);
+    g_assert_cmpint(g_variant_get_int64(val), ==, 8080);
+
+    val = g_hash_table_lookup(cs->kwargs, "bind_address");
+    g_assert_nonnull(val);
+    g_assert_cmpstr(g_variant_get_string(val, NULL), ==, "0.0.0.0");
+
+    val = g_hash_table_lookup(cs->kwargs, "tls_enabled");
+    g_assert_nonnull(val);
+    g_assert_false(g_variant_get_boolean(val));
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: multiple config statements mixed with pods and bindings       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_config_mixed_program(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+    const gchar   *dsl =
+        "email->config(smtp_server: \"smtp.example.com\");\n"
+        "pod t = timer_event->new(1000);\n"
+        "http->config(port: 9090);\n"
+        "t->on_tick => print->string_line(\"tick\");\n";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    /* 2 config statements */
+    g_assert_cmpuint(program->config_stmts->len, ==, 2);
+    /* 1 pod decl */
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+    /* 1 binding */
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+    /* 4 total statements (config + binding, pod decls counted separately) */
+    g_assert_cmpuint(program->statements->len, ==, 3);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: config disambiguated from binding (both start ident->ident)   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_config_not_binding(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    /* This looks like a binding (pod->event) but "config" + "(" triggers
+     * config stmt parsing instead. */
+    const gchar *dsl =
+        "pod t = timer_event->new(1000);\n"
+        "timer_event->config(interval_ms: 5000);\n"
+        "t->on_tick => print->string_line(\"ok\");\n";
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, dsl, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->config_stmts->len, ==, 1);
+    g_assert_cmpuint(program->bindings->len, ==, 1);
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1349,6 +1540,16 @@ main(int   argc,
     g_test_add_func("/dsl/parser/kwargs-rejected-in-event-name",
                     test_parser_kwargs_rejected_in_event_name);
     g_test_add_func("/dsl/parser/empty-kwargs", test_parser_empty_kwargs);
+    g_test_add_func("/dsl/parser/config-kwargs",
+                    test_parser_config_kwargs);
+    g_test_add_func("/dsl/parser/config-from-file",
+                    test_parser_config_from_file);
+    g_test_add_func("/dsl/parser/config-mixed-types",
+                    test_parser_config_mixed_types);
+    g_test_add_func("/dsl/parser/config-mixed-program",
+                    test_parser_config_mixed_program);
+    g_test_add_func("/dsl/parser/config-not-binding",
+                    test_parser_config_not_binding);
 
     return g_test_run();
 }

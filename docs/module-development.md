@@ -547,6 +547,42 @@ weather_configure(PodModule *module, gpointer config)
 }
 ```
 
+### DSL Inline Configuration
+
+Modules with GObject properties can also be configured directly from the DSL using `->config()` kwargs. This sets properties on the template module before pod instances are created:
+
+```pod
+# Set properties via named arguments (kwargs)
+email->config(smtp_server: "smtp.example.com", smtp_port: 587,
+              smtp_protocol: "starttls");
+
+# Or load from a YAML file
+email->config_from_file("/etc/podomation/email.yaml");
+```
+
+**How it works:** The engine converts underscore-separated kwarg names (e.g., `smtp_server`) to GObject property names (e.g., `smtp-server`) and calls `g_object_set()` on the template module. Type coercion from GVariant to GValue is automatic (string, boolean, integer, double).
+
+**Pod constructors also support kwargs:**
+
+```pod
+# Classic positional args
+pod ticker = timer->new(2000);
+
+# Named args (kwargs) — more readable
+pod ticker = timer->new(interval_ms: 2000);
+
+# Load config from YAML file
+pod ticker = timer->new_from_config("/etc/podomation/timer.yaml");
+```
+
+To support DSL kwargs in a custom module:
+
+1. Define GObject properties in `class_init()` using `g_param_spec_*()` and `g_object_class_install_properties()`.
+2. Implement `set_property()` and `get_property()` on the GObject class.
+3. The engine handles the rest — no additional code needed for `->config()` kwargs.
+
+For `->config_from_file()`, the engine loads the YAML via `pod_config_load_from_file()` and passes it to the module's `configure()` vfunc.
+
 ## Module Loading
 
 ### Search Paths

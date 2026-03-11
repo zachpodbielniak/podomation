@@ -797,31 +797,75 @@ fail:
     return NULL;
 }
 
+/* --- Parse: config statement --- */
+
+/*
+ * parse_config_stmt_body:
+ *   config_stmt = IDENT "->" ("config" | "config_from_file") "(" arg_list ")" ";"
+ *
+ * The IDENT (module_name) and ARROW have already been consumed. The method
+ * identifier has also been consumed and is passed as method_name_tok.
+ */
+static PodDslConfigStmt *
+parse_config_stmt_body(PodDslParser  *self,
+                       const gchar   *module_name,
+                       PodToken      *method_name_tok,
+                       GError       **error)
+{
+    PodDslConfigStmt *stmt;
+    PodToken         *tok;
+
+    stmt = g_new0(PodDslConfigStmt, 1);
+    stmt->module_name = g_strdup(module_name);
+    stmt->method_name = g_strdup(method_name_tok->value);
+
+    /* ( */
+    tok = parser_expect(self, POD_TOKEN_LPAREN, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* arg_list (supports kwargs for config()) */
+    stmt->args = parse_arg_list(self, &stmt->kwargs, error);
+    if (!stmt->args)
+        goto fail;
+
+    /* ) */
+    tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return stmt;
+
+fail:
+    pod_dsl_config_stmt_free(stmt);
+    return NULL;
+}
+
 /* --- Parse: binding --- */
 
 /*
- * parse_binding:
- *   binding = IDENT "->" event_name "=" IDENT "->" IDENT "(" arg_list ")" ";"
- *
- * The initial IDENTIFIER has already been consumed and is passed in as
- * pod_name_tok. The caller retains ownership of pod_name_tok.
+ * parse_binding_body:
+ *   Parses a binding starting from the event_name token, AFTER the pod_name
+ *   and ARROW have already been consumed. The pod_name is passed as a string.
  */
 static PodDslBinding *
-parse_binding(PodDslParser  *self,
-              PodToken      *pod_name_tok,
-              GError       **error)
+parse_binding_body(PodDslParser  *self,
+                   const gchar   *pod_name,
+                   GError       **error)
 {
     PodToken       *tok;
     PodDslBinding  *binding;
 
     binding = g_new0(PodDslBinding, 1);
-    binding->pod_name = g_strdup(pod_name_tok->value);
-
-    /* -> */
-    tok = parser_expect(self, POD_TOKEN_ARROW, error);
-    if (!tok)
-        goto fail;
-    pod_token_free(tok);
+    binding->pod_name = g_strdup(pod_name);
 
     /* event_name (IDENTIFIER possibly followed by DASH + path) */
     binding->event_name = parse_event_name(self, error);
@@ -959,13 +1003,12 @@ parse_binding(PodDslParser  *self,
                 /* Check for comma or closing paren */
                 {
                     PodToken *sep_peek = pod_dsl_lexer_peek_token(self->lexer);
-                    if (sep_peek && sep_peek->type == POD_TOKEN_COMMA)
-                    {
-                        tok = pod_dsl_lexer_next_token(self->lexer);
-                        pod_token_free(tok);
-                        continue;
-                    }
-                    break;
+                    if (sep_peek && sep_peek->type == POD_TOKEN_RPAREN)
+                        break;
+                    tok = parser_expect(self, POD_TOKEN_COMMA, error);
+                    if (!tok)
+                        goto fail;
+                    pod_token_free(tok);
                 }
             }
 
@@ -974,6 +1017,17 @@ parse_binding(PodDslParser  *self,
             if (!tok)
                 goto fail;
             pod_token_free(tok);
+        }
+    }
+
+    /* Optional: persist keyword */
+    {
+        PodToken *persist_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (persist_peek && persist_peek->type == POD_TOKEN_KEYWORD_PERSIST)
+        {
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(tok);
+            binding->is_persistent = TRUE;
         }
     }
 
@@ -1067,6 +1121,29 @@ parse_binding(PodDslParser  *self,
 fail:
     pod_dsl_binding_free(binding);
     return NULL;
+}
+
+/*
+ * parse_binding:
+ *   binding = IDENT "->" event_name "=>" IDENT "->" IDENT "(" arg_list ")" ";"
+ *
+ * The initial IDENTIFIER has already been consumed and is passed in as
+ * pod_name_tok. The caller retains ownership of pod_name_tok.
+ */
+static PodDslBinding *
+parse_binding(PodDslParser  *self,
+              PodToken      *pod_name_tok,
+              GError       **error)
+{
+    PodToken *tok;
+
+    /* -> */
+    tok = parser_expect(self, POD_TOKEN_ARROW, error);
+    if (!tok)
+        return NULL;
+    pod_token_free(tok);
+
+    return parse_binding_body(self, pod_name_tok->value, error);
 }
 
 /* --- Parse: res binding --- */
@@ -2679,26 +2756,86 @@ parse_statement(PodDslParser   *self,
     if (peek->type == POD_TOKEN_IDENTIFIER)
     {
         PodToken        *name_tok;
-        PodDslBinding   *binding;
+        PodToken        *arrow_tok;
+        PodToken        *method_peek;
         PodDslStatement *stmt;
 
-        /* Consume the identifier so we can pass it to parse_binding */
+        /* Consume the identifier */
         name_tok = pod_dsl_lexer_next_token(self->lexer);
 
-        binding = parse_binding(self, name_tok, error);
-        pod_token_free(name_tok);
-
-        if (!binding)
+        /* Consume -> */
+        arrow_tok = parser_expect(self, POD_TOKEN_ARROW, error);
+        if (!arrow_tok)
+        {
+            pod_token_free(name_tok);
             return FALSE;
+        }
+        pod_token_free(arrow_tok);
 
-        g_ptr_array_add(program->bindings, binding);
+        /* Check for config statement: IDENT -> (config|config_from_file) ( */
+        method_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (method_peek != NULL &&
+            method_peek->type == POD_TOKEN_IDENTIFIER &&
+            (g_strcmp0(method_peek->value, "config") == 0 ||
+             g_strcmp0(method_peek->value, "config_from_file") == 0))
+        {
+            PodToken *method_tok;
+            PodToken *after_method;
 
-        /* Also add as a statement */
-        stmt = g_new0(PodDslStatement, 1);
-        stmt->kind = POD_DSL_STMT_BINDING;
-        stmt->binding = binding;  /* shared pointer, NOT owned by stmt */
-        g_ptr_array_add(program->statements, stmt);
-        return TRUE;
+            /* Consume the method identifier */
+            method_tok = pod_dsl_lexer_next_token(self->lexer);
+
+            after_method = pod_dsl_lexer_peek_token(self->lexer);
+            if (after_method != NULL &&
+                after_method->type == POD_TOKEN_LPAREN)
+            {
+                /* This IS a config statement */
+                PodDslConfigStmt *config;
+
+                config = parse_config_stmt_body(self,
+                                                name_tok->value,
+                                                method_tok,
+                                                error);
+                pod_token_free(name_tok);
+                pod_token_free(method_tok);
+
+                if (!config)
+                    return FALSE;
+
+                g_ptr_array_add(program->config_stmts, config);
+
+                /* Also add as a statement for ordering */
+                stmt = g_new0(PodDslStatement, 1);
+                stmt->kind = POD_DSL_STMT_CONFIG;
+                stmt->config_stmt = config; /* shared ptr, owned by config_stmts */
+                g_ptr_array_add(program->statements, stmt);
+                return TRUE;
+            }
+
+            /* Not followed by '(' — push back the method identifier and
+             * fall through to binding parsing (e.g. event name "config_*") */
+            pod_dsl_lexer_push_back(self->lexer, method_tok);
+        }
+
+        /* Regular binding — ARROW already consumed, continue from event_name */
+        {
+            PodDslBinding *binding;
+
+            binding = parse_binding_body(self, name_tok->value, error);
+            pod_token_free(name_tok);
+
+            if (!binding)
+                return FALSE;
+
+            g_ptr_array_add(program->bindings, binding);
+
+            /* Also add as a statement */
+            stmt = g_new0(PodDslStatement, 1);
+            stmt->kind = POD_DSL_STMT_BINDING;
+            stmt->binding = binding;  /* shared pointer, NOT owned by stmt */
+            g_ptr_array_add(program->statements, stmt);
+            return TRUE;
+        }
     }
 
     /* Unexpected token */
@@ -2731,10 +2868,12 @@ parse_program(PodDslParser  *self,
     program->statements = g_ptr_array_new_with_free_func(NULL);
     program->var_decls = g_ptr_array_new_with_free_func(
         (GDestroyNotify)pod_dsl_var_decl_free);
+    program->config_stmts = g_ptr_array_new_with_free_func(
+        (GDestroyNotify)pod_dsl_config_stmt_free);
     /*
-     * NOTE: statements array uses NULL free_func because bindings and
-     * var_decls in program->statements are shared pointers owned by
-     * program->bindings and program->var_decls respectively.
+     * NOTE: statements array uses NULL free_func because bindings,
+     * var_decls, and config_stmts in program->statements are shared
+     * pointers owned by their respective arrays.
      * Only conditional statements own their data and must be freed
      * separately.  pod_dsl_program_free() handles this.
      */
@@ -2985,6 +3124,12 @@ pod_dsl_program_free(PodDslProgram *program)
                 pod_dsl_try_block_free(stmt->try_block);
                 g_free(stmt);
             }
+            else if (stmt->kind == POD_DSL_STMT_CONFIG)
+            {
+                /* Config stmts in statements array are shared pointers
+                 * owned by program->config_stmts. Just free the shell. */
+                g_free(stmt);
+            }
             else
             {
                 /*
@@ -3006,6 +3151,9 @@ pod_dsl_program_free(PodDslProgram *program)
 
     if (program->var_decls)
         g_ptr_array_unref(program->var_decls);
+
+    if (program->config_stmts)
+        g_ptr_array_unref(program->config_stmts);
 
     g_free(program);
 }
@@ -3095,6 +3243,9 @@ pod_dsl_statement_free(PodDslStatement *stmt)
         break;
     case POD_DSL_STMT_TRY:
         pod_dsl_try_block_free(stmt->try_block);
+        break;
+    case POD_DSL_STMT_CONFIG:
+        pod_dsl_config_stmt_free(stmt->config_stmt);
         break;
     }
 
@@ -3235,4 +3386,22 @@ pod_dsl_try_block_free(PodDslTryBlock *block)
         g_ptr_array_unref(block->error_stmts);
 
     g_free(block);
+}
+
+void
+pod_dsl_config_stmt_free(PodDslConfigStmt *stmt)
+{
+    if (stmt == NULL)
+        return;
+
+    g_free(stmt->module_name);
+    g_free(stmt->method_name);
+
+    if (stmt->args)
+        g_ptr_array_unref(stmt->args);
+
+    if (stmt->kwargs)
+        g_hash_table_unref(stmt->kwargs);
+
+    g_free(stmt);
 }
