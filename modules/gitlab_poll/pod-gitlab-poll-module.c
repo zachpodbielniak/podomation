@@ -8,7 +8,8 @@
  *
  * Polls the GitLab REST API at a configurable interval for new commits,
  * merge requests, issues, releases, and pipeline runs.  Supports
- * single-project and group-wide scopes.  Auth is via a private token.
+ * single-project, group-wide, and user-wide scopes.  Auth is via a
+ * private token.
  */
 
 #include <podomation.h>
@@ -28,9 +29,9 @@ struct _PodGitlabPollModule
     PodModule    parent_instance;
 
     gchar       *access_token;  /* PRIVATE-TOKEN header value */
-    gchar       *scope;         /* "namespace/project" or "groupname" */
+    gchar       *scope;         /* "namespace/project", "groupname", or "username" */
     gchar       *api_url;       /* default "https://gitlab.com" */
-    gchar       *scope_type;    /* "project" or "group" */
+    gchar       *scope_type;    /* "project", "group", or "user" */
     guint        poll_interval; /* seconds, default 60 */
     gchar       *branch_filter; /* optional branch name filter */
 
@@ -132,8 +133,8 @@ static const PodEventDataFieldInfo on_pipeline_fields[] = {
 
 static const PodConstructorParamInfo gitlab_poll_constructor_params[] = {
     { "access_token",  "string",  "GitLab personal access token",                    TRUE  },
-    { "scope",         "string",  "Project path (namespace/project) or group name",  TRUE  },
-    { "scope_type",    "string",  "\"project\" (default) or \"group\"",              FALSE },
+    { "scope",         "string",  "Project path (namespace/project), group, or username",  TRUE  },
+    { "scope_type",    "string",  "\"project\" (default), \"group\", or \"user\"",         FALSE },
     { "api_url",       "string",  "GitLab instance base URL (default: https://gitlab.com)", FALSE },
     { "poll_interval", "integer", "Polling interval in seconds (default: 60)",       FALSE },
     { "branch_filter", "string",  "Only monitor commits on this branch",             FALSE },
@@ -815,6 +816,28 @@ gitlab_poll_cycle(PodGitlabPollModule *self)
             g_object_unref(msg);
         }
     }
+    else if (g_strcmp0(self->scope_type, "user") == 0)
+    {
+        base_url = self->api_url ? self->api_url : "https://gitlab.com";
+        enc      = encode_project_path(self->scope ? self->scope : "");
+        url      = g_strdup_printf("%s/api/v4/users/%s/projects?per_page=100",
+                                   base_url, enc);
+        g_free(enc);
+        msg = make_authed_request(self, url);
+        g_free(url);
+
+        if (msg != NULL)
+        {
+            ctx         = g_slice_new0(ProjectListCtx);
+            ctx->module = g_object_ref(self);
+            soup_session_send_and_read_async(self->session, msg,
+                                             G_PRIORITY_DEFAULT,
+                                             NULL,
+                                             on_project_list_response,
+                                             ctx);
+            g_object_unref(msg);
+        }
+    }
     else
     {
         if (self->scope != NULL && self->scope[0] != '\0')
@@ -1149,7 +1172,7 @@ pod_gitlab_poll_module_class_init(PodGitlabPollModuleClass *klass)
 
     props[PROP_SCOPE] =
         g_param_spec_string("scope", "Scope",
-                            "Project path (namespace/project) or group name",
+                            "Project path (namespace/project), group, or username",
                             NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
 
@@ -1161,7 +1184,7 @@ pod_gitlab_poll_module_class_init(PodGitlabPollModuleClass *klass)
 
     props[PROP_SCOPE_TYPE] =
         g_param_spec_string("scope-type", "Scope Type",
-                            "\"project\" for single project or \"group\" for group",
+                            "\"project\", \"group\", or \"user\"",
                             "project",
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
 
