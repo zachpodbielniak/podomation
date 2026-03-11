@@ -4,7 +4,7 @@ The POD DSL is a lightweight declarative language for wiring event sources to ev
 
 ## Overview
 
-A POD DSL program consists of **pod declarations**, **event bindings**, **variable declarations**, and optionally **conditionals**. A pod declaration creates a named instance of an event source module. Event bindings attach handler modules to specific events emitted by that source. Conditionals branch the dispatch logic based on captured handler results.
+A POD DSL program consists of **pod declarations**, **event bindings**, **variable declarations**, **conditionals** (with if/elif/else chains), **sequential blocks**, and **parallel blocks**. A pod declaration creates a named instance of an event source module. Event bindings attach handler modules to specific events emitted by that source. Conditionals branch the dispatch logic based on captured handler results. Sequential and parallel blocks control execution ordering.
 
 ```
 # Declare a timer that fires every 2 seconds
@@ -23,7 +23,7 @@ The engine parses this DSL at startup, resolves module references against loaded
 ```
 program       = { statement } EOF
 statement     = pod_decl | res_binding | binding | conditional | var_decl
-                | include_stmt | retry_stmt | parallel_stmt
+                | include_stmt | retry_stmt | parallel_stmt | sequential_stmt
                 | foreach_stmt | switch_stmt | wait_stmt | try_stmt
 include_stmt  = "include" STRING ";"
 pod_decl      = "pod" IDENTIFIER "=" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
@@ -34,6 +34,7 @@ binding       = IDENTIFIER "->" EVENT_NAME [ where_clause ] "=>" handler_ref [ c
 retry_stmt    = IDENTIFIER "->" EVENT_NAME "=>" "retry" "(" NUMBER [ "," "backoff" ":" STRING ] ")"
                 "{" { statement } "}" [ "on_failure" "=>" handler_ref ";" ]
 parallel_stmt = IDENTIFIER "->" EVENT_NAME "=>" "parallel" "{" { statement } "}" ";"
+sequential_stmt = "{" { statement } "}" ";"
 foreach_stmt  = "foreach" IDENTIFIER "in" IDENTIFIER "->" IDENTIFIER
                 [ "," "separator" ":" STRING ] "{" { statement } "}" ";"
 switch_stmt   = "switch" IDENTIFIER "->" IDENTIFIER "{" { case_clause } [ default_clause ] "}" ";"
@@ -44,7 +45,9 @@ try_stmt      = "try" "{" { statement } "}" "on_error" "{" { statement } "}" ";"
 handler_ref   = MODULE_NAME "->" FUNC_NAME "(" arg_list ")"
 where_clause  = "where" IDENTIFIER "->" IDENTIFIER compare_op value
 circuit_breaker = "circuit_breaker" "(" "threshold" ":" NUMBER "," "reset" ":" STRING ")"
-conditional   = "if" IDENTIFIER "->" IDENTIFIER compare_op value "{" { statement } "}" [ "else" "{" { statement } "}" ]
+conditional   = "if" IDENTIFIER "->" IDENTIFIER compare_op value "{" { statement } "}"
+                { "elif" IDENTIFIER "->" IDENTIFIER compare_op value "{" { statement } "}" }
+                [ "else" "{" { statement } "}" ]
 compare_op    = "==" | "!=" | "<" | ">" | "<=" | ">="
 value         = STRING | NUMBER
 EVENT_NAME    = IDENTIFIER [ "(" arg_list ")" ]
@@ -72,7 +75,8 @@ FUNC_NAME     = IDENTIFIER
 | Parallel block | `=> parallel { ... };` | see Parallel Block section |
 | Include | `include "path";` | `include "common.pod";` |
 | Conditional | `if result->prop op value { ... }` | `if r->status_code == "200" { ... }` |
-| Conditional with else | `if result->prop op value { ... } else { ... }` | see Conditionals section |
+| Conditional with elif | `if ... { } elif ... { } else { }` | see Conditionals section |
+| Sequential block | `{ stmt; stmt; };` | see Sequential Block section |
 | Foreach loop | `foreach item in source->prop { ... };` | see Foreach section |
 | Switch/case | `switch source->prop { case "val" { ... } };` | see Switch section |
 | Wait | `wait "duration";` | `wait "5s";` |
@@ -450,20 +454,24 @@ Conditionals let bindings branch based on the value of a captured result propert
 if <result_name>-><property> <op> <value> {
     <statement>;
     ...
+} elif <result_name>-><property> <op> <value> {
+    <statement>;
+    ...
 } else {
     <statement>;
     ...
 }
 ```
 
-- `if` and `else` are keywords (case-sensitive, lowercase)
+- `if`, `elif`, and `else` are keywords (case-sensitive, lowercase)
 - `<result_name>` must reference a previously captured `res` variable in scope
 - `<property>` is the property name to extract from the result
 - `<op>` is a comparison operator (see table below)
 - `<value>` is a string literal or number to compare against
-- The `else` block is optional
-- Conditionals can nest inside other conditionals
-- Inside a conditional block, any statement is valid: bindings, result captures, or nested conditionals
+- The `elif` and `else` blocks are optional
+- Multiple `elif` branches are supported (evaluated in order, first match wins)
+- Conditionals can nest inside other conditionals, sequential blocks, and parallel blocks
+- Inside a conditional block, any statement is valid: bindings, result captures, nested conditionals, sequential blocks, parallel blocks, etc.
 - Braces `{ }` are required — there is no single-line shorthand
 
 ### Comparison Operators
@@ -501,6 +509,21 @@ if job->exit_code == "0" {
 }
 ```
 
+**Elif chain — route by HTTP status code:**
+```
+pod checker = timer->new(60000);
+res r := checker->on_tick => network->http_get("https://example.com/health");
+if r->status_code == "200" {
+    checker->on_tick => log->write_info("healthy");
+} elif r->status_code == "503" {
+    checker->on_tick => log->write_warning("service unavailable");
+} elif r->status_code == "500" {
+    checker->on_tick => log->write_error("internal server error");
+} else {
+    checker->on_tick => log->write_warning("unexpected: {r->status_code}");
+}
+```
+
 **Nested conditional — check alert delivery after send:**
 ```
 var ping_url = "https://example.com/ping";
@@ -517,6 +540,67 @@ if ping->status_code != "200" {
         monitor->on_tick => log->write_error("DOWN and alert FAILED: {alert->error}");
     }
 }
+```
+
+## Sequential Block
+
+A sequential block groups statements to execute in order, with each statement completing before the next begins. This is useful for multi-step workflows where ordering matters.
+
+```
+{
+    <statement>;
+    <statement>;
+    ...
+};
+```
+
+- Bare `{ }` (without a preceding `parallel` keyword) creates a sequential block
+- Statements inside execute one after another
+- A trailing `;` is required after the closing `}`
+- Sequential blocks can contain any statement type: bindings, result captures, conditionals, parallel blocks, wait statements, retry blocks, etc.
+- Sequential blocks can be nested inside parallel blocks, conditionals, and other sequential blocks
+- Empty sequential blocks (`{ };`) are valid
+
+### Sequential Block Examples
+
+**Ordered multi-step workflow:**
+```
+pod t = timer->new(30000);
+{
+    res auth := t->on_tick => network->http_post("https://api.example.com/login", "{}");
+    res data := t->on_tick => network->http_get("https://api.example.com/data");
+    t->on_tick => print->string_line("Fetched data: {data->body}");
+};
+```
+
+**Sequential then parallel (authenticate first, then fan out):**
+```
+{
+    res token := t->on_tick => network->http_post("https://api.example.com/auth", "{}");
+    parallel {
+        t->on_tick => network->http_get("https://api.example.com/users");
+        t->on_tick => network->http_get("https://api.example.com/orders");
+    };
+    t->on_tick => log->write_info("All done.");
+};
+```
+
+**Parallel with sequential branches (independent ordered workflows):**
+```
+parallel {
+    {
+        res a := t->on_tick => network->http_get("https://service-a/status");
+        if a->status_code != "200" {
+            t->on_tick => log->write_error("Service A down");
+        }
+    };
+    {
+        res b := t->on_tick => network->http_get("https://service-b/status");
+        if b->status_code != "200" {
+            t->on_tick => log->write_error("Service B down");
+        }
+    };
+};
 ```
 
 ## Include Directive
@@ -993,7 +1077,7 @@ aggregator->on_tick => log->write_info("results: {api1->status_code} {api2->stat
 
 ### Combining with Other Constructs
 
-Parallel blocks compose with all other DSL constructs:
+Parallel blocks compose with all other DSL constructs, including sequential blocks and if/elif/else chains:
 
 ```
 pod monitor = timer->new(60000);
@@ -1012,6 +1096,25 @@ monitor->on_tick => parallel {
 if primary->status_code != "200" {
     monitor->on_tick => log->write_error("primary down: {primary->status_code}");
 }
+```
+
+**Parallel with sequential branches:**
+```
+# Each parallel branch runs its own ordered workflow
+parallel {
+    {
+        res a := t->on_tick => network->http_get("https://service-a/check");
+        if a->status_code != "200" {
+            t->on_tick => log->write_error("A is down");
+        }
+    };
+    {
+        res b := t->on_tick => network->http_get("https://service-b/check");
+        if b->status_code != "200" {
+            t->on_tick => log->write_error("B is down");
+        }
+    };
+};
 ```
 
 ### Current Limitations

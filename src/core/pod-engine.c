@@ -1873,6 +1873,7 @@ dispatch_statements(PodEngine      *self,
             {
                 PodDslConditional *cond_block = stmt->conditional;
                 gboolean           cond_result;
+                gboolean           handled = FALSE;
 
                 self->stats->conditionals_evaluated++;
                 cond_result = evaluate_condition(cond_block->condition,
@@ -1885,8 +1886,39 @@ dispatch_statements(PodEngine      *self,
                     {
                         return FALSE;
                     }
+                    handled = TRUE;
                 }
-                else if (cond_block->else_stmts != NULL)
+
+                /* elif chain */
+                if (!handled && cond_block->elif_branches != NULL)
+                {
+                    guint ei;
+
+                    for (ei = 0; ei < cond_block->elif_branches->len; ei++)
+                    {
+                        PodDslElifBranch *elif_br;
+
+                        elif_br = g_ptr_array_index(
+                            cond_block->elif_branches, ei);
+                        self->stats->conditionals_evaluated++;
+
+                        if (evaluate_condition(elif_br->condition,
+                                                result_scope))
+                        {
+                            if (!dispatch_statements(
+                                    self, elif_br->stmts,
+                                    event_name, event_data,
+                                    firing_source, result_scope))
+                            {
+                                return FALSE;
+                            }
+                            handled = TRUE;
+                            break;
+                        }
+                    }
+                }
+
+                if (!handled && cond_block->else_stmts != NULL)
                 {
                     if (!dispatch_statements(self, cond_block->else_stmts,
                                               event_name, event_data,
@@ -2296,6 +2328,22 @@ dispatch_statements(PodEngine      *self,
         case POD_DSL_STMT_CONFIG:
             /* Config statements are processed at engine init time,
              * not at event dispatch time. Skip silently. */
+            break;
+
+        case POD_DSL_STMT_SEQUENTIAL:
+            {
+                PodDslSequentialBlock *seq = stmt->sequential_block;
+
+                if (seq->body_stmts != NULL && seq->body_stmts->len > 0)
+                {
+                    if (!dispatch_statements(self, seq->body_stmts,
+                                              event_name, event_data,
+                                              firing_source, result_scope))
+                    {
+                        return FALSE;
+                    }
+                }
+            }
             break;
 
         case POD_DSL_STMT_PARALLEL:
@@ -2979,6 +3027,11 @@ pod_engine_dispose(GObject *object)
                 pod_dsl_parallel_block_free(stmt->parallel_block);
                 g_free(stmt);
             }
+            else if (stmt->kind == POD_DSL_STMT_SEQUENTIAL)
+            {
+                pod_dsl_sequential_block_free(stmt->sequential_block);
+                g_free(stmt);
+            }
             else if (stmt->kind == POD_DSL_STMT_FOREACH)
             {
                 pod_dsl_foreach_block_free(stmt->foreach_block);
@@ -3530,6 +3583,24 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                 }
             }
 
+            if (cond->elif_branches != NULL)
+            {
+                guint ei;
+                for (ei = 0; ei < cond->elif_branches->len; ei++)
+                {
+                    PodDslElifBranch *elif_br;
+                    elif_br = g_ptr_array_index(cond->elif_branches, ei);
+                    if (elif_br->stmts != NULL)
+                    {
+                        if (!pod_engine_create_bindings_from_stmts(
+                                self, elif_br->stmts, error))
+                        {
+                            return FALSE;
+                        }
+                    }
+                }
+            }
+
             if (cond->else_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
@@ -3596,6 +3667,19 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             {
                 if (!pod_engine_create_bindings_from_stmts(
                         self, par->body_stmts, error))
+                {
+                    return FALSE;
+                }
+            }
+        }
+        else if (stmt->kind == POD_DSL_STMT_SEQUENTIAL)
+        {
+            PodDslSequentialBlock *seq = stmt->sequential_block;
+
+            if (seq->body_stmts != NULL)
+            {
+                if (!pod_engine_create_bindings_from_stmts(
+                        self, seq->body_stmts, error))
                 {
                     return FALSE;
                 }
@@ -4253,6 +4337,7 @@ pod_engine_parse_dsl(PodEngine   *self,
                 stmt->kind == POD_DSL_STMT_VAR_DECL ||
                 stmt->kind == POD_DSL_STMT_RETRY ||
                 stmt->kind == POD_DSL_STMT_PARALLEL ||
+                stmt->kind == POD_DSL_STMT_SEQUENTIAL ||
                 stmt->kind == POD_DSL_STMT_FOREACH ||
                 stmt->kind == POD_DSL_STMT_SWITCH ||
                 stmt->kind == POD_DSL_STMT_WAIT ||
@@ -4722,6 +4807,8 @@ pod_engine_reload_config(PodEngine  *self,
                     pod_dsl_retry_block_free(stmt->retry_block);
                 else if (stmt->kind == POD_DSL_STMT_PARALLEL)
                     pod_dsl_parallel_block_free(stmt->parallel_block);
+                else if (stmt->kind == POD_DSL_STMT_SEQUENTIAL)
+                    pod_dsl_sequential_block_free(stmt->sequential_block);
                 else if (stmt->kind == POD_DSL_STMT_FOREACH)
                     pod_dsl_foreach_block_free(stmt->foreach_block);
                 else if (stmt->kind == POD_DSL_STMT_SWITCH)

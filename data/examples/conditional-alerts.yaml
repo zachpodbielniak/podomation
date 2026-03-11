@@ -1,12 +1,12 @@
 # conditional-alerts.yaml - Event-driven alerting with DSL conditionals
 #
-# A focused showcase of the if/else conditional feature alongside the other
-# engine improvements added in v0.2: strict interpolation, handler timeouts,
-# and nested conditionals.
+# A focused showcase of the if/elif/else conditional feature alongside the
+# other engine improvements: strict interpolation, handler timeouts,
+# nested conditionals, sequential blocks, and elif chains.
 #
 # Scenarios covered:
 #   1. Hourly job — success vs failure branch, alert on failure
-#   2. Health check — 200 OK vs degraded, with nested branch on email send result
+#   2. Health check — status routing with elif chains
 #   3. Public IP monitor — confirm alert delivery or escalate on send failure
 #
 # New config keys used:
@@ -36,20 +36,24 @@ pods: |
   }
 
   # ------------------------------------------------------------------
-  # 2. Health check with nested conditional on email result
+  # 2. Health check with elif for status code routing
   # ------------------------------------------------------------------
   pod healthcheck = timer->new(60000);
   res health := healthcheck->on_tick => network->http_get("https://example.com/health");
   if health->status_code == "200" {
     healthcheck->on_tick => log->write_debug("health OK");
-  } else {
-    # Down — attempt alert, then log based on whether the email was sent
-    res alert := healthcheck->on_tick => email->send("ops@example.com", "pager@example.com", "ALERT: health endpoint down", "Got {health->status_code}");
+  } elif health->status_code == "503" {
+    healthcheck->on_tick => log->write_warning("health: service unavailable (503)");
+  } elif health->status_code == "500" {
+    # Server error — attempt alert
+    res alert := healthcheck->on_tick => email->send("ops@example.com", "pager@example.com", "ALERT: health endpoint 500", "Got {health->status_code}");
     if alert->success == "true" {
       healthcheck->on_tick => log->write_warning("health DOWN ({health->status_code}), alert sent to {alert->to}");
     } else {
       healthcheck->on_tick => log->write_error("health DOWN ({health->status_code}), alert FAILED: {alert->error}");
     }
+  } else {
+    healthcheck->on_tick => log->write_error("health unexpected status: {health->status_code}");
   }
 
   # ------------------------------------------------------------------

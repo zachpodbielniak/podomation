@@ -1453,6 +1453,70 @@ parse_conditional(PodDslParser  *self,
     }
     pod_token_free(tok);
 
+    /* Optional elif chain */
+    for (;;)
+    {
+        peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (!peek || peek->type != POD_TOKEN_KEYWORD_ELIF)
+            break;
+
+        {
+            PodDslElifBranch *elif_br;
+
+            /* Consume "elif" */
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(tok);
+
+            elif_br = g_new0(PodDslElifBranch, 1);
+
+            /* Parse elif condition */
+            elif_br->condition = parse_condition(self, error);
+            if (!elif_br->condition)
+            {
+                pod_dsl_elif_branch_free(elif_br);
+                pod_dsl_conditional_free(cond_block);
+                return NULL;
+            }
+
+            /* Expect '{' */
+            tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+            if (!tok)
+            {
+                pod_dsl_elif_branch_free(elif_br);
+                pod_dsl_conditional_free(cond_block);
+                return NULL;
+            }
+            pod_token_free(tok);
+
+            /* Parse elif body */
+            elif_br->stmts = parse_block_statements(self, error);
+            if (!elif_br->stmts)
+            {
+                pod_dsl_elif_branch_free(elif_br);
+                pod_dsl_conditional_free(cond_block);
+                return NULL;
+            }
+
+            /* Expect '}' */
+            tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+            if (!tok)
+            {
+                pod_dsl_elif_branch_free(elif_br);
+                pod_dsl_conditional_free(cond_block);
+                return NULL;
+            }
+            pod_token_free(tok);
+
+            /* Add to elif chain */
+            if (cond_block->elif_branches == NULL)
+            {
+                cond_block->elif_branches = g_ptr_array_new_with_free_func(
+                    (GDestroyNotify)pod_dsl_elif_branch_free);
+            }
+            g_ptr_array_add(cond_block->elif_branches, elif_br);
+        }
+    }
+
     /* Optional else branch */
     peek = pod_dsl_lexer_peek_token(self->lexer);
     if (peek && peek->type == POD_TOKEN_KEYWORD_ELSE)
@@ -1824,6 +1888,54 @@ parse_parallel_block(PodDslParser  *self,
 
 fail:
     pod_dsl_parallel_block_free(block);
+    return NULL;
+}
+
+/* --- Parse: sequential block --- */
+
+/*
+ * parse_sequential_block:
+ *   sequential_block = "{" { statement } "}" ";"
+ *
+ * The POD_TOKEN_LBRACE has NOT been consumed yet.
+ * Returns a PodDslSequentialBlock, or NULL on error.
+ */
+static PodDslSequentialBlock *
+parse_sequential_block(PodDslParser  *self,
+                       GError       **error)
+{
+    PodToken                *tok;
+    PodDslSequentialBlock   *block;
+
+    block = g_new0(PodDslSequentialBlock, 1);
+
+    /* { */
+    tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* body statements */
+    block->body_stmts = parse_block_statements(self, error);
+    if (!block->body_stmts)
+        goto fail;
+
+    /* } */
+    tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return block;
+
+fail:
+    pod_dsl_sequential_block_free(block);
     return NULL;
 }
 
@@ -2490,6 +2602,19 @@ parse_single_statement(PodDslParser  *self,
         return stmt;
     }
 
+    if (peek->type == POD_TOKEN_LBRACE)
+    {
+        PodDslSequentialBlock *seq = parse_sequential_block(self, error);
+        if (!seq)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_SEQUENTIAL;
+        stmt->sequential_block = seq;
+        return stmt;
+    }
+
     if (peek->type == POD_TOKEN_IDENTIFIER)
     {
         PodToken      *name_tok;
@@ -2515,7 +2640,7 @@ parse_single_statement(PodDslParser  *self,
         parser_error(error, tok,
                      "expected 'if', 'var', 'global', 'res', 'retry', "
                      "'parallel', 'foreach', 'switch', 'wait', 'include', "
-                     "'try', or binding statement, got %s",
+                     "'try', '{', or binding statement, got %s",
                      token_type_name(tok->type));
         pod_token_free(tok);
         g_free(stmt);
@@ -2749,6 +2874,22 @@ parse_statement(PodDslParser   *self,
         stmt = g_new0(PodDslStatement, 1);
         stmt->kind = POD_DSL_STMT_TRY;
         stmt->try_block = tb;
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
+    if (peek->type == POD_TOKEN_LBRACE)
+    {
+        PodDslSequentialBlock *seq;
+        PodDslStatement       *stmt;
+
+        seq = parse_sequential_block(self, error);
+        if (!seq)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_SEQUENTIAL;
+        stmt->sequential_block = seq;
         g_ptr_array_add(program->statements, stmt);
         return TRUE;
     }
@@ -3183,6 +3324,20 @@ pod_dsl_condition_free(PodDslCondition *cond)
  * Frees a conditional block.
  */
 void
+pod_dsl_elif_branch_free(PodDslElifBranch *branch)
+{
+    if (branch == NULL)
+        return;
+
+    pod_dsl_condition_free(branch->condition);
+
+    if (branch->stmts)
+        g_ptr_array_unref(branch->stmts);
+
+    g_free(branch);
+}
+
+void
 pod_dsl_conditional_free(PodDslConditional *cond)
 {
     if (cond == NULL)
@@ -3192,6 +3347,9 @@ pod_dsl_conditional_free(PodDslConditional *cond)
 
     if (cond->then_stmts)
         g_ptr_array_unref(cond->then_stmts);
+
+    if (cond->elif_branches)
+        g_ptr_array_unref(cond->elif_branches);
 
     if (cond->else_stmts)
         g_ptr_array_unref(cond->else_stmts);
@@ -3247,9 +3405,30 @@ pod_dsl_statement_free(PodDslStatement *stmt)
     case POD_DSL_STMT_CONFIG:
         pod_dsl_config_stmt_free(stmt->config_stmt);
         break;
+    case POD_DSL_STMT_SEQUENTIAL:
+        pod_dsl_sequential_block_free(stmt->sequential_block);
+        break;
     }
 
     g_free(stmt);
+}
+
+/**
+ * pod_dsl_sequential_block_free:
+ * @block: (nullable): a #PodDslSequentialBlock
+ *
+ * Frees a sequential block.
+ */
+void
+pod_dsl_sequential_block_free(PodDslSequentialBlock *block)
+{
+    if (block == NULL)
+        return;
+
+    if (block->body_stmts)
+        g_ptr_array_unref(block->body_stmts);
+
+    g_free(block);
 }
 
 /**

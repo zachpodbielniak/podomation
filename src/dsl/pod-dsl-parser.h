@@ -99,24 +99,39 @@ typedef enum {
 	POD_DSL_STMT_WAIT,
 	POD_DSL_STMT_INCLUDE,
 	POD_DSL_STMT_TRY,
-	POD_DSL_STMT_CONFIG
+	POD_DSL_STMT_CONFIG,
+	POD_DSL_STMT_SEQUENTIAL
 } PodDslStmtKind;
 
 typedef struct _PodDslStatement PodDslStatement;
 typedef struct _PodDslBinding   PodDslBinding;
 
 /**
+ * PodDslElifBranch:
+ * @condition: the elif condition to evaluate
+ * @stmts: (element-type PodDslStatement): statements for this elif branch
+ *
+ * A single elif branch within a conditional chain.
+ */
+typedef struct _PodDslElifBranch {
+	PodDslCondition  *condition;
+	GPtrArray        *stmts;         /* GPtrArray of PodDslStatement* */
+} PodDslElifBranch;
+
+/**
  * PodDslConditional:
  * @condition: the condition to evaluate
  * @then_stmts: (element-type PodDslStatement): statements for the true branch
+ * @elif_branches: (element-type PodDslElifBranch) (nullable): elif chain
  * @else_stmts: (element-type PodDslStatement) (nullable): statements for the false branch
  *
- * An if/else conditional block in the DSL.
+ * An if/elif/else conditional block in the DSL.
  */
 typedef struct _PodDslConditional {
 	PodDslCondition  *condition;
-	GPtrArray        *then_stmts;    /* GPtrArray of PodDslStatement* */
-	GPtrArray        *else_stmts;    /* GPtrArray of PodDslStatement* (nullable) */
+	GPtrArray        *then_stmts;      /* GPtrArray of PodDslStatement* */
+	GPtrArray        *elif_branches;   /* GPtrArray of PodDslElifBranch* (nullable) */
+	GPtrArray        *else_stmts;      /* GPtrArray of PodDslStatement* (nullable) */
 } PodDslConditional;
 
 /**
@@ -156,6 +171,17 @@ typedef struct _PodDslRetryBlock {
 typedef struct _PodDslParallelBlock {
 	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
 } PodDslParallelBlock;
+
+/**
+ * PodDslSequentialBlock:
+ * @body_stmts: (element-type PodDslStatement): statements to execute sequentially
+ *
+ * A sequential block that runs its body statements in order.
+ * Syntax: { statement; statement; ... };
+ */
+typedef struct _PodDslSequentialBlock {
+	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
+} PodDslSequentialBlock;
 
 /**
  * PodDslForeachBlock:
@@ -275,8 +301,9 @@ struct _PodDslStatement {
 		PodDslSwitchBlock   *switch_block;
 		PodDslWaitStmt      *wait_stmt;
 		PodDslIncludeStmt   *include_stmt;
-		PodDslTryBlock      *try_block;
-		PodDslConfigStmt    *config_stmt;
+		PodDslTryBlock          *try_block;
+		PodDslConfigStmt        *config_stmt;
+		PodDslSequentialBlock   *sequential_block;
 	};
 };
 
@@ -489,6 +516,10 @@ void pod_dsl_wait_stmt_free(PodDslWaitStmt *stmt);
 void pod_dsl_include_stmt_free(PodDslIncludeStmt *stmt);
 
 void pod_dsl_try_block_free(PodDslTryBlock *block);
+
+void pod_dsl_sequential_block_free(PodDslSequentialBlock *block);
+
+void pod_dsl_elif_branch_free(PodDslElifBranch *branch);
 
 /**
  * pod_dsl_config_stmt_free:

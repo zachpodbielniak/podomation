@@ -1,0 +1,92 @@
+# sequential-elif.pod - Demonstrates sequential blocks and elif chains
+#
+# Run:  podomation sequential-elif.pod
+#
+# Sequential blocks (bare {} without "parallel") execute statements in order,
+# waiting for each to complete before starting the next. This is useful for
+# multi-step workflows where order matters.
+#
+# The elif keyword adds else-if branches to conditionals, avoiding deeply
+# nested if/else trees. All three (if/elif/else, parallel, sequential)
+# can be freely nested inside each other.
+
+pod t = timer->new(30000);
+
+# ------------------------------------------------------------------
+# 1. Sequential block: ordered multi-step workflow
+# ------------------------------------------------------------------
+# Steps run one after another. Each step completes before the next starts.
+{
+    res health := t->on_tick => network->http_get("https://api.example.com/health");
+    t->on_tick => log->write_info("Health check returned: {health->status_code}");
+
+    # if/elif/else inside sequential block
+    if health->status_code == "200" {
+        t->on_tick => print->string_line("Service healthy");
+    } elif health->status_code == "503" {
+        t->on_tick => log->write_warning("Service temporarily unavailable");
+        wait "5s";
+        t->on_tick => print->string_line("Retrying after cooldown...");
+    } elif health->status_code == "500" {
+        t->on_tick => log->write_error("Internal server error");
+    } else {
+        t->on_tick => log->write_warning("Unexpected status: {health->status_code}");
+    }
+
+    t->on_tick => print->string_line("Health check complete.");
+};
+
+# ------------------------------------------------------------------
+# 2. Sequential block with parallel inside
+# ------------------------------------------------------------------
+# First authenticate, then fan out requests in parallel, then log.
+{
+    res auth := t->on_tick => network->http_post("https://api.example.com/login", "{}");
+
+    parallel {
+        t->on_tick => network->http_get("https://api.example.com/users");
+        t->on_tick => network->http_get("https://api.example.com/orders");
+        t->on_tick => network->http_get("https://api.example.com/stats");
+    };
+
+    t->on_tick => print->string_line("All parallel fetches done.");
+};
+
+# ------------------------------------------------------------------
+# 3. Parallel with sequential inside
+# ------------------------------------------------------------------
+# Two independent workflows run concurrently, each sequential internally.
+parallel {
+    {
+        res a := t->on_tick => network->http_get("https://service-a.example.com/status");
+        if a->status_code != "200" {
+            t->on_tick => log->write_error("Service A down");
+        }
+    };
+    {
+        res b := t->on_tick => network->http_get("https://service-b.example.com/status");
+        if b->status_code != "200" {
+            t->on_tick => log->write_error("Service B down");
+        }
+    };
+};
+
+# ------------------------------------------------------------------
+# 4. Nested elif chains
+# ------------------------------------------------------------------
+res r := t->on_tick => network->http_get("https://api.example.com/info");
+
+if r->status_code == "200" {
+    t->on_tick => print->string_line("OK");
+} elif r->status_code == "301" {
+    t->on_tick => print->string_line("Moved permanently");
+} elif r->status_code == "404" {
+    t->on_tick => print->string_line("Not found");
+} elif r->status_code == "429" {
+    t->on_tick => print->string_line("Rate limited — backing off");
+    wait "10s";
+} elif r->status_code == "500" {
+    t->on_tick => print->string_line("Server error");
+} else {
+    t->on_tick => print->string_line("Unhandled: {r->status_code}");
+}
