@@ -455,6 +455,27 @@ evaluate_condition(PodDslCondition *cond,
         return FALSE;
     }
 
+    /* Bare variable condition (property_name == NULL): use the variant
+     * value directly instead of extracting a property from a dict. */
+    if (cond->property_name == NULL)
+    {
+        if (g_variant_is_of_type(variant, G_VARIANT_TYPE_STRING))
+            actual_str = g_strdup(g_variant_get_string(variant, NULL));
+        else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_INT32))
+            actual_str = g_strdup_printf("%d", g_variant_get_int32(variant));
+        else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_UINT32))
+            actual_str = g_strdup_printf("%u", g_variant_get_uint32(variant));
+        else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_DOUBLE))
+            actual_str = g_strdup_printf("%g", g_variant_get_double(variant));
+        else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_BOOLEAN))
+            actual_str = g_strdup(g_variant_get_boolean(variant) ? "true"
+                                                                  : "false");
+        else
+            actual_str = g_variant_print(variant, FALSE);
+
+        goto do_compare;
+    }
+
     /* Extract the property value as a string */
     if (g_variant_is_of_type(variant, G_VARIANT_TYPE_STRING))
     {
@@ -498,6 +519,7 @@ evaluate_condition(PodDslCondition *cond,
         return FALSE;
     }
 
+do_compare:
     /* Clear stale rematch scope before evaluating the condition.
      * This prevents previous regex match data from leaking into
      * subsequent conditions. */

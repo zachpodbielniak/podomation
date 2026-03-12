@@ -1252,25 +1252,42 @@ parse_condition(PodDslParser  *self,
     cond->result_name = g_strdup(tok->value);
     pod_token_free(tok);
 
-    /* Optional '->' between result_name and property_name.
-     * Both "if r status_code == ..." and "if r->status_code == ..."
-     * are accepted.  The arrow form mirrors string interpolation
-     * syntax ({r->status_code}) and is the preferred style. */
+    /* Check what follows the first identifier.
+     *
+     * If '->' or another IDENTIFIER follows, this is the traditional
+     * result->property form.  If a comparison operator follows directly,
+     * this is a bare variable condition (e.g. "if status == ...").
+     */
     {
-        PodToken *arrow_peek = pod_dsl_lexer_peek_token(self->lexer);
-        if (arrow_peek && arrow_peek->type == POD_TOKEN_ARROW)
+        PodToken *next_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (next_peek && next_peek->type == POD_TOKEN_ARROW)
         {
+            /* Consume '->' */
             tok = pod_dsl_lexer_next_token(self->lexer);
             pod_token_free(tok);
+
+            /* property_name */
+            tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+            if (!tok)
+                goto fail;
+            cond->property_name = g_strdup(tok->value);
+            pod_token_free(tok);
+        }
+        else if (next_peek && next_peek->type == POD_TOKEN_IDENTIFIER)
+        {
+            /* Legacy space-separated form: "result property op value" */
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            cond->property_name = g_strdup(tok->value);
+            pod_token_free(tok);
+        }
+        else
+        {
+            /* Bare variable condition: "if varname op value"
+             * property_name stays NULL — engine resolves the
+             * variable directly from scope. */
+            cond->property_name = NULL;
         }
     }
-
-    /* property_name */
-    tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
-    if (!tok)
-        goto fail;
-    cond->property_name = g_strdup(tok->value);
-    pod_token_free(tok);
 
     /* comparison operator */
     tok = pod_dsl_lexer_next_token(self->lexer);
