@@ -137,57 +137,76 @@ lexer_read_string(PodDslLexer *self)
 
     str = g_string_new(NULL);
 
-    while (!lexer_at_end(self) && lexer_current(self) != '"')
     {
-        if (lexer_current(self) == '\\')
+        guint brace_depth = 0;
+
+        while (!lexer_at_end(self) &&
+               !(lexer_current(self) == '"' && brace_depth == 0))
         {
-            lexer_advance(self);
-            if (lexer_at_end(self))
+            if (lexer_current(self) == '{')
+            {
+                /* Inside {interpolation} — quotes are part of the
+                 * expression and do NOT close the string. */
+                brace_depth++;
+                g_string_append_c(str, '{');
+                lexer_advance(self);
+            }
+            else if (lexer_current(self) == '}' && brace_depth > 0)
+            {
+                brace_depth--;
+                g_string_append_c(str, '}');
+                lexer_advance(self);
+            }
+            else if (lexer_current(self) == '\\')
+            {
+                lexer_advance(self);
+                if (lexer_at_end(self))
+                {
+                    g_string_free(str, TRUE);
+                    return pod_token_new(POD_TOKEN_ERROR,
+                                         "unexpected end of input in string escape",
+                                         start_line, start_column);
+                }
+
+                switch (lexer_current(self))
+                {
+                case '"':
+                    g_string_append_c(str, '"');
+                    break;
+                case '\\':
+                    g_string_append_c(str, '\\');
+                    break;
+                case 'n':
+                    g_string_append_c(str, '\n');
+                    break;
+                case 't':
+                    g_string_append_c(str, '\t');
+                    break;
+                default:
+                    g_string_free(str, TRUE);
+                    {
+                        gchar msg[64];
+                        g_snprintf(msg, sizeof(msg),
+                                   "unknown escape sequence '\\%c'",
+                                   lexer_current(self));
+                        return pod_token_new(POD_TOKEN_ERROR, msg,
+                                             start_line, start_column);
+                    }
+                }
+                lexer_advance(self);
+            }
+            else if (lexer_current(self) == '\n')
             {
                 g_string_free(str, TRUE);
                 return pod_token_new(POD_TOKEN_ERROR,
-                                     "unexpected end of input in string escape",
+                                     "unterminated string (newline in string literal)",
                                      start_line, start_column);
             }
-
-            switch (lexer_current(self))
+            else
             {
-            case '"':
-                g_string_append_c(str, '"');
-                break;
-            case '\\':
-                g_string_append_c(str, '\\');
-                break;
-            case 'n':
-                g_string_append_c(str, '\n');
-                break;
-            case 't':
-                g_string_append_c(str, '\t');
-                break;
-            default:
-                g_string_free(str, TRUE);
-                {
-                    gchar msg[64];
-                    g_snprintf(msg, sizeof(msg),
-                               "unknown escape sequence '\\%c'",
-                               lexer_current(self));
-                    return pod_token_new(POD_TOKEN_ERROR, msg,
-                                         start_line, start_column);
-                }
+                g_string_append_c(str, lexer_current(self));
+                lexer_advance(self);
             }
-            lexer_advance(self);
-        }
-        else if (lexer_current(self) == '\n')
-        {
-            g_string_free(str, TRUE);
-            return pod_token_new(POD_TOKEN_ERROR,
-                                 "unterminated string (newline in string literal)",
-                                 start_line, start_column);
-        }
-        else
-        {
-            g_string_append_c(str, lexer_current(self));
-            lexer_advance(self);
         }
     }
 
