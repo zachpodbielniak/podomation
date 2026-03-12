@@ -2136,6 +2136,60 @@ dispatch_statements(PodEngine      *self,
                                           G_VARIANT_TYPE("a{sv}")))
                 {
                     GVariant *prop;
+
+                    /* First try av (array of variants) — from json->parse */
+                    prop = g_variant_lookup_value(source_var,
+                                                  fe->source_property,
+                                                  G_VARIANT_TYPE("av"));
+                    if (prop != NULL)
+                    {
+                        /* Iterate structured array directly */
+                        GVariantIter  av_iter;
+                        GVariant     *elem;
+
+                        g_variant_iter_init(&av_iter, prop);
+                        for (pi = 0;
+                             g_variant_iter_next(&av_iter, "v", &elem);
+                             pi++)
+                        {
+                            PodDispatchResult fe_result;
+                            gchar             idx_str[16];
+
+                            /* Store element in scope:
+                             * - a{sv} dict: item->property works
+                             * - string:     item as plain string */
+                            g_hash_table_insert(
+                                result_scope,
+                                g_strdup(fe->iterator_name),
+                                g_variant_ref_sink(elem));
+
+                            g_snprintf(idx_str, sizeof(idx_str), "%u", pi);
+                            g_hash_table_insert(
+                                result_scope,
+                                g_strdup("__foreach_index"),
+                                g_variant_ref_sink(
+                                    g_variant_new_string(idx_str)));
+
+                            fe_result = dispatch_statements(
+                                self, fe->body_stmts,
+                                event_name, event_data,
+                                firing_source, result_scope);
+                            if (fe_result == POD_DISPATCH_BREAK)
+                                break;
+                            if (fe_result == POD_DISPATCH_CONTINUE)
+                                continue;
+                            if (fe_result == POD_DISPATCH_ERROR ||
+                                fe_result == POD_DISPATCH_RETURN)
+                            {
+                                g_variant_unref(prop);
+                                return fe_result;
+                            }
+                        }
+                        g_variant_unref(prop);
+                        break;
+                    }
+
+                    /* Fall back to string property */
                     prop = g_variant_lookup_value(source_var,
                                                   fe->source_property,
                                                   G_VARIANT_TYPE_STRING);
@@ -2144,6 +2198,47 @@ dispatch_statements(PodEngine      *self,
                         list_str = g_variant_get_string(prop, NULL);
                         /* prop is floating ref from lookup_value, keep it */
                     }
+                }
+                else if (g_variant_is_of_type(source_var,
+                                               G_VARIANT_TYPE("av")))
+                {
+                    /* Direct av variant (no dict wrapper) */
+                    GVariantIter  av_iter;
+                    GVariant     *elem;
+
+                    g_variant_iter_init(&av_iter, source_var);
+                    for (pi = 0;
+                         g_variant_iter_next(&av_iter, "v", &elem);
+                         pi++)
+                    {
+                        PodDispatchResult fe_result;
+                        gchar             idx_str[16];
+
+                        g_hash_table_insert(
+                            result_scope,
+                            g_strdup(fe->iterator_name),
+                            g_variant_ref_sink(elem));
+
+                        g_snprintf(idx_str, sizeof(idx_str), "%u", pi);
+                        g_hash_table_insert(
+                            result_scope,
+                            g_strdup("__foreach_index"),
+                            g_variant_ref_sink(
+                                g_variant_new_string(idx_str)));
+
+                        fe_result = dispatch_statements(
+                            self, fe->body_stmts,
+                            event_name, event_data,
+                            firing_source, result_scope);
+                        if (fe_result == POD_DISPATCH_BREAK)
+                            break;
+                        if (fe_result == POD_DISPATCH_CONTINUE)
+                            continue;
+                        if (fe_result == POD_DISPATCH_ERROR ||
+                            fe_result == POD_DISPATCH_RETURN)
+                            return fe_result;
+                    }
+                    break;
                 }
                 else if (g_variant_is_of_type(source_var,
                                                G_VARIANT_TYPE_STRING))

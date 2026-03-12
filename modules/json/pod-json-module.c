@@ -1,0 +1,864 @@
+/*
+ * pod-json-module.c - JSON parsing and manipulation handler module
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ *
+ * Provides handlers for parsing JSON strings into structured GVariant
+ * results that can be iterated with foreach and inspected with ->property:
+ *
+ *   parse       Parse a JSON string into an a{sv} dict
+ *   extract     Extract a value by dot-notation path (e.g. "data.items")
+ *   stringify   Convert an a{sv} result back to a JSON string
+ *   keys        Return comma-separated top-level keys of a JSON object
+ *   length      Return the length of a JSON array or object
+ */
+
+#include <podomation.h>
+#include <string.h>
+#include <json-glib/json-glib.h>
+
+#include "pod-json-module.h"
+
+/* ------------------------------------------------------------------ */
+/* PodJsonModule instance                                             */
+/* ------------------------------------------------------------------ */
+
+struct _PodJsonModule
+{
+    PodModule parent_instance;
+};
+
+/* Forward declaration for interface init */
+static void pod_json_module_event_handler_init(PodEventHandlerInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(PodJsonModule, pod_json_module, POD_TYPE_MODULE,
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER,
+                          pod_json_module_event_handler_init))
+
+/* Supported handler names */
+static const gchar *const supported_handlers[] = {
+    "parse",
+    "extract",
+    "stringify",
+    "keys",
+    "length",
+    NULL
+};
+
+/* ================================================================== */
+/* Helpers                                                            */
+/* ================================================================== */
+
+/*
+ * get_first_string_param:
+ * @params: handler params tuple
+ *
+ * Returns the first string parameter. Caller must g_free().
+ */
+static gchar *
+get_first_string_param(GVariant *params)
+{
+    if (params == NULL)
+        return NULL;
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE_STRING))
+        return g_strdup(g_variant_get_string(params, NULL));
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
+        g_variant_n_children(params) > 0)
+    {
+        GVariant *first = g_variant_get_child_value(params, 0);
+        if (g_variant_is_of_type(first, G_VARIANT_TYPE_STRING))
+        {
+            gchar *s = g_strdup(g_variant_get_string(first, NULL));
+            g_variant_unref(first);
+            return s;
+        }
+        g_variant_unref(first);
+    }
+
+    return NULL;
+}
+
+/*
+ * get_string_param_at:
+ * @params: handler params tuple
+ * @index:  zero-based index
+ *
+ * Returns string parameter at given index. Caller must g_free().
+ */
+static gchar *
+get_string_param_at(GVariant *params, gsize index)
+{
+    GVariant *v;
+    gchar    *s;
+
+    if (params == NULL ||
+        !g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) ||
+        g_variant_n_children(params) <= index)
+        return NULL;
+
+    v = g_variant_get_child_value(params, index);
+    if (!g_variant_is_of_type(v, G_VARIANT_TYPE_STRING))
+    {
+        g_variant_unref(v);
+        return NULL;
+    }
+
+    s = g_strdup(g_variant_get_string(v, NULL));
+    g_variant_unref(v);
+    return s;
+}
+
+/* Forward declaration */
+static GVariant *json_node_to_gvariant(JsonNode *node);
+
+/*
+ * json_object_to_gvariant:
+ * @obj: a JsonObject
+ *
+ * Recursively converts a JSON object to an a{sv} GVariant dict.
+ * All scalar values are stored as strings for DSL compatibility.
+ * Nested objects become nested a{sv}. Arrays become av.
+ *
+ * Returns: (transfer full): a new a{sv} GVariant
+ */
+static GVariant *
+json_object_to_gvariant(JsonObject *obj)
+{
+    GVariantBuilder  builder;
+    GList           *members;
+    GList           *l;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+
+    members = json_object_get_members(obj);
+    for (l = members; l != NULL; l = l->next)
+    {
+        const gchar *key = (const gchar *)l->data;
+        JsonNode    *val_node = json_object_get_member(obj, key);
+        GVariant    *val_variant;
+
+        val_variant = json_node_to_gvariant(val_node);
+        g_variant_builder_add(&builder, "{sv}", key, val_variant);
+    }
+    g_list_free(members);
+
+    return g_variant_builder_end(&builder);
+}
+
+/*
+ * json_array_to_gvariant:
+ * @array: a JsonArray
+ *
+ * Converts a JSON array to an av (array of variants) GVariant.
+ * Each element is recursively converted.
+ *
+ * Returns: (transfer full): a new av GVariant
+ */
+static GVariant *
+json_array_to_gvariant(JsonArray *array)
+{
+    GVariantBuilder  builder;
+    guint            i;
+    guint            len;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("av"));
+
+    len = json_array_get_length(array);
+    for (i = 0; i < len; i++)
+    {
+        JsonNode *elem = json_array_get_element(array, i);
+        g_variant_builder_add(&builder, "v", json_node_to_gvariant(elem));
+    }
+
+    return g_variant_builder_end(&builder);
+}
+
+/*
+ * json_node_to_gvariant:
+ * @node: any JsonNode
+ *
+ * Recursively converts a JsonNode to a GVariant:
+ *   - object → a{sv}
+ *   - array  → av
+ *   - string → s
+ *   - int    → s (string, for DSL comparison compatibility)
+ *   - double → s (string)
+ *   - bool   → s ("true" / "false")
+ *   - null   → s ("")
+ *
+ * Returns: (transfer full): a new GVariant
+ */
+static GVariant *
+json_node_to_gvariant(JsonNode *node)
+{
+    switch (json_node_get_node_type(node))
+    {
+    case JSON_NODE_OBJECT:
+        return json_object_to_gvariant(json_node_get_object(node));
+
+    case JSON_NODE_ARRAY:
+        return json_array_to_gvariant(json_node_get_array(node));
+
+    case JSON_NODE_VALUE:
+        {
+            GType vtype = json_node_get_value_type(node);
+
+            if (vtype == G_TYPE_STRING)
+            {
+                return g_variant_new_string(
+                    json_node_get_string(node));
+            }
+            else if (vtype == G_TYPE_INT64)
+            {
+                gchar buf[32];
+                g_snprintf(buf, sizeof(buf), "%" G_GINT64_FORMAT,
+                           json_node_get_int(node));
+                return g_variant_new_string(buf);
+            }
+            else if (vtype == G_TYPE_DOUBLE)
+            {
+                gchar buf[64];
+                g_snprintf(buf, sizeof(buf), "%g",
+                           json_node_get_double(node));
+                return g_variant_new_string(buf);
+            }
+            else if (vtype == G_TYPE_BOOLEAN)
+            {
+                return g_variant_new_string(
+                    json_node_get_boolean(node) ? "true" : "false");
+            }
+            else
+            {
+                return g_variant_new_string("");
+            }
+        }
+
+    case JSON_NODE_NULL:
+        return g_variant_new_string("");
+
+    default:
+        return g_variant_new_string("");
+    }
+}
+
+/* ================================================================== */
+/* Handler: parse                                                     */
+/* ================================================================== */
+
+/*
+ * handle_parse:
+ *
+ * Parses a JSON string into an a{sv} GVariant dict.
+ *
+ * If the top-level JSON is an object, each key becomes a property.
+ * If the top-level JSON is an array, the result has:
+ *   - "count" → string representation of array length
+ *   - "items" → av GVariant containing the elements
+ *
+ * All scalar values are converted to strings for DSL compatibility.
+ * Nested objects become nested a{sv}, arrays become av.
+ */
+static gboolean
+handle_parse(GVariant  *params,
+             GVariant  *event_data,
+             GVariant **result)
+{
+    g_autoptr(JsonParser) parser = NULL;
+    g_autofree gchar     *json_str = NULL;
+    JsonNode             *root;
+    GError               *error = NULL;
+
+    (void)event_data;
+
+    json_str = get_first_string_param(params);
+    if (json_str == NULL || *json_str == '\0')
+    {
+        g_warning("json: parse requires a JSON string parameter");
+        return FALSE;
+    }
+
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, json_str, -1, &error))
+    {
+        g_warning("json: parse failed: %s", error->message);
+        g_error_free(error);
+        return FALSE;
+    }
+
+    root = json_parser_get_root(parser);
+    if (root == NULL)
+    {
+        g_warning("json: parse returned empty document");
+        return FALSE;
+    }
+
+    if (result != NULL)
+    {
+        switch (json_node_get_node_type(root))
+        {
+        case JSON_NODE_OBJECT:
+            *result = json_object_to_gvariant(json_node_get_object(root));
+            break;
+
+        case JSON_NODE_ARRAY:
+            {
+                GVariantBuilder rb;
+                JsonArray      *arr = json_node_get_array(root);
+                gchar           count_str[32];
+
+                g_snprintf(count_str, sizeof(count_str), "%u",
+                           json_array_get_length(arr));
+
+                g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+                g_variant_builder_add(&rb, "{sv}", "count",
+                                      g_variant_new_string(count_str));
+                g_variant_builder_add(&rb, "{sv}", "items",
+                                      json_array_to_gvariant(arr));
+                *result = g_variant_builder_end(&rb);
+            }
+            break;
+
+        default:
+            {
+                GVariantBuilder rb;
+
+                g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+                g_variant_builder_add(&rb, "{sv}", "value",
+                                      json_node_to_gvariant(root));
+                *result = g_variant_builder_end(&rb);
+            }
+            break;
+        }
+    }
+
+    return TRUE;
+}
+
+/* ================================================================== */
+/* Handler: extract                                                   */
+/* ================================================================== */
+
+/*
+ * handle_extract:
+ *
+ * Extract a value from a JSON string by dot-notation path.
+ * Example: json->extract(json_str, "data.items.0.name")
+ *
+ * Returns a{sv} with "value" containing the extracted value.
+ */
+static gboolean
+handle_extract(GVariant  *params,
+               GVariant  *event_data,
+               GVariant **result)
+{
+    g_autoptr(JsonParser) parser = NULL;
+    g_autofree gchar     *json_str = NULL;
+    g_autofree gchar     *path_str = NULL;
+    JsonNode             *root;
+    JsonNode             *current;
+    GError               *error = NULL;
+    gchar               **path_parts;
+    guint                 i;
+
+    (void)event_data;
+
+    json_str = get_first_string_param(params);
+    path_str = get_string_param_at(params, 1);
+
+    if (json_str == NULL || path_str == NULL)
+    {
+        g_warning("json: extract requires (json_string, path)");
+        return FALSE;
+    }
+
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, json_str, -1, &error))
+    {
+        g_warning("json: extract parse failed: %s", error->message);
+        g_error_free(error);
+        return FALSE;
+    }
+
+    root = json_parser_get_root(parser);
+    if (root == NULL)
+        return FALSE;
+
+    /* Walk the dot-separated path */
+    current = root;
+    path_parts = g_strsplit(path_str, ".", -1);
+
+    for (i = 0; path_parts[i] != NULL && current != NULL; i++)
+    {
+        const gchar *segment = path_parts[i];
+
+        if (json_node_get_node_type(current) == JSON_NODE_OBJECT)
+        {
+            JsonObject *obj = json_node_get_object(current);
+            if (json_object_has_member(obj, segment))
+                current = json_object_get_member(obj, segment);
+            else
+            {
+                current = NULL;
+                break;
+            }
+        }
+        else if (json_node_get_node_type(current) == JSON_NODE_ARRAY)
+        {
+            gchar *endp;
+            glong  idx = strtol(segment, &endp, 10);
+
+            if (*endp != '\0')
+            {
+                current = NULL;
+                break;
+            }
+
+            {
+                JsonArray *arr = json_node_get_array(current);
+                if (idx >= 0 && (guint)idx < json_array_get_length(arr))
+                    current = json_array_get_element(arr, (guint)idx);
+                else
+                {
+                    current = NULL;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            current = NULL;
+            break;
+        }
+    }
+    g_strfreev(path_parts);
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        if (current != NULL)
+            g_variant_builder_add(&rb, "{sv}", "value",
+                                  json_node_to_gvariant(current));
+        else
+            g_variant_builder_add(&rb, "{sv}", "value",
+                                  g_variant_new_string(""));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    return TRUE;
+}
+
+/* ================================================================== */
+/* Handler: stringify                                                 */
+/* ================================================================== */
+
+/*
+ * handle_stringify:
+ *
+ * Takes a JSON string and re-serializes it (useful for pretty-printing
+ * or just ensuring valid JSON). For now, pass-through.
+ */
+static gboolean
+handle_stringify(GVariant  *params,
+                 GVariant  *event_data,
+                 GVariant **result)
+{
+    g_autofree gchar *json_str = NULL;
+
+    (void)event_data;
+
+    json_str = get_first_string_param(params);
+    if (json_str == NULL)
+    {
+        g_warning("json: stringify requires a string parameter");
+        return FALSE;
+    }
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "value",
+                              g_variant_new_string(json_str));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    return TRUE;
+}
+
+/* ================================================================== */
+/* Handler: keys                                                      */
+/* ================================================================== */
+
+/*
+ * handle_keys:
+ *
+ * Returns comma-separated top-level keys of a JSON object.
+ */
+static gboolean
+handle_keys(GVariant  *params,
+            GVariant  *event_data,
+            GVariant **result)
+{
+    g_autoptr(JsonParser) parser = NULL;
+    g_autofree gchar     *json_str = NULL;
+    JsonNode             *root;
+    GError               *error = NULL;
+
+    (void)event_data;
+
+    json_str = get_first_string_param(params);
+    if (json_str == NULL)
+    {
+        g_warning("json: keys requires a JSON string parameter");
+        return FALSE;
+    }
+
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, json_str, -1, &error))
+    {
+        g_warning("json: keys parse failed: %s", error->message);
+        g_error_free(error);
+        return FALSE;
+    }
+
+    root = json_parser_get_root(parser);
+    if (root == NULL ||
+        json_node_get_node_type(root) != JSON_NODE_OBJECT)
+    {
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "value",
+                                  g_variant_new_string(""));
+            *result = g_variant_builder_end(&rb);
+        }
+        return TRUE;
+    }
+
+    if (result != NULL)
+    {
+        GVariantBuilder  rb;
+        JsonObject      *obj = json_node_get_object(root);
+        GList           *members = json_object_get_members(obj);
+        GString         *keys_str = g_string_new(NULL);
+        GList           *l;
+
+        for (l = members; l != NULL; l = l->next)
+        {
+            if (keys_str->len > 0)
+                g_string_append_c(keys_str, ',');
+            g_string_append(keys_str, (const gchar *)l->data);
+        }
+        g_list_free(members);
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "value",
+                              g_variant_new_string(keys_str->str));
+        *result = g_variant_builder_end(&rb);
+        g_string_free(keys_str, TRUE);
+    }
+
+    return TRUE;
+}
+
+/* ================================================================== */
+/* Handler: length                                                    */
+/* ================================================================== */
+
+/*
+ * handle_length:
+ *
+ * Returns the length of a JSON array or number of keys in a JSON object.
+ */
+static gboolean
+handle_length(GVariant  *params,
+              GVariant  *event_data,
+              GVariant **result)
+{
+    g_autoptr(JsonParser) parser = NULL;
+    g_autofree gchar     *json_str = NULL;
+    JsonNode             *root;
+    GError               *error = NULL;
+    guint                 len = 0;
+
+    (void)event_data;
+
+    json_str = get_first_string_param(params);
+    if (json_str == NULL)
+    {
+        g_warning("json: length requires a JSON string parameter");
+        return FALSE;
+    }
+
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, json_str, -1, &error))
+    {
+        g_warning("json: length parse failed: %s", error->message);
+        g_error_free(error);
+        return FALSE;
+    }
+
+    root = json_parser_get_root(parser);
+    if (root != NULL)
+    {
+        if (json_node_get_node_type(root) == JSON_NODE_ARRAY)
+            len = json_array_get_length(json_node_get_array(root));
+        else if (json_node_get_node_type(root) == JSON_NODE_OBJECT)
+            len = json_object_get_size(json_node_get_object(root));
+    }
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+        gchar           buf[32];
+
+        g_snprintf(buf, sizeof(buf), "%u", len);
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "value",
+                              g_variant_new_string(buf));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    return TRUE;
+}
+
+/* ================================================================== */
+/* Event handler dispatch                                             */
+/* ================================================================== */
+
+static gboolean
+pod_json_module_handle_event(PodEventHandler  *handler,
+                              const gchar      *event_name,
+                              GVariant         *event_data,
+                              GVariant         *params,
+                              GVariant        **result)
+{
+    (void)handler;
+
+    g_return_val_if_fail(event_name != NULL, FALSE);
+
+    if (g_strcmp0(event_name, "parse") == 0)
+        return handle_parse(params, event_data, result);
+
+    if (g_strcmp0(event_name, "extract") == 0)
+        return handle_extract(params, event_data, result);
+
+    if (g_strcmp0(event_name, "stringify") == 0)
+        return handle_stringify(params, event_data, result);
+
+    if (g_strcmp0(event_name, "keys") == 0)
+        return handle_keys(params, event_data, result);
+
+    if (g_strcmp0(event_name, "length") == 0)
+        return handle_length(params, event_data, result);
+
+    g_warning("json: unsupported handler '%s'", event_name);
+    if (result != NULL)
+        *result = NULL;
+    return FALSE;
+}
+
+static const gchar *const *
+pod_json_module_get_supported_handlers(PodEventHandler *handler)
+{
+    (void)handler;
+    return supported_handlers;
+}
+
+static const PodHandlerParamInfo *
+pod_json_module_get_handler_params(PodEventHandler  *self,
+                                    const gchar      *handler_name,
+                                    guint            *n_params)
+{
+    static const PodHandlerParamInfo parse_params[] = {
+        { "json_string", "string", "JSON string to parse", TRUE }
+    };
+    static const PodHandlerParamInfo extract_params[] = {
+        { "json_string", "string", "JSON string to extract from", TRUE },
+        { "path", "string", "Dot-notation path (e.g. data.items.0.name)", TRUE }
+    };
+    static const PodHandlerParamInfo stringify_params[] = {
+        { "json_string", "string", "JSON string to re-serialize", TRUE }
+    };
+    static const PodHandlerParamInfo keys_params[] = {
+        { "json_string", "string", "JSON object string", TRUE }
+    };
+    static const PodHandlerParamInfo length_params[] = {
+        { "json_string", "string", "JSON array or object string", TRUE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "parse") == 0)
+    {
+        *n_params = G_N_ELEMENTS(parse_params);
+        return parse_params;
+    }
+    if (g_strcmp0(handler_name, "extract") == 0)
+    {
+        *n_params = G_N_ELEMENTS(extract_params);
+        return extract_params;
+    }
+    if (g_strcmp0(handler_name, "stringify") == 0)
+    {
+        *n_params = G_N_ELEMENTS(stringify_params);
+        return stringify_params;
+    }
+    if (g_strcmp0(handler_name, "keys") == 0)
+    {
+        *n_params = G_N_ELEMENTS(keys_params);
+        return keys_params;
+    }
+    if (g_strcmp0(handler_name, "length") == 0)
+    {
+        *n_params = G_N_ELEMENTS(length_params);
+        return length_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
+static void
+pod_json_module_event_handler_init(PodEventHandlerInterface *iface)
+{
+    iface->handle_event           = pod_json_module_handle_event;
+    iface->get_supported_handlers = pod_json_module_get_supported_handlers;
+    iface->get_handler_params     = pod_json_module_get_handler_params;
+}
+
+/* ------------------------------------------------------------------ */
+/* PodModule virtual method overrides                                 */
+/* ------------------------------------------------------------------ */
+
+static const gchar *
+pod_json_module_get_name(PodModule *module)
+{
+    (void)module;
+    return "json";
+}
+
+static const gchar *
+pod_json_module_get_description(PodModule *module)
+{
+    (void)module;
+    return "JSON parsing, extraction, and manipulation handlers";
+}
+
+static const gchar *
+pod_json_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  json:\n"
+        "    enabled: true\n";
+}
+
+static const gchar *
+pod_json_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  json:\n"
+        "    enabled: true\n"
+        "\n"
+        "HANDLERS\n"
+        "  parse          Parse a JSON string into a structured result\n"
+        "    Params: json_string (string, required)\n"
+        "    Returns: a{sv} dict — object keys become properties;\n"
+        "             array wraps as {count, items} where items is av.\n"
+        "             All scalars stored as strings for DSL compatibility.\n"
+        "\n"
+        "  extract        Extract a value by dot-notation path\n"
+        "    Params: json_string (string), path (string)\n"
+        "    Returns: {value (string or structured)}\n"
+        "\n"
+        "  stringify      Pass-through / re-serialize a JSON string\n"
+        "    Params: json_string (string)\n"
+        "    Returns: {value (string)}\n"
+        "\n"
+        "  keys           Return comma-separated top-level keys\n"
+        "    Params: json_string (string)\n"
+        "    Returns: {value (string: \"key1,key2,key3\")}\n"
+        "\n"
+        "  length         Return the length of an array or object\n"
+        "    Params: json_string (string)\n"
+        "    Returns: {value (string: \"5\")}\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Parse an HTTP JSON response body\n"
+        "  res raw := timer->on_tick => network->http_get(\"http://api/items\");\n"
+        "  res data := timer->on_tick => json->parse(\"{raw->message_body}\");\n"
+        "\n"
+        "  # Iterate a JSON array\n"
+        "  foreach item in data->items {\n"
+        "      log->write_info(\"{item->name}: {item->status}\");\n"
+        "  }\n"
+        "\n"
+        "  # Extract a nested value\n"
+        "  res val := timer->on_tick => json->extract(\"{raw->message_body}\", "
+        "\"data.users.0.email\");\n"
+        "\n"
+        "NOTES\n"
+        "  - All JSON scalars (numbers, booleans) are stored as strings\n"
+        "    for DSL string-comparison compatibility.\n"
+        "  - Nested objects become nested a{sv} dicts (->property works).\n"
+        "  - Arrays become av variants (iterable with foreach).\n"
+        "  - null values become empty strings.\n";
+}
+
+static gboolean
+pod_json_module_activate(PodModule *module)
+{
+    (void)module;
+    return TRUE;
+}
+
+static void
+pod_json_module_deactivate(PodModule *module)
+{
+    (void)module;
+}
+
+/* ------------------------------------------------------------------ */
+/* GObject boilerplate                                                */
+/* ------------------------------------------------------------------ */
+
+static void
+pod_json_module_class_init(PodJsonModuleClass *klass)
+{
+    PodModuleClass *module_class = POD_MODULE_CLASS(klass);
+
+    module_class->get_name           = pod_json_module_get_name;
+    module_class->get_description    = pod_json_module_get_description;
+    module_class->get_config_example = pod_json_module_get_config_example;
+    module_class->get_help           = pod_json_module_get_help;
+    module_class->activate           = pod_json_module_activate;
+    module_class->deactivate         = pod_json_module_deactivate;
+}
+
+static void
+pod_json_module_init(PodJsonModule *self)
+{
+    (void)self;
+}
+
+/* ------------------------------------------------------------------ */
+/* Module entry point                                                 */
+/* ------------------------------------------------------------------ */
+
+G_MODULE_EXPORT GType
+pod_module_register(void)
+{
+    return POD_TYPE_JSON_MODULE;
+}
