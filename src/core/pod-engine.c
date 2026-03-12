@@ -2563,11 +2563,11 @@ dispatch_statements(PodEngine      *self,
                  * etc.) to be available for later calls. */
                 if (self->func_decls == NULL)
                 {
-                    self->func_decls = g_hash_table_new(g_str_hash,
-                                                        g_str_equal);
+                    self->func_decls = g_hash_table_new_full(
+                        g_str_hash, g_str_equal, g_free, NULL);
                 }
                 g_hash_table_insert(self->func_decls,
-                                    fdecl->name, fdecl);
+                                    g_strdup(fdecl->name), fdecl);
             }
             break;
 
