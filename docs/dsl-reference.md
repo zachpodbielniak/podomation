@@ -4,7 +4,7 @@ The POD DSL is a lightweight declarative language for wiring event sources to ev
 
 ## Overview
 
-A POD DSL program consists of **pod declarations**, **event bindings**, **variable declarations**, **conditionals** (with if/elif/else chains), **sequential blocks**, and **parallel blocks**. A pod declaration creates a named instance of an event source module. Event bindings attach handler modules to specific events emitted by that source. Conditionals branch the dispatch logic based on captured handler results. Sequential and parallel blocks control execution ordering.
+A POD DSL program consists of **pod declarations**, **event bindings**, **variable declarations**, **conditionals** (with if/elif/else chains and logical operators), **sequential blocks**, **parallel blocks**, **functions**, and **loop control** statements. A pod declaration creates a named instance of an event source module. Event bindings attach handler modules to specific events emitted by that source. Conditionals branch the dispatch logic based on captured handler results, with support for compound conditions using `&&`, `||`, and `!`. Sequential and parallel blocks control execution ordering. Functions (`fn`) enable reusable logic, and string interpolation supports inline math, pipe filters, ternary expressions, and null-coalescing.
 
 ```
 # Declare a timer that fires every 2 seconds
@@ -25,6 +25,7 @@ program       = { statement } EOF
 statement     = pod_decl | res_binding | binding | conditional | var_decl
                 | include_stmt | retry_stmt | parallel_stmt | sequential_stmt
                 | foreach_stmt | switch_stmt | wait_stmt | try_stmt
+                | fn_decl | return_stmt | break_stmt | continue_stmt | fn_call
 include_stmt  = "include" STRING ";"
 pod_decl      = "pod" IDENTIFIER "=" MODULE_NAME "->" FUNC_NAME "(" arg_list ")" ";"
 var_decl      = [ "global" ] "var" IDENTIFIER "=" STRING ";"
@@ -42,13 +43,25 @@ case_clause   = "case" STRING "{" { statement } "}"
 default_clause = "default" "{" { statement } "}"
 wait_stmt     = "wait" STRING ";"
 try_stmt      = "try" "{" { statement } "}" "on_error" "{" { statement } "}" ";"
+fn_decl       = "fn" IDENTIFIER "(" [ param_list ] ")" "{" { statement } "}" ";"
+param_list    = IDENTIFIER { "," IDENTIFIER }
+return_stmt   = "return" [ STRING ] ";"
+break_stmt    = "break" ";"
+continue_stmt = "continue" ";"
+fn_call       = IDENTIFIER "(" arg_list ")" ";"
 handler_ref   = MODULE_NAME "->" FUNC_NAME "(" arg_list ")"
-where_clause  = "where" IDENTIFIER "->" IDENTIFIER compare_op value
+where_clause  = "where" condition
 circuit_breaker = "circuit_breaker" "(" "threshold" ":" NUMBER "," "reset" ":" STRING ")"
-conditional   = "if" IDENTIFIER "->" IDENTIFIER compare_op value "{" { statement } "}"
-                { "elif" IDENTIFIER "->" IDENTIFIER compare_op value "{" { statement } "}" }
+conditional   = "if" condition "{" { statement } "}"
+                { "elif" condition "{" { statement } "}" }
                 [ "else" "{" { statement } "}" ]
-compare_op    = "==" | "!=" | "<" | ">" | "<=" | ">="
+condition     = or_expr
+or_expr       = and_expr { "||" and_expr }
+and_expr      = not_expr { "&&" not_expr }
+not_expr      = [ "!" ] comparison
+comparison    = IDENTIFIER "->" IDENTIFIER compare_op value
+              | "(" condition ")"
+compare_op    = "==" | "!=" | "<" | ">" | "<=" | ">=" | "=~" | "!~"
 value         = STRING | NUMBER
 EVENT_NAME    = IDENTIFIER [ "(" arg_list ")" ]
 arg_list      = [ arg { "," arg } ]
@@ -81,6 +94,18 @@ FUNC_NAME     = IDENTIFIER
 | Switch/case | `switch source->prop { case "val" { ... } };` | see Switch section |
 | Wait | `wait "duration";` | `wait "5s";` |
 | Try/on_error | `try { ... } on_error { ... };` | see Try/On_Error section |
+| Logical AND | `cond1 && cond2` | `if r->ok == "true" && r->code == "200" { ... }` |
+| Logical OR | `cond1 \|\| cond2` | `if r->code == "500" \|\| r->code == "503" { ... }` |
+| Logical NOT | `!cond` | `if !r->active == "true" { ... }` |
+| Inline math | `{expr + expr}` | `var total = "{count + 1}";` |
+| Interpolation filter | `{expr \| filter()}` | `"{name \| upper()}"`, `"{val \| default("N/A")}"` |
+| Ternary | `{cond ? true_val : false_val}` | `var label = "{status ? status : "unknown"}";` |
+| Null coalescing | `{expr ?? fallback}` | `var name = "{user ?? "anonymous"}";` |
+| Loop break | `break;` | see Loop Control section |
+| Loop continue | `continue;` | see Loop Control section |
+| Function declaration | `fn name(params) { ... };` | see Functions section |
+| Function call | `name(args);` | `notify("alerts", "msg");` |
+| Return | `return "value";` | see Functions section |
 | Comment | `# text` | `# This is a comment` |
 | Arguments | comma-separated, inside `()` | `(1000, "hello", /path/to/file)` |
 
@@ -425,11 +450,17 @@ In strict mode, a reference to an undefined result variable, a missing property,
 - `{pipe[N]->property}` resolves to the Nth pipe stage result (0-indexed)
 - `{pipe[-N]->property}` resolves to the Nth-from-last pipe stage (e.g. `pipe[-1]` = previous)
 - `${VAR_NAME}` resolves environment variables via the process environment
+- `{expr + expr}` evaluates inline math (see [Inline Math](#inline-math))
+- `{expr | filter()}` applies a pipe filter (see [String Interpolation Filters](#string-interpolation-filters))
+- `{cond ? true_val : false_val}` evaluates a ternary expression (see [Ternary and Null-Coalescing Operators](#ternary-and-null-coalescing-operators))
+- `{expr ?? fallback}` evaluates a null-coalescing expression (see [Ternary and Null-Coalescing Operators](#ternary-and-null-coalescing-operators))
 - A bare `$` not followed by `{` is treated literally
 - In non-strict mode: missing variables, result names, properties, or env vars produce a warning and resolve to empty string
 - In strict mode: missing references abort the current binding chain with an error
 - Unclosed braces (`{` or `${`) are treated literally
 - If a string contains no `{` or `$` characters, interpolation is skipped entirely (fast path)
+
+**Evaluation order within `{ }`:** The interpolation engine evaluates expressions in this order: (1) null-coalescing `??`, (2) ternary `? :`, (3) inline math `+ - * / %`, (4) variable/result lookup with optional `->` and `[key]`, (5) pipe filters `| filter()`. Each stage is tried only if the previous one did not match.
 
 ### Result Capture Example
 
@@ -451,16 +482,28 @@ For a complete list of what each module returns, see [Result Schemas](result-sch
 Conditionals let bindings branch based on the value of a captured result property. The condition is evaluated at runtime when the event fires; no new `GObject` types or runtime overhead is added when conditionals are not used.
 
 ```
-if <result_name>-><property> <op> <value> {
+if <condition> {
     <statement>;
     ...
-} elif <result_name>-><property> <op> <value> {
+} elif <condition> {
     <statement>;
     ...
 } else {
     <statement>;
     ...
 }
+```
+
+A condition is either a simple comparison or a compound expression using logical operators (see [Logical Operators](#logical-operators) below):
+
+```
+# Simple comparison
+if result->prop op value { ... }
+
+# Compound conditions
+if result->status == "ok" && result->count > 0 { ... }
+if result->code == "500" || result->code == "503" { ... }
+if !result->active == "true" { ... }
 ```
 
 - `if`, `elif`, and `else` are keywords (case-sensitive, lowercase)
@@ -484,8 +527,77 @@ if <result_name>-><property> <op> <value> {
 | `>` | Greater than |
 | `<=` | Less than or equal |
 | `>=` | Greater than or equal |
+| `=~` | Regex match |
+| `!~` | Negated regex match |
 
-For ordered comparisons (`<`, `>`, `<=`, `>=`), both sides are parsed as floating-point numbers. For equality (`==`, `!=`), comparison is string-based first; if both sides parse as numbers, numeric comparison is used as a fallback.
+For ordered comparisons (`<`, `>`, `<=`, `>=`), both sides are parsed as floating-point numbers. For equality (`==`, `!=`), comparison is string-based first; if both sides parse as numbers, numeric comparison is used as a fallback. For regex operators (`=~`, `!~`), the right-hand side is a PCRE pattern matched against the left-hand side.
+
+### Logical Operators
+
+Conditions can be combined using logical operators to form compound expressions:
+
+| Operator | Meaning | Precedence |
+|----------|---------|------------|
+| `!` | Logical NOT (unary prefix) | Highest (1) |
+| `&&` | Logical AND | Middle (2) |
+| `\|\|` | Logical OR | Lowest (3) |
+
+**Precedence:** NOT (`!`) binds tightest, then AND (`&&`), then OR (`||`). Use parentheses to override precedence when needed.
+
+**Short-circuit evaluation:** `&&` stops evaluating if the left side is false (the right side is never evaluated). `||` stops evaluating if the left side is true. This means side effects in the right-hand operand may not execute.
+
+**Parentheses** group sub-expressions to override default precedence:
+
+```
+# Without parens: !a || b means (!a) || b
+if !result->active == "true" || result->expired == "true" {
+    ...
+}
+
+# With parens: negate the entire OR
+if !(result->status == "ok" || result->status == "pending") {
+    ...
+}
+```
+
+**Logical operator examples:**
+
+```
+# AND — both conditions must be true
+if result->status == "ok" && result->count > 0 {
+    t->on_tick => log->write_info("healthy with {result->count} items");
+}
+
+# OR — either condition suffices
+if result->code == "500" || result->code == "503" {
+    t->on_tick => log->write_error("server error: {result->code}");
+}
+
+# NOT — invert a condition
+if !result->enabled == "true" {
+    t->on_tick => log->write_warning("feature is disabled");
+}
+
+# Compound — AND + OR with parens
+if (result->status == "error" || result->status == "timeout") && result->retries > 3 {
+    t->on_tick => email->send("ops@example.com", "admin@example.com", "Alert", "Gave up after {result->retries} retries");
+}
+
+# Compound in elif chain
+if result->code == "200" && result->latency < 100 {
+    t->on_tick => log->write_info("fast and healthy");
+} elif result->code == "200" && result->latency >= 100 {
+    t->on_tick => log->write_warning("healthy but slow: {result->latency}ms");
+} else {
+    t->on_tick => log->write_error("unhealthy: {result->code}");
+}
+```
+
+Logical operators also work in `where` clauses (see [Where Clause](#where-clause-event-guards)):
+
+```
+t->on_tick where r->status == "ok" && r->count > 0 => log->write_info("good");
+```
 
 ### Conditional Examples
 
@@ -639,11 +751,12 @@ heartbeat->on_tick => print->string_line("alive");
 The `where` clause filters event dispatch based on a condition. When present, the binding only fires if the condition evaluates to true.
 
 ```
-<pod>-><event> where <result>-><property> <op> <value> => <module>-><handler>(<args>);
+<pod>-><event> where <condition> => <module>-><handler>(<args>);
 ```
 
 - The condition is evaluated at runtime before handler dispatch
-- Uses the same comparison operators as conditionals (==, !=, <, >, <=, >=)
+- Uses the same comparison operators as conditionals (`==`, `!=`, `<`, `>`, `<=`, `>=`, `=~`, `!~`)
+- Supports compound conditions with logical operators (`&&`, `||`, `!`) — same rules as conditionals
 - Can be combined with result capture (`res`)
 
 ### Examples
@@ -655,6 +768,14 @@ api->on_post("/webhook") where event->source == "github" => webhook->post("https
 # Only log warnings for non-200 status codes
 res r := healthcheck->on_tick => network->http_get("https://example.com/health");
 healthcheck->on_tick where r->status_code != "200" => log->write_warning("unhealthy: {r->status_code}");
+
+# Compound where clause with AND
+healthcheck->on_tick where r->status_code != "200" && r->status_code != "301"
+    => log->write_error("unexpected status: {r->status_code}");
+
+# Compound where clause with OR
+watcher->on_modify where event->path =~ "\.conf$" || event->path =~ "\.yaml$"
+    => system->execute("systemctl reload myapp");
 ```
 
 ## Persistent Results
@@ -978,8 +1099,9 @@ try {
 ## Try/On_Error Block
 
 The `try/on_error` construct provides error handling for risky operations. If any
-statement in the `try` body fails, execution jumps to the `on_error` body. The
-`{error}` variable is available in the error handler containing the failure message.
+statement in the `try` body fails, execution jumps to the `on_error` body. A
+structured `error` result is injected into the scope for the error handler,
+providing detailed context about the failure.
 
 ```
 try {
@@ -992,8 +1114,22 @@ try {
 - The `try` body can contain any valid statements
 - If all statements succeed, the `on_error` body is skipped
 - If any statement fails, remaining `try` statements are skipped and `on_error` runs
-- `{error}` is interpolated with the failure message in the error handler
+- A structured `error` result is injected into the `on_error` scope (see below)
 - `try/on_error` blocks can be nested
+
+### Structured Error Context
+
+Inside an `on_error` block, the `error` result is a structured object with the
+following properties, accessible via `{error->property}` interpolation:
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `message` | string | Human-readable description of the failure |
+| `type` | string | Error category (e.g. `"dispatch_error"`) |
+| `timestamp` | int64 | Microsecond timestamp when the error occurred (from `g_get_real_time()`) |
+
+The legacy `{error}` shorthand (without `->`) still works and resolves to the
+error message string for backwards compatibility.
 
 ### Examples
 
@@ -1004,7 +1140,7 @@ try {
     res data := fetcher->on_tick => network->http_get("https://api.example.com/data");
     fetcher->on_tick => log->write_info("got: {data->message_body}");
 } on_error {
-    fetcher->on_tick => log->write_warning("fetch failed: {error}");
+    fetcher->on_tick => log->write_warning("fetch failed: {error->message}");
 };
 ```
 
@@ -1022,6 +1158,19 @@ try {
 };
 ```
 
+**Using structured error properties:**
+```
+pod api_sync = cron->new("*/10 * * * *");
+try {
+    res data := api_sync->on_schedule => network->http_get("https://api.example.com/sync");
+    api_sync->on_schedule => log->write_info("synced OK");
+} on_error {
+    # Access structured error fields
+    api_sync->on_schedule => log->write_error("sync failed: {error->message} (type: {error->type})");
+    api_sync->on_schedule => webhook->post("https://hooks.example.com/alert?error={error->message}&time={error->timestamp}");
+};
+```
+
 **Try with foreach and wait (resilient batch processing):**
 ```
 foreach item in batch->items {
@@ -1029,7 +1178,7 @@ foreach item in batch->items {
         t->on_tick => network->http_post("https://api.example.com/process");
         wait "100ms";
     } on_error {
-        t->on_tick => log->write_warning("failed to process {item}: {error}");
+        t->on_tick => log->write_warning("failed to process {item}: {error->message}");
     };
 };
 ```
@@ -1190,6 +1339,365 @@ startup->on_tick => parallel {
 };
 ```
 
+## Inline Math
+
+Math expressions can be used inside string interpolation `{ }` blocks. The
+engine detects binary math operators and evaluates the expression numerically,
+returning the result as a string.
+
+```
+var total = "{count + 1}";
+var half = "{total / 2}";
+var remainder = "{index % 3}";
+```
+
+### Supported Operators
+
+| Operator | Meaning |
+|----------|---------|
+| `+` | Addition |
+| `-` | Subtraction |
+| `*` | Multiplication |
+| `/` | Division |
+| `%` | Modulo (remainder) |
+
+### Rules
+
+- Operands can be variables, result properties, or numeric literals
+- Spaces around the operator are **required** — `{a + b}` works, `{a+b}` does not
+- Operands are resolved against the variable/result scope first, then parsed as numbers
+- If either operand cannot be parsed as a number, the expression is not treated as math (falls through to normal interpolation)
+- Division by zero produces a warning and resolves to empty string
+- Results are formatted as integers when the result has no fractional part, or as floating-point otherwise
+
+### Examples
+
+```
+pod t = timer->new(5000);
+var base_port = "8080";
+
+# Arithmetic with variables
+var next_port = "{base_port + 1}";
+t->on_tick => print->string_line("next port: {next_port}");
+
+# Arithmetic with result properties
+res r := t->on_tick => network->http_get("https://api.example.com/count");
+t->on_tick => print->string_line("count plus one: {r->count + 1}");
+t->on_tick => print->string_line("half: {r->count / 2}");
+t->on_tick => print->string_line("is even: {r->count % 2}");
+
+# Combined with pipe filters
+t->on_tick => print->string_line("padded: {r->count + 100 | default("N/A")}");
+```
+
+## String Interpolation Filters
+
+Pipe filters transform the resolved value of an interpolation expression. They
+are specified after the expression using `| filter()` syntax inside `{ }` blocks.
+
+```
+{expression | filter()}
+{expression | filter("arg1")}
+{expression | filter("arg1", "arg2")}
+```
+
+### Available Filters
+
+| Filter | Arguments | Description |
+|--------|-----------|-------------|
+| `upper()` | (none) | Converts the string to uppercase |
+| `lower()` | (none) | Converts the string to lowercase |
+| `trim()` | (none) | Strips leading and trailing whitespace |
+| `length()` | (none) | Returns the string length (as a number) |
+| `default("fallback")` | fallback value | Returns the fallback if the value is empty or unresolved |
+| `replace("old","new")` | search, replacement | Replaces all occurrences of "old" with "new" |
+| `substring("start")` | start index | Extracts from start index to end of string (0-based) |
+| `substring("start","length")` | start index, length | Extracts length characters starting at start index |
+| `regex("pattern")` | PCRE pattern | Returns the first match of the pattern |
+| `regex("pattern","replacement")` | pattern, replacement | Replaces all matches of pattern with replacement |
+
+### Rules
+
+- Filter arguments are double-quoted strings
+- The `|` separator must appear inside the `{ }` interpolation block — this is distinct from the DSL pipe operator which chains handlers
+- If the filter name is unrecognized, a warning is produced and the value passes through unchanged
+- If a regex pattern is invalid, a warning is produced and the original value is returned
+- Filters apply after all other expression resolution (variables, math, ternary, null-coalescing)
+
+### Examples
+
+```
+pod t = timer->new(10000);
+res r := t->on_tick => network->http_get("https://api.example.com/user");
+
+# Case conversion
+t->on_tick => print->string_line("NAME: {r->name | upper()}");
+t->on_tick => print->string_line("email: {r->email | lower()}");
+
+# Whitespace trimming
+t->on_tick => print->string_line("cleaned: {r->input | trim()}");
+
+# String length
+t->on_tick => print->string_line("name has {r->name | length()} chars");
+
+# Default for missing values
+t->on_tick => print->string_line("role: {r->role | default("unknown")}");
+
+# String replacement
+t->on_tick => print->string_line("{r->path | replace("/","-")}");
+
+# Substring extraction
+t->on_tick => print->string_line("prefix: {r->code | substring("0","3")}");
+t->on_tick => print->string_line("rest: {r->code | substring("3")}");
+
+# Regex match — extract first match
+t->on_tick => print->string_line("version: {r->body | regex("v[0-9]+\\.[0-9]+")}");
+
+# Regex replace — redact emails
+t->on_tick => print->string_line("{r->body | regex("[a-zA-Z0-9.]+@[a-zA-Z0-9.]+","[REDACTED]")}");
+
+# Filter combined with inline math
+t->on_tick => print->string_line("{r->count + 1 | default("0")}");
+```
+
+## Loop Control
+
+The `break` and `continue` statements control loop execution inside `foreach`
+blocks. They work the same as in C or other imperative languages.
+
+```
+break;
+continue;
+```
+
+- `break` immediately exits the innermost enclosing `foreach` loop
+- `continue` skips the remaining statements in the current iteration and advances to the next item
+- Both must appear inside a `foreach` body — using them outside a loop is a parse error
+- The trailing semicolon is required
+
+### Examples
+
+**Skip items with a flag:**
+```
+pod t = timer->new(30000);
+res items := t->on_tick => network->http_get("https://api.example.com/items");
+
+foreach item in items->body {
+    if item->skip == "true" {
+        continue;
+    }
+    t->on_tick => print->string_line("Processing: {item}");
+};
+```
+
+**Stop processing on a sentinel value:**
+```
+foreach item in items->body {
+    if item->done == "true" {
+        break;
+    }
+    t->on_tick => network->http_post("https://api.example.com/process");
+};
+```
+
+**Combined break and continue:**
+```
+foreach record in batch->records {
+    # Skip invalid records
+    if record->valid != "true" {
+        continue;
+    }
+
+    # Process the record
+    try {
+        t->on_tick => network->http_post("https://api.example.com/ingest");
+    } on_error {
+        # Abort the entire batch on critical failure
+        if error->type == "dispatch_error" {
+            t->on_tick => log->write_error("critical failure, aborting batch: {error->message}");
+            break;
+        }
+        t->on_tick => log->write_warning("skipping failed record: {error->message}");
+    };
+};
+```
+
+## Ternary and Null-Coalescing Operators
+
+These operators provide inline conditional logic within string interpolation
+`{ }` blocks. They are evaluated during interpolation, not at parse time.
+
+### Ternary Operator
+
+The ternary operator selects between two values based on a condition:
+
+```
+{condition ? true_value : false_value}
+```
+
+- The condition is resolved against the variable/result scope
+- A value is **truthy** if it is non-empty and not `"0"` or `"false"`
+- A value is **falsy** if it is empty, `"0"`, or `"false"`
+- Both the true and false branches are resolved against the scope (they can be variables, result properties, or quoted literals)
+- Spaces around `?` and `:` are required
+
+```
+var label = "{status ? status : "unknown"}";
+var msg = "{r->count > 0 ? "has items" : "empty"}";
+t->on_tick => print->string_line("state: {r->active ? "ON" : "OFF"}");
+```
+
+### Null-Coalescing Operator
+
+The null-coalescing operator provides a fallback when the left side is empty or unresolved:
+
+```
+{expression ?? fallback}
+```
+
+- If the left expression resolves to a non-empty string, it is returned
+- If the left expression is empty, unresolved, or null, the fallback is used
+- Spaces around `??` are required
+- The fallback can be a quoted literal or a variable/result reference
+
+```
+var name = "{user ?? "anonymous"}";
+var host = "{config->hostname ?? "localhost"}";
+t->on_tick => print->string_line("user: {r->username ?? "guest"}");
+```
+
+### Combining with Filters
+
+Both operators can be combined with pipe filters. The filter applies to the final resolved value:
+
+```
+var display = "{r->name ?? "N/A" | upper()}";
+var label = "{status ? status : "pending" | lower()}";
+```
+
+### Examples
+
+```
+pod t = timer->new(10000);
+res r := t->on_tick => network->http_get("https://api.example.com/status");
+
+# Ternary — choose label based on status
+t->on_tick => print->string_line("Status: {r->healthy ? "UP" : "DOWN"}");
+
+# Null coalescing — fallback for optional fields
+t->on_tick => print->string_line("Region: {r->region ?? "us-east-1"}");
+
+# Ternary in email subject
+if r->status_code != "200" {
+    t->on_tick => email->send(
+        "bot@example.com",
+        "ops@example.com",
+        "{r->status_code == "503" ? "Service Unavailable" : "Error"}",
+        "Status: {r->status_code}"
+    );
+}
+
+# Null coalescing chain (nested — inner resolves first)
+var display_name = "{r->nickname ?? "{r->username ?? "anonymous"}"}";
+```
+
+## Functions
+
+Functions let you define reusable blocks of DSL logic that can be called by name
+with arguments. They reduce repetition and make complex automations easier to
+maintain.
+
+### Declaration
+
+```
+fn <name>(<param1>, <param2>, ...) {
+    <statements>;
+};
+```
+
+- `fn` is a keyword (case-sensitive, lowercase)
+- `<name>` is a unique identifier for the function
+- Parameters are comma-separated identifiers (zero or more)
+- The function body can contain any valid statements: bindings, conditionals, loops, nested function calls, etc.
+- Functions must be declared before they are called
+- A trailing `;` is required after the closing `}`
+
+### Calling
+
+```
+<name>(<arg1>, <arg2>, ...);
+```
+
+- Arguments are positional and matched to parameters in declaration order
+- Arguments follow the same rules as handler arguments (strings, numbers, identifiers, paths)
+- The number of arguments must match the number of declared parameters
+- Function calls are statements — they can appear anywhere a statement is valid
+
+### Return
+
+The `return` statement exits the current function early. An optional string value
+can be provided, though the return value is not currently capturable with `res`.
+
+```
+return;
+return "value";
+```
+
+### Examples
+
+**Simple reusable notification function:**
+```
+fn notify(channel, message) {
+    pod notifier = timer->new(0);
+    notifier->on_tick => webhook->post("{channel}");
+    notifier->on_tick => log->write_info("notified {channel}: {message}");
+};
+
+pod watcher = inotify->new("/etc/myapp");
+watcher->on_modify => log->write_info("config changed");
+notify("https://hooks.slack.com/xxx", "Config modified");
+```
+
+**Function with conditionals and early return:**
+```
+fn check_health(url, label) {
+    pod checker = timer->new(0);
+    res r := checker->on_tick => network->http_get("{url}");
+    if r->status_code == "200" {
+        checker->on_tick => log->write_info("{label} is healthy");
+        return;
+    }
+    checker->on_tick => log->write_error("{label} is DOWN: {r->status_code}");
+    checker->on_tick => email->send("bot@example.com", "ops@example.com", "{label} DOWN", "Status: {r->status_code}");
+};
+
+check_health("https://api.example.com/health", "API");
+check_health("https://db.example.com/health", "Database");
+check_health("https://cache.example.com/health", "Cache");
+```
+
+**Function with loop and error handling:**
+```
+fn process_batch(api_url, batch_name) {
+    pod loader = timer->new(0);
+    res items := loader->on_tick => network->http_get("{api_url}");
+
+    foreach item in items->body {
+        try {
+            loader->on_tick => network->http_post("{api_url}/process");
+            wait "100ms";
+        } on_error {
+            loader->on_tick => log->write_warning("{batch_name}: failed item: {error->message}");
+            continue;
+        };
+    };
+    loader->on_tick => log->write_info("{batch_name}: batch complete");
+};
+
+process_batch("https://api.example.com/v1", "daily-sync");
+process_batch("https://api.example.com/v2", "hourly-update");
+```
+
 ## Error Messages
 
 The DSL parser reports errors with line and column numbers:
@@ -1212,6 +1720,9 @@ Error: line 14, column 1: expected comparison operator (==, !=, <, >, <=, >=), g
 | `expected '='` | Missing `=` between pod name and module reference | Add `=` |
 | `expected '{' after if condition` | Braces are required — no single-line if | Wrap the branch in `{ }` |
 | `expected comparison operator` | Used `=` instead of `==` in condition | Use `==` for equality |
+| `break outside foreach` | `break` used outside a loop body | Move `break` inside a `foreach` block |
+| `continue outside foreach` | `continue` used outside a loop body | Move `continue` inside a `foreach` block |
+| `expected '(' after fn name` | Missing parameter list in function declaration | Add `()` even if no parameters |
 
 ## Available Event Sources
 

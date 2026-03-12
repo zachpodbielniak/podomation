@@ -389,6 +389,30 @@ lexer_read_identifier(PodDslLexer *self)
                                   start_line, start_column);
     }
 
+    if (g_strcmp0(text, "break") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_BREAK, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "continue") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_CONTINUE, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "fn") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_FN, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "return") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_RETURN, text,
+                                  start_line, start_column);
+    }
+
     return pod_token_new_take(POD_TOKEN_IDENTIFIER, text,
                               start_line, start_column);
 }
@@ -465,12 +489,22 @@ lexer_produce_token(PodDslLexer *self)
         return pod_token_new(POD_TOKEN_COLON, ":", tok_line, tok_column);
     case '|':
         lexer_advance(self);
+        if (!lexer_at_end(self) && lexer_current(self) == '|')
+        {
+            lexer_advance(self);
+            return pod_token_new(POD_TOKEN_OP_OR, "||", tok_line, tok_column);
+        }
         return pod_token_new(POD_TOKEN_PIPE, "|", tok_line, tok_column);
     case '*':
         lexer_advance(self);
         return pod_token_new(POD_TOKEN_STAR, "*", tok_line, tok_column);
     case '?':
         lexer_advance(self);
+        if (!lexer_at_end(self) && lexer_current(self) == '?')
+        {
+            lexer_advance(self);
+            return pod_token_new(POD_TOKEN_OP_NULLCOAL, "??", tok_line, tok_column);
+        }
         return pod_token_new(POD_TOKEN_QUESTION, "?", tok_line, tok_column);
     case '{':
         lexer_advance(self);
@@ -490,8 +524,7 @@ lexer_produce_token(PodDslLexer *self)
             lexer_advance(self);
             return pod_token_new(POD_TOKEN_OP_NMATCH, "!~", tok_line, tok_column);
         }
-        return pod_token_new(POD_TOKEN_ERROR, "unexpected '!' (expected '!=' or '!~')",
-                             tok_line, tok_column);
+        return pod_token_new(POD_TOKEN_OP_NOT, "!", tok_line, tok_column);
     case '<':
         lexer_advance(self);
         if (!lexer_at_end(self) && lexer_current(self) == '=')
@@ -508,6 +541,21 @@ lexer_produce_token(PodDslLexer *self)
             return pod_token_new(POD_TOKEN_OP_GTE, ">=", tok_line, tok_column);
         }
         return pod_token_new(POD_TOKEN_OP_GT, ">", tok_line, tok_column);
+    case '+':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_OP_PLUS, "+", tok_line, tok_column);
+    case '%':
+        lexer_advance(self);
+        return pod_token_new(POD_TOKEN_OP_MOD, "%", tok_line, tok_column);
+    case '&':
+        lexer_advance(self);
+        if (!lexer_at_end(self) && lexer_current(self) == '&')
+        {
+            lexer_advance(self);
+            return pod_token_new(POD_TOKEN_OP_AND, "&&", tok_line, tok_column);
+        }
+        return pod_token_new(POD_TOKEN_ERROR, "unexpected '&' (expected '&&')",
+                             tok_line, tok_column);
     default:
         break;
     }

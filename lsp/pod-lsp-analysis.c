@@ -63,9 +63,10 @@
 /* ------------------------------------------------------------------ */
 
 static const gchar *dsl_keywords[] = {
-    "pod", "res", "var", "global", "if", "else", "where",
+    "pod", "res", "var", "global", "if", "elif", "else", "where",
     "persist", "retry", "on_failure", "parallel", "circuit_breaker",
-    "include",
+    "include", "foreach", "in", "switch", "case", "default",
+    "wait", "try", "on_error", "break", "continue", "fn", "return",
     NULL
 };
 
@@ -145,6 +146,58 @@ add_keyword_completions(JsonArray *arr)
         JsonNode   *node;
 
         item = make_completion_item(dsl_keywords[i], COMPLETION_KIND_KEYWORD, NULL);
+        node = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(node, item);
+        json_object_unref(item);
+        json_array_add_element(arr, node);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* String interpolation filter functions                               */
+/* ------------------------------------------------------------------ */
+
+static const struct {
+    const gchar *name;
+    const gchar *detail;
+    const gchar *snippet;
+} dsl_filter_functions[] = {
+    { "upper",     "Convert string to uppercase",
+      "upper()"                                                        },
+    { "lower",     "Convert string to lowercase",
+      "lower()"                                                        },
+    { "trim",      "Remove leading/trailing whitespace",
+      "trim()"                                                         },
+    { "length",    "Return string length as a number",
+      "length()"                                                       },
+    { "default",   "Return fallback value if input is empty/null",
+      "default(${1:\"fallback\"})"                                     },
+    { "replace",   "Replace occurrences of a pattern",
+      "replace(${1:\"pattern\"}, ${2:\"replacement\"})"                },
+    { "substring", "Extract a substring by start index and length",
+      "substring(${1:start}, ${2:length})"                             },
+    { NULL, NULL, NULL }
+};
+
+/*
+ * Add string interpolation filter function completions to @arr.
+ */
+static void
+add_filter_completions(JsonArray *arr)
+{
+    gint i;
+
+    for (i = 0; dsl_filter_functions[i].name != NULL; i++) {
+        JsonObject *item;
+        JsonNode   *node;
+
+        item = make_completion_item(dsl_filter_functions[i].name,
+                                    COMPLETION_KIND_FUNCTION,
+                                    dsl_filter_functions[i].detail);
+        json_object_set_string_member(item, "insertText",
+                                      dsl_filter_functions[i].snippet);
+        json_object_set_int_member(item, "insertTextFormat", 2);
+
         node = json_node_new(JSON_NODE_OBJECT);
         json_node_set_object(node, item);
         json_object_unref(item);
@@ -2642,8 +2695,9 @@ pod_lsp_complete(PodLspDocument   *doc,
 
     case CTX_LINE_START:
     default:
-        /* Beginning of a new statement: offer all keywords */
+        /* Beginning of a new statement: offer all keywords and filters */
         add_keyword_completions(arr);
+        add_filter_completions(arr);
         add_pod_name_completions(arr, doc->program);
         break;
     }
@@ -2844,6 +2898,89 @@ pod_lsp_hover(PodLspDocument   *doc,
     case POD_TOKEN_KEYWORD_CIRCUIT_BREAKER:
         g_string_append(contents,
             "**circuit_breaker** — trip after N failures; reset after interval");
+        break;
+
+    case POD_TOKEN_KEYWORD_ELIF:
+        g_string_append(contents,
+            "**elif** — else-if conditional branch  \n"
+            "Syntax: `if cond { ... } elif cond { ... } else { ... }`");
+        break;
+
+    case POD_TOKEN_KEYWORD_FOREACH:
+        g_string_append(contents,
+            "**foreach** — iterate over a collection  \n"
+            "Syntax: `foreach item in collection { ... }`");
+        break;
+
+    case POD_TOKEN_KEYWORD_IN:
+        g_string_append(contents,
+            "**in** — foreach iteration operator  \n"
+            "Syntax: `foreach item in collection { ... }`");
+        break;
+
+    case POD_TOKEN_KEYWORD_SWITCH:
+        g_string_append(contents,
+            "**switch** — multi-branch conditional  \n"
+            "Syntax: `switch expr { case val { ... } default { ... } }`");
+        break;
+
+    case POD_TOKEN_KEYWORD_CASE:
+        g_string_append(contents,
+            "**case** — branch within a switch statement  \n"
+            "Syntax: `case value { ... }`");
+        break;
+
+    case POD_TOKEN_KEYWORD_DEFAULT:
+        g_string_append(contents,
+            "**default** — fallback branch in a switch statement  \n"
+            "Syntax: `default { ... }`");
+        break;
+
+    case POD_TOKEN_KEYWORD_WAIT:
+        g_string_append(contents,
+            "**wait** — pause execution for a duration  \n"
+            "Syntax: `wait(\"5s\");`");
+        break;
+
+    case POD_TOKEN_KEYWORD_TRY:
+        g_string_append(contents,
+            "**try** — wrap statements with error handling  \n"
+            "Syntax: `try { ... } on_error { ... }`");
+        break;
+
+    case POD_TOKEN_KEYWORD_ON_ERROR:
+        g_string_append(contents,
+            "**on_error** — error handler block for try  \n"
+            "Syntax: `try { ... } on_error { ... }`");
+        break;
+
+    case POD_TOKEN_KEYWORD_INCLUDE:
+        g_string_append(contents,
+            "**include** — include another pod file  \n"
+            "Syntax: `include \"path/to/file.pod\";`");
+        break;
+
+    case POD_TOKEN_KEYWORD_BREAK:
+        g_string_append(contents,
+            "**break** — exit the nearest enclosing loop (foreach)");
+        break;
+
+    case POD_TOKEN_KEYWORD_CONTINUE:
+        g_string_append(contents,
+            "**continue** — skip to the next iteration of the nearest "
+            "enclosing loop");
+        break;
+
+    case POD_TOKEN_KEYWORD_FN:
+        g_string_append(contents,
+            "**fn** — declare a reusable function  \n"
+            "Syntax: `fn name(param1, param2) { ... }`");
+        break;
+
+    case POD_TOKEN_KEYWORD_RETURN:
+        g_string_append(contents,
+            "**return** — return a value from a function  \n"
+            "Syntax: `return expression`");
         break;
 
     case POD_TOKEN_ARROW:
@@ -3101,13 +3238,13 @@ format_binding(PodDslBinding *b)
     }
 
     /* Guard */
-    if (b->guard != NULL) {
+    if (b->guard != NULL && b->guard->kind == POD_DSL_COND_LEAF) {
         const gchar *ops[] = { "==", "!=", "<", ">", "<=", ">=", "=~", "!~" };
         g_string_append_printf(s, " where %s->%s %s %s",
-                               b->guard->result_name   ? b->guard->result_name   : "",
-                               b->guard->property_name ? b->guard->property_name : "",
-                               ops[(int) b->guard->op],
-                               b->guard->value ? b->guard->value : "");
+                               b->guard->leaf->result_name   ? b->guard->leaf->result_name   : "",
+                               b->guard->leaf->property_name ? b->guard->leaf->property_name : "",
+                               ops[(int) b->guard->leaf->op],
+                               b->guard->leaf->value ? b->guard->leaf->value : "");
     }
 
     g_string_append(s, ";");
@@ -3228,6 +3365,19 @@ token_type_to_semtok(PodTokenType t, guint *out_modifiers)
     case POD_TOKEN_KEYWORD_PARALLEL:
     case POD_TOKEN_KEYWORD_CIRCUIT_BREAKER:
     case POD_TOKEN_KEYWORD_INCLUDE:
+    case POD_TOKEN_KEYWORD_ELIF:
+    case POD_TOKEN_KEYWORD_FOREACH:
+    case POD_TOKEN_KEYWORD_IN:
+    case POD_TOKEN_KEYWORD_SWITCH:
+    case POD_TOKEN_KEYWORD_CASE:
+    case POD_TOKEN_KEYWORD_DEFAULT:
+    case POD_TOKEN_KEYWORD_WAIT:
+    case POD_TOKEN_KEYWORD_TRY:
+    case POD_TOKEN_KEYWORD_ON_ERROR:
+    case POD_TOKEN_KEYWORD_BREAK:
+    case POD_TOKEN_KEYWORD_CONTINUE:
+    case POD_TOKEN_KEYWORD_FN:
+    case POD_TOKEN_KEYWORD_RETURN:
         return SEMTOK_KEYWORD;
 
     case POD_TOKEN_ARROW:
@@ -3242,6 +3392,12 @@ token_type_to_semtok(PodTokenType t, guint *out_modifiers)
     case POD_TOKEN_OP_GTE:
     case POD_TOKEN_OP_MATCH:
     case POD_TOKEN_OP_NMATCH:
+    case POD_TOKEN_OP_AND:
+    case POD_TOKEN_OP_OR:
+    case POD_TOKEN_OP_NOT:
+    case POD_TOKEN_OP_PLUS:
+    case POD_TOKEN_OP_MOD:
+    case POD_TOKEN_OP_NULLCOAL:
         return SEMTOK_OPERATOR;
 
     case POD_TOKEN_IDENTIFIER:

@@ -189,11 +189,11 @@ test_parser_if_only(void)
 	g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONDITIONAL);
 	g_assert_nonnull(stmt->conditional);
 	g_assert_nonnull(stmt->conditional->condition);
-	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
-	g_assert_cmpstr(stmt->conditional->condition->property_name, ==,
+	g_assert_cmpstr(stmt->conditional->condition->leaf->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->property_name, ==,
 	                "status_code");
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_EQ);
-	g_assert_cmpstr(stmt->conditional->condition->value, ==, "200");
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_EQ);
+	g_assert_cmpstr(stmt->conditional->condition->leaf->value, ==, "200");
 
 	/* Then branch has 1 binding */
 	g_assert_nonnull(stmt->conditional->then_stmts);
@@ -233,7 +233,7 @@ test_parser_if_else(void)
 
 	stmt = g_ptr_array_index(program->statements, 0);
 	g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONDITIONAL);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_NEQ);
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_NEQ);
 
 	/* Then branch */
 	g_assert_nonnull(stmt->conditional->then_stmts);
@@ -270,8 +270,8 @@ test_parser_numeric_operators(void)
 	g_assert_no_error(error);
 	g_assert_nonnull(program);
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_LT);
-	g_assert_cmpstr(stmt->conditional->condition->value, ==, "400");
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_LT);
+	g_assert_cmpstr(stmt->conditional->condition->leaf->value, ==, "400");
 	pod_dsl_program_free(program);
 
 	/* Greater than */
@@ -281,7 +281,7 @@ test_parser_numeric_operators(void)
 	program = pod_dsl_parser_parse(parser, dsl, &error);
 	g_assert_no_error(error);
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_GT);
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_GT);
 	pod_dsl_program_free(program);
 
 	/* Less than or equal */
@@ -291,7 +291,7 @@ test_parser_numeric_operators(void)
 	program = pod_dsl_parser_parse(parser, dsl, &error);
 	g_assert_no_error(error);
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_LTE);
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_LTE);
 	pod_dsl_program_free(program);
 
 	/* Greater than or equal */
@@ -301,7 +301,7 @@ test_parser_numeric_operators(void)
 	program = pod_dsl_parser_parse(parser, dsl, &error);
 	g_assert_no_error(error);
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_GTE);
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_GTE);
 	pod_dsl_program_free(program);
 
 	g_object_unref(parser);
@@ -459,11 +459,11 @@ test_parser_arrow_syntax_if_only(void)
 	g_assert_cmpuint(program->statements->len, ==, 1);
 	stmt = g_ptr_array_index(program->statements, 0);
 	g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONDITIONAL);
-	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
-	g_assert_cmpstr(stmt->conditional->condition->property_name, ==,
+	g_assert_cmpstr(stmt->conditional->condition->leaf->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->property_name, ==,
 	                "status_code");
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_EQ);
-	g_assert_cmpstr(stmt->conditional->condition->value, ==, "200");
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_EQ);
+	g_assert_cmpstr(stmt->conditional->condition->leaf->value, ==, "200");
 
 	g_assert_nonnull(stmt->conditional->then_stmts);
 	g_assert_cmpuint(stmt->conditional->then_stmts->len, ==, 1);
@@ -499,11 +499,11 @@ test_parser_arrow_syntax_if_else(void)
 	g_assert_cmpuint(program->statements->len, ==, 1);
 	stmt = g_ptr_array_index(program->statements, 0);
 	g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONDITIONAL);
-	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
-	g_assert_cmpstr(stmt->conditional->condition->property_name, ==,
+	g_assert_cmpstr(stmt->conditional->condition->leaf->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->property_name, ==,
 	                "exit_code");
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_NEQ);
-	g_assert_cmpstr(stmt->conditional->condition->value, ==, "0");
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_NEQ);
+	g_assert_cmpstr(stmt->conditional->condition->leaf->value, ==, "0");
 
 	g_assert_nonnull(stmt->conditional->then_stmts);
 	g_assert_cmpuint(stmt->conditional->then_stmts->len, ==, 1);
@@ -545,9 +545,9 @@ test_parser_arrow_syntax_mixed(void)
 	{
 		PodDslStatement *stmt1 = g_ptr_array_index(program->statements, 1);
 		g_assert_cmpint(stmt1->kind, ==, POD_DSL_STMT_CONDITIONAL);
-		g_assert_cmpstr(stmt1->conditional->condition->result_name, ==,
+		g_assert_cmpstr(stmt1->conditional->condition->leaf->result_name, ==,
 		                "logged");
-		g_assert_cmpstr(stmt1->conditional->condition->property_name, ==,
+		g_assert_cmpstr(stmt1->conditional->condition->leaf->property_name, ==,
 		                "level");
 	}
 
@@ -577,9 +577,9 @@ test_parser_arrow_syntax_numeric(void)
 	g_assert_no_error(error);
 	g_assert_nonnull(program);
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_LT);
-	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
-	g_assert_cmpstr(stmt->conditional->condition->property_name, ==, "code");
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_LT);
+	g_assert_cmpstr(stmt->conditional->condition->leaf->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->property_name, ==, "code");
 	pod_dsl_program_free(program);
 
 	/* GTE with arrow */
@@ -589,9 +589,9 @@ test_parser_arrow_syntax_numeric(void)
 		"}\n", &error);
 	g_assert_no_error(error);
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_GTE);
-	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "health");
-	g_assert_cmpstr(stmt->conditional->condition->property_name, ==,
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_GTE);
+	g_assert_cmpstr(stmt->conditional->condition->leaf->result_name, ==, "health");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->property_name, ==,
 	                "status_code");
 	pod_dsl_program_free(program);
 
@@ -628,8 +628,8 @@ test_parser_arrow_syntax_nested(void)
 	g_assert_cmpuint(program->statements->len, ==, 1);
 	outer = g_ptr_array_index(program->statements, 0);
 	g_assert_cmpint(outer->kind, ==, POD_DSL_STMT_CONDITIONAL);
-	g_assert_cmpstr(outer->conditional->condition->result_name, ==, "health");
-	g_assert_cmpstr(outer->conditional->condition->property_name, ==,
+	g_assert_cmpstr(outer->conditional->condition->leaf->result_name, ==, "health");
+	g_assert_cmpstr(outer->conditional->condition->leaf->property_name, ==,
 	                "status_code");
 
 	/* Outer then branch: res binding + nested if/else = 2 statements */
@@ -638,8 +638,8 @@ test_parser_arrow_syntax_nested(void)
 	/* Second statement in then branch is the nested conditional */
 	inner = g_ptr_array_index(outer->conditional->then_stmts, 1);
 	g_assert_cmpint(inner->kind, ==, POD_DSL_STMT_CONDITIONAL);
-	g_assert_cmpstr(inner->conditional->condition->result_name, ==, "alert");
-	g_assert_cmpstr(inner->conditional->condition->property_name, ==,
+	g_assert_cmpstr(inner->conditional->condition->leaf->result_name, ==, "alert");
+	g_assert_cmpstr(inner->conditional->condition->leaf->property_name, ==,
 	                "success");
 	g_assert_nonnull(inner->conditional->then_stmts);
 	g_assert_cmpuint(inner->conditional->then_stmts->len, ==, 1);
@@ -816,10 +816,10 @@ test_parser_regex_match(void)
 	stmt = g_ptr_array_index(program->statements, 0);
 	g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONDITIONAL);
 	g_assert_nonnull(stmt->conditional->condition);
-	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
-	g_assert_cmpstr(stmt->conditional->condition->property_name, ==, "body");
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_MATCH);
-	g_assert_cmpstr(stmt->conditional->condition->value, ==,
+	g_assert_cmpstr(stmt->conditional->condition->leaf->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->property_name, ==, "body");
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_MATCH);
+	g_assert_cmpstr(stmt->conditional->condition->leaf->value, ==,
 	                "error.*timeout");
 
 	g_assert_nonnull(stmt->conditional->then_stmts);
@@ -854,10 +854,10 @@ test_parser_regex_nmatch(void)
 	g_assert_cmpuint(program->statements->len, ==, 1);
 	stmt = g_ptr_array_index(program->statements, 0);
 	g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONDITIONAL);
-	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
-	g_assert_cmpstr(stmt->conditional->condition->property_name, ==, "status");
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_NMATCH);
-	g_assert_cmpstr(stmt->conditional->condition->value, ==, "^2[0-9]{2}$");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->property_name, ==, "status");
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_NMATCH);
+	g_assert_cmpstr(stmt->conditional->condition->leaf->value, ==, "^2[0-9]{2}$");
 
 	pod_dsl_program_free(program);
 	g_object_unref(parser);
@@ -887,7 +887,7 @@ test_parser_regex_match_if_else(void)
 	g_assert_nonnull(program);
 
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_MATCH);
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_MATCH);
 	g_assert_nonnull(stmt->conditional->then_stmts);
 	g_assert_cmpuint(stmt->conditional->then_stmts->len, ==, 1);
 	g_assert_nonnull(stmt->conditional->else_stmts);
@@ -919,10 +919,10 @@ test_parser_regex_match_space_syntax(void)
 	g_assert_nonnull(program);
 
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_MATCH);
-	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
-	g_assert_cmpstr(stmt->conditional->condition->property_name, ==, "body");
-	g_assert_cmpstr(stmt->conditional->condition->value, ==, "[0-9]+");
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_MATCH);
+	g_assert_cmpstr(stmt->conditional->condition->leaf->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->property_name, ==, "body");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->value, ==, "[0-9]+");
 
 	pod_dsl_program_free(program);
 	g_object_unref(parser);

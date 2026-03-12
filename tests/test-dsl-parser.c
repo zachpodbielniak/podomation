@@ -927,11 +927,11 @@ test_parser_simple_conditional(void)
     g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_CONDITIONAL);
     g_assert_nonnull(stmt->conditional);
     g_assert_nonnull(stmt->conditional->condition);
-    g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
-    g_assert_cmpstr(stmt->conditional->condition->property_name, ==,
+    g_assert_cmpstr(stmt->conditional->condition->leaf->result_name, ==, "r");
+    g_assert_cmpstr(stmt->conditional->condition->leaf->property_name, ==,
                     "status_code");
-    g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_EQ);
-    g_assert_cmpstr(stmt->conditional->condition->value, ==, "200");
+    g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_EQ);
+    g_assert_cmpstr(stmt->conditional->condition->leaf->value, ==, "200");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);

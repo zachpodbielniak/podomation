@@ -54,8 +54,14 @@ G_DECLARE_FINAL_TYPE(PodDslLexer, pod_dsl_lexer, POD, DSL_LEXER, GObject)
  * @POD_TOKEN_OP_GTE: '>=' operator
  * @POD_TOKEN_OP_MATCH: '=~' operator (regex match)
  * @POD_TOKEN_OP_NMATCH: '!~' operator (negated regex match)
- * @POD_TOKEN_STAR: '*' character (glob wildcard)
- * @POD_TOKEN_QUESTION: '?' character (glob single-char wildcard)
+ * @POD_TOKEN_OP_AND: '&&' operator (logical AND)
+ * @POD_TOKEN_OP_OR: '||' operator (logical OR)
+ * @POD_TOKEN_OP_NOT: '!' operator (logical NOT, unary)
+ * @POD_TOKEN_OP_PLUS: '+' operator (addition)
+ * @POD_TOKEN_OP_MOD: '%%' operator (modulo)
+ * @POD_TOKEN_OP_NULLCOAL: '??' operator (null coalescing)
+ * @POD_TOKEN_STAR: '*' character (glob wildcard / multiplication)
+ * @POD_TOKEN_QUESTION: '?' character (glob wildcard / ternary)
  * @POD_TOKEN_ERROR: lexer error (message stored in value)
  *
  * Token types produced by the DSL lexer.
@@ -112,6 +118,16 @@ typedef enum {
     POD_TOKEN_KEYWORD_TRY,
     POD_TOKEN_KEYWORD_ON_ERROR,
     POD_TOKEN_KEYWORD_ELIF,
+    POD_TOKEN_KEYWORD_BREAK,
+    POD_TOKEN_KEYWORD_CONTINUE,
+    POD_TOKEN_KEYWORD_FN,
+    POD_TOKEN_KEYWORD_RETURN,
+    POD_TOKEN_OP_AND,
+    POD_TOKEN_OP_OR,
+    POD_TOKEN_OP_NOT,
+    POD_TOKEN_OP_PLUS,
+    POD_TOKEN_OP_MOD,
+    POD_TOKEN_OP_NULLCOAL,
     POD_TOKEN_ERROR
 } PodTokenType;
 

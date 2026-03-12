@@ -104,12 +104,13 @@ test_circuit_breaker_with_where_clause(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
 
-    /* Verify where clause */
+    /* Verify where clause (now a compound condition tree) */
     g_assert_nonnull(binding->guard);
-    g_assert_cmpstr(binding->guard->result_name, ==, "event");
-    g_assert_cmpstr(binding->guard->property_name, ==, "priority");
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_GTE);
-    g_assert_cmpstr(binding->guard->value, ==, "high");
+    g_assert_cmpint(binding->guard->kind, ==, POD_DSL_COND_LEAF);
+    g_assert_cmpstr(binding->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->leaf->property_name, ==, "priority");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_GTE);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "high");
 
     /* Verify circuit breaker */
     g_assert_cmpuint(binding->cb_threshold, ==, 10);

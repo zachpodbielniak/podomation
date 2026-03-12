@@ -1398,8 +1398,8 @@ test_parser_if_inside_foreach(void)
 
 	cond = g_ptr_array_index(fe->foreach_block->body_stmts, 0);
 	g_assert_cmpint(cond->kind, ==, POD_DSL_STMT_CONDITIONAL);
-	g_assert_cmpstr(cond->conditional->condition->result_name, ==, "item");
-	g_assert_cmpstr(cond->conditional->condition->property_name, ==,
+	g_assert_cmpstr(cond->conditional->condition->leaf->result_name, ==, "item");
+	g_assert_cmpstr(cond->conditional->condition->leaf->property_name, ==,
 	                "valid");
 
 	pod_dsl_program_free(program);

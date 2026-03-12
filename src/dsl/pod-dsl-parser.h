@@ -52,7 +52,7 @@ typedef enum {
  * @op: the comparison operator
  * @value: the literal value to compare against
  *
- * A conditional expression of the form: `result_name result_name->property_name op value`
+ * A leaf conditional expression of the form: `result->property op value`
  */
 typedef struct _PodDslCondition {
 	gchar            *result_name;
@@ -60,6 +60,45 @@ typedef struct _PodDslCondition {
 	PodDslCompareOp   op;
 	gchar            *value;
 } PodDslCondition;
+
+/**
+ * PodDslCondNodeKind:
+ * @POD_DSL_COND_LEAF: a leaf comparison (PodDslCondition)
+ * @POD_DSL_COND_AND: logical AND of two sub-conditions
+ * @POD_DSL_COND_OR: logical OR of two sub-conditions
+ * @POD_DSL_COND_NOT: logical NOT of a sub-condition
+ *
+ * Discriminator for #PodDslCondNode.
+ */
+typedef enum {
+	POD_DSL_COND_LEAF = 0,
+	POD_DSL_COND_AND,
+	POD_DSL_COND_OR,
+	POD_DSL_COND_NOT
+} PodDslCondNodeKind;
+
+/**
+ * PodDslCondNode:
+ *
+ * A condition tree node supporting compound conditions
+ * (AND, OR, NOT) with proper precedence. Leaf nodes wrap a
+ * PodDslCondition; interior nodes combine child nodes.
+ *
+ * Precedence: NOT > AND > OR (same as C).
+ * Parentheses override precedence.
+ */
+typedef struct _PodDslCondNode PodDslCondNode;
+struct _PodDslCondNode {
+	PodDslCondNodeKind kind;
+	union {
+		PodDslCondition *leaf;        /* POD_DSL_COND_LEAF */
+		struct {
+			PodDslCondNode *left;
+			PodDslCondNode *right;
+		} binary;                     /* POD_DSL_COND_AND / POD_DSL_COND_OR */
+		PodDslCondNode *child;        /* POD_DSL_COND_NOT */
+	};
+};
 
 /**
  * PodDslVarDecl:
@@ -100,7 +139,12 @@ typedef enum {
 	POD_DSL_STMT_INCLUDE,
 	POD_DSL_STMT_TRY,
 	POD_DSL_STMT_CONFIG,
-	POD_DSL_STMT_SEQUENTIAL
+	POD_DSL_STMT_SEQUENTIAL,
+	POD_DSL_STMT_BREAK,
+	POD_DSL_STMT_CONTINUE,
+	POD_DSL_STMT_FUNC_DECL,
+	POD_DSL_STMT_FUNC_CALL,
+	POD_DSL_STMT_RETURN
 } PodDslStmtKind;
 
 typedef struct _PodDslStatement PodDslStatement;
@@ -114,7 +158,7 @@ typedef struct _PodDslBinding   PodDslBinding;
  * A single elif branch within a conditional chain.
  */
 typedef struct _PodDslElifBranch {
-	PodDslCondition  *condition;
+	PodDslCondNode   *condition;     /* compound condition tree */
 	GPtrArray        *stmts;         /* GPtrArray of PodDslStatement* */
 } PodDslElifBranch;
 
@@ -128,7 +172,7 @@ typedef struct _PodDslElifBranch {
  * An if/elif/else conditional block in the DSL.
  */
 typedef struct _PodDslConditional {
-	PodDslCondition  *condition;
+	PodDslCondNode   *condition;       /* compound condition tree */
 	GPtrArray        *then_stmts;      /* GPtrArray of PodDslStatement* */
 	GPtrArray        *elif_branches;   /* GPtrArray of PodDslElifBranch* (nullable) */
 	GPtrArray        *else_stmts;      /* GPtrArray of PodDslStatement* (nullable) */
@@ -284,6 +328,48 @@ typedef struct _PodDslConfigStmt {
 } PodDslConfigStmt;
 
 /**
+ * PodDslFuncDecl:
+ * @name: the function name
+ * @params: (element-type utf8): parameter names
+ * @body_stmts: (element-type PodDslStatement): function body statements
+ *
+ * A function declaration:
+ *   fn name(param1, param2) { ... }
+ */
+typedef struct _PodDslFuncDecl {
+	gchar     *name;
+	GPtrArray *params;       /* GPtrArray of gchar* (parameter names) */
+	GPtrArray *body_stmts;   /* GPtrArray of PodDslStatement* */
+} PodDslFuncDecl;
+
+/**
+ * PodDslFuncCall:
+ * @name: the function name to invoke
+ * @args: (element-type utf8): positional argument values
+ * @kwargs: (nullable): named argument values (gchar* -> gchar*)
+ *
+ * A function call statement:
+ *   name(arg1, arg2, key: "value");
+ */
+typedef struct _PodDslFuncCall {
+	gchar      *name;
+	GPtrArray  *args;      /* GPtrArray of gchar* — positional args */
+	GHashTable *kwargs;    /* gchar* → gchar* — named args (nullable) */
+} PodDslFuncCall;
+
+/**
+ * PodDslReturnStmt:
+ * @value: (nullable): optional return value expression
+ *
+ * A return statement within a function:
+ *   return;
+ *   return "value";
+ */
+typedef struct _PodDslReturnStmt {
+	gchar *value;          /* nullable */
+} PodDslReturnStmt;
+
+/**
  * PodDslStatement:
  * @kind: discriminator indicating the statement type
  *
@@ -304,6 +390,9 @@ struct _PodDslStatement {
 		PodDslTryBlock          *try_block;
 		PodDslConfigStmt        *config_stmt;
 		PodDslSequentialBlock   *sequential_block;
+		PodDslFuncDecl          *func_decl;
+		PodDslFuncCall          *func_call;
+		PodDslReturnStmt        *return_stmt;
 	};
 };
 
@@ -373,7 +462,7 @@ struct _PodDslBinding {
     GPtrArray       *args;         /* GPtrArray of gchar* — positional args */
     GHashTable      *kwargs;       /* gchar* → GVariant* — named args (nullable) */
     gchar           *result_name;  /* NULL if no result capture */
-    PodDslCondition *guard;        /* NULL if no where clause */
+    PodDslCondNode  *guard;        /* NULL if no where clause */
     gboolean         is_persistent; /* TRUE if declared with persist */
     guint            cb_threshold;       /* 0 = no circuit breaker */
     gchar           *cb_reset_interval;  /* duration string like "30s" */
@@ -393,11 +482,12 @@ struct _PodDslBinding {
  * Free with pod_dsl_program_free().
  */
 typedef struct _PodDslProgram {
-    GPtrArray *pod_decls;    /* GPtrArray of PodDslPodDecl* */
-    GPtrArray *bindings;     /* GPtrArray of PodDslBinding* */
-    GPtrArray *statements;   /* GPtrArray of PodDslStatement* */
-    GPtrArray *var_decls;    /* GPtrArray of PodDslVarDecl* */
-    GPtrArray *config_stmts; /* GPtrArray of PodDslConfigStmt* */
+    GPtrArray  *pod_decls;    /* GPtrArray of PodDslPodDecl* */
+    GPtrArray  *bindings;     /* GPtrArray of PodDslBinding* */
+    GPtrArray  *statements;   /* GPtrArray of PodDslStatement* */
+    GPtrArray  *var_decls;    /* GPtrArray of PodDslVarDecl* */
+    GPtrArray  *config_stmts; /* GPtrArray of PodDslConfigStmt* */
+    GHashTable *func_decls;   /* gchar* -> PodDslFuncDecl* (nullable) */
 } PodDslProgram;
 
 /**
@@ -520,6 +610,14 @@ void pod_dsl_try_block_free(PodDslTryBlock *block);
 void pod_dsl_sequential_block_free(PodDslSequentialBlock *block);
 
 void pod_dsl_elif_branch_free(PodDslElifBranch *branch);
+
+void pod_dsl_cond_node_free(PodDslCondNode *node);
+
+void pod_dsl_func_decl_free(PodDslFuncDecl *decl);
+
+void pod_dsl_func_call_free(PodDslFuncCall *call);
+
+void pod_dsl_return_stmt_free(PodDslReturnStmt *stmt);
 
 /**
  * pod_dsl_config_stmt_free:

@@ -12,6 +12,8 @@
 #include "pod-error.h"
 #include "config/pod-config.h"
 
+#include <math.h>
+
 /**
  * SECTION:pod-interpolation
  * @title: PodInterpolation
@@ -342,39 +344,43 @@ apply_pipe_filter(gchar       *value,
     while (*p == ' ')
         p++;
 
-    /* Parse first argument */
-    pattern = parse_filter_arg(&p);
-    if (pattern == NULL)
+    /* Check for zero-arg filters: ')' immediately after '(' */
+    if (*p != ')')
     {
-        g_warning("pod-interpolation: failed to parse filter argument: %s",
-                  filter_str);
-        g_free(func_name);
-        return value;
-    }
-
-    /* Check for comma (second argument) */
-    while (*p == ' ')
-        p++;
-
-    if (*p == ',')
-    {
-        p++;
-        while (*p == ' ')
-            p++;
-        replacement = parse_filter_arg(&p);
-        if (replacement == NULL)
+        /* Parse first argument */
+        pattern = parse_filter_arg(&p);
+        if (pattern == NULL)
         {
-            g_warning("pod-interpolation: failed to parse second filter "
-                      "argument: %s", filter_str);
+            g_warning("pod-interpolation: failed to parse filter argument: %s",
+                      filter_str);
             g_free(func_name);
-            g_free(pattern);
             return value;
         }
-    }
 
-    /* Skip whitespace and closing ')' */
-    while (*p == ' ')
-        p++;
+        /* Check for comma (second argument) */
+        while (*p == ' ')
+            p++;
+
+        if (*p == ',')
+        {
+            p++;
+            while (*p == ' ')
+                p++;
+            replacement = parse_filter_arg(&p);
+            if (replacement == NULL)
+            {
+                g_warning("pod-interpolation: failed to parse second filter "
+                          "argument: %s", filter_str);
+                g_free(func_name);
+                g_free(pattern);
+                return value;
+            }
+        }
+
+        /* Skip whitespace and closing ')' */
+        while (*p == ' ')
+            p++;
+    }
 
     if (*p != ')')
     {
@@ -386,8 +392,165 @@ apply_pipe_filter(gchar       *value,
         return value;
     }
 
-    /* Dispatch by function name */
-    if (g_strcmp0(func_name, "regex") != 0)
+    /* --- Dispatch by function name --- */
+
+    if (g_strcmp0(func_name, "upper") == 0)
+    {
+        result = g_ascii_strup(value, -1);
+        g_free(value);
+    }
+    else if (g_strcmp0(func_name, "lower") == 0)
+    {
+        result = g_ascii_strdown(value, -1);
+        g_free(value);
+    }
+    else if (g_strcmp0(func_name, "trim") == 0)
+    {
+        result = g_strdup(value);
+        g_strstrip(result);
+        g_free(value);
+    }
+    else if (g_strcmp0(func_name, "length") == 0)
+    {
+        result = g_strdup_printf("%lu", (unsigned long)strlen(value));
+        g_free(value);
+    }
+    else if (g_strcmp0(func_name, "default") == 0)
+    {
+        if (value == NULL || *value == '\0')
+        {
+            result = (pattern != NULL) ? g_strdup(pattern)
+                                       : g_strdup("");
+            g_free(value);
+        }
+        else
+        {
+            result = value;  /* keep as-is */
+        }
+    }
+    else if (g_strcmp0(func_name, "replace") == 0)
+    {
+        if (replacement == NULL)
+        {
+            g_warning("pod-interpolation: replace() requires two arguments");
+            result = value;
+        }
+        else
+        {
+            gchar *escaped = g_regex_escape_string(pattern, -1);
+            regex = g_regex_new(escaped, 0, 0, NULL);
+            g_free(escaped);
+            if (regex != NULL)
+            {
+                result = g_regex_replace_literal(regex, value, -1, 0,
+                                                 replacement, 0, NULL);
+                g_regex_unref(regex);
+                if (result == NULL)
+                    result = g_strdup(value);
+                g_free(value);
+            }
+            else
+            {
+                result = value;
+            }
+        }
+    }
+    else if (g_strcmp0(func_name, "substring") == 0)
+    {
+        gint  start_idx;
+        glong str_len;
+
+        start_idx = (pattern != NULL) ? atoi(pattern) : 0;
+        str_len = (glong)g_utf8_strlen(value, -1);
+
+        if (start_idx < 0)
+            start_idx = 0;
+
+        if (start_idx >= str_len)
+        {
+            result = g_strdup("");
+            g_free(value);
+        }
+        else if (replacement != NULL)
+        {
+            gint sub_len = atoi(replacement);
+            if (sub_len < 0)
+                sub_len = 0;
+            if (start_idx + sub_len > str_len)
+                sub_len = (gint)str_len - start_idx;
+            result = g_strndup(value + start_idx, (gsize)sub_len);
+            g_free(value);
+        }
+        else
+        {
+            result = g_strdup(value + start_idx);
+            g_free(value);
+        }
+    }
+    else if (g_strcmp0(func_name, "regex") == 0)
+    {
+        if (pattern == NULL)
+        {
+            g_warning("pod-interpolation: regex() requires at least one "
+                      "argument");
+            g_free(func_name);
+            return value;
+        }
+
+        /* Compile the regex */
+        regex = g_regex_new(pattern, 0, 0, &err);
+        if (regex == NULL)
+        {
+            g_warning("pod-interpolation: invalid regex '%s': %s",
+                      pattern, err->message);
+            g_error_free(err);
+            g_free(pattern);
+            g_free(replacement);
+            g_free(func_name);
+            return value;
+        }
+
+        if (replacement != NULL)
+        {
+            /* Two args: search and replace */
+            result = g_regex_replace(regex, value, -1, 0,
+                                     replacement, 0, &err);
+            if (result == NULL)
+            {
+                g_warning("pod-interpolation: regex replace failed: %s",
+                          err->message);
+                g_error_free(err);
+                g_regex_unref(regex);
+                g_free(pattern);
+                g_free(replacement);
+                g_free(func_name);
+                return value;
+            }
+
+            g_free(value);
+        }
+        else
+        {
+            /* One arg: extract first match */
+            GMatchInfo *match_info;
+
+            if (g_regex_match(regex, value, 0, &match_info))
+            {
+                result = g_match_info_fetch(match_info, 0);
+                g_free(value);
+            }
+            else
+            {
+                result = g_strdup("");
+                g_free(value);
+            }
+
+            g_match_info_free(match_info);
+        }
+
+        g_regex_unref(regex);
+    }
+    else
     {
         g_warning("pod-interpolation: unknown filter function '%s'",
                   func_name);
@@ -398,57 +561,6 @@ apply_pipe_filter(gchar       *value,
     }
 
     g_free(func_name);
-
-    /* Compile the regex */
-    regex = g_regex_new(pattern, 0, 0, &err);
-    if (regex == NULL)
-    {
-        g_warning("pod-interpolation: invalid regex '%s': %s",
-                  pattern, err->message);
-        g_error_free(err);
-        g_free(pattern);
-        g_free(replacement);
-        return value;
-    }
-
-    if (replacement != NULL)
-    {
-        /* Two args: search and replace */
-        result = g_regex_replace(regex, value, -1, 0,
-                                 replacement, 0, &err);
-        if (result == NULL)
-        {
-            g_warning("pod-interpolation: regex replace failed: %s",
-                      err->message);
-            g_error_free(err);
-            g_regex_unref(regex);
-            g_free(pattern);
-            g_free(replacement);
-            return value;
-        }
-
-        g_free(value);
-    }
-    else
-    {
-        /* One arg: extract first match */
-        GMatchInfo *match_info;
-
-        if (g_regex_match(regex, value, 0, &match_info))
-        {
-            result = g_match_info_fetch(match_info, 0);
-            g_free(value);
-        }
-        else
-        {
-            result = g_strdup("");
-            g_free(value);
-        }
-
-        g_match_info_free(match_info);
-    }
-
-    g_regex_unref(regex);
     g_free(pattern);
     g_free(replacement);
 
@@ -504,39 +616,43 @@ apply_pipe_filter_strict(gchar    *value,
     while (*p == ' ')
         p++;
 
-    pattern = parse_filter_arg(&p);
-    if (pattern == NULL)
+    /* Check for zero-arg filters: ')' immediately after '(' */
+    if (*p != ')')
     {
-        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
-                    "failed to parse filter argument: %s", filter_str);
-        g_free(func_name);
-        g_free(value);
-        return NULL;
-    }
-
-    while (*p == ' ')
-        p++;
-
-    if (*p == ',')
-    {
-        p++;
-        while (*p == ' ')
-            p++;
-        replacement = parse_filter_arg(&p);
-        if (replacement == NULL)
+        pattern = parse_filter_arg(&p);
+        if (pattern == NULL)
         {
             g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
-                        "failed to parse second filter argument: %s",
-                        filter_str);
+                        "failed to parse filter argument: %s", filter_str);
             g_free(func_name);
-            g_free(pattern);
             g_free(value);
             return NULL;
         }
-    }
 
-    while (*p == ' ')
-        p++;
+        while (*p == ' ')
+            p++;
+
+        if (*p == ',')
+        {
+            p++;
+            while (*p == ' ')
+                p++;
+            replacement = parse_filter_arg(&p);
+            if (replacement == NULL)
+            {
+                g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                            "failed to parse second filter argument: %s",
+                            filter_str);
+                g_free(func_name);
+                g_free(pattern);
+                g_free(value);
+                return NULL;
+            }
+        }
+
+        while (*p == ' ')
+            p++;
+    }
 
     if (*p != ')')
     {
@@ -549,7 +665,169 @@ apply_pipe_filter_strict(gchar    *value,
         return NULL;
     }
 
-    if (g_strcmp0(func_name, "regex") != 0)
+    /* --- Dispatch by function name --- */
+
+    if (g_strcmp0(func_name, "upper") == 0)
+    {
+        result = g_ascii_strup(value, -1);
+        g_free(value);
+    }
+    else if (g_strcmp0(func_name, "lower") == 0)
+    {
+        result = g_ascii_strdown(value, -1);
+        g_free(value);
+    }
+    else if (g_strcmp0(func_name, "trim") == 0)
+    {
+        result = g_strdup(value);
+        g_strstrip(result);
+        g_free(value);
+    }
+    else if (g_strcmp0(func_name, "length") == 0)
+    {
+        result = g_strdup_printf("%lu", (unsigned long)strlen(value));
+        g_free(value);
+    }
+    else if (g_strcmp0(func_name, "default") == 0)
+    {
+        if (value == NULL || *value == '\0')
+        {
+            result = (pattern != NULL) ? g_strdup(pattern)
+                                       : g_strdup("");
+            g_free(value);
+        }
+        else
+        {
+            result = value;  /* keep as-is */
+        }
+    }
+    else if (g_strcmp0(func_name, "replace") == 0)
+    {
+        if (replacement == NULL)
+        {
+            g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                        "replace() requires two arguments");
+            g_free(func_name);
+            g_free(pattern);
+            g_free(value);
+            return NULL;
+        }
+        else
+        {
+            gchar *escaped = g_regex_escape_string(pattern, -1);
+            regex = g_regex_new(escaped, 0, 0, NULL);
+            g_free(escaped);
+            if (regex != NULL)
+            {
+                result = g_regex_replace_literal(regex, value, -1, 0,
+                                                 replacement, 0, NULL);
+                g_regex_unref(regex);
+                if (result == NULL)
+                    result = g_strdup(value);
+                g_free(value);
+            }
+            else
+            {
+                result = value;
+            }
+        }
+    }
+    else if (g_strcmp0(func_name, "substring") == 0)
+    {
+        gint  start_idx;
+        glong str_len;
+
+        start_idx = (pattern != NULL) ? atoi(pattern) : 0;
+        str_len = (glong)g_utf8_strlen(value, -1);
+
+        if (start_idx < 0)
+            start_idx = 0;
+
+        if (start_idx >= str_len)
+        {
+            result = g_strdup("");
+            g_free(value);
+        }
+        else if (replacement != NULL)
+        {
+            gint sub_len = atoi(replacement);
+            if (sub_len < 0)
+                sub_len = 0;
+            if (start_idx + sub_len > str_len)
+                sub_len = (gint)str_len - start_idx;
+            result = g_strndup(value + start_idx, (gsize)sub_len);
+            g_free(value);
+        }
+        else
+        {
+            result = g_strdup(value + start_idx);
+            g_free(value);
+        }
+    }
+    else if (g_strcmp0(func_name, "regex") == 0)
+    {
+        if (pattern == NULL)
+        {
+            g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                        "regex() requires at least one argument");
+            g_free(func_name);
+            g_free(value);
+            return NULL;
+        }
+
+        regex = g_regex_new(pattern, 0, 0, &regex_err);
+        if (regex == NULL)
+        {
+            g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                        "invalid regex '%s': %s", pattern, regex_err->message);
+            g_error_free(regex_err);
+            g_free(pattern);
+            g_free(replacement);
+            g_free(func_name);
+            g_free(value);
+            return NULL;
+        }
+
+        if (replacement != NULL)
+        {
+            result = g_regex_replace(regex, value, -1, 0,
+                                     replacement, 0, &regex_err);
+            if (result == NULL)
+            {
+                g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
+                            "regex replace failed: %s", regex_err->message);
+                g_error_free(regex_err);
+                g_regex_unref(regex);
+                g_free(pattern);
+                g_free(replacement);
+                g_free(func_name);
+                g_free(value);
+                return NULL;
+            }
+
+            g_free(value);
+        }
+        else
+        {
+            GMatchInfo *match_info;
+
+            if (g_regex_match(regex, value, 0, &match_info))
+            {
+                result = g_match_info_fetch(match_info, 0);
+                g_free(value);
+            }
+            else
+            {
+                result = g_strdup("");
+                g_free(value);
+            }
+
+            g_match_info_free(match_info);
+        }
+
+        g_regex_unref(regex);
+    }
+    else
     {
         g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
                     "unknown filter function '%s'", func_name);
@@ -561,60 +839,219 @@ apply_pipe_filter_strict(gchar    *value,
     }
 
     g_free(func_name);
-
-    regex = g_regex_new(pattern, 0, 0, &regex_err);
-    if (regex == NULL)
-    {
-        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
-                    "invalid regex '%s': %s", pattern, regex_err->message);
-        g_error_free(regex_err);
-        g_free(pattern);
-        g_free(replacement);
-        g_free(value);
-        return NULL;
-    }
-
-    if (replacement != NULL)
-    {
-        result = g_regex_replace(regex, value, -1, 0,
-                                 replacement, 0, &regex_err);
-        if (result == NULL)
-        {
-            g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
-                        "regex replace failed: %s", regex_err->message);
-            g_error_free(regex_err);
-            g_regex_unref(regex);
-            g_free(pattern);
-            g_free(replacement);
-            g_free(value);
-            return NULL;
-        }
-
-        g_free(value);
-    }
-    else
-    {
-        GMatchInfo *match_info;
-
-        if (g_regex_match(regex, value, 0, &match_info))
-        {
-            result = g_match_info_fetch(match_info, 0);
-            g_free(value);
-        }
-        else
-        {
-            result = g_strdup("");
-            g_free(value);
-        }
-
-        g_match_info_free(match_info);
-    }
-
-    g_regex_unref(regex);
     g_free(pattern);
     g_free(replacement);
 
     return result;
+}
+
+/* --- Inline math helpers --- */
+
+/**
+ * resolve_operand:
+ * @token: a trimmed string that is either a numeric literal or a
+ *   variable name to look up in @scope
+ * @scope: (nullable): result scope hash table
+ *
+ * If @token parses as a number, returns a copy of it. Otherwise,
+ * looks it up in @scope and converts the GVariant to a string.
+ *
+ * Returns: (transfer full): the resolved string. Free with g_free().
+ */
+static gchar *
+resolve_operand(const gchar *token,
+                GHashTable  *scope)
+{
+    gchar   *end;
+    GVariant *variant;
+
+    /* Try as a numeric literal first */
+    (void)g_ascii_strtod(token, &end);
+    if (*end == '\0' && end != token)
+        return g_strdup(token);
+
+    /* Look up in scope */
+    if (scope == NULL)
+        return g_strdup(token);
+
+    variant = g_hash_table_lookup(scope, token);
+    if (variant != NULL)
+        return variant_to_string(variant);
+
+    return g_strdup(token);
+}
+
+/**
+ * try_evaluate_math:
+ * @expr: expression that may contain a binary math operator
+ * @result_scope: (nullable): result scope for variable resolution
+ *
+ * Checks whether @expr contains a binary math operator
+ * (` + `, ` - `, ` * `, ` / `, ` % `) and, if so, evaluates it.
+ * Only the first operator found is used (flat left-to-right).
+ *
+ * Returns: (transfer full) (nullable): the result as a string, or
+ *   %NULL if @expr is not a math expression. Free with g_free().
+ */
+static gchar *
+try_evaluate_math(const gchar *expr,
+                  GHashTable  *result_scope)
+{
+    static const char *ops[] = { " + ", " - ", " * ", " / ", " % ", NULL };
+    const gchar *op_pos;
+    gchar       *left_str;
+    gchar       *right_str;
+    gchar       *left_resolved;
+    gchar       *right_resolved;
+    gdouble      left_val;
+    gdouble      right_val;
+    gdouble      result;
+    gchar       *end_l;
+    gchar       *end_r;
+    gboolean     left_ok;
+    gboolean     right_ok;
+    guint        i;
+
+    for (i = 0; ops[i] != NULL; i++)
+    {
+        op_pos = strstr(expr, ops[i]);
+        if (op_pos != NULL)
+        {
+            left_str = g_strndup(expr, (gsize)(op_pos - expr));
+            right_str = g_strdup(op_pos + strlen(ops[i]));
+            g_strstrip(left_str);
+            g_strstrip(right_str);
+
+            left_resolved = resolve_operand(left_str, result_scope);
+            right_resolved = resolve_operand(right_str, result_scope);
+            g_free(left_str);
+            g_free(right_str);
+
+            left_val = g_ascii_strtod(left_resolved, &end_l);
+            left_ok = (*end_l == '\0' && end_l != left_resolved);
+            right_val = g_ascii_strtod(right_resolved, &end_r);
+            right_ok = (*end_r == '\0' && end_r != right_resolved);
+            g_free(left_resolved);
+            g_free(right_resolved);
+
+            if (!left_ok || !right_ok)
+                return NULL;  /* not numeric */
+
+            switch (ops[i][1])
+            {
+            case '+':
+                result = left_val + right_val;
+                break;
+            case '-':
+                result = left_val - right_val;
+                break;
+            case '*':
+                result = left_val * right_val;
+                break;
+            case '/':
+                if (right_val == 0.0)
+                    return g_strdup("0");
+                result = left_val / right_val;
+                break;
+            case '%':
+                if (right_val == 0.0)
+                    return g_strdup("0");
+                result = fmod(left_val, right_val);
+                break;
+            default:
+                return NULL;
+            }
+
+            /* Format: integer when possible, otherwise %g */
+            if (result == (gdouble)(gint64)result)
+                return g_strdup_printf("%" G_GINT64_FORMAT, (gint64)result);
+            else
+                return g_strdup_printf("%g", result);
+        }
+    }
+
+    return NULL;  /* no math operator found */
+}
+
+/**
+ * is_truthy:
+ * @value: (nullable): the string value to test
+ *
+ * Returns %TRUE if @value is considered "truthy" — i.e. non-NULL,
+ * non-empty, and not one of "0", "false", "nil", or "null".
+ *
+ * Returns: %TRUE if truthy, %FALSE otherwise.
+ */
+static gboolean
+is_truthy(const gchar *value)
+{
+    if (value == NULL || *value == '\0')
+        return FALSE;
+
+    if (g_strcmp0(value, "0") == 0)
+        return FALSE;
+
+    if (g_ascii_strcasecmp(value, "false") == 0)
+        return FALSE;
+
+    if (g_ascii_strcasecmp(value, "nil") == 0)
+        return FALSE;
+
+    if (g_ascii_strcasecmp(value, "null") == 0)
+        return FALSE;
+
+    return TRUE;
+}
+
+/**
+ * strip_quotes:
+ * @s: a string that may be surrounded by double quotes
+ *
+ * If @s starts and ends with `"`, returns a copy with the quotes
+ * removed. Otherwise returns a copy of @s as-is.
+ *
+ * Returns: (transfer full): a newly allocated string. Free with g_free().
+ */
+static gchar *
+strip_quotes(const gchar *s)
+{
+    gsize len;
+
+    len = strlen(s);
+    if (len >= 2 && s[0] == '"' && s[len - 1] == '"')
+        return g_strndup(s + 1, len - 2);
+
+    return g_strdup(s);
+}
+
+/**
+ * resolve_value_or_literal:
+ * @token: a trimmed token — either a `"quoted"` literal or a variable name
+ * @scope: (nullable): result scope hash table
+ *
+ * If @token is a quoted string, returns the unquoted content.
+ * Otherwise, looks it up in @scope and converts the GVariant to a string.
+ * Falls back to returning a copy of @token if not found in scope.
+ *
+ * Returns: (transfer full): the resolved string. Free with g_free().
+ */
+static gchar *
+resolve_value_or_literal(const gchar *token,
+                         GHashTable  *scope)
+{
+    GVariant *variant;
+
+    if (token[0] == '"')
+        return strip_quotes(token);
+
+    if (scope != NULL)
+    {
+        variant = g_hash_table_lookup(scope, token);
+        if (variant != NULL)
+            return variant_to_string(variant);
+    }
+
+    return g_strdup(token);
 }
 
 /**
@@ -750,6 +1187,112 @@ resolve_expression(const gchar *expr,
 
         /* Trim trailing whitespace from the expression part */
         g_strchomp(expr_copy);
+    }
+
+    /* --- Null-coalescing operator: expr ?? fallback --- */
+    {
+        const gchar *nc_pos = strstr(expr_copy, " ?? ");
+        if (nc_pos != NULL)
+        {
+            gchar *left_part;
+            gchar *right_part;
+            gchar *left_resolved;
+
+            left_part = g_strndup(expr_copy, (gsize)(nc_pos - expr_copy));
+            right_part = g_strdup(nc_pos + 4);
+            g_strstrip(left_part);
+            g_strstrip(right_part);
+
+            /* Try resolving the left side as a variable */
+            variant = g_hash_table_lookup(result_scope, left_part);
+            if (variant != NULL)
+            {
+                left_resolved = variant_to_string(variant);
+                if (left_resolved != NULL && *left_resolved != '\0')
+                {
+                    if (filter_str != NULL)
+                        left_resolved = apply_pipe_filter(left_resolved,
+                                                          filter_str);
+                    g_free(filter_str);
+                    g_free(left_part);
+                    g_free(right_part);
+                    g_free(expr_copy);
+                    return left_resolved;
+                }
+                g_free(left_resolved);
+            }
+
+            /* Left is empty/NULL — use the right side */
+            resolved = resolve_value_or_literal(right_part, result_scope);
+            if (filter_str != NULL)
+                resolved = apply_pipe_filter(resolved, filter_str);
+            g_free(filter_str);
+            g_free(left_part);
+            g_free(right_part);
+            g_free(expr_copy);
+            return resolved;
+        }
+    }
+
+    /* --- Ternary operator: condition ? true_val : false_val --- */
+    {
+        const gchar *q_pos = strchr(expr_copy, '?');
+        if (q_pos != NULL)
+        {
+            const gchar *colon_pos = strchr(q_pos + 1, ':');
+            if (colon_pos != NULL)
+            {
+                gchar    *cond_str;
+                gchar    *true_str;
+                gchar    *false_str;
+                gchar    *cond_resolved;
+                gboolean  truthy;
+
+                cond_str = g_strndup(expr_copy,
+                                     (gsize)(q_pos - expr_copy));
+                true_str = g_strndup(q_pos + 1,
+                                     (gsize)(colon_pos - (q_pos + 1)));
+                false_str = g_strdup(colon_pos + 1);
+                g_strstrip(cond_str);
+                g_strstrip(true_str);
+                g_strstrip(false_str);
+
+                /* Resolve the condition */
+                cond_resolved = resolve_value_or_literal(cond_str,
+                                                         result_scope);
+                truthy = is_truthy(cond_resolved);
+                g_free(cond_resolved);
+
+                if (truthy)
+                    resolved = resolve_value_or_literal(true_str,
+                                                        result_scope);
+                else
+                    resolved = resolve_value_or_literal(false_str,
+                                                        result_scope);
+
+                if (filter_str != NULL)
+                    resolved = apply_pipe_filter(resolved, filter_str);
+                g_free(filter_str);
+                g_free(cond_str);
+                g_free(true_str);
+                g_free(false_str);
+                g_free(expr_copy);
+                return resolved;
+            }
+        }
+    }
+
+    /* --- Inline math: expr containing + - * / % --- */
+    {
+        gchar *math_result = try_evaluate_math(expr_copy, result_scope);
+        if (math_result != NULL)
+        {
+            if (filter_str != NULL)
+                math_result = apply_pipe_filter(math_result, filter_str);
+            g_free(filter_str);
+            g_free(expr_copy);
+            return math_result;
+        }
     }
 
     /* Find '->' separator */
@@ -1301,6 +1844,154 @@ resolve_expression_strict(const gchar *expr,
 
         /* Trim trailing whitespace from the expression part */
         g_strchomp(expr_copy);
+    }
+
+    /* --- Null-coalescing operator: expr ?? fallback --- */
+    {
+        const gchar *nc_pos = strstr(expr_copy, " ?? ");
+        if (nc_pos != NULL)
+        {
+            gchar *left_part;
+            gchar *right_part;
+            gchar *left_resolved;
+
+            left_part = g_strndup(expr_copy, (gsize)(nc_pos - expr_copy));
+            right_part = g_strdup(nc_pos + 4);
+            g_strstrip(left_part);
+            g_strstrip(right_part);
+
+            /* Try resolving the left side as a variable */
+            variant = g_hash_table_lookup(result_scope, left_part);
+            if (variant != NULL)
+            {
+                left_resolved = variant_to_string(variant);
+                if (left_resolved != NULL && *left_resolved != '\0')
+                {
+                    if (filter_str != NULL)
+                    {
+                        left_resolved = apply_pipe_filter_strict(
+                            left_resolved, filter_str, error);
+                        if (left_resolved == NULL)
+                        {
+                            g_free(filter_str);
+                            g_free(left_part);
+                            g_free(right_part);
+                            g_free(expr_copy);
+                            return NULL;
+                        }
+                    }
+                    g_free(filter_str);
+                    g_free(left_part);
+                    g_free(right_part);
+                    g_free(expr_copy);
+                    return left_resolved;
+                }
+                g_free(left_resolved);
+            }
+
+            /* Left is empty/NULL — use the right side */
+            resolved = resolve_value_or_literal(right_part, result_scope);
+            if (filter_str != NULL)
+            {
+                resolved = apply_pipe_filter_strict(resolved,
+                                                     filter_str, error);
+                if (resolved == NULL)
+                {
+                    g_free(filter_str);
+                    g_free(left_part);
+                    g_free(right_part);
+                    g_free(expr_copy);
+                    return NULL;
+                }
+            }
+            g_free(filter_str);
+            g_free(left_part);
+            g_free(right_part);
+            g_free(expr_copy);
+            return resolved;
+        }
+    }
+
+    /* --- Ternary operator: condition ? true_val : false_val --- */
+    {
+        const gchar *q_pos = strchr(expr_copy, '?');
+        if (q_pos != NULL)
+        {
+            const gchar *colon_pos = strchr(q_pos + 1, ':');
+            if (colon_pos != NULL)
+            {
+                gchar    *cond_str;
+                gchar    *true_str;
+                gchar    *false_str;
+                gchar    *cond_resolved;
+                gboolean  truthy;
+
+                cond_str = g_strndup(expr_copy,
+                                     (gsize)(q_pos - expr_copy));
+                true_str = g_strndup(q_pos + 1,
+                                     (gsize)(colon_pos - (q_pos + 1)));
+                false_str = g_strdup(colon_pos + 1);
+                g_strstrip(cond_str);
+                g_strstrip(true_str);
+                g_strstrip(false_str);
+
+                /* Resolve the condition */
+                cond_resolved = resolve_value_or_literal(cond_str,
+                                                         result_scope);
+                truthy = is_truthy(cond_resolved);
+                g_free(cond_resolved);
+
+                if (truthy)
+                    resolved = resolve_value_or_literal(true_str,
+                                                        result_scope);
+                else
+                    resolved = resolve_value_or_literal(false_str,
+                                                        result_scope);
+
+                if (filter_str != NULL)
+                {
+                    resolved = apply_pipe_filter_strict(resolved,
+                                                         filter_str, error);
+                    if (resolved == NULL)
+                    {
+                        g_free(filter_str);
+                        g_free(cond_str);
+                        g_free(true_str);
+                        g_free(false_str);
+                        g_free(expr_copy);
+                        return NULL;
+                    }
+                }
+                g_free(filter_str);
+                g_free(cond_str);
+                g_free(true_str);
+                g_free(false_str);
+                g_free(expr_copy);
+                return resolved;
+            }
+        }
+    }
+
+    /* --- Inline math: expr containing + - * / % --- */
+    {
+        gchar *math_result = try_evaluate_math(expr_copy, result_scope);
+        if (math_result != NULL)
+        {
+            if (filter_str != NULL)
+            {
+                math_result = apply_pipe_filter_strict(math_result,
+                                                        filter_str, error);
+                if (math_result == NULL)
+                {
+                    g_free(filter_str);
+                    g_free(expr_copy);
+                    return NULL;
+                }
+            }
+            g_free(filter_str);
+            g_free(expr_copy);
+            return math_result;
+        }
     }
 
     /* Find '->' separator */

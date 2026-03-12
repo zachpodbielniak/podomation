@@ -350,10 +350,10 @@ test_elif_single(void)
 		PodDslElifBranch *eb;
 		eb = g_ptr_array_index(stmt->conditional->elif_branches, 0);
 		g_assert_nonnull(eb->condition);
-		g_assert_cmpstr(eb->condition->result_name, ==, "r");
-		g_assert_cmpstr(eb->condition->property_name, ==, "code");
-		g_assert_cmpint(eb->condition->op, ==, POD_DSL_CMP_EQ);
-		g_assert_cmpstr(eb->condition->value, ==, "404");
+		g_assert_cmpstr(eb->condition->leaf->result_name, ==, "r");
+		g_assert_cmpstr(eb->condition->leaf->property_name, ==, "code");
+		g_assert_cmpint(eb->condition->leaf->op, ==, POD_DSL_CMP_EQ);
+		g_assert_cmpstr(eb->condition->leaf->value, ==, "404");
 		g_assert_nonnull(eb->stmts);
 		g_assert_cmpuint(eb->stmts->len, ==, 1);
 	}
@@ -453,9 +453,9 @@ test_elif_multiple(void)
 		eb1 = g_ptr_array_index(stmt->conditional->elif_branches, 1);
 		eb2 = g_ptr_array_index(stmt->conditional->elif_branches, 2);
 
-		g_assert_cmpstr(eb0->condition->value, ==, "301");
-		g_assert_cmpstr(eb1->condition->value, ==, "404");
-		g_assert_cmpstr(eb2->condition->value, ==, "500");
+		g_assert_cmpstr(eb0->condition->leaf->value, ==, "301");
+		g_assert_cmpstr(eb1->condition->leaf->value, ==, "404");
+		g_assert_cmpstr(eb2->condition->leaf->value, ==, "500");
 	}
 
 	/* else present */
@@ -494,7 +494,7 @@ test_elif_different_operators(void)
 	g_assert_nonnull(program);
 
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_LT);
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_LT);
 
 	{
 		PodDslElifBranch *eb0, *eb1, *eb2;
@@ -502,9 +502,9 @@ test_elif_different_operators(void)
 		eb1 = g_ptr_array_index(stmt->conditional->elif_branches, 1);
 		eb2 = g_ptr_array_index(stmt->conditional->elif_branches, 2);
 
-		g_assert_cmpint(eb0->condition->op, ==, POD_DSL_CMP_LT);
-		g_assert_cmpint(eb1->condition->op, ==, POD_DSL_CMP_LT);
-		g_assert_cmpint(eb2->condition->op, ==, POD_DSL_CMP_GTE);
+		g_assert_cmpint(eb0->condition->leaf->op, ==, POD_DSL_CMP_LT);
+		g_assert_cmpint(eb1->condition->leaf->op, ==, POD_DSL_CMP_LT);
+		g_assert_cmpint(eb2->condition->leaf->op, ==, POD_DSL_CMP_GTE);
 	}
 
 	pod_dsl_program_free(program);
@@ -535,15 +535,15 @@ test_elif_space_syntax(void)
 	g_assert_nonnull(program);
 
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpstr(stmt->conditional->condition->result_name, ==, "r");
-	g_assert_cmpstr(stmt->conditional->condition->property_name, ==, "code");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->result_name, ==, "r");
+	g_assert_cmpstr(stmt->conditional->condition->leaf->property_name, ==, "code");
 
 	{
 		PodDslElifBranch *eb;
 		eb = g_ptr_array_index(stmt->conditional->elif_branches, 0);
-		g_assert_cmpstr(eb->condition->result_name, ==, "r");
-		g_assert_cmpstr(eb->condition->property_name, ==, "code");
-		g_assert_cmpstr(eb->condition->value, ==, "404");
+		g_assert_cmpstr(eb->condition->leaf->result_name, ==, "r");
+		g_assert_cmpstr(eb->condition->leaf->property_name, ==, "code");
+		g_assert_cmpstr(eb->condition->leaf->value, ==, "404");
 	}
 
 	pod_dsl_program_free(program);
@@ -576,17 +576,17 @@ test_elif_regex_operators(void)
 	g_assert_nonnull(program);
 
 	stmt = g_ptr_array_index(program->statements, 0);
-	g_assert_cmpint(stmt->conditional->condition->op, ==, POD_DSL_CMP_MATCH);
+	g_assert_cmpint(stmt->conditional->condition->leaf->op, ==, POD_DSL_CMP_MATCH);
 
 	{
 		PodDslElifBranch *eb0, *eb1;
 		eb0 = g_ptr_array_index(stmt->conditional->elif_branches, 0);
 		eb1 = g_ptr_array_index(stmt->conditional->elif_branches, 1);
 
-		g_assert_cmpint(eb0->condition->op, ==, POD_DSL_CMP_MATCH);
-		g_assert_cmpstr(eb0->condition->value, ==, "^warn");
-		g_assert_cmpint(eb1->condition->op, ==, POD_DSL_CMP_NMATCH);
-		g_assert_cmpstr(eb1->condition->value, ==, "^error");
+		g_assert_cmpint(eb0->condition->leaf->op, ==, POD_DSL_CMP_MATCH);
+		g_assert_cmpstr(eb0->condition->leaf->value, ==, "^warn");
+		g_assert_cmpint(eb1->condition->leaf->op, ==, POD_DSL_CMP_NMATCH);
+		g_assert_cmpstr(eb1->condition->leaf->value, ==, "^error");
 	}
 
 	pod_dsl_program_free(program);
@@ -1121,7 +1121,7 @@ test_nest_elif_inside_elif(void)
 
 	outer = g_ptr_array_index(program->statements, 0);
 	g_assert_cmpint(outer->kind, ==, POD_DSL_STMT_CONDITIONAL);
-	g_assert_cmpstr(outer->conditional->condition->value, ==, "http");
+	g_assert_cmpstr(outer->conditional->condition->leaf->value, ==, "http");
 
 	/* Outer has 1 elif branch */
 	g_assert_nonnull(outer->conditional->elif_branches);
@@ -1141,7 +1141,7 @@ test_nest_elif_inside_elif(void)
 		PodDslStatement  *elif_inner;
 
 		outer_elif = g_ptr_array_index(outer->conditional->elif_branches, 0);
-		g_assert_cmpstr(outer_elif->condition->value, ==, "dns");
+		g_assert_cmpstr(outer_elif->condition->leaf->value, ==, "dns");
 		g_assert_cmpuint(outer_elif->stmts->len, ==, 1);
 
 		elif_inner = g_ptr_array_index(outer_elif->stmts, 0);

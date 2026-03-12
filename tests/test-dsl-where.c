@@ -32,10 +32,10 @@ test_where_clause_eq(void)
     g_assert_cmpstr(binding->handler_name, ==, "write");
 
     g_assert_nonnull(binding->guard);
-    g_assert_cmpstr(binding->guard->result_name, ==, "event");
-    g_assert_cmpstr(binding->guard->property_name, ==, "source");
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_EQ);
-    g_assert_cmpstr(binding->guard->value, ==, "github");
+    g_assert_cmpstr(binding->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->leaf->property_name, ==, "source");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_EQ);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "github");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -59,10 +59,10 @@ test_where_clause_neq(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_nonnull(binding->guard);
-    g_assert_cmpstr(binding->guard->result_name, ==, "event");
-    g_assert_cmpstr(binding->guard->property_name, ==, "type");
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_NEQ);
-    g_assert_cmpstr(binding->guard->value, ==, "spam");
+    g_assert_cmpstr(binding->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->leaf->property_name, ==, "type");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_NEQ);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "spam");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -86,10 +86,10 @@ test_where_clause_lt(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_nonnull(binding->guard);
-    g_assert_cmpstr(binding->guard->result_name, ==, "event");
-    g_assert_cmpstr(binding->guard->property_name, ==, "temp");
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_LT);
-    g_assert_cmpstr(binding->guard->value, ==, "100");
+    g_assert_cmpstr(binding->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->leaf->property_name, ==, "temp");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_LT);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "100");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -113,10 +113,10 @@ test_where_clause_gte(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_nonnull(binding->guard);
-    g_assert_cmpstr(binding->guard->result_name, ==, "event");
-    g_assert_cmpstr(binding->guard->property_name, ==, "level");
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_GTE);
-    g_assert_cmpstr(binding->guard->value, ==, "5");
+    g_assert_cmpstr(binding->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->leaf->property_name, ==, "level");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_GTE);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "5");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -164,10 +164,10 @@ test_where_clause_with_res_binding(void)
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_cmpstr(binding->result_name, ==, "x");
     g_assert_nonnull(binding->guard);
-    g_assert_cmpstr(binding->guard->result_name, ==, "event");
-    g_assert_cmpstr(binding->guard->property_name, ==, "source");
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_EQ);
-    g_assert_cmpstr(binding->guard->value, ==, "test");
+    g_assert_cmpstr(binding->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->leaf->property_name, ==, "source");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_EQ);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "test");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -195,10 +195,10 @@ test_where_clause_multiple_bindings_only_one_guarded(void)
 
     g_assert_null(b0->guard);
     g_assert_nonnull(b1->guard);
-    g_assert_cmpstr(b1->guard->result_name, ==, "event");
-    g_assert_cmpstr(b1->guard->property_name, ==, "tag");
-    g_assert_cmpint(b1->guard->op, ==, POD_DSL_CMP_EQ);
-    g_assert_cmpstr(b1->guard->value, ==, "vip");
+    g_assert_cmpstr(b1->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(b1->guard->leaf->property_name, ==, "tag");
+    g_assert_cmpint(b1->guard->leaf->op, ==, POD_DSL_CMP_EQ);
+    g_assert_cmpstr(b1->guard->leaf->value, ==, "vip");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -244,10 +244,10 @@ test_where_clause_regex_match(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_nonnull(binding->guard);
-    g_assert_cmpstr(binding->guard->result_name, ==, "event");
-    g_assert_cmpstr(binding->guard->property_name, ==, "body");
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
-    g_assert_cmpstr(binding->guard->value, ==, "error|warn");
+    g_assert_cmpstr(binding->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->leaf->property_name, ==, "body");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "error|warn");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -275,10 +275,10 @@ test_where_clause_regex_nmatch(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_nonnull(binding->guard);
-    g_assert_cmpstr(binding->guard->result_name, ==, "event");
-    g_assert_cmpstr(binding->guard->property_name, ==, "type");
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_NMATCH);
-    g_assert_cmpstr(binding->guard->value, ==, "^(debug|trace)$");
+    g_assert_cmpstr(binding->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->leaf->property_name, ==, "type");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_NMATCH);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "^(debug|trace)$");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -306,8 +306,8 @@ test_where_clause_regex_capture_groups(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_nonnull(binding->guard);
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
-    g_assert_cmpstr(binding->guard->value, ==, "^/api/(v[0-9]+)/(.*)$");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "^/api/(v[0-9]+)/(.*)$");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -337,9 +337,9 @@ test_where_clause_regex_named_groups(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_nonnull(binding->guard);
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_MATCH);
     /* The DSL lexer resolves \\ -> \, so the stored value has \w */
-    g_assert_cmpstr(binding->guard->value, ==, "(?P<level>\\w+): (?P<msg>.*)");
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "(?P<level>\\w+): (?P<msg>.*)");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -367,8 +367,8 @@ test_where_clause_regex_case_insensitive(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_nonnull(binding->guard);
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
-    g_assert_cmpstr(binding->guard->value, ==, "(?i)error");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "(?i)error");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -396,8 +396,8 @@ test_where_clause_regex_empty_pattern(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_nonnull(binding->guard);
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
-    g_assert_cmpstr(binding->guard->value, ==, "");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);
@@ -425,8 +425,8 @@ test_where_clause_regex_unicode(void)
 
     binding = g_ptr_array_index(program->bindings, 0);
     g_assert_nonnull(binding->guard);
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_MATCH);
-    g_assert_cmpstr(binding->guard->value, ==, "\xc3\xa9toile");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_MATCH);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "\xc3\xa9toile");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);

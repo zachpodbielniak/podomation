@@ -97,6 +97,9 @@ struct _PodEngine
 
     /* Pipeline tracer (nullable — owned reference) */
     PodTracer        *tracer;
+
+    /* Function declarations (name -> PodDslFuncDecl*) */
+    GHashTable       *func_decls;
 };
 
 G_DEFINE_FINAL_TYPE(PodEngine, pod_engine, G_TYPE_OBJECT)
@@ -693,6 +696,45 @@ evaluate_condition(PodDslCondition *cond,
 
     g_free(actual_str);
     return result;
+}
+
+/**
+ * evaluate_cond_node:
+ * @node: the compound condition tree to evaluate
+ * @result_scope: the current result scope mapping names to GVariant values
+ *
+ * Recursively evaluates a compound condition tree. Leaf nodes
+ * delegate to evaluate_condition(); AND/OR nodes short-circuit;
+ * NOT nodes negate their child.
+ *
+ * Returns: %TRUE if the condition tree evaluates to true
+ */
+static gboolean
+evaluate_cond_node(PodDslCondNode *node,
+                   GHashTable     *result_scope)
+{
+    g_return_val_if_fail(node != NULL, FALSE);
+
+    switch (node->kind)
+    {
+    case POD_DSL_COND_LEAF:
+        return evaluate_condition(node->leaf, result_scope);
+
+    case POD_DSL_COND_AND:
+        return evaluate_cond_node(node->binary.left, result_scope) &&
+               evaluate_cond_node(node->binary.right, result_scope);
+
+    case POD_DSL_COND_OR:
+        return evaluate_cond_node(node->binary.left, result_scope) ||
+               evaluate_cond_node(node->binary.right, result_scope);
+
+    case POD_DSL_COND_NOT:
+        return !evaluate_cond_node(node->child, result_scope);
+
+    default:
+        g_warning("evaluate_cond_node: unknown node kind %d", node->kind);
+        return FALSE;
+    }
 }
 
 /* --- Async dispatch with timeout --- */
@@ -1735,8 +1777,27 @@ dispatch_binding(PodEngine   *self,
 
 /* --- Statement dispatch --- */
 
+/**
+ * PodDispatchResult:
+ * @POD_DISPATCH_OK: statement executed successfully
+ * @POD_DISPATCH_ERROR: statement execution failed
+ * @POD_DISPATCH_BREAK: break signal from loop body
+ * @POD_DISPATCH_CONTINUE: continue signal from loop body
+ * @POD_DISPATCH_RETURN: return signal from function body
+ *
+ * Result codes for dispatch_statements() to propagate loop control
+ * and function return signals.
+ */
+typedef enum {
+    POD_DISPATCH_OK = 0,
+    POD_DISPATCH_ERROR,
+    POD_DISPATCH_BREAK,
+    POD_DISPATCH_CONTINUE,
+    POD_DISPATCH_RETURN
+} PodDispatchResult;
+
 /* Forward declaration for mutual recursion */
-static gboolean
+static PodDispatchResult
 dispatch_statements(PodEngine      *self,
                     GPtrArray      *statements,
                     const gchar    *event_name,
@@ -1759,9 +1820,10 @@ dispatch_statements(PodEngine      *self,
  * silently skipped.  For conditionals, evaluates the condition against
  * the current result_scope and dispatches the appropriate branch.
  *
- * Returns: %TRUE on success, %FALSE if strict interpolation failed
+ * Returns: %POD_DISPATCH_OK on success, %POD_DISPATCH_ERROR on failure,
+ *   or a control flow signal (BREAK, CONTINUE, RETURN)
  */
-static gboolean
+static PodDispatchResult
 dispatch_statements(PodEngine      *self,
                     GPtrArray      *statements,
                     const gchar    *event_name,
@@ -1864,7 +1926,7 @@ dispatch_statements(PodEngine      *self,
                     self->stats->handler_duration_total_us += duration_us;
 
                     if (!ok)
-                        return FALSE;
+                        return POD_DISPATCH_ERROR;
                 }
             }
             break;
@@ -1874,18 +1936,18 @@ dispatch_statements(PodEngine      *self,
                 PodDslConditional *cond_block = stmt->conditional;
                 gboolean           cond_result;
                 gboolean           handled = FALSE;
+                PodDispatchResult  sub;
 
                 self->stats->conditionals_evaluated++;
-                cond_result = evaluate_condition(cond_block->condition,
+                cond_result = evaluate_cond_node(cond_block->condition,
                                                  result_scope);
                 if (cond_result)
                 {
-                    if (!dispatch_statements(self, cond_block->then_stmts,
+                    sub = dispatch_statements(self, cond_block->then_stmts,
                                               event_name, event_data,
-                                              firing_source, result_scope))
-                    {
-                        return FALSE;
-                    }
+                                              firing_source, result_scope);
+                    if (sub != POD_DISPATCH_OK)
+                        return sub;
                     handled = TRUE;
                 }
 
@@ -1902,16 +1964,15 @@ dispatch_statements(PodEngine      *self,
                             cond_block->elif_branches, ei);
                         self->stats->conditionals_evaluated++;
 
-                        if (evaluate_condition(elif_br->condition,
-                                                result_scope))
+                        if (evaluate_cond_node(elif_br->condition,
+                                               result_scope))
                         {
-                            if (!dispatch_statements(
+                            sub = dispatch_statements(
                                     self, elif_br->stmts,
                                     event_name, event_data,
-                                    firing_source, result_scope))
-                            {
-                                return FALSE;
-                            }
+                                    firing_source, result_scope);
+                            if (sub != POD_DISPATCH_OK)
+                                return sub;
                             handled = TRUE;
                             break;
                         }
@@ -1920,12 +1981,11 @@ dispatch_statements(PodEngine      *self,
 
                 if (!handled && cond_block->else_stmts != NULL)
                 {
-                    if (!dispatch_statements(self, cond_block->else_stmts,
+                    sub = dispatch_statements(self, cond_block->else_stmts,
                                               event_name, event_data,
-                                              firing_source, result_scope))
-                    {
-                        return FALSE;
-                    }
+                                              firing_source, result_scope);
+                    if (sub != POD_DISPATCH_OK)
+                        return sub;
                 }
             }
             break;
@@ -1951,9 +2011,9 @@ dispatch_statements(PodEngine      *self,
             {
                 PodDslRetryBlock  *retry = stmt->retry_block;
                 PodDslRetryPolicy *policy = retry->policy;
+                PodDispatchResult  body_result = POD_DISPATCH_ERROR;
                 guint              attempt;
                 guint              max_attempts;
-                gboolean           body_ok = FALSE;
 
                 max_attempts = policy->max_retries + 1;
 
@@ -1982,24 +2042,36 @@ dispatch_statements(PodEngine      *self,
                         g_usleep((gulong)delay_ms * 1000);
                     }
 
-                    body_ok = dispatch_statements(self, retry->body_stmts,
-                                                   event_name, event_data,
-                                                   firing_source,
-                                                   result_scope);
-                    if (body_ok)
+                    body_result = dispatch_statements(self, retry->body_stmts,
+                                                      event_name, event_data,
+                                                      firing_source,
+                                                      result_scope);
+                    if (body_result == POD_DISPATCH_OK)
                         break;
+
+                    /* Propagate return signal immediately */
+                    if (body_result == POD_DISPATCH_RETURN)
+                        return body_result;
                 }
 
-                if (!body_ok)
+                if (body_result != POD_DISPATCH_OK)
                 {
+                    GVariantBuilder eb;
+
                     self->stats->retry_blocks_exhausted++;
 
-                    /* Inject {error} into scope for on_failure */
+                    /* Inject structured {error} into scope for on_failure */
+                    g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
+                    g_variant_builder_add(&eb, "{sv}", "message",
+                        g_variant_new_string("retry exhausted"));
+                    g_variant_builder_add(&eb, "{sv}", "type",
+                        g_variant_new_string("retry_exhausted"));
+                    g_variant_builder_add(&eb, "{sv}", "timestamp",
+                        g_variant_new_int64(g_get_real_time()));
                     g_hash_table_insert(result_scope,
                                         g_strdup("error"),
                                         g_variant_ref_sink(
-                                            g_variant_new_string(
-                                                "retry exhausted")));
+                                            g_variant_builder_end(&eb)));
 
                     /* Execute on_failure handler if present */
                     if (retry->on_failure != NULL &&
@@ -2065,7 +2137,8 @@ dispatch_statements(PodEngine      *self,
 
                 for (pi = 0; parts[pi] != NULL; pi++)
                 {
-                    gchar *trimmed = g_strstrip(parts[pi]);
+                    PodDispatchResult fe_result;
+                    gchar            *trimmed = g_strstrip(parts[pi]);
 
                     if (*trimmed == '\0')
                         continue;
@@ -2085,12 +2158,19 @@ dispatch_statements(PodEngine      *self,
                                                     idx_str)));
                     }
 
-                    if (!dispatch_statements(self, fe->body_stmts,
-                                              event_name, event_data,
-                                              firing_source, result_scope))
+                    fe_result = dispatch_statements(self, fe->body_stmts,
+                                                    event_name, event_data,
+                                                    firing_source,
+                                                    result_scope);
+                    if (fe_result == POD_DISPATCH_BREAK)
+                        break;
+                    if (fe_result == POD_DISPATCH_CONTINUE)
+                        continue;
+                    if (fe_result == POD_DISPATCH_ERROR ||
+                        fe_result == POD_DISPATCH_RETURN)
                     {
                         g_strfreev(parts);
-                        return FALSE;
+                        return fe_result;
                     }
                 }
 
@@ -2147,14 +2227,15 @@ dispatch_statements(PodEngine      *self,
                     if (sc->value != NULL &&
                         g_strcmp0(actual_str, sc->value) == 0)
                     {
+                        PodDispatchResult sw_r;
+
                         matched = TRUE;
-                        if (!dispatch_statements(self, sc->body_stmts,
-                                                  event_name, event_data,
-                                                  firing_source,
-                                                  result_scope))
-                        {
-                            return FALSE;
-                        }
+                        sw_r = dispatch_statements(self, sc->body_stmts,
+                                                   event_name, event_data,
+                                                   firing_source,
+                                                   result_scope);
+                        if (sw_r != POD_DISPATCH_OK)
+                            return sw_r;
                         break;
                     }
                 }
@@ -2169,13 +2250,14 @@ dispatch_statements(PodEngine      *self,
                         sc = g_ptr_array_index(sw->cases, ci);
                         if (sc->value == NULL)
                         {
-                            if (!dispatch_statements(self, sc->body_stmts,
-                                                      event_name, event_data,
-                                                      firing_source,
-                                                      result_scope))
-                            {
-                                return FALSE;
-                            }
+                            PodDispatchResult sw_r;
+
+                            sw_r = dispatch_statements(self, sc->body_stmts,
+                                                       event_name, event_data,
+                                                       firing_source,
+                                                       result_scope);
+                            if (sw_r != POD_DISPATCH_OK)
+                                return sw_r;
                             break;
                         }
                     }
@@ -2275,15 +2357,16 @@ dispatch_statements(PodEngine      *self,
                     if (inc_prog->statements != NULL &&
                         inc_prog->statements->len > 0)
                     {
-                        gboolean ok;
-                        ok = dispatch_statements(self,
-                                                  inc_prog->statements,
-                                                  event_name, event_data,
-                                                  firing_source,
-                                                  result_scope);
+                        PodDispatchResult inc_r;
+
+                        inc_r = dispatch_statements(self,
+                                                    inc_prog->statements,
+                                                    event_name, event_data,
+                                                    firing_source,
+                                                    result_scope);
                         pod_dsl_program_free(inc_prog);
-                        if (!ok)
-                            return FALSE;
+                        if (inc_r != POD_DISPATCH_OK)
+                            return inc_r;
                     }
                     else
                     {
@@ -2295,30 +2378,46 @@ dispatch_statements(PodEngine      *self,
 
         case POD_DSL_STMT_TRY:
             {
-                PodDslTryBlock *tb = stmt->try_block;
-                gboolean        body_ok;
+                PodDslTryBlock    *tb = stmt->try_block;
+                PodDispatchResult  try_r;
 
-                body_ok = dispatch_statements(self, tb->body_stmts,
-                                               event_name, event_data,
-                                               firing_source,
-                                               result_scope);
-                if (!body_ok)
+                try_r = dispatch_statements(self, tb->body_stmts,
+                                            event_name, event_data,
+                                            firing_source,
+                                            result_scope);
+
+                /* Propagate non-error signals (return, break, continue) */
+                if (try_r != POD_DISPATCH_OK &&
+                    try_r != POD_DISPATCH_ERROR)
                 {
-                    /* Inject {error} variable for the error handler */
+                    return try_r;
+                }
+
+                if (try_r == POD_DISPATCH_ERROR)
+                {
+                    PodDispatchResult err_r;
+                    GVariantBuilder   eb;
+
+                    /* Inject structured {error} for the error handler */
+                    g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
+                    g_variant_builder_add(&eb, "{sv}", "message",
+                        g_variant_new_string("handler failed"));
+                    g_variant_builder_add(&eb, "{sv}", "type",
+                        g_variant_new_string("dispatch_error"));
+                    g_variant_builder_add(&eb, "{sv}", "timestamp",
+                        g_variant_new_int64(g_get_real_time()));
                     g_hash_table_insert(result_scope,
                                         g_strdup("error"),
                                         g_variant_ref_sink(
-                                            g_variant_new_string(
-                                                "handler failed")));
+                                            g_variant_builder_end(&eb)));
 
                     /* Execute error handler statements */
-                    if (!dispatch_statements(self, tb->error_stmts,
-                                              event_name, event_data,
-                                              firing_source,
-                                              result_scope))
-                    {
-                        return FALSE;
-                    }
+                    err_r = dispatch_statements(self, tb->error_stmts,
+                                                event_name, event_data,
+                                                firing_source,
+                                                result_scope);
+                    if (err_r != POD_DISPATCH_OK)
+                        return err_r;
                     /* try/on_error does NOT propagate the original error
                      * — the on_error block handled it. Continue. */
                 }
@@ -2336,12 +2435,13 @@ dispatch_statements(PodEngine      *self,
 
                 if (seq->body_stmts != NULL && seq->body_stmts->len > 0)
                 {
-                    if (!dispatch_statements(self, seq->body_stmts,
-                                              event_name, event_data,
-                                              firing_source, result_scope))
-                    {
-                        return FALSE;
-                    }
+                    PodDispatchResult seq_r;
+
+                    seq_r = dispatch_statements(self, seq->body_stmts,
+                                                event_name, event_data,
+                                                firing_source, result_scope);
+                    if (seq_r != POD_DISPATCH_OK)
+                        return seq_r;
                 }
             }
             break;
@@ -2425,10 +2525,166 @@ dispatch_statements(PodEngine      *self,
                 }
             }
             break;
+
+        case POD_DSL_STMT_BREAK:
+            return POD_DISPATCH_BREAK;
+
+        case POD_DSL_STMT_CONTINUE:
+            return POD_DISPATCH_CONTINUE;
+
+        case POD_DSL_STMT_FUNC_DECL:
+            {
+                PodDslFuncDecl *fdecl = stmt->func_decl;
+
+                /* Register the function in the engine's func_decls table.
+                 * This allows runtime-defined functions (inside conditionals
+                 * etc.) to be available for later calls. */
+                if (self->func_decls == NULL)
+                {
+                    self->func_decls = g_hash_table_new(g_str_hash,
+                                                        g_str_equal);
+                }
+                g_hash_table_insert(self->func_decls,
+                                    fdecl->name, fdecl);
+            }
+            break;
+
+        case POD_DSL_STMT_FUNC_CALL:
+            {
+                PodDslFuncCall *fcall = stmt->func_call;
+                PodDslFuncDecl *fdecl;
+                GHashTable     *child_scope;
+                GHashTableIter  sc_iter;
+                gpointer        sk;
+                gpointer        sv;
+                PodDispatchResult call_r;
+                guint           pi;
+
+                /* Look up the function declaration */
+                fdecl = NULL;
+                if (self->func_decls != NULL)
+                    fdecl = g_hash_table_lookup(self->func_decls,
+                                                fcall->name);
+                if (fdecl == NULL)
+                {
+                    g_warning("pod-engine: function '%s' not declared",
+                              fcall->name);
+                    break;
+                }
+
+                /* Create a child scope inheriting the current scope */
+                child_scope = g_hash_table_new_full(
+                    g_str_hash, g_str_equal,
+                    g_free, (GDestroyNotify)g_variant_unref);
+                g_hash_table_iter_init(&sc_iter, result_scope);
+                while (g_hash_table_iter_next(&sc_iter, &sk, &sv))
+                {
+                    g_hash_table_insert(child_scope,
+                                        g_strdup((const gchar *)sk),
+                                        g_variant_ref((GVariant *)sv));
+                }
+
+                /* Bind positional parameters */
+                for (pi = 0;
+                     pi < fcall->args->len &&
+                     pi < fdecl->params->len;
+                     pi++)
+                {
+                    const gchar *param_name;
+                    const gchar *arg_raw;
+                    gchar       *arg_val;
+
+                    param_name = g_ptr_array_index(fdecl->params, pi);
+                    arg_raw = g_ptr_array_index(fcall->args, pi);
+                    arg_val = pod_interpolate_string(arg_raw,
+                                                     result_scope);
+                    g_hash_table_insert(child_scope,
+                                        g_strdup(param_name),
+                                        g_variant_ref_sink(
+                                            g_variant_new_string(arg_val)));
+                    g_free(arg_val);
+                }
+
+                /* Bind named arguments (kwargs) */
+                if (fcall->kwargs != NULL)
+                {
+                    GHashTableIter kw_iter;
+                    gpointer       kw_key;
+                    gpointer       kw_val;
+
+                    g_hash_table_iter_init(&kw_iter, fcall->kwargs);
+                    while (g_hash_table_iter_next(&kw_iter,
+                                                   &kw_key, &kw_val))
+                    {
+                        gchar *kw_interp;
+
+                        kw_interp = pod_interpolate_string(
+                            (const gchar *)kw_val, result_scope);
+                        g_hash_table_insert(
+                            child_scope,
+                            g_strdup((const gchar *)kw_key),
+                            g_variant_ref_sink(
+                                g_variant_new_string(kw_interp)));
+                        g_free(kw_interp);
+                    }
+                }
+
+                /* Execute the function body */
+                call_r = dispatch_statements(self, fdecl->body_stmts,
+                                             event_name, event_data,
+                                             firing_source, child_scope);
+
+                /* Extract return value if the function returned one */
+                if (call_r == POD_DISPATCH_RETURN)
+                {
+                    GVariant *ret_val;
+
+                    ret_val = g_hash_table_lookup(child_scope,
+                                                  "__return_value");
+                    if (ret_val != NULL)
+                    {
+                        g_hash_table_insert(
+                            result_scope,
+                            g_strdup("__return_value"),
+                            g_variant_ref(ret_val));
+                    }
+                    /* RETURN inside a function does not propagate
+                     * beyond the call site — it just ends the
+                     * function. */
+                }
+                else if (call_r == POD_DISPATCH_ERROR)
+                {
+                    g_hash_table_unref(child_scope);
+                    return POD_DISPATCH_ERROR;
+                }
+
+                g_hash_table_unref(child_scope);
+            }
+            break;
+
+        case POD_DSL_STMT_RETURN:
+            {
+                PodDslReturnStmt *ret = stmt->return_stmt;
+
+                if (ret->value != NULL)
+                {
+                    gchar *evaluated;
+
+                    evaluated = pod_interpolate_string(ret->value,
+                                                       result_scope);
+                    g_hash_table_insert(
+                        result_scope,
+                        g_strdup("__return_value"),
+                        g_variant_ref_sink(
+                            g_variant_new_string(evaluated)));
+                    g_free(evaluated);
+                }
+                return POD_DISPATCH_RETURN;
+            }
         }
     }
 
-    return TRUE;
+    return POD_DISPATCH_OK;
 }
 
 /**
@@ -3057,6 +3313,21 @@ pod_engine_dispose(GObject *object)
                 pod_dsl_try_block_free(stmt->try_block);
                 g_free(stmt);
             }
+            else if (stmt->kind == POD_DSL_STMT_FUNC_DECL)
+            {
+                pod_dsl_func_decl_free(stmt->func_decl);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_FUNC_CALL)
+            {
+                pod_dsl_func_call_free(stmt->func_call);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_RETURN)
+            {
+                pod_dsl_return_stmt_free(stmt->return_stmt);
+                g_free(stmt);
+            }
             else
             {
                 g_free(stmt);
@@ -3067,6 +3338,7 @@ pod_engine_dispose(GObject *object)
     }
     g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
     g_clear_pointer(&self->var_decls, g_ptr_array_unref);
+    g_clear_pointer(&self->func_decls, g_hash_table_unref);
     g_clear_pointer(&self->persistent_scope, g_hash_table_unref);
     g_clear_pointer(&self->circuit_breakers, g_hash_table_unref);
 
@@ -3307,6 +3579,7 @@ pod_engine_init(PodEngine *self)
     self->recovery_timers     = g_hash_table_new(g_direct_hash,
                                                   g_direct_equal);
     self->tracer              = NULL;
+    self->func_decls          = NULL;
 }
 
 /* --- Public API --- */
@@ -3492,16 +3765,17 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                         pod_binding_set_result_name(binding,
                                                     dsl_b->result_name);
 
-                    /* Propagate guard condition (deep copy) */
-                    if (dsl_b->guard != NULL)
+                    /* Propagate guard condition (deep copy of leaf) */
+                    if (dsl_b->guard != NULL &&
+                        dsl_b->guard->kind == POD_DSL_COND_LEAF)
                     {
                         PodDslCondition *guard_copy;
 
                         guard_copy = g_new0(PodDslCondition, 1);
-                        guard_copy->result_name   = g_strdup(dsl_b->guard->result_name);
-                        guard_copy->property_name = g_strdup(dsl_b->guard->property_name);
-                        guard_copy->op            = dsl_b->guard->op;
-                        guard_copy->value         = g_strdup(dsl_b->guard->value);
+                        guard_copy->result_name   = g_strdup(dsl_b->guard->leaf->result_name);
+                        guard_copy->property_name = g_strdup(dsl_b->guard->leaf->property_name);
+                        guard_copy->op            = dsl_b->guard->leaf->op;
+                        guard_copy->value         = g_strdup(dsl_b->guard->leaf->value);
                         pod_binding_set_guard(binding, guard_copy);
                     }
 
@@ -3909,16 +4183,17 @@ pod_engine_parse_dsl(PodEngine   *self,
         if (dsl_binding->result_name != NULL)
             pod_binding_set_result_name(binding, dsl_binding->result_name);
 
-        /* Propagate guard condition (deep copy) */
-        if (dsl_binding->guard != NULL)
+        /* Propagate guard condition (deep copy of leaf) */
+        if (dsl_binding->guard != NULL &&
+            dsl_binding->guard->kind == POD_DSL_COND_LEAF)
         {
             PodDslCondition *guard_copy;
 
             guard_copy = g_new0(PodDslCondition, 1);
-            guard_copy->result_name   = g_strdup(dsl_binding->guard->result_name);
-            guard_copy->property_name = g_strdup(dsl_binding->guard->property_name);
-            guard_copy->op            = dsl_binding->guard->op;
-            guard_copy->value         = g_strdup(dsl_binding->guard->value);
+            guard_copy->result_name   = g_strdup(dsl_binding->guard->leaf->result_name);
+            guard_copy->property_name = g_strdup(dsl_binding->guard->leaf->property_name);
+            guard_copy->op            = dsl_binding->guard->leaf->op;
+            guard_copy->value         = g_strdup(dsl_binding->guard->leaf->value);
             pod_binding_set_guard(binding, guard_copy);
         }
 
@@ -4343,7 +4618,12 @@ pod_engine_parse_dsl(PodEngine   *self,
                 stmt->kind == POD_DSL_STMT_WAIT ||
                 stmt->kind == POD_DSL_STMT_INCLUDE ||
                 stmt->kind == POD_DSL_STMT_TRY ||
-                stmt->kind == POD_DSL_STMT_CONFIG)
+                stmt->kind == POD_DSL_STMT_CONFIG ||
+                stmt->kind == POD_DSL_STMT_BREAK ||
+                stmt->kind == POD_DSL_STMT_CONTINUE ||
+                stmt->kind == POD_DSL_STMT_FUNC_DECL ||
+                stmt->kind == POD_DSL_STMT_FUNC_CALL ||
+                stmt->kind == POD_DSL_STMT_RETURN)
             {
                 needs_stmt_dispatch = TRUE;
                 break;
@@ -4381,6 +4661,18 @@ pod_engine_parse_dsl(PodEngine   *self,
             g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
             self->dsl_bindings_owned = program->bindings;
             program->bindings = NULL;
+
+            /* Steal func_decls so they're available at runtime.
+             * The hash table maps name -> PodDslFuncDecl*; the
+             * PodDslFuncDecl pointers are shared with func_decl
+             * statements in program_stmts, so we don't set a
+             * value_destroy_func. */
+            g_clear_pointer(&self->func_decls, g_hash_table_unref);
+            if (program->func_decls != NULL)
+            {
+                self->func_decls = program->func_decls;
+                program->func_decls = NULL;
+            }
         }
     }
 
@@ -4819,6 +5111,12 @@ pod_engine_reload_config(PodEngine  *self,
                     pod_dsl_include_stmt_free(stmt->include_stmt);
                 else if (stmt->kind == POD_DSL_STMT_TRY)
                     pod_dsl_try_block_free(stmt->try_block);
+                else if (stmt->kind == POD_DSL_STMT_FUNC_DECL)
+                    pod_dsl_func_decl_free(stmt->func_decl);
+                else if (stmt->kind == POD_DSL_STMT_FUNC_CALL)
+                    pod_dsl_func_call_free(stmt->func_call);
+                else if (stmt->kind == POD_DSL_STMT_RETURN)
+                    pod_dsl_return_stmt_free(stmt->return_stmt);
                 g_free(stmt);
             }
             g_ptr_array_unref(self->program_stmts);
@@ -4826,6 +5124,7 @@ pod_engine_reload_config(PodEngine  *self,
         }
         g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
         g_clear_pointer(&self->var_decls, g_ptr_array_unref);
+        g_clear_pointer(&self->func_decls, g_hash_table_unref);
         g_hash_table_remove_all(self->circuit_breakers);
 
         /* 4. Re-parse DSL and create new pods */

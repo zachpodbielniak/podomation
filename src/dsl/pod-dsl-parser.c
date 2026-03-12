@@ -174,6 +174,7 @@ parser_expect(PodDslParser  *self,
 static GPtrArray *parse_arg_list(PodDslParser *self, GHashTable **out_kwargs,
                                 GError **error);
 static PodDslCondition *parse_condition(PodDslParser *self, GError **error);
+static PodDslCondNode *parse_cond_expr(PodDslParser *self, GError **error);
 
 /* --- Path accumulation --- */
 
@@ -881,7 +882,7 @@ parse_binding_body(PodDslParser  *self,
             tok = pod_dsl_lexer_next_token(self->lexer);
             pod_token_free(tok);
 
-            binding->guard = parse_condition(self, error);
+            binding->guard = parse_cond_expr(self, error);
             if (!binding->guard)
                 goto fail;
         }
@@ -1391,6 +1392,198 @@ parse_block_statements(PodDslParser  *self,
     return stmts;
 }
 
+/* --- Parse: compound conditions --- */
+
+/*
+ * Wrap a leaf PodDslCondition in a PodDslCondNode.
+ */
+static PodDslCondNode *
+wrap_leaf_condition(PodDslCondition *cond)
+{
+    PodDslCondNode *node;
+
+    node = g_new0(PodDslCondNode, 1);
+    node->kind = POD_DSL_COND_LEAF;
+    node->leaf = cond;
+    return node;
+}
+
+/*
+ * parse_cond_primary:
+ * Parses a primary condition: either a parenthesized expression or a leaf.
+ *   primary := "(" cond_expr ")" | leaf_condition
+ */
+static PodDslCondNode *
+parse_cond_primary(PodDslParser  *self,
+                   GError       **error)
+{
+    PodToken *peek;
+
+    peek = pod_dsl_lexer_peek_token(self->lexer);
+
+    /* Parenthesized sub-expression */
+    if (peek && peek->type == POD_TOKEN_LPAREN)
+    {
+        PodToken *tok;
+        PodDslCondNode *inner;
+
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        pod_token_free(tok);
+
+        inner = parse_cond_expr(self, error);
+        if (!inner)
+            return NULL;
+
+        tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+        if (!tok)
+        {
+            pod_dsl_cond_node_free(inner);
+            return NULL;
+        }
+        pod_token_free(tok);
+
+        return inner;
+    }
+
+    /* Leaf condition: identifier [->] identifier op value */
+    {
+        PodDslCondition *leaf = parse_condition(self, error);
+        if (!leaf)
+            return NULL;
+        return wrap_leaf_condition(leaf);
+    }
+}
+
+/*
+ * parse_cond_unary:
+ * Parses a unary condition: optional NOT prefix.
+ *   unary := "!" unary | primary
+ */
+static PodDslCondNode *
+parse_cond_unary(PodDslParser  *self,
+                 GError       **error)
+{
+    PodToken *peek;
+
+    peek = pod_dsl_lexer_peek_token(self->lexer);
+    if (peek && peek->type == POD_TOKEN_OP_NOT)
+    {
+        PodToken *tok;
+        PodDslCondNode *child;
+        PodDslCondNode *node;
+
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        pod_token_free(tok);
+
+        child = parse_cond_unary(self, error);
+        if (!child)
+            return NULL;
+
+        node = g_new0(PodDslCondNode, 1);
+        node->kind = POD_DSL_COND_NOT;
+        node->child = child;
+        return node;
+    }
+
+    return parse_cond_primary(self, error);
+}
+
+/*
+ * parse_cond_and:
+ * Parses AND-chained conditions (left-associative).
+ *   and := unary ("&&" unary)*
+ */
+static PodDslCondNode *
+parse_cond_and(PodDslParser  *self,
+               GError       **error)
+{
+    PodDslCondNode *left;
+    PodToken       *peek;
+
+    left = parse_cond_unary(self, error);
+    if (!left)
+        return NULL;
+
+    for (;;)
+    {
+        peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (!peek || peek->type != POD_TOKEN_OP_AND)
+            break;
+
+        {
+            PodToken       *tok;
+            PodDslCondNode *right;
+            PodDslCondNode *node;
+
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(tok);
+
+            right = parse_cond_unary(self, error);
+            if (!right)
+            {
+                pod_dsl_cond_node_free(left);
+                return NULL;
+            }
+
+            node = g_new0(PodDslCondNode, 1);
+            node->kind = POD_DSL_COND_AND;
+            node->binary.left = left;
+            node->binary.right = right;
+            left = node;
+        }
+    }
+
+    return left;
+}
+
+/*
+ * parse_cond_expr:
+ * Parses OR-chained conditions (left-associative, lowest precedence).
+ *   expr := and ("||" and)*
+ */
+static PodDslCondNode *
+parse_cond_expr(PodDslParser  *self,
+                GError       **error)
+{
+    PodDslCondNode *left;
+    PodToken       *peek;
+
+    left = parse_cond_and(self, error);
+    if (!left)
+        return NULL;
+
+    for (;;)
+    {
+        peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (!peek || peek->type != POD_TOKEN_OP_OR)
+            break;
+
+        {
+            PodToken       *tok;
+            PodDslCondNode *right;
+            PodDslCondNode *node;
+
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(tok);
+
+            right = parse_cond_and(self, error);
+            if (!right)
+            {
+                pod_dsl_cond_node_free(left);
+                return NULL;
+            }
+
+            node = g_new0(PodDslCondNode, 1);
+            node->kind = POD_DSL_COND_OR;
+            node->binary.left = left;
+            node->binary.right = right;
+            left = node;
+        }
+    }
+
+    return left;
+}
+
 /* --- Parse: conditional --- */
 
 /*
@@ -1420,7 +1613,7 @@ parse_conditional(PodDslParser  *self,
     pod_token_free(tok);
 
     /* Parse condition */
-    cond_block->condition = parse_condition(self, error);
+    cond_block->condition = parse_cond_expr(self, error);
     if (!cond_block->condition)
     {
         pod_dsl_conditional_free(cond_block);
@@ -1470,7 +1663,7 @@ parse_conditional(PodDslParser  *self,
             elif_br = g_new0(PodDslElifBranch, 1);
 
             /* Parse elif condition */
-            elif_br->condition = parse_condition(self, error);
+            elif_br->condition = parse_cond_expr(self, error);
             if (!elif_br->condition)
             {
                 pod_dsl_elif_branch_free(elif_br);
@@ -2615,23 +2808,294 @@ parse_single_statement(PodDslParser  *self,
         return stmt;
     }
 
-    if (peek->type == POD_TOKEN_IDENTIFIER)
+    if (peek->type == POD_TOKEN_KEYWORD_BREAK)
     {
-        PodToken      *name_tok;
-        PodDslBinding *binding;
+        PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
+        pod_token_free(tok);
 
-        name_tok = pod_dsl_lexer_next_token(self->lexer);
-        binding = parse_binding(self, name_tok, error);
-        pod_token_free(name_tok);
-
-        if (!binding)
+        tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+        if (!tok)
         {
             g_free(stmt);
             return NULL;
         }
-        stmt->kind = POD_DSL_STMT_BINDING;
-        stmt->binding = binding;
+        pod_token_free(tok);
+
+        stmt->kind = POD_DSL_STMT_BREAK;
         return stmt;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_CONTINUE)
+    {
+        PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
+        pod_token_free(tok);
+
+        tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+        if (!tok)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        pod_token_free(tok);
+
+        stmt->kind = POD_DSL_STMT_CONTINUE;
+        return stmt;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_RETURN)
+    {
+        PodToken *tok = pod_dsl_lexer_next_token(self->lexer);
+        PodDslReturnStmt *ret_stmt;
+        PodToken *next_peek;
+
+        pod_token_free(tok);
+
+        ret_stmt = g_new0(PodDslReturnStmt, 1);
+
+        /* Optional return value */
+        next_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (next_peek && next_peek->type == POD_TOKEN_STRING)
+        {
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            ret_stmt->value = g_strdup(tok->value);
+            pod_token_free(tok);
+        }
+
+        tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+        if (!tok)
+        {
+            pod_dsl_return_stmt_free(ret_stmt);
+            g_free(stmt);
+            return NULL;
+        }
+        pod_token_free(tok);
+
+        stmt->kind = POD_DSL_STMT_RETURN;
+        stmt->return_stmt = ret_stmt;
+        return stmt;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_FN)
+    {
+        PodDslFuncDecl *fn_decl;
+        PodToken *tok;
+        PodToken *name_tok;
+
+        /* Consume "fn" */
+        tok = pod_dsl_lexer_next_token(self->lexer);
+        pod_token_free(tok);
+
+        fn_decl = g_new0(PodDslFuncDecl, 1);
+
+        /* Function name */
+        name_tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+        if (!name_tok)
+        {
+            pod_dsl_func_decl_free(fn_decl);
+            g_free(stmt);
+            return NULL;
+        }
+        fn_decl->name = g_strdup(name_tok->value);
+        pod_token_free(name_tok);
+
+        /* Parameter list */
+        tok = parser_expect(self, POD_TOKEN_LPAREN, error);
+        if (!tok)
+        {
+            pod_dsl_func_decl_free(fn_decl);
+            g_free(stmt);
+            return NULL;
+        }
+        pod_token_free(tok);
+
+        fn_decl->params = g_ptr_array_new_with_free_func(g_free);
+
+        {
+            PodToken *param_peek = pod_dsl_lexer_peek_token(self->lexer);
+            if (param_peek && param_peek->type != POD_TOKEN_RPAREN)
+            {
+                for (;;)
+                {
+                    PodToken *param_tok;
+
+                    param_tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
+                    if (!param_tok)
+                    {
+                        pod_dsl_func_decl_free(fn_decl);
+                        g_free(stmt);
+                        return NULL;
+                    }
+                    g_ptr_array_add(fn_decl->params, g_strdup(param_tok->value));
+                    pod_token_free(param_tok);
+
+                    param_peek = pod_dsl_lexer_peek_token(self->lexer);
+                    if (!param_peek || param_peek->type != POD_TOKEN_COMMA)
+                        break;
+
+                    tok = pod_dsl_lexer_next_token(self->lexer);
+                    pod_token_free(tok);
+                }
+            }
+        }
+
+        tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+        if (!tok)
+        {
+            pod_dsl_func_decl_free(fn_decl);
+            g_free(stmt);
+            return NULL;
+        }
+        pod_token_free(tok);
+
+        /* Function body */
+        tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+        if (!tok)
+        {
+            pod_dsl_func_decl_free(fn_decl);
+            g_free(stmt);
+            return NULL;
+        }
+        pod_token_free(tok);
+
+        fn_decl->body_stmts = parse_block_statements(self, error);
+        if (!fn_decl->body_stmts)
+        {
+            pod_dsl_func_decl_free(fn_decl);
+            g_free(stmt);
+            return NULL;
+        }
+
+        tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+        if (!tok)
+        {
+            pod_dsl_func_decl_free(fn_decl);
+            g_free(stmt);
+            return NULL;
+        }
+        pod_token_free(tok);
+
+        stmt->kind = POD_DSL_STMT_FUNC_DECL;
+        stmt->func_decl = fn_decl;
+        return stmt;
+    }
+
+    if (peek->type == POD_TOKEN_IDENTIFIER)
+    {
+        PodToken *name_tok;
+        PodToken *next_peek;
+
+        name_tok = pod_dsl_lexer_next_token(self->lexer);
+
+        /* Check if this is a function call: identifier followed by '(' */
+        next_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (next_peek && next_peek->type == POD_TOKEN_LPAREN)
+        {
+            PodDslFuncCall *fc;
+            PodToken *tok;
+
+            fc = g_new0(PodDslFuncCall, 1);
+            fc->name = g_strdup(name_tok->value);
+            pod_token_free(name_tok);
+
+            /* Consume '(' */
+            tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(tok);
+
+            fc->args = g_ptr_array_new_with_free_func(g_free);
+
+            /* Parse arguments (strings, numbers, identifiers) */
+            {
+                PodToken *arg_peek = pod_dsl_lexer_peek_token(self->lexer);
+                if (arg_peek && arg_peek->type != POD_TOKEN_RPAREN)
+                {
+                    for (;;)
+                    {
+                        PodToken *arg_tok;
+                        PodToken *colon_peek;
+
+                        arg_tok = pod_dsl_lexer_next_token(self->lexer);
+
+                        /* Check for kwargs: name: value */
+                        colon_peek = pod_dsl_lexer_peek_token(self->lexer);
+                        if (colon_peek && colon_peek->type == POD_TOKEN_COLON &&
+                            arg_tok->type == POD_TOKEN_IDENTIFIER)
+                        {
+                            PodToken *val_tok;
+                            gchar *key;
+
+                            /* Consume ':' */
+                            tok = pod_dsl_lexer_next_token(self->lexer);
+                            pod_token_free(tok);
+
+                            key = g_strdup(arg_tok->value);
+                            pod_token_free(arg_tok);
+
+                            val_tok = pod_dsl_lexer_next_token(self->lexer);
+                            if (fc->kwargs == NULL)
+                            {
+                                fc->kwargs = g_hash_table_new_full(
+                                    g_str_hash, g_str_equal, g_free, g_free);
+                            }
+                            g_hash_table_insert(fc->kwargs, key,
+                                                g_strdup(val_tok->value));
+                            pod_token_free(val_tok);
+                        }
+                        else
+                        {
+                            g_ptr_array_add(fc->args,
+                                            g_strdup(arg_tok->value));
+                            pod_token_free(arg_tok);
+                        }
+
+                        arg_peek = pod_dsl_lexer_peek_token(self->lexer);
+                        if (!arg_peek || arg_peek->type != POD_TOKEN_COMMA)
+                            break;
+
+                        tok = pod_dsl_lexer_next_token(self->lexer);
+                        pod_token_free(tok);
+                    }
+                }
+            }
+
+            tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+            if (!tok)
+            {
+                pod_dsl_func_call_free(fc);
+                g_free(stmt);
+                return NULL;
+            }
+            pod_token_free(tok);
+
+            tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+            if (!tok)
+            {
+                pod_dsl_func_call_free(fc);
+                g_free(stmt);
+                return NULL;
+            }
+            pod_token_free(tok);
+
+            stmt->kind = POD_DSL_STMT_FUNC_CALL;
+            stmt->func_call = fc;
+            return stmt;
+        }
+
+        /* Not a function call — parse as binding */
+        {
+            PodDslBinding *binding;
+
+            binding = parse_binding(self, name_tok, error);
+            pod_token_free(name_tok);
+
+            if (!binding)
+            {
+                g_free(stmt);
+                return NULL;
+            }
+            stmt->kind = POD_DSL_STMT_BINDING;
+            stmt->binding = binding;
+            return stmt;
+        }
     }
 
     /* Unexpected token */
@@ -2640,7 +3104,8 @@ parse_single_statement(PodDslParser  *self,
         parser_error(error, tok,
                      "expected 'if', 'var', 'global', 'res', 'retry', "
                      "'parallel', 'foreach', 'switch', 'wait', 'include', "
-                     "'try', '{', or binding statement, got %s",
+                     "'try', 'break', 'continue', 'fn', 'return', "
+                     "'{', or binding statement, got %s",
                      token_type_name(tok->type));
         pod_token_free(tok);
         g_free(stmt);
@@ -3168,7 +3633,7 @@ pod_dsl_binding_free(PodDslBinding *binding)
     g_free(binding->result_name);
     g_free(binding->cb_reset_interval);
 
-    pod_dsl_condition_free(binding->guard);
+    pod_dsl_cond_node_free(binding->guard);
 
     if (binding->args)
         g_ptr_array_unref(binding->args);
@@ -3271,6 +3736,21 @@ pod_dsl_program_free(PodDslProgram *program)
                  * owned by program->config_stmts. Just free the shell. */
                 g_free(stmt);
             }
+            else if (stmt->kind == POD_DSL_STMT_FUNC_DECL)
+            {
+                pod_dsl_func_decl_free(stmt->func_decl);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_FUNC_CALL)
+            {
+                pod_dsl_func_call_free(stmt->func_call);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_RETURN)
+            {
+                pod_dsl_return_stmt_free(stmt->return_stmt);
+                g_free(stmt);
+            }
             else
             {
                 /*
@@ -3296,6 +3776,9 @@ pod_dsl_program_free(PodDslProgram *program)
     if (program->config_stmts)
         g_ptr_array_unref(program->config_stmts);
 
+    if (program->func_decls)
+        g_hash_table_unref(program->func_decls);
+
     g_free(program);
 }
 
@@ -3317,6 +3800,30 @@ pod_dsl_condition_free(PodDslCondition *cond)
     g_free(cond);
 }
 
+void
+pod_dsl_cond_node_free(PodDslCondNode *node)
+{
+    if (node == NULL)
+        return;
+
+    switch (node->kind)
+    {
+    case POD_DSL_COND_LEAF:
+        pod_dsl_condition_free(node->leaf);
+        break;
+    case POD_DSL_COND_AND:
+    case POD_DSL_COND_OR:
+        pod_dsl_cond_node_free(node->binary.left);
+        pod_dsl_cond_node_free(node->binary.right);
+        break;
+    case POD_DSL_COND_NOT:
+        pod_dsl_cond_node_free(node->child);
+        break;
+    }
+
+    g_free(node);
+}
+
 /**
  * pod_dsl_conditional_free:
  * @cond: (nullable): a #PodDslConditional
@@ -3329,7 +3836,7 @@ pod_dsl_elif_branch_free(PodDslElifBranch *branch)
     if (branch == NULL)
         return;
 
-    pod_dsl_condition_free(branch->condition);
+    pod_dsl_cond_node_free(branch->condition);
 
     if (branch->stmts)
         g_ptr_array_unref(branch->stmts);
@@ -3343,7 +3850,7 @@ pod_dsl_conditional_free(PodDslConditional *cond)
     if (cond == NULL)
         return;
 
-    pod_dsl_condition_free(cond->condition);
+    pod_dsl_cond_node_free(cond->condition);
 
     if (cond->then_stmts)
         g_ptr_array_unref(cond->then_stmts);
@@ -3408,6 +3915,19 @@ pod_dsl_statement_free(PodDslStatement *stmt)
     case POD_DSL_STMT_SEQUENTIAL:
         pod_dsl_sequential_block_free(stmt->sequential_block);
         break;
+    case POD_DSL_STMT_FUNC_DECL:
+        pod_dsl_func_decl_free(stmt->func_decl);
+        break;
+    case POD_DSL_STMT_FUNC_CALL:
+        pod_dsl_func_call_free(stmt->func_call);
+        break;
+    case POD_DSL_STMT_RETURN:
+        pod_dsl_return_stmt_free(stmt->return_stmt);
+        break;
+    case POD_DSL_STMT_BREAK:
+    case POD_DSL_STMT_CONTINUE:
+        /* No additional data to free */
+        break;
     }
 
     g_free(stmt);
@@ -3429,6 +3949,41 @@ pod_dsl_sequential_block_free(PodDslSequentialBlock *block)
         g_ptr_array_unref(block->body_stmts);
 
     g_free(block);
+}
+
+void
+pod_dsl_func_decl_free(PodDslFuncDecl *decl)
+{
+    if (decl == NULL)
+        return;
+    g_free(decl->name);
+    if (decl->params)
+        g_ptr_array_unref(decl->params);
+    if (decl->body_stmts)
+        g_ptr_array_unref(decl->body_stmts);
+    g_free(decl);
+}
+
+void
+pod_dsl_func_call_free(PodDslFuncCall *call)
+{
+    if (call == NULL)
+        return;
+    g_free(call->name);
+    if (call->args)
+        g_ptr_array_unref(call->args);
+    if (call->kwargs)
+        g_hash_table_unref(call->kwargs);
+    g_free(call);
+}
+
+void
+pod_dsl_return_stmt_free(PodDslReturnStmt *stmt)
+{
+    if (stmt == NULL)
+        return;
+    g_free(stmt->value);
+    g_free(stmt);
 }
 
 /**

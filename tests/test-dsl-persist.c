@@ -102,10 +102,10 @@ test_persist_with_where_clause(void)
     g_assert_true(binding->is_persistent);
 
     g_assert_nonnull(binding->guard);
-    g_assert_cmpstr(binding->guard->result_name, ==, "event");
-    g_assert_cmpstr(binding->guard->property_name, ==, "a");
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_EQ);
-    g_assert_cmpstr(binding->guard->value, ==, "b");
+    g_assert_cmpstr(binding->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->leaf->property_name, ==, "a");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_EQ);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "b");
 
     pod_dsl_program_free(program);
     g_object_unref(parser);

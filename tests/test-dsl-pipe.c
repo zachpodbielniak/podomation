@@ -166,10 +166,10 @@ test_pipe_with_where_clause(void)
 
     /* Guard is present */
     g_assert_nonnull(binding->guard);
-    g_assert_cmpstr(binding->guard->result_name, ==, "event");
-    g_assert_cmpstr(binding->guard->property_name, ==, "source");
-    g_assert_cmpint(binding->guard->op, ==, POD_DSL_CMP_EQ);
-    g_assert_cmpstr(binding->guard->value, ==, "github");
+    g_assert_cmpstr(binding->guard->leaf->result_name, ==, "event");
+    g_assert_cmpstr(binding->guard->leaf->property_name, ==, "source");
+    g_assert_cmpint(binding->guard->leaf->op, ==, POD_DSL_CMP_EQ);
+    g_assert_cmpstr(binding->guard->leaf->value, ==, "github");
 
     /* Pipe stages present */
     g_assert_nonnull(binding->pipe_stages);
