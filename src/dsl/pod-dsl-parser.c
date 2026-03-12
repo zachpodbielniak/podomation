@@ -2991,6 +2991,16 @@ parse_single_statement(PodDslParser  *self,
         }
         pod_token_free(tok);
 
+        /* Optional trailing semicolon (fn name() { ... };) */
+        {
+            PodToken *semi_peek = pod_dsl_lexer_peek_token(self->lexer);
+            if (semi_peek && semi_peek->type == POD_TOKEN_SEMICOLON)
+            {
+                tok = pod_dsl_lexer_next_token(self->lexer);
+                pod_token_free(tok);
+            }
+        }
+
         stmt->kind = POD_DSL_STMT_FUNC_DECL;
         stmt->func_decl = fn_decl;
         return stmt;
