@@ -3359,15 +3359,56 @@ parse_statement(PodDslParser   *self,
         return TRUE;
     }
 
+    if (peek->type == POD_TOKEN_KEYWORD_FN)
+    {
+        PodDslStatement *stmt;
+
+        stmt = parse_single_statement(self, error);
+        if (!stmt)
+            return FALSE;
+
+        /* Also register in func_decls for engine access */
+        if (stmt->func_decl != NULL)
+        {
+            if (program->func_decls == NULL)
+            {
+                program->func_decls = g_hash_table_new_full(
+                    g_str_hash, g_str_equal, g_free, NULL);
+            }
+            g_hash_table_insert(program->func_decls,
+                                g_strdup(stmt->func_decl->name),
+                                stmt->func_decl);
+        }
+
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
     if (peek->type == POD_TOKEN_IDENTIFIER)
     {
         PodToken        *name_tok;
+        PodToken        *next_peek;
         PodToken        *arrow_tok;
         PodToken        *method_peek;
         PodDslStatement *stmt;
 
         /* Consume the identifier */
         name_tok = pod_dsl_lexer_next_token(self->lexer);
+
+        /* Check for function call: identifier followed by '(' */
+        next_peek = pod_dsl_lexer_peek_token(self->lexer);
+        if (next_peek && next_peek->type == POD_TOKEN_LPAREN)
+        {
+            /* Push back and delegate to parse_single_statement */
+            pod_dsl_lexer_push_back(self->lexer, name_tok);
+
+            stmt = parse_single_statement(self, error);
+            if (!stmt)
+                return FALSE;
+
+            g_ptr_array_add(program->statements, stmt);
+            return TRUE;
+        }
 
         /* Consume -> */
         arrow_tok = parser_expect(self, POD_TOKEN_ARROW, error);
@@ -3450,7 +3491,7 @@ parse_statement(PodDslParser   *self,
         parser_error(error, tok,
                      "expected 'pod', 'var', 'global', 'res', 'if', "
                      "'retry', 'parallel', 'foreach', 'switch', 'wait', "
-                     "'include', 'try', or binding, got %s",
+                     "'include', 'try', 'fn', or binding, got %s",
                      token_type_name(tok->type));
         pod_token_free(tok);
         return FALSE;
