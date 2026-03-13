@@ -67,11 +67,7 @@ pod_network_module_ensure_session(PodNetworkModule *self)
 {
     if (self->session == NULL)
     {
-        /* max-conns-per-host is construct-only in libsoup3 */
-        self->session = g_object_new(
-            SOUP_TYPE_SESSION,
-            "max-conns-per-host", (int)self->max_redirects,
-            NULL);
+        self->session = soup_session_new();
         if (self->timeout_seconds > 0)
         {
             g_object_set(self->session,
@@ -82,6 +78,12 @@ pod_network_module_ensure_session(PodNetworkModule *self)
         {
             g_object_set(self->session,
                          "user-agent", self->default_user_agent,
+                         NULL);
+        }
+        if (self->max_redirects > 0)
+        {
+            g_object_set(self->session,
+                         "max-conns-per-host", self->max_redirects,
                          NULL);
         }
     }
@@ -437,8 +439,8 @@ execute_http_request(PodNetworkModule  *self,
         return FALSE;
     }
 
-    g_debug("Network: %s %s -> %u",
-            method, url, soup_message_get_status(msg));
+    g_message("Network: %s %s -> %u",
+              method, url, soup_message_get_status(msg));
 
     if (result != NULL)
         *result = build_http_response(msg, response_body);
