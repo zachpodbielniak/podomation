@@ -854,8 +854,15 @@ fail:
 
 /*
  * parse_binding_body:
- *   Parses a binding starting from the event_name token, AFTER the pod_name
- *   and ARROW have already been consumed. The pod_name is passed as a string.
+ *   Parses a binding OR a direct handler call, AFTER the first IDENT
+ *   (pod_name/module_name) and ARROW have already been consumed.
+ *
+ *   Direct call:  module->handler(args);
+ *   Binding:      pod->event [where G] => module->handler(args);
+ *
+ *   Disambiguation: after consuming IDENT '(' args ')', if the next
+ *   token is ';' it is a direct call; otherwise it is a binding with
+ *   a parameterised event name.
  */
 static PodDslBinding *
 parse_binding_body(PodDslParser  *self,
@@ -866,12 +873,217 @@ parse_binding_body(PodDslParser  *self,
     PodDslBinding  *binding;
 
     binding = g_new0(PodDslBinding, 1);
-    binding->pod_name = g_strdup(pod_name);
 
-    /* event_name (IDENTIFIER possibly followed by DASH + path) */
-    binding->event_name = parse_event_name(self, error);
-    if (!binding->event_name)
-        goto fail;
+    /* ---------------------------------------------------------------
+     * Disambiguate: direct handler call vs event-driven binding.
+     *
+     * Direct call:  module->handler(args);         [pod_name is NULL]
+     * Binding:      pod->event [where G] => module->handler(args);
+     *
+     * Both forms arrive here with "IDENT ->" already consumed.
+     * When the next IDENT is followed by '(' we consume the arg
+     * list and check what follows ')':  ';' means direct call,
+     * anything else means binding with parameterised event name.
+     * --------------------------------------------------------------- */
+    {
+        PodToken *dpeek = pod_dsl_lexer_peek_token(self->lexer);
+
+        /* Regex (/pattern/) or leading glob (* ?) → definitely binding */
+        if (dpeek && (dpeek->type == POD_TOKEN_SLASH ||
+                      dpeek->type == POD_TOKEN_STAR  ||
+                      dpeek->type == POD_TOKEN_QUESTION))
+        {
+            binding->pod_name = g_strdup(pod_name);
+            binding->event_name = parse_event_name(self, error);
+            if (!binding->event_name)
+                goto fail;
+        }
+        else if (dpeek && dpeek->type == POD_TOKEN_IDENTIFIER)
+        {
+            PodToken *ident_tok;
+            PodToken *after_ident;
+
+            ident_tok = pod_dsl_lexer_next_token(self->lexer);
+            after_ident = pod_dsl_lexer_peek_token(self->lexer);
+
+            if (after_ident &&
+                (after_ident->type == POD_TOKEN_STAR ||
+                 after_ident->type == POD_TOKEN_QUESTION ||
+                 after_ident->type == POD_TOKEN_IDENTIFIER))
+            {
+                /* Glob tokens follow → definitely a binding */
+                GString  *ename;
+                PodToken *gp;
+
+                ename = g_string_new(ident_tok->value);
+                pod_token_free(ident_tok);
+
+                while ((gp = pod_dsl_lexer_peek_token(self->lexer))
+                       != NULL &&
+                       (gp->type == POD_TOKEN_STAR     ||
+                        gp->type == POD_TOKEN_QUESTION  ||
+                        gp->type == POD_TOKEN_IDENTIFIER))
+                {
+                    tok = pod_dsl_lexer_next_token(self->lexer);
+                    g_string_append(ename, tok->value);
+                    pod_token_free(tok);
+                }
+
+                /* Optional event params after glob */
+                gp = pod_dsl_lexer_peek_token(self->lexer);
+                if (gp && gp->type == POD_TOKEN_LPAREN)
+                {
+                    GPtrArray *ev_args;
+                    PodToken  *rparen;
+                    guint      k;
+
+                    pod_token_free(
+                        pod_dsl_lexer_next_token(self->lexer));
+
+                    ev_args = parse_arg_list(self, NULL, error);
+                    if (!ev_args)
+                    {
+                        g_string_free(ename, TRUE);
+                        goto fail;
+                    }
+
+                    rparen = parser_expect(self,
+                                           POD_TOKEN_RPAREN, error);
+                    if (!rparen)
+                    {
+                        g_ptr_array_unref(ev_args);
+                        g_string_free(ename, TRUE);
+                        goto fail;
+                    }
+                    pod_token_free(rparen);
+
+                    g_string_append_c(ename, '(');
+                    for (k = 0; k < ev_args->len; k++)
+                    {
+                        if (k > 0)
+                            g_string_append_c(ename, ',');
+                        g_string_append(ename,
+                            (const gchar *)g_ptr_array_index(
+                                ev_args, k));
+                    }
+                    g_string_append_c(ename, ')');
+                    g_ptr_array_unref(ev_args);
+                }
+
+                binding->pod_name = g_strdup(pod_name);
+                binding->event_name = g_string_free(ename, FALSE);
+            }
+            else if (after_ident &&
+                     after_ident->type == POD_TOKEN_LPAREN)
+            {
+                /* Ambiguous: handler(args) or event(params)? */
+                GPtrArray  *d_args;
+                GHashTable *d_kwargs = NULL;
+                PodToken   *post_paren;
+
+                /* Consume '(' */
+                pod_token_free(
+                    pod_dsl_lexer_next_token(self->lexer));
+
+                d_args = parse_arg_list(self, &d_kwargs, error);
+                if (!d_args)
+                {
+                    pod_token_free(ident_tok);
+                    goto fail;
+                }
+
+                tok = parser_expect(self, POD_TOKEN_RPAREN, error);
+                if (!tok)
+                {
+                    g_ptr_array_unref(d_args);
+                    if (d_kwargs)
+                        g_hash_table_unref(d_kwargs);
+                    pod_token_free(ident_tok);
+                    goto fail;
+                }
+                pod_token_free(tok);
+
+                post_paren =
+                    pod_dsl_lexer_peek_token(self->lexer);
+
+                if (post_paren &&
+                    post_paren->type == POD_TOKEN_SEMICOLON)
+                {
+                    /* ---- Direct handler call ---- */
+                    binding->pod_name     = NULL;
+                    binding->event_name   = NULL;
+                    binding->module_name  = g_strdup(pod_name);
+                    binding->handler_name =
+                        g_strdup(ident_tok->value);
+                    binding->args         = d_args;
+                    binding->kwargs       = d_kwargs;
+                    pod_token_free(ident_tok);
+
+                    /* Consume ';' */
+                    tok = pod_dsl_lexer_next_token(self->lexer);
+                    pod_token_free(tok);
+
+                    return binding;
+                }
+
+                /* Binding with parameterised event name.
+                 * kwargs are not allowed in event name params. */
+                if (d_kwargs != NULL &&
+                    g_hash_table_size(d_kwargs) > 0)
+                {
+                    g_set_error(error, POD_ERROR,
+                                POD_ERROR_DSL_SYNTAX,
+                                "keyword arguments not allowed "
+                                "in event name parameters");
+                    g_ptr_array_unref(d_args);
+                    g_hash_table_unref(d_kwargs);
+                    pod_token_free(ident_tok);
+                    goto fail;
+                }
+
+                {
+                    GString *ename;
+                    guint    k;
+
+                    ename = g_string_new(ident_tok->value);
+                    g_string_append_c(ename, '(');
+                    for (k = 0; k < d_args->len; k++)
+                    {
+                        if (k > 0)
+                            g_string_append_c(ename, ',');
+                        g_string_append(ename,
+                            (const gchar *)g_ptr_array_index(
+                                d_args, k));
+                    }
+                    g_string_append_c(ename, ')');
+
+                    binding->pod_name = g_strdup(pod_name);
+                    binding->event_name =
+                        g_string_free(ename, FALSE);
+                    pod_token_free(ident_tok);
+                    g_ptr_array_unref(d_args);
+                    if (d_kwargs)
+                        g_hash_table_unref(d_kwargs);
+                }
+            }
+            else
+            {
+                /* Plain event name — no glob, no params */
+                binding->pod_name = g_strdup(pod_name);
+                binding->event_name = g_strdup(ident_tok->value);
+                pod_token_free(ident_tok);
+            }
+        }
+        else
+        {
+            /* Unexpected token — delegate to parse_event_name for
+             * its error message */
+            binding->pod_name = g_strdup(pod_name);
+            binding->event_name = parse_event_name(self, error);
+            if (!binding->event_name)
+                goto fail;
+        }
+    }
 
     /* Optional: where clause (guard condition) */
     {

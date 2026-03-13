@@ -1464,6 +1464,100 @@ test_parser_config_not_binding(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: direct handler call (module->handler(args);)                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_direct_handler_call(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslBinding *binding;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    /* Direct call at the top level */
+    program = pod_dsl_parser_parse(parser,
+        "log->write_info(\"hello world\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->statements->len, ==, 1);
+
+    {
+        PodDslStatement *stmt;
+        stmt = g_ptr_array_index(program->statements, 0);
+        g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_BINDING);
+        binding = stmt->binding;
+    }
+
+    g_assert_null(binding->pod_name);
+    g_assert_null(binding->event_name);
+    g_assert_cmpstr(binding->module_name, ==, "log");
+    g_assert_cmpstr(binding->handler_name, ==, "write_info");
+    g_assert_cmpuint(binding->args->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(binding->args, 0), ==,
+                    "hello world");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: direct call coexists with regular binding                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_direct_call_with_binding(void)
+{
+    PodDslParser  *parser;
+    PodDslProgram *program;
+    PodDslBinding *b0;
+    PodDslBinding *b1;
+    GError        *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    /* Mix a regular binding with a direct call */
+    program = pod_dsl_parser_parse(parser,
+        "pod t = timer->new(\"5s\");\n"
+        "t->on_tick => log->write_info(\"tick\");\n"
+        "log->write_debug(\"started\");",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->pod_decls->len, ==, 1);
+
+    /* First binding: regular event binding */
+    b0 = g_ptr_array_index(program->bindings, 0);
+    g_assert_cmpstr(b0->pod_name, ==, "t");
+    g_assert_cmpstr(b0->event_name, ==, "on_tick");
+    g_assert_cmpstr(b0->module_name, ==, "log");
+    g_assert_cmpstr(b0->handler_name, ==, "write_info");
+
+    /* Second statement: direct call */
+    {
+        PodDslStatement *stmt;
+        g_assert_cmpuint(program->statements->len, ==, 2);
+        stmt = g_ptr_array_index(program->statements, 1);
+        g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_BINDING);
+        b1 = stmt->binding;
+    }
+
+    g_assert_null(b1->pod_name);
+    g_assert_cmpstr(b1->module_name, ==, "log");
+    g_assert_cmpstr(b1->handler_name, ==, "write_debug");
+    g_assert_cmpuint(b1->args->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(b1->args, 0), ==, "started");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1550,6 +1644,10 @@ main(int   argc,
                     test_parser_config_mixed_program);
     g_test_add_func("/dsl/parser/config-not-binding",
                     test_parser_config_not_binding);
+    g_test_add_func("/dsl/parser/direct-handler-call",
+                    test_parser_direct_handler_call);
+    g_test_add_func("/dsl/parser/direct-call-with-binding",
+                    test_parser_direct_call_with_binding);
 
     return g_test_run();
 }

@@ -1865,90 +1865,164 @@ dispatch_statements(PodEngine      *self,
         {
         case POD_DSL_STMT_BINDING:
             {
-                /*
-                 * Each DSL binding statement has a direct pointer
-                 * (rt_binding) to its unique runtime PodBinding, set
-                 * during engine initialisation.  This avoids the
-                 * ambiguity of name-based matching when multiple
-                 * bindings share the same event/module/handler triple
-                 * but have different args (e.g. bindings inside
-                 * conditional branches vs. the top-level binding).
-                 *
-                 * Only dispatch if this pod's source is the one that
-                 * actually fired the event.
-                 */
                 PodDslBinding *dsl_b = stmt->binding;
-                PodPod        *pod;
-                PodModule     *pod_source;
 
-                pod = g_hash_table_lookup(self->pods_by_name,
-                                          dsl_b->pod_name);
-                if (pod == NULL)
-                    continue;
-
-                /* Skip pods in FAILED state */
-                if (pod_pod_get_health(pod) == POD_POD_HEALTH_FAILED)
+                /* -------------------------------------------------------
+                 * Direct handler call: module->handler(args)
+                 *
+                 * When pod_name is NULL, this is a direct handler call
+                 * (no pod/event binding). Look up the module, interpolate
+                 * args, call the handler, and optionally store the result.
+                 * ------------------------------------------------------- */
+                if (dsl_b->pod_name == NULL)
                 {
-                    g_debug("pod-engine: skipping pod '%s' (FAILED state)",
-                            dsl_b->pod_name);
-                    continue;
-                }
+                    PodModule       *handler_mod;
+                    PodEventHandler *ev_handler;
+                    GVariant        *params = NULL;
+                    GVariant        *result = NULL;
+                    gboolean         ok;
 
-                /* Skip bindings for pods that don't own the firing source */
-                pod_source = pod_pod_get_source(pod);
-                if (pod_source == NULL ||
-                    pod_source != POD_MODULE(firing_source))
-                {
-                    continue;
-                }
-
-                if (dsl_b->rt_binding == NULL)
-                {
-                    g_warning("pod-engine: binding for pod '%s' "
-                              "has no resolved runtime binding",
-                              dsl_b->pod_name);
-                    continue;
-                }
-
-                {
-                    gint64   start_us;
-                    gint64   duration_us;
-                    gboolean ok;
-
-                    start_us = g_get_monotonic_time();
-                    ok = dispatch_binding(self,
-                                          POD_BINDING(dsl_b->rt_binding),
-                                          event_name,
-                                          dsl_b->pod_name,
-                                          event_data,
-                                          result_scope);
-                    duration_us = g_get_monotonic_time() - start_us;
-
-                    /* Emit handler signals and track pod health */
-                    if (ok)
+                    handler_mod = pod_module_manager_get_module(
+                        self->module_manager, dsl_b->module_name);
+                    if (handler_mod == NULL)
                     {
-                        g_signal_emit(self,
-                            engine_signals[SIGNAL_HANDLER_COMPLETED], 0,
-                            dsl_b->pod_name,
-                            dsl_b->handler_name,
-                            duration_us);
-                        pod_pod_record_success(pod);
+                        g_warning("pod-engine: direct call: module '%s' "
+                                  "not found", dsl_b->module_name);
+                        break;
                     }
-                    else
+                    if (!POD_IS_EVENT_HANDLER(handler_mod))
                     {
-                        g_signal_emit(self,
-                            engine_signals[SIGNAL_HANDLER_FAILED], 0,
-                            dsl_b->pod_name,
-                            dsl_b->handler_name,
-                            "handler dispatch failed");
-                        pod_pod_record_failure(pod,
-                            self->config->pod_failure_threshold);
+                        g_warning("pod-engine: direct call: module '%s' "
+                                  "does not implement PodEventHandler",
+                                  dsl_b->module_name);
+                        break;
+                    }
+                    ev_handler = POD_EVENT_HANDLER(handler_mod);
+
+                    /* Interpolate args → GVariant tuple */
+                    if (dsl_b->args != NULL && dsl_b->args->len > 0)
+                    {
+                        GVariant **children;
+                        guint      k;
+
+                        children = g_new(GVariant *, dsl_b->args->len);
+                        for (k = 0; k < dsl_b->args->len; k++)
+                        {
+                            const gchar *raw;
+                            gchar       *interp;
+
+                            raw = (const gchar *)g_ptr_array_index(
+                                dsl_b->args, k);
+                            interp = pod_interpolate_string(raw,
+                                                             result_scope);
+                            children[k] = g_variant_new_string(interp);
+                            g_free(interp);
+                        }
+                        params = g_variant_new_tuple(children,
+                                                      dsl_b->args->len);
+                        g_free(children);
                     }
 
-                    self->stats->handler_duration_total_us += duration_us;
+                    self->stats->handlers_called++;
+                    ok = pod_event_handler_handle_event(
+                        ev_handler, dsl_b->handler_name,
+                        event_data, params,
+                        dsl_b->result_name != NULL ? &result : NULL);
+
+                    if (ok && dsl_b->result_name != NULL && result != NULL)
+                    {
+                        g_hash_table_insert(result_scope,
+                                            g_strdup(dsl_b->result_name),
+                                            g_variant_take_ref(result));
+                    }
 
                     if (!ok)
+                    {
+                        self->stats->handlers_failed++;
                         return POD_DISPATCH_ERROR;
+                    }
+                    break;
+                }
+
+                /* -------------------------------------------------------
+                 * Regular pod-bound binding: pod->event => handler
+                 *
+                 * Each DSL binding statement has a direct pointer
+                 * (rt_binding) to its unique runtime PodBinding, set
+                 * during engine initialisation.  Only dispatch if this
+                 * pod's source is the one that actually fired the event.
+                 * ------------------------------------------------------- */
+                {
+                    PodPod    *pod;
+                    PodModule *pod_source;
+
+                    pod = g_hash_table_lookup(self->pods_by_name,
+                                              dsl_b->pod_name);
+                    if (pod == NULL)
+                        continue;
+
+                    /* Skip pods in FAILED state */
+                    if (pod_pod_get_health(pod) == POD_POD_HEALTH_FAILED)
+                    {
+                        g_debug("pod-engine: skipping pod '%s' "
+                                "(FAILED state)", dsl_b->pod_name);
+                        continue;
+                    }
+
+                    /* Skip bindings for pods that don't own the
+                     * firing source */
+                    pod_source = pod_pod_get_source(pod);
+                    if (pod_source == NULL ||
+                        pod_source != POD_MODULE(firing_source))
+                    {
+                        continue;
+                    }
+
+                    if (dsl_b->rt_binding == NULL)
+                    {
+                        g_warning("pod-engine: binding for pod '%s' "
+                                  "has no resolved runtime binding",
+                                  dsl_b->pod_name);
+                        continue;
+                    }
+
+                    {
+                        gint64   start_us;
+                        gint64   duration_us;
+                        gboolean ok;
+
+                        start_us = g_get_monotonic_time();
+                        ok = dispatch_binding(
+                            self, POD_BINDING(dsl_b->rt_binding),
+                            event_name, dsl_b->pod_name,
+                            event_data, result_scope);
+                        duration_us = g_get_monotonic_time() - start_us;
+
+                        if (ok)
+                        {
+                            g_signal_emit(self,
+                                engine_signals[SIGNAL_HANDLER_COMPLETED],
+                                0, dsl_b->pod_name,
+                                dsl_b->handler_name, duration_us);
+                            pod_pod_record_success(pod);
+                        }
+                        else
+                        {
+                            g_signal_emit(self,
+                                engine_signals[SIGNAL_HANDLER_FAILED],
+                                0, dsl_b->pod_name,
+                                dsl_b->handler_name,
+                                "handler dispatch failed");
+                            pod_pod_record_failure(pod,
+                                self->config->pod_failure_threshold);
+                        }
+
+                        self->stats->handler_duration_total_us +=
+                            duration_us;
+
+                        if (!ok)
+                            return POD_DISPATCH_ERROR;
+                    }
                 }
             }
             break;
