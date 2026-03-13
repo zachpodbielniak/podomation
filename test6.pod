@@ -1,0 +1,36 @@
+# Pods declared at top level
+pod checker = timer->new(3000);
+pod poller = timer->new(6000);
+
+# Result capture
+res health := checker->on_tick => network->http_get("http://127.0.0.1:8078/health");
+
+# Function declaration — body uses direct handler calls (not pod bindings)
+fn report(label, status) {
+    var display = "{label|trim()}";
+
+    if status == "200" {
+        log->write_info("{display}: healthy");
+    } elif status == "503" {
+        log->write_warning("{display}: degraded");
+    } else {
+        log->write_error("{display}: DOWN (code {status})");
+    }
+
+    return "{status == "200" ? "ok" : "alert"}";
+};
+
+# Using the function, foreach, break, where clause
+res items := poller->on_tick => network->http_get("http://127.0.0.1:8078/items") | json->parse("{pipe->message_body}");
+
+if items->count > "0" {
+    foreach item in items->items {
+        if item->status == "skip" {
+            continue;
+        }
+        if item->status == "done" {
+            break;
+        }
+        report("{item->name}", "{item->code}");
+    };
+}
