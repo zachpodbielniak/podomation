@@ -1783,6 +1783,24 @@ dispatch_binding(PodEngine   *self,
                         break;
                     }
                 }
+
+                /* Replace the original result_name entry with the
+                 * final pipe output so that e.g. "res items := ...
+                 * | json->parse()" makes items->count work. */
+                if (ok && result_name != NULL)
+                {
+                    GVariant *final_pipe;
+
+                    final_pipe = g_hash_table_lookup(result_scope,
+                                                     "pipe");
+                    if (final_pipe != NULL)
+                    {
+                        g_hash_table_insert(
+                            result_scope,
+                            g_strdup(result_name),
+                            g_variant_ref(final_pipe));
+                    }
+                }
             }
         }
     }
