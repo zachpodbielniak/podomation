@@ -280,49 +280,51 @@ vars:
 	@echo "TEST_SOURCES  = $(TEST_SOURCES)"
 	@echo "TEST_BINARIES = $(TEST_BINARIES)"
 
-# --- Container image ---
+# ---------------------------------------------------------------------------
+# Container image
 #
 # Usage:
-#   make container                    - Build for linux/amd64, tag :latest + :YYYYMMDD
-#   make container TAG=v1.2.3         - Build with custom tag
-#   make container PLATFORM=linux/arm64
-#   make container-push               - Push to registry
+#   make build-container                              - Build multi-arch manifest (amd64 + aarch64)
+#   make build-container PLATFORM=linux/amd64         - Single platform
+#   make build-container TAG=v1.2.3                   - Custom tag
+#   make push-container                               - Push :YYYYMMDD + :latest
 #
-IMAGE     ?= quay.io/zachpodbielniak/podomation
-TAG       ?= $(shell date +%Y%m%d)
-PLATFORM  ?= linux/amd64
-BUILDER   ?= buildah
+# Overridable variables:
+#   BASE_IMAGE         - Base image name   (default: registry.fedoraproject.org/fedora-minimal)
+#   BASE_IMAGE_VERSION - Base image tag    (default: 43)
+#   IMAGE              - Target image      (default: quay.io/zachpodbielniak/podomation)
+#   TAG                - Primary tag       (default: YYYYMMDD)
+#   PLATFORM           - Target platform(s)(default: linux/amd64,linux/aarch64)
+# ---------------------------------------------------------------------------
+BASE_IMAGE         ?= registry.fedoraproject.org/fedora-minimal
+BASE_IMAGE_VERSION ?= 43
+IMAGE              ?= quay.io/zachpodbielniak/podomation
+TAG                ?= $(shell date +%Y%m%d)
+PLATFORM           ?= linux/amd64,linux/aarch64
 
-.PHONY: container
-container:
-	$(BUILDER) bud \
+.PHONY: build-container
+build-container:
+	buildah manifest rm $(IMAGE):$(TAG) 2>/dev/null || true
+	buildah manifest create $(IMAGE):$(TAG)
+	buildah bud \
 		--platform $(PLATFORM) \
-		--layers \
-		--tag $(IMAGE):$(TAG) \
-		--tag $(IMAGE):latest \
-		-f Containerfile .
+		--manifest $(IMAGE):$(TAG) \
+		--build-arg BASE_IMAGE=$(BASE_IMAGE) \
+		--build-arg BASE_IMAGE_VERSION=$(BASE_IMAGE_VERSION) \
+		-f Containerfile \
+		.
 
-.PHONY: container-push
-container-push:
-	$(BUILDER) push $(IMAGE):$(TAG)
-	$(BUILDER) push $(IMAGE):latest
-
-.PHONY: container-manifest
-container-manifest:
-	$(BUILDER) manifest create $(IMAGE):$(TAG) || true
-	$(BUILDER) bud --platform linux/amd64 --manifest $(IMAGE):$(TAG) -f Containerfile .
-	$(BUILDER) bud --platform linux/arm64 --manifest $(IMAGE):$(TAG) -f Containerfile .
-	$(BUILDER) manifest push --all $(IMAGE):$(TAG) docker://$(IMAGE):$(TAG)
-	$(BUILDER) manifest push --all $(IMAGE):$(TAG) docker://$(IMAGE):latest
+.PHONY: push-container
+push-container:
+	buildah manifest push --all $(IMAGE):$(TAG) docker://$(IMAGE):$(TAG)
+	buildah manifest push --all $(IMAGE):$(TAG) docker://$(IMAGE):latest
 
 .PHONY: container-clean
 container-clean:
-	@echo "Removing container images for $(IMAGE)..."
-	-$(BUILDER) rmi --force $(IMAGE):$(TAG) 2>/dev/null || true
-	-$(BUILDER) rmi --force $(IMAGE):latest 2>/dev/null || true
-	@echo "Container images removed."
-
-.PHONY: container-rmi
-container-rmi: container-clean
+	@echo "Removing local manifest and images for $(IMAGE)..."
+	-buildah manifest rm $(IMAGE):$(TAG) 2>/dev/null || true
+	-buildah rmi --force $(IMAGE):$(TAG) 2>/dev/null || true
+	-buildah rmi --force $(IMAGE):latest 2>/dev/null || true
+	@echo "Done."
 
 endif # ifndef __MIXED

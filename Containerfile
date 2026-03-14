@@ -17,7 +17,9 @@
 # ---------------------------------------------------------------------------
 # Stage 1: Builder — compile podomation and all modules
 # ---------------------------------------------------------------------------
-FROM registry.fedoraproject.org/fedora-minimal:43 AS builder
+ARG BASE_IMAGE=registry.fedoraproject.org/fedora-minimal
+ARG BASE_IMAGE_VERSION=43
+FROM ${BASE_IMAGE}:${BASE_IMAGE_VERSION} AS builder
 
 # Install build toolchain + dev libraries
 RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
@@ -46,7 +48,9 @@ RUN make -j"$(nproc)" all \
 # ---------------------------------------------------------------------------
 # Stage 2: Runtime — minimal image with only what's needed to run
 # ---------------------------------------------------------------------------
-FROM registry.fedoraproject.org/fedora-minimal:43
+ARG BASE_IMAGE=registry.fedoraproject.org/fedora-minimal
+ARG BASE_IMAGE_VERSION=43
+FROM ${BASE_IMAGE}:${BASE_IMAGE_VERSION}
 
 LABEL org.opencontainers.image.title="podomation" \
       org.opencontainers.image.description="Modular event-driven automation engine" \
