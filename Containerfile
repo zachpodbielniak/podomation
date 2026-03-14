@@ -34,6 +34,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         libyaml-devel \
         sqlite-devel \
         libpq-devel \
+        libssh2-devel \
     && microdnf clean all
 
 WORKDIR /build
@@ -67,6 +68,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         libyaml \
         sqlite-libs \
         libpq \
+        libssh2 \
     && microdnf clean all
 
 # Copy built artifacts from builder

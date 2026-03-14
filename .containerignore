@@ -1,5 +1,8 @@
-# Build artifacts
+# Build artifacts (including nested deps/*/build/)
 build/
+**/build/
+deps/*/build/
+deps/*/deps/*/build/
 *.o
 *.so
 *.so.*
