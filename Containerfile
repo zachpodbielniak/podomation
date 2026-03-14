@@ -35,6 +35,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         sqlite-devel \
         libpq-devel \
         libssh2-devel \
+        libdex-devel \
     && microdnf clean all
 
 WORKDIR /build
@@ -69,6 +70,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         sqlite-libs \
         libpq \
         libssh2 \
+        libdex \
     && microdnf clean all
 
 # Copy built artifacts from builder
