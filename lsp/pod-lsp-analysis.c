@@ -64,7 +64,7 @@
 
 static const gchar *dsl_keywords[] = {
     "pod", "res", "var", "global", "if", "elif", "else", "where",
-    "persist", "retry", "on_failure", "parallel", "circuit_breaker",
+    "persist", "retry", "on_failure", "parallel", "sync", "circuit_breaker",
     "include", "foreach", "in", "switch", "case", "default",
     "wait", "try", "on_error", "break", "continue", "fn", "return",
     NULL

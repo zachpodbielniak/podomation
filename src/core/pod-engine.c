@@ -2735,6 +2735,23 @@ dispatch_statements(PodEngine      *self,
             }
             break;
 
+        case POD_DSL_STMT_SYNC:
+            {
+                PodDslSyncBlock *sync = stmt->sync_block;
+
+                if (sync->body_stmts != NULL && sync->body_stmts->len > 0)
+                {
+                    PodDispatchResult sync_r;
+
+                    sync_r = dispatch_statements(self, sync->body_stmts,
+                                                  event_name, event_data,
+                                                  firing_source, result_scope);
+                    if (sync_r != POD_DISPATCH_OK)
+                        return sync_r;
+                }
+            }
+            break;
+
         case POD_DSL_STMT_BREAK:
             return POD_DISPATCH_BREAK;
 

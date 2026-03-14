@@ -142,6 +142,7 @@ typedef enum {
 	POD_DSL_STMT_SEQUENTIAL,
 	POD_DSL_STMT_BREAK,
 	POD_DSL_STMT_CONTINUE,
+	POD_DSL_STMT_SYNC,
 	POD_DSL_STMT_FUNC_DECL,
 	POD_DSL_STMT_FUNC_CALL,
 	POD_DSL_STMT_RETURN
@@ -215,6 +216,18 @@ typedef struct _PodDslRetryBlock {
 typedef struct _PodDslParallelBlock {
 	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
 } PodDslParallelBlock;
+
+/**
+ * PodDslSyncBlock:
+ * @body_stmts: (element-type PodDslStatement): statements to execute synchronously
+ *
+ * An explicit synchronous execution block (counterpart to parallel).
+ * Statements execute in strict order with shared scope.
+ * Syntax: sync { statement; statement; ... };
+ */
+typedef struct _PodDslSyncBlock {
+	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
+} PodDslSyncBlock;
 
 /**
  * PodDslSequentialBlock:
@@ -389,6 +402,7 @@ struct _PodDslStatement {
 		PodDslIncludeStmt   *include_stmt;
 		PodDslTryBlock          *try_block;
 		PodDslConfigStmt        *config_stmt;
+		PodDslSyncBlock         *sync_block;
 		PodDslSequentialBlock   *sequential_block;
 		PodDslFuncDecl          *func_decl;
 		PodDslFuncCall          *func_call;
@@ -594,6 +608,8 @@ void pod_dsl_retry_block_free(PodDslRetryBlock *block);
  * Frees a parallel block including its body statements.
  */
 void pod_dsl_parallel_block_free(PodDslParallelBlock *block);
+
+void pod_dsl_sync_block_free(PodDslSyncBlock *block);
 
 void pod_dsl_foreach_block_free(PodDslForeachBlock *block);
 

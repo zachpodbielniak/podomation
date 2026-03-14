@@ -84,6 +84,7 @@ token_type_name(PodTokenType type)
     case POD_TOKEN_KEYWORD_RETRY:          return "'retry'";
     case POD_TOKEN_KEYWORD_ON_FAILURE:     return "'on_failure'";
     case POD_TOKEN_KEYWORD_PARALLEL:       return "'parallel'";
+    case POD_TOKEN_KEYWORD_SYNC:           return "'sync'";
     case POD_TOKEN_KEYWORD_CIRCUIT_BREAKER: return "'circuit_breaker'";
     case POD_TOKEN_PIPE:                    return "'|'";
     case POD_TOKEN_OP_MATCH:                return "'=~'";
@@ -203,6 +204,7 @@ is_path_token(PodTokenType type)
             type == POD_TOKEN_KEYWORD_RETRY    ||
             type == POD_TOKEN_KEYWORD_ON_FAILURE    ||
             type == POD_TOKEN_KEYWORD_PARALLEL      ||
+            type == POD_TOKEN_KEYWORD_SYNC           ||
             type == POD_TOKEN_KEYWORD_CIRCUIT_BREAKER ||
             type == POD_TOKEN_KEYWORD_FOREACH  ||
             type == POD_TOKEN_KEYWORD_IN       ||
@@ -2313,6 +2315,60 @@ fail:
     return NULL;
 }
 
+/* --- Parse: sync block --- */
+
+/*
+ * parse_sync_block:
+ *   sync_block = "sync" "{" { statement } "}" ";"
+ *
+ * The POD_TOKEN_KEYWORD_SYNC has NOT been consumed yet.
+ * Returns a PodDslSyncBlock, or NULL on error.
+ */
+static PodDslSyncBlock *
+parse_sync_block(PodDslParser  *self,
+                 GError       **error)
+{
+    PodToken        *tok;
+    PodDslSyncBlock *block;
+
+    block = g_new0(PodDslSyncBlock, 1);
+
+    /* Consume "sync" */
+    tok = parser_expect(self, POD_TOKEN_KEYWORD_SYNC, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* { */
+    tok = parser_expect(self, POD_TOKEN_LBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* body statements */
+    block->body_stmts = parse_block_statements(self, error);
+    if (!block->body_stmts)
+        goto fail;
+
+    /* } */
+    tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    /* ; */
+    tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+    if (!tok)
+        goto fail;
+    pod_token_free(tok);
+
+    return block;
+
+fail:
+    pod_dsl_sync_block_free(block);
+    return NULL;
+}
+
 /* --- Parse: sequential block --- */
 
 /*
@@ -2959,6 +3015,19 @@ parse_single_statement(PodDslParser  *self,
         return stmt;
     }
 
+    if (peek->type == POD_TOKEN_KEYWORD_SYNC)
+    {
+        PodDslSyncBlock *sync = parse_sync_block(self, error);
+        if (!sync)
+        {
+            g_free(stmt);
+            return NULL;
+        }
+        stmt->kind = POD_DSL_STMT_SYNC;
+        stmt->sync_block = sync;
+        return stmt;
+    }
+
     if (peek->type == POD_TOKEN_KEYWORD_FOREACH)
     {
         PodDslForeachBlock *fe = parse_foreach_block(self, error);
@@ -3502,6 +3571,22 @@ parse_statement(PodDslParser   *self,
         return TRUE;
     }
 
+    if (peek->type == POD_TOKEN_KEYWORD_SYNC)
+    {
+        PodDslSyncBlock *sync;
+        PodDslStatement *stmt;
+
+        sync = parse_sync_block(self, error);
+        if (!sync)
+            return FALSE;
+
+        stmt = g_new0(PodDslStatement, 1);
+        stmt->kind = POD_DSL_STMT_SYNC;
+        stmt->sync_block = sync;
+        g_ptr_array_add(program->statements, stmt);
+        return TRUE;
+    }
+
     if (peek->type == POD_TOKEN_KEYWORD_FOREACH)
     {
         PodDslForeachBlock *fe;
@@ -3985,6 +4070,11 @@ pod_dsl_program_free(PodDslProgram *program)
                 pod_dsl_parallel_block_free(stmt->parallel_block);
                 g_free(stmt);
             }
+            else if (stmt->kind == POD_DSL_STMT_SYNC)
+            {
+                pod_dsl_sync_block_free(stmt->sync_block);
+                g_free(stmt);
+            }
             else if (stmt->kind == POD_DSL_STMT_FOREACH)
             {
                 pod_dsl_foreach_block_free(stmt->foreach_block);
@@ -4174,6 +4264,9 @@ pod_dsl_statement_free(PodDslStatement *stmt)
     case POD_DSL_STMT_PARALLEL:
         pod_dsl_parallel_block_free(stmt->parallel_block);
         break;
+    case POD_DSL_STMT_SYNC:
+        pod_dsl_sync_block_free(stmt->sync_block);
+        break;
     case POD_DSL_STMT_FOREACH:
         pod_dsl_foreach_block_free(stmt->foreach_block);
         break;
@@ -4312,6 +4405,24 @@ pod_dsl_retry_block_free(PodDslRetryBlock *block)
  */
 void
 pod_dsl_parallel_block_free(PodDslParallelBlock *block)
+{
+    if (block == NULL)
+        return;
+
+    if (block->body_stmts)
+        g_ptr_array_unref(block->body_stmts);
+
+    g_free(block);
+}
+
+/**
+ * pod_dsl_sync_block_free:
+ * @block: (nullable): a #PodDslSyncBlock
+ *
+ * Frees a sync block.
+ */
+void
+pod_dsl_sync_block_free(PodDslSyncBlock *block)
 {
     if (block == NULL)
         return;

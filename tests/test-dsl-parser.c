@@ -1558,6 +1558,371 @@ test_parser_direct_call_with_binding(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: basic sync block                                              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_sync_basic(void)
+{
+    PodDslParser    *parser;
+    PodDslProgram   *program;
+    PodDslStatement *stmt;
+    PodDslSyncBlock *sync;
+    PodDslStatement *inner;
+    PodDslBinding   *b;
+    GError          *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "sync {\n"
+        "    log->write_info(\"hello\");\n"
+        "    log->write_info(\"world\");\n"
+        "};\n",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->statements->len, ==, 1);
+    stmt = g_ptr_array_index(program->statements, 0);
+    g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_SYNC);
+
+    sync = stmt->sync_block;
+    g_assert_nonnull(sync->body_stmts);
+    g_assert_cmpuint(sync->body_stmts->len, ==, 2);
+
+    inner = g_ptr_array_index(sync->body_stmts, 0);
+    g_assert_cmpint(inner->kind, ==, POD_DSL_STMT_BINDING);
+    b = inner->binding;
+    g_assert_cmpstr(b->module_name, ==, "log");
+    g_assert_cmpstr(b->handler_name, ==, "write_info");
+
+    inner = g_ptr_array_index(sync->body_stmts, 1);
+    g_assert_cmpint(inner->kind, ==, POD_DSL_STMT_BINDING);
+    b = inner->binding;
+    g_assert_cmpstr(b->module_name, ==, "log");
+    g_assert_cmpstr(b->handler_name, ==, "write_info");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: sync block with res bindings                                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_sync_res_bindings(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "sync {\n"
+        "    res r1 := http->get(\"https://example.com\");\n"
+        "    res r2 := log->write_info(\"{r1->body}\");\n"
+        "};\n",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->statements->len, ==, 1);
+    PodDslStatement *stmt = g_ptr_array_index(program->statements, 0);
+    g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_SYNC);
+
+    PodDslSyncBlock *sync = stmt->sync_block;
+    g_assert_cmpuint(sync->body_stmts->len, ==, 2);
+
+    /* First: res r1 := http->get(...) */
+    PodDslStatement *s0 = g_ptr_array_index(sync->body_stmts, 0);
+    g_assert_cmpint(s0->kind, ==, POD_DSL_STMT_BINDING);
+    g_assert_cmpstr(s0->binding->result_name, ==, "r1");
+    g_assert_cmpstr(s0->binding->module_name, ==, "http");
+    g_assert_cmpstr(s0->binding->handler_name, ==, "get");
+
+    /* Second: res r2 := log->write_info(...) */
+    PodDslStatement *s1 = g_ptr_array_index(sync->body_stmts, 1);
+    g_assert_cmpint(s1->kind, ==, POD_DSL_STMT_BINDING);
+    g_assert_cmpstr(s1->binding->result_name, ==, "r2");
+    g_assert_cmpstr(s1->binding->module_name, ==, "log");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: nested parallel inside sync                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_sync_nested_parallel(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "sync {\n"
+        "    res r1 := http->get(\"https://a.com\");\n"
+        "    parallel {\n"
+        "        log->write_info(\"branch a\");\n"
+        "        log->write_info(\"branch b\");\n"
+        "    };\n"
+        "    log->write_info(\"done\");\n"
+        "};\n",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->statements->len, ==, 1);
+    PodDslStatement *stmt = g_ptr_array_index(program->statements, 0);
+    g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_SYNC);
+
+    PodDslSyncBlock *sync = stmt->sync_block;
+    g_assert_cmpuint(sync->body_stmts->len, ==, 3);
+
+    /* Second statement should be parallel */
+    PodDslStatement *s1 = g_ptr_array_index(sync->body_stmts, 1);
+    g_assert_cmpint(s1->kind, ==, POD_DSL_STMT_PARALLEL);
+    g_assert_cmpuint(s1->parallel_block->body_stmts->len, ==, 2);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: nested sync inside parallel                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_parallel_nested_sync(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "parallel {\n"
+        "    sync {\n"
+        "        res r1 := http->get(\"https://a.com\");\n"
+        "        log->write_info(\"{r1->body}\");\n"
+        "    };\n"
+        "    sync {\n"
+        "        res r2 := http->get(\"https://b.com\");\n"
+        "        log->write_info(\"{r2->body}\");\n"
+        "    };\n"
+        "};\n",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->statements->len, ==, 1);
+    PodDslStatement *stmt = g_ptr_array_index(program->statements, 0);
+    g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_PARALLEL);
+
+    PodDslParallelBlock *par = stmt->parallel_block;
+    g_assert_cmpuint(par->body_stmts->len, ==, 2);
+
+    /* Both branches should be sync blocks */
+    PodDslStatement *b0 = g_ptr_array_index(par->body_stmts, 0);
+    g_assert_cmpint(b0->kind, ==, POD_DSL_STMT_SYNC);
+    g_assert_cmpuint(b0->sync_block->body_stmts->len, ==, 2);
+
+    PodDslStatement *b1 = g_ptr_array_index(par->body_stmts, 1);
+    g_assert_cmpint(b1->kind, ==, POD_DSL_STMT_SYNC);
+    g_assert_cmpuint(b1->sync_block->body_stmts->len, ==, 2);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: empty sync block                                              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_sync_empty(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "sync {\n"
+        "};\n",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->statements->len, ==, 1);
+    PodDslStatement *stmt = g_ptr_array_index(program->statements, 0);
+    g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_SYNC);
+    g_assert_cmpuint(stmt->sync_block->body_stmts->len, ==, 0);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: sync single statement                                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_sync_single_stmt(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "sync {\n"
+        "    log->write_info(\"only one\");\n"
+        "};\n",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->statements->len, ==, 1);
+    PodDslStatement *stmt = g_ptr_array_index(program->statements, 0);
+    g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_SYNC);
+    g_assert_cmpuint(stmt->sync_block->body_stmts->len, ==, 1);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: sync with var decls and conditionals                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_sync_mixed_stmts(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "sync {\n"
+        "    var msg = \"hello\";\n"
+        "    res r1 := http->get(\"https://example.com\");\n"
+        "    log->write_info(\"{msg}\");\n"
+        "};\n",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->statements->len, ==, 1);
+    PodDslStatement *stmt = g_ptr_array_index(program->statements, 0);
+    g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_SYNC);
+
+    PodDslSyncBlock *sync = stmt->sync_block;
+    g_assert_cmpuint(sync->body_stmts->len, ==, 3);
+
+    /* var decl */
+    PodDslStatement *s0 = g_ptr_array_index(sync->body_stmts, 0);
+    g_assert_cmpint(s0->kind, ==, POD_DSL_STMT_VAR_DECL);
+    g_assert_cmpstr(s0->var_decl->name, ==, "msg");
+
+    /* res binding */
+    PodDslStatement *s1 = g_ptr_array_index(sync->body_stmts, 1);
+    g_assert_cmpint(s1->kind, ==, POD_DSL_STMT_BINDING);
+    g_assert_cmpstr(s1->binding->result_name, ==, "r1");
+
+    /* plain binding */
+    PodDslStatement *s2 = g_ptr_array_index(sync->body_stmts, 2);
+    g_assert_cmpint(s2->kind, ==, POD_DSL_STMT_BINDING);
+    g_assert_cmpstr(s2->binding->module_name, ==, "log");
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: sync missing semicolon after closing brace (error)            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_sync_error_missing_semi(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "sync {\n"
+        "    log->write_info(\"x\");\n"
+        "}\n",  /* missing ; */
+        &error);
+    g_assert_error(error, POD_ERROR, POD_ERROR_DSL_SYNTAX);
+    g_assert_null(program);
+
+    g_error_free(error);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: deeply nested sync/parallel                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_sync_deep_nesting(void)
+{
+    PodDslParser   *parser;
+    PodDslProgram  *program;
+    GError         *error = NULL;
+
+    parser = pod_dsl_parser_new();
+
+    program = pod_dsl_parser_parse(parser,
+        "sync {\n"
+        "    parallel {\n"
+        "        sync {\n"
+        "            log->write_info(\"deep\");\n"
+        "        };\n"
+        "    };\n"
+        "};\n",
+        &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    g_assert_cmpuint(program->statements->len, ==, 1);
+    PodDslStatement *stmt = g_ptr_array_index(program->statements, 0);
+    g_assert_cmpint(stmt->kind, ==, POD_DSL_STMT_SYNC);
+
+    /* sync -> parallel -> sync */
+    PodDslSyncBlock *outer = stmt->sync_block;
+    g_assert_cmpuint(outer->body_stmts->len, ==, 1);
+
+    PodDslStatement *par_stmt = g_ptr_array_index(outer->body_stmts, 0);
+    g_assert_cmpint(par_stmt->kind, ==, POD_DSL_STMT_PARALLEL);
+    g_assert_cmpuint(par_stmt->parallel_block->body_stmts->len, ==, 1);
+
+    PodDslStatement *inner_sync_stmt =
+        g_ptr_array_index(par_stmt->parallel_block->body_stmts, 0);
+    g_assert_cmpint(inner_sync_stmt->kind, ==, POD_DSL_STMT_SYNC);
+    g_assert_cmpuint(inner_sync_stmt->sync_block->body_stmts->len, ==, 1);
+
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1648,6 +2013,26 @@ main(int   argc,
                     test_parser_direct_handler_call);
     g_test_add_func("/dsl/parser/direct-call-with-binding",
                     test_parser_direct_call_with_binding);
+
+    /* sync block tests */
+    g_test_add_func("/dsl/parser/sync-basic",
+                    test_parser_sync_basic);
+    g_test_add_func("/dsl/parser/sync-res-bindings",
+                    test_parser_sync_res_bindings);
+    g_test_add_func("/dsl/parser/sync-nested-parallel",
+                    test_parser_sync_nested_parallel);
+    g_test_add_func("/dsl/parser/parallel-nested-sync",
+                    test_parser_parallel_nested_sync);
+    g_test_add_func("/dsl/parser/sync-empty",
+                    test_parser_sync_empty);
+    g_test_add_func("/dsl/parser/sync-single-stmt",
+                    test_parser_sync_single_stmt);
+    g_test_add_func("/dsl/parser/sync-mixed-stmts",
+                    test_parser_sync_mixed_stmts);
+    g_test_add_func("/dsl/parser/sync-error-missing-semi",
+                    test_parser_sync_error_missing_semi);
+    g_test_add_func("/dsl/parser/sync-deep-nesting",
+                    test_parser_sync_deep_nesting);
 
     return g_test_run();
 }

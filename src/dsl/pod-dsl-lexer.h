@@ -128,6 +128,7 @@ typedef enum {
     POD_TOKEN_OP_PLUS,
     POD_TOKEN_OP_MOD,
     POD_TOKEN_OP_NULLCOAL,
+    POD_TOKEN_KEYWORD_SYNC,
     POD_TOKEN_ERROR
 } PodTokenType;
 

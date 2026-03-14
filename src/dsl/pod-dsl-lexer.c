@@ -348,6 +348,12 @@ lexer_read_identifier(PodDslLexer *self)
                                   start_line, start_column);
     }
 
+    if (g_strcmp0(text, "sync") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_SYNC, text,
+                                  start_line, start_column);
+    }
+
     if (g_strcmp0(text, "circuit_breaker") == 0)
     {
         return pod_token_new_take(POD_TOKEN_KEYWORD_CIRCUIT_BREAKER, text,
