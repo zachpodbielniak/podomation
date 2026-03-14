@@ -304,6 +304,19 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->qbittorrent.url,      g_free);
 	g_clear_pointer(&m->qbittorrent.username, g_free);
 	g_clear_pointer(&m->qbittorrent.password, g_free);
+
+	/* udev */
+	g_clear_pointer(&m->udev.subsystem_filter, g_free);
+	g_clear_pointer(&m->udev.devtype_filter,   g_free);
+
+	/* fs_mount — no heap fields */
+
+	/* fs_zfs */
+	g_clear_pointer(&m->fs_zfs.zpool_path, g_free);
+	g_clear_pointer(&m->fs_zfs.zfs_path,   g_free);
+
+	/* fs_btrfs */
+	g_clear_pointer(&m->fs_btrfs.btrfs_path, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -694,6 +707,29 @@ pod_config_set_defaults(PodConfig *self)
 	m->qbittorrent.poll_interval_ms         = 5000;
 	m->qbittorrent.stall_threshold_seconds  = 300;
 	m->qbittorrent.free_space_threshold_gb    = 5;
+
+	/* udev */
+	m->udev.enabled          = FALSE;
+	m->udev.subsystem_filter = NULL;
+	m->udev.devtype_filter   = NULL;
+	m->udev.debounce_ms      = 0;
+
+	/* fs_mount */
+	m->fs_mount.enabled   = FALSE;
+	m->fs_mount.watch_all = FALSE;
+
+	/* fs_zfs */
+	m->fs_zfs.enabled               = FALSE;
+	m->fs_zfs.poll_interval_seconds = 60;
+	m->fs_zfs.capacity_threshold    = 80;
+	m->fs_zfs.zpool_path            = g_strdup("zpool");
+	m->fs_zfs.zfs_path              = g_strdup("zfs");
+
+	/* fs_btrfs */
+	m->fs_btrfs.enabled               = FALSE;
+	m->fs_btrfs.poll_interval_seconds = 60;
+	m->fs_btrfs.capacity_threshold    = 80;
+	m->fs_btrfs.btrfs_path            = g_strdup("btrfs");
 }
 
 /* ------------------------------------------------------------------ */
@@ -2576,5 +2612,55 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->qbittorrent.stall_threshold_seconds);
 		pod_config_read_module_uint(mod,   "free_space_threshold_gb",
 		                            &m->qbittorrent.free_space_threshold_gb);
+	}
+
+	/* udev */
+	mod = yaml_mapping_get_mapping_member(modules_map, "udev");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod,   "enabled",
+		                            &m->udev.enabled);
+		pod_config_read_module_string(mod, "subsystem_filter",
+		                              &m->udev.subsystem_filter);
+		pod_config_read_module_string(mod, "devtype_filter",
+		                              &m->udev.devtype_filter);
+		pod_config_read_module_uint(mod,   "debounce_ms",
+		                            &m->udev.debounce_ms);
+	}
+
+	/* fs_mount */
+	mod = yaml_mapping_get_mapping_member(modules_map, "fs_mount");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->fs_mount.enabled);
+		pod_config_read_module_bool(mod, "watch_all",
+		                            &m->fs_mount.watch_all);
+	}
+
+	/* fs_zfs */
+	mod = yaml_mapping_get_mapping_member(modules_map, "fs_zfs");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod,   "enabled",
+		                            &m->fs_zfs.enabled);
+		pod_config_read_module_uint(mod,   "poll_interval_seconds",
+		                            &m->fs_zfs.poll_interval_seconds);
+		pod_config_read_module_uint(mod,   "capacity_threshold",
+		                            &m->fs_zfs.capacity_threshold);
+		pod_config_read_module_string(mod, "zpool_path",
+		                              &m->fs_zfs.zpool_path);
+		pod_config_read_module_string(mod, "zfs_path",
+		                              &m->fs_zfs.zfs_path);
+	}
+
+	/* fs_btrfs */
+	mod = yaml_mapping_get_mapping_member(modules_map, "fs_btrfs");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod,   "enabled",
+		                            &m->fs_btrfs.enabled);
+		pod_config_read_module_uint(mod,   "poll_interval_seconds",
+		                            &m->fs_btrfs.poll_interval_seconds);
+		pod_config_read_module_uint(mod,   "capacity_threshold",
+		                            &m->fs_btrfs.capacity_threshold);
+		pod_config_read_module_string(mod, "btrfs_path",
+		                              &m->fs_btrfs.btrfs_path);
 	}
 }

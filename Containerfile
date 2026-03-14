@@ -36,6 +36,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         libpq-devel \
         libssh2-devel \
         libdex-devel \
+        systemd-devel \
     && microdnf clean all
 
 WORKDIR /build
@@ -71,6 +72,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         libpq \
         libssh2 \
         libdex \
+        systemd-libs \
     && microdnf clean all
 
 # Copy built artifacts from builder

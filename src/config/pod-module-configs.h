@@ -1001,6 +1001,68 @@ typedef struct _PodQbittorrentConfig {
     guint     free_space_threshold_gb;   /* gigabytes; 0 = disabled */
 } PodQbittorrentConfig;
 
+/**
+ * PodUdevConfig:
+ * @enabled: whether the udev module is loaded
+ * @subsystem_filter: default subsystem filter (e.g. "block", "net"; NULL = all)
+ * @devtype_filter: default devtype filter (NULL = all)
+ * @debounce_ms: coalesce rapid events within this window (default 0)
+ *
+ * Configuration for the udev device event source and query handler module.
+ */
+typedef struct _PodUdevConfig {
+	gboolean  enabled;
+	gchar    *subsystem_filter;
+	gchar    *devtype_filter;
+	guint     debounce_ms;
+} PodUdevConfig;
+
+/**
+ * PodFsMountConfig:
+ * @enabled: whether the fs_mount module is loaded
+ * @watch_all: monitor all mount activity (default false)
+ *
+ * Configuration for the filesystem mount event source and management handler.
+ */
+typedef struct _PodFsMountConfig {
+	gboolean  enabled;
+	gboolean  watch_all;
+} PodFsMountConfig;
+
+/**
+ * PodFsZfsConfig:
+ * @enabled: whether the fs_zfs module is loaded
+ * @poll_interval_seconds: dataset-level polling interval (default 60)
+ * @capacity_threshold: emit on_capacity_threshold at this percentage (default 80)
+ * @zpool_path: path to zpool binary (default "zpool")
+ * @zfs_path: path to zfs binary (default "zfs")
+ *
+ * Configuration for the ZFS pool/dataset event source and management handler.
+ */
+typedef struct _PodFsZfsConfig {
+	gboolean  enabled;
+	guint     poll_interval_seconds;
+	guint     capacity_threshold;
+	gchar    *zpool_path;
+	gchar    *zfs_path;
+} PodFsZfsConfig;
+
+/**
+ * PodFsBtrfsConfig:
+ * @enabled: whether the fs_btrfs module is loaded
+ * @poll_interval_seconds: polling interval for status checks (default 60)
+ * @capacity_threshold: emit on_capacity_threshold at this percentage (default 80)
+ * @btrfs_path: path to btrfs binary (default "btrfs")
+ *
+ * Configuration for the Btrfs filesystem event source and management handler.
+ */
+typedef struct _PodFsBtrfsConfig {
+	gboolean  enabled;
+	guint     poll_interval_seconds;
+	guint     capacity_threshold;
+	gchar    *btrfs_path;
+} PodFsBtrfsConfig;
+
 
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
@@ -1077,6 +1139,10 @@ typedef struct _PodModuleConfigs {
 	PodSshConfig          ssh;
 	PodShellConfig           shell;
 	PodQbittorrentConfig     qbittorrent;
+	PodUdevConfig            udev;
+	PodFsMountConfig         fs_mount;
+	PodFsZfsConfig           fs_zfs;
+	PodFsBtrfsConfig         fs_btrfs;
 } PodModuleConfigs;
 
 G_END_DECLS

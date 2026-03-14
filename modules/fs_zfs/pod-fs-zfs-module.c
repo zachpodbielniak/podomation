@@ -1,0 +1,410 @@
+/*
+ * pod-fs-zfs-module.c - ZFS module GObject boilerplate
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file contains only type registration, GObject overrides, and
+ * PodModule overrides. The PodEventSource implementation is in
+ * pod-fs-zfs-source.c and the PodEventHandler implementation is in
+ * pod-fs-zfs-handler.c.
+ */
+
+#include <podomation.h>
+
+#include "pod-fs-zfs-private.h"
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(PodFsZfsModule, pod_fs_zfs_module, POD_TYPE_MODULE,
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_SOURCE, pod_fs_zfs_module_event_source_init)
+    G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER, pod_fs_zfs_module_event_handler_init))
+
+enum
+{
+    PROP_0,
+    PROP_POOL_NAME,
+    N_PROPERTIES
+};
+
+static GParamSpec *fs_zfs_properties[N_PROPERTIES] = { NULL };
+
+/* --- PodModule overrides --- */
+
+static const gchar *
+pod_fs_zfs_module_get_name(PodModule *module)
+{
+    (void)module;
+    return "fs_zfs";
+}
+
+static const gchar *
+pod_fs_zfs_module_get_description(PodModule *module)
+{
+    (void)module;
+    return "ZFS pool and dataset event source and management handler";
+}
+
+static const gchar *
+pod_fs_zfs_module_get_config_example(PodModule *module)
+{
+    (void)module;
+    return
+        "  fs_zfs:\n"
+        "    enabled: true\n"
+        "    poll_interval_seconds: 60\n"
+        "    capacity_threshold: 80\n";
+}
+
+static const gchar *
+pod_fs_zfs_module_get_help(PodModule *module)
+{
+    (void)module;
+    return
+        "CONFIG\n"
+        "  fs_zfs:\n"
+        "    enabled: true\n"
+        "    poll_interval_seconds: 60   # Interval for polling pool state\n"
+        "    capacity_threshold: 80      # Capacity % that triggers alert\n"
+        "\n"
+        "  DSL:\n"
+        "    fs_zfs->config(pool_name: \"tank\");\n"
+        "    fs_zfs->config_from_file(\"/etc/podomation/fs_zfs.yaml\");\n"
+        "\n"
+        "  The pool name is set per-pod via the constructor. Use \"*\" to\n"
+        "  watch all pools.\n"
+        "\n"
+        "EVENTS (source)\n"
+        "  on_pool_state_change   Pool health state changed (e.g. ONLINE -> DEGRADED)\n"
+        "    Data: pool (string), old_state (string), new_state (string)\n"
+        "\n"
+        "  on_scrub_complete      Scrub operation finished\n"
+        "    Data: pool (string), errors_corrected (int),\n"
+        "          errors_uncorrectable (int), duration_seconds (int)\n"
+        "\n"
+        "  on_resilver_complete   Resilver operation finished\n"
+        "    Data: pool (string), errors_corrected (int),\n"
+        "          errors_uncorrectable (int), duration_seconds (int)\n"
+        "\n"
+        "  on_capacity_threshold  Pool capacity crossed threshold\n"
+        "    Data: pool (string), capacity_percent (int), threshold (int)\n"
+        "\n"
+        "  on_error               ZFS I/O, checksum, or data error\n"
+        "    Data: pool (string), vdev (string), error_type (string),\n"
+        "          description (string)\n"
+        "\n"
+        "  on_snapshot            New snapshot detected\n"
+        "    Data: pool (string), dataset (string),\n"
+        "          snapshot_name (string), creation_time (string)\n"
+        "\n"
+        "  on_pool_import         Pool was imported\n"
+        "    Data: pool (string)\n"
+        "\n"
+        "  on_pool_export         Pool was exported\n"
+        "    Data: pool (string)\n"
+        "\n"
+        "HANDLERS\n"
+        "  create_snapshot         Create a ZFS snapshot\n"
+        "    Params: dataset (string, required), name (string, optional),\n"
+        "            recursive (boolean, optional)\n"
+        "    Result: success (bool), snapshot (string)\n"
+        "\n"
+        "  destroy_snapshot        Destroy a ZFS snapshot\n"
+        "    Params: snapshot (string, required, format pool/dataset@name)\n"
+        "\n"
+        "  list_snapshots          List snapshots for a dataset\n"
+        "    Params: dataset (string, required)\n"
+        "    Result: success (bool), snapshots (array of\n"
+        "            {name, creation, used, referenced})\n"
+        "\n"
+        "  scrub                   Start a pool scrub\n"
+        "    Params: pool (string, required)\n"
+        "\n"
+        "  import_pool             Import a ZFS pool\n"
+        "    Params: pool (string, required), force (boolean, optional)\n"
+        "\n"
+        "  export_pool             Export a ZFS pool\n"
+        "    Params: pool (string, required), force (boolean, optional)\n"
+        "\n"
+        "  get_property            Get a ZFS property\n"
+        "    Params: target (string, required), property (string, required)\n"
+        "    Result: success (bool), name, property, value, source\n"
+        "\n"
+        "  set_property            Set a ZFS property\n"
+        "    Params: target (string, required), property (string, required),\n"
+        "            value (string, required)\n"
+        "\n"
+        "  get_status              Get pool status\n"
+        "    Params: pool (string, required)\n"
+        "    Result: success (bool), pool (string), status_output (string)\n"
+        "\n"
+        "  list_datasets           List datasets in a pool\n"
+        "    Params: pool (string, required)\n"
+        "    Result: success (bool), datasets (array of\n"
+        "            {name, used, available, referenced, mountpoint, type})\n"
+        "\n"
+        "  list_pools              List all ZFS pools\n"
+        "    Params: (none)\n"
+        "    Result: success (bool), pools (array of\n"
+        "            {name, size, allocated, free, health, capacity_percent})\n"
+        "\n"
+        "  rollback                Rollback to a snapshot\n"
+        "    Params: snapshot (string, required)\n"
+        "\n"
+        "  hold                    Place a hold on a snapshot\n"
+        "    Params: snapshot (string, required), tag (string, required)\n"
+        "\n"
+        "  release                 Release a hold on a snapshot\n"
+        "    Params: snapshot (string, required), tag (string, required)\n"
+        "\n"
+        "EXAMPLES\n"
+        "  # Auto-snapshot on cron schedule\n"
+        "  pod cron = timer_event->new(3600000);\n"
+        "  cron->on_tick => fs_zfs->create_snapshot(\"dataset: tank/data\");\n"
+        "\n"
+        "  # Alert on pool degradation\n"
+        "  pod zfs = fs_zfs_event->new(\"tank\");\n"
+        "  zfs->on_pool_state_change\n"
+        "    => gotify->send_message(\"ZFS pool {pool}: {old_state} -> {new_state}\",\n"
+        "                            \"title: ZFS Alert\", \"priority: 8\");\n"
+        "\n"
+        "  # Capacity warning\n"
+        "  pod zfs = fs_zfs_event->new(\"tank\");\n"
+        "  zfs->on_capacity_threshold\n"
+        "    => email->send(\"admin@example.com\",\n"
+        "                   \"ZFS pool {pool} at {capacity_percent}%\",\n"
+        "                   \"Pool capacity exceeded threshold of {threshold}%\");\n"
+        "\n"
+        "  # Weekly scrub\n"
+        "  pod weekly = cron_event->new(\"0 2 * * 0\");\n"
+        "  weekly->on_tick => fs_zfs->scrub(\"pool: tank\");\n"
+        "  pod zfs = fs_zfs_event->new(\"tank\");\n"
+        "  zfs->on_scrub_complete\n"
+        "    => log->write_info(\"scrub done, errors: {errors_uncorrectable}\");\n"
+        "\n"
+        "  # Monitor all pools\n"
+        "  pod all = fs_zfs_event->new(\"*\");\n"
+        "  all->on_error\n"
+        "    => gotify->send_message(\"ZFS error on {pool}: {error_type}\",\n"
+        "                            \"title: ZFS Error\", \"priority: 9\");\n"
+        "\n"
+        "NOTES\n"
+        "  - All ZFS operations use CLI commands (zfs/zpool), not libzfs.\n"
+        "  - Event stream uses `zpool events -f -H` for real-time events.\n"
+        "  - Periodic polling checks pool state, capacity, and snapshots.\n"
+        "  - Default poll interval is 60 seconds.\n"
+        "  - Capacity threshold defaults to 80%% and fires only on crossing.\n"
+        "  - Use pool_name \"*\" to watch all pools on the system.\n"
+        "  - Requires appropriate ZFS permissions (typically root or delegated).\n";
+}
+
+static gboolean
+pod_fs_zfs_module_activate(PodModule *module)
+{
+    (void)module;
+    return TRUE;
+}
+
+static void
+pod_fs_zfs_module_deactivate(PodModule *module)
+{
+    PodEventSourceInterface *iface;
+
+    iface = POD_EVENT_SOURCE_GET_IFACE(POD_EVENT_SOURCE(module));
+    if (iface->stop != NULL)
+        iface->stop(POD_EVENT_SOURCE(module));
+}
+
+static void
+pod_fs_zfs_module_configure_impl(PodModule *module,
+                                  gpointer   config)
+{
+    (void)module;
+    (void)config;
+}
+
+/* --- create_instance / get_constructor_params --- */
+
+static const PodConstructorParamInfo fs_zfs_constructor_params[] = {
+    {
+        "pool_name",
+        "string",
+        "ZFS pool to watch, or \"*\" for all pools",
+        TRUE
+    }
+};
+
+static PodModule *
+pod_fs_zfs_module_create_instance(PodModule   *self,
+                                   const gchar *constructor_name,
+                                   GPtrArray   *constructor_args)
+{
+    PodFsZfsModule *instance;
+    const gchar    *pool_name = NULL;
+
+    (void)self;
+    (void)constructor_name;
+
+    if (constructor_args != NULL && constructor_args->len > 0)
+        pool_name = g_ptr_array_index(constructor_args, 0);
+
+    if (pool_name == NULL || pool_name[0] == '\0')
+        pool_name = "*";
+
+    instance = pod_fs_zfs_module_new(pool_name);
+    return POD_MODULE(instance);
+}
+
+static const PodConstructorParamInfo *
+pod_fs_zfs_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(fs_zfs_constructor_params);
+    return fs_zfs_constructor_params;
+}
+
+/* --- GObject overrides --- */
+
+static void
+pod_fs_zfs_module_get_property(GObject    *object,
+                                guint       prop_id,
+                                GValue     *value,
+                                GParamSpec *pspec)
+{
+    PodFsZfsModule *self = POD_FS_ZFS_MODULE(object);
+
+    switch (prop_id)
+    {
+    case PROP_POOL_NAME:
+        g_value_set_string(value, self->pool_name);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+        break;
+    }
+}
+
+static void
+pod_fs_zfs_module_set_property(GObject      *object,
+                                guint         prop_id,
+                                const GValue *value,
+                                GParamSpec   *pspec)
+{
+    PodFsZfsModule *self = POD_FS_ZFS_MODULE(object);
+
+    switch (prop_id)
+    {
+    case PROP_POOL_NAME:
+        g_free(self->pool_name);
+        self->pool_name = g_value_dup_string(value);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+        break;
+    }
+}
+
+static void
+pod_fs_zfs_module_dispose(GObject *object)
+{
+    PodFsZfsModule *self = POD_FS_ZFS_MODULE(object);
+
+    /* Stop the event source if running */
+    if (self->running)
+    {
+        PodEventSourceInterface *iface;
+
+        iface = POD_EVENT_SOURCE_GET_IFACE(POD_EVENT_SOURCE(self));
+        if (iface->stop != NULL)
+            iface->stop(POD_EVENT_SOURCE(self));
+    }
+
+    g_clear_object(&self->events_stream);
+    g_clear_object(&self->events_proc);
+
+    G_OBJECT_CLASS(pod_fs_zfs_module_parent_class)->dispose(object);
+}
+
+static void
+pod_fs_zfs_module_finalize(GObject *object)
+{
+    PodFsZfsModule *self = POD_FS_ZFS_MODULE(object);
+
+    g_free(self->pool_name);
+    g_free(self->last_pool_state);
+
+    if (self->last_snapshots != NULL)
+        g_ptr_array_unref(self->last_snapshots);
+
+    G_OBJECT_CLASS(pod_fs_zfs_module_parent_class)->finalize(object);
+}
+
+/* --- Class and instance init --- */
+
+static void
+pod_fs_zfs_module_class_init(PodFsZfsModuleClass *klass)
+{
+    GObjectClass   *object_class = G_OBJECT_CLASS(klass);
+    PodModuleClass *module_class = POD_MODULE_CLASS(klass);
+
+    object_class->get_property = pod_fs_zfs_module_get_property;
+    object_class->set_property = pod_fs_zfs_module_set_property;
+    object_class->dispose      = pod_fs_zfs_module_dispose;
+    object_class->finalize     = pod_fs_zfs_module_finalize;
+
+    module_class->get_name               = pod_fs_zfs_module_get_name;
+    module_class->get_description        = pod_fs_zfs_module_get_description;
+    module_class->get_config_example     = pod_fs_zfs_module_get_config_example;
+    module_class->get_help               = pod_fs_zfs_module_get_help;
+    module_class->activate               = pod_fs_zfs_module_activate;
+    module_class->deactivate             = pod_fs_zfs_module_deactivate;
+    module_class->configure              = pod_fs_zfs_module_configure_impl;
+    module_class->create_instance        = pod_fs_zfs_module_create_instance;
+    module_class->get_constructor_params = pod_fs_zfs_module_get_constructor_params;
+
+    /**
+     * PodFsZfsModule:pool-name:
+     *
+     * The ZFS pool to watch, or "*" for all pools.
+     */
+    fs_zfs_properties[PROP_POOL_NAME] =
+        g_param_spec_string("pool-name",
+                            "Pool Name",
+                            "ZFS pool to watch, or \"*\" for all pools",
+                            "*",
+                            G_PARAM_READWRITE |
+                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_STATIC_STRINGS);
+
+    g_object_class_install_properties(object_class, N_PROPERTIES,
+                                      fs_zfs_properties);
+}
+
+static void
+pod_fs_zfs_module_init(PodFsZfsModule *self)
+{
+    self->pool_name             = NULL;
+    self->poll_interval_seconds = 60;
+    self->capacity_threshold    = 80;
+    self->events_proc           = NULL;
+    self->events_stream         = NULL;
+    self->poll_source_id        = 0;
+    self->last_pool_state       = NULL;
+    self->last_capacity         = 0;
+    self->last_snapshots        = NULL;
+    self->running               = FALSE;
+}
+
+/* --- Public API --- */
+
+PodFsZfsModule *
+pod_fs_zfs_module_new(const gchar *pool_name)
+{
+    return g_object_new(POD_TYPE_FS_ZFS_MODULE,
+                        "pool-name", pool_name,
+                        NULL);
+}
+
+G_MODULE_EXPORT GType
+pod_module_register(void)
+{
+    return POD_TYPE_FS_ZFS_MODULE;
+}

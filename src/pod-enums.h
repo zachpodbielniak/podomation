@@ -38,6 +38,9 @@ G_BEGIN_DECLS
  * @POD_EVENT_KIND_CHAT: chat message received
  * @POD_EVENT_KIND_HEALTH_STATE: healthcheck state transition
  * @POD_EVENT_KIND_DATABASE: database change notification
+ * @POD_EVENT_KIND_UDEV: udev device event (add, remove, change)
+ * @POD_EVENT_KIND_MOUNT: filesystem mount/unmount event
+ * @POD_EVENT_KIND_FILESYSTEM: filesystem-level event (ZFS, btrfs health/capacity)
  * @POD_EVENT_KIND_CUSTOM: user-defined custom event
  *
  * Enumeration of event kinds that can trigger pod bindings.
@@ -63,6 +66,9 @@ typedef enum
     POD_EVENT_KIND_CHAT,
     POD_EVENT_KIND_HEALTH_STATE,
     POD_EVENT_KIND_DATABASE,
+    POD_EVENT_KIND_UDEV,
+    POD_EVENT_KIND_MOUNT,
+    POD_EVENT_KIND_FILESYSTEM,
     POD_EVENT_KIND_CUSTOM
 } PodEventKind;
 
