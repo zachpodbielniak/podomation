@@ -1064,6 +1064,47 @@ typedef struct _PodFsBtrfsConfig {
 } PodFsBtrfsConfig;
 
 
+/**
+ * PodVmProxmoxConfig:
+ * @enabled: whether the vm_proxmox module is loaded
+ * @host: Proxmox VE API host URL (e.g. "https://pve.local:8006")
+ * @token_id: API token ID (e.g. "user@pam!tokenname")
+ * @token_secret: API token secret (UUID)
+ * @verify_ssl: verify TLS certificates (default true)
+ * @poll_interval_seconds: interval for state polling (default 30)
+ * @resource_threshold_cpu: CPU usage % threshold for alerts (default 90)
+ * @resource_threshold_memory: memory usage % threshold for alerts (default 90)
+ *
+ * Configuration for the Proxmox VE virtual machine management module.
+ */
+typedef struct _PodVmProxmoxConfig {
+	gboolean  enabled;
+	gchar    *host;
+	gchar    *token_id;
+	gchar    *token_secret;
+	gboolean  verify_ssl;
+	guint     poll_interval_seconds;
+	guint     resource_threshold_cpu;
+	guint     resource_threshold_memory;
+} PodVmProxmoxConfig;
+
+/**
+ * PodVmVirtmanagerConfig:
+ * @enabled: whether the vm_virtmanager module is loaded
+ * @uri: libvirt connection URI (default "qemu:///system")
+ * @auto_reconnect: reconnect on connection loss (default true)
+ * @reconnect_interval_s: seconds between reconnect attempts (default 10)
+ *
+ * Configuration for the libvirt/virt-manager virtual machine management module.
+ */
+typedef struct _PodVmVirtmanagerConfig {
+	gboolean  enabled;
+	gchar    *uri;
+	gboolean  auto_reconnect;
+	guint     reconnect_interval_s;
+} PodVmVirtmanagerConfig;
+
+
 /* ------------------------------------------------------------------ */
 /* Container struct                                                    */
 /* ------------------------------------------------------------------ */
@@ -1143,6 +1184,8 @@ typedef struct _PodModuleConfigs {
 	PodFsMountConfig         fs_mount;
 	PodFsZfsConfig           fs_zfs;
 	PodFsBtrfsConfig         fs_btrfs;
+	PodVmProxmoxConfig       vm_proxmox;
+	PodVmVirtmanagerConfig   vm_virtmanager;
 } PodModuleConfigs;
 
 G_END_DECLS

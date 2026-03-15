@@ -61,6 +61,13 @@ $(OUTDIR)/tests/%.o: $(TESTDIR)/%.c | $(OUTDIR)/tests
 $(OUTDIR)/tests/test-integration: $(TESTDIR)/test-integration.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 
+# Tests requiring extra libraries
+$(OUTDIR)/tests/test-udev-module: $(TESTDIR)/test-udev-module.c $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libudev)
+
+$(OUTDIR)/tests/test-vm-virtmanager-module: $(TESTDIR)/test-vm-virtmanager-module.c $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libvirt 2>/dev/null)
+
 # LSP server
 LSP_SRCDIR  = lsp
 LSP_SOURCES = $(wildcard $(LSP_SRCDIR)/*.c)

@@ -1,0 +1,1688 @@
+/*
+ * pod-vm-virtmanager-handler.c - libvirt PodEventHandler implementation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Handles VM management operations via the libvirt C API: start, shutdown,
+ * destroy, reboot, reset, suspend, resume, save, restore, snapshot
+ * management, migration, resource adjustment, device attach/detach,
+ * domain listing, info queries, and XML define.
+ */
+
+#include <podomation.h>
+
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <libvirt/libvirt.h>
+#include <libvirt/virterror.h>
+
+#include "pod-vm-virtmanager-private.h"
+
+static const gchar *handler_events[] = {
+    "start", "shutdown", "destroy", "reboot", "reset",
+    "suspend", "resume", "save", "restore",
+    "create_snapshot", "delete_snapshot", "revert_snapshot", "list_snapshots",
+    "migrate", "get_info", "get_xml",
+    "set_vcpus", "set_memory",
+    "attach_device", "detach_device",
+    "list_domains", "define_xml",
+    NULL
+};
+
+/* --- Parameter info arrays for each handler --- */
+
+static const PodHandlerParamInfo start_params[] = {
+    { "domain", "string", "Domain name or UUID to start", TRUE }
+};
+
+static const PodHandlerParamInfo shutdown_params[] = {
+    { "domain", "string", "Domain name or UUID to shut down", TRUE },
+    { "mode",   "string", "Shutdown mode: \"acpi\" or \"agent\" (default: acpi)", FALSE }
+};
+
+static const PodHandlerParamInfo destroy_params[] = {
+    { "domain", "string", "Domain name or UUID to force stop", TRUE }
+};
+
+static const PodHandlerParamInfo reboot_params[] = {
+    { "domain", "string", "Domain name or UUID to reboot", TRUE }
+};
+
+static const PodHandlerParamInfo reset_params[] = {
+    { "domain", "string", "Domain name or UUID to hard reset", TRUE }
+};
+
+static const PodHandlerParamInfo suspend_params[] = {
+    { "domain", "string", "Domain name or UUID to suspend", TRUE }
+};
+
+static const PodHandlerParamInfo resume_params[] = {
+    { "domain", "string", "Domain name or UUID to resume", TRUE }
+};
+
+static const PodHandlerParamInfo save_params[] = {
+    { "domain", "string", "Domain name or UUID to save", TRUE },
+    { "path",   "string", "File path to save the domain state to", TRUE }
+};
+
+static const PodHandlerParamInfo restore_params[] = {
+    { "path", "string", "File path to restore the domain state from", TRUE }
+};
+
+static const PodHandlerParamInfo create_snapshot_params[] = {
+    { "domain",         "string",  "Domain name or UUID",                  TRUE },
+    { "name",           "string",  "Snapshot name",                         TRUE },
+    { "description",    "string",  "Snapshot description",                  FALSE },
+    { "include_memory", "boolean", "Include memory state in snapshot",      FALSE }
+};
+
+static const PodHandlerParamInfo delete_snapshot_params[] = {
+    { "domain",          "string",  "Domain name or UUID",                  TRUE },
+    { "name",            "string",  "Snapshot name to delete",              TRUE },
+    { "delete_children", "boolean", "Also delete child snapshots",          FALSE }
+};
+
+static const PodHandlerParamInfo revert_snapshot_params[] = {
+    { "domain", "string",  "Domain name or UUID",                          TRUE },
+    { "name",   "string",  "Snapshot name to revert to",                   TRUE },
+    { "force",  "boolean", "Force revert even if domain is running",       FALSE }
+};
+
+static const PodHandlerParamInfo list_snapshots_params[] = {
+    { "domain", "string", "Domain name or UUID", TRUE }
+};
+
+static const PodHandlerParamInfo migrate_params[] = {
+    { "domain",        "string", "Domain name or UUID to migrate",          TRUE },
+    { "dest_uri",      "string", "Destination libvirt URI",                 TRUE },
+    { "bandwidth_mbps","uint32", "Migration bandwidth limit in Mbps",       FALSE }
+};
+
+static const PodHandlerParamInfo get_info_params[] = {
+    { "domain", "string", "Domain name or UUID", TRUE }
+};
+
+static const PodHandlerParamInfo get_xml_params[] = {
+    { "domain",   "string",  "Domain name or UUID",                        TRUE },
+    { "inactive", "boolean", "Get inactive (persistent) XML definition",   FALSE }
+};
+
+static const PodHandlerParamInfo set_vcpus_params[] = {
+    { "domain", "string",  "Domain name or UUID",                          TRUE },
+    { "count",  "uint32",  "Number of virtual CPUs",                       TRUE },
+    { "live",   "boolean", "Apply to running domain",                      FALSE },
+    { "config", "boolean", "Apply to persistent configuration",            FALSE }
+};
+
+static const PodHandlerParamInfo set_memory_params[] = {
+    { "domain",    "string",  "Domain name or UUID",                       TRUE },
+    { "memory_kb", "uint32",  "Memory size in kilobytes",                  TRUE },
+    { "live",      "boolean", "Apply to running domain",                   FALSE },
+    { "config",    "boolean", "Apply to persistent configuration",         FALSE }
+};
+
+static const PodHandlerParamInfo attach_device_params[] = {
+    { "domain", "string", "Domain name or UUID",                           TRUE },
+    { "xml",    "string", "Device XML to attach",                          TRUE }
+};
+
+static const PodHandlerParamInfo detach_device_params[] = {
+    { "domain", "string", "Domain name or UUID",                           TRUE },
+    { "xml",    "string", "Device XML to detach",                          TRUE }
+};
+
+static const PodHandlerParamInfo list_domains_params[] = {
+    { "state", "string", "Filter: \"running\", \"inactive\", or \"all\" (default: all)", FALSE }
+};
+
+static const PodHandlerParamInfo define_xml_params[] = {
+    { "xml", "string", "Domain XML to define", TRUE }
+};
+
+/* --- Return field info arrays --- */
+
+static const PodHandlerReturnInfo success_error_return[] = {
+    { "success", "boolean", "Whether the operation succeeded" },
+    { "error",   "string",  "Error message on failure" }
+};
+
+static const PodHandlerReturnInfo list_snapshots_return[] = {
+    { "snapshots", "string", "JSON array of snapshot names" },
+    { "count",     "uint32", "Number of snapshots" }
+};
+
+static const PodHandlerReturnInfo get_info_return[] = {
+    { "state",         "string",  "Domain state (running, paused, shutoff, etc.)" },
+    { "max_memory_kb", "string",  "Maximum memory in kilobytes" },
+    { "memory_kb",     "string",  "Current memory in kilobytes" },
+    { "nr_virt_cpus",  "uint32",  "Number of virtual CPUs" },
+    { "cpu_time_ns",   "string",  "CPU time used in nanoseconds" },
+    { "autostart",     "boolean", "Whether the domain is set to autostart" },
+    { "persistent",    "boolean", "Whether the domain is persistent" }
+};
+
+static const PodHandlerReturnInfo get_xml_return[] = {
+    { "xml", "string", "Domain XML description" }
+};
+
+static const PodHandlerReturnInfo list_domains_return[] = {
+    { "domains", "string", "JSON array of domain info objects" },
+    { "count",   "uint32", "Number of domains" }
+};
+
+static const PodHandlerReturnInfo define_xml_return[] = {
+    { "success",     "boolean", "Whether the domain was defined" },
+    { "domain_name", "string",  "Name of the defined domain" },
+    { "error",       "string",  "Error message on failure" }
+};
+
+/* --- Helper: extract string param from variant --- */
+
+static const gchar *
+get_string_param(GVariant    *params,
+                 const gchar *key)
+{
+    GVariant    *v;
+    const gchar *val;
+
+    val = NULL;
+
+    if (params == NULL)
+        return NULL;
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_STRING);
+        if (v != NULL)
+        {
+            val = g_variant_get_string(v, NULL);
+            g_variant_unref(v);
+        }
+    }
+
+    return val;
+}
+
+static gboolean
+get_bool_param(GVariant    *params,
+               const gchar *key,
+               gboolean     default_val)
+{
+    GVariant *v;
+    gboolean  val;
+
+    val = default_val;
+
+    if (params == NULL)
+        return val;
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_BOOLEAN);
+        if (v != NULL)
+        {
+            val = g_variant_get_boolean(v);
+            g_variant_unref(v);
+        }
+    }
+
+    return val;
+}
+
+static guint32
+get_uint32_param(GVariant    *params,
+                 const gchar *key,
+                 guint32      default_val)
+{
+    GVariant *v;
+    guint32   val;
+
+    val = default_val;
+
+    if (params == NULL)
+        return val;
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_UINT32);
+        if (v != NULL)
+        {
+            val = g_variant_get_uint32(v);
+            g_variant_unref(v);
+        }
+        else
+        {
+            /* Try string representation and convert */
+            v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_STRING);
+            if (v != NULL)
+            {
+                val = (guint32)strtoul(g_variant_get_string(v, NULL), NULL, 10);
+                g_variant_unref(v);
+            }
+        }
+    }
+
+    return val;
+}
+
+/* --- Helper: look up domain by name or UUID --- */
+
+static virDomainPtr
+lookup_domain(virConnectPtr conn, const gchar *identifier)
+{
+    virDomainPtr dom;
+
+    dom = virDomainLookupByName(conn, identifier);
+    if (dom == NULL)
+        dom = virDomainLookupByUUIDString(conn, identifier);
+    return dom;
+}
+
+/* --- Helper: get last libvirt error message --- */
+
+static const gchar *
+last_vir_error(void)
+{
+    virErrorPtr err;
+
+    err = virGetLastError();
+    if (err != NULL && err->message != NULL)
+        return err->message;
+    return "unknown libvirt error";
+}
+
+/* --- Helper: build success/error result --- */
+
+static void
+build_success_result(GVariant **result)
+{
+    GVariantBuilder rb;
+
+    if (result == NULL)
+        return;
+
+    g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&rb, "{sv}", "success",
+                          g_variant_new_boolean(TRUE));
+    g_variant_builder_add(&rb, "{sv}", "error",
+                          g_variant_new_string(""));
+    *result = g_variant_builder_end(&rb);
+}
+
+static void
+build_error_result(GVariant   **result,
+                   const gchar *msg)
+{
+    GVariantBuilder rb;
+
+    if (result == NULL)
+        return;
+
+    g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&rb, "{sv}", "success",
+                          g_variant_new_boolean(FALSE));
+    g_variant_builder_add(&rb, "{sv}", "error",
+                          g_variant_new_string(msg != NULL ? msg : ""));
+    *result = g_variant_builder_end(&rb);
+}
+
+/* --- Domain state to string --- */
+
+static const gchar *
+domain_state_str(int state)
+{
+    switch (state)
+    {
+    case VIR_DOMAIN_NOSTATE:     return "nostate";
+    case VIR_DOMAIN_RUNNING:     return "running";
+    case VIR_DOMAIN_BLOCKED:     return "blocked";
+    case VIR_DOMAIN_PAUSED:      return "paused";
+    case VIR_DOMAIN_SHUTDOWN:    return "shutdown";
+    case VIR_DOMAIN_SHUTOFF:     return "shutoff";
+    case VIR_DOMAIN_CRASHED:     return "crashed";
+    case VIR_DOMAIN_PMSUSPENDED: return "pmsuspended";
+    default:                     return "unknown";
+    }
+}
+
+/* ================================================================
+ * Handler implementations
+ * ================================================================ */
+
+static gboolean
+handle_start(PodVmVirtmanagerModule *self,
+             GVariant               *params,
+             GVariant              **result)
+{
+    const gchar  *domain_id;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainCreate(dom) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_shutdown(PodVmVirtmanagerModule *self,
+                GVariant               *params,
+                GVariant              **result)
+{
+    const gchar  *domain_id;
+    const gchar  *mode;
+    virDomainPtr  dom;
+    guint         flags;
+    gint          ret;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    mode = get_string_param(params, "mode");
+    flags = 0;
+    if (mode != NULL)
+    {
+        if (g_strcmp0(mode, "agent") == 0)
+            flags = VIR_DOMAIN_SHUTDOWN_GUEST_AGENT;
+        else if (g_strcmp0(mode, "acpi") == 0)
+            flags = VIR_DOMAIN_SHUTDOWN_ACPI_POWER_BTN;
+    }
+
+    ret = virDomainShutdownFlags(dom, flags);
+    if (ret < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_destroy(PodVmVirtmanagerModule *self,
+               GVariant               *params,
+               GVariant              **result)
+{
+    const gchar  *domain_id;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainDestroy(dom) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_reboot(PodVmVirtmanagerModule *self,
+              GVariant               *params,
+              GVariant              **result)
+{
+    const gchar  *domain_id;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainReboot(dom, 0) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_reset(PodVmVirtmanagerModule *self,
+             GVariant               *params,
+             GVariant              **result)
+{
+    const gchar  *domain_id;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainReset(dom, 0) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_suspend(PodVmVirtmanagerModule *self,
+               GVariant               *params,
+               GVariant              **result)
+{
+    const gchar  *domain_id;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainSuspend(dom) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_resume(PodVmVirtmanagerModule *self,
+              GVariant               *params,
+              GVariant              **result)
+{
+    const gchar  *domain_id;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainResume(dom) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_save(PodVmVirtmanagerModule *self,
+            GVariant               *params,
+            GVariant              **result)
+{
+    const gchar  *domain_id;
+    const gchar  *path;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    path      = get_string_param(params, "path");
+    if (domain_id == NULL || path == NULL)
+    {
+        build_error_result(result,
+            "missing required parameter: domain and path");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainSave(dom, path) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_restore(PodVmVirtmanagerModule *self,
+               GVariant               *params,
+               GVariant              **result)
+{
+    const gchar *path;
+
+    path = get_string_param(params, "path");
+    if (path == NULL)
+    {
+        build_error_result(result, "missing required parameter: path");
+        return FALSE;
+    }
+
+    if (virDomainRestore(self->conn, path) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    build_success_result(result);
+    return TRUE;
+}
+
+static gboolean
+handle_create_snapshot(PodVmVirtmanagerModule *self,
+                       GVariant               *params,
+                       GVariant              **result)
+{
+    const gchar            *domain_id;
+    const gchar            *name;
+    const gchar            *description;
+    gboolean                include_memory;
+    virDomainPtr            dom;
+    virDomainSnapshotPtr    snap;
+    gchar                  *xml;
+    guint                   flags;
+
+    domain_id = get_string_param(params, "domain");
+    name      = get_string_param(params, "name");
+    if (domain_id == NULL || name == NULL)
+    {
+        build_error_result(result,
+            "missing required parameter: domain and name");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    description    = get_string_param(params, "description");
+    include_memory = get_bool_param(params, "include_memory", FALSE);
+
+    if (description != NULL)
+    {
+        xml = g_strdup_printf(
+            "<domainsnapshot><name>%s</name>"
+            "<description>%s</description></domainsnapshot>",
+            name, description);
+    }
+    else
+    {
+        xml = g_strdup_printf(
+            "<domainsnapshot><name>%s</name></domainsnapshot>",
+            name);
+    }
+
+    flags = 0;
+    if (!include_memory)
+        flags |= VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY;
+
+    snap = virDomainSnapshotCreateXML(dom, xml, flags);
+    g_free(xml);
+
+    if (snap == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    virDomainSnapshotFree(snap);
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_delete_snapshot(PodVmVirtmanagerModule *self,
+                       GVariant               *params,
+                       GVariant              **result)
+{
+    const gchar            *domain_id;
+    const gchar            *name;
+    gboolean                delete_children;
+    virDomainPtr            dom;
+    virDomainSnapshotPtr    snap;
+    guint                   flags;
+
+    domain_id = get_string_param(params, "domain");
+    name      = get_string_param(params, "name");
+    if (domain_id == NULL || name == NULL)
+    {
+        build_error_result(result,
+            "missing required parameter: domain and name");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    snap = virDomainSnapshotLookupByName(dom, name, 0);
+    if (snap == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    delete_children = get_bool_param(params, "delete_children", FALSE);
+    flags = 0;
+    if (delete_children)
+        flags |= VIR_DOMAIN_SNAPSHOT_DELETE_CHILDREN;
+
+    if (virDomainSnapshotDelete(snap, flags) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainSnapshotFree(snap);
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    virDomainSnapshotFree(snap);
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_revert_snapshot(PodVmVirtmanagerModule *self,
+                       GVariant               *params,
+                       GVariant              **result)
+{
+    const gchar            *domain_id;
+    const gchar            *name;
+    gboolean                force;
+    virDomainPtr            dom;
+    virDomainSnapshotPtr    snap;
+    guint                   flags;
+
+    domain_id = get_string_param(params, "domain");
+    name      = get_string_param(params, "name");
+    if (domain_id == NULL || name == NULL)
+    {
+        build_error_result(result,
+            "missing required parameter: domain and name");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    snap = virDomainSnapshotLookupByName(dom, name, 0);
+    if (snap == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    force = get_bool_param(params, "force", FALSE);
+    flags = 0;
+    if (force)
+        flags |= VIR_DOMAIN_SNAPSHOT_REVERT_FORCE;
+
+    if (virDomainRevertToSnapshot(snap, flags) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainSnapshotFree(snap);
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    virDomainSnapshotFree(snap);
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_list_snapshots(PodVmVirtmanagerModule *self,
+                      GVariant               *params,
+                      GVariant              **result)
+{
+    const gchar            *domain_id;
+    virDomainPtr            dom;
+    virDomainSnapshotPtr   *snaps;
+    gint                    n_snaps;
+    gint                    i;
+    GVariantBuilder         rb;
+    GString                *json;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    snaps   = NULL;
+    n_snaps = virDomainListAllSnapshots(dom, &snaps, 0);
+    if (n_snaps < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    if (result != NULL)
+    {
+        json = g_string_new("[");
+        for (i = 0; i < n_snaps; i++)
+        {
+            const char *snap_name;
+
+            snap_name = virDomainSnapshotGetName(snaps[i]);
+            if (i > 0)
+                g_string_append_c(json, ',');
+            g_string_append_printf(json, "\"%s\"",
+                snap_name != NULL ? snap_name : "");
+            virDomainSnapshotFree(snaps[i]);
+        }
+        g_string_append_c(json, ']');
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "snapshots",
+                              g_variant_new_string(json->str));
+        g_variant_builder_add(&rb, "{sv}", "count",
+                              g_variant_new_uint32((guint32)n_snaps));
+        *result = g_variant_builder_end(&rb);
+
+        g_string_free(json, TRUE);
+    }
+    else
+    {
+        for (i = 0; i < n_snaps; i++)
+            virDomainSnapshotFree(snaps[i]);
+    }
+
+    free(snaps);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_migrate(PodVmVirtmanagerModule *self,
+               GVariant               *params,
+               GVariant              **result)
+{
+    const gchar  *domain_id;
+    const gchar  *dest_uri;
+    guint32       bandwidth;
+    virDomainPtr  dom;
+    gulong        flags;
+
+    domain_id = get_string_param(params, "domain");
+    dest_uri  = get_string_param(params, "dest_uri");
+    if (domain_id == NULL || dest_uri == NULL)
+    {
+        build_error_result(result,
+            "missing required parameter: domain and dest_uri");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    bandwidth = get_uint32_param(params, "bandwidth_mbps", 0);
+
+    flags = VIR_MIGRATE_LIVE | VIR_MIGRATE_PEER2PEER;
+
+    if (virDomainMigrateToURI(dom, dest_uri, flags, NULL,
+                               (unsigned long)bandwidth) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_get_info(PodVmVirtmanagerModule *self,
+                GVariant               *params,
+                GVariant              **result)
+{
+    const gchar  *domain_id;
+    virDomainPtr  dom;
+    virDomainInfo info;
+    gint          autostart_val;
+    gboolean      persistent;
+    GVariantBuilder rb;
+    gchar        *max_mem_str;
+    gchar        *mem_str;
+    gchar        *cpu_time_str;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainGetInfo(dom, &info) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    autostart_val = 0;
+    virDomainGetAutostart(dom, &autostart_val);
+    persistent = (virDomainIsPersistent(dom) == 1);
+
+    if (result != NULL)
+    {
+        max_mem_str  = g_strdup_printf("%lu", info.maxMem);
+        mem_str      = g_strdup_printf("%lu", info.memory);
+        cpu_time_str = g_strdup_printf("%llu",
+            (unsigned long long)info.cpuTime);
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "state",
+            g_variant_new_string(domain_state_str(info.state)));
+        g_variant_builder_add(&rb, "{sv}", "max_memory_kb",
+            g_variant_new_string(max_mem_str));
+        g_variant_builder_add(&rb, "{sv}", "memory_kb",
+            g_variant_new_string(mem_str));
+        g_variant_builder_add(&rb, "{sv}", "nr_virt_cpus",
+            g_variant_new_uint32((guint32)info.nrVirtCpu));
+        g_variant_builder_add(&rb, "{sv}", "cpu_time_ns",
+            g_variant_new_string(cpu_time_str));
+        g_variant_builder_add(&rb, "{sv}", "autostart",
+            g_variant_new_boolean(autostart_val != 0));
+        g_variant_builder_add(&rb, "{sv}", "persistent",
+            g_variant_new_boolean(persistent));
+        *result = g_variant_builder_end(&rb);
+
+        g_free(max_mem_str);
+        g_free(mem_str);
+        g_free(cpu_time_str);
+    }
+
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_get_xml(PodVmVirtmanagerModule *self,
+               GVariant               *params,
+               GVariant              **result)
+{
+    const gchar  *domain_id;
+    gboolean      inactive;
+    virDomainPtr  dom;
+    gchar        *xml;
+    guint         flags;
+    GVariantBuilder rb;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    inactive = get_bool_param(params, "inactive", FALSE);
+    flags = inactive ? VIR_DOMAIN_XML_INACTIVE : 0;
+
+    xml = virDomainGetXMLDesc(dom, flags);
+    if (xml == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    if (result != NULL)
+    {
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "xml",
+            g_variant_new_string(xml));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    free(xml);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_set_vcpus(PodVmVirtmanagerModule *self,
+                 GVariant               *params,
+                 GVariant              **result)
+{
+    const gchar  *domain_id;
+    guint32       count;
+    gboolean      live;
+    gboolean      config;
+    virDomainPtr  dom;
+    guint         flags;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    count = get_uint32_param(params, "count", 0);
+    if (count == 0)
+    {
+        build_error_result(result, "missing or invalid required parameter: count");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    live   = get_bool_param(params, "live", TRUE);
+    config = get_bool_param(params, "config", FALSE);
+
+    flags = 0;
+    if (live)
+        flags |= VIR_DOMAIN_AFFECT_LIVE;
+    if (config)
+        flags |= VIR_DOMAIN_AFFECT_CONFIG;
+    if (flags == 0)
+        flags = VIR_DOMAIN_AFFECT_LIVE;
+
+    if (virDomainSetVcpusFlags(dom, (unsigned int)count, flags) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_set_memory(PodVmVirtmanagerModule *self,
+                  GVariant               *params,
+                  GVariant              **result)
+{
+    const gchar  *domain_id;
+    guint32       memory_kb;
+    gboolean      live;
+    gboolean      config;
+    virDomainPtr  dom;
+    guint         flags;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    memory_kb = get_uint32_param(params, "memory_kb", 0);
+    if (memory_kb == 0)
+    {
+        build_error_result(result, "missing or invalid required parameter: memory_kb");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    live   = get_bool_param(params, "live", TRUE);
+    config = get_bool_param(params, "config", FALSE);
+
+    flags = 0;
+    if (live)
+        flags |= VIR_DOMAIN_AFFECT_LIVE;
+    if (config)
+        flags |= VIR_DOMAIN_AFFECT_CONFIG;
+    if (flags == 0)
+        flags = VIR_DOMAIN_AFFECT_LIVE;
+
+    if (virDomainSetMemoryFlags(dom, (unsigned long)memory_kb, flags) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_attach_device(PodVmVirtmanagerModule *self,
+                     GVariant               *params,
+                     GVariant              **result)
+{
+    const gchar  *domain_id;
+    const gchar  *xml;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    xml       = get_string_param(params, "xml");
+    if (domain_id == NULL || xml == NULL)
+    {
+        build_error_result(result,
+            "missing required parameter: domain and xml");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainAttachDeviceFlags(dom, xml,
+            VIR_DOMAIN_AFFECT_LIVE) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_detach_device(PodVmVirtmanagerModule *self,
+                     GVariant               *params,
+                     GVariant              **result)
+{
+    const gchar  *domain_id;
+    const gchar  *xml;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    xml       = get_string_param(params, "xml");
+    if (domain_id == NULL || xml == NULL)
+    {
+        build_error_result(result,
+            "missing required parameter: domain and xml");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainDetachDeviceFlags(dom, xml,
+            VIR_DOMAIN_AFFECT_LIVE) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_list_domains(PodVmVirtmanagerModule *self,
+                    GVariant               *params,
+                    GVariant              **result)
+{
+    const gchar    *state_filter;
+    virDomainPtr   *doms;
+    gint            n_doms;
+    gint            i;
+    guint           flags;
+    GVariantBuilder rb;
+    GString        *json;
+
+    state_filter = get_string_param(params, "state");
+
+    flags = 0;
+    if (state_filter == NULL || g_strcmp0(state_filter, "all") == 0)
+    {
+        flags = VIR_CONNECT_LIST_DOMAINS_ACTIVE |
+                VIR_CONNECT_LIST_DOMAINS_INACTIVE;
+    }
+    else if (g_strcmp0(state_filter, "running") == 0)
+    {
+        flags = VIR_CONNECT_LIST_DOMAINS_ACTIVE;
+    }
+    else if (g_strcmp0(state_filter, "inactive") == 0)
+    {
+        flags = VIR_CONNECT_LIST_DOMAINS_INACTIVE;
+    }
+    else
+    {
+        flags = VIR_CONNECT_LIST_DOMAINS_ACTIVE |
+                VIR_CONNECT_LIST_DOMAINS_INACTIVE;
+    }
+
+    doms   = NULL;
+    n_doms = virConnectListAllDomains(self->conn, &doms, flags);
+    if (n_doms < 0)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (result != NULL)
+    {
+        json = g_string_new("[");
+        for (i = 0; i < n_doms; i++)
+        {
+            virDomainInfo info;
+            const char   *name;
+            char          uuid[VIR_UUID_STRING_BUFLEN];
+            gint          id_val;
+
+            name = virDomainGetName(doms[i]);
+            virDomainGetUUIDString(doms[i], uuid);
+            id_val = virDomainGetID(doms[i]);
+
+            if (i > 0)
+                g_string_append_c(json, ',');
+
+            if (virDomainGetInfo(doms[i], &info) == 0)
+            {
+                g_string_append_printf(json,
+                    "{\"name\":\"%s\",\"uuid\":\"%s\",\"id\":%d,"
+                    "\"state\":\"%s\",\"memory_kb\":%lu,\"vcpus\":%u}",
+                    name != NULL ? name : "",
+                    uuid,
+                    id_val,
+                    domain_state_str(info.state),
+                    info.memory,
+                    info.nrVirtCpu);
+            }
+            else
+            {
+                g_string_append_printf(json,
+                    "{\"name\":\"%s\",\"uuid\":\"%s\",\"id\":%d}",
+                    name != NULL ? name : "",
+                    uuid,
+                    id_val);
+            }
+
+            virDomainFree(doms[i]);
+        }
+        g_string_append_c(json, ']');
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "domains",
+                              g_variant_new_string(json->str));
+        g_variant_builder_add(&rb, "{sv}", "count",
+                              g_variant_new_uint32((guint32)n_doms));
+        *result = g_variant_builder_end(&rb);
+
+        g_string_free(json, TRUE);
+    }
+    else
+    {
+        for (i = 0; i < n_doms; i++)
+            virDomainFree(doms[i]);
+    }
+
+    free(doms);
+    return TRUE;
+}
+
+static gboolean
+handle_define_xml(PodVmVirtmanagerModule *self,
+                  GVariant               *params,
+                  GVariant              **result)
+{
+    const gchar  *xml;
+    virDomainPtr  dom;
+    GVariantBuilder rb;
+
+    xml = get_string_param(params, "xml");
+    if (xml == NULL)
+    {
+        build_error_result(result, "missing required parameter: xml");
+        return FALSE;
+    }
+
+    dom = virDomainDefineXML(self->conn, xml);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (result != NULL)
+    {
+        const char *name;
+
+        name = virDomainGetName(dom);
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "success",
+                              g_variant_new_boolean(TRUE));
+        g_variant_builder_add(&rb, "{sv}", "domain_name",
+                              g_variant_new_string(name != NULL ? name : ""));
+        g_variant_builder_add(&rb, "{sv}", "error",
+                              g_variant_new_string(""));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    virDomainFree(dom);
+    return TRUE;
+}
+
+/* ================================================================
+ * PodEventHandler interface implementation
+ * ================================================================ */
+
+static gboolean
+pod_vm_virtmanager_module_handle_event(PodEventHandler  *handler,
+                                       const gchar      *event_name,
+                                       GVariant         *event_data,
+                                       GVariant         *params,
+                                       GVariant        **result)
+{
+    PodVmVirtmanagerModule *self;
+
+    (void)event_data;
+
+    self = POD_VM_VIRTMANAGER_MODULE(handler);
+
+    if (result != NULL)
+        *result = NULL;
+
+    if (self->conn == NULL)
+    {
+        build_error_result(result, "not connected to libvirt");
+        return FALSE;
+    }
+
+    if (g_strcmp0(event_name, "start") == 0)
+        return handle_start(self, params, result);
+    if (g_strcmp0(event_name, "shutdown") == 0)
+        return handle_shutdown(self, params, result);
+    if (g_strcmp0(event_name, "destroy") == 0)
+        return handle_destroy(self, params, result);
+    if (g_strcmp0(event_name, "reboot") == 0)
+        return handle_reboot(self, params, result);
+    if (g_strcmp0(event_name, "reset") == 0)
+        return handle_reset(self, params, result);
+    if (g_strcmp0(event_name, "suspend") == 0)
+        return handle_suspend(self, params, result);
+    if (g_strcmp0(event_name, "resume") == 0)
+        return handle_resume(self, params, result);
+    if (g_strcmp0(event_name, "save") == 0)
+        return handle_save(self, params, result);
+    if (g_strcmp0(event_name, "restore") == 0)
+        return handle_restore(self, params, result);
+    if (g_strcmp0(event_name, "create_snapshot") == 0)
+        return handle_create_snapshot(self, params, result);
+    if (g_strcmp0(event_name, "delete_snapshot") == 0)
+        return handle_delete_snapshot(self, params, result);
+    if (g_strcmp0(event_name, "revert_snapshot") == 0)
+        return handle_revert_snapshot(self, params, result);
+    if (g_strcmp0(event_name, "list_snapshots") == 0)
+        return handle_list_snapshots(self, params, result);
+    if (g_strcmp0(event_name, "migrate") == 0)
+        return handle_migrate(self, params, result);
+    if (g_strcmp0(event_name, "get_info") == 0)
+        return handle_get_info(self, params, result);
+    if (g_strcmp0(event_name, "get_xml") == 0)
+        return handle_get_xml(self, params, result);
+    if (g_strcmp0(event_name, "set_vcpus") == 0)
+        return handle_set_vcpus(self, params, result);
+    if (g_strcmp0(event_name, "set_memory") == 0)
+        return handle_set_memory(self, params, result);
+    if (g_strcmp0(event_name, "attach_device") == 0)
+        return handle_attach_device(self, params, result);
+    if (g_strcmp0(event_name, "detach_device") == 0)
+        return handle_detach_device(self, params, result);
+    if (g_strcmp0(event_name, "list_domains") == 0)
+        return handle_list_domains(self, params, result);
+    if (g_strcmp0(event_name, "define_xml") == 0)
+        return handle_define_xml(self, params, result);
+
+    return FALSE;
+}
+
+static const gchar *const *
+pod_vm_virtmanager_module_get_supported_handlers(PodEventHandler *handler)
+{
+    (void)handler;
+    return handler_events;
+}
+
+static const PodHandlerParamInfo *
+pod_vm_virtmanager_module_get_handler_params(PodEventHandler *self,
+                                             const gchar     *handler_name,
+                                             guint           *n_params)
+{
+    (void)self;
+
+    if (g_strcmp0(handler_name, "start") == 0)
+    {
+        *n_params = G_N_ELEMENTS(start_params);
+        return start_params;
+    }
+    if (g_strcmp0(handler_name, "shutdown") == 0)
+    {
+        *n_params = G_N_ELEMENTS(shutdown_params);
+        return shutdown_params;
+    }
+    if (g_strcmp0(handler_name, "destroy") == 0)
+    {
+        *n_params = G_N_ELEMENTS(destroy_params);
+        return destroy_params;
+    }
+    if (g_strcmp0(handler_name, "reboot") == 0)
+    {
+        *n_params = G_N_ELEMENTS(reboot_params);
+        return reboot_params;
+    }
+    if (g_strcmp0(handler_name, "reset") == 0)
+    {
+        *n_params = G_N_ELEMENTS(reset_params);
+        return reset_params;
+    }
+    if (g_strcmp0(handler_name, "suspend") == 0)
+    {
+        *n_params = G_N_ELEMENTS(suspend_params);
+        return suspend_params;
+    }
+    if (g_strcmp0(handler_name, "resume") == 0)
+    {
+        *n_params = G_N_ELEMENTS(resume_params);
+        return resume_params;
+    }
+    if (g_strcmp0(handler_name, "save") == 0)
+    {
+        *n_params = G_N_ELEMENTS(save_params);
+        return save_params;
+    }
+    if (g_strcmp0(handler_name, "restore") == 0)
+    {
+        *n_params = G_N_ELEMENTS(restore_params);
+        return restore_params;
+    }
+    if (g_strcmp0(handler_name, "create_snapshot") == 0)
+    {
+        *n_params = G_N_ELEMENTS(create_snapshot_params);
+        return create_snapshot_params;
+    }
+    if (g_strcmp0(handler_name, "delete_snapshot") == 0)
+    {
+        *n_params = G_N_ELEMENTS(delete_snapshot_params);
+        return delete_snapshot_params;
+    }
+    if (g_strcmp0(handler_name, "revert_snapshot") == 0)
+    {
+        *n_params = G_N_ELEMENTS(revert_snapshot_params);
+        return revert_snapshot_params;
+    }
+    if (g_strcmp0(handler_name, "list_snapshots") == 0)
+    {
+        *n_params = G_N_ELEMENTS(list_snapshots_params);
+        return list_snapshots_params;
+    }
+    if (g_strcmp0(handler_name, "migrate") == 0)
+    {
+        *n_params = G_N_ELEMENTS(migrate_params);
+        return migrate_params;
+    }
+    if (g_strcmp0(handler_name, "get_info") == 0)
+    {
+        *n_params = G_N_ELEMENTS(get_info_params);
+        return get_info_params;
+    }
+    if (g_strcmp0(handler_name, "get_xml") == 0)
+    {
+        *n_params = G_N_ELEMENTS(get_xml_params);
+        return get_xml_params;
+    }
+    if (g_strcmp0(handler_name, "set_vcpus") == 0)
+    {
+        *n_params = G_N_ELEMENTS(set_vcpus_params);
+        return set_vcpus_params;
+    }
+    if (g_strcmp0(handler_name, "set_memory") == 0)
+    {
+        *n_params = G_N_ELEMENTS(set_memory_params);
+        return set_memory_params;
+    }
+    if (g_strcmp0(handler_name, "attach_device") == 0)
+    {
+        *n_params = G_N_ELEMENTS(attach_device_params);
+        return attach_device_params;
+    }
+    if (g_strcmp0(handler_name, "detach_device") == 0)
+    {
+        *n_params = G_N_ELEMENTS(detach_device_params);
+        return detach_device_params;
+    }
+    if (g_strcmp0(handler_name, "list_domains") == 0)
+    {
+        *n_params = G_N_ELEMENTS(list_domains_params);
+        return list_domains_params;
+    }
+    if (g_strcmp0(handler_name, "define_xml") == 0)
+    {
+        *n_params = G_N_ELEMENTS(define_xml_params);
+        return define_xml_params;
+    }
+
+    *n_params = 0;
+    return NULL;
+}
+
+static const PodHandlerReturnInfo *
+pod_vm_virtmanager_module_get_handler_return_fields(PodEventHandler *handler,
+                                                    const gchar     *handler_name,
+                                                    guint           *n_fields)
+{
+    (void)handler;
+
+    /* Most handlers share the same success/error return pattern */
+    if (g_strcmp0(handler_name, "start") == 0 ||
+        g_strcmp0(handler_name, "shutdown") == 0 ||
+        g_strcmp0(handler_name, "destroy") == 0 ||
+        g_strcmp0(handler_name, "reboot") == 0 ||
+        g_strcmp0(handler_name, "reset") == 0 ||
+        g_strcmp0(handler_name, "suspend") == 0 ||
+        g_strcmp0(handler_name, "resume") == 0 ||
+        g_strcmp0(handler_name, "save") == 0 ||
+        g_strcmp0(handler_name, "restore") == 0 ||
+        g_strcmp0(handler_name, "create_snapshot") == 0 ||
+        g_strcmp0(handler_name, "delete_snapshot") == 0 ||
+        g_strcmp0(handler_name, "revert_snapshot") == 0 ||
+        g_strcmp0(handler_name, "migrate") == 0 ||
+        g_strcmp0(handler_name, "set_vcpus") == 0 ||
+        g_strcmp0(handler_name, "set_memory") == 0 ||
+        g_strcmp0(handler_name, "attach_device") == 0 ||
+        g_strcmp0(handler_name, "detach_device") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(success_error_return);
+        return success_error_return;
+    }
+
+    if (g_strcmp0(handler_name, "list_snapshots") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(list_snapshots_return);
+        return list_snapshots_return;
+    }
+    if (g_strcmp0(handler_name, "get_info") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(get_info_return);
+        return get_info_return;
+    }
+    if (g_strcmp0(handler_name, "get_xml") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(get_xml_return);
+        return get_xml_return;
+    }
+    if (g_strcmp0(handler_name, "list_domains") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(list_domains_return);
+        return list_domains_return;
+    }
+    if (g_strcmp0(handler_name, "define_xml") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(define_xml_return);
+        return define_xml_return;
+    }
+
+    *n_fields = 0;
+    return NULL;
+}
+
+void
+pod_vm_virtmanager_module_event_handler_init(PodEventHandlerInterface *iface)
+{
+    iface->handle_event              = pod_vm_virtmanager_module_handle_event;
+    iface->get_supported_handlers    = pod_vm_virtmanager_module_get_supported_handlers;
+    iface->get_handler_params        = pod_vm_virtmanager_module_get_handler_params;
+    iface->get_handler_return_fields = pod_vm_virtmanager_module_get_handler_return_fields;
+}

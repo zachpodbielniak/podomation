@@ -27,6 +27,13 @@ struct _PodUdevModule
     gboolean             running;
 };
 
+/* Helper: NULL-safe string for GVariant (shared by source + handler) */
+static inline const gchar *
+udev_safe_str(const gchar *s)
+{
+    return (s != NULL) ? s : "";
+}
+
 /* Interface inits (defined in pod-udev-source.c / pod-udev-handler.c) */
 void pod_udev_module_event_source_init (PodEventSourceInterface  *iface);
 void pod_udev_module_event_handler_init(PodEventHandlerInterface *iface);

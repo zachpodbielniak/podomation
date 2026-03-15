@@ -1,0 +1,1564 @@
+/*
+ * test-vm-virtmanager-module.c - Unit tests for PodVmVirtmanagerModule
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ *
+ * NOTE: Requires libvirt-devel to compile. The module source files include
+ * <libvirt/libvirt.h> which is not available on read-only bootc systems.
+ * These tests will compile in container builds or on systems with libvirt-devel.
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+/*
+ * Include the module sources directly so the test compiles as a single
+ * translation unit without requiring a separate Makefile rule.
+ * Order matters: source and handler first (they reference private.h
+ * types), then module (which defines the GObject).
+ */
+#include "../modules/vm_virtmanager/pod-vm-virtmanager-source.c"
+#include "../modules/vm_virtmanager/pod-vm-virtmanager-handler.c"
+#include "../modules/vm_virtmanager/pod-vm-virtmanager-module.c"
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+static guint
+strv_count(const gchar *const *arr)
+{
+    guint i = 0;
+    if (arr == NULL)
+        return 0;
+    while (arr[i] != NULL)
+        i++;
+    return i;
+}
+
+static gboolean
+strv_contains(const gchar *const *arr, const gchar *needle)
+{
+    guint i;
+    if (arr == NULL)
+        return FALSE;
+    for (i = 0; arr[i] != NULL; i++)
+        if (g_strcmp0(arr[i], needle) == 0)
+            return TRUE;
+    return FALSE;
+}
+
+/* ------------------------------------------------------------------ */
+/* 1. Type registration: valid GType, name "PodVmVirtmanagerModule"   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_type_registration(void)
+{
+    GType type;
+
+    type = pod_vm_virtmanager_module_get_type();
+    g_assert_true(type != G_TYPE_INVALID);
+    g_assert_cmpstr(g_type_name(type), ==, "PodVmVirtmanagerModule");
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. Implements both PodEventSource and PodEventHandler interfaces   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_type_interfaces(void)
+{
+    PodVmVirtmanagerModule *m;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+
+    g_assert_true(POD_IS_MODULE(m));
+    g_assert_true(POD_IS_EVENT_SOURCE(m));
+    g_assert_true(POD_IS_EVENT_HANDLER(m));
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 3. Constructor properties stored correctly                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_constructor_properties(void)
+{
+    PodVmVirtmanagerModule *m;
+    g_autofree gchar *uri = NULL;
+
+    m = pod_vm_virtmanager_module_new("qemu+ssh://host/system");
+
+    g_object_get(G_OBJECT(m), "uri", &uri, NULL);
+    g_assert_cmpstr(uri, ==, "qemu+ssh://host/system");
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 4. Module name is "vm_virtmanager"                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_module_name(void)
+{
+    PodVmVirtmanagerModule *m;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    g_assert_cmpstr(pod_module_get_name(POD_MODULE(m)), ==, "vm_virtmanager");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 5. Module description is non-NULL and contains "libvirt"           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_module_description(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *desc;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    desc = pod_module_get_description(POD_MODULE(m));
+    g_assert_nonnull(desc);
+    g_assert_nonnull(strstr(desc, "ibvirt"));
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 6. Help text contains event and handler documentation              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_module_help(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *help;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    help = pod_module_get_help(POD_MODULE(m));
+    g_assert_nonnull(help);
+    g_assert_nonnull(strstr(help, "CONFIG"));
+    g_assert_nonnull(strstr(help, "EVENTS"));
+    g_assert_nonnull(strstr(help, "HANDLERS"));
+    g_assert_nonnull(strstr(help, "EXAMPLES"));
+    g_assert_nonnull(strstr(help, "NOTES"));
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 7. Help text has all expected sections                             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_module_help_sections(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *help;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    help = pod_module_get_help(POD_MODULE(m));
+
+    /* All 14 events */
+    g_assert_nonnull(strstr(help, "on_lifecycle"));
+    g_assert_nonnull(strstr(help, "on_reboot"));
+    g_assert_nonnull(strstr(help, "on_io_error"));
+    g_assert_nonnull(strstr(help, "on_watchdog"));
+    g_assert_nonnull(strstr(help, "on_graphics"));
+    g_assert_nonnull(strstr(help, "on_device_added"));
+    g_assert_nonnull(strstr(help, "on_device_removed"));
+    g_assert_nonnull(strstr(help, "on_device_removal_failed"));
+    g_assert_nonnull(strstr(help, "on_disk_change"));
+    g_assert_nonnull(strstr(help, "on_tray_change"));
+    g_assert_nonnull(strstr(help, "on_block_job"));
+    g_assert_nonnull(strstr(help, "on_agent_lifecycle"));
+    g_assert_nonnull(strstr(help, "on_memory_failure"));
+    g_assert_nonnull(strstr(help, "on_migration_iteration"));
+
+    /* Key handlers */
+    g_assert_nonnull(strstr(help, "start"));
+    g_assert_nonnull(strstr(help, "shutdown"));
+    g_assert_nonnull(strstr(help, "destroy"));
+    g_assert_nonnull(strstr(help, "migrate"));
+    g_assert_nonnull(strstr(help, "create_snapshot"));
+    g_assert_nonnull(strstr(help, "list_domains"));
+    g_assert_nonnull(strstr(help, "define_xml"));
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 8. Config example is valid YAML-like                               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_module_config_example(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *cfg;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    cfg = pod_module_get_config_example(POD_MODULE(m));
+    g_assert_nonnull(cfg);
+    g_assert_nonnull(strstr(cfg, "vm_virtmanager"));
+    g_assert_nonnull(strstr(cfg, "enabled"));
+    g_assert_nonnull(strstr(cfg, "uri"));
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 9. Constructor params: 1 param (uri, required)                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_module_constructor_params(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodConstructorParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_module_get_constructor_params(POD_MODULE(m), &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 1);
+
+    g_assert_cmpstr(params[0].name, ==, "uri");
+    g_assert_cmpstr(params[0].type_name, ==, "string");
+    g_assert_true(params[0].required);
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 10. pod_module_register returns correct GType                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_module_register(void)
+{
+    GType type;
+
+    type = pod_module_register();
+    g_assert_true(type == POD_TYPE_VM_VIRTMANAGER_MODULE);
+}
+
+/* ------------------------------------------------------------------ */
+/* 11. Supported events: exactly 14                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_source_supported_events(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *const *events;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    events = pod_event_source_get_supported_events(POD_EVENT_SOURCE(m));
+    g_assert_nonnull(events);
+    g_assert_cmpuint(strv_count(events), ==, 14);
+
+    g_assert_true(strv_contains(events, "on_lifecycle"));
+    g_assert_true(strv_contains(events, "on_reboot"));
+    g_assert_true(strv_contains(events, "on_io_error"));
+    g_assert_true(strv_contains(events, "on_watchdog"));
+    g_assert_true(strv_contains(events, "on_graphics"));
+    g_assert_true(strv_contains(events, "on_device_added"));
+    g_assert_true(strv_contains(events, "on_device_removed"));
+    g_assert_true(strv_contains(events, "on_device_removal_failed"));
+    g_assert_true(strv_contains(events, "on_disk_change"));
+    g_assert_true(strv_contains(events, "on_tray_change"));
+    g_assert_true(strv_contains(events, "on_block_job"));
+    g_assert_true(strv_contains(events, "on_agent_lifecycle"));
+    g_assert_true(strv_contains(events, "on_memory_failure"));
+    g_assert_true(strv_contains(events, "on_migration_iteration"));
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 12. Event kind is POD_EVENT_KIND_VM                                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_source_event_kind(void)
+{
+    PodVmVirtmanagerModule *m;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    g_assert_cmpint(pod_event_source_get_event_kind(POD_EVENT_SOURCE(m)),
+                    ==, POD_EVENT_KIND_VM);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 13-26. Event data fields for each of the 14 events                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_event_fields_lifecycle(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_lifecycle", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 4);
+    g_assert_cmpstr(fields[0].name, ==, "domain_name");
+    g_assert_cmpstr(fields[1].name, ==, "domain_uuid");
+    g_assert_cmpstr(fields[2].name, ==, "event_type");
+    g_assert_cmpstr(fields[3].name, ==, "detail");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_reboot(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_reboot", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 2);
+    g_assert_cmpstr(fields[0].name, ==, "domain_name");
+    g_assert_cmpstr(fields[1].name, ==, "domain_uuid");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_io_error(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_io_error", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 5);
+    g_assert_cmpstr(fields[0].name, ==, "domain_name");
+    g_assert_cmpstr(fields[2].name, ==, "src_path");
+    g_assert_cmpstr(fields[3].name, ==, "dev_alias");
+    g_assert_cmpstr(fields[4].name, ==, "action");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_watchdog(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_watchdog", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 3);
+    g_assert_cmpstr(fields[0].name, ==, "domain_name");
+    g_assert_cmpstr(fields[2].name, ==, "action");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_graphics(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_graphics", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 6);
+    g_assert_cmpstr(fields[0].name, ==, "domain_name");
+    g_assert_cmpstr(fields[2].name, ==, "phase");
+    g_assert_cmpstr(fields[3].name, ==, "local_address");
+    g_assert_cmpstr(fields[4].name, ==, "remote_address");
+    g_assert_cmpstr(fields[5].name, ==, "auth_scheme");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_device_added(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_device_added", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 3);
+    g_assert_cmpstr(fields[2].name, ==, "device_alias");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_device_removed(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_device_removed", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 3);
+    g_assert_cmpstr(fields[2].name, ==, "device_alias");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_device_removal_failed(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_device_removal_failed", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 3);
+    g_assert_cmpstr(fields[2].name, ==, "device_alias");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_disk_change(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_disk_change", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 6);
+    g_assert_cmpstr(fields[2].name, ==, "old_src_path");
+    g_assert_cmpstr(fields[3].name, ==, "new_src_path");
+    g_assert_cmpstr(fields[4].name, ==, "dev_alias");
+    g_assert_cmpstr(fields[5].name, ==, "reason");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_tray_change(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_tray_change", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 4);
+    g_assert_cmpstr(fields[2].name, ==, "dev_alias");
+    g_assert_cmpstr(fields[3].name, ==, "reason");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_block_job(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_block_job", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 5);
+    g_assert_cmpstr(fields[2].name, ==, "disk_path");
+    g_assert_cmpstr(fields[3].name, ==, "job_type");
+    g_assert_cmpstr(fields[4].name, ==, "status");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_agent_lifecycle(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_agent_lifecycle", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 4);
+    g_assert_cmpstr(fields[2].name, ==, "state");
+    g_assert_cmpstr(fields[3].name, ==, "reason");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_memory_failure(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_memory_failure", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 5);
+    g_assert_cmpstr(fields[2].name, ==, "recipient");
+    g_assert_cmpstr(fields[3].name, ==, "action");
+    g_assert_cmpstr(fields[4].name, ==, "flags");
+    g_object_unref(m);
+}
+
+static void
+test_event_fields_migration_iteration(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "on_migration_iteration", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 3);
+    g_assert_cmpstr(fields[2].name, ==, "iteration");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 27. Event data fields for unknown event returns NULL               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_event_fields_unknown(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields = 42;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_source_get_event_data_fields(
+                 POD_EVENT_SOURCE(m), "nonexistent_event", &n_fields);
+    g_assert_null(fields);
+    g_assert_cmpuint(n_fields, ==, 0);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 28. Supported handlers: exactly 22                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_supported_handlers(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *const *handlers;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
+    g_assert_nonnull(handlers);
+    g_assert_cmpuint(strv_count(handlers), ==, 22);
+
+    g_assert_true(strv_contains(handlers, "start"));
+    g_assert_true(strv_contains(handlers, "shutdown"));
+    g_assert_true(strv_contains(handlers, "destroy"));
+    g_assert_true(strv_contains(handlers, "reboot"));
+    g_assert_true(strv_contains(handlers, "reset"));
+    g_assert_true(strv_contains(handlers, "suspend"));
+    g_assert_true(strv_contains(handlers, "resume"));
+    g_assert_true(strv_contains(handlers, "save"));
+    g_assert_true(strv_contains(handlers, "restore"));
+    g_assert_true(strv_contains(handlers, "create_snapshot"));
+    g_assert_true(strv_contains(handlers, "delete_snapshot"));
+    g_assert_true(strv_contains(handlers, "revert_snapshot"));
+    g_assert_true(strv_contains(handlers, "list_snapshots"));
+    g_assert_true(strv_contains(handlers, "migrate"));
+    g_assert_true(strv_contains(handlers, "get_info"));
+    g_assert_true(strv_contains(handlers, "get_xml"));
+    g_assert_true(strv_contains(handlers, "set_vcpus"));
+    g_assert_true(strv_contains(handlers, "set_memory"));
+    g_assert_true(strv_contains(handlers, "attach_device"));
+    g_assert_true(strv_contains(handlers, "detach_device"));
+    g_assert_true(strv_contains(handlers, "list_domains"));
+    g_assert_true(strv_contains(handlers, "define_xml"));
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 29. Handler params: start (1 required param: domain)               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_start(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "start", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 1);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_cmpstr(params[0].type_name, ==, "string");
+    g_assert_true(params[0].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 30. Handler params: shutdown (2 params, domain required)           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_shutdown(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "shutdown", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 2);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "mode");
+    g_assert_false(params[1].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 31. Handler params: save (2 required params: domain, path)         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_save(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "save", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 2);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "path");
+    g_assert_true(params[1].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 32. Handler params: restore (1 required param: path)               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_restore(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "restore", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 1);
+    g_assert_cmpstr(params[0].name, ==, "path");
+    g_assert_true(params[0].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 33. Handler params: create_snapshot (4 params, 2 required)         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_create_snapshot(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "create_snapshot", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 4);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "name");
+    g_assert_true(params[1].required);
+    g_assert_cmpstr(params[2].name, ==, "description");
+    g_assert_false(params[2].required);
+    g_assert_cmpstr(params[3].name, ==, "include_memory");
+    g_assert_cmpstr(params[3].type_name, ==, "boolean");
+    g_assert_false(params[3].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 34. Handler params: delete_snapshot (3 params, 2 required)         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_delete_snapshot(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "delete_snapshot", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 3);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "name");
+    g_assert_true(params[1].required);
+    g_assert_cmpstr(params[2].name, ==, "delete_children");
+    g_assert_cmpstr(params[2].type_name, ==, "boolean");
+    g_assert_false(params[2].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 35. Handler params: revert_snapshot (3 params, 2 required)         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_revert_snapshot(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "revert_snapshot", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 3);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "name");
+    g_assert_true(params[1].required);
+    g_assert_cmpstr(params[2].name, ==, "force");
+    g_assert_cmpstr(params[2].type_name, ==, "boolean");
+    g_assert_false(params[2].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 36. Handler params: migrate (3 params, 2 required)                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_migrate(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "migrate", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 3);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "dest_uri");
+    g_assert_true(params[1].required);
+    g_assert_cmpstr(params[2].name, ==, "bandwidth_mbps");
+    g_assert_cmpstr(params[2].type_name, ==, "uint32");
+    g_assert_false(params[2].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 37. Handler params: set_vcpus (4 params, 2 required)               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_set_vcpus(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "set_vcpus", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 4);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "count");
+    g_assert_cmpstr(params[1].type_name, ==, "uint32");
+    g_assert_true(params[1].required);
+    g_assert_cmpstr(params[2].name, ==, "live");
+    g_assert_cmpstr(params[2].type_name, ==, "boolean");
+    g_assert_false(params[2].required);
+    g_assert_cmpstr(params[3].name, ==, "config");
+    g_assert_cmpstr(params[3].type_name, ==, "boolean");
+    g_assert_false(params[3].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 38. Handler params: set_memory (4 params, 2 required)              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_set_memory(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "set_memory", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 4);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "memory_kb");
+    g_assert_cmpstr(params[1].type_name, ==, "uint32");
+    g_assert_true(params[1].required);
+    g_assert_cmpstr(params[2].name, ==, "live");
+    g_assert_false(params[2].required);
+    g_assert_cmpstr(params[3].name, ==, "config");
+    g_assert_false(params[3].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 39. Handler params: attach_device (2 params, both required)        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_attach_device(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "attach_device", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 2);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "xml");
+    g_assert_true(params[1].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 40. Handler params: list_domains (1 optional param: state)         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_list_domains(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "list_domains", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 1);
+    g_assert_cmpstr(params[0].name, ==, "state");
+    g_assert_false(params[0].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 41. Handler params: define_xml (1 required param: xml)             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_define_xml(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "define_xml", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 1);
+    g_assert_cmpstr(params[0].name, ==, "xml");
+    g_assert_true(params[0].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 42. Handler params: get_xml (2 params, 1 required)                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_get_xml(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "get_xml", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 2);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "inactive");
+    g_assert_cmpstr(params[1].type_name, ==, "boolean");
+    g_assert_false(params[1].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 43. Handler params: unknown handler returns NULL                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_unknown(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params = 42;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "nonexistent_handler", &n_params);
+    g_assert_null(params);
+    g_assert_cmpuint(n_params, ==, 0);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 44. Handler return fields: start (success_error pattern: 2 fields) */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_return_start(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerReturnInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_handler_get_handler_return_fields(
+                 POD_EVENT_HANDLER(m), "start", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 2);
+    g_assert_cmpstr(fields[0].name, ==, "success");
+    g_assert_cmpstr(fields[0].type_name, ==, "boolean");
+    g_assert_cmpstr(fields[1].name, ==, "error");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 45. Handler return fields: get_info (7 fields)                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_return_get_info(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerReturnInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_handler_get_handler_return_fields(
+                 POD_EVENT_HANDLER(m), "get_info", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 7);
+    g_assert_cmpstr(fields[0].name, ==, "state");
+    g_assert_cmpstr(fields[1].name, ==, "max_memory_kb");
+    g_assert_cmpstr(fields[2].name, ==, "memory_kb");
+    g_assert_cmpstr(fields[3].name, ==, "nr_virt_cpus");
+    g_assert_cmpstr(fields[3].type_name, ==, "uint32");
+    g_assert_cmpstr(fields[4].name, ==, "cpu_time_ns");
+    g_assert_cmpstr(fields[5].name, ==, "autostart");
+    g_assert_cmpstr(fields[5].type_name, ==, "boolean");
+    g_assert_cmpstr(fields[6].name, ==, "persistent");
+    g_assert_cmpstr(fields[6].type_name, ==, "boolean");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 46. Handler return fields: get_xml (1 field)                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_return_get_xml(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerReturnInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_handler_get_handler_return_fields(
+                 POD_EVENT_HANDLER(m), "get_xml", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 1);
+    g_assert_cmpstr(fields[0].name, ==, "xml");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 47. Handler return fields: list_snapshots (2 fields)               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_return_list_snapshots(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerReturnInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_handler_get_handler_return_fields(
+                 POD_EVENT_HANDLER(m), "list_snapshots", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 2);
+    g_assert_cmpstr(fields[0].name, ==, "snapshots");
+    g_assert_cmpstr(fields[1].name, ==, "count");
+    g_assert_cmpstr(fields[1].type_name, ==, "uint32");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 48. Handler return fields: list_domains (2 fields)                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_return_list_domains(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerReturnInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_handler_get_handler_return_fields(
+                 POD_EVENT_HANDLER(m), "list_domains", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 2);
+    g_assert_cmpstr(fields[0].name, ==, "domains");
+    g_assert_cmpstr(fields[1].name, ==, "count");
+    g_assert_cmpstr(fields[1].type_name, ==, "uint32");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 49. Handler return fields: define_xml (3 fields)                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_return_define_xml(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerReturnInfo *fields;
+    guint n_fields;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_handler_get_handler_return_fields(
+                 POD_EVENT_HANDLER(m), "define_xml", &n_fields);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n_fields, ==, 3);
+    g_assert_cmpstr(fields[0].name, ==, "success");
+    g_assert_cmpstr(fields[0].type_name, ==, "boolean");
+    g_assert_cmpstr(fields[1].name, ==, "domain_name");
+    g_assert_cmpstr(fields[2].name, ==, "error");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 50. Handler return fields: unknown returns NULL                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_return_unknown(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerReturnInfo *fields;
+    guint n_fields = 42;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    fields = pod_event_handler_get_handler_return_fields(
+                 POD_EVENT_HANDLER(m), "nonexistent_handler", &n_fields);
+    g_assert_null(fields);
+    g_assert_cmpuint(n_fields, ==, 0);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 51. Handle unknown handler fires warning                           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_handle_unknown(void)
+{
+    PodVmVirtmanagerModule *m;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*VmVirtmanagerModule*unknown handler*");
+
+    pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "nonexistent", NULL, NULL, NULL);
+
+    g_test_assert_expected_messages();
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 52-56. Handler with NULL params fires warning for required params  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_handle_start_null_params(void)
+{
+    PodVmVirtmanagerModule *m;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*domain*required*");
+
+    pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "start", NULL, NULL, NULL);
+
+    g_test_assert_expected_messages();
+    g_object_unref(m);
+}
+
+static void
+test_handler_handle_save_null_params(void)
+{
+    PodVmVirtmanagerModule *m;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*domain*required*");
+
+    pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "save", NULL, NULL, NULL);
+
+    g_test_assert_expected_messages();
+    g_object_unref(m);
+}
+
+static void
+test_handler_handle_create_snapshot_null_params(void)
+{
+    PodVmVirtmanagerModule *m;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*domain*required*");
+
+    pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "create_snapshot", NULL, NULL, NULL);
+
+    g_test_assert_expected_messages();
+    g_object_unref(m);
+}
+
+static void
+test_handler_handle_migrate_null_params(void)
+{
+    PodVmVirtmanagerModule *m;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*domain*required*");
+
+    pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "migrate", NULL, NULL, NULL);
+
+    g_test_assert_expected_messages();
+    g_object_unref(m);
+}
+
+static void
+test_handler_handle_define_xml_null_params(void)
+{
+    PodVmVirtmanagerModule *m;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*xml*required*");
+
+    pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "define_xml", NULL, NULL, NULL);
+
+    g_test_assert_expected_messages();
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 57. Default URI property is "qemu:///system"                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_property_uri(void)
+{
+    PodVmVirtmanagerModule *m;
+    g_autofree gchar *uri = NULL;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    g_object_get(G_OBJECT(m), "uri", &uri, NULL);
+    g_assert_cmpstr(uri, ==, "qemu:///system");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 58. URI property with SSH URI                                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_property_uri_ssh(void)
+{
+    PodVmVirtmanagerModule *m;
+    g_autofree gchar *uri = NULL;
+
+    m = pod_vm_virtmanager_module_new("qemu+ssh://remotehost/system");
+    g_object_get(G_OBJECT(m), "uri", &uri, NULL);
+    g_assert_cmpstr(uri, ==, "qemu+ssh://remotehost/system");
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 59. Multiple instantiation does not crash                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lifecycle_multiple_instantiation(void)
+{
+    PodVmVirtmanagerModule *a, *b, *c;
+
+    a = pod_vm_virtmanager_module_new("qemu:///system");
+    b = pod_vm_virtmanager_module_new("qemu:///session");
+    c = pod_vm_virtmanager_module_new("xen:///");
+
+    g_assert_true(POD_IS_VM_VIRTMANAGER_MODULE(a));
+    g_assert_true(POD_IS_VM_VIRTMANAGER_MODULE(b));
+    g_assert_true(POD_IS_VM_VIRTMANAGER_MODULE(c));
+
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(c);
+}
+
+/* ------------------------------------------------------------------ */
+/* 60. Dispose/finalize cycle                                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lifecycle_dispose_finalize(void)
+{
+    PodVmVirtmanagerModule *m;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    g_assert_true(POD_IS_VM_VIRTMANAGER_MODULE(m));
+
+    /* Should not crash on unref (exercises dispose + finalize) */
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 61. Single-param handlers all have 1 required "domain" param       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_single_domain_handlers(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+    const gchar *single_handlers[] = {
+        "destroy", "reboot", "reset", "suspend", "resume",
+        "get_info", "list_snapshots", NULL
+    };
+    guint i;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+
+    for (i = 0; single_handlers[i] != NULL; i++)
+    {
+        params = pod_event_handler_get_handler_params(
+                     POD_EVENT_HANDLER(m), single_handlers[i], &n_params);
+        g_assert_nonnull(params);
+        g_assert_cmpuint(n_params, >=, 1);
+        g_assert_cmpstr(params[0].name, ==, "domain");
+        g_assert_true(params[0].required);
+    }
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 62. All success_error return handlers share the same 2-field       */
+/*     pattern                                                        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_return_success_error_pattern(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerReturnInfo *fields;
+    guint n_fields;
+    const gchar *se_handlers[] = {
+        "start", "shutdown", "destroy", "reboot", "reset",
+        "suspend", "resume", "save", "restore",
+        "create_snapshot", "delete_snapshot", "revert_snapshot",
+        "migrate", "set_vcpus", "set_memory",
+        "attach_device", "detach_device", NULL
+    };
+    guint i;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+
+    for (i = 0; se_handlers[i] != NULL; i++)
+    {
+        fields = pod_event_handler_get_handler_return_fields(
+                     POD_EVENT_HANDLER(m), se_handlers[i], &n_fields);
+        g_assert_nonnull(fields);
+        g_assert_cmpuint(n_fields, ==, 2);
+        g_assert_cmpstr(fields[0].name, ==, "success");
+        g_assert_cmpstr(fields[0].type_name, ==, "boolean");
+        g_assert_cmpstr(fields[1].name, ==, "error");
+    }
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 63. All event field arrays have domain_name + domain_uuid first    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_event_fields_common_prefix(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodEventDataFieldInfo *fields;
+    guint n_fields;
+    const gchar *const *events;
+    guint i;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    events = pod_event_source_get_supported_events(POD_EVENT_SOURCE(m));
+
+    for (i = 0; events[i] != NULL; i++)
+    {
+        fields = pod_event_source_get_event_data_fields(
+                     POD_EVENT_SOURCE(m), events[i], &n_fields);
+        g_assert_nonnull(fields);
+        g_assert_cmpuint(n_fields, >=, 2);
+        g_assert_cmpstr(fields[0].name, ==, "domain_name");
+        g_assert_cmpstr(fields[0].type_name, ==, "string");
+        g_assert_cmpstr(fields[1].name, ==, "domain_uuid");
+        g_assert_cmpstr(fields[1].type_name, ==, "string");
+    }
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* main                                                                */
+/* ------------------------------------------------------------------ */
+
+int
+main(int   argc,
+     char *argv[])
+{
+    g_test_init(&argc, &argv, NULL);
+
+    /* Type registration */
+    g_test_add_func("/vm_virtmanager/type/registration",
+                    test_type_registration);
+    g_test_add_func("/vm_virtmanager/type/interfaces",
+                    test_type_interfaces);
+
+    /* Constructor */
+    g_test_add_func("/vm_virtmanager/constructor/properties",
+                    test_constructor_properties);
+
+    /* Module metadata */
+    g_test_add_func("/vm_virtmanager/module/name",
+                    test_module_name);
+    g_test_add_func("/vm_virtmanager/module/description",
+                    test_module_description);
+    g_test_add_func("/vm_virtmanager/module/help",
+                    test_module_help);
+    g_test_add_func("/vm_virtmanager/module/help-sections",
+                    test_module_help_sections);
+    g_test_add_func("/vm_virtmanager/module/config-example",
+                    test_module_config_example);
+    g_test_add_func("/vm_virtmanager/module/constructor-params",
+                    test_module_constructor_params);
+    g_test_add_func("/vm_virtmanager/module/register",
+                    test_module_register);
+
+    /* Event source */
+    g_test_add_func("/vm_virtmanager/source/supported-events",
+                    test_source_supported_events);
+    g_test_add_func("/vm_virtmanager/source/event-kind",
+                    test_source_event_kind);
+
+    /* Event data fields (14 events + unknown) */
+    g_test_add_func("/vm_virtmanager/source/event-fields-lifecycle",
+                    test_event_fields_lifecycle);
+    g_test_add_func("/vm_virtmanager/source/event-fields-reboot",
+                    test_event_fields_reboot);
+    g_test_add_func("/vm_virtmanager/source/event-fields-io-error",
+                    test_event_fields_io_error);
+    g_test_add_func("/vm_virtmanager/source/event-fields-watchdog",
+                    test_event_fields_watchdog);
+    g_test_add_func("/vm_virtmanager/source/event-fields-graphics",
+                    test_event_fields_graphics);
+    g_test_add_func("/vm_virtmanager/source/event-fields-device-added",
+                    test_event_fields_device_added);
+    g_test_add_func("/vm_virtmanager/source/event-fields-device-removed",
+                    test_event_fields_device_removed);
+    g_test_add_func("/vm_virtmanager/source/event-fields-device-removal-failed",
+                    test_event_fields_device_removal_failed);
+    g_test_add_func("/vm_virtmanager/source/event-fields-disk-change",
+                    test_event_fields_disk_change);
+    g_test_add_func("/vm_virtmanager/source/event-fields-tray-change",
+                    test_event_fields_tray_change);
+    g_test_add_func("/vm_virtmanager/source/event-fields-block-job",
+                    test_event_fields_block_job);
+    g_test_add_func("/vm_virtmanager/source/event-fields-agent-lifecycle",
+                    test_event_fields_agent_lifecycle);
+    g_test_add_func("/vm_virtmanager/source/event-fields-memory-failure",
+                    test_event_fields_memory_failure);
+    g_test_add_func("/vm_virtmanager/source/event-fields-migration-iteration",
+                    test_event_fields_migration_iteration);
+    g_test_add_func("/vm_virtmanager/source/event-fields-unknown",
+                    test_event_fields_unknown);
+
+    /* Handler metadata */
+    g_test_add_func("/vm_virtmanager/handler/supported-handlers",
+                    test_handler_supported_handlers);
+    g_test_add_func("/vm_virtmanager/handler/params-start",
+                    test_handler_params_start);
+    g_test_add_func("/vm_virtmanager/handler/params-shutdown",
+                    test_handler_params_shutdown);
+    g_test_add_func("/vm_virtmanager/handler/params-save",
+                    test_handler_params_save);
+    g_test_add_func("/vm_virtmanager/handler/params-restore",
+                    test_handler_params_restore);
+    g_test_add_func("/vm_virtmanager/handler/params-create-snapshot",
+                    test_handler_params_create_snapshot);
+    g_test_add_func("/vm_virtmanager/handler/params-delete-snapshot",
+                    test_handler_params_delete_snapshot);
+    g_test_add_func("/vm_virtmanager/handler/params-revert-snapshot",
+                    test_handler_params_revert_snapshot);
+    g_test_add_func("/vm_virtmanager/handler/params-migrate",
+                    test_handler_params_migrate);
+    g_test_add_func("/vm_virtmanager/handler/params-set-vcpus",
+                    test_handler_params_set_vcpus);
+    g_test_add_func("/vm_virtmanager/handler/params-set-memory",
+                    test_handler_params_set_memory);
+    g_test_add_func("/vm_virtmanager/handler/params-attach-device",
+                    test_handler_params_attach_device);
+    g_test_add_func("/vm_virtmanager/handler/params-list-domains",
+                    test_handler_params_list_domains);
+    g_test_add_func("/vm_virtmanager/handler/params-define-xml",
+                    test_handler_params_define_xml);
+    g_test_add_func("/vm_virtmanager/handler/params-get-xml",
+                    test_handler_params_get_xml);
+    g_test_add_func("/vm_virtmanager/handler/params-unknown",
+                    test_handler_params_unknown);
+
+    /* Handler return fields */
+    g_test_add_func("/vm_virtmanager/handler/return-start",
+                    test_handler_return_start);
+    g_test_add_func("/vm_virtmanager/handler/return-get-info",
+                    test_handler_return_get_info);
+    g_test_add_func("/vm_virtmanager/handler/return-get-xml",
+                    test_handler_return_get_xml);
+    g_test_add_func("/vm_virtmanager/handler/return-list-snapshots",
+                    test_handler_return_list_snapshots);
+    g_test_add_func("/vm_virtmanager/handler/return-list-domains",
+                    test_handler_return_list_domains);
+    g_test_add_func("/vm_virtmanager/handler/return-define-xml",
+                    test_handler_return_define_xml);
+    g_test_add_func("/vm_virtmanager/handler/return-unknown",
+                    test_handler_return_unknown);
+
+    /* Handler edge cases */
+    g_test_add_func("/vm_virtmanager/handler/handle-unknown",
+                    test_handler_handle_unknown);
+    g_test_add_func("/vm_virtmanager/handler/handle-start-null-params",
+                    test_handler_handle_start_null_params);
+    g_test_add_func("/vm_virtmanager/handler/handle-save-null-params",
+                    test_handler_handle_save_null_params);
+    g_test_add_func("/vm_virtmanager/handler/handle-create-snapshot-null-params",
+                    test_handler_handle_create_snapshot_null_params);
+    g_test_add_func("/vm_virtmanager/handler/handle-migrate-null-params",
+                    test_handler_handle_migrate_null_params);
+    g_test_add_func("/vm_virtmanager/handler/handle-define-xml-null-params",
+                    test_handler_handle_define_xml_null_params);
+
+    /* Properties */
+    g_test_add_func("/vm_virtmanager/property/uri",
+                    test_property_uri);
+    g_test_add_func("/vm_virtmanager/property/uri-ssh",
+                    test_property_uri_ssh);
+
+    /* Lifecycle */
+    g_test_add_func("/vm_virtmanager/lifecycle/multiple-instantiation",
+                    test_lifecycle_multiple_instantiation);
+    g_test_add_func("/vm_virtmanager/lifecycle/dispose-finalize",
+                    test_lifecycle_dispose_finalize);
+
+    /* Cross-cutting */
+    g_test_add_func("/vm_virtmanager/handler/single-domain-handlers",
+                    test_handler_params_single_domain_handlers);
+    g_test_add_func("/vm_virtmanager/handler/return-success-error-pattern",
+                    test_handler_return_success_error_pattern);
+    g_test_add_func("/vm_virtmanager/source/event-fields-common-prefix",
+                    test_event_fields_common_prefix);
+
+    return g_test_run();
+}

@@ -37,6 +37,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         libssh2-devel \
         libdex-devel \
         systemd-devel \
+        libvirt-devel \
     && microdnf clean all
 
 WORKDIR /build
@@ -73,6 +74,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         libssh2 \
         libdex \
         systemd-libs \
+        libvirt-libs \
     && microdnf clean all
 
 # Copy built artifacts from builder

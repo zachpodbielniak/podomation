@@ -38,14 +38,6 @@ static const PodEventDataFieldInfo udev_event_fields[] = {
     { "id_vendor",   "string", "Device vendor (from udev property)" }
 };
 
-/* --- Helper: safe property getter --- */
-
-static const gchar *
-safe_str(const gchar *s)
-{
-    return (s != NULL) ? s : "";
-}
-
 /* --- Helper: add device properties to variant builder --- */
 
 static void
@@ -54,36 +46,36 @@ build_device_variant(GVariantBuilder     *builder,
                      const gchar         *action)
 {
     g_variant_builder_add(builder, "{sv}", "action",
-        g_variant_new_string(safe_str(action)));
+        g_variant_new_string(udev_safe_str(action)));
     g_variant_builder_add(builder, "{sv}", "subsystem",
-        g_variant_new_string(safe_str(udev_device_get_subsystem(dev))));
+        g_variant_new_string(udev_safe_str(udev_device_get_subsystem(dev))));
     g_variant_builder_add(builder, "{sv}", "devtype",
-        g_variant_new_string(safe_str(udev_device_get_devtype(dev))));
+        g_variant_new_string(udev_safe_str(udev_device_get_devtype(dev))));
     g_variant_builder_add(builder, "{sv}", "devnode",
-        g_variant_new_string(safe_str(udev_device_get_devnode(dev))));
+        g_variant_new_string(udev_safe_str(udev_device_get_devnode(dev))));
     g_variant_builder_add(builder, "{sv}", "devpath",
-        g_variant_new_string(safe_str(udev_device_get_devpath(dev))));
+        g_variant_new_string(udev_safe_str(udev_device_get_devpath(dev))));
     g_variant_builder_add(builder, "{sv}", "syspath",
-        g_variant_new_string(safe_str(udev_device_get_syspath(dev))));
+        g_variant_new_string(udev_safe_str(udev_device_get_syspath(dev))));
     g_variant_builder_add(builder, "{sv}", "driver",
-        g_variant_new_string(safe_str(udev_device_get_driver(dev))));
+        g_variant_new_string(udev_safe_str(udev_device_get_driver(dev))));
     g_variant_builder_add(builder, "{sv}", "id_fs_type",
-        g_variant_new_string(safe_str(
+        g_variant_new_string(udev_safe_str(
             udev_device_get_property_value(dev, "ID_FS_TYPE"))));
     g_variant_builder_add(builder, "{sv}", "id_fs_uuid",
-        g_variant_new_string(safe_str(
+        g_variant_new_string(udev_safe_str(
             udev_device_get_property_value(dev, "ID_FS_UUID"))));
     g_variant_builder_add(builder, "{sv}", "id_fs_label",
-        g_variant_new_string(safe_str(
+        g_variant_new_string(udev_safe_str(
             udev_device_get_property_value(dev, "ID_FS_LABEL"))));
     g_variant_builder_add(builder, "{sv}", "id_serial",
-        g_variant_new_string(safe_str(
+        g_variant_new_string(udev_safe_str(
             udev_device_get_property_value(dev, "ID_SERIAL"))));
     g_variant_builder_add(builder, "{sv}", "id_model",
-        g_variant_new_string(safe_str(
+        g_variant_new_string(udev_safe_str(
             udev_device_get_property_value(dev, "ID_MODEL"))));
     g_variant_builder_add(builder, "{sv}", "id_vendor",
-        g_variant_new_string(safe_str(
+        g_variant_new_string(udev_safe_str(
             udev_device_get_property_value(dev, "ID_VENDOR"))));
 }
 
@@ -319,12 +311,23 @@ pod_udev_module_get_event_data_fields(PodEventSource *source,
                                       const gchar    *event_name,
                                       guint          *n_fields)
 {
-    (void)source;
-    (void)event_name;
+    guint i;
 
-    /* All udev events carry the same fields */
-    *n_fields = G_N_ELEMENTS(udev_event_fields);
-    return udev_event_fields;
+    (void)source;
+
+    /* Validate event_name against supported events */
+    for (i = 0; source_events[i] != NULL; i++)
+    {
+        if (g_strcmp0(event_name, source_events[i]) == 0)
+        {
+            /* All udev events carry the same fields */
+            *n_fields = G_N_ELEMENTS(udev_event_fields);
+            return udev_event_fields;
+        }
+    }
+
+    *n_fields = 0;
+    return NULL;
 }
 
 void

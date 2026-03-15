@@ -137,14 +137,6 @@ get_uint32_param(GVariant    *params,
     return default_val;
 }
 
-/* --- Helper: safe string for variant --- */
-
-static const gchar *
-safe_str(const gchar *s)
-{
-    return (s != NULL) ? s : "";
-}
-
 /* --- Handler: trigger --- */
 
 static gboolean
@@ -274,7 +266,7 @@ handle_get_property(GVariant  *params,
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(safe_str(value)));
+                              g_variant_new_string(udev_safe_str(value)));
         g_variant_builder_add(&rb, "{sv}", "found",
                               g_variant_new_boolean(value != NULL));
         *result = g_variant_builder_end(&rb);
@@ -327,22 +319,22 @@ handle_get_device_info(GVariant  *params,
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "subsystem",
-                              g_variant_new_string(safe_str(
+                              g_variant_new_string(udev_safe_str(
                                   udev_device_get_subsystem(dev))));
         g_variant_builder_add(&rb, "{sv}", "devtype",
-                              g_variant_new_string(safe_str(
+                              g_variant_new_string(udev_safe_str(
                                   udev_device_get_devtype(dev))));
         g_variant_builder_add(&rb, "{sv}", "devnode",
-                              g_variant_new_string(safe_str(
+                              g_variant_new_string(udev_safe_str(
                                   udev_device_get_devnode(dev))));
         g_variant_builder_add(&rb, "{sv}", "devpath",
-                              g_variant_new_string(safe_str(
+                              g_variant_new_string(udev_safe_str(
                                   udev_device_get_devpath(dev))));
         g_variant_builder_add(&rb, "{sv}", "syspath",
-                              g_variant_new_string(safe_str(
+                              g_variant_new_string(udev_safe_str(
                                   udev_device_get_syspath(dev))));
         g_variant_builder_add(&rb, "{sv}", "driver",
-                              g_variant_new_string(safe_str(
+                              g_variant_new_string(udev_safe_str(
                                   udev_device_get_driver(dev))));
 
         /* Build properties dict */
@@ -352,7 +344,7 @@ handle_get_device_info(GVariant  *params,
         {
             g_variant_builder_add(&props_builder, "{ss}",
                                   udev_list_entry_get_name(entry),
-                                  safe_str(udev_list_entry_get_value(entry)));
+                                  udev_safe_str(udev_list_entry_get_value(entry)));
         }
         g_variant_builder_add(&rb, "{sv}", "properties",
                               g_variant_builder_end(&props_builder));
@@ -432,17 +424,17 @@ handle_list_devices(GVariant  *params,
 
             g_variant_builder_init(&dev_builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&dev_builder, "{sv}", "subsystem",
-                g_variant_new_string(safe_str(udev_device_get_subsystem(dev))));
+                g_variant_new_string(udev_safe_str(udev_device_get_subsystem(dev))));
             g_variant_builder_add(&dev_builder, "{sv}", "devtype",
-                g_variant_new_string(safe_str(udev_device_get_devtype(dev))));
+                g_variant_new_string(udev_safe_str(udev_device_get_devtype(dev))));
             g_variant_builder_add(&dev_builder, "{sv}", "devnode",
-                g_variant_new_string(safe_str(udev_device_get_devnode(dev))));
+                g_variant_new_string(udev_safe_str(udev_device_get_devnode(dev))));
             g_variant_builder_add(&dev_builder, "{sv}", "devpath",
-                g_variant_new_string(safe_str(udev_device_get_devpath(dev))));
+                g_variant_new_string(udev_safe_str(udev_device_get_devpath(dev))));
             g_variant_builder_add(&dev_builder, "{sv}", "syspath",
-                g_variant_new_string(safe_str(udev_device_get_syspath(dev))));
+                g_variant_new_string(udev_safe_str(udev_device_get_syspath(dev))));
             g_variant_builder_add(&dev_builder, "{sv}", "driver",
-                g_variant_new_string(safe_str(udev_device_get_driver(dev))));
+                g_variant_new_string(udev_safe_str(udev_device_get_driver(dev))));
 
             g_variant_builder_add(&arr, "a{sv}",
                                   &dev_builder);
@@ -549,10 +541,10 @@ handle_wait_for_device(GVariant  *params,
                     g_variant_builder_add(&rb, "{sv}", "found",
                                           g_variant_new_boolean(TRUE));
                     g_variant_builder_add(&rb, "{sv}", "devpath",
-                                          g_variant_new_string(safe_str(
+                                          g_variant_new_string(udev_safe_str(
                                               udev_device_get_devpath(dev))));
                     g_variant_builder_add(&rb, "{sv}", "devnode",
-                                          g_variant_new_string(safe_str(
+                                          g_variant_new_string(udev_safe_str(
                                               udev_device_get_devnode(dev))));
                     g_variant_builder_add(&rb, "{sv}", "error",
                                           g_variant_new_string(""));
@@ -628,10 +620,10 @@ handle_wait_for_device(GVariant  *params,
                     g_variant_builder_add(&rb, "{sv}", "found",
                                           g_variant_new_boolean(TRUE));
                     g_variant_builder_add(&rb, "{sv}", "devpath",
-                                          g_variant_new_string(safe_str(
+                                          g_variant_new_string(udev_safe_str(
                                               udev_device_get_devpath(dev))));
                     g_variant_builder_add(&rb, "{sv}", "devnode",
-                                          g_variant_new_string(safe_str(
+                                          g_variant_new_string(udev_safe_str(
                                               udev_device_get_devnode(dev))));
                     g_variant_builder_add(&rb, "{sv}", "error",
                                           g_variant_new_string(""));

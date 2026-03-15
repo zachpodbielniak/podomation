@@ -317,6 +317,14 @@ pod_config_clear_strings(PodConfig *self)
 
 	/* fs_btrfs */
 	g_clear_pointer(&m->fs_btrfs.btrfs_path, g_free);
+
+	/* vm_proxmox */
+	g_clear_pointer(&m->vm_proxmox.host,         g_free);
+	g_clear_pointer(&m->vm_proxmox.token_id,     g_free);
+	g_clear_pointer(&m->vm_proxmox.token_secret, g_free);
+
+	/* vm_virtmanager */
+	g_clear_pointer(&m->vm_virtmanager.uri, g_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -730,6 +738,22 @@ pod_config_set_defaults(PodConfig *self)
 	m->fs_btrfs.poll_interval_seconds = 60;
 	m->fs_btrfs.capacity_threshold    = 80;
 	m->fs_btrfs.btrfs_path            = g_strdup("btrfs");
+
+	/* vm_proxmox */
+	m->vm_proxmox.enabled                    = FALSE;
+	m->vm_proxmox.host                       = NULL;
+	m->vm_proxmox.token_id                   = NULL;
+	m->vm_proxmox.token_secret               = NULL;
+	m->vm_proxmox.verify_ssl                 = TRUE;
+	m->vm_proxmox.poll_interval_seconds      = 30;
+	m->vm_proxmox.resource_threshold_cpu     = 90;
+	m->vm_proxmox.resource_threshold_memory  = 90;
+
+	/* vm_virtmanager */
+	m->vm_virtmanager.enabled              = FALSE;
+	m->vm_virtmanager.uri                  = g_strdup("qemu:///system");
+	m->vm_virtmanager.auto_reconnect       = TRUE;
+	m->vm_virtmanager.reconnect_interval_s = 10;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2662,5 +2686,39 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->fs_btrfs.capacity_threshold);
 		pod_config_read_module_string(mod, "btrfs_path",
 		                              &m->fs_btrfs.btrfs_path);
+	}
+
+	/* vm_proxmox */
+	mod = yaml_mapping_get_mapping_member(modules_map, "vm_proxmox");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod,   "enabled",
+		                            &m->vm_proxmox.enabled);
+		pod_config_read_module_string(mod, "host",
+		                              &m->vm_proxmox.host);
+		pod_config_read_module_string(mod, "token_id",
+		                              &m->vm_proxmox.token_id);
+		pod_config_read_module_string(mod, "token_secret",
+		                              &m->vm_proxmox.token_secret);
+		pod_config_read_module_bool(mod,   "verify_ssl",
+		                            &m->vm_proxmox.verify_ssl);
+		pod_config_read_module_uint(mod,   "poll_interval_seconds",
+		                            &m->vm_proxmox.poll_interval_seconds);
+		pod_config_read_module_uint(mod,   "resource_threshold_cpu",
+		                            &m->vm_proxmox.resource_threshold_cpu);
+		pod_config_read_module_uint(mod,   "resource_threshold_memory",
+		                            &m->vm_proxmox.resource_threshold_memory);
+	}
+
+	/* vm_virtmanager */
+	mod = yaml_mapping_get_mapping_member(modules_map, "vm_virtmanager");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod,   "enabled",
+		                            &m->vm_virtmanager.enabled);
+		pod_config_read_module_string(mod, "uri",
+		                              &m->vm_virtmanager.uri);
+		pod_config_read_module_bool(mod,   "auto_reconnect",
+		                            &m->vm_virtmanager.auto_reconnect);
+		pod_config_read_module_uint(mod,   "reconnect_interval_s",
+		                            &m->vm_virtmanager.reconnect_interval_s);
 	}
 }
