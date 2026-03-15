@@ -443,11 +443,34 @@ pod_repl_completer_complete(PodReplCompleter *self,
 				ret = pod_event_handler_get_handler_return_fields(
 				          POD_EVENT_HANDLER(mod),
 				          up_handler, &n_ret);
-				for (i = 0; i < n_ret; i++) {
-					if (g_ascii_strncasecmp(ret[i].name,
-					        prefix, prefix_len) == 0)
-						g_ptr_array_add(results,
-						    g_strdup(ret[i].name));
+
+				if (ret != NULL && n_ret > 0) {
+					for (i = 0; i < n_ret; i++) {
+						if (g_ascii_strncasecmp(ret[i].name,
+						        prefix, prefix_len) == 0)
+							g_ptr_array_add(results,
+							    g_strdup(ret[i].name));
+					}
+				} else {
+					/* Fallback: use handler param names as
+					 * completion candidates.  Most handlers
+					 * echo their input params back in the
+					 * result dict (e.g. print->string_line
+					 * takes "message" and returns
+					 * {message: "..."}). */
+					const PodHandlerParamInfo *params;
+					guint n_params = 0;
+
+					params = pod_event_handler_get_handler_params(
+					             POD_EVENT_HANDLER(mod),
+					             up_handler, &n_params);
+					for (i = 0; i < n_params; i++) {
+						if (g_ascii_strncasecmp(
+						        params[i].name,
+						        prefix, prefix_len) == 0)
+							g_ptr_array_add(results,
+							    g_strdup(params[i].name));
+					}
 				}
 			}
 		}
