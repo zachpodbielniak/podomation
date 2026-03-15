@@ -438,6 +438,16 @@ lexer_read_identifier(PodDslLexer *self)
                                   start_line, start_column);
     }
 
+    if (g_strcmp0(text, "crispy") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_CRISPY, text,
+                                  start_line, start_column);
+    }
+
+    /* NOTE: "source" and "as" are contextual keywords — they are only
+     * meaningful after "crispy" and are handled as identifiers by the
+     * lexer. The parser checks for them by value in parse_statement(). */
+
     return pod_token_new_take(POD_TOKEN_IDENTIFIER, text,
                               start_line, start_column);
 }
@@ -853,6 +863,154 @@ pod_dsl_lexer_read_regex(PodDslLexer *self)
     /* Unterminated regex */
     g_string_free(body, TRUE);
     return NULL;
+}
+
+/**
+ * pod_dsl_lexer_read_raw_block:
+ * @self: a #PodDslLexer
+ *
+ * Reads a raw block of text between matching braces.  The caller must
+ * have already consumed the opening '{' token.  Characters are read
+ * verbatim, tracking nested braces while respecting double-quoted
+ * strings, single-quoted character literals, C-style block comments,
+ * and C++ line comments so that braces inside them are not counted.
+ *
+ * Returns: (transfer full) (nullable): the block content (without the
+ *   outer braces), or %NULL if the block is unterminated
+ */
+gchar *
+pod_dsl_lexer_read_raw_block(PodDslLexer *self)
+{
+    GString *body;
+    gint     depth = 1;
+
+    g_return_val_if_fail(POD_IS_DSL_LEXER(self), NULL);
+
+    /* Discard any buffered peek token */
+    if (self->peeked)
+    {
+        pod_token_free(self->peeked);
+        self->peeked = NULL;
+    }
+
+    body = g_string_new(NULL);
+
+    while (!lexer_at_end(self) && depth > 0)
+    {
+        gchar c = lexer_current(self);
+
+        /* Double-quoted string */
+        if (c == '"')
+        {
+            g_string_append_c(body, c);
+            lexer_advance(self);
+            while (!lexer_at_end(self))
+            {
+                c = lexer_current(self);
+                g_string_append_c(body, c);
+                lexer_advance(self);
+                if (c == '\\' && !lexer_at_end(self))
+                {
+                    g_string_append_c(body, lexer_current(self));
+                    lexer_advance(self);
+                }
+                else if (c == '"')
+                {
+                    break;
+                }
+            }
+            continue;
+        }
+
+        /* Single-quoted character literal */
+        if (c == '\'')
+        {
+            g_string_append_c(body, c);
+            lexer_advance(self);
+            while (!lexer_at_end(self))
+            {
+                c = lexer_current(self);
+                g_string_append_c(body, c);
+                lexer_advance(self);
+                if (c == '\\' && !lexer_at_end(self))
+                {
+                    g_string_append_c(body, lexer_current(self));
+                    lexer_advance(self);
+                }
+                else if (c == '\'')
+                {
+                    break;
+                }
+            }
+            continue;
+        }
+
+        /* C-style block comment */
+        if (c == '/' && !lexer_at_end(self))
+        {
+            gchar next = self->source[self->pos + 1];
+
+            if (next == '*')
+            {
+                g_string_append(body, "/*");
+                lexer_advance(self);
+                lexer_advance(self);
+                while (!lexer_at_end(self))
+                {
+                    c = lexer_current(self);
+                    if (c == '*' && self->source[self->pos + 1] == '/')
+                    {
+                        g_string_append(body, "*/");
+                        lexer_advance(self);
+                        lexer_advance(self);
+                        break;
+                    }
+                    g_string_append_c(body, c);
+                    lexer_advance(self);
+                }
+                continue;
+            }
+
+            /* C++ line comment */
+            if (next == '/')
+            {
+                g_string_append(body, "//");
+                lexer_advance(self);
+                lexer_advance(self);
+                while (!lexer_at_end(self) && lexer_current(self) != '\n')
+                {
+                    g_string_append_c(body, lexer_current(self));
+                    lexer_advance(self);
+                }
+                continue;
+            }
+        }
+
+        /* Brace tracking */
+        if (c == '{')
+            depth++;
+        else if (c == '}')
+            depth--;
+
+        if (depth > 0)
+        {
+            g_string_append_c(body, c);
+            lexer_advance(self);
+        }
+        else
+        {
+            /* Consume the closing '}' */
+            lexer_advance(self);
+        }
+    }
+
+    if (depth != 0)
+    {
+        g_string_free(body, TRUE);
+        return NULL;
+    }
+
+    return g_string_free(body, FALSE);
 }
 
 /**

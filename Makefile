@@ -65,7 +65,12 @@ $(OUTDIR)/tests/test-integration: $(TESTDIR)/test-integration.c $(TEST_MOCK_OBJS
 $(OUTDIR)/tests/test-udev-module: $(TESTDIR)/test-udev-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libudev)
 
-$(OUTDIR)/tests/test-vm-virtmanager-module: $(TESTDIR)/test-vm-virtmanager-module.c $(LIB_STATIC) | $(OUTDIR)/tests
+VM_VIRTMANAGER_SRCS = \
+	modules/vm_virtmanager/pod-vm-virtmanager-source.c \
+	modules/vm_virtmanager/pod-vm-virtmanager-handler.c \
+	modules/vm_virtmanager/pod-vm-virtmanager-module.c
+
+$(OUTDIR)/tests/test-vm-virtmanager-module: $(TESTDIR)/test-vm-virtmanager-module.c $(LIB_STATIC) $(VM_VIRTMANAGER_SRCS) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libvirt 2>/dev/null)
 
 # LSP server
@@ -200,6 +205,7 @@ modules: $(LIB_STATIC)
 				AI_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_STATIC) \
 				AI_GLIB_CFLAGS="-I$(CURDIR)/$(AI_GLIB_DIR)/src -I$(CURDIR)/$(AI_GLIB_DIR)/build" \
 				AI_GLIB_YAML_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_DIR)/deps/yaml-glib/build/libyaml-glib.a \
+				CRISPY_CFLAGS="-I$(CURDIR)/$(CRISPY_DIR)/src" \
 				|| exit 1; \
 		fi; \
 	done

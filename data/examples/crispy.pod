@@ -1,0 +1,63 @@
+# crispy.pod - Crispy C scripting module examples
+#
+# The crispy module lets you embed and execute C code directly in
+# .pod files. Code is compiled to a shared object, cached by SHA256,
+# and loaded at runtime. All podomation library symbols are available.
+#
+# Three modes:
+#   1. Inline C blocks:     pod->event => crispy { C code };
+#   2. External C files:    crispy include "file.c";
+#   3. Source-mode scripts: crispy source "file.c" as name { config };
+#
+# Run: podomation -M ./build/release/modules crispy.pod
+
+# --- Mode 1: Inline crispy blocks ---
+#
+# Write C directly in the .pod file. The code is wrapped in a
+# scaffold, compiled, and called as a handler.
+
+pod ticker = timer->new(2000);
+
+ticker->on_tick => crispy {
+    static int count = 0;
+    count++;
+    printf("Inline tick #%d\n", count);
+    pod_crispy_set_result(__ctx, "count",
+        g_strdup_printf("%d", count));
+};
+
+# --- Mode 2: External handler files ---
+#
+# Load a .c file containing a POD_CRISPY_HANDLER() function.
+# The file is compiled once and cached.
+
+crispy include "crispy-handler.c";
+
+pod fast_ticker = timer->new(1000);
+fast_ticker->on_tick => crispy->run_file("crispy-handler.c");
+
+# With result capture:
+res handler_result := fast_ticker->on_tick => crispy->run_fn(
+    path: "crispy-handler.c", function: "tick_handler");
+
+# --- Mode 3: Source-mode scripts ---
+#
+# A source-mode script runs in its own thread and fires events
+# back to the engine. Great for custom polling, hardware I/O, etc.
+
+crispy source "crispy-source.c" as sensor {
+    interval = "5000";
+};
+
+# Bind to events from the crispy source:
+sensor->on_reading => print->string_line(
+    "Temperature: {sensor->temperature} {sensor->unit}");
+
+# --- Explicit handler bindings ---
+#
+# You can also call crispy handlers explicitly using the standard
+# module->handler() syntax:
+
+pod startup = engine->new();
+startup->on_startup => crispy->run_inline(
+    "printf(\"Engine started with crispy support!\\n\");");

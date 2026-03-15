@@ -22,7 +22,7 @@ static const gchar *dsl_keywords[] = {
 	"parallel", "sync", "retry", "on_failure",
 	"where", "wait", "include", "try", "on_error",
 	"fn", "return", "break", "continue", "persist",
-	"circuit_breaker", NULL
+	"circuit_breaker", "crispy", NULL
 };
 
 /* REPL commands for completion */

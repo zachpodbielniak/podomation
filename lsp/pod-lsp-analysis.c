@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "dsl/pod-dsl-lexer.h"
+#include "dsl/pod-dsl-parser.h"
 #include "module/pod-module.h"
 #include "interfaces/pod-event-source.h"
 #include "interfaces/pod-event-handler.h"
@@ -67,6 +68,7 @@ static const gchar *dsl_keywords[] = {
     "persist", "retry", "on_failure", "parallel", "sync", "circuit_breaker",
     "include", "foreach", "in", "switch", "case", "default",
     "wait", "try", "on_error", "break", "continue", "fn", "return",
+    "crispy",
     NULL
 };
 
@@ -2983,6 +2985,15 @@ pod_lsp_hover(PodLspDocument   *doc,
             "Syntax: `return expression`");
         break;
 
+    case POD_TOKEN_KEYWORD_CRISPY:
+        g_string_append(contents,
+            "**crispy** — embed C code for compilation and execution  \n"
+            "Modes:  \n"
+            "- Inline: `pod -> event => crispy { C code };`  \n"
+            "- Include: `crispy include \"file.c\";`  \n"
+            "- Source: `crispy source \"file.c\" as name { config };`");
+        break;
+
     case POD_TOKEN_ARROW:
         g_string_append(contents,
             "`->` — event subscription operator  \n"
@@ -3147,6 +3158,67 @@ pod_lsp_document_symbols(PodLspDocument *doc)
         }
     }
 
+    /* Crispy statements */
+    if (doc->program->statements != NULL) {
+        for (i = 0; i < doc->program->statements->len; i++) {
+            PodDslStatement *stmt;
+            JsonObject      *sym;
+            JsonObject      *range;
+            JsonObject      *sel;
+            JsonNode        *rnode;
+            JsonNode        *snode;
+            gchar           *name;
+
+            stmt = g_ptr_array_index(doc->program->statements, i);
+
+            if (stmt->kind == POD_DSL_STMT_CRISPY_INCLUDE &&
+                stmt->crispy_include != NULL)
+            {
+                name = g_strdup_printf("crispy include \"%s\"",
+                                       stmt->crispy_include->file_path);
+            }
+            else if (stmt->kind == POD_DSL_STMT_CRISPY_SOURCE &&
+                     stmt->crispy_source != NULL)
+            {
+                name = g_strdup_printf("crispy source \"%s\"%s%s",
+                    stmt->crispy_source->file_path,
+                    stmt->crispy_source->alias ? " as " : "",
+                    stmt->crispy_source->alias ? stmt->crispy_source->alias : "");
+            }
+            else
+            {
+                continue;
+            }
+
+            range = make_range(0, 0, 0, 0);
+            sel   = make_range(0, 0, 0, 0);
+
+            rnode = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(rnode, range);
+            json_object_unref(range);
+
+            snode = json_node_new(JSON_NODE_OBJECT);
+            json_node_set_object(snode, sel);
+            json_object_unref(sel);
+
+            sym = json_object_new();
+            json_object_set_string_member(sym, "name", name);
+            json_object_set_int_member(sym, "kind", SYMBOL_KIND_CLASS);
+            json_object_set_member(sym, "range",          rnode);
+            json_object_set_member(sym, "selectionRange", snode);
+            g_free(name);
+
+            {
+                JsonNode *n;
+
+                n = json_node_new(JSON_NODE_OBJECT);
+                json_node_set_object(n, sym);
+                json_object_unref(sym);
+                json_array_add_element(arr, n);
+            }
+        }
+    }
+
     return arr;
 }
 
@@ -3200,21 +3272,34 @@ format_binding(PodDslBinding *b)
     if (b->is_persistent)
         g_string_append(s, "persist ");
 
-    g_string_append_printf(s, "%s -> %s => %s->%s(",
-                           b->pod_name     ? b->pod_name     : "",
-                           b->event_name   ? b->event_name   : "",
-                           b->module_name  ? b->module_name  : "",
-                           b->handler_name ? b->handler_name : "");
+    /* Event subscription */
+    g_string_append_printf(s, "%s -> %s => ",
+                           b->pod_name   ? b->pod_name   : "",
+                           b->event_name ? b->event_name : "");
 
-    if (b->args != NULL) {
-        for (i = 0; i < b->args->len; i++) {
-            if (i > 0)
-                g_string_append(s, ", ");
-            g_string_append(s, (gchar *) g_ptr_array_index(b->args, i));
-        }
+    /* Handler: inline crispy or standard module->handler */
+    if (b->handler_crispy_code != NULL)
+    {
+        g_string_append(s, "crispy {\n");
+        g_string_append(s, b->handler_crispy_code);
+        g_string_append(s, "}");
     }
+    else
+    {
+        g_string_append_printf(s, "%s->%s(",
+                               b->module_name  ? b->module_name  : "",
+                               b->handler_name ? b->handler_name : "");
 
-    g_string_append(s, ")");
+        if (b->args != NULL) {
+            for (i = 0; i < b->args->len; i++) {
+                if (i > 0)
+                    g_string_append(s, ", ");
+                g_string_append(s, (gchar *) g_ptr_array_index(b->args, i));
+            }
+        }
+
+        g_string_append(s, ")");
+    }
 
     /* Pipe stages */
     if (b->pipe_stages != NULL) {
@@ -3301,6 +3386,47 @@ pod_lsp_format(PodLspDocument *doc)
         }
     }
 
+    /* Serialize crispy statements (include and source) */
+    if (doc->program->statements != NULL) {
+        for (i = 0; i < doc->program->statements->len; i++) {
+            PodDslStatement *stmt;
+
+            stmt = g_ptr_array_index(doc->program->statements, i);
+            if (stmt->kind == POD_DSL_STMT_CRISPY_INCLUDE &&
+                stmt->crispy_include != NULL)
+            {
+                g_string_append_printf(formatted,
+                    "crispy include \"%s\";\n",
+                    stmt->crispy_include->file_path);
+            }
+            else if (stmt->kind == POD_DSL_STMT_CRISPY_SOURCE &&
+                     stmt->crispy_source != NULL)
+            {
+                g_string_append_printf(formatted,
+                    "crispy source \"%s\"",
+                    stmt->crispy_source->file_path);
+                if (stmt->crispy_source->alias != NULL)
+                    g_string_append_printf(formatted,
+                        " as %s", stmt->crispy_source->alias);
+                if (stmt->crispy_source->config != NULL &&
+                    g_hash_table_size(stmt->crispy_source->config) > 0)
+                {
+                    GHashTableIter iter;
+                    gpointer key, val;
+
+                    g_string_append(formatted, " {\n");
+                    g_hash_table_iter_init(&iter, stmt->crispy_source->config);
+                    while (g_hash_table_iter_next(&iter, &key, &val))
+                        g_string_append_printf(formatted,
+                            "    %s = \"%s\";\n",
+                            (gchar *) key, (gchar *) val);
+                    g_string_append(formatted, "}");
+                }
+                g_string_append(formatted, ";\n");
+            }
+        }
+    }
+
     /* Only emit a TextEdit if the result differs from the original */
     if (g_strcmp0(formatted->str, doc->text) != 0) {
         JsonObject *edit;
@@ -3378,6 +3504,7 @@ token_type_to_semtok(PodTokenType t, guint *out_modifiers)
     case POD_TOKEN_KEYWORD_CONTINUE:
     case POD_TOKEN_KEYWORD_FN:
     case POD_TOKEN_KEYWORD_RETURN:
+    case POD_TOKEN_KEYWORD_CRISPY:
         return SEMTOK_KEYWORD;
 
     case POD_TOKEN_ARROW:

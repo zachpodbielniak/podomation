@@ -145,7 +145,9 @@ typedef enum {
 	POD_DSL_STMT_SYNC,
 	POD_DSL_STMT_FUNC_DECL,
 	POD_DSL_STMT_FUNC_CALL,
-	POD_DSL_STMT_RETURN
+	POD_DSL_STMT_RETURN,
+	POD_DSL_STMT_CRISPY_INCLUDE,
+	POD_DSL_STMT_CRISPY_SOURCE
 } PodDslStmtKind;
 
 typedef struct _PodDslStatement PodDslStatement;
@@ -383,6 +385,38 @@ typedef struct _PodDslReturnStmt {
 } PodDslReturnStmt;
 
 /**
+ * PodDslCrispyInclude:
+ * @file_path: path to the C source file to compile and load
+ *
+ * A crispy include statement that compiles a C file and registers
+ * its handlers for use in subsequent bindings:
+ *   crispy include "path/to/handlers.c";
+ *
+ * Free with pod_dsl_crispy_include_free().
+ */
+typedef struct _PodDslCrispyInclude {
+	gchar *file_path;
+} PodDslCrispyInclude;
+
+/**
+ * PodDslCrispySource:
+ * @file_path: path to the C source file implementing the event source
+ * @alias: (nullable): optional alias for referencing the source in bindings
+ * @config: (nullable): key-value config passed to the source (gchar* -> gchar*)
+ *
+ * A crispy source statement that compiles a C file and runs it as
+ * a long-lived event source:
+ *   crispy source "path/to/source.c" as my_source { key = "value"; };
+ *
+ * Free with pod_dsl_crispy_source_free().
+ */
+typedef struct _PodDslCrispySource {
+	gchar      *file_path;
+	gchar      *alias;      /* nullable */
+	GHashTable *config;     /* gchar* -> gchar* (nullable) */
+} PodDslCrispySource;
+
+/**
  * PodDslStatement:
  * @kind: discriminator indicating the statement type
  *
@@ -407,6 +441,8 @@ struct _PodDslStatement {
 		PodDslFuncDecl          *func_decl;
 		PodDslFuncCall          *func_call;
 		PodDslReturnStmt        *return_stmt;
+		PodDslCrispyInclude     *crispy_include;
+		PodDslCrispySource      *crispy_source;
 	};
 };
 
@@ -488,6 +524,12 @@ struct _PodDslBinding {
      * Only one of these may be non-NULL. */
     PodDslParallelBlock *handler_parallel;  /* nullable */
     PodDslSyncBlock     *handler_sync;      /* nullable */
+
+    /* Inline crispy C code — when set, this binding's handler is an
+     * inline C block compiled and executed via the crispy module.
+     * Syntax: pod->event => crispy { C code here };
+     * When set, module_name/handler_name are NULL. */
+    gchar *handler_crispy_code;  /* nullable — inline C source text */
 };
 
 /**
@@ -640,6 +682,22 @@ void pod_dsl_func_decl_free(PodDslFuncDecl *decl);
 void pod_dsl_func_call_free(PodDslFuncCall *call);
 
 void pod_dsl_return_stmt_free(PodDslReturnStmt *stmt);
+
+/**
+ * pod_dsl_crispy_include_free:
+ * @inc: (nullable): a #PodDslCrispyInclude to free
+ *
+ * Frees a crispy include statement and its owned file path string.
+ */
+void pod_dsl_crispy_include_free(PodDslCrispyInclude *inc);
+
+/**
+ * pod_dsl_crispy_source_free:
+ * @src: (nullable): a #PodDslCrispySource to free
+ *
+ * Frees a crispy source statement and its owned strings and config.
+ */
+void pod_dsl_crispy_source_free(PodDslCrispySource *src);
 
 /**
  * pod_dsl_config_stmt_free:

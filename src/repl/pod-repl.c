@@ -257,7 +257,8 @@ is_direct_call(const gchar *line)
 	    g_str_has_prefix(p, "switch ") || g_str_has_prefix(p, "parallel ") ||
 	    g_str_has_prefix(p, "sync ") || g_str_has_prefix(p, "retry ") ||
 	    g_str_has_prefix(p, "fn ") || g_str_has_prefix(p, "include ") ||
-	    g_str_has_prefix(p, "try ") || g_str_has_prefix(p, "wait "))
+	    g_str_has_prefix(p, "try ") || g_str_has_prefix(p, "wait ") ||
+	    g_str_has_prefix(p, "crispy "))
 		return FALSE;
 
 	/* must have a '(' somewhere after the arrow */

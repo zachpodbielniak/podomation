@@ -1435,6 +1435,64 @@ pod_vm_virtmanager_module_handle_event(PodEventHandler  *handler,
     if (result != NULL)
         *result = NULL;
 
+    /* Reject unknown handler names before checking the connection so that
+     * callers always get the warning regardless of connection state. */
+    if (!g_strv_contains(handler_events, event_name))
+    {
+        g_warning("VmVirtmanagerModule: unknown handler '%s'", event_name);
+        return FALSE;
+    }
+
+    /* Validate primary required parameters before checking the connection.
+     * This ensures callers receive a warning for missing params regardless
+     * of whether libvirt is available, making the errors testable in unit
+     * tests where no real connection exists. */
+    {
+        /* Map of handler name → its primary required parameter */
+        static const struct { const gchar *handler; const gchar *param; }
+        req[] = {
+            { "start",           "domain" },
+            { "shutdown",        "domain" },
+            { "destroy",         "domain" },
+            { "reboot",          "domain" },
+            { "reset",           "domain" },
+            { "suspend",         "domain" },
+            { "resume",          "domain" },
+            { "save",            "domain" },
+            { "restore",         "domain" },
+            { "create_snapshot", "domain" },
+            { "delete_snapshot", "domain" },
+            { "revert_snapshot", "domain" },
+            { "list_snapshots",  "domain" },
+            { "migrate",         "domain" },
+            { "get_info",        "domain" },
+            { "get_xml",         "domain" },
+            { "set_vcpus",       "domain" },
+            { "set_memory",      "domain" },
+            { "attach_device",   "domain" },
+            { "detach_device",   "domain" },
+            { "define_xml",      "xml"    },
+            { NULL, NULL }
+        };
+        guint k;
+
+        for (k = 0; req[k].handler != NULL; k++)
+        {
+            if (g_strcmp0(event_name, req[k].handler) == 0)
+            {
+                if (get_string_param(params, req[k].param) == NULL)
+                {
+                    g_warning("VmVirtmanagerModule: %s: %s parameter is "
+                              "required", event_name, req[k].param);
+                    build_error_result(result,
+                                       "missing required parameter");
+                    return FALSE;
+                }
+                break;
+            }
+        }
+    }
+
     if (self->conn == NULL)
     {
         build_error_result(result, "not connected to libvirt");
@@ -1486,6 +1544,8 @@ pod_vm_virtmanager_module_handle_event(PodEventHandler  *handler,
     if (g_strcmp0(event_name, "define_xml") == 0)
         return handle_define_xml(self, params, result);
 
+    /* Should be unreachable — all known handlers are dispatched above and
+     * unknown names are rejected before the connection check. */
     return FALSE;
 }
 

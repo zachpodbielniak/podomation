@@ -129,6 +129,9 @@ typedef enum {
     POD_TOKEN_OP_MOD,
     POD_TOKEN_OP_NULLCOAL,
     POD_TOKEN_KEYWORD_SYNC,
+    POD_TOKEN_KEYWORD_CRISPY,
+    POD_TOKEN_KEYWORD_SOURCE,
+    POD_TOKEN_KEYWORD_AS,
     POD_TOKEN_ERROR
 } PodTokenType;
 
@@ -229,6 +232,21 @@ guint pod_dsl_lexer_get_column(PodDslLexer *self);
  *   regex
  */
 gchar *pod_dsl_lexer_read_regex(PodDslLexer *self);
+
+/**
+ * pod_dsl_lexer_read_raw_block:
+ * @self: a #PodDslLexer
+ *
+ * Reads a raw block of text between matching braces. The caller must
+ * have already consumed the opening '{' token. The function reads
+ * characters verbatim, tracking brace nesting (respecting strings,
+ * character literals, and C-style comments) until the matching '}'
+ * is found. Used by the parser to collect inline C code blocks.
+ *
+ * Returns: (transfer full) (nullable): the block content without
+ *   the outer braces, or %NULL if the block is unterminated
+ */
+gchar *pod_dsl_lexer_read_raw_block(PodDslLexer *self);
 
 /**
  * pod_token_free:

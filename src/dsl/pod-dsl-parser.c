@@ -1135,6 +1135,56 @@ parse_binding_body(PodDslParser  *self,
                 goto fail;
             return binding;  /* block consumed its own }; */
         }
+
+        /* Inline crispy C block: pod->event => crispy { C code }; */
+        if (block_peek &&
+            block_peek->type == POD_TOKEN_KEYWORD_CRISPY)
+        {
+            PodToken *crispy_tok;
+            PodToken *lbrace_peek;
+
+            crispy_tok = pod_dsl_lexer_next_token(self->lexer);
+
+            lbrace_peek = pod_dsl_lexer_peek_token(self->lexer);
+            if (!lbrace_peek || lbrace_peek->type != POD_TOKEN_LBRACE)
+            {
+                /* crispy->handler() explicit binding path.
+                 * The crispy keyword token is already consumed; use it
+                 * as the module name and jump straight to the '->'
+                 * handler parse (skipping the module_name expect). */
+                binding->module_name = g_strdup(crispy_tok->value);
+                pod_token_free(crispy_tok);
+                goto parse_handler_arrow;
+            }
+            else
+            {
+                gchar *raw_code;
+
+                pod_token_free(crispy_tok);
+
+                /* Consume the '{' */
+                tok = pod_dsl_lexer_next_token(self->lexer);
+                pod_token_free(tok);
+
+                raw_code = pod_dsl_lexer_read_raw_block(self->lexer);
+                if (!raw_code)
+                {
+                    parser_error(error, NULL,
+                                 "unterminated crispy inline block");
+                    goto fail;
+                }
+
+                binding->handler_crispy_code = raw_code;
+
+                /* Expect ';' after the closing '}' */
+                tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+                if (!tok)
+                    goto fail;
+                pod_token_free(tok);
+
+                return binding;
+            }
+        }
     }
 
     /* module_name */
@@ -1144,6 +1194,7 @@ parse_binding_body(PodDslParser  *self,
     binding->module_name = g_strdup(tok->value);
     pod_token_free(tok);
 
+parse_handler_arrow:
     /* -> */
     tok = parser_expect(self, POD_TOKEN_ARROW, error);
     if (!tok)
@@ -3759,6 +3810,228 @@ parse_statement(PodDslParser   *self,
         return TRUE;
     }
 
+    if (peek->type == POD_TOKEN_KEYWORD_CRISPY)
+    {
+        PodToken *crispy_tok;
+        PodToken *next;
+
+        crispy_tok = pod_dsl_lexer_next_token(self->lexer);
+        next = pod_dsl_lexer_peek_token(self->lexer);
+
+        if (next && next->type == POD_TOKEN_KEYWORD_INCLUDE)
+        {
+            /* crispy include "file.c"; */
+            PodToken             *inc_tok;
+            PodToken             *path_tok;
+            PodToken             *semi_tok;
+            PodDslCrispyInclude  *inc;
+            PodDslStatement      *stmt;
+
+            inc_tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(inc_tok);
+            pod_token_free(crispy_tok);
+
+            path_tok = parser_expect(self, POD_TOKEN_STRING, error);
+            if (!path_tok)
+                return FALSE;
+
+            semi_tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+            if (!semi_tok)
+            {
+                pod_token_free(path_tok);
+                return FALSE;
+            }
+            pod_token_free(semi_tok);
+
+            inc = g_new0(PodDslCrispyInclude, 1);
+            inc->file_path = g_strdup(path_tok->value);
+            pod_token_free(path_tok);
+
+            stmt = g_new0(PodDslStatement, 1);
+            stmt->kind = POD_DSL_STMT_CRISPY_INCLUDE;
+            stmt->crispy_include = inc;
+            g_ptr_array_add(program->statements, stmt);
+            return TRUE;
+        }
+
+        if (next && next->type == POD_TOKEN_IDENTIFIER &&
+            g_strcmp0(next->value, "source") == 0)
+        {
+            /* crispy source "file.c" [as alias] [{ config }]; */
+            PodToken             *src_tok;
+            PodToken             *path_tok;
+            PodDslCrispySource   *src;
+            PodDslStatement      *stmt;
+
+            src_tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(src_tok);
+            pod_token_free(crispy_tok);
+
+            path_tok = parser_expect(self, POD_TOKEN_STRING, error);
+            if (!path_tok)
+                return FALSE;
+
+            src = g_new0(PodDslCrispySource, 1);
+            src->file_path = g_strdup(path_tok->value);
+            pod_token_free(path_tok);
+
+            /* Optional: as alias */
+            {
+                PodToken *as_peek = pod_dsl_lexer_peek_token(self->lexer);
+                if (as_peek && as_peek->type == POD_TOKEN_IDENTIFIER &&
+                    g_strcmp0(as_peek->value, "as") == 0)
+                {
+                    PodToken *as_tok;
+                    PodToken *alias_tok;
+
+                    as_tok = pod_dsl_lexer_next_token(self->lexer);
+                    pod_token_free(as_tok);
+
+                    alias_tok = parser_expect(self, POD_TOKEN_IDENTIFIER,
+                                              error);
+                    if (!alias_tok)
+                    {
+                        pod_dsl_crispy_source_free(src);
+                        return FALSE;
+                    }
+                    src->alias = g_strdup(alias_tok->value);
+                    pod_token_free(alias_tok);
+                }
+            }
+
+            /* Optional: { key = "value"; ... } config block */
+            {
+                PodToken *lbrace_peek = pod_dsl_lexer_peek_token(self->lexer);
+                if (lbrace_peek &&
+                    lbrace_peek->type == POD_TOKEN_LBRACE)
+                {
+                    PodToken *lb_tok;
+
+                    lb_tok = pod_dsl_lexer_next_token(self->lexer);
+                    pod_token_free(lb_tok);
+
+                    src->config = g_hash_table_new_full(
+                        g_str_hash, g_str_equal, g_free, g_free);
+
+                    while (TRUE)
+                    {
+                        PodToken *cfg_peek;
+                        PodToken *key_tok;
+                        PodToken *eq_tok;
+                        PodToken *val_tok;
+                        PodToken *cfg_semi;
+
+                        cfg_peek = pod_dsl_lexer_peek_token(self->lexer);
+                        if (!cfg_peek ||
+                            cfg_peek->type == POD_TOKEN_RBRACE)
+                            break;
+
+                        key_tok = parser_expect(self,
+                                                POD_TOKEN_IDENTIFIER, error);
+                        if (!key_tok)
+                        {
+                            pod_dsl_crispy_source_free(src);
+                            return FALSE;
+                        }
+
+                        eq_tok = parser_expect(self,
+                                               POD_TOKEN_EQUALS, error);
+                        if (!eq_tok)
+                        {
+                            pod_token_free(key_tok);
+                            pod_dsl_crispy_source_free(src);
+                            return FALSE;
+                        }
+                        pod_token_free(eq_tok);
+
+                        val_tok = parser_expect(self,
+                                                POD_TOKEN_STRING, error);
+                        if (!val_tok)
+                        {
+                            pod_token_free(key_tok);
+                            pod_dsl_crispy_source_free(src);
+                            return FALSE;
+                        }
+
+                        g_hash_table_insert(src->config,
+                                            g_strdup(key_tok->value),
+                                            g_strdup(val_tok->value));
+                        pod_token_free(key_tok);
+                        pod_token_free(val_tok);
+
+                        cfg_semi = parser_expect(self,
+                                                 POD_TOKEN_SEMICOLON, error);
+                        if (!cfg_semi)
+                        {
+                            pod_dsl_crispy_source_free(src);
+                            return FALSE;
+                        }
+                        pod_token_free(cfg_semi);
+                    }
+
+                    /* Consume closing '}' */
+                    {
+                        PodToken *rb_tok;
+                        rb_tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+                        if (!rb_tok)
+                        {
+                            pod_dsl_crispy_source_free(src);
+                            return FALSE;
+                        }
+                        pod_token_free(rb_tok);
+                    }
+                }
+            }
+
+            /* Trailing ';' */
+            {
+                PodToken *semi_tok;
+                semi_tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+                if (!semi_tok)
+                {
+                    pod_dsl_crispy_source_free(src);
+                    return FALSE;
+                }
+                pod_token_free(semi_tok);
+            }
+
+            stmt = g_new0(PodDslStatement, 1);
+            stmt->kind = POD_DSL_STMT_CRISPY_SOURCE;
+            stmt->crispy_source = src;
+            g_ptr_array_add(program->statements, stmt);
+            return TRUE;
+        }
+
+        /* crispy fn "func_name" from "file.c";
+         * → desugars into a binding with module="crispy", handler="run_fn" */
+        if (next && next->type == POD_TOKEN_KEYWORD_FN)
+        {
+            /* Not a standalone statement — push back and let the
+             * identifier path handle it as a binding.  crispy->run_fn
+             * would work but this sugar needs the KEYWORD_CRISPY
+             * pushed back as an identifier for the binding path. */
+            pod_token_free(crispy_tok);
+
+            /* We can't push_back KEYWORD_CRISPY as IDENTIFIER easily,
+             * so for now this form is not supported as a top-level
+             * statement — use the explicit binding form instead:
+             *   pod->event => crispy->run_fn(fn: "name", file: "f.c");
+             */
+            parser_error(error, next,
+                         "crispy fn sugar not yet supported; "
+                         "use crispy->run_fn() binding form");
+            return FALSE;
+        }
+
+        /* Unknown token after 'crispy' */
+        parser_error(error, next,
+                     "expected 'include', 'source', or '{' after 'crispy', "
+                     "got '%s'",
+                     next && next->value ? next->value : "(null)");
+        pod_token_free(crispy_tok);
+        return FALSE;
+    }
+
     if (peek->type == POD_TOKEN_KEYWORD_FN)
     {
         PodDslStatement *stmt;
@@ -4143,6 +4416,8 @@ pod_dsl_binding_free(PodDslBinding *binding)
     if (binding->handler_sync)
         pod_dsl_sync_block_free(binding->handler_sync);
 
+    g_free(binding->handler_crispy_code);
+
     g_free(binding);
 }
 
@@ -4253,6 +4528,16 @@ pod_dsl_program_free(PodDslProgram *program)
             else if (stmt->kind == POD_DSL_STMT_RETURN)
             {
                 pod_dsl_return_stmt_free(stmt->return_stmt);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_CRISPY_INCLUDE)
+            {
+                pod_dsl_crispy_include_free(stmt->crispy_include);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_CRISPY_SOURCE)
+            {
+                pod_dsl_crispy_source_free(stmt->crispy_source);
                 g_free(stmt);
             }
             else
@@ -4430,6 +4715,12 @@ pod_dsl_statement_free(PodDslStatement *stmt)
         break;
     case POD_DSL_STMT_RETURN:
         pod_dsl_return_stmt_free(stmt->return_stmt);
+        break;
+    case POD_DSL_STMT_CRISPY_INCLUDE:
+        pod_dsl_crispy_include_free(stmt->crispy_include);
+        break;
+    case POD_DSL_STMT_CRISPY_SOURCE:
+        pod_dsl_crispy_source_free(stmt->crispy_source);
         break;
     case POD_DSL_STMT_BREAK:
     case POD_DSL_STMT_CONTINUE:
@@ -4663,4 +4954,29 @@ pod_dsl_config_stmt_free(PodDslConfigStmt *stmt)
         g_hash_table_unref(stmt->kwargs);
 
     g_free(stmt);
+}
+
+void
+pod_dsl_crispy_include_free(PodDslCrispyInclude *inc)
+{
+    if (inc == NULL)
+        return;
+
+    g_free(inc->file_path);
+    g_free(inc);
+}
+
+void
+pod_dsl_crispy_source_free(PodDslCrispySource *src)
+{
+    if (src == NULL)
+        return;
+
+    g_free(src->file_path);
+    g_free(src->alias);
+
+    if (src->config)
+        g_hash_table_unref(src->config);
+
+    g_free(src);
 }

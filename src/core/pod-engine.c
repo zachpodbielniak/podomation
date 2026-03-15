@@ -1996,6 +1996,87 @@ dispatch_statements(PodEngine      *self,
                         continue;
                     }
 
+                    /* -----------------------------------------------
+                     * Inline crispy C code: pod->event => crispy { }
+                     *
+                     * handler_crispy_code is set, module_name/handler_name
+                     * are NULL.  Compile and execute via the crispy module's
+                     * "run_inline" handler.
+                     * ----------------------------------------------- */
+                    if (dsl_b->handler_crispy_code != NULL)
+                    {
+                        PodModule       *crispy_mod;
+                        PodEventHandler *crispy_handler;
+                        GVariant        *params;
+                        GVariant        *result = NULL;
+                        gboolean         ok;
+                        gint64           start_us;
+                        gint64           duration_us;
+
+                        crispy_mod = pod_module_manager_get_module(
+                            self->module_manager, "crispy");
+                        if (crispy_mod == NULL)
+                        {
+                            g_warning("pod-engine: inline crispy: "
+                                      "crispy module not loaded");
+                            return POD_DISPATCH_ERROR;
+                        }
+
+                        /* Ensure the crispy module is activated so
+                         * its compiler and cache are initialized. */
+                        if (!pod_module_is_active(crispy_mod))
+                            pod_module_activate(crispy_mod);
+
+                        crispy_handler = POD_EVENT_HANDLER(crispy_mod);
+                        params = g_variant_new(
+                            "(s)", dsl_b->handler_crispy_code);
+
+                        start_us = g_get_monotonic_time();
+                        self->stats->handlers_called++;
+                        ok = pod_event_handler_handle_event(
+                            crispy_handler, "run_inline",
+                            event_data, params,
+                            dsl_b->result_name != NULL ? &result : NULL);
+                        duration_us = g_get_monotonic_time() - start_us;
+
+                        if (ok)
+                        {
+                            g_signal_emit(self,
+                                engine_signals[SIGNAL_HANDLER_COMPLETED],
+                                0, dsl_b->pod_name,
+                                "crispy_inline", duration_us);
+                            pod_pod_record_success(pod);
+
+                            if (dsl_b->result_name != NULL &&
+                                result != NULL)
+                            {
+                                g_hash_table_insert(
+                                    result_scope,
+                                    g_strdup(dsl_b->result_name),
+                                    g_variant_take_ref(result));
+                            }
+                        }
+                        else
+                        {
+                            g_signal_emit(self,
+                                engine_signals[SIGNAL_HANDLER_FAILED],
+                                0, dsl_b->pod_name,
+                                "crispy_inline",
+                                "inline crispy execution failed");
+                            pod_pod_record_failure(pod,
+                                self->config->pod_failure_threshold);
+                            self->stats->handlers_failed++;
+                        }
+
+                        self->stats->handler_duration_total_us +=
+                            duration_us;
+
+                        if (!ok)
+                            return POD_DISPATCH_ERROR;
+
+                        break;
+                    }
+
                     if (dsl_b->rt_binding == NULL)
                     {
                         g_warning("pod-engine: binding for pod '%s' "
@@ -2636,6 +2717,54 @@ dispatch_statements(PodEngine      *self,
         case POD_DSL_STMT_CONFIG:
             /* Config statements are processed at engine init time,
              * not at event dispatch time. Skip silently. */
+            break;
+
+        case POD_DSL_STMT_CRISPY_INCLUDE:
+            {
+                PodDslCrispyInclude *inc = stmt->crispy_include;
+                PodModule           *crispy_mod;
+                PodEventHandler     *crispy_handler;
+                GVariant            *params;
+                GVariant            *result = NULL;
+                gboolean             ok;
+
+                crispy_mod = pod_module_manager_get_module(
+                    self->module_manager, "crispy");
+                if (crispy_mod == NULL)
+                {
+                    g_warning("pod-engine: crispy include: "
+                              "crispy module not loaded");
+                    break;
+                }
+
+                crispy_handler = POD_EVENT_HANDLER(crispy_mod);
+                params = g_variant_new("(s)", inc->file_path);
+
+                ok = pod_event_handler_handle_event(
+                    crispy_handler, "run_file",
+                    event_data, params, &result);
+
+                if (ok && result != NULL)
+                {
+                    /* Store result under filename stem for reference */
+                    gchar *stem;
+
+                    stem = g_path_get_basename(inc->file_path);
+                    g_hash_table_insert(result_scope,
+                                        stem,
+                                        g_variant_take_ref(result));
+                }
+                else if (!ok)
+                {
+                    g_warning("pod-engine: crispy include '%s' failed",
+                              inc->file_path);
+                }
+            }
+            break;
+
+        case POD_DSL_STMT_CRISPY_SOURCE:
+            /* Crispy source statements are processed at engine init
+             * time, not at event dispatch time. Skip silently. */
             break;
 
         case POD_DSL_STMT_SEQUENTIAL:
@@ -3554,6 +3683,16 @@ pod_engine_dispose(GObject *object)
                 pod_dsl_return_stmt_free(stmt->return_stmt);
                 g_free(stmt);
             }
+            else if (stmt->kind == POD_DSL_STMT_CRISPY_INCLUDE)
+            {
+                pod_dsl_crispy_include_free(stmt->crispy_include);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_CRISPY_SOURCE)
+            {
+                pod_dsl_crispy_source_free(stmt->crispy_source);
+                g_free(stmt);
+            }
             else
             {
                 g_free(stmt);
@@ -3972,6 +4111,16 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             }
 
             {
+                /* Skip inline crispy, parallel, and sync bindings —
+                 * these have no module_name/handler_name and are
+                 * dispatched via the statement path instead. */
+                if (dsl_b->handler_crispy_code != NULL ||
+                    dsl_b->handler_parallel != NULL ||
+                    dsl_b->handler_sync != NULL)
+                {
+                    continue;
+                }
+
                 /* Skip if this DSL binding was already resolved to a
                  * runtime binding by Step 3 (top-level bindings). */
                 if (dsl_b->rt_binding == NULL)
@@ -4370,6 +4519,144 @@ pod_engine_parse_dsl(PodEngine   *self,
         }
     }
 
+    /* Step 2c: Process crispy source statements.
+     *
+     * Walk top-level statements looking for CRISPY_SOURCE and
+     * CRISPY_INCLUDE.  Source statements create new pod instances
+     * backed by the crispy module.  Include statements pre-compile
+     * the file for later use by bindings.
+     */
+    if (program->statements != NULL)
+    {
+        for (i = 0; i < program->statements->len; i++)
+        {
+            PodDslStatement *stmt;
+
+            stmt = g_ptr_array_index(program->statements, i);
+
+            if (stmt->kind == POD_DSL_STMT_CRISPY_SOURCE)
+            {
+                PodDslCrispySource *src = stmt->crispy_source;
+                PodModule          *crispy_mod;
+
+                crispy_mod = pod_module_manager_get_module(
+                    self->module_manager, "crispy");
+                if (crispy_mod == NULL)
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "crispy source '%s': crispy module "
+                                "not loaded", src->file_path);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+
+                /* Create a PodPod backed by crispy module with the
+                 * "new_source" constructor. The engine's normal pod
+                 * instantiation step will resolve + create the
+                 * instance. */
+                {
+                    GPtrArray   *args;
+                    PodPod      *pod;
+                    gchar       *pod_name;
+
+                    args = g_ptr_array_new_with_free_func(g_free);
+                    g_ptr_array_add(args,
+                                    g_strdup(src->file_path));
+
+                    pod_name = src->alias
+                        ? g_strdup(src->alias)
+                        : g_path_get_basename(src->file_path);
+
+                    pod = pod_pod_new(pod_name, "crispy",
+                                     "new_source", args);
+                    g_ptr_array_unref(args);
+
+                    /* Pass config as constructor kwargs if present */
+                    if (src->config != NULL)
+                    {
+                        GHashTable  *kwargs;
+                        GHashTableIter iter;
+                        gpointer       key;
+                        gpointer       val;
+
+                        kwargs = g_hash_table_new_full(
+                            g_str_hash, g_str_equal,
+                            g_free,
+                            (GDestroyNotify)g_variant_unref);
+
+                        g_hash_table_iter_init(&iter, src->config);
+                        while (g_hash_table_iter_next(&iter,
+                                                       &key, &val))
+                        {
+                            g_hash_table_insert(
+                                kwargs,
+                                g_strdup((const gchar *)key),
+                                g_variant_ref_sink(
+                                    g_variant_new_string(
+                                        (const gchar *)val)));
+                        }
+
+                        pod_pod_set_constructor_kwargs(pod, kwargs);
+                        g_hash_table_unref(kwargs);
+                    }
+
+                    g_ptr_array_add(self->pods, pod);
+                    g_hash_table_insert(self->pods_by_name,
+                                        pod_name,
+                                        pod);
+
+                    g_signal_connect(pod, "health-changed",
+                                     G_CALLBACK(on_pod_health_changed),
+                                     self);
+                    g_signal_emit(self,
+                                  engine_signals[SIGNAL_POD_CREATED],
+                                  0, pod);
+                }
+            }
+            else if (stmt->kind == POD_DSL_STMT_CRISPY_INCLUDE)
+            {
+                PodDslCrispyInclude *inc = stmt->crispy_include;
+                PodModule           *crispy_mod;
+                PodEventHandler     *crispy_handler;
+                GVariant            *params;
+                gboolean             ok;
+
+                crispy_mod = pod_module_manager_get_module(
+                    self->module_manager, "crispy");
+                if (crispy_mod == NULL)
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "crispy include '%s': crispy module "
+                                "not loaded", inc->file_path);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+
+                crispy_handler = POD_EVENT_HANDLER(crispy_mod);
+                params = g_variant_new("(s)", inc->file_path);
+
+                ok = pod_event_handler_handle_event(
+                    crispy_handler, "run_file",
+                    NULL, params, NULL);
+
+                if (!ok)
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "crispy include '%s' failed",
+                                inc->file_path);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+            }
+        }
+    }
+
     /* Step 3: Create PodBinding objects and attach to pods.
      *
      * First process top-level bindings, then recursively process
@@ -4383,6 +4670,20 @@ pod_engine_parse_dsl(PodEngine   *self,
         PodBinding    *binding;
 
         dsl_binding = g_ptr_array_index(program->bindings, i);
+
+        /* Inline crispy bindings have no module/handler — they are
+         * dispatched via handler_crispy_code in the statement path.
+         * Skip runtime binding creation for these. */
+        if (dsl_binding->handler_crispy_code != NULL)
+            continue;
+
+        /* Inline parallel/sync handler blocks also lack a module/handler.
+         * These are expanded into block statements by parse_statement,
+         * so they should not appear in top-level bindings, but guard
+         * against it anyway. */
+        if (dsl_binding->handler_parallel != NULL ||
+            dsl_binding->handler_sync != NULL)
+            continue;
 
         /* Find the pod this binding references */
         pod = g_hash_table_lookup(self->pods_by_name,
@@ -4849,17 +5150,21 @@ pod_engine_parse_dsl(PodEngine   *self,
                 stmt->kind == POD_DSL_STMT_CONTINUE ||
                 stmt->kind == POD_DSL_STMT_FUNC_DECL ||
                 stmt->kind == POD_DSL_STMT_FUNC_CALL ||
-                stmt->kind == POD_DSL_STMT_RETURN)
+                stmt->kind == POD_DSL_STMT_RETURN ||
+                stmt->kind == POD_DSL_STMT_CRISPY_INCLUDE ||
+                stmt->kind == POD_DSL_STMT_CRISPY_SOURCE)
             {
                 needs_stmt_dispatch = TRUE;
                 break;
             }
 
-            /* Pipe chains also require statement dispatch so the
-             * engine can access pipe_stages on the DSL binding. */
+            /* Pipe chains and inline crispy blocks also require
+             * statement dispatch so the engine can access pipe_stages
+             * or handler_crispy_code on the DSL binding. */
             if (stmt->kind == POD_DSL_STMT_BINDING &&
-                stmt->binding->pipe_stages != NULL &&
-                stmt->binding->pipe_stages->len > 0)
+                ((stmt->binding->pipe_stages != NULL &&
+                  stmt->binding->pipe_stages->len > 0) ||
+                 stmt->binding->handler_crispy_code != NULL))
             {
                 needs_stmt_dispatch = TRUE;
                 break;

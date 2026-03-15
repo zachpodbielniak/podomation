@@ -1,0 +1,7 @@
+pod tick = timer->new(2000);
+
+tick->on_tick => crispy {
+    static int n = 0;
+    n++;
+    printf("tick #%d\n", n);
+};
