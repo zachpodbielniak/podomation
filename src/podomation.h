@@ -66,4 +66,9 @@
 #include "dsl/pod-dsl-parser.h"
 #include "dsl/pod-dsl-lexer.h"
 
+/* repl/ */
+#include "repl/pod-repl-result.h"
+#include "repl/pod-repl-completer.h"
+#include "repl/pod-repl.h"
+
 #undef POD_INSIDE

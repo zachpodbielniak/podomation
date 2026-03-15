@@ -87,9 +87,21 @@ $(LSP_BINARY): $(LSP_OBJECTS) $(LIB_STATIC) | $(OUTDIR)
 .PHONY: lsp
 lsp: deps version static $(LSP_BINARY)
 
+# REPL binary
+REPL_SRCDIR  = clients/repl
+REPL_SOURCES = $(wildcard $(REPL_SRCDIR)/*.c)
+REPL_BINARY  = $(OUTDIR)/podomation-repl
+
+$(REPL_BINARY): $(REPL_SOURCES) $(LIB_STATIC) | $(OUTDIR)
+	@echo "Building REPL binary..."
+	$(CC) $(CFLAGS) -I$(SRCDIR) $(REPL_SOURCES) -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS) -lreadline
+
+.PHONY: repl
+repl: deps version static $(REPL_BINARY)
+
 # Default target
 .PHONY: all
-all: deps version shared static binary modules lsp
+all: deps version shared static binary modules lsp repl
 
 # Build bundled dependencies
 # Force DEBUG=0 for deps so they always build to build/release/ regardless
@@ -239,6 +251,8 @@ install: all $(PROJECT_NAME)-1.0.pc
 	install -m 755 $(BIN_TARGET) $(DESTDIR)$(BINDIR)/
 	@# Install LSP server
 	install -m 755 $(LSP_BINARY) $(DESTDIR)$(BINDIR)/
+	@# Install REPL
+	install -m 755 $(REPL_BINARY) $(DESTDIR)$(BINDIR)/
 	@# Install headers (mirror src/ directory structure)
 	@for hdr in $(PUBLIC_HEADERS); do \
 		rel=$${hdr#$(SRCDIR)/}; \
@@ -265,6 +279,7 @@ uninstall:
 	rm -f $(DESTDIR)$(PKGCONFIGDIR)/$(PROJECT_NAME)-1.0.pc
 	rm -f $(DESTDIR)$(BINDIR)/$(BIN_NAME)
 	rm -f $(DESTDIR)$(BINDIR)/podomation-language-server
+	rm -f $(DESTDIR)$(BINDIR)/podomation-repl
 	rm -rf $(DESTDIR)$(MODULEDIR)
 	@echo "Uninstallation complete!"
 
