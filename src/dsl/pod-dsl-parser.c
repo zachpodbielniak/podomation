@@ -176,6 +176,10 @@ static GPtrArray *parse_arg_list(PodDslParser *self, GHashTable **out_kwargs,
                                 GError **error);
 static PodDslCondition *parse_condition(PodDslParser *self, GError **error);
 static PodDslCondNode *parse_cond_expr(PodDslParser *self, GError **error);
+static PodDslParallelBlock *parse_parallel_block(PodDslParser *self,
+                                                 GError **error);
+static PodDslSyncBlock *parse_sync_block(PodDslParser *self,
+                                         GError **error);
 
 /* --- Path accumulation --- */
 
@@ -1107,6 +1111,31 @@ parse_binding_body(PodDslParser  *self,
     if (!tok)
         goto fail;
     pod_token_free(tok);
+
+    /* Check for inline parallel/sync block after => */
+    {
+        PodToken *block_peek = pod_dsl_lexer_peek_token(self->lexer);
+
+        if (block_peek &&
+            block_peek->type == POD_TOKEN_KEYWORD_PARALLEL)
+        {
+            binding->handler_parallel =
+                parse_parallel_block(self, error);
+            if (!binding->handler_parallel)
+                goto fail;
+            return binding;  /* block consumed its own }; */
+        }
+
+        if (block_peek &&
+            block_peek->type == POD_TOKEN_KEYWORD_SYNC)
+        {
+            binding->handler_sync =
+                parse_sync_block(self, error);
+            if (!binding->handler_sync)
+                goto fail;
+            return binding;  /* block consumed its own }; */
+        }
+    }
 
     /* module_name */
     tok = parser_expect(self, POD_TOKEN_IDENTIFIER, error);
@@ -3400,6 +3429,53 @@ parse_single_statement(PodDslParser  *self,
                 g_free(stmt);
                 return NULL;
             }
+
+            /* Inline parallel/sync block: transform binding into
+             * a block statement with rewritten inner bindings */
+            if (binding->handler_parallel != NULL ||
+                binding->handler_sync != NULL)
+            {
+                GPtrArray *body;
+                guint bs;
+
+                body = binding->handler_parallel
+                     ? binding->handler_parallel->body_stmts
+                     : binding->handler_sync->body_stmts;
+
+                for (bs = 0; body && bs < body->len; bs++)
+                {
+                    PodDslStatement *inner;
+                    inner = g_ptr_array_index(body, bs);
+
+                    if (inner->kind == POD_DSL_STMT_BINDING &&
+                        inner->binding->pod_name == NULL)
+                    {
+                        inner->binding->pod_name =
+                            g_strdup(binding->pod_name);
+                        inner->binding->event_name =
+                            g_strdup(binding->event_name);
+                    }
+                }
+
+                if (binding->handler_parallel)
+                {
+                    stmt->kind = POD_DSL_STMT_PARALLEL;
+                    stmt->parallel_block =
+                        binding->handler_parallel;
+                    binding->handler_parallel = NULL;
+                }
+                else
+                {
+                    stmt->kind = POD_DSL_STMT_SYNC;
+                    stmt->sync_block =
+                        binding->handler_sync;
+                    binding->handler_sync = NULL;
+                }
+
+                pod_dsl_binding_free(binding);
+                return stmt;
+            }
+
             stmt->kind = POD_DSL_STMT_BINDING;
             stmt->binding = binding;
             return stmt;
@@ -3798,6 +3874,58 @@ parse_statement(PodDslParser   *self,
             if (!binding)
                 return FALSE;
 
+            /* Inline parallel/sync block: transform into a top-level
+             * block statement.  Each direct handler call inside the
+             * block is rewritten as a full binding with the outer
+             * pod_name and event_name so the engine dispatches them
+             * when the event fires. */
+            if (binding->handler_parallel != NULL ||
+                binding->handler_sync != NULL)
+            {
+                GPtrArray *body;
+                guint bs;
+
+                body = binding->handler_parallel
+                     ? binding->handler_parallel->body_stmts
+                     : binding->handler_sync->body_stmts;
+
+                /* Rewrite inner direct calls → full bindings */
+                for (bs = 0; body && bs < body->len; bs++)
+                {
+                    PodDslStatement *inner;
+                    inner = g_ptr_array_index(body, bs);
+
+                    if (inner->kind == POD_DSL_STMT_BINDING &&
+                        inner->binding->pod_name == NULL)
+                    {
+                        inner->binding->pod_name =
+                            g_strdup(binding->pod_name);
+                        inner->binding->event_name =
+                            g_strdup(binding->event_name);
+                    }
+                }
+
+                stmt = g_new0(PodDslStatement, 1);
+
+                if (binding->handler_parallel)
+                {
+                    stmt->kind = POD_DSL_STMT_PARALLEL;
+                    stmt->parallel_block =
+                        binding->handler_parallel;
+                    binding->handler_parallel = NULL;
+                }
+                else
+                {
+                    stmt->kind = POD_DSL_STMT_SYNC;
+                    stmt->sync_block = binding->handler_sync;
+                    binding->handler_sync = NULL;
+                }
+
+                g_ptr_array_add(program->statements, stmt);
+                pod_dsl_binding_free(binding);
+                return TRUE;
+            }
+
             g_ptr_array_add(program->bindings, binding);
 
             /* Also add as a statement */
@@ -4008,6 +4136,12 @@ pod_dsl_binding_free(PodDslBinding *binding)
 
     if (binding->pipe_stages)
         g_ptr_array_unref(binding->pipe_stages);
+
+    if (binding->handler_parallel)
+        pod_dsl_parallel_block_free(binding->handler_parallel);
+
+    if (binding->handler_sync)
+        pod_dsl_sync_block_free(binding->handler_sync);
 
     g_free(binding);
 }

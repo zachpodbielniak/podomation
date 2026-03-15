@@ -482,6 +482,12 @@ struct _PodDslBinding {
     gchar           *cb_reset_interval;  /* duration string like "30s" */
     gpointer         rt_binding;   /* Runtime PodBinding*, set by engine init */
     GPtrArray       *pipe_stages;  /* GPtrArray of PodDslHandlerRef* (nullable) */
+
+    /* Inline handler block — when set, module_name/handler_name are NULL.
+     * The block's body statements replace the single handler call.
+     * Only one of these may be non-NULL. */
+    PodDslParallelBlock *handler_parallel;  /* nullable */
+    PodDslSyncBlock     *handler_sync;      /* nullable */
 };
 
 /**
