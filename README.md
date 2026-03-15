@@ -251,7 +251,13 @@ Output lands in `build/release/` (or `build/debug/` with `DEBUG=1`).
 
 ## Dependencies
 
-### System Libraries (via pkg-config)
+### Build Requirements
+
+- GCC (C compiler supporting `-std=gnu89`)
+- GNU Make
+- pkg-config
+
+### Core Libraries (required for all builds)
 
 | Library | pkg-config name | Purpose |
 |---------|-----------------|---------|
@@ -261,10 +267,27 @@ Output lands in `build/release/` (or `build/debug/` with `DEBUG=1`).
 | GModule 2.0 | `gmodule-2.0` | Dynamic module loading |
 | libsoup 3.0 | `libsoup-3.0` | HTTP server and client |
 | json-glib 1.0 | `json-glib-1.0` | JSON serialization |
-| libetpan | `libetpan` | SMTP email sending |
-| libyaml | `yaml-0.1` | YAML parsing (used by bundled yaml-glib) |
+| libetpan | `libetpan` | SMTP email sending (`email` module) |
+| libyaml | `yaml-0.1` | YAML parsing (bundled yaml-glib dep) |
+| readline | — | Interactive REPL (`podomation-repl` binary) |
+
+### Optional Module Dependencies
+
+Only needed when building the corresponding module. The build skips or warns
+on modules whose dependencies are unavailable.
+
+| Library | pkg-config name | Required by |
+|---------|-----------------|-------------|
+| libpq (PostgreSQL) | `libpq` | `db_postgres` |
+| SQLite 3 | `sqlite3` | `db_sqlite` |
+| libssh2 | `libssh2` | `ssh` |
+| GnuTLS | `gnutls` | `discord` |
+| libudev | `libudev` | `udev` |
+| libvirt | `libvirt` | `vm_virtmanager` |
 
 ### Bundled Dependencies (under `deps/`)
+
+These are built automatically — no separate install needed.
 
 | Library | Purpose |
 |---------|---------|
@@ -273,26 +296,63 @@ Output lands in `build/release/` (or `build/debug/` with `DEBUG=1`).
 | mcp-glib | Model Context Protocol client/server (GLib-based) |
 | ai-glib | AI/LLM integration library (GLib-based) |
 
-### Build Requirements
+### Installing Dependencies
 
-- GCC (or a C compiler supporting `-std=gnu89`)
-- GNU Make
-- pkg-config
+#### Fedora / RHEL / CentOS Stream
 
-On Fedora:
+Core build:
 
 ```bash
 sudo dnf install gcc make pkg-config \
   glib2-devel libsoup3-devel json-glib-devel \
-  libetpan-devel libyaml-devel
+  libetpan-devel libyaml-devel readline-devel
 ```
 
-On Debian/Ubuntu:
+Optional (all modules):
+
+```bash
+sudo dnf install \
+  libpq-devel sqlite-devel libssh2-devel \
+  gnutls-devel systemd-devel libvirt-devel
+```
+
+#### Debian / Ubuntu
+
+Core build:
 
 ```bash
 sudo apt install gcc make pkg-config \
   libglib2.0-dev libsoup-3.0-dev libjson-glib-dev \
-  libetpan-dev libyaml-dev
+  libetpan-dev libyaml-dev libreadline-dev
+```
+
+Optional (all modules):
+
+```bash
+sudo apt install \
+  libpq-dev libsqlite3-dev libssh2-1-dev \
+  libgnutls28-dev libudev-dev libvirt-dev
+```
+
+#### Arch Linux
+
+Core build:
+
+```bash
+sudo pacman -S gcc make pkgconf \
+  glib2 libsoup3 json-glib libyaml readline
+```
+
+`libetpan` is available in the AUR:
+
+```bash
+yay -S libetpan
+```
+
+Optional (all modules):
+
+```bash
+sudo pacman -S postgresql-libs sqlite libssh2 gnutls systemd libvirt
 ```
 
 ## CLI Usage

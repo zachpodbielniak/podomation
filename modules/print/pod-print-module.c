@@ -47,8 +47,14 @@ pod_print_module_handle_event(PodEventHandler  *handler,
 
     g_return_val_if_fail(event_name != NULL, FALSE);
 
-    /* Try to get the message from the first parameter */
-    if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
+    /* Try to get the message from params — handle all standard formats */
+    if (params != NULL &&
+        g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        g_variant_lookup(params, "message", "&s", &message);
+    }
+    else if (params != NULL &&
+             g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
     {
         gsize n_children = g_variant_n_children(params);
         if (n_children > 0)
@@ -61,7 +67,8 @@ pod_print_module_handle_event(PodEventHandler  *handler,
             g_variant_unref(first);
         }
     }
-    else if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE_STRING))
+    else if (params != NULL &&
+             g_variant_is_of_type(params, G_VARIANT_TYPE_STRING))
     {
         message = g_variant_get_string(params, NULL);
     }
