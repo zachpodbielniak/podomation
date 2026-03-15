@@ -10,6 +10,7 @@
 #include "pod-repl.h"
 
 #include "core/pod-pod.h"
+#include "core/pod-interpolation.h"
 #include "dsl/pod-dsl-parser.h"
 #include "dsl/pod-dsl-lexer.h"
 #include "interfaces/pod-event-source.h"
@@ -50,8 +51,10 @@ G_DEFINE_FINAL_TYPE(PodRepl, pod_repl, G_TYPE_OBJECT)
 /* --- Forward declarations --- */
 static PodReplResult *handle_command    (PodRepl *self, const gchar *cmd);
 static PodReplResult *eval_direct_call  (PodRepl *self, const gchar *line);
+static PodReplResult *eval_single_call  (PodRepl *self, const gchar *line);
 static PodReplResult *eval_dsl          (PodRepl *self, const gchar *text);
 static gchar         *variant_to_string (GVariant *value);
+static GPtrArray     *split_pipe_segments(const gchar *line);
 
 /* --- GObject boilerplate --- */
 
@@ -865,162 +868,235 @@ handle_command(PodRepl *self, const gchar *cmd)
 }
 
 /* ================================================================ */
-/*                    Direct Handler Calls                          */
+/*                     Pipe Segment Splitting                       */
 /* ================================================================ */
 
 /*
- * parse_call_args:
+ * split_pipe_segments:
  *
- * Parses the argument string (everything inside parentheses) into a
- * GVariant dictionary.  Supports positional args (mapped to "arg0",
- * "arg1", ...) and kwargs (key: "value").
+ * Splits @line on the pipe operator '|', respecting string quoting
+ * and parenthesis nesting so that '|' inside strings or function
+ * argument lists is not treated as a pipe.
+ *
+ * Returns: (transfer full): a #GPtrArray of newly allocated,
+ *   stripped segment strings.  Free with g_ptr_array_free(a, TRUE).
  */
-static GVariant *
-parse_call_args(const gchar *args_str)
+static GPtrArray *
+split_pipe_segments(const gchar *line)
 {
-	GVariantBuilder builder;
+	GPtrArray *segments;
 	const gchar *p;
-	guint pos_idx = 0;
+	GString *seg;
 	gboolean in_string = FALSE;
 	gchar string_char = 0;
-	GString *token;
-	gchar *key = NULL;
-	gboolean is_kwarg = FALSE;
+	gint paren_depth = 0;
 
-	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+	segments = g_ptr_array_new_with_free_func(g_free);
+	seg = g_string_new(NULL);
 
-	if (!args_str || args_str[0] == '\0')
-		return g_variant_builder_end(&builder);
-
-	token = g_string_new(NULL);
-
-	for (p = args_str; ; p++) {
+	for (p = line; *p != '\0'; p++) {
 		if (in_string) {
-			if (*p == '\0')
-				break;
 			if (*p == '\\' && p[1] != '\0') {
-				g_string_append_c(token, p[1]);
+				g_string_append_c(seg, *p);
 				p++;
+				g_string_append_c(seg, *p);
 				continue;
 			}
-			if (*p == string_char) {
+			if (*p == string_char)
 				in_string = FALSE;
-				continue;
-			}
-			g_string_append_c(token, *p);
+			g_string_append_c(seg, *p);
 			continue;
 		}
 
 		if (*p == '"' || *p == '\'') {
 			in_string = TRUE;
 			string_char = *p;
+			g_string_append_c(seg, *p);
 			continue;
 		}
 
-		if (*p == ':' && !is_kwarg && token->len > 0) {
-			/* this is a kwarg key */
-			key = g_strstrip(g_strdup(token->str));
-			g_string_truncate(token, 0);
-			is_kwarg = TRUE;
+		if (*p == '(')
+			paren_depth++;
+		if (*p == ')')
+			paren_depth--;
+
+		if (*p == '|' && paren_depth == 0) {
+			g_ptr_array_add(segments,
+			    g_strstrip(g_strdup(seg->str)));
+			g_string_truncate(seg, 0);
 			continue;
 		}
 
-		if (*p == ',' || *p == '\0') {
-			g_autofree gchar *val = g_strstrip(g_strdup(token->str));
+		g_string_append_c(seg, *p);
+	}
 
-			if (val[0] != '\0' || is_kwarg) {
-				if (is_kwarg && key) {
-					g_variant_builder_add(&builder, "{sv}",
-					    key, g_variant_new_string(val));
-					g_free(key);
-					key = NULL;
-				} else {
-					g_autofree gchar *pkey = g_strdup_printf("arg%u", pos_idx++);
-					g_variant_builder_add(&builder, "{sv}",
-					    pkey, g_variant_new_string(val));
+	if (seg->len > 0)
+		g_ptr_array_add(segments,
+		    g_strstrip(g_strdup(seg->str)));
+
+	g_string_free(seg, TRUE);
+	return segments;
+}
+
+/* ================================================================ */
+/*                    Direct Handler Calls                          */
+/* ================================================================ */
+
+/*
+ * build_handler_params:
+ *
+ * Parses the argument string and builds a GVariant tuple matching the
+ * handler's expected positional parameter order — the same format the
+ * engine uses via g_variant_new_tuple().
+ *
+ * Positional args fill slots left-to-right.  Kwargs (key: "value") are
+ * placed into the slot matching the handler's parameter metadata.
+ * Missing optional params get an empty string.
+ *
+ * Returns a floating GVariant tuple.
+ */
+static GVariant *
+build_handler_params(const gchar     *args_str,
+                     PodEventHandler *handler,
+                     const gchar     *handler_name)
+{
+	const PodHandlerParamInfo *hparams;
+	guint n_hparams = 0;
+	GPtrArray *positional;
+	GHashTable *kwargs;
+	const gchar *p;
+	gboolean in_string = FALSE;
+	gchar string_char = 0;
+	GString *token;
+	gchar *key = NULL;
+	gboolean is_kwarg = FALSE;
+	GVariant **children;
+	GVariant *result;
+	guint i;
+	guint pos_idx;
+
+	hparams = pod_event_handler_get_handler_params(
+	              handler, handler_name, &n_hparams);
+
+	/* no args and no params — return empty tuple */
+	if ((!args_str || args_str[0] == '\0') && n_hparams == 0)
+		return g_variant_new_tuple(NULL, 0);
+
+	positional = g_ptr_array_new_with_free_func(g_free);
+	kwargs = g_hash_table_new_full(g_str_hash, g_str_equal,
+	                               g_free, g_free);
+	token = g_string_new(NULL);
+
+	if (args_str) {
+		for (p = args_str; ; p++) {
+			if (in_string) {
+				if (*p == '\0')
+					break;
+				if (*p == '\\' && p[1] != '\0') {
+					g_string_append_c(token, p[1]);
+					p++;
+					continue;
 				}
+				if (*p == string_char) {
+					in_string = FALSE;
+					continue;
+				}
+				g_string_append_c(token, *p);
+				continue;
 			}
-			is_kwarg = FALSE;
-			g_string_truncate(token, 0);
 
-			if (*p == '\0')
-				break;
-			continue;
+			if (*p == '"' || *p == '\'') {
+				in_string = TRUE;
+				string_char = *p;
+				continue;
+			}
+
+			if (*p == ':' && !is_kwarg && token->len > 0) {
+				key = g_strstrip(g_strdup(token->str));
+				g_string_truncate(token, 0);
+				is_kwarg = TRUE;
+				continue;
+			}
+
+			if (*p == ',' || *p == '\0') {
+				gchar *val = g_strstrip(g_strdup(token->str));
+
+				if (val[0] != '\0' || is_kwarg) {
+					if (is_kwarg && key) {
+						g_hash_table_insert(kwargs,
+						    key, val);
+						key = NULL;
+						val = NULL;
+					} else {
+						g_ptr_array_add(positional, val);
+						val = NULL;
+					}
+				}
+				g_free(val);
+				is_kwarg = FALSE;
+				g_string_truncate(token, 0);
+
+				if (*p == '\0')
+					break;
+				continue;
+			}
+
+			g_string_append_c(token, *p);
 		}
-
-		g_string_append_c(token, *p);
 	}
 
 	g_free(key);
 	g_string_free(token, TRUE);
 
-	return g_variant_builder_end(&builder);
+	/* build the tuple in handler-declared parameter order */
+	if (n_hparams == 0) {
+		/* no param metadata — use positional args as-is */
+		children = g_new(GVariant *, positional->len);
+		for (i = 0; i < positional->len; i++)
+			children[i] = g_variant_new_string(
+			    (const gchar *)g_ptr_array_index(positional, i));
+		result = g_variant_new_tuple(children, positional->len);
+		g_free(children);
+	} else {
+		children = g_new(GVariant *, n_hparams);
+		pos_idx = 0;
+
+		for (i = 0; i < n_hparams; i++) {
+			const gchar *kval;
+
+			/* kwargs take priority (placed by name) */
+			kval = g_hash_table_lookup(kwargs, hparams[i].name);
+			if (kval) {
+				children[i] = g_variant_new_string(kval);
+			} else if (pos_idx < positional->len) {
+				children[i] = g_variant_new_string(
+				    (const gchar *)g_ptr_array_index(
+				        positional, pos_idx++));
+			} else {
+				/* missing optional param — empty string */
+				children[i] = g_variant_new_string("");
+			}
+		}
+
+		result = g_variant_new_tuple(children, n_hparams);
+		g_free(children);
+	}
+
+	g_ptr_array_free(positional, TRUE);
+	g_hash_table_unref(kwargs);
+
+	return result;
 }
 
 /*
- * remap_positional_args:
+ * eval_single_call:
  *
- * Takes a params dict from parse_call_args (which maps positional args
- * to "arg0", "arg1", ...) and remaps them to the handler's actual
- * parameter names using the handler's introspection metadata.
- *
- * For example, print->string_line("test") parses to {arg0: "test"}.
- * This function looks up the handler params and remaps to {message: "test"}.
- *
- * Kwargs (already named) are passed through unchanged.
- * Returns a new floating GVariant; caller must unref the original.
+ * Execute a single module->handler(args) call (no pipe operator).
+ * This is the workhorse that eval_direct_call delegates to for each
+ * pipe segment.
  */
-static GVariant *
-remap_positional_args(GVariant        *params,
-                      PodEventHandler *handler,
-                      const gchar     *handler_name)
-{
-	GVariantBuilder builder;
-	GVariantIter iter;
-	const gchar *key;
-	GVariant *val;
-	const PodHandlerParamInfo *hparams;
-	guint n_hparams = 0;
-	gboolean has_positional = FALSE;
-
-	/* quick scan: any positional args to remap? */
-	g_variant_iter_init(&iter, params);
-	while (g_variant_iter_next(&iter, "{&sv}", &key, &val)) {
-		if (g_str_has_prefix(key, "arg"))
-			has_positional = TRUE;
-		g_variant_unref(val);
-	}
-
-	if (!has_positional)
-		return g_variant_ref(params);
-
-	hparams = pod_event_handler_get_handler_params(
-	              handler, handler_name, &n_hparams);
-	if (!hparams || n_hparams == 0)
-		return g_variant_ref(params);
-
-	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-	g_variant_iter_init(&iter, params);
-
-	while (g_variant_iter_next(&iter, "{&sv}", &key, &val)) {
-		if (g_str_has_prefix(key, "arg")) {
-			guint idx = (guint)g_ascii_strtoull(key + 3, NULL, 10);
-			if (idx < n_hparams)
-				g_variant_builder_add(&builder, "{sv}",
-				    hparams[idx].name, val);
-			else
-				g_variant_builder_add(&builder, "{sv}", key, val);
-		} else {
-			g_variant_builder_add(&builder, "{sv}", key, val);
-		}
-		g_variant_unref(val);
-	}
-
-	return g_variant_builder_end(&builder);
-}
-
 static PodReplResult *
-eval_direct_call(PodRepl *self, const gchar *line)
+eval_single_call(PodRepl *self, const gchar *line)
 {
 	const gchar *arrow;
 	const gchar *lparen;
@@ -1030,7 +1106,6 @@ eval_direct_call(PodRepl *self, const gchar *line)
 	g_autofree gchar *handler_name = NULL;
 	g_autofree gchar *args_str = NULL;
 	PodModule *mod;
-	GVariant *raw_params = NULL;
 	GVariant *params = NULL;
 	GVariant *result_val = NULL;
 	gboolean ok;
@@ -1088,11 +1163,9 @@ eval_direct_call(PodRepl *self, const gchar *line)
 		return pod_repl_result_new(POD_REPL_RESULT_ERROR, msg, NULL);
 	}
 
-	/* build params and remap positional args to handler param names */
-	raw_params = parse_call_args(args_str);
-	params = remap_positional_args(raw_params,
+	/* build params tuple matching engine format */
+	params = build_handler_params(args_str,
 	             POD_EVENT_HANDLER(mod), handler_name);
-	g_variant_unref(raw_params);
 
 	/* call handler */
 	ok = pod_event_handler_handle_event(
@@ -1119,6 +1192,77 @@ eval_direct_call(PodRepl *self, const gchar *line)
 
 	return pod_repl_result_new(POD_REPL_RESULT_OUTPUT,
 	    "OK (no return value)", NULL);
+}
+
+/*
+ * eval_direct_call:
+ *
+ * Entry point for direct handler calls.  Handles pipe chaining by
+ * splitting on '|', executing each segment, and passing the previous
+ * result through as 'pipe' for {pipe->field} interpolation.
+ */
+static PodReplResult *
+eval_direct_call(PodRepl *self, const gchar *line)
+{
+	GPtrArray *segments;
+	guint i;
+	GHashTable *scope;
+	GVariant *last_result = NULL;
+	PodReplResult *result = NULL;
+
+	segments = split_pipe_segments(line);
+
+	/* no pipes — single call, fast path */
+	if (segments->len <= 1) {
+		g_ptr_array_free(segments, TRUE);
+		return eval_single_call(self, line);
+	}
+
+	/* pipe chain: execute each segment, interpolating {pipe->field}
+	 * with the previous stage's result between calls */
+	scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+	                              g_free, (GDestroyNotify)g_variant_unref);
+
+	for (i = 0; i < segments->len; i++) {
+		const gchar *seg = (const gchar *)g_ptr_array_index(segments, i);
+		g_autofree gchar *interpolated = NULL;
+
+		/* interpolate {pipe->field} from previous result */
+		if (last_result != NULL) {
+			g_hash_table_replace(scope,
+			    g_strdup("pipe"),
+			    g_variant_ref(last_result));
+			interpolated = pod_interpolate_string(seg, scope);
+		} else {
+			interpolated = g_strdup(seg);
+		}
+
+		/* free the previous stage's result object */
+		if (result) {
+			pod_repl_result_free(result);
+			result = NULL;
+		}
+
+		result = eval_single_call(self, interpolated);
+
+		/* stop on error */
+		if (result->kind == POD_REPL_RESULT_ERROR)
+			break;
+
+		/* capture result for the next pipe stage */
+		if (result->value) {
+			if (last_result)
+				g_variant_unref(last_result);
+			last_result = g_variant_ref(result->value);
+		}
+	}
+
+	if (last_result)
+		g_variant_unref(last_result);
+	g_hash_table_unref(scope);
+	g_ptr_array_free(segments, TRUE);
+
+	return result;
 }
 
 /* ================================================================ */

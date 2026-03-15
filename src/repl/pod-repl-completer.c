@@ -279,6 +279,110 @@ add_hash_table_completions(GPtrArray   *results,
 	}
 }
 
+/* --- Pipe interpolation helpers --- */
+
+/*
+ * is_in_pipe_interpolation:
+ *
+ * Check if cursor is inside a {pipe->...} interpolation expression.
+ * Returns the position of "pipe->" if found, or NULL.
+ */
+static const gchar *
+is_in_pipe_interpolation(const gchar *line, guint cursor)
+{
+	const gchar *p;
+
+	/* scan backwards from cursor looking for {pipe-> without closing } */
+	for (p = line + cursor; p > line; p--) {
+		if (p[-1] == '}')
+			return NULL;   /* closed interpolation, not inside one */
+		if (p >= line + 7 &&
+		    p[-1] == '>' && p[-2] == '-' &&
+		    p[-3] == 'e' && p[-4] == 'p' &&
+		    p[-5] == 'i' && p[-6] == 'p' &&
+		    p[-7] == '{')
+			return p - 7;
+	}
+
+	return NULL;
+}
+
+/*
+ * find_upstream_handler:
+ *
+ * Given a position in the line (the start of a {pipe->...} expression),
+ * find the last pipe '|' before it and extract the module and handler
+ * names from that segment.  These are written to @out_module and
+ * @out_handler (caller frees).
+ *
+ * Returns TRUE if both names were found.
+ */
+static gboolean
+find_upstream_handler(const gchar  *line,
+                      const gchar  *interp_start,
+                      gchar       **out_module,
+                      gchar       **out_handler)
+{
+	const gchar *pipe_pos = NULL;
+	const gchar *seg_start;
+	const gchar *arrow;
+	const gchar *paren;
+	const gchar *p;
+
+	*out_module = NULL;
+	*out_handler = NULL;
+
+	/* find the last '|' before interp_start */
+	for (p = interp_start; p > line; p--) {
+		if (p[-1] == '|') {
+			pipe_pos = p - 1;
+			break;
+		}
+	}
+
+	/* segment starts at beginning of line or after the previous '|' */
+	if (pipe_pos) {
+		seg_start = pipe_pos;
+		/* also check one segment further back if there is one */
+		for (p = pipe_pos; p > line; p--) {
+			if (p[-1] == '|') {
+				seg_start = p;
+				break;
+			}
+		}
+		if (seg_start == pipe_pos)
+			seg_start = line;
+	} else {
+		/* no pipe before — first segment is before our position */
+		seg_start = line;
+	}
+
+	/* look for module->handler in this segment */
+	arrow = strstr(seg_start, "->");
+	if (!arrow || arrow >= interp_start)
+		return FALSE;
+
+	/* extract module name */
+	p = seg_start;
+	while (g_ascii_isspace(*p))
+		p++;
+	*out_module = g_strndup(p, (gsize)(arrow - p));
+	g_strstrip(*out_module);
+
+	/* extract handler name (between -> and '(') */
+	p = arrow + 2;
+	while (g_ascii_isspace(*p))
+		p++;
+	paren = strchr(p, '(');
+	if (paren && paren < interp_start)
+		*out_handler = g_strndup(p, (gsize)(paren - p));
+	else
+		*out_handler = g_strdup(p);
+	g_strstrip(*out_handler);
+
+	return (*out_module)[0] != '\0' && (*out_handler)[0] != '\0';
+}
+
 /* --- Public API --- */
 
 GPtrArray *
@@ -291,6 +395,7 @@ pod_repl_completer_complete(PodReplCompleter *self,
 	gsize prefix_len;
 	const gchar *prefix;
 	g_autofree gchar *module_before_arrow = NULL;
+	const gchar *pipe_interp;
 
 	g_return_val_if_fail(POD_IS_REPL_COMPLETER(self), NULL);
 	g_return_val_if_fail(line != NULL, NULL);
@@ -310,6 +415,43 @@ pod_repl_completer_complete(PodReplCompleter *self,
 		prefix = line;
 		prefix_len = cursor;
 		add_prefix_matches(results, repl_commands, prefix, prefix_len);
+		return results;
+	}
+
+	/* Check for {pipe->field} interpolation completion */
+	pipe_interp = is_in_pipe_interpolation(line, cursor);
+	if (pipe_interp) {
+		g_autofree gchar *up_module = NULL;
+		g_autofree gchar *up_handler = NULL;
+
+		/* prefix is everything after "pipe->" up to cursor */
+		prefix = pipe_interp + 7;  /* skip "{pipe->" */
+		prefix_len = (gsize)(line + cursor - prefix);
+
+		if (find_upstream_handler(line, pipe_interp,
+		                          &up_module, &up_handler))
+		{
+			PodModule *mod;
+
+			mod = pod_module_manager_get_module(self->module_manager,
+			                                    up_module);
+			if (mod && POD_IS_EVENT_HANDLER(mod)) {
+				const PodHandlerReturnInfo *ret;
+				guint n_ret = 0;
+				guint i;
+
+				ret = pod_event_handler_get_handler_return_fields(
+				          POD_EVENT_HANDLER(mod),
+				          up_handler, &n_ret);
+				for (i = 0; i < n_ret; i++) {
+					if (g_ascii_strncasecmp(ret[i].name,
+					        prefix, prefix_len) == 0)
+						g_ptr_array_add(results,
+						    g_strdup(ret[i].name));
+				}
+			}
+		}
+
 		return results;
 	}
 
@@ -357,13 +499,18 @@ pod_repl_completer_complete(PodReplCompleter *self,
 	prefix = line + word_start;
 	prefix_len = cursor - word_start;
 
-	/* After "=>" complete module names */
-	if (word_start >= 3) {
+	/* After "=>" or "|" complete module names */
+	if (word_start >= 2) {
 		const gchar *before = line + word_start;
-		/* scan backwards past whitespace for => */
+		/* scan backwards past whitespace */
 		while (before > line && g_ascii_isspace(*(before - 1)))
 			before--;
 		if (before >= line + 2 && before[-2] == '=' && before[-1] == '>') {
+			add_module_name_completions(results, self->module_manager,
+			                            prefix, prefix_len);
+			return results;
+		}
+		if (before >= line + 1 && before[-1] == '|') {
 			add_module_name_completions(results, self->module_manager,
 			                            prefix, prefix_len);
 			return results;
