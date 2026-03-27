@@ -233,6 +233,13 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->gitea.webhook_path, g_free);
 	g_clear_pointer(&m->gitea.bind_address, g_free);
 
+	/* forgejo */
+	g_clear_pointer(&m->forgejo.api_url, g_free);
+	g_clear_pointer(&m->forgejo.access_token, g_free);
+	g_clear_pointer(&m->forgejo.webhook_secret, g_free);
+	g_clear_pointer(&m->forgejo.webhook_path, g_free);
+	g_clear_pointer(&m->forgejo.bind_address, g_free);
+
 	/* alertmanager */
 	g_clear_pointer(&m->alertmanager.api_url, g_free);
 	g_clear_pointer(&m->alertmanager.webhook_path, g_free);
@@ -602,6 +609,15 @@ pod_config_set_defaults(PodConfig *self)
 	m->gitea.webhook_path   = g_strdup("/gitea");
 	m->gitea.listen_port    = 9878;
 	m->gitea.bind_address   = g_strdup("0.0.0.0");
+
+	/* forgejo (disabled by default) */
+	m->forgejo.enabled        = FALSE;
+	m->forgejo.api_url        = NULL;
+	m->forgejo.access_token   = NULL;
+	m->forgejo.webhook_secret = NULL;
+	m->forgejo.webhook_path   = g_strdup("/forgejo");
+	m->forgejo.listen_port    = 9880;
+	m->forgejo.bind_address   = g_strdup("0.0.0.0");
 
 	/* alertmanager (disabled by default) */
 	m->alertmanager.enabled      = FALSE;
@@ -2418,6 +2434,24 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->gitea.listen_port);
 		pod_config_read_module_string(mod, "bind_address",
 		                              &m->gitea.bind_address);
+	}
+
+	/* forgejo */
+	mod = yaml_mapping_get_mapping_member(modules_map, "forgejo");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->forgejo.enabled);
+		pod_config_read_module_string(mod, "api_url",
+		                              &m->forgejo.api_url);
+		pod_config_read_module_string(mod, "access_token",
+		                              &m->forgejo.access_token);
+		pod_config_read_module_string(mod, "webhook_secret",
+		                              &m->forgejo.webhook_secret);
+		pod_config_read_module_string(mod, "webhook_path",
+		                              &m->forgejo.webhook_path);
+		pod_config_read_module_uint(mod, "listen_port",
+		                            &m->forgejo.listen_port);
+		pod_config_read_module_string(mod, "bind_address",
+		                              &m->forgejo.bind_address);
 	}
 
 	/* alertmanager */

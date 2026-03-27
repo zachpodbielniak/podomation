@@ -1,0 +1,542 @@
+/*
+ * test-mq-module.c - Unit tests for the MQ module hierarchy (PodFifoModule)
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+/*
+ * Include the module sources directly so the test compiles as a single
+ * translation unit without requiring a separate Makefile rule.
+ */
+#include "../modules/mq/base/pod-mq-module.c"
+#include "../modules/mq/fifo/pod-fifo-broker.c"
+#include "../modules/mq/fifo/pod-fifo-module.c"
+
+/* ================================================================== */
+/* Test: GType registration                                            */
+/* ================================================================== */
+
+static void
+test_mq_fifo_type_registration(void)
+{
+	GType type;
+
+	type = pod_fifo_module_get_type();
+	g_assert_true(type != G_TYPE_INVALID);
+	g_assert_cmpstr(g_type_name(type), ==, "PodFifoModule");
+}
+
+/* ================================================================== */
+/* Test: type macros                                                   */
+/* ================================================================== */
+
+static void
+test_mq_fifo_type_macro(void)
+{
+	PodFifoModule *m;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	g_assert_nonnull(m);
+
+	g_assert_true(POD_IS_FIFO_MODULE(m));
+	g_assert_true(POD_IS_MQ_MODULE(m));
+	g_assert_true(POD_IS_MODULE(m));
+	g_assert_true(POD_IS_EVENT_SOURCE(m));
+	g_assert_true(POD_IS_EVENT_HANDLER(m));
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: pod_module_register returns POD_TYPE_FIFO_MODULE              */
+/* ================================================================== */
+
+static void
+test_mq_fifo_register(void)
+{
+	GType type;
+
+	type = pod_module_register();
+	g_assert_true(type == POD_TYPE_FIFO_MODULE);
+}
+
+/* ================================================================== */
+/* Test: get_name returns "mq_fifo"                                    */
+/* ================================================================== */
+
+static void
+test_mq_fifo_get_name(void)
+{
+	PodFifoModule *m;
+	const gchar   *name;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	name = pod_module_get_name(POD_MODULE(m));
+	g_assert_cmpstr(name, ==, "mq_fifo");
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: get_description returns a non-empty string                    */
+/* ================================================================== */
+
+static void
+test_mq_fifo_get_description(void)
+{
+	PodFifoModule *m;
+	const gchar   *desc;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	desc = pod_module_get_description(POD_MODULE(m));
+	g_assert_nonnull(desc);
+	g_assert_cmpuint(strlen(desc), >, 0);
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: supported events — on_message                                 */
+/* ================================================================== */
+
+static void
+test_mq_fifo_supported_events(void)
+{
+	PodFifoModule       *m;
+	const gchar * const *events;
+	gboolean             found_message = FALSE;
+	guint                i;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	events = pod_event_source_get_supported_events(POD_EVENT_SOURCE(m));
+	g_assert_nonnull(events);
+
+	for (i = 0; events[i] != NULL; i++)
+	{
+		if (g_strcmp0(events[i], "on_message") == 0)
+			found_message = TRUE;
+	}
+
+	g_assert_true(found_message);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: supported events count is 1                                   */
+/* ================================================================== */
+
+static void
+test_mq_fifo_supported_events_count(void)
+{
+	PodFifoModule       *m;
+	const gchar * const *events;
+	guint                count = 0;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	events = pod_event_source_get_supported_events(POD_EVENT_SOURCE(m));
+	g_assert_nonnull(events);
+
+	while (events[count] != NULL)
+		count++;
+
+	g_assert_cmpuint(count, ==, 1);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: supported handlers — publish                                  */
+/* ================================================================== */
+
+static void
+test_mq_fifo_supported_handlers(void)
+{
+	PodFifoModule       *m;
+	const gchar * const *handlers;
+	gboolean             found_publish = FALSE;
+	guint                i;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	handlers = pod_event_handler_get_supported_handlers(
+		POD_EVENT_HANDLER(m));
+	g_assert_nonnull(handlers);
+
+	for (i = 0; handlers[i] != NULL; i++)
+	{
+		if (g_strcmp0(handlers[i], "publish") == 0)
+			found_publish = TRUE;
+	}
+
+	g_assert_true(found_publish);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: handler count is 1                                            */
+/* ================================================================== */
+
+static void
+test_mq_fifo_handler_count(void)
+{
+	PodFifoModule       *m;
+	const gchar * const *handlers;
+	guint                count = 0;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	handlers = pod_event_handler_get_supported_handlers(
+		POD_EVENT_HANDLER(m));
+	g_assert_nonnull(handlers);
+
+	while (handlers[count] != NULL)
+		count++;
+
+	g_assert_cmpuint(count, ==, 1);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: event kind is POD_EVENT_KIND_MESSAGE                          */
+/* ================================================================== */
+
+static void
+test_mq_fifo_event_kind(void)
+{
+	PodFifoModule *m;
+	PodEventKind   kind;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	kind = pod_event_source_get_event_kind(POD_EVENT_SOURCE(m));
+	g_assert_cmpint(kind, ==, POD_EVENT_KIND_MESSAGE);
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: property defaults                                             */
+/* ================================================================== */
+
+static void
+test_mq_fifo_property_defaults(void)
+{
+	PodFifoModule *m;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+
+	/* fifo_dir defaults to NULL */
+	g_assert_null(m->fifo_dir);
+
+	/* line_delimited defaults to TRUE */
+	g_assert_true(m->line_delimited);
+
+	/* create_on_subscribe defaults to TRUE */
+	g_assert_true(m->create_on_subscribe);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: property roundtrip                                            */
+/* ================================================================== */
+
+static void
+test_mq_fifo_property_roundtrip(void)
+{
+	PodFifoModule *m;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+
+	/* Set values and verify roundtrip */
+	g_free(m->fifo_dir);
+	m->fifo_dir = g_strdup("/tmp/test-fifos");
+	g_assert_cmpstr(m->fifo_dir, ==, "/tmp/test-fifos");
+
+	m->line_delimited = FALSE;
+	g_assert_false(m->line_delimited);
+
+	m->create_on_subscribe = FALSE;
+	g_assert_false(m->create_on_subscribe);
+
+	/* Verify independence */
+	m->line_delimited = TRUE;
+	g_assert_true(m->line_delimited);
+	g_assert_false(m->create_on_subscribe);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: help text                                                     */
+/* ================================================================== */
+
+static void
+test_mq_fifo_help_text(void)
+{
+	PodFifoModule *m;
+	const gchar   *help;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	help = pod_module_get_help(POD_MODULE(m));
+	g_assert_nonnull(help);
+	g_assert_cmpuint(strlen(help), >, 0);
+
+	/* Verify it contains key sections */
+	g_assert_nonnull(strstr(help, "CONFIG"));
+	g_assert_nonnull(strstr(help, "EVENTS"));
+	g_assert_nonnull(strstr(help, "HANDLERS"));
+	g_assert_nonnull(strstr(help, "EXAMPLES"));
+	g_assert_nonnull(strstr(help, "NOTES"));
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: config example                                                */
+/* ================================================================== */
+
+static void
+test_mq_fifo_config_example(void)
+{
+	PodFifoModule *m;
+	const gchar   *cfg;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	cfg = pod_module_get_config_example(POD_MODULE(m));
+	g_assert_nonnull(cfg);
+	g_assert_cmpuint(strlen(cfg), >, 0);
+	g_assert_nonnull(strstr(cfg, "mq_fifo:"));
+	g_assert_nonnull(strstr(cfg, "fifo_dir:"));
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: activate                                                      */
+/* ================================================================== */
+
+static void
+test_mq_fifo_activate(void)
+{
+	PodFifoModule *m;
+	gboolean       ret;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+
+	/*
+	 * Activate with defaults: fifo_dir is NULL so the FIFO-specific
+	 * connect step is skipped, but the base PodMqModule::activate
+	 * creates the broker successfully.
+	 */
+	ret = pod_module_activate(POD_MODULE(m));
+	g_assert_true(ret);
+
+	/* Broker should have been created */
+	g_assert_nonnull(pod_mq_module_get_broker(POD_MQ_MODULE(m)));
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: unref does not crash                                          */
+/* ================================================================== */
+
+static void
+test_mq_fifo_unref(void)
+{
+	PodFifoModule *m;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	g_assert_nonnull(m);
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: unknown handler returns FALSE                                 */
+/* ================================================================== */
+
+static void
+test_mq_fifo_unknown_handler(void)
+{
+	PodFifoModule *m;
+	gboolean       ok;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+
+	ok = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "nonexistent_handler", NULL, NULL, NULL);
+
+	g_assert_false(ok);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: multiple instances are independent                            */
+/* ================================================================== */
+
+static void
+test_mq_fifo_multiple_instances(void)
+{
+	PodFifoModule *m1;
+	PodFifoModule *m2;
+
+	m1 = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	m2 = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	g_assert_true(G_OBJECT(m1) != G_OBJECT(m2));
+
+	g_free(m1->fifo_dir);
+	m1->fifo_dir = g_strdup("/tmp/fifo-a");
+
+	g_free(m2->fifo_dir);
+	m2->fifo_dir = g_strdup("/tmp/fifo-b");
+
+	g_assert_cmpstr(m1->fifo_dir, ==, "/tmp/fifo-a");
+	g_assert_cmpstr(m2->fifo_dir, ==, "/tmp/fifo-b");
+
+	m1->line_delimited = FALSE;
+	g_assert_false(m1->line_delimited);
+	g_assert_true(m2->line_delimited);
+
+	g_object_unref(m1);
+	g_object_unref(m2);
+}
+
+/* ================================================================== */
+/* Test: parent type is POD_TYPE_MQ_MODULE                             */
+/* ================================================================== */
+
+static void
+test_mq_fifo_parent_type(void)
+{
+	GType fifo_type;
+	GType parent_type;
+
+	fifo_type = POD_TYPE_FIFO_MODULE;
+	parent_type = g_type_parent(fifo_type);
+
+	g_assert_true(parent_type == POD_TYPE_MQ_MODULE);
+	g_assert_true(parent_type != POD_TYPE_MODULE);
+}
+
+/* ================================================================== */
+/* Test: handler params for publish                                    */
+/* ================================================================== */
+
+static void
+test_mq_fifo_handler_params_publish(void)
+{
+	PodFifoModule             *m;
+	const PodHandlerParamInfo *params;
+	guint                      n = 0;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	params = pod_event_handler_get_handler_params(
+		POD_EVENT_HANDLER(m), "publish", &n);
+
+	g_assert_cmpuint(n, ==, 2);
+	g_assert_nonnull(params);
+
+	/* topic — required */
+	g_assert_cmpstr(params[0].name, ==, "topic");
+	g_assert_true(params[0].required);
+
+	/* payload — optional */
+	g_assert_cmpstr(params[1].name, ==, "payload");
+	g_assert_false(params[1].required);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Test: handler params for unknown handler                            */
+/* ================================================================== */
+
+static void
+test_mq_fifo_handler_params_unknown(void)
+{
+	PodFifoModule             *m;
+	const PodHandlerParamInfo *params;
+	guint                      n = 99;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	params = pod_event_handler_get_handler_params(
+		POD_EVENT_HANDLER(m), "nonexistent", &n);
+
+	g_assert_cmpuint(n, ==, 0);
+	g_assert_null(params);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* main                                                                */
+/* ================================================================== */
+
+int
+main(int   argc,
+     char *argv[])
+{
+	g_test_init(&argc, &argv, NULL);
+
+	/* Module lifecycle tests */
+	g_test_add_func("/mq/fifo/type-registration",
+	                test_mq_fifo_type_registration);
+	g_test_add_func("/mq/fifo/type-macro",
+	                test_mq_fifo_type_macro);
+	g_test_add_func("/mq/fifo/register",
+	                test_mq_fifo_register);
+	g_test_add_func("/mq/fifo/get-name",
+	                test_mq_fifo_get_name);
+	g_test_add_func("/mq/fifo/get-description",
+	                test_mq_fifo_get_description);
+
+	/* Event/handler introspection */
+	g_test_add_func("/mq/fifo/supported-events",
+	                test_mq_fifo_supported_events);
+	g_test_add_func("/mq/fifo/supported-events-count",
+	                test_mq_fifo_supported_events_count);
+	g_test_add_func("/mq/fifo/supported-handlers",
+	                test_mq_fifo_supported_handlers);
+	g_test_add_func("/mq/fifo/handler-count",
+	                test_mq_fifo_handler_count);
+	g_test_add_func("/mq/fifo/event-kind",
+	                test_mq_fifo_event_kind);
+
+	/* Properties */
+	g_test_add_func("/mq/fifo/property-defaults",
+	                test_mq_fifo_property_defaults);
+	g_test_add_func("/mq/fifo/property-roundtrip",
+	                test_mq_fifo_property_roundtrip);
+
+	/* Help and config */
+	g_test_add_func("/mq/fifo/help-text",
+	                test_mq_fifo_help_text);
+	g_test_add_func("/mq/fifo/config-example",
+	                test_mq_fifo_config_example);
+
+	/* Activation and lifecycle */
+	g_test_add_func("/mq/fifo/activate",
+	                test_mq_fifo_activate);
+	g_test_add_func("/mq/fifo/unref",
+	                test_mq_fifo_unref);
+	g_test_add_func("/mq/fifo/unknown-handler",
+	                test_mq_fifo_unknown_handler);
+	g_test_add_func("/mq/fifo/multiple-instances",
+	                test_mq_fifo_multiple_instances);
+
+	/* Type hierarchy */
+	g_test_add_func("/mq/fifo/parent-type",
+	                test_mq_fifo_parent_type);
+
+	/* Handler params */
+	g_test_add_func("/mq/fifo/handler-params/publish",
+	                test_mq_fifo_handler_params_publish);
+	g_test_add_func("/mq/fifo/handler-params/unknown",
+	                test_mq_fifo_handler_params_unknown);
+
+	return g_test_run();
+}

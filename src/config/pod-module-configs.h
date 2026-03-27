@@ -730,6 +730,30 @@ typedef struct _PodGiteaConfig {
 } PodGiteaConfig;
 
 /**
+ * PodForgejoConfig:
+ * @enabled: whether the forgejo module is loaded
+ * @api_url: Forgejo instance base URL (e.g. "https://codeberg.org")
+ * @access_token: personal access token for API calls
+ * @webhook_secret: HMAC-SHA256 secret for webhook verification
+ * @webhook_path: URL path for the webhook endpoint (default "/forgejo")
+ * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
+ * @bind_address: interface to bind (default "0.0.0.0")
+ *
+ * Configuration for the Forgejo webhook source and API handler module.
+ * Forgejo is a hard fork of Gitea with its own webhook headers
+ * (X-Forgejo-Event, X-Forgejo-Signature).
+ */
+typedef struct _PodForgejoConfig {
+	gboolean  enabled;
+	gchar    *api_url;
+	gchar    *access_token;
+	gchar    *webhook_secret;
+	gchar    *webhook_path;
+	guint     listen_port;
+	gchar    *bind_address;
+} PodForgejoConfig;
+
+/**
  * PodAlertmanagerConfig:
  * @enabled: whether the alertmanager module is loaded
  * @api_url: Prometheus AlertManager API URL (default "http://localhost:9093")
@@ -1168,6 +1192,7 @@ typedef struct _PodModuleConfigs {
 	PodRedisConfig        redis;
 	PodKubernetesConfig   kubernetes;
 	PodGiteaConfig        gitea;
+	PodForgejoConfig      forgejo;
 	PodAlertmanagerConfig alertmanager;
 	PodSlackConfig        slack;
 	PodDiscordConfig      discord;
