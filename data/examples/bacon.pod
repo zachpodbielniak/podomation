@@ -1,0 +1,76 @@
+# bacon.pod - Bacon scripting module examples
+#
+# The bacon module lets you embed and execute bacon (Bourne-Ascended
+# C Orchestration in a Nutshell) scripts in .pod files. Bacon is a
+# C/bash hybrid shell — you can mix shell commands with embedded C
+# blocks using the <- (arrow) operator.
+#
+# Three modes:
+#   1. Inline bacon blocks:     pod->event => bacon { bacon code };
+#   2. External bacon files:    bacon include "handlers.bacon";
+#   3. Source-mode scripts:     bacon source "sensor.bacon" as name { config };
+#
+# Run: podomation -M ./build/release/modules bacon.pod
+
+# --- Mode 1: Inline bacon blocks ---
+#
+# Write bacon code directly in the .pod file. This gives you the
+# full power of bash PLUS embedded C code via the <- operator.
+
+pod ticker = timer->new(2000);
+
+ticker->on_tick => bacon {
+    echo "Tick at $(date +%T)"
+    # Use the <- operator to run inline C:
+    <- printf("Hello from C inside bacon!\n");
+};
+
+# --- Inline with C computation ---
+
+pod calc = timer->new(3000);
+
+calc->on_tick => bacon {
+    # Compute in C, use result in shell
+    result=$(
+        <- int {
+            int sum = 0;
+            for (int i = 1; i <= 100; i++)
+                sum += i;
+            return sum;
+        }
+    )
+    echo "Sum of 1..100 = $result"
+};
+
+# --- Mode 2: External bacon files ---
+#
+# Include a bacon file that defines functions usable by handlers.
+
+bacon include "scripts/helpers.bacon";
+
+pod fast_ticker = timer->new(1000);
+fast_ticker->on_tick => bacon->run_file("scripts/on-tick.bacon");
+
+# Call a specific function in a bacon file:
+fast_ticker->on_tick => bacon->run_fn(
+    path: "scripts/handlers.bacon", function: "process_tick");
+
+# --- Mode 3: Source-mode scripts ---
+#
+# A source-mode bacon script can use both shell and C features
+# to create powerful event sources.
+
+bacon source "scripts/sensor.bacon" as temp_sensor {
+    device = "/dev/ttyUSB0";
+    baud = "115200";
+};
+
+# Bind to events from the bacon source:
+temp_sensor->on_reading => print->string_line(
+    "Sensor: {temp_sensor->line}");
+
+# --- Explicit handler bindings ---
+
+pod startup = engine->new();
+startup->on_startup => bacon->run_inline(
+    "echo 'Engine started with bacon support!'");

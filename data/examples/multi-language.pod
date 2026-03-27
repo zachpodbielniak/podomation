@@ -1,0 +1,57 @@
+# multi-language.pod - Using crispy, bash, and bacon together
+#
+# Podomation supports three scripting languages for inline handlers:
+#   - crispy: Pure C code (compiled, cached, fast)
+#   - bash:   Standard bash scripts (subprocess, portable)
+#   - bacon:  C/bash hybrid (best of both worlds)
+#
+# Each language is a first-class citizen with identical DSL syntax.
+# You can mix and match them freely within a single .pod file.
+#
+# Run: podomation -M ./build/release/modules multi-language.pod
+
+# --- Include files from all three languages ---
+
+crispy include "crispy-handler.c";
+bash include "scripts/lib.sh";
+bacon include "scripts/helpers.bacon";
+
+# --- Source-mode: each language can produce events ---
+
+crispy source "crispy-source.c" as c_sensor {
+    interval = "5000";
+};
+
+bash source "scripts/monitor.sh" as sh_monitor {
+    interval = "10";
+};
+
+bacon source "scripts/sensor.bacon" as bacon_sensor {
+    device = "/dev/ttyUSB0";
+};
+
+# --- Pods with mixed-language handlers ---
+
+pod ticker = timer->new(2000);
+
+# Handle the same event in three different ways:
+
+# C handler — fast, compiled, direct memory access
+ticker->on_tick => crispy {
+    static int c_count = 0;
+    c_count++;
+    printf("[C] tick #%d\n", c_count);
+};
+
+# Bash handler — portable, calls system tools
+ticker->on_tick => bash {
+    echo "[bash] tick at $(date +%T)"
+    echo "[bash] uptime: $(uptime -p)"
+};
+
+# Bacon handler — hybrid: shell convenience + C performance
+ticker->on_tick => bacon {
+    echo "[bacon] tick at $(date +%T)"
+    # Compute something heavy in C:
+    <- printf("[bacon/C] pid=%d\n", getpid());
+};

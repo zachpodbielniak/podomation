@@ -10,6 +10,8 @@
 #include "pod-lsp-document.h"
 #include "pod-lsp-analysis.h"
 #include "pod-lsp-clangd.h"
+#include "pod-lsp-bash.h"
+#include "pod-lsp-bacon.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +50,8 @@ struct _PodLspServer
     GHashTable       *documents;            /* URI -> PodLspDocument */
     PodModuleManager *module_mgr;           /* loaded after initialize */
     PodLspClangd     *clangd;              /* clangd proxy for crispy */
+    PodLspBash       *bash_lsp;            /* bash-language-server proxy */
+    PodLspBacon      *bacon_lsp;           /* bacon-language-server proxy */
     gchar           **extra_module_paths;   /* from --module-path flag  */
     gboolean          initialized;          /* TRUE after "initialize" */
     gboolean          shutdown_requested;   /* TRUE after "shutdown"   */
@@ -69,6 +73,12 @@ pod_lsp_server_finalize(GObject *object)
 
     if (self->clangd != NULL)
         pod_lsp_clangd_free(self->clangd);
+
+    if (self->bash_lsp != NULL)
+        pod_lsp_bash_free(self->bash_lsp);
+
+    if (self->bacon_lsp != NULL)
+        pod_lsp_bacon_free(self->bacon_lsp);
 
     if (self->module_mgr != NULL)
         g_object_unref(self->module_mgr);
@@ -329,6 +339,26 @@ handle_initialize(PodLspServer *self, gint64 id, JsonObject *params)
         g_free(root_path_c);
     }
 
+    /* Start bash-language-server proxy for bash blocks */
+    {
+        self->bash_lsp = pod_lsp_bash_new();
+        if (!pod_lsp_bash_start(self->bash_lsp)) {
+            g_printerr("LSP: bash-language-server proxy failed to start\n");
+            pod_lsp_bash_free(self->bash_lsp);
+            self->bash_lsp = NULL;
+        }
+    }
+
+    /* Start bacon-language-server proxy for bacon blocks */
+    {
+        self->bacon_lsp = pod_lsp_bacon_new();
+        if (!pod_lsp_bacon_start(self->bacon_lsp)) {
+            g_printerr("LSP: bacon-language-server proxy failed to start\n");
+            pod_lsp_bacon_free(self->bacon_lsp);
+            self->bacon_lsp = NULL;
+        }
+    }
+
     /* Build ServerCapabilities */
     b = json_builder_new();
 
@@ -453,6 +483,14 @@ handle_did_open(PodLspServer *self, JsonObject *params)
     /* Sync crispy blocks to clangd */
     if (self->clangd != NULL)
         pod_lsp_clangd_sync_document(self->clangd, doc);
+
+    /* Sync bash blocks to bash-language-server */
+    if (self->bash_lsp != NULL)
+        pod_lsp_bash_sync_document(self->bash_lsp, uri, text);
+
+    /* Sync bacon blocks to bacon-language-server */
+    if (self->bacon_lsp != NULL)
+        pod_lsp_bacon_sync_document(self->bacon_lsp, uri, text);
 }
 
 /*
@@ -493,6 +531,14 @@ handle_did_change(PodLspServer *self, JsonObject *params)
         /* Sync crispy blocks to clangd */
         if (self->clangd != NULL)
             pod_lsp_clangd_sync_document(self->clangd, doc);
+
+        /* Sync bash blocks to bash-language-server */
+        if (self->bash_lsp != NULL)
+            pod_lsp_bash_sync_document(self->bash_lsp, uri, text);
+
+        /* Sync bacon blocks to bacon-language-server */
+        if (self->bacon_lsp != NULL)
+            pod_lsp_bacon_sync_document(self->bacon_lsp, uri, text);
     }
 }
 
@@ -531,6 +577,14 @@ handle_did_close(PodLspServer *self, JsonObject *params)
     /* Close crispy virtual docs in clangd */
     if (self->clangd != NULL)
         pod_lsp_clangd_close_document(self->clangd, uri);
+
+    /* Close bash virtual docs */
+    if (self->bash_lsp != NULL)
+        pod_lsp_bash_close_document(self->bash_lsp, uri);
+
+    /* Close bacon virtual docs */
+    if (self->bacon_lsp != NULL)
+        pod_lsp_bacon_close_document(self->bacon_lsp, uri);
 
     pod_lsp_document_store_close(self->documents, uri);
 }
@@ -572,9 +626,6 @@ handle_completion(PodLspServer *self, gint64 id, JsonObject *params)
 
         block = pod_lsp_clangd_find_block(self->clangd, uri,
                                            (guint) line, (guint) col);
-        g_printerr("LSP: completion at (%"G_GINT64_FORMAT",%"G_GINT64_FORMAT")"
-                   " find_block=%s\n", line, col,
-                   block != NULL ? "HIT" : "MISS");
         if (block != NULL) {
             JsonNode *clangd_result;
 
@@ -584,6 +635,34 @@ handle_completion(PodLspServer *self, gint64 id, JsonObject *params)
             pod_lsp_send_response(id, clangd_result);
             return;
         }
+    }
+
+    /* Delegate to bash-language-server if cursor is inside a bash block */
+    if (self->bash_lsp != NULL &&
+        pod_lsp_bash_find_block(self->bash_lsp, uri,
+                                (guint) line, (guint) col))
+    {
+        JsonNode *bash_result;
+
+        bash_result = pod_lsp_bash_completion(
+                          self->bash_lsp, uri,
+                          (guint) line, (guint) col);
+        pod_lsp_send_response(id, bash_result);
+        return;
+    }
+
+    /* Delegate to bacon-language-server if cursor is inside a bacon block */
+    if (self->bacon_lsp != NULL &&
+        pod_lsp_bacon_find_block(self->bacon_lsp, uri,
+                                 (guint) line, (guint) col))
+    {
+        JsonNode *bacon_result;
+
+        bacon_result = pod_lsp_bacon_completion(
+                           self->bacon_lsp, uri,
+                           (guint) line, (guint) col);
+        pod_lsp_send_response(id, bacon_result);
+        return;
     }
 
     items = pod_lsp_complete(doc,
@@ -654,6 +733,34 @@ handle_hover(PodLspServer *self, gint64 id, JsonObject *params)
             pod_lsp_send_response(id, clangd_result);
             return;
         }
+    }
+
+    /* Delegate to bash-language-server if cursor is inside a bash block */
+    if (self->bash_lsp != NULL &&
+        pod_lsp_bash_find_block(self->bash_lsp, uri,
+                                (guint) line, (guint) col))
+    {
+        JsonNode *bash_result;
+
+        bash_result = pod_lsp_bash_hover(
+                          self->bash_lsp, uri,
+                          (guint) line, (guint) col);
+        pod_lsp_send_response(id, bash_result);
+        return;
+    }
+
+    /* Delegate to bacon-language-server if cursor is inside a bacon block */
+    if (self->bacon_lsp != NULL &&
+        pod_lsp_bacon_find_block(self->bacon_lsp, uri,
+                                 (guint) line, (guint) col))
+    {
+        JsonNode *bacon_result;
+
+        bacon_result = pod_lsp_bacon_hover(
+                           self->bacon_lsp, uri,
+                           (guint) line, (guint) col);
+        pod_lsp_send_response(id, bacon_result);
+        return;
     }
 
     hover = pod_lsp_hover(doc, (guint) line, (guint) col, self->module_mgr);
@@ -813,6 +920,34 @@ handle_definition(PodLspServer *self, gint64 id, JsonObject *params)
             pod_lsp_send_response(id, clangd_result);
             return;
         }
+    }
+
+    /* Delegate to bash-language-server if cursor is inside a bash block */
+    if (self->bash_lsp != NULL &&
+        pod_lsp_bash_find_block(self->bash_lsp, uri,
+                                (guint) line, (guint) col))
+    {
+        JsonNode *bash_result;
+
+        bash_result = pod_lsp_bash_definition(
+                          self->bash_lsp, uri,
+                          (guint) line, (guint) col);
+        pod_lsp_send_response(id, bash_result);
+        return;
+    }
+
+    /* Delegate to bacon-language-server if cursor is inside a bacon block */
+    if (self->bacon_lsp != NULL &&
+        pod_lsp_bacon_find_block(self->bacon_lsp, uri,
+                                 (guint) line, (guint) col))
+    {
+        JsonNode *bacon_result;
+
+        bacon_result = pod_lsp_bacon_definition(
+                           self->bacon_lsp, uri,
+                           (guint) line, (guint) col);
+        pod_lsp_send_response(id, bacon_result);
+        return;
     }
 
     loc = pod_lsp_definition(doc, (guint) line, (guint) col);

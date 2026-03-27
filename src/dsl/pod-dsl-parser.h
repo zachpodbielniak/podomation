@@ -147,7 +147,11 @@ typedef enum {
 	POD_DSL_STMT_FUNC_CALL,
 	POD_DSL_STMT_RETURN,
 	POD_DSL_STMT_CRISPY_INCLUDE,
-	POD_DSL_STMT_CRISPY_SOURCE
+	POD_DSL_STMT_CRISPY_SOURCE,
+	POD_DSL_STMT_BASH_INCLUDE,
+	POD_DSL_STMT_BASH_SOURCE,
+	POD_DSL_STMT_BACON_INCLUDE,
+	POD_DSL_STMT_BACON_SOURCE
 } PodDslStmtKind;
 
 typedef struct _PodDslStatement PodDslStatement;
@@ -417,6 +421,66 @@ typedef struct _PodDslCrispySource {
 } PodDslCrispySource;
 
 /**
+ * PodDslBashInclude:
+ * @file_path: path to the bash script to load
+ *
+ * A bash include statement:
+ *   bash include "path/to/script.sh";
+ *
+ * Free with pod_dsl_bash_include_free().
+ */
+typedef struct _PodDslBashInclude {
+	gchar *file_path;
+} PodDslBashInclude;
+
+/**
+ * PodDslBashSource:
+ * @file_path: path to the bash script implementing the event source
+ * @alias: (nullable): optional alias for referencing the source
+ * @config: (nullable): key-value config passed to the source
+ *
+ * A bash source statement:
+ *   bash source "path/to/source.sh" as my_source { key = "value"; };
+ *
+ * Free with pod_dsl_bash_source_free().
+ */
+typedef struct _PodDslBashSource {
+	gchar      *file_path;
+	gchar      *alias;      /* nullable */
+	GHashTable *config;     /* gchar* -> gchar* (nullable) */
+} PodDslBashSource;
+
+/**
+ * PodDslBaconInclude:
+ * @file_path: path to the bacon script to compile and load
+ *
+ * A bacon include statement:
+ *   bacon include "path/to/script.bacon";
+ *
+ * Free with pod_dsl_bacon_include_free().
+ */
+typedef struct _PodDslBaconInclude {
+	gchar *file_path;
+} PodDslBaconInclude;
+
+/**
+ * PodDslBaconSource:
+ * @file_path: path to the bacon source file implementing the event source
+ * @alias: (nullable): optional alias for referencing the source
+ * @config: (nullable): key-value config passed to the source
+ *
+ * A bacon source statement:
+ *   bacon source "path/to/source.bacon" as my_source { key = "value"; };
+ *
+ * Free with pod_dsl_bacon_source_free().
+ */
+typedef struct _PodDslBaconSource {
+	gchar      *file_path;
+	gchar      *alias;      /* nullable */
+	GHashTable *config;     /* gchar* -> gchar* (nullable) */
+} PodDslBaconSource;
+
+/**
  * PodDslStatement:
  * @kind: discriminator indicating the statement type
  *
@@ -443,6 +507,10 @@ struct _PodDslStatement {
 		PodDslReturnStmt        *return_stmt;
 		PodDslCrispyInclude     *crispy_include;
 		PodDslCrispySource      *crispy_source;
+		PodDslBashInclude       *bash_include;
+		PodDslBashSource        *bash_source;
+		PodDslBaconInclude      *bacon_include;
+		PodDslBaconSource       *bacon_source;
 	};
 };
 
@@ -530,6 +598,18 @@ struct _PodDslBinding {
      * Syntax: pod->event => crispy { C code here };
      * When set, module_name/handler_name are NULL. */
     gchar *handler_crispy_code;  /* nullable — inline C source text */
+
+    /* Inline bash code — when set, this binding's handler is an
+     * inline bash block executed via the bash module.
+     * Syntax: pod->event => bash { shell code here };
+     * When set, module_name/handler_name are NULL. */
+    gchar *handler_bash_code;    /* nullable — inline bash source text */
+
+    /* Inline bacon code — when set, this binding's handler is an
+     * inline bacon block compiled and executed via the bacon module.
+     * Syntax: pod->event => bacon { bacon code here };
+     * When set, module_name/handler_name are NULL. */
+    gchar *handler_bacon_code;   /* nullable — inline bacon source text */
 };
 
 /**
@@ -698,6 +778,38 @@ void pod_dsl_crispy_include_free(PodDslCrispyInclude *inc);
  * Frees a crispy source statement and its owned strings and config.
  */
 void pod_dsl_crispy_source_free(PodDslCrispySource *src);
+
+/**
+ * pod_dsl_bash_include_free:
+ * @inc: (nullable): a #PodDslBashInclude to free
+ *
+ * Frees a bash include statement and its owned file path string.
+ */
+void pod_dsl_bash_include_free(PodDslBashInclude *inc);
+
+/**
+ * pod_dsl_bash_source_free:
+ * @src: (nullable): a #PodDslBashSource to free
+ *
+ * Frees a bash source statement and its owned strings and config.
+ */
+void pod_dsl_bash_source_free(PodDslBashSource *src);
+
+/**
+ * pod_dsl_bacon_include_free:
+ * @inc: (nullable): a #PodDslBaconInclude to free
+ *
+ * Frees a bacon include statement and its owned file path string.
+ */
+void pod_dsl_bacon_include_free(PodDslBaconInclude *inc);
+
+/**
+ * pod_dsl_bacon_source_free:
+ * @src: (nullable): a #PodDslBaconSource to free
+ *
+ * Frees a bacon source statement and its owned strings and config.
+ */
+void pod_dsl_bacon_source_free(PodDslBaconSource *src);
 
 /**
  * pod_dsl_config_stmt_free:

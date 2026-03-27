@@ -33,6 +33,11 @@ CRISPY_DIR = deps/crispy
 CRISPY_STATIC = $(CRISPY_DIR)/build/release/libcrispy.a
 CRISPY_CFLAGS = -I$(CRISPY_DIR)/src
 
+# bacon (bundled under deps/bacon, built as static lib)
+BACON_DIR = deps/bacon
+BACON_STATIC = $(BACON_DIR)/build/release/libbacon-1.0.a
+BACON_CFLAGS = -I$(BACON_DIR)/src
+
 # mcp-glib (bundled under deps/mcp-glib, built as static lib)
 MCP_GLIB_DIR = deps/mcp-glib
 MCP_GLIB_STATIC = $(MCP_GLIB_DIR)/build/libmcp-glib-1.0.a
@@ -105,7 +110,7 @@ GIT_SHA ?= unknown
 
 # Combined flags
 CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(PKG_CFLAGS) \
-         $(YAML_GLIB_CFLAGS) $(CRISPY_CFLAGS) $(MCP_GLIB_CFLAGS) \
+         $(YAML_GLIB_CFLAGS) $(CRISPY_CFLAGS) $(BACON_CFLAGS) $(MCP_GLIB_CFLAGS) \
          -DPOD_COMPILATION \
          -DPOD_VERSION_MAJOR=$(VERSION_MAJOR) \
          -DPOD_VERSION_MINOR=$(VERSION_MINOR) \
@@ -117,7 +122,7 @@ CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(PKG_CFLAGS) \
          -DG_LOG_DOMAIN=\"Podomation\" \
          -I$(SRCDIR) -I$(OUTDIR)
 
-LDFLAGS = $(LDFLAGS_SAN) $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(MCP_GLIB_STATIC) $(PKG_LIBS) -lm
+LDFLAGS = $(LDFLAGS_SAN) $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(BACON_STATIC) $(MCP_GLIB_STATIC) $(PKG_LIBS) -lm
 
 # Library names
 LIB_NAME = libpodomation-1.0

@@ -2077,6 +2077,164 @@ dispatch_statements(PodEngine      *self,
                         break;
                     }
 
+                    /* -----------------------------------------------
+                     * Inline bash code: pod->event => bash { }
+                     *
+                     * handler_bash_code is set, module_name/handler_name
+                     * are NULL.  Execute via the bash module's
+                     * "run_inline" handler.
+                     * ----------------------------------------------- */
+                    if (dsl_b->handler_bash_code != NULL)
+                    {
+                        PodModule       *bash_mod;
+                        PodEventHandler *bash_handler;
+                        GVariant        *params;
+                        GVariant        *result = NULL;
+                        gboolean         ok;
+                        gint64           start_us;
+                        gint64           duration_us;
+
+                        bash_mod = pod_module_manager_get_module(
+                            self->module_manager, "bash");
+                        if (bash_mod == NULL)
+                        {
+                            g_warning("pod-engine: inline bash: "
+                                      "bash module not loaded");
+                            return POD_DISPATCH_ERROR;
+                        }
+
+                        if (!pod_module_is_active(bash_mod))
+                            pod_module_activate(bash_mod);
+
+                        bash_handler = POD_EVENT_HANDLER(bash_mod);
+                        params = g_variant_new(
+                            "(s)", dsl_b->handler_bash_code);
+
+                        start_us = g_get_monotonic_time();
+                        self->stats->handlers_called++;
+                        ok = pod_event_handler_handle_event(
+                            bash_handler, "run_inline",
+                            event_data, params,
+                            dsl_b->result_name != NULL ? &result : NULL);
+                        duration_us = g_get_monotonic_time() - start_us;
+
+                        if (ok)
+                        {
+                            g_signal_emit(self,
+                                engine_signals[SIGNAL_HANDLER_COMPLETED],
+                                0, dsl_b->pod_name,
+                                "bash_inline", duration_us);
+                            pod_pod_record_success(pod);
+
+                            if (dsl_b->result_name != NULL &&
+                                result != NULL)
+                            {
+                                g_hash_table_insert(
+                                    result_scope,
+                                    g_strdup(dsl_b->result_name),
+                                    g_variant_take_ref(result));
+                            }
+                        }
+                        else
+                        {
+                            g_signal_emit(self,
+                                engine_signals[SIGNAL_HANDLER_FAILED],
+                                0, dsl_b->pod_name,
+                                "bash_inline",
+                                "inline bash execution failed");
+                            pod_pod_record_failure(pod,
+                                self->config->pod_failure_threshold);
+                            self->stats->handlers_failed++;
+                        }
+
+                        self->stats->handler_duration_total_us +=
+                            duration_us;
+
+                        if (!ok)
+                            return POD_DISPATCH_ERROR;
+
+                        break;
+                    }
+
+                    /* -----------------------------------------------
+                     * Inline bacon code: pod->event => bacon { }
+                     *
+                     * handler_bacon_code is set, module_name/handler_name
+                     * are NULL.  Compile and execute via the bacon module's
+                     * "run_inline" handler.
+                     * ----------------------------------------------- */
+                    if (dsl_b->handler_bacon_code != NULL)
+                    {
+                        PodModule       *bacon_mod;
+                        PodEventHandler *bacon_handler;
+                        GVariant        *params;
+                        GVariant        *result = NULL;
+                        gboolean         ok;
+                        gint64           start_us;
+                        gint64           duration_us;
+
+                        bacon_mod = pod_module_manager_get_module(
+                            self->module_manager, "bacon");
+                        if (bacon_mod == NULL)
+                        {
+                            g_warning("pod-engine: inline bacon: "
+                                      "bacon module not loaded");
+                            return POD_DISPATCH_ERROR;
+                        }
+
+                        if (!pod_module_is_active(bacon_mod))
+                            pod_module_activate(bacon_mod);
+
+                        bacon_handler = POD_EVENT_HANDLER(bacon_mod);
+                        params = g_variant_new(
+                            "(s)", dsl_b->handler_bacon_code);
+
+                        start_us = g_get_monotonic_time();
+                        self->stats->handlers_called++;
+                        ok = pod_event_handler_handle_event(
+                            bacon_handler, "run_inline",
+                            event_data, params,
+                            dsl_b->result_name != NULL ? &result : NULL);
+                        duration_us = g_get_monotonic_time() - start_us;
+
+                        if (ok)
+                        {
+                            g_signal_emit(self,
+                                engine_signals[SIGNAL_HANDLER_COMPLETED],
+                                0, dsl_b->pod_name,
+                                "bacon_inline", duration_us);
+                            pod_pod_record_success(pod);
+
+                            if (dsl_b->result_name != NULL &&
+                                result != NULL)
+                            {
+                                g_hash_table_insert(
+                                    result_scope,
+                                    g_strdup(dsl_b->result_name),
+                                    g_variant_take_ref(result));
+                            }
+                        }
+                        else
+                        {
+                            g_signal_emit(self,
+                                engine_signals[SIGNAL_HANDLER_FAILED],
+                                0, dsl_b->pod_name,
+                                "bacon_inline",
+                                "inline bacon execution failed");
+                            pod_pod_record_failure(pod,
+                                self->config->pod_failure_threshold);
+                            self->stats->handlers_failed++;
+                        }
+
+                        self->stats->handler_duration_total_us +=
+                            duration_us;
+
+                        if (!ok)
+                            return POD_DISPATCH_ERROR;
+
+                        break;
+                    }
+
                     if (dsl_b->rt_binding == NULL)
                     {
                         g_warning("pod-engine: binding for pod '%s' "
@@ -2737,6 +2895,9 @@ dispatch_statements(PodEngine      *self,
                     break;
                 }
 
+                if (!pod_module_is_active(crispy_mod))
+                    pod_module_activate(crispy_mod);
+
                 crispy_handler = POD_EVENT_HANDLER(crispy_mod);
                 params = g_variant_new("(s)", inc->file_path);
 
@@ -2764,6 +2925,106 @@ dispatch_statements(PodEngine      *self,
 
         case POD_DSL_STMT_CRISPY_SOURCE:
             /* Crispy source statements are processed at engine init
+             * time, not at event dispatch time. Skip silently. */
+            break;
+
+        case POD_DSL_STMT_BASH_INCLUDE:
+            {
+                PodDslBashInclude *inc = stmt->bash_include;
+                PodModule         *bash_mod;
+                PodEventHandler   *bash_handler;
+                GVariant          *params;
+                GVariant          *result = NULL;
+                gboolean           ok;
+
+                bash_mod = pod_module_manager_get_module(
+                    self->module_manager, "bash");
+                if (bash_mod == NULL)
+                {
+                    g_warning("pod-engine: bash include: "
+                              "bash module not loaded");
+                    break;
+                }
+
+                if (!pod_module_is_active(bash_mod))
+                    pod_module_activate(bash_mod);
+
+                bash_handler = POD_EVENT_HANDLER(bash_mod);
+                params = g_variant_new("(s)", inc->file_path);
+
+                ok = pod_event_handler_handle_event(
+                    bash_handler, "run_file",
+                    event_data, params, &result);
+
+                if (ok && result != NULL)
+                {
+                    gchar *stem;
+
+                    stem = g_path_get_basename(inc->file_path);
+                    g_hash_table_insert(result_scope,
+                                        stem,
+                                        g_variant_take_ref(result));
+                }
+                else if (!ok)
+                {
+                    g_warning("pod-engine: bash include '%s' failed",
+                              inc->file_path);
+                }
+            }
+            break;
+
+        case POD_DSL_STMT_BASH_SOURCE:
+            /* Bash source statements are processed at engine init
+             * time, not at event dispatch time. Skip silently. */
+            break;
+
+        case POD_DSL_STMT_BACON_INCLUDE:
+            {
+                PodDslBaconInclude *inc = stmt->bacon_include;
+                PodModule          *bacon_mod;
+                PodEventHandler    *bacon_handler;
+                GVariant           *params;
+                GVariant           *result = NULL;
+                gboolean            ok;
+
+                bacon_mod = pod_module_manager_get_module(
+                    self->module_manager, "bacon");
+                if (bacon_mod == NULL)
+                {
+                    g_warning("pod-engine: bacon include: "
+                              "bacon module not loaded");
+                    break;
+                }
+
+                if (!pod_module_is_active(bacon_mod))
+                    pod_module_activate(bacon_mod);
+
+                bacon_handler = POD_EVENT_HANDLER(bacon_mod);
+                params = g_variant_new("(s)", inc->file_path);
+
+                ok = pod_event_handler_handle_event(
+                    bacon_handler, "run_file",
+                    event_data, params, &result);
+
+                if (ok && result != NULL)
+                {
+                    gchar *stem;
+
+                    stem = g_path_get_basename(inc->file_path);
+                    g_hash_table_insert(result_scope,
+                                        stem,
+                                        g_variant_take_ref(result));
+                }
+                else if (!ok)
+                {
+                    g_warning("pod-engine: bacon include '%s' failed",
+                              inc->file_path);
+                }
+            }
+            break;
+
+        case POD_DSL_STMT_BACON_SOURCE:
+            /* Bacon source statements are processed at engine init
              * time, not at event dispatch time. Skip silently. */
             break;
 
@@ -3693,6 +3954,26 @@ pod_engine_dispose(GObject *object)
                 pod_dsl_crispy_source_free(stmt->crispy_source);
                 g_free(stmt);
             }
+            else if (stmt->kind == POD_DSL_STMT_BASH_INCLUDE)
+            {
+                pod_dsl_bash_include_free(stmt->bash_include);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_BASH_SOURCE)
+            {
+                pod_dsl_bash_source_free(stmt->bash_source);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_BACON_INCLUDE)
+            {
+                pod_dsl_bacon_include_free(stmt->bacon_include);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_BACON_SOURCE)
+            {
+                pod_dsl_bacon_source_free(stmt->bacon_source);
+                g_free(stmt);
+            }
             else
             {
                 g_free(stmt);
@@ -4111,10 +4392,12 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             }
 
             {
-                /* Skip inline crispy, parallel, and sync bindings —
-                 * these have no module_name/handler_name and are
-                 * dispatched via the statement path instead. */
+                /* Skip inline crispy/bash/bacon, parallel, and sync
+                 * bindings — these have no module_name/handler_name
+                 * and are dispatched via the statement path instead. */
                 if (dsl_b->handler_crispy_code != NULL ||
+                    dsl_b->handler_bash_code != NULL ||
+                    dsl_b->handler_bacon_code != NULL ||
                     dsl_b->handler_parallel != NULL ||
                     dsl_b->handler_sync != NULL)
                 {
@@ -4519,11 +4802,11 @@ pod_engine_parse_dsl(PodEngine   *self,
         }
     }
 
-    /* Step 2c: Process crispy source statements.
+    /* Step 2c: Process crispy/bash/bacon source and include statements.
      *
-     * Walk top-level statements looking for CRISPY_SOURCE and
-     * CRISPY_INCLUDE.  Source statements create new pod instances
-     * backed by the crispy module.  Include statements pre-compile
+     * Walk top-level statements looking for *_SOURCE and *_INCLUDE.
+     * Source statements create new pod instances backed by the
+     * respective module.  Include statements pre-compile/pre-run
      * the file for later use by bindings.
      */
     if (program->statements != NULL)
@@ -4636,6 +4919,9 @@ pod_engine_parse_dsl(PodEngine   *self,
                     return FALSE;
                 }
 
+                if (!pod_module_is_active(crispy_mod))
+                    pod_module_activate(crispy_mod);
+
                 crispy_handler = POD_EVENT_HANDLER(crispy_mod);
                 params = g_variant_new("(s)", inc->file_path);
 
@@ -4649,6 +4935,242 @@ pod_engine_parse_dsl(PodEngine   *self,
                                 POD_ERROR,
                                 POD_ERROR_DSL_INVALID_BINDING,
                                 "crispy include '%s' failed",
+                                inc->file_path);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+            }
+            else if (stmt->kind == POD_DSL_STMT_BASH_SOURCE)
+            {
+                PodDslBashSource *src = stmt->bash_source;
+                PodModule        *bash_mod;
+
+                bash_mod = pod_module_manager_get_module(
+                    self->module_manager, "bash");
+                if (bash_mod == NULL)
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "bash source '%s': bash module "
+                                "not loaded", src->file_path);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+
+                {
+                    GPtrArray   *args;
+                    PodPod      *pod;
+                    gchar       *pod_name;
+
+                    args = g_ptr_array_new_with_free_func(g_free);
+                    g_ptr_array_add(args,
+                                    g_strdup(src->file_path));
+
+                    pod_name = src->alias
+                        ? g_strdup(src->alias)
+                        : g_path_get_basename(src->file_path);
+
+                    pod = pod_pod_new(pod_name, "bash",
+                                     "new_source", args);
+                    g_ptr_array_unref(args);
+
+                    if (src->config != NULL)
+                    {
+                        GHashTable  *kwargs;
+                        GHashTableIter iter;
+                        gpointer       key;
+                        gpointer       val;
+
+                        kwargs = g_hash_table_new_full(
+                            g_str_hash, g_str_equal,
+                            g_free,
+                            (GDestroyNotify)g_variant_unref);
+
+                        g_hash_table_iter_init(&iter, src->config);
+                        while (g_hash_table_iter_next(&iter,
+                                                       &key, &val))
+                        {
+                            g_hash_table_insert(
+                                kwargs,
+                                g_strdup((const gchar *)key),
+                                g_variant_ref_sink(
+                                    g_variant_new_string(
+                                        (const gchar *)val)));
+                        }
+
+                        pod_pod_set_constructor_kwargs(pod, kwargs);
+                        g_hash_table_unref(kwargs);
+                    }
+
+                    g_ptr_array_add(self->pods, pod);
+                    g_hash_table_insert(self->pods_by_name,
+                                        pod_name,
+                                        pod);
+
+                    g_signal_connect(pod, "health-changed",
+                                     G_CALLBACK(on_pod_health_changed),
+                                     self);
+                    g_signal_emit(self,
+                                  engine_signals[SIGNAL_POD_CREATED],
+                                  0, pod);
+                }
+            }
+            else if (stmt->kind == POD_DSL_STMT_BASH_INCLUDE)
+            {
+                PodDslBashInclude *inc = stmt->bash_include;
+                PodModule         *bash_mod;
+                PodEventHandler   *bash_handler;
+                GVariant          *params;
+                gboolean           ok;
+
+                bash_mod = pod_module_manager_get_module(
+                    self->module_manager, "bash");
+                if (bash_mod == NULL)
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "bash include '%s': bash module "
+                                "not loaded", inc->file_path);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+
+                if (!pod_module_is_active(bash_mod))
+                    pod_module_activate(bash_mod);
+
+                bash_handler = POD_EVENT_HANDLER(bash_mod);
+                params = g_variant_new("(s)", inc->file_path);
+
+                ok = pod_event_handler_handle_event(
+                    bash_handler, "run_file",
+                    NULL, params, NULL);
+
+                if (!ok)
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "bash include '%s' failed",
+                                inc->file_path);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+            }
+            else if (stmt->kind == POD_DSL_STMT_BACON_SOURCE)
+            {
+                PodDslBaconSource *src = stmt->bacon_source;
+                PodModule         *bacon_mod;
+
+                bacon_mod = pod_module_manager_get_module(
+                    self->module_manager, "bacon");
+                if (bacon_mod == NULL)
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "bacon source '%s': bacon module "
+                                "not loaded", src->file_path);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+
+                {
+                    GPtrArray   *args;
+                    PodPod      *pod;
+                    gchar       *pod_name;
+
+                    args = g_ptr_array_new_with_free_func(g_free);
+                    g_ptr_array_add(args,
+                                    g_strdup(src->file_path));
+
+                    pod_name = src->alias
+                        ? g_strdup(src->alias)
+                        : g_path_get_basename(src->file_path);
+
+                    pod = pod_pod_new(pod_name, "bacon",
+                                     "new_source", args);
+                    g_ptr_array_unref(args);
+
+                    if (src->config != NULL)
+                    {
+                        GHashTable  *kwargs;
+                        GHashTableIter iter;
+                        gpointer       key;
+                        gpointer       val;
+
+                        kwargs = g_hash_table_new_full(
+                            g_str_hash, g_str_equal,
+                            g_free,
+                            (GDestroyNotify)g_variant_unref);
+
+                        g_hash_table_iter_init(&iter, src->config);
+                        while (g_hash_table_iter_next(&iter,
+                                                       &key, &val))
+                        {
+                            g_hash_table_insert(
+                                kwargs,
+                                g_strdup((const gchar *)key),
+                                g_variant_ref_sink(
+                                    g_variant_new_string(
+                                        (const gchar *)val)));
+                        }
+
+                        pod_pod_set_constructor_kwargs(pod, kwargs);
+                        g_hash_table_unref(kwargs);
+                    }
+
+                    g_ptr_array_add(self->pods, pod);
+                    g_hash_table_insert(self->pods_by_name,
+                                        pod_name,
+                                        pod);
+
+                    g_signal_connect(pod, "health-changed",
+                                     G_CALLBACK(on_pod_health_changed),
+                                     self);
+                    g_signal_emit(self,
+                                  engine_signals[SIGNAL_POD_CREATED],
+                                  0, pod);
+                }
+            }
+            else if (stmt->kind == POD_DSL_STMT_BACON_INCLUDE)
+            {
+                PodDslBaconInclude *inc = stmt->bacon_include;
+                PodModule          *bacon_mod;
+                PodEventHandler    *bacon_handler;
+                GVariant           *params;
+                gboolean            ok;
+
+                bacon_mod = pod_module_manager_get_module(
+                    self->module_manager, "bacon");
+                if (bacon_mod == NULL)
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "bacon include '%s': bacon module "
+                                "not loaded", inc->file_path);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+
+                if (!pod_module_is_active(bacon_mod))
+                    pod_module_activate(bacon_mod);
+
+                bacon_handler = POD_EVENT_HANDLER(bacon_mod);
+                params = g_variant_new("(s)", inc->file_path);
+
+                ok = pod_event_handler_handle_event(
+                    bacon_handler, "run_file",
+                    NULL, params, NULL);
+
+                if (!ok)
+                {
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "bacon include '%s' failed",
                                 inc->file_path);
                     pod_dsl_program_free(program);
                     return FALSE;
@@ -4671,10 +5193,12 @@ pod_engine_parse_dsl(PodEngine   *self,
 
         dsl_binding = g_ptr_array_index(program->bindings, i);
 
-        /* Inline crispy bindings have no module/handler — they are
-         * dispatched via handler_crispy_code in the statement path.
-         * Skip runtime binding creation for these. */
-        if (dsl_binding->handler_crispy_code != NULL)
+        /* Inline crispy/bash/bacon bindings have no module/handler —
+         * they are dispatched via handler_*_code in the statement
+         * path. Skip runtime binding creation for these. */
+        if (dsl_binding->handler_crispy_code != NULL ||
+            dsl_binding->handler_bash_code != NULL ||
+            dsl_binding->handler_bacon_code != NULL)
             continue;
 
         /* Inline parallel/sync handler blocks also lack a module/handler.
@@ -5152,19 +5676,25 @@ pod_engine_parse_dsl(PodEngine   *self,
                 stmt->kind == POD_DSL_STMT_FUNC_CALL ||
                 stmt->kind == POD_DSL_STMT_RETURN ||
                 stmt->kind == POD_DSL_STMT_CRISPY_INCLUDE ||
-                stmt->kind == POD_DSL_STMT_CRISPY_SOURCE)
+                stmt->kind == POD_DSL_STMT_CRISPY_SOURCE ||
+                stmt->kind == POD_DSL_STMT_BASH_INCLUDE ||
+                stmt->kind == POD_DSL_STMT_BASH_SOURCE ||
+                stmt->kind == POD_DSL_STMT_BACON_INCLUDE ||
+                stmt->kind == POD_DSL_STMT_BACON_SOURCE)
             {
                 needs_stmt_dispatch = TRUE;
                 break;
             }
 
-            /* Pipe chains and inline crispy blocks also require
+            /* Pipe chains, inline crispy/bash/bacon blocks also require
              * statement dispatch so the engine can access pipe_stages
-             * or handler_crispy_code on the DSL binding. */
+             * or handler_*_code on the DSL binding. */
             if (stmt->kind == POD_DSL_STMT_BINDING &&
                 ((stmt->binding->pipe_stages != NULL &&
                   stmt->binding->pipe_stages->len > 0) ||
-                 stmt->binding->handler_crispy_code != NULL))
+                 stmt->binding->handler_crispy_code != NULL ||
+                 stmt->binding->handler_bash_code != NULL ||
+                 stmt->binding->handler_bacon_code != NULL))
             {
                 needs_stmt_dispatch = TRUE;
                 break;

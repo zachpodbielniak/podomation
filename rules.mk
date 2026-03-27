@@ -35,6 +35,7 @@ clean:
 	rm -f $(PROJECT_NAME)-1.0.pc
 	$(MAKE) -C $(YAML_GLIB_DIR) clean DEBUG=0 2>/dev/null || true
 	$(MAKE) -C $(CRISPY_DIR) clean-all DEBUG=0 2>/dev/null || true
+	$(MAKE) -C $(BACON_DIR) clean-all DEBUG=0 2>/dev/null || true
 	$(MAKE) -C $(MCP_GLIB_DIR) clean DEBUG=0 2>/dev/null || true
 
 # Clean everything including deps
@@ -44,6 +45,7 @@ clean-all:
 	rm -f $(PROJECT_NAME)-1.0.pc
 	$(MAKE) -C $(YAML_GLIB_DIR) clean DEBUG=0 2>/dev/null || true
 	$(MAKE) -C $(CRISPY_DIR) clean-all DEBUG=0 2>/dev/null || true
+	$(MAKE) -C $(BACON_DIR) clean-all DEBUG=0 2>/dev/null || true
 	$(MAKE) -C $(MCP_GLIB_DIR) clean DEBUG=0 2>/dev/null || true
 
 # Distclean rule

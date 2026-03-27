@@ -1,0 +1,65 @@
+# bash.pod - Bash scripting module examples
+#
+# The bash module lets you embed and execute bash scripts directly
+# in .pod files. Scripts are run as subprocesses with POD_* environment
+# variables for accessing event data and parameters.
+#
+# Three modes:
+#   1. Inline bash blocks:     pod->event => bash { shell commands };
+#   2. External bash files:    bash include "script.sh";
+#   3. Source-mode scripts:    bash source "monitor.sh" as name { config };
+#
+# Run: podomation -M ./build/release/modules bash.pod
+
+# --- Mode 1: Inline bash blocks ---
+#
+# Write shell commands directly in the .pod file. The block is
+# run via /bin/bash with event data exported as POD_EVENT_DATA_*
+# environment variables.
+
+pod ticker = timer->new(2000);
+
+ticker->on_tick => bash {
+    echo "Tick at $(date +%T)"
+    echo "Event: $POD_EVENT_DATA_COUNT"
+};
+
+# --- Inline with result capture ---
+
+pod checker = timer->new(5000);
+
+res disk_check := checker->on_tick => bash {
+    df -h / | tail -1 | awk '{print $5}'
+};
+
+# --- Mode 2: External script files ---
+#
+# Load a .sh file and execute it as a handler.
+
+bash include "scripts/lib.sh";
+
+pod fast_ticker = timer->new(1000);
+fast_ticker->on_tick => bash->run_file("scripts/on-tick.sh");
+
+# --- Mode 3: Source-mode scripts ---
+#
+# A source-mode bash script runs as a long-lived subprocess.
+# It writes events to stdout which are parsed and forwarded
+# to the engine as events.
+
+bash source "scripts/monitor.sh" as sys_monitor {
+    interval = "10";
+    target = "localhost";
+};
+
+# Bind to events from the bash source:
+sys_monitor->on_output => print->string_line(
+    "Monitor: {sys_monitor->line}");
+
+# --- Explicit handler bindings ---
+#
+# Call bash handlers using the standard module->handler() syntax:
+
+pod startup = engine->new();
+startup->on_startup => bash->run_inline(
+    "echo 'Engine started with bash support!'");

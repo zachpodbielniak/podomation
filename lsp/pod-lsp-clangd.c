@@ -679,11 +679,17 @@ pod_lsp_clangd_free(PodLspClangd *self)
 
     /* Clean up temp directory */
     if (self->tmpdir != NULL) {
-        gchar *cmd;
-
-        cmd = g_strdup_printf("rm -rf '%s'", self->tmpdir);
-        g_spawn_command_line_sync(cmd, NULL, NULL, NULL, NULL);
-        g_free(cmd);
+        GDir *dir = g_dir_open(self->tmpdir, 0, NULL);
+        if (dir != NULL) {
+            const gchar *name;
+            while ((name = g_dir_read_name(dir)) != NULL) {
+                g_autofree gchar *path = g_build_filename(
+                    self->tmpdir, name, NULL);
+                g_unlink(path);
+            }
+            g_dir_close(dir);
+        }
+        g_rmdir(self->tmpdir);
     }
 
     g_hash_table_destroy(self->uri_state);

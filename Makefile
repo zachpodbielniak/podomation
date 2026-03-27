@@ -112,7 +112,7 @@ all: deps version shared static binary modules lsp repl
 # Force DEBUG=0 for deps so they always build to build/release/ regardless
 # of the top-level DEBUG setting.
 .PHONY: deps
-deps: $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(MCP_GLIB_STATIC) $(AI_GLIB_STATIC)
+deps: $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(BACON_STATIC) $(MCP_GLIB_STATIC) $(AI_GLIB_STATIC)
 
 $(YAML_GLIB_STATIC):
 	@echo "Building yaml-glib..."
@@ -122,6 +122,10 @@ $(YAML_GLIB_STATIC):
 $(CRISPY_STATIC):
 	@echo "Building crispy..."
 	$(MAKE) -C $(CRISPY_DIR) lib DEBUG=0
+
+$(BACON_STATIC):
+	@echo "Building bacon..."
+	$(MAKE) -C $(BACON_DIR) lib DEBUG=0
 
 $(MCP_GLIB_STATIC):
 	@echo "Building mcp-glib..."
@@ -186,7 +190,7 @@ $(BIN_TARGET): $(CLI_SOURCES) $(LIB_STATIC) $(DEFAULT_CONFIG_H) | $(OUTDIR)
 	$(CC) $(CFLAGS) -I$(SRCDIR) $(CLI_SOURCES) -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS)
 
 # Ensure pod-version.h and deps exist before compiling
-$(LIB_OBJECTS): $(OUTDIR)/pod-version.h $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(MCP_GLIB_STATIC)
+$(LIB_OBJECTS): $(OUTDIR)/pod-version.h $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(BACON_STATIC) $(MCP_GLIB_STATIC)
 
 # Modules (build loadable .so modules from modules/*)
 .PHONY: modules
@@ -206,6 +210,8 @@ modules: $(LIB_STATIC)
 				AI_GLIB_CFLAGS="-I$(CURDIR)/$(AI_GLIB_DIR)/src -I$(CURDIR)/$(AI_GLIB_DIR)/build" \
 				AI_GLIB_YAML_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_DIR)/deps/yaml-glib/build/libyaml-glib.a \
 				CRISPY_CFLAGS="-I$(CURDIR)/$(CRISPY_DIR)/src" \
+			BACON_CFLAGS="-I$(CURDIR)/$(BACON_DIR)/src" \
+			BACON_STATIC=$(CURDIR)/$(BACON_STATIC) \
 				|| exit 1; \
 		fi; \
 	done

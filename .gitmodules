@@ -10,3 +10,6 @@
 [submodule "deps/ai-glib"]
 	path = deps/ai-glib
 	url = git@gitlab.com:zachpodbielniak/ai-glib.git
+[submodule "deps/bacon"]
+	path = deps/bacon
+	url = git@gitlab.com:zachpodbielniak/bacon.git

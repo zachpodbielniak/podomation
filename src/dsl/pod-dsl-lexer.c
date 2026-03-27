@@ -444,9 +444,22 @@ lexer_read_identifier(PodDslLexer *self)
                                   start_line, start_column);
     }
 
+    if (g_strcmp0(text, "bash") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_BASH, text,
+                                  start_line, start_column);
+    }
+
+    if (g_strcmp0(text, "bacon") == 0)
+    {
+        return pod_token_new_take(POD_TOKEN_KEYWORD_BACON, text,
+                                  start_line, start_column);
+    }
+
     /* NOTE: "source" and "as" are contextual keywords — they are only
-     * meaningful after "crispy" and are handled as identifiers by the
-     * lexer. The parser checks for them by value in parse_statement(). */
+     * meaningful after "crispy"/"bash"/"bacon" and are handled as
+     * identifiers by the lexer. The parser checks for them by value
+     * in parse_statement(). */
 
     return pod_token_new_take(POD_TOKEN_IDENTIFIER, text,
                               start_line, start_column);

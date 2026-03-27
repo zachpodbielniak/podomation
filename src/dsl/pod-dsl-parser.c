@@ -99,9 +99,25 @@ token_type_name(PodTokenType type)
     case POD_TOKEN_KEYWORD_WAIT:            return "'wait'";
     case POD_TOKEN_KEYWORD_TRY:             return "'try'";
     case POD_TOKEN_KEYWORD_ON_ERROR:        return "'on_error'";
-    case POD_TOKEN_ERROR:        return "error";
-    default:                     return "unknown";
+    case POD_TOKEN_KEYWORD_ELIF:     return "'elif'";
+    case POD_TOKEN_KEYWORD_BREAK:    return "'break'";
+    case POD_TOKEN_KEYWORD_CONTINUE: return "'continue'";
+    case POD_TOKEN_KEYWORD_FN:       return "'fn'";
+    case POD_TOKEN_KEYWORD_RETURN:   return "'return'";
+    case POD_TOKEN_OP_AND:           return "'&&'";
+    case POD_TOKEN_OP_OR:            return "'||'";
+    case POD_TOKEN_OP_NOT:           return "'!'";
+    case POD_TOKEN_OP_PLUS:          return "'+'";
+    case POD_TOKEN_OP_MOD:           return "'%'";
+    case POD_TOKEN_OP_NULLCOAL:      return "'?\?'";
+    case POD_TOKEN_KEYWORD_CRISPY:   return "'crispy'";
+    case POD_TOKEN_KEYWORD_BASH:     return "'bash'";
+    case POD_TOKEN_KEYWORD_BACON:    return "'bacon'";
+    case POD_TOKEN_KEYWORD_SOURCE:   return "'source'";
+    case POD_TOKEN_KEYWORD_AS:       return "'as'";
+    case POD_TOKEN_ERROR:            return "error";
     }
+    return "<unknown>";
 }
 
 /* --- Error helpers --- */
@@ -1177,6 +1193,94 @@ parse_binding_body(PodDslParser  *self,
                 binding->handler_crispy_code = raw_code;
 
                 /* Expect ';' after the closing '}' */
+                tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+                if (!tok)
+                    goto fail;
+                pod_token_free(tok);
+
+                return binding;
+            }
+        }
+
+        /* Inline bash block: pod->event => bash { shell code }; */
+        if (block_peek &&
+            block_peek->type == POD_TOKEN_KEYWORD_BASH)
+        {
+            PodToken *bash_tok;
+            PodToken *lbrace_peek;
+
+            bash_tok = pod_dsl_lexer_next_token(self->lexer);
+
+            lbrace_peek = pod_dsl_lexer_peek_token(self->lexer);
+            if (!lbrace_peek || lbrace_peek->type != POD_TOKEN_LBRACE)
+            {
+                binding->module_name = g_strdup(bash_tok->value);
+                pod_token_free(bash_tok);
+                goto parse_handler_arrow;
+            }
+            else
+            {
+                gchar *raw_code;
+
+                pod_token_free(bash_tok);
+
+                tok = pod_dsl_lexer_next_token(self->lexer);
+                pod_token_free(tok);
+
+                raw_code = pod_dsl_lexer_read_raw_block(self->lexer);
+                if (!raw_code)
+                {
+                    parser_error(error, NULL,
+                                 "unterminated bash inline block");
+                    goto fail;
+                }
+
+                binding->handler_bash_code = raw_code;
+
+                tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+                if (!tok)
+                    goto fail;
+                pod_token_free(tok);
+
+                return binding;
+            }
+        }
+
+        /* Inline bacon block: pod->event => bacon { bacon code }; */
+        if (block_peek &&
+            block_peek->type == POD_TOKEN_KEYWORD_BACON)
+        {
+            PodToken *bacon_tok;
+            PodToken *lbrace_peek;
+
+            bacon_tok = pod_dsl_lexer_next_token(self->lexer);
+
+            lbrace_peek = pod_dsl_lexer_peek_token(self->lexer);
+            if (!lbrace_peek || lbrace_peek->type != POD_TOKEN_LBRACE)
+            {
+                binding->module_name = g_strdup(bacon_tok->value);
+                pod_token_free(bacon_tok);
+                goto parse_handler_arrow;
+            }
+            else
+            {
+                gchar *raw_code;
+
+                pod_token_free(bacon_tok);
+
+                tok = pod_dsl_lexer_next_token(self->lexer);
+                pod_token_free(tok);
+
+                raw_code = pod_dsl_lexer_read_raw_block(self->lexer);
+                if (!raw_code)
+                {
+                    parser_error(error, NULL,
+                                 "unterminated bacon inline block");
+                    goto fail;
+                }
+
+                binding->handler_bacon_code = raw_code;
+
                 tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
                 if (!tok)
                     goto fail;
@@ -4025,10 +4129,408 @@ parse_statement(PodDslParser   *self,
 
         /* Unknown token after 'crispy' */
         parser_error(error, next,
-                     "expected 'include', 'source', or '{' after 'crispy', "
+                     "expected 'include' or 'source' after 'crispy', "
                      "got '%s'",
                      next && next->value ? next->value : "(null)");
         pod_token_free(crispy_tok);
+        return FALSE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_BASH)
+    {
+        PodToken *bash_tok;
+        PodToken *next;
+
+        bash_tok = pod_dsl_lexer_next_token(self->lexer);
+        next = pod_dsl_lexer_peek_token(self->lexer);
+
+        if (next && next->type == POD_TOKEN_KEYWORD_INCLUDE)
+        {
+            /* bash include "file.sh"; */
+            PodToken            *inc_tok;
+            PodToken            *path_tok;
+            PodToken            *semi_tok;
+            PodDslBashInclude   *inc;
+            PodDslStatement     *stmt;
+
+            inc_tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(inc_tok);
+            pod_token_free(bash_tok);
+
+            path_tok = parser_expect(self, POD_TOKEN_STRING, error);
+            if (!path_tok)
+                return FALSE;
+
+            semi_tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+            if (!semi_tok)
+            {
+                pod_token_free(path_tok);
+                return FALSE;
+            }
+            pod_token_free(semi_tok);
+
+            inc = g_new0(PodDslBashInclude, 1);
+            inc->file_path = g_strdup(path_tok->value);
+            pod_token_free(path_tok);
+
+            stmt = g_new0(PodDslStatement, 1);
+            stmt->kind = POD_DSL_STMT_BASH_INCLUDE;
+            stmt->bash_include = inc;
+            g_ptr_array_add(program->statements, stmt);
+            return TRUE;
+        }
+
+        if (next && next->type == POD_TOKEN_IDENTIFIER &&
+            g_strcmp0(next->value, "source") == 0)
+        {
+            /* bash source "file.sh" [as alias] [{ config }]; */
+            PodToken            *src_tok;
+            PodToken            *path_tok;
+            PodDslBashSource    *src;
+            PodDslStatement     *stmt;
+
+            src_tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(src_tok);
+            pod_token_free(bash_tok);
+
+            path_tok = parser_expect(self, POD_TOKEN_STRING, error);
+            if (!path_tok)
+                return FALSE;
+
+            src = g_new0(PodDslBashSource, 1);
+            src->file_path = g_strdup(path_tok->value);
+            pod_token_free(path_tok);
+
+            /* Optional: as alias */
+            {
+                PodToken *as_peek = pod_dsl_lexer_peek_token(self->lexer);
+                if (as_peek && as_peek->type == POD_TOKEN_IDENTIFIER &&
+                    g_strcmp0(as_peek->value, "as") == 0)
+                {
+                    PodToken *as_tok;
+                    PodToken *alias_tok;
+
+                    as_tok = pod_dsl_lexer_next_token(self->lexer);
+                    pod_token_free(as_tok);
+
+                    alias_tok = parser_expect(self, POD_TOKEN_IDENTIFIER,
+                                              error);
+                    if (!alias_tok)
+                    {
+                        pod_dsl_bash_source_free(src);
+                        return FALSE;
+                    }
+                    src->alias = g_strdup(alias_tok->value);
+                    pod_token_free(alias_tok);
+                }
+            }
+
+            /* Optional: { key = "value"; ... } config block */
+            {
+                PodToken *lbrace_peek = pod_dsl_lexer_peek_token(self->lexer);
+                if (lbrace_peek &&
+                    lbrace_peek->type == POD_TOKEN_LBRACE)
+                {
+                    PodToken *lb_tok;
+
+                    lb_tok = pod_dsl_lexer_next_token(self->lexer);
+                    pod_token_free(lb_tok);
+
+                    src->config = g_hash_table_new_full(
+                        g_str_hash, g_str_equal, g_free, g_free);
+
+                    while (TRUE)
+                    {
+                        PodToken *cfg_peek;
+                        PodToken *key_tok;
+                        PodToken *eq_tok;
+                        PodToken *val_tok;
+                        PodToken *cfg_semi;
+
+                        cfg_peek = pod_dsl_lexer_peek_token(self->lexer);
+                        if (!cfg_peek ||
+                            cfg_peek->type == POD_TOKEN_RBRACE)
+                            break;
+
+                        key_tok = parser_expect(self,
+                                                POD_TOKEN_IDENTIFIER, error);
+                        if (!key_tok)
+                        {
+                            pod_dsl_bash_source_free(src);
+                            return FALSE;
+                        }
+
+                        eq_tok = parser_expect(self,
+                                               POD_TOKEN_EQUALS, error);
+                        if (!eq_tok)
+                        {
+                            pod_token_free(key_tok);
+                            pod_dsl_bash_source_free(src);
+                            return FALSE;
+                        }
+                        pod_token_free(eq_tok);
+
+                        val_tok = parser_expect(self,
+                                                POD_TOKEN_STRING, error);
+                        if (!val_tok)
+                        {
+                            pod_token_free(key_tok);
+                            pod_dsl_bash_source_free(src);
+                            return FALSE;
+                        }
+
+                        g_hash_table_insert(src->config,
+                                            g_strdup(key_tok->value),
+                                            g_strdup(val_tok->value));
+                        pod_token_free(key_tok);
+                        pod_token_free(val_tok);
+
+                        cfg_semi = parser_expect(self,
+                                                 POD_TOKEN_SEMICOLON, error);
+                        if (!cfg_semi)
+                        {
+                            pod_dsl_bash_source_free(src);
+                            return FALSE;
+                        }
+                        pod_token_free(cfg_semi);
+                    }
+
+                    {
+                        PodToken *rb_tok;
+                        rb_tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+                        if (!rb_tok)
+                        {
+                            pod_dsl_bash_source_free(src);
+                            return FALSE;
+                        }
+                        pod_token_free(rb_tok);
+                    }
+                }
+            }
+
+            /* Trailing ';' */
+            {
+                PodToken *semi_tok;
+                semi_tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+                if (!semi_tok)
+                {
+                    pod_dsl_bash_source_free(src);
+                    return FALSE;
+                }
+                pod_token_free(semi_tok);
+            }
+
+            stmt = g_new0(PodDslStatement, 1);
+            stmt->kind = POD_DSL_STMT_BASH_SOURCE;
+            stmt->bash_source = src;
+            g_ptr_array_add(program->statements, stmt);
+            return TRUE;
+        }
+
+        parser_error(error, next,
+                     "expected 'include' or 'source' after 'bash', "
+                     "got '%s'",
+                     next && next->value ? next->value : "(null)");
+        pod_token_free(bash_tok);
+        return FALSE;
+    }
+
+    if (peek->type == POD_TOKEN_KEYWORD_BACON)
+    {
+        PodToken *bacon_tok;
+        PodToken *next;
+
+        bacon_tok = pod_dsl_lexer_next_token(self->lexer);
+        next = pod_dsl_lexer_peek_token(self->lexer);
+
+        if (next && next->type == POD_TOKEN_KEYWORD_INCLUDE)
+        {
+            /* bacon include "file.bacon"; */
+            PodToken             *inc_tok;
+            PodToken             *path_tok;
+            PodToken             *semi_tok;
+            PodDslBaconInclude   *inc;
+            PodDslStatement      *stmt;
+
+            inc_tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(inc_tok);
+            pod_token_free(bacon_tok);
+
+            path_tok = parser_expect(self, POD_TOKEN_STRING, error);
+            if (!path_tok)
+                return FALSE;
+
+            semi_tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+            if (!semi_tok)
+            {
+                pod_token_free(path_tok);
+                return FALSE;
+            }
+            pod_token_free(semi_tok);
+
+            inc = g_new0(PodDslBaconInclude, 1);
+            inc->file_path = g_strdup(path_tok->value);
+            pod_token_free(path_tok);
+
+            stmt = g_new0(PodDslStatement, 1);
+            stmt->kind = POD_DSL_STMT_BACON_INCLUDE;
+            stmt->bacon_include = inc;
+            g_ptr_array_add(program->statements, stmt);
+            return TRUE;
+        }
+
+        if (next && next->type == POD_TOKEN_IDENTIFIER &&
+            g_strcmp0(next->value, "source") == 0)
+        {
+            /* bacon source "file.bacon" [as alias] [{ config }]; */
+            PodToken             *src_tok;
+            PodToken             *path_tok;
+            PodDslBaconSource    *src;
+            PodDslStatement      *stmt;
+
+            src_tok = pod_dsl_lexer_next_token(self->lexer);
+            pod_token_free(src_tok);
+            pod_token_free(bacon_tok);
+
+            path_tok = parser_expect(self, POD_TOKEN_STRING, error);
+            if (!path_tok)
+                return FALSE;
+
+            src = g_new0(PodDslBaconSource, 1);
+            src->file_path = g_strdup(path_tok->value);
+            pod_token_free(path_tok);
+
+            /* Optional: as alias */
+            {
+                PodToken *as_peek = pod_dsl_lexer_peek_token(self->lexer);
+                if (as_peek && as_peek->type == POD_TOKEN_IDENTIFIER &&
+                    g_strcmp0(as_peek->value, "as") == 0)
+                {
+                    PodToken *as_tok;
+                    PodToken *alias_tok;
+
+                    as_tok = pod_dsl_lexer_next_token(self->lexer);
+                    pod_token_free(as_tok);
+
+                    alias_tok = parser_expect(self, POD_TOKEN_IDENTIFIER,
+                                              error);
+                    if (!alias_tok)
+                    {
+                        pod_dsl_bacon_source_free(src);
+                        return FALSE;
+                    }
+                    src->alias = g_strdup(alias_tok->value);
+                    pod_token_free(alias_tok);
+                }
+            }
+
+            /* Optional: { key = "value"; ... } config block */
+            {
+                PodToken *lbrace_peek = pod_dsl_lexer_peek_token(self->lexer);
+                if (lbrace_peek &&
+                    lbrace_peek->type == POD_TOKEN_LBRACE)
+                {
+                    PodToken *lb_tok;
+
+                    lb_tok = pod_dsl_lexer_next_token(self->lexer);
+                    pod_token_free(lb_tok);
+
+                    src->config = g_hash_table_new_full(
+                        g_str_hash, g_str_equal, g_free, g_free);
+
+                    while (TRUE)
+                    {
+                        PodToken *cfg_peek;
+                        PodToken *key_tok;
+                        PodToken *eq_tok;
+                        PodToken *val_tok;
+                        PodToken *cfg_semi;
+
+                        cfg_peek = pod_dsl_lexer_peek_token(self->lexer);
+                        if (!cfg_peek ||
+                            cfg_peek->type == POD_TOKEN_RBRACE)
+                            break;
+
+                        key_tok = parser_expect(self,
+                                                POD_TOKEN_IDENTIFIER, error);
+                        if (!key_tok)
+                        {
+                            pod_dsl_bacon_source_free(src);
+                            return FALSE;
+                        }
+
+                        eq_tok = parser_expect(self,
+                                               POD_TOKEN_EQUALS, error);
+                        if (!eq_tok)
+                        {
+                            pod_token_free(key_tok);
+                            pod_dsl_bacon_source_free(src);
+                            return FALSE;
+                        }
+                        pod_token_free(eq_tok);
+
+                        val_tok = parser_expect(self,
+                                                POD_TOKEN_STRING, error);
+                        if (!val_tok)
+                        {
+                            pod_token_free(key_tok);
+                            pod_dsl_bacon_source_free(src);
+                            return FALSE;
+                        }
+
+                        g_hash_table_insert(src->config,
+                                            g_strdup(key_tok->value),
+                                            g_strdup(val_tok->value));
+                        pod_token_free(key_tok);
+                        pod_token_free(val_tok);
+
+                        cfg_semi = parser_expect(self,
+                                                 POD_TOKEN_SEMICOLON, error);
+                        if (!cfg_semi)
+                        {
+                            pod_dsl_bacon_source_free(src);
+                            return FALSE;
+                        }
+                        pod_token_free(cfg_semi);
+                    }
+
+                    {
+                        PodToken *rb_tok;
+                        rb_tok = parser_expect(self, POD_TOKEN_RBRACE, error);
+                        if (!rb_tok)
+                        {
+                            pod_dsl_bacon_source_free(src);
+                            return FALSE;
+                        }
+                        pod_token_free(rb_tok);
+                    }
+                }
+            }
+
+            /* Trailing ';' */
+            {
+                PodToken *semi_tok;
+                semi_tok = parser_expect(self, POD_TOKEN_SEMICOLON, error);
+                if (!semi_tok)
+                {
+                    pod_dsl_bacon_source_free(src);
+                    return FALSE;
+                }
+                pod_token_free(semi_tok);
+            }
+
+            stmt = g_new0(PodDslStatement, 1);
+            stmt->kind = POD_DSL_STMT_BACON_SOURCE;
+            stmt->bacon_source = src;
+            g_ptr_array_add(program->statements, stmt);
+            return TRUE;
+        }
+
+        parser_error(error, next,
+                     "expected 'include' or 'source' after 'bacon', "
+                     "got '%s'",
+                     next && next->value ? next->value : "(null)");
+        pod_token_free(bacon_tok);
         return FALSE;
     }
 
@@ -4417,6 +4919,8 @@ pod_dsl_binding_free(PodDslBinding *binding)
         pod_dsl_sync_block_free(binding->handler_sync);
 
     g_free(binding->handler_crispy_code);
+    g_free(binding->handler_bash_code);
+    g_free(binding->handler_bacon_code);
 
     g_free(binding);
 }
@@ -4538,6 +5042,26 @@ pod_dsl_program_free(PodDslProgram *program)
             else if (stmt->kind == POD_DSL_STMT_CRISPY_SOURCE)
             {
                 pod_dsl_crispy_source_free(stmt->crispy_source);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_BASH_INCLUDE)
+            {
+                pod_dsl_bash_include_free(stmt->bash_include);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_BASH_SOURCE)
+            {
+                pod_dsl_bash_source_free(stmt->bash_source);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_BACON_INCLUDE)
+            {
+                pod_dsl_bacon_include_free(stmt->bacon_include);
+                g_free(stmt);
+            }
+            else if (stmt->kind == POD_DSL_STMT_BACON_SOURCE)
+            {
+                pod_dsl_bacon_source_free(stmt->bacon_source);
                 g_free(stmt);
             }
             else
@@ -4721,6 +5245,18 @@ pod_dsl_statement_free(PodDslStatement *stmt)
         break;
     case POD_DSL_STMT_CRISPY_SOURCE:
         pod_dsl_crispy_source_free(stmt->crispy_source);
+        break;
+    case POD_DSL_STMT_BASH_INCLUDE:
+        pod_dsl_bash_include_free(stmt->bash_include);
+        break;
+    case POD_DSL_STMT_BASH_SOURCE:
+        pod_dsl_bash_source_free(stmt->bash_source);
+        break;
+    case POD_DSL_STMT_BACON_INCLUDE:
+        pod_dsl_bacon_include_free(stmt->bacon_include);
+        break;
+    case POD_DSL_STMT_BACON_SOURCE:
+        pod_dsl_bacon_source_free(stmt->bacon_source);
         break;
     case POD_DSL_STMT_BREAK:
     case POD_DSL_STMT_CONTINUE:
@@ -4968,6 +5504,56 @@ pod_dsl_crispy_include_free(PodDslCrispyInclude *inc)
 
 void
 pod_dsl_crispy_source_free(PodDslCrispySource *src)
+{
+    if (src == NULL)
+        return;
+
+    g_free(src->file_path);
+    g_free(src->alias);
+
+    if (src->config)
+        g_hash_table_unref(src->config);
+
+    g_free(src);
+}
+
+void
+pod_dsl_bash_include_free(PodDslBashInclude *inc)
+{
+    if (inc == NULL)
+        return;
+
+    g_free(inc->file_path);
+    g_free(inc);
+}
+
+void
+pod_dsl_bash_source_free(PodDslBashSource *src)
+{
+    if (src == NULL)
+        return;
+
+    g_free(src->file_path);
+    g_free(src->alias);
+
+    if (src->config)
+        g_hash_table_unref(src->config);
+
+    g_free(src);
+}
+
+void
+pod_dsl_bacon_include_free(PodDslBaconInclude *inc)
+{
+    if (inc == NULL)
+        return;
+
+    g_free(inc->file_path);
+    g_free(inc);
+}
+
+void
+pod_dsl_bacon_source_free(PodDslBaconSource *src)
 {
     if (src == NULL)
         return;

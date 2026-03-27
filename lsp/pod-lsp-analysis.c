@@ -68,7 +68,7 @@ static const gchar *dsl_keywords[] = {
     "persist", "retry", "on_failure", "parallel", "sync", "circuit_breaker",
     "include", "foreach", "in", "switch", "case", "default",
     "wait", "try", "on_error", "break", "continue", "fn", "return",
-    "crispy",
+    "crispy", "bash", "bacon",
     NULL
 };
 
@@ -2994,6 +2994,24 @@ pod_lsp_hover(PodLspDocument   *doc,
             "- Source: `crispy source \"file.c\" as name { config };`");
         break;
 
+    case POD_TOKEN_KEYWORD_BASH:
+        g_string_append(contents,
+            "**bash** — embed bash shell code for execution  \n"
+            "Modes:  \n"
+            "- Inline: `pod -> event => bash { shell code };`  \n"
+            "- Include: `bash include \"script.sh\";`  \n"
+            "- Source: `bash source \"script.sh\" as name { config };`");
+        break;
+
+    case POD_TOKEN_KEYWORD_BACON:
+        g_string_append(contents,
+            "**bacon** — embed bacon (C/bash hybrid) code  \n"
+            "Modes:  \n"
+            "- Inline: `pod -> event => bacon { bacon code };`  \n"
+            "- Include: `bacon include \"script.bacon\";`  \n"
+            "- Source: `bacon source \"script.bacon\" as name { config };`");
+        break;
+
     case POD_TOKEN_ARROW:
         g_string_append(contents,
             "`->` — event subscription operator  \n"
@@ -3158,7 +3176,7 @@ pod_lsp_document_symbols(PodLspDocument *doc)
         }
     }
 
-    /* Crispy statements */
+    /* Crispy/bash/bacon statements */
     if (doc->program->statements != NULL) {
         for (i = 0; i < doc->program->statements->len; i++) {
             PodDslStatement *stmt;
@@ -3184,6 +3202,34 @@ pod_lsp_document_symbols(PodLspDocument *doc)
                     stmt->crispy_source->file_path,
                     stmt->crispy_source->alias ? " as " : "",
                     stmt->crispy_source->alias ? stmt->crispy_source->alias : "");
+            }
+            else if (stmt->kind == POD_DSL_STMT_BASH_INCLUDE &&
+                     stmt->bash_include != NULL)
+            {
+                name = g_strdup_printf("bash include \"%s\"",
+                                       stmt->bash_include->file_path);
+            }
+            else if (stmt->kind == POD_DSL_STMT_BASH_SOURCE &&
+                     stmt->bash_source != NULL)
+            {
+                name = g_strdup_printf("bash source \"%s\"%s%s",
+                    stmt->bash_source->file_path,
+                    stmt->bash_source->alias ? " as " : "",
+                    stmt->bash_source->alias ? stmt->bash_source->alias : "");
+            }
+            else if (stmt->kind == POD_DSL_STMT_BACON_INCLUDE &&
+                     stmt->bacon_include != NULL)
+            {
+                name = g_strdup_printf("bacon include \"%s\"",
+                                       stmt->bacon_include->file_path);
+            }
+            else if (stmt->kind == POD_DSL_STMT_BACON_SOURCE &&
+                     stmt->bacon_source != NULL)
+            {
+                name = g_strdup_printf("bacon source \"%s\"%s%s",
+                    stmt->bacon_source->file_path,
+                    stmt->bacon_source->alias ? " as " : "",
+                    stmt->bacon_source->alias ? stmt->bacon_source->alias : "");
             }
             else
             {
@@ -3386,44 +3432,89 @@ pod_lsp_format(PodLspDocument *doc)
         }
     }
 
-    /* Serialize crispy statements (include and source) */
+    /* Serialize crispy/bash/bacon statements (include and source) */
     if (doc->program->statements != NULL) {
         for (i = 0; i < doc->program->statements->len; i++) {
             PodDslStatement *stmt;
+            const gchar     *lang = NULL;
+            const gchar     *file_path = NULL;
+            const gchar     *alias = NULL;
+            GHashTable      *config = NULL;
 
             stmt = g_ptr_array_index(doc->program->statements, i);
+
             if (stmt->kind == POD_DSL_STMT_CRISPY_INCLUDE &&
                 stmt->crispy_include != NULL)
             {
                 g_string_append_printf(formatted,
                     "crispy include \"%s\";\n",
                     stmt->crispy_include->file_path);
+                continue;
+            }
+            else if (stmt->kind == POD_DSL_STMT_BASH_INCLUDE &&
+                     stmt->bash_include != NULL)
+            {
+                g_string_append_printf(formatted,
+                    "bash include \"%s\";\n",
+                    stmt->bash_include->file_path);
+                continue;
+            }
+            else if (stmt->kind == POD_DSL_STMT_BACON_INCLUDE &&
+                     stmt->bacon_include != NULL)
+            {
+                g_string_append_printf(formatted,
+                    "bacon include \"%s\";\n",
+                    stmt->bacon_include->file_path);
+                continue;
             }
             else if (stmt->kind == POD_DSL_STMT_CRISPY_SOURCE &&
                      stmt->crispy_source != NULL)
             {
-                g_string_append_printf(formatted,
-                    "crispy source \"%s\"",
-                    stmt->crispy_source->file_path);
-                if (stmt->crispy_source->alias != NULL)
-                    g_string_append_printf(formatted,
-                        " as %s", stmt->crispy_source->alias);
-                if (stmt->crispy_source->config != NULL &&
-                    g_hash_table_size(stmt->crispy_source->config) > 0)
-                {
-                    GHashTableIter iter;
-                    gpointer key, val;
-
-                    g_string_append(formatted, " {\n");
-                    g_hash_table_iter_init(&iter, stmt->crispy_source->config);
-                    while (g_hash_table_iter_next(&iter, &key, &val))
-                        g_string_append_printf(formatted,
-                            "    %s = \"%s\";\n",
-                            (gchar *) key, (gchar *) val);
-                    g_string_append(formatted, "}");
-                }
-                g_string_append(formatted, ";\n");
+                lang = "crispy";
+                file_path = stmt->crispy_source->file_path;
+                alias = stmt->crispy_source->alias;
+                config = stmt->crispy_source->config;
             }
+            else if (stmt->kind == POD_DSL_STMT_BASH_SOURCE &&
+                     stmt->bash_source != NULL)
+            {
+                lang = "bash";
+                file_path = stmt->bash_source->file_path;
+                alias = stmt->bash_source->alias;
+                config = stmt->bash_source->config;
+            }
+            else if (stmt->kind == POD_DSL_STMT_BACON_SOURCE &&
+                     stmt->bacon_source != NULL)
+            {
+                lang = "bacon";
+                file_path = stmt->bacon_source->file_path;
+                alias = stmt->bacon_source->alias;
+                config = stmt->bacon_source->config;
+            }
+            else
+            {
+                continue;
+            }
+
+            g_string_append_printf(formatted,
+                "%s source \"%s\"", lang, file_path);
+            if (alias != NULL)
+                g_string_append_printf(formatted, " as %s", alias);
+            if (config != NULL &&
+                g_hash_table_size(config) > 0)
+            {
+                GHashTableIter iter;
+                gpointer key, val;
+
+                g_string_append(formatted, " {\n");
+                g_hash_table_iter_init(&iter, config);
+                while (g_hash_table_iter_next(&iter, &key, &val))
+                    g_string_append_printf(formatted,
+                        "    %s = \"%s\";\n",
+                        (gchar *) key, (gchar *) val);
+                g_string_append(formatted, "}");
+            }
+            g_string_append(formatted, ";\n");
         }
     }
 
@@ -3505,6 +3596,8 @@ token_type_to_semtok(PodTokenType t, guint *out_modifiers)
     case POD_TOKEN_KEYWORD_FN:
     case POD_TOKEN_KEYWORD_RETURN:
     case POD_TOKEN_KEYWORD_CRISPY:
+    case POD_TOKEN_KEYWORD_BASH:
+    case POD_TOKEN_KEYWORD_BACON:
         return SEMTOK_KEYWORD;
 
     case POD_TOKEN_ARROW:
