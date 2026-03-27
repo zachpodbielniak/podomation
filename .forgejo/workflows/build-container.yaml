@@ -1,0 +1,59 @@
+# build-container.yaml - Forgejo CI workflow
+#
+# Builds the podomation container image and pushes it to the
+# Forgejo container registry on every push to master.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Build Container
+
+on:
+  push:
+    branches:
+      - master
+
+jobs:
+  build:
+    runs-on: docker
+    container:
+      image: git.podbielniak.com/zachpodbielniak/build-container:43
+      options: --privileged
+
+    steps:
+      - name: Checkout
+        uses: https://code.forgejo.org/actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install extra build dependencies
+        run: |
+          dnf install -y --nodocs --setopt=install_weak_deps=0 \
+              libetpan-devel \
+              sqlite-devel \
+              libpq-devel \
+              libssh2-devel \
+              libdex-devel \
+              systemd-devel \
+              libvirt-devel
+
+      - name: Build container image
+        run: |
+          buildah bud \
+              --storage-driver vfs \
+              --layers \
+              -t git.podbielniak.com/zachpodbielniak/podomation:latest \
+              .
+
+      - name: Login to Forgejo registry
+        run: |
+          echo "${{ github.token }}" | \
+              buildah login \
+                  --username "${{ github.repository_owner }}" \
+                  --password-stdin \
+                  git.podbielniak.com
+
+      - name: Push container image
+        run: |
+          buildah push \
+              --storage-driver vfs \
+              git.podbielniak.com/zachpodbielniak/podomation:latest
