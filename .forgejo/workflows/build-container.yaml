@@ -28,17 +28,6 @@ jobs:
           git config --global url."https://gitlab.com/".insteadOf "git@gitlab.com:"
           git submodule update --init --recursive
 
-      - name: Install extra build dependencies
-        run: |
-          dnf install -y --nodocs --setopt=install_weak_deps=0 \
-              libetpan-devel \
-              sqlite-devel \
-              libpq-devel \
-              libssh2-devel \
-              libdex-devel \
-              systemd-devel \
-              libvirt-devel
-
       - name: Build container image
         run: |
           buildah bud \

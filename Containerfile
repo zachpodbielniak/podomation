@@ -38,6 +38,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         libdex-devel \
         systemd-devel \
         libvirt-devel \
+        readline-devel \
     && microdnf clean all
 
 WORKDIR /build
