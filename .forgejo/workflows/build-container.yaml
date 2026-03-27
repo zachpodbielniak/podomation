@@ -14,38 +14,38 @@ on:
 
 jobs:
   build:
-    runs-on: docker
+    runs-on: linux-amd64
     container:
       image: git.podbielniak.com/zachpodbielniak/build-container:43
       options: --privileged
 
     steps:
       - name: Checkout
-        uses: https://code.forgejo.org/actions/checkout@v4
+        uses: actions/checkout@v4
 
       - name: Fetch submodules over HTTPS
         run: |
           git config --global url."https://gitlab.com/".insteadOf "git@gitlab.com:"
           git submodule update --init --recursive
 
+      - name: Login to Forgejo registry
+        env:
+          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          buildah login \
+              -u "${REGISTRY_USER}" \
+              -p "${REGISTRY_TOKEN}" \
+              git.podbielniak.com
+
       - name: Build container image
         run: |
-          buildah bud \
-              --storage-driver vfs \
+          buildah build \
               --layers \
               -t git.podbielniak.com/zachpodbielniak/podomation:latest \
               .
 
-      - name: Login to Forgejo registry
-        run: |
-          echo "${{ github.token }}" | \
-              buildah login \
-                  --username "${{ github.repository_owner }}" \
-                  --password-stdin \
-                  git.podbielniak.com
-
       - name: Push container image
         run: |
           buildah push \
-              --storage-driver vfs \
               git.podbielniak.com/zachpodbielniak/podomation:latest
