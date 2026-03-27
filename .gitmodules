@@ -3,7 +3,7 @@
 	url = git@gitlab.com:copyleft-games/yaml-glib.git
 [submodule "deps/crispy"]
 	path = deps/crispy
-	url = git@gitlab.com:zachpodbielniak/crispy.git
+	url = git@git-ssh.podbielniak.com:zachpodbielniak/crispy.git
 [submodule "deps/mcp-glib"]
 	path = deps/mcp-glib
 	url = git@gitlab.com:copyleft-games/mcp-glib.git
@@ -12,4 +12,4 @@
 	url = git@gitlab.com:zachpodbielniak/ai-glib.git
 [submodule "deps/bacon"]
 	path = deps/bacon
-	url = git@gitlab.com:zachpodbielniak/bacon.git
+	url = git@git-ssh.podbielniak.com:zachpodbielniak/bacon.git
