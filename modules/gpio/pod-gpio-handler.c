@@ -34,6 +34,15 @@ pod_gpio_module_handle_event(PodEventHandler  *handler,
 
     g_return_val_if_fail(event_name != NULL, FALSE);
 
+    if (g_strcmp0(event_name, "set_high") != 0 &&
+        g_strcmp0(event_name, "set_low") != 0 &&
+        g_strcmp0(event_name, "toggle") != 0)
+    {
+        g_warning("Gpio: unsupported handler event '%s'", event_name);
+        if (result != NULL) *result = NULL;
+        return FALSE;
+    }
+
     target_pin = self->pin;
     if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
     {
@@ -133,12 +142,6 @@ pod_gpio_module_handle_event(PodEventHandler  *handler,
                                   g_variant_new_uint32(new_value ? 1 : 0));
             *result = g_variant_builder_end(&rb);
         }
-    }
-    else
-    {
-        g_warning("Gpio: unsupported handler event '%s'", event_name);
-        if (result != NULL) *result = NULL;
-        return FALSE;
     }
 
     return TRUE;

@@ -361,7 +361,7 @@ test_db_module_config_example(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test 15: activate with no path uses :memory: (may warn)             */
+/* Test 15: activate with no db_path returns FALSE                     */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -372,11 +372,13 @@ test_db_module_activate(void)
 
 	m = g_object_new(POD_TYPE_SQLITE_MODULE, NULL);
 
-	/* Set db_path to :memory: so db_open has a valid target */
-	m->db_path = g_strdup(":memory:");
-
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*db_path is NULL*");
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*db_open failed*");
 	ret = pod_module_activate(POD_MODULE(m));
-	g_assert_true(ret);
+	g_assert_false(ret);
+	g_test_assert_expected_messages();
 
 	g_object_unref(m);
 }

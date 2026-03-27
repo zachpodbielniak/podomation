@@ -316,15 +316,16 @@ static void
 test_qbittorrent_module_unknown_handler(void)
 {
 	PodQbittorrentModule *m;
+	gboolean ret;
 
-	/*
-	 * QBittorrent handle_event calls qbt_ensure_logged_in() before
-	 * checking handler name, which uses the SoupSession (NULL without
-	 * a running event source).  Just verify the handler interface is
-	 * set up (non-NULL), like the GPIO unknown handler test.
-	 */
 	m = pod_qbittorrent_module_new();
-	g_assert_nonnull(POD_EVENT_HANDLER(m));
+
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*");
+	ret = pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+	                                     "nonexistent",
+	                                     NULL, NULL, NULL);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
 
 	g_object_unref(m);
 }

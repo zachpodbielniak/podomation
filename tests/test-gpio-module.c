@@ -317,14 +317,16 @@ static void
 test_gpio_module_unknown_handler(void)
 {
 	PodGpioModule *m;
+	gboolean ret;
 
-	/*
-	 * GPIO handle_event calls gpio_export() before checking
-	 * handler name, which needs /sys/class/gpio.  Just verify
-	 * the handler interface is set up (non-NULL).
-	 */
 	m = g_object_new(POD_TYPE_GPIO_MODULE, "pin", 0, NULL);
-	g_assert_nonnull(POD_EVENT_HANDLER(m));
+
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*");
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "nonexistent", NULL, NULL, NULL);
+	g_test_assert_expected_messages();
+
+	g_assert_false(ret);
 
 	g_object_unref(m);
 }

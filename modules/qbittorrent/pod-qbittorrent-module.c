@@ -1310,6 +1310,27 @@ pod_qbittorrent_module_handle_event (PodEventHandler  *handler,
 
     g_return_val_if_fail (event_name != NULL, FALSE);
 
+    /* Check for unknown handler before any network operations. */
+    {
+        const gchar *const *p;
+        gboolean found = FALSE;
+        for (p = qbt_handler_names; *p != NULL; p++)
+        {
+            if (g_strcmp0 (event_name, *p) == 0)
+            {
+                found = TRUE;
+                break;
+            }
+        }
+        if (!found)
+        {
+            g_warning ("QbittorrentModule: unsupported handler '%s'",
+                       event_name);
+            if (result != NULL) *result = NULL;
+            return FALSE;
+        }
+    }
+
     if (!qbt_ensure_logged_in (self))
     {
         if (result != NULL) *result = NULL;

@@ -192,7 +192,10 @@ pod_sqlite_module_db_open(PodDbModule  *module,
 
     path = (self->db_path != NULL) ? self->db_path : connection_info;
     if (path == NULL)
-        path = ":memory:";
+    {
+        g_warning("Podomation: db_path is NULL; cannot activate SQLite module");
+        return FALSE;
+    }
 
     rc = sqlite3_open_v2(path, &self->db,
                          SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
