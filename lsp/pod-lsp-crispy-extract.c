@@ -222,49 +222,65 @@ pod_lsp_extract_crispy_blocks(const gchar *pod_text)
             continue;
         }
 
-        /* Look for "crispy" keyword */
-        if (*s.ptr == 'c' && strncmp(s.ptr, "crispy", 6) == 0 &&
-            is_word_boundary(pod_text, s.ptr) &&
-            !g_ascii_isalnum(*(s.ptr + 6)) && *(s.ptr + 6) != '_')
+        /* Look for "crispy" keyword or its short alias "c" */
         {
-            advance_n(&s, 6);
+            gboolean is_crispy_kw = FALSE;
+            gint     kw_len       = 0;
 
-            /* Skip whitespace between "crispy" and '{' */
-            while (*s.ptr == ' ' || *s.ptr == '\t' ||
-                   *s.ptr == '\n' || *s.ptr == '\r') {
-                advance(&s);
+            if (*s.ptr == 'c' && strncmp(s.ptr, "crispy", 6) == 0 &&
+                is_word_boundary(pod_text, s.ptr) &&
+                !g_ascii_isalnum(*(s.ptr + 6)) && *(s.ptr + 6) != '_')
+            {
+                is_crispy_kw = TRUE;
+                kw_len = 6;
+            }
+            else if (*s.ptr == 'c' &&
+                     is_word_boundary(pod_text, s.ptr) &&
+                     !g_ascii_isalnum(*(s.ptr + 1)) && *(s.ptr + 1) != '_')
+            {
+                is_crispy_kw = TRUE;
+                kw_len = 1;
             }
 
-            if (*s.ptr == '{') {
-                PodCrispyBlockInfo *info;
-                guint brace_line;
-                guint brace_col;
-                guint end_line_out;
-                guint end_col_out;
-                gchar *code;
+            if (is_crispy_kw)
+            {
+                advance_n(&s, kw_len);
 
-                brace_line = s.line;
-                brace_col  = s.col;
-                advance(&s); /* past '{' */
+                /* Skip whitespace between keyword and '{' */
+                while (*s.ptr == ' ' || *s.ptr == '\t' ||
+                       *s.ptr == '\n' || *s.ptr == '\r') {
+                    advance(&s);
+                }
 
-                code = read_block(&s, &end_line_out, &end_col_out);
-                /* s now points past the closing '}' */
+                if (*s.ptr == '{') {
+                    PodCrispyBlockInfo *info;
+                    guint brace_line;
+                    guint brace_col;
+                    guint end_line_out;
+                    guint end_col_out;
+                    gchar *code;
 
-                info = g_new0(PodCrispyBlockInfo, 1);
-                info->block_index     = index++;
-                info->start_line      = brace_line;
-                info->start_col       = brace_col;
-                info->end_line        = end_line_out;
-                info->end_col         = end_col_out;
-                info->code_start_line = brace_line + 1;
-                info->code            = code;
+                    brace_line = s.line;
+                    brace_col  = s.col;
+                    advance(&s); /* past '{' */
 
-                blocks = g_slist_append(blocks, info);
+                    code = read_block(&s, &end_line_out, &end_col_out);
+                    /* s now points past the closing '}' */
+
+                    info = g_new0(PodCrispyBlockInfo, 1);
+                    info->block_index     = index++;
+                    info->start_line      = brace_line;
+                    info->start_col       = brace_col;
+                    info->end_line        = end_line_out;
+                    info->end_col         = end_col_out;
+                    info->code_start_line = brace_line + 1;
+                    info->code            = code;
+
+                    blocks = g_slist_append(blocks, info);
+                }
+                /* Not a block (e.g. `crispy source ...`), continue */
                 continue;
             }
-
-            /* Not a block (e.g. `crispy source ...`), continue */
-            continue;
         }
 
         advance(&s);

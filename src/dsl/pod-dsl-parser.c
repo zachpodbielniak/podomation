@@ -1152,9 +1152,12 @@ parse_binding_body(PodDslParser  *self,
             return binding;  /* block consumed its own }; */
         }
 
-        /* Inline crispy C block: pod->event => crispy { C code }; */
+        /* Inline crispy C block: pod->event => crispy { C code };
+         * The short alias 'c { }' is also accepted. */
         if (block_peek &&
-            block_peek->type == POD_TOKEN_KEYWORD_CRISPY)
+            (block_peek->type == POD_TOKEN_KEYWORD_CRISPY ||
+             (block_peek->type == POD_TOKEN_IDENTIFIER &&
+              g_strcmp0(block_peek->value, "c") == 0)))
         {
             PodToken *crispy_tok;
             PodToken *lbrace_peek;

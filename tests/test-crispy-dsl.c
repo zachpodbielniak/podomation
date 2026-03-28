@@ -12,6 +12,11 @@
 
 #include <podomation.h>
 
+/* Pull in the LSP extract source to access pod_lsp_extract_crispy_blocks */
+#define POD_INSIDE 1
+#include "../lsp/pod-lsp-crispy-extract.c"
+#undef POD_INSIDE
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -941,6 +946,327 @@ test_parser_inline_crispy_with_comments(void)
 	pod_dsl_program_free(program);
 }
 
+/* ================================================================== */
+/* c { } alias tests                                                  */
+/* ================================================================== */
+
+/* ------------------------------------------------------------------ */
+/* Lexer: "c" tokenizes as a plain identifier (alias is parser-level) */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lexer_c_alias_keyword(void)
+{
+	/* "c" is handled as a crispy alias at the PARSER level, not
+	 * the lexer — it lexes as a plain identifier so that existing
+	 * DSL code using "c" as a variable name continues to work. */
+	PodDslLexer *lexer;
+	PodToken    *tok;
+
+	lexer = pod_dsl_lexer_new("c");
+	g_assert_nonnull(lexer);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	g_assert_nonnull(tok);
+	g_assert_cmpint(tok->type, ==, POD_TOKEN_IDENTIFIER);
+	g_assert_cmpstr(tok->value, ==, "c");
+	pod_token_free(tok);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	g_assert_cmpint(tok->type, ==, POD_TOKEN_EOF);
+	pod_token_free(tok);
+
+	g_object_unref(lexer);
+}
+
+/* ------------------------------------------------------------------ */
+/* Lexer: "c" is a plain identifier; identifiers starting with c and  */
+/*        "crispy" are unaffected                                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lexer_c_alias_not_identifier(void)
+{
+	PodDslLexer *lexer;
+	PodToken    *tok;
+
+	/* "counter" must NOT lex as CRISPY */
+	lexer = pod_dsl_lexer_new("counter");
+	g_assert_nonnull(lexer);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	g_assert_nonnull(tok);
+	g_assert_cmpint(tok->type, ==, POD_TOKEN_IDENTIFIER);
+	g_assert_cmpstr(tok->value, ==, "counter");
+	pod_token_free(tok);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	g_assert_cmpint(tok->type, ==, POD_TOKEN_EOF);
+	pod_token_free(tok);
+
+	g_object_unref(lexer);
+
+	/* "crispy" must still lex as CRISPY with value "crispy" */
+	lexer = pod_dsl_lexer_new("crispy");
+	g_assert_nonnull(lexer);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	g_assert_nonnull(tok);
+	g_assert_cmpint(tok->type, ==, POD_TOKEN_KEYWORD_CRISPY);
+	g_assert_cmpstr(tok->value, ==, "crispy");
+	pod_token_free(tok);
+
+	tok = pod_dsl_lexer_next_token(lexer);
+	g_assert_cmpint(tok->type, ==, POD_TOKEN_EOF);
+	pod_token_free(tok);
+
+	g_object_unref(lexer);
+}
+
+/* ------------------------------------------------------------------ */
+/* Parser: basic `c { }` inline block                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_c_alias_inline_block(void)
+{
+	PodDslProgram *program;
+	PodDslBinding *binding;
+
+	program = parse_ok(
+		"pod t = timer_event->new(1000);\n"
+		"t -> on_tick => c {\n"
+		"    printf(\"tick!\\n\");\n"
+		"};");
+
+	g_assert_nonnull(program);
+	g_assert_cmpuint(program->bindings->len, ==, 1);
+
+	binding = g_ptr_array_index(program->bindings, 0);
+	g_assert_cmpstr(binding->pod_name, ==, "t");
+	g_assert_cmpstr(binding->event_name, ==, "on_tick");
+	g_assert_null(binding->module_name);
+	g_assert_null(binding->handler_name);
+	g_assert_nonnull(binding->handler_crispy_code);
+	g_assert_true(g_strstr_len(binding->handler_crispy_code, -1,
+	                           "printf") != NULL);
+
+	pod_dsl_program_free(program);
+}
+
+/* ------------------------------------------------------------------ */
+/* Parser: `c { }` with nested braces                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_c_alias_nested_braces(void)
+{
+	PodDslProgram *program;
+	PodDslBinding *binding;
+
+	program = parse_ok(
+		"pod t = timer_event->new(500);\n"
+		"t -> on_tick => c {\n"
+		"    if (x > 0) {\n"
+		"        for (int i = 0; i < 10; i++) { }\n"
+		"    }\n"
+		"};");
+
+	g_assert_nonnull(program);
+	g_assert_cmpuint(program->bindings->len, ==, 1);
+
+	binding = g_ptr_array_index(program->bindings, 0);
+	g_assert_nonnull(binding->handler_crispy_code);
+	g_assert_true(g_strstr_len(binding->handler_crispy_code, -1,
+	                           "if (x > 0)") != NULL);
+
+	pod_dsl_program_free(program);
+}
+
+/* ------------------------------------------------------------------ */
+/* Parser: empty `c { }` block                                        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_c_alias_empty_block(void)
+{
+	PodDslProgram *program;
+	PodDslBinding *binding;
+
+	program = parse_ok(
+		"pod t = timer_event->new(1000);\n"
+		"t -> on_tick => c {};");
+
+	g_assert_nonnull(program);
+	g_assert_cmpuint(program->bindings->len, ==, 1);
+
+	binding = g_ptr_array_index(program->bindings, 0);
+	g_assert_nonnull(binding->handler_crispy_code);
+	/* Empty block: code is empty string or whitespace only */
+	g_assert_true(
+		binding->handler_crispy_code[0] == '\0' ||
+		g_strstrip(g_strdup(binding->handler_crispy_code))[0] == '\0');
+
+	pod_dsl_program_free(program);
+}
+
+/* ------------------------------------------------------------------ */
+/* Parser: `c { }` with C comments (block and line)                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_c_alias_with_comments(void)
+{
+	PodDslProgram *program;
+	PodDslBinding *binding;
+
+	program = parse_ok(
+		"pod t = timer_event->new(1000);\n"
+		"t -> on_tick => c {\n"
+		"    /* block comment with } brace */\n"
+		"    int x = 42; /* another } comment */\n"
+		"};");
+
+	g_assert_nonnull(program);
+	g_assert_cmpuint(program->bindings->len, ==, 1);
+
+	binding = g_ptr_array_index(program->bindings, 0);
+	g_assert_nonnull(binding->handler_crispy_code);
+	g_assert_true(g_strstr_len(binding->handler_crispy_code, -1,
+	                           "int x = 42") != NULL);
+
+	pod_dsl_program_free(program);
+}
+
+/* ------------------------------------------------------------------ */
+/* Parser: `c { }` with string literal containing braces              */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_c_alias_string_with_braces(void)
+{
+	PodDslProgram *program;
+	PodDslBinding *binding;
+
+	program = parse_ok(
+		"pod t = timer_event->new(1000);\n"
+		"t -> on_tick => c {\n"
+		"    const char *s = \"}not-end}\";\n"
+		"};");
+
+	g_assert_nonnull(program);
+	g_assert_cmpuint(program->bindings->len, ==, 1);
+
+	binding = g_ptr_array_index(program->bindings, 0);
+	g_assert_nonnull(binding->handler_crispy_code);
+	g_assert_true(g_strstr_len(binding->handler_crispy_code, -1,
+	                           "}not-end}") != NULL);
+
+	pod_dsl_program_free(program);
+}
+
+/* ------------------------------------------------------------------ */
+/* Parser: multiple bindings mixing `c { }` and `crispy { }`          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_parser_c_alias_mixed_with_crispy(void)
+{
+	PodDslProgram *program;
+	PodDslBinding *b0, *b1;
+
+	program = parse_ok(
+		"pod t = timer_event->new(1000);\n"
+		"t -> on_tick => crispy {\n"
+		"    first_handler();\n"
+		"};\n"
+		"t -> on_tick => c {\n"
+		"    second_handler();\n"
+		"};");
+
+	g_assert_nonnull(program);
+	g_assert_cmpuint(program->bindings->len, ==, 2);
+
+	b0 = g_ptr_array_index(program->bindings, 0);
+	b1 = g_ptr_array_index(program->bindings, 1);
+
+	g_assert_nonnull(b0->handler_crispy_code);
+	g_assert_nonnull(b1->handler_crispy_code);
+	g_assert_true(g_strstr_len(b0->handler_crispy_code, -1,
+	                           "first_handler") != NULL);
+	g_assert_true(g_strstr_len(b1->handler_crispy_code, -1,
+	                           "second_handler") != NULL);
+
+	pod_dsl_program_free(program);
+}
+
+/* ------------------------------------------------------------------ */
+/* LSP extract: `c { }` block is extracted like `crispy { }`          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lsp_extract_c_alias_block(void)
+{
+	GSList             *blocks;
+	PodCrispyBlockInfo *b;
+	const gchar        *pod_text =
+		"pod t = timer_event->new(1000);\n"
+		"t -> on_tick => c {\n"
+		"    do_something();\n"
+		"};\n";
+
+	blocks = pod_lsp_extract_crispy_blocks(pod_text);
+	g_assert_nonnull(blocks);
+	g_assert_cmpuint(g_slist_length(blocks), ==, 1);
+
+	b = (PodCrispyBlockInfo *) blocks->data;
+	g_assert_cmpuint(b->block_index, ==, 0);
+	g_assert_true(g_strstr_len(b->code, -1, "do_something") != NULL);
+
+	pod_crispy_block_info_list_free(blocks);
+}
+
+/* ------------------------------------------------------------------ */
+/* LSP extract: mixed `crispy { }` and `c { }` in same document       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lsp_extract_c_alias_mixed(void)
+{
+	GSList *blocks;
+
+	const gchar *pod_text =
+		"pod a = timer_event->new(500);\n"
+		"a -> on_tick => crispy { first(); };\n"
+		"pod b = timer_event->new(1000);\n"
+		"b -> on_tick => c { second(); };\n";
+
+	blocks = pod_lsp_extract_crispy_blocks(pod_text);
+	g_assert_nonnull(blocks);
+	g_assert_cmpuint(g_slist_length(blocks), ==, 2);
+
+	pod_crispy_block_info_list_free(blocks);
+}
+
+/* ------------------------------------------------------------------ */
+/* LSP extract: `c` in identifier name is NOT extracted               */
+/* ------------------------------------------------------------------ */
+
+static void
+test_lsp_extract_c_alias_no_false_positive(void)
+{
+	GSList *blocks;
+
+	/* "counter", "clock", "callback" should not match */
+	const gchar *pod_text =
+		"var counter = 0;\n"
+		"var callback = \"none\";\n"
+		"var clock_interval = 1000;\n";
+
+	blocks = pod_lsp_extract_crispy_blocks(pod_text);
+	g_assert_null(blocks);
+}
+
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
@@ -1019,6 +1345,34 @@ main(int argc, char *argv[])
 	                test_parser_inline_crispy_result_capture);
 	g_test_add_func("/crispy/parser/inline-with-comments",
 	                test_parser_inline_crispy_with_comments);
+
+	/* Lexer: c alias */
+	g_test_add_func("/crispy/lexer/c-alias-keyword",
+	                test_lexer_c_alias_keyword);
+	g_test_add_func("/crispy/lexer/c-alias-not-identifier",
+	                test_lexer_c_alias_not_identifier);
+
+	/* Parser: c { } inline blocks */
+	g_test_add_func("/crispy/parser/c-alias-inline-block",
+	                test_parser_c_alias_inline_block);
+	g_test_add_func("/crispy/parser/c-alias-nested-braces",
+	                test_parser_c_alias_nested_braces);
+	g_test_add_func("/crispy/parser/c-alias-empty-block",
+	                test_parser_c_alias_empty_block);
+	g_test_add_func("/crispy/parser/c-alias-with-comments",
+	                test_parser_c_alias_with_comments);
+	g_test_add_func("/crispy/parser/c-alias-string-with-braces",
+	                test_parser_c_alias_string_with_braces);
+	g_test_add_func("/crispy/parser/c-alias-mixed-with-crispy",
+	                test_parser_c_alias_mixed_with_crispy);
+
+	/* LSP extract: c alias blocks */
+	g_test_add_func("/crispy/lsp-extract/c-alias-block",
+	                test_lsp_extract_c_alias_block);
+	g_test_add_func("/crispy/lsp-extract/c-alias-mixed",
+	                test_lsp_extract_c_alias_mixed);
+	g_test_add_func("/crispy/lsp-extract/c-alias-no-false-positive",
+	                test_lsp_extract_c_alias_no_false_positive);
 
 	/* Parser: explicit crispy handler bindings */
 	g_test_add_func("/crispy/parser/handler-binding",

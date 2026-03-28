@@ -68,7 +68,7 @@ static const gchar *dsl_keywords[] = {
     "persist", "retry", "on_failure", "parallel", "sync", "circuit_breaker",
     "include", "foreach", "in", "switch", "case", "default",
     "wait", "try", "on_error", "break", "continue", "fn", "return",
-    "crispy", "bash", "bacon",
+    "c", "crispy", "bash", "bacon",
     NULL
 };
 
@@ -2987,9 +2987,10 @@ pod_lsp_hover(PodLspDocument   *doc,
 
     case POD_TOKEN_KEYWORD_CRISPY:
         g_string_append(contents,
-            "**crispy** — embed C code for compilation and execution  \n"
+            "**crispy** (**c**) — embed C code for compilation and execution  \n"
             "Modes:  \n"
             "- Inline: `pod -> event => crispy { C code };`  \n"
+            "- Inline (alias): `pod -> event => c { C code };`  \n"
             "- Include: `crispy include \"file.c\";`  \n"
             "- Source: `crispy source \"file.c\" as name { config };`");
         break;
