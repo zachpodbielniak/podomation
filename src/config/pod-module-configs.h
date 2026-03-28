@@ -754,6 +754,22 @@ typedef struct _PodForgejoConfig {
 } PodForgejoConfig;
 
 /**
+ * PodForgejoPollConfig:
+ * @enabled: whether the forgejo_poll module is loaded
+ * @api_url: Forgejo instance base URL
+ * @access_token: personal access token for API calls
+ * @poll_interval_seconds: polling interval (default 60)
+ *
+ * Configuration for the Forgejo API polling event source module.
+ */
+typedef struct _PodForgejoPollConfig {
+	gboolean  enabled;
+	gchar    *api_url;
+	gchar    *access_token;
+	guint     poll_interval_seconds;
+} PodForgejoPollConfig;
+
+/**
  * PodAlertmanagerConfig:
  * @enabled: whether the alertmanager module is loaded
  * @api_url: Prometheus AlertManager API URL (default "http://localhost:9093")
@@ -1006,6 +1022,26 @@ typedef struct _PodShellConfig {
 } PodShellConfig;
 
 /**
+ * PodBashConfig:
+ * @enabled: whether the bash module is loaded
+ *
+ * Configuration for the bash scripting module.
+ */
+typedef struct _PodBashConfig {
+	gboolean enabled;
+} PodBashConfig;
+
+/**
+ * PodBaconConfig:
+ * @enabled: whether the bacon module is loaded
+ *
+ * Configuration for the bacon scripting module.
+ */
+typedef struct _PodBaconConfig {
+	gboolean enabled;
+} PodBaconConfig;
+
+/**
  * PodQbittorrentConfig:
  * @enabled: whether the qBittorrent module is active
  * @url: base URL of the qBittorrent Web UI (default: http://localhost:8080)
@@ -1211,6 +1247,9 @@ typedef struct _PodModuleConfigs {
 	PodFsBtrfsConfig         fs_btrfs;
 	PodVmProxmoxConfig       vm_proxmox;
 	PodVmVirtmanagerConfig   vm_virtmanager;
+	PodForgejoPollConfig     forgejo_poll;
+	PodBashConfig            bash;
+	PodBaconConfig           bacon;
 } PodModuleConfigs;
 
 G_END_DECLS

@@ -240,6 +240,10 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->forgejo.webhook_path, g_free);
 	g_clear_pointer(&m->forgejo.bind_address, g_free);
 
+	/* forgejo_poll */
+	g_clear_pointer(&m->forgejo_poll.api_url, g_free);
+	g_clear_pointer(&m->forgejo_poll.access_token, g_free);
+
 	/* alertmanager */
 	g_clear_pointer(&m->alertmanager.api_url, g_free);
 	g_clear_pointer(&m->alertmanager.webhook_path, g_free);
@@ -618,6 +622,18 @@ pod_config_set_defaults(PodConfig *self)
 	m->forgejo.webhook_path   = g_strdup("/forgejo");
 	m->forgejo.listen_port    = 9880;
 	m->forgejo.bind_address   = g_strdup("0.0.0.0");
+
+	/* forgejo_poll (disabled by default) */
+	m->forgejo_poll.enabled              = FALSE;
+	m->forgejo_poll.api_url              = NULL;
+	m->forgejo_poll.access_token         = NULL;
+	m->forgejo_poll.poll_interval_seconds = 60;
+
+	/* bash (enabled by default) */
+	m->bash.enabled = TRUE;
+
+	/* bacon (enabled by default) */
+	m->bacon.enabled = TRUE;
 
 	/* alertmanager (disabled by default) */
 	m->alertmanager.enabled      = FALSE;
@@ -2452,6 +2468,30 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->forgejo.listen_port);
 		pod_config_read_module_string(mod, "bind_address",
 		                              &m->forgejo.bind_address);
+	}
+
+	/* forgejo_poll */
+	mod = yaml_mapping_get_mapping_member(modules_map, "forgejo_poll");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->forgejo_poll.enabled);
+		pod_config_read_module_string(mod, "api_url",
+		                              &m->forgejo_poll.api_url);
+		pod_config_read_module_string(mod, "access_token",
+		                              &m->forgejo_poll.access_token);
+		pod_config_read_module_uint(mod, "poll_interval_seconds",
+		                            &m->forgejo_poll.poll_interval_seconds);
+	}
+
+	/* bash */
+	mod = yaml_mapping_get_mapping_member(modules_map, "bash");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->bash.enabled);
+	}
+
+	/* bacon */
+	mod = yaml_mapping_get_mapping_member(modules_map, "bacon");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled", &m->bacon.enabled);
 	}
 
 	/* alertmanager */
