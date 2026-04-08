@@ -434,6 +434,7 @@ cmd_help(PodRepl *self)
 	    "  :events <module>     List events with data fields\n"
 	    "  :pods                List active pods\n"
 	    "  :vars                List result variables\n"
+	    "  :undef <name>        Remove a pod (stops it) or variable\n"
 	    "  :load <file>         Load and execute a .pod file\n"
 	    "  :reset               Reset engine state\n"
 	    "  :describe <mod>      Full module help text\n"
@@ -812,6 +813,42 @@ cmd_describe(PodRepl *self, const gchar *name)
 }
 
 static PodReplResult *
+cmd_undef(PodRepl *self, const gchar *name)
+{
+	PodPod *pod;
+
+	/* Try pod first */
+	pod = pod_engine_get_pod(self->engine, name);
+	if (pod != NULL)
+	{
+		pod_engine_remove_pod(self->engine, name);
+
+		/* Also remove from REPL var storage if it exists */
+		g_hash_table_remove(self->var_values, name);
+
+		{
+			g_autofree gchar *msg = g_strdup_printf(
+			    "Undefined pod '%s' (stopped and removed).", name);
+			return pod_repl_result_new(POD_REPL_RESULT_INFO, msg, NULL);
+		}
+	}
+
+	/* Try var */
+	if (g_hash_table_remove(self->var_values, name))
+	{
+		g_autofree gchar *msg = g_strdup_printf(
+		    "Undefined variable '%s'.", name);
+		return pod_repl_result_new(POD_REPL_RESULT_INFO, msg, NULL);
+	}
+
+	{
+		g_autofree gchar *msg = g_strdup_printf(
+		    "No pod or variable named '%s'.", name);
+		return pod_repl_result_new(POD_REPL_RESULT_ERROR, msg, NULL);
+	}
+}
+
+static PodReplResult *
 handle_command(PodRepl *self, const gchar *cmd)
 {
 	g_autofree gchar *stripped = g_strstrip(g_strdup(cmd));
@@ -854,6 +891,8 @@ handle_command(PodRepl *self, const gchar *cmd)
 			result = cmd_load(self, g_strstrip(parts[1]));
 		else if (g_strcmp0(parts[0], "describe") == 0)
 			result = cmd_describe(self, g_strstrip(parts[1]));
+		else if (g_strcmp0(parts[0], "undef") == 0)
+			result = cmd_undef(self, g_strstrip(parts[1]));
 	}
 
 	g_strfreev(parts);
