@@ -190,8 +190,9 @@ $(LIB_SHARED): $(LIB_OBJECTS) | $(OUTDIR)
 	@cd $(OUTDIR) && ln -sf $(LIB_SONAME) $(LIB_NAME).so 2>/dev/null || true
 
 # Static library
-.PHONY: static
+.PHONY: static lib-static
 static: $(LIB_STATIC)
+lib-static: deps version static
 
 $(LIB_STATIC): $(LIB_OBJECTS) | $(OUTDIR)
 	@echo "Creating static library..."
@@ -234,6 +235,32 @@ modules: $(LIB_STATIC)
 		fi; \
 	done
 	@echo "Modules built in $(OUTDIR)/modules/"
+
+# GObject Introspection
+GIR_FILE    = $(OUTDIR)/Podomation-1.0.gir
+TYPELIB_FILE = $(OUTDIR)/Podomation-1.0.typelib
+GIRDIR      ?= $(DATADIR)/gir-1.0
+TYPELIBDIR  ?= $(LIBDIR)/girepository-1.0
+
+$(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS)
+	@echo "Generating GIR..."
+	g-ir-scanner \
+		--namespace=Podomation --nsversion=1.0 \
+		--symbol-prefix=pod --identifier-prefix=Pod \
+		--include=GLib-2.0 --include=GObject-2.0 --include=Gio-2.0 \
+		--library=podomation-1.0 --library-path=$(OUTDIR) \
+		--pkg=glib-2.0 --pkg=gobject-2.0 --pkg=gio-2.0 \
+		-DPOD_COMPILATION -I$(SRCDIR) -I$(OUTDIR) \
+		--warn-all --output=$@ \
+		$(PUBLIC_HEADERS) $(LIB_SOURCES)
+
+$(TYPELIB_FILE): $(GIR_FILE)
+	@echo "Generating typelib..."
+	g-ir-compiler --output=$@ $<
+
+.PHONY: gir typelib
+gir: shared $(GIR_FILE)
+typelib: gir $(TYPELIB_FILE)
 
 # pkg-config file
 $(PROJECT_NAME)-1.0.pc: $(PROJECT_NAME)-1.0.pc.in
@@ -298,6 +325,15 @@ install: all $(PROJECT_NAME)-1.0.pc
 	@if [ -d "$(OUTDIR)/modules" ] && ls $(OUTDIR)/modules/*.so >/dev/null 2>&1; then \
 		install -m 755 $(OUTDIR)/modules/*.so $(DESTDIR)$(MODULEDIR)/; \
 	fi
+	@# Install GIR and typelib if built
+	@if [ -f "$(GIR_FILE)" ]; then \
+		install -d $(DESTDIR)$(GIRDIR); \
+		install -m 644 $(GIR_FILE) $(DESTDIR)$(GIRDIR)/; \
+	fi
+	@if [ -f "$(TYPELIB_FILE)" ]; then \
+		install -d $(DESTDIR)$(TYPELIBDIR); \
+		install -m 644 $(TYPELIB_FILE) $(DESTDIR)$(TYPELIBDIR)/; \
+	fi
 	@echo "Installation complete!"
 
 .PHONY: uninstall
@@ -311,6 +347,8 @@ uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/podomation-language-server
 	rm -f $(DESTDIR)$(BINDIR)/podomation-repl
 	rm -rf $(DESTDIR)$(MODULEDIR)
+	rm -f $(DESTDIR)$(GIRDIR)/Podomation-1.0.gir
+	rm -f $(DESTDIR)$(TYPELIBDIR)/Podomation-1.0.typelib
 	@echo "Uninstallation complete!"
 
 # Print variables (for debugging)
