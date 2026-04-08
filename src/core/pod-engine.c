@@ -4686,9 +4686,12 @@ pod_engine_parse_dsl(PodEngine   *self,
     PodDslProgram *program;
     guint          i;
     gchar         *preprocessed;
+    guint          pods_before;
 
     g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
     g_return_val_if_fail(dsl_text != NULL, FALSE);
+
+    pods_before = self->pods->len;
 
     /* Step 0: Preprocess include directives before parsing */
     preprocessed = preprocess_includes(dsl_text, self->config,
@@ -5331,13 +5334,19 @@ pod_engine_parse_dsl(PodEngine   *self,
         }
     }
 
-    /* Step 4: Resolve module references */
+    /* Step 4: Resolve module references (new pods only) */
     for (i = 0; i < self->pods->len; i++)
     {
         PodPod    *pod;
         PodModule *source_module;
 
         pod = g_ptr_array_index(self->pods, i);
+
+        /* Skip pods that already have their source resolved from a
+         * previous parse_dsl call.  Re-creating instances for running
+         * pods would orphan their active GSource and break dispatch. */
+        if (pod_pod_get_source(pod) != NULL)
+            continue;
 
         /* Resolve the source module template from the registry */
         source_module = pod_module_manager_get_module(
@@ -5737,6 +5746,68 @@ pod_engine_parse_dsl(PodEngine   *self,
         }
     }
 
+    /*
+     * Hot-start: if the engine is already running (i.e. this is a
+     * dynamic DSL eval, not the initial load before start), activate
+     * and start event sources for the newly created pods, and connect
+     * their event-fired signals.
+     *
+     * Without this, pods created via the REPL or subsequent parse_dsl
+     * calls sit silent — their event sources are never attached to
+     * the GMainContext.
+     */
+    if (self->state == POD_ENGINE_STATE_RUNNING &&
+        self->pods->len > pods_before)
+    {
+        GMainContext *context = g_main_context_default();
+
+        for (i = pods_before; i < self->pods->len; i++)
+        {
+            PodPod    *pod;
+            PodModule *source;
+
+            pod = g_ptr_array_index(self->pods, i);
+            source = pod_pod_get_source(pod);
+
+            if (source == NULL)
+                continue;
+
+            /* Activate the instance */
+            if (!pod_module_activate(source))
+            {
+                g_warning("pod-engine: failed to activate instance "
+                          "for pod '%s'",
+                          pod_pod_get_name(pod));
+            }
+
+            if (!POD_IS_EVENT_SOURCE(source))
+                continue;
+
+            /* Start the event source */
+            {
+                GError *source_error = NULL;
+
+                if (!pod_event_source_start(POD_EVENT_SOURCE(source),
+                                             context,
+                                             &source_error))
+                {
+                    g_warning("pod-engine: failed to hot-start "
+                              "event source for pod '%s': %s",
+                              pod_pod_get_name(pod),
+                              source_error->message);
+                    g_error_free(source_error);
+                    continue;
+                }
+            }
+
+            /* Connect event dispatch */
+            g_signal_connect(source,
+                             "event-fired",
+                             G_CALLBACK(on_event_fired_cb),
+                             self);
+        }
+    }
+
     pod_dsl_program_free(program);
     return TRUE;
 }
@@ -5758,6 +5829,61 @@ pod_engine_get_pods(PodEngine *self)
 {
     g_return_val_if_fail(POD_IS_ENGINE(self), NULL);
     return self->pods;
+}
+
+gboolean
+pod_engine_remove_pod(PodEngine   *self,
+                      const gchar *name)
+{
+    PodPod    *pod;
+    PodModule *source;
+    guint      i;
+
+    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
+    g_return_val_if_fail(name != NULL, FALSE);
+
+    pod = g_hash_table_lookup(self->pods_by_name, name);
+    if (pod == NULL)
+        return FALSE;
+
+    source = pod_pod_get_source(pod);
+
+    /* Stop event source and disconnect signal */
+    if (source != NULL)
+    {
+        if (POD_IS_EVENT_SOURCE(source))
+            pod_event_source_stop(POD_EVENT_SOURCE(source));
+
+        g_signal_handlers_disconnect_by_func(
+            source, G_CALLBACK(on_event_fired_cb), self);
+
+        pod_module_deactivate(source);
+
+        /* Remove the instance from pod_instances (transfers ownership) */
+        for (i = 0; i < self->pod_instances->len; i++)
+        {
+            if (g_ptr_array_index(self->pod_instances, i) == source)
+            {
+                g_ptr_array_remove_index(self->pod_instances, i);
+                break;
+            }
+        }
+    }
+
+    /* Remove from pods array */
+    for (i = 0; i < self->pods->len; i++)
+    {
+        if (g_ptr_array_index(self->pods, i) == pod)
+        {
+            g_ptr_array_remove_index(self->pods, i);
+            break;
+        }
+    }
+
+    /* Remove from name lookup (this unrefs the pod if hash table owns it) */
+    g_hash_table_remove(self->pods_by_name, name);
+
+    return TRUE;
 }
 
 /* --- Lifecycle --- */

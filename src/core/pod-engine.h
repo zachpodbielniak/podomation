@@ -131,6 +131,21 @@ PodPod *pod_engine_get_pod(PodEngine   *self,
  */
 GPtrArray *pod_engine_get_pods(PodEngine *self);
 
+/**
+ * pod_engine_remove_pod:
+ * @self: a #PodEngine
+ * @name: the name of the pod to remove
+ *
+ * Removes a pod from the engine. If the pod has an active event source,
+ * it is stopped and its "event-fired" signal is disconnected. The pod
+ * is removed from the pods array, name lookup table, and the engine's
+ * instance array.
+ *
+ * Returns: %TRUE if the pod was found and removed, %FALSE if not found
+ */
+gboolean pod_engine_remove_pod(PodEngine   *self,
+                               const gchar *name);
+
 /* --- Lifecycle --- */
 
 /**
