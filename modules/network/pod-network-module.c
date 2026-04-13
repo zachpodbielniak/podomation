@@ -18,6 +18,13 @@
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
 
+/* libsoup < 3.6 (e.g. Ubuntu 24.04 noble ships 3.4) does not define
+   SOUP_METHOD_PATCH.  The macro is just a string constant; provide a
+   local fallback so the module builds against older libsoup. */
+#ifndef SOUP_METHOD_PATCH
+#define SOUP_METHOD_PATCH "PATCH"
+#endif
+
 #include "pod-network-module.h"
 
 /* ------------------------------------------------------------------ */

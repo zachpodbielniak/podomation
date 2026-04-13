@@ -16,4 +16,4 @@ $(SQLITE_SO): $(SQLITE_SOURCES)
 	$(CC) $(MODULE_CFLAGS) -I$(SRCDIR) -Ibase -Isqlite -shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) -lsqlite3
 
 $(POSTGRES_SO): $(POSTGRES_SOURCES)
-	$(CC) $(MODULE_CFLAGS) -I$(SRCDIR) -Ibase -Ipostgres -shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $$(pkg-config --libs libpq)
+	$(CC) $(MODULE_CFLAGS) $$(pkg-config --cflags libpq) -I$(SRCDIR) -Ibase -Ipostgres -shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $$(pkg-config --libs libpq)
