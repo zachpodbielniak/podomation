@@ -51,6 +51,11 @@ TEST_BINARIES = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(TEST_SOURCES))
 # Include common rules
 include rules.mk
 
+# Make `make` (no args) build everything. Without this, the first non-pattern
+# target defined by rules.mk ($(OUTDIR):) would become the default goal and
+# `make` with no args would just create the output directory and exit.
+.DEFAULT_GOAL := all
+
 # Multi-file test: integration tests require mock modules
 TEST_MOCK_SRCS = $(wildcard $(TESTDIR)/mock-*.c)
 TEST_MOCK_OBJS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%.o,$(TEST_MOCK_SRCS))
@@ -226,8 +231,8 @@ modules: $(LIB_STATIC)
 				MODULE_LDFLAGS="$(MODULE_LDFLAGS)" \
 				SRCDIR=$(CURDIR)/$(SRCDIR) \
 				AI_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_STATIC) \
-				AI_GLIB_CFLAGS="-I$(CURDIR)/$(AI_GLIB_DIR)/src -I$(CURDIR)/$(AI_GLIB_DIR)/build" \
-				AI_GLIB_YAML_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_DIR)/deps/yaml-glib/build/libyaml-glib.a \
+				AI_GLIB_CFLAGS="-I$(CURDIR)/$(AI_GLIB_DIR)/src -I$(CURDIR)/$(AI_GLIB_OUTDIR)" \
+				AI_GLIB_YAML_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_DIR)/deps/yaml-glib/build/release/libyaml-glib-1.0.a \
 				CRISPY_CFLAGS="-I$(CURDIR)/$(CRISPY_DIR)/src" \
 			BACON_CFLAGS="-I$(CURDIR)/$(BACON_DIR)/src" \
 			BACON_STATIC=$(CURDIR)/$(BACON_STATIC) \

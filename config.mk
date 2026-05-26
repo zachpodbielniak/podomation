@@ -45,9 +45,12 @@ MCP_GLIB_CFLAGS = -I$(MCP_GLIB_DIR)/src -I$(MCP_GLIB_DIR)/build
 
 # ai-glib (bundled under deps/ai-glib, built as static lib)
 # NOTE: ai-glib is NOT linked into libpodomation — only AI module .so files use it
+# ai-glib's build splits output by type: build/release/ (DEBUG=0) or build/debug/
+# (DEBUG=1). Podomation always builds it with DEBUG=0 — see Makefile target.
 AI_GLIB_DIR = deps/ai-glib
-AI_GLIB_STATIC = $(AI_GLIB_DIR)/build/libai-glib-1.0.a
-AI_GLIB_CFLAGS = -I$(AI_GLIB_DIR)/src -I$(AI_GLIB_DIR)/build
+AI_GLIB_OUTDIR = $(AI_GLIB_DIR)/build/release
+AI_GLIB_STATIC = $(AI_GLIB_OUTDIR)/libai-glib-1.0.a
+AI_GLIB_CFLAGS = -I$(AI_GLIB_DIR)/src -I$(AI_GLIB_OUTDIR)
 
 # Build directories
 BUILDDIR := build
