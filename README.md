@@ -409,11 +409,11 @@ See [docs/modules/](docs/modules/) for per-module documentation.
 
 See the [docs/](docs/) directory for detailed documentation:
 
-- [Configuration Guide](docs/configuration.md) -- YAML and C configuration reference
-- [DSL Reference](docs/dsl-reference.md) -- POD DSL language specification
-- [Module Development](docs/module-development.md) -- how to write custom modules
-- [Architecture Overview](docs/architecture.md) -- system design and component descriptions
-- [Result Schemas](docs/result-schemas.md) -- handler result property reference
+- [Configuration Guide](docs/configuration.org) -- YAML and C configuration reference
+- [DSL Reference](docs/dsl-reference.org) -- POD DSL language specification
+- [Module Development](docs/module-development.org) -- how to write custom modules
+- [Architecture Overview](docs/architecture.org) -- system design and component descriptions
+- [Result Schemas](docs/result-schemas.org) -- handler result property reference
 
 ## License
 

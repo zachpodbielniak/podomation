@@ -1,0 +1,407 @@
+* gotify -- Gotify Push Notifications
+:PROPERTIES:
+:CUSTOM_ID: gotify----gotify-push-notifications
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =gotify=
+
+Connects to a [[https://gotify.net/][Gotify]] server for real-time push notification
+streaming via WebSocket and message management via the REST API.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+g = gotify->new();
+#+end_example
+
+No constructor arguments. Connection parameters come from the module config.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+The source connects to Gotify's WebSocket =/stream= endpoint using a *client token*
+to receive real-time push notifications.
+
+*** =on_message=
+:PROPERTIES:
+:CUSTOM_ID: on_message
+:END:
+Fired when a new push notification is received.
+
+*Event data:* =a{sv}=
+
+| Key        | Type        | Description                                        |
+|------------+-------------+----------------------------------------------------|
+| =id=       | =x= (int64) | Gotify message ID                                  |
+| =appid=    | =x= (int64) | Application ID that sent the message               |
+| =message=  | =s=         | Message body text                                  |
+| =title=    | =s=         | Message title                                      |
+| =priority= | =x= (int64) | Priority level (0-10)                              |
+| =date=     | =s=         | ISO 8601 timestamp                                 |
+| =extras=   | =a{sv}=     | Optional extra metadata (present only if non-null) |
+
+*** =on_connected=
+:PROPERTIES:
+:CUSTOM_ID: on_connected
+:END:
+Fired when the WebSocket connection to Gotify is established.
+
+*Event data:* =a{sv}= with =event_type= = ="connected"=
+
+*** =on_disconnected=
+:PROPERTIES:
+:CUSTOM_ID: on_disconnected
+:END:
+Fired when the WebSocket connection is lost.
+
+*Event data:* =a{sv}= with =event_type= = ="disconnected"=
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+All handler actions communicate with Gotify via the REST API using an
+*application token* for authentication (via the =X-Gotify-Key= header).
+
+*** =send_message=
+:PROPERTIES:
+:CUSTOM_ID: send_message
+:END:
+Send a push notification through Gotify.
+
+*DSL usage:*
+
+#+begin_example
+gotify->send_message("Server backup completed");
+gotify->send_message("Disk full!", "title: Alert", "priority: 8");
+#+end_example
+
+*Parameters:* =a{sv}=
+
+| Key        | Type | Required | Description                                                             |
+|------------+------+----------+-------------------------------------------------------------------------|
+| =message=  | =s=  | Yes      | Message body. Also falls back to =event_data= message if not in params. |
+| =title=    | =s=  | No       | Message title                                                           |
+| =priority= | =x=  | No       | Priority level (0-10). Defaults to module =default_priority=.           |
+
+*Requires:* =app_token= must be configured.
+
+*Result:* =a{sv}= with =success= (boolean), =id= (assigned message ID)
+
+*** =delete_message=
+:PROPERTIES:
+:CUSTOM_ID: delete_message
+:END:
+Delete a specific message by ID.
+
+*DSL usage:*
+
+#+begin_example
+gotify->delete_message("42");
+#+end_example
+
+*Parameters:* =a{sv}=
+
+| Key  | Type | Required | Description                                                              |
+|------+------+----------+--------------------------------------------------------------------------|
+| =id= | =x=  | Yes      | Message ID to delete. Also extracted from =event_data= if not in params. |
+
+*Result:* =a{sv}= with =success=
+
+*** =delete_all=
+:PROPERTIES:
+:CUSTOM_ID: delete_all
+:END:
+Delete all messages, optionally scoped to a specific application.
+
+*DSL usage:*
+
+#+begin_example
+gotify->delete_all();
+gotify->delete_all("appid: 5");
+#+end_example
+
+*Parameters:* =a{sv}=
+
+| Key     | Type | Required | Description                                             |
+|---------+------+----------+---------------------------------------------------------|
+| =appid= | =x=  | No       | If provided, deletes only messages for this application |
+
+*Result:* =a{sv}= with =success=
+
+*** =list_messages=
+:PROPERTIES:
+:CUSTOM_ID: list_messages
+:END:
+Retrieve messages from the server.
+
+*DSL usage:*
+
+#+begin_example
+res msgs := g->on_connected => gotify->list_messages("limit: 20");
+#+end_example
+
+*Parameters:* =a{sv}=
+
+| Key     | Type | Required | Description                                    |
+|---------+------+----------+------------------------------------------------|
+| =limit= | =x=  | No       | Maximum number of messages to return           |
+| =since= | =x=  | No       | Return only messages with ID greater than this |
+| =appid= | =x=  | No       | Filter by application ID                       |
+
+*Result:* =a{sv}= with =success=, =body= (raw JSON response)
+
+*** =health=
+:PROPERTIES:
+:CUSTOM_ID: health
+:END:
+Check the Gotify server health status. No authentication required.
+
+*DSL usage:*
+
+#+begin_example
+gotify->health();
+#+end_example
+
+*Result:* =a{sv}= with =success=, =body= (health response)
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  gotify:
+    enabled: true
+    url: "http://gotify.example.com:8080"
+    client_token: "your_client_token_here"
+    app_token: "your_app_token_here"
+    auto_reconnect: true
+    reconnect_interval_s: 10
+    default_priority: 5
+#+end_src
+
+| Key                    | Type     | Default                 | Description                                               |
+|------------------------+----------+-------------------------+-----------------------------------------------------------|
+| =enabled=              | =bool=   | =false=                 | Enable the module                                         |
+| =url=                  | =string= | =http://localhost:8080= | Gotify server base URL                                    |
+| =client_token=         | =string= | /(none)/                | Client token for WebSocket streaming (receiving messages) |
+| =app_token=            | =string= | /(none)/                | Application token for REST API (sending messages)         |
+| =auto_reconnect=       | =bool=   | =true=                  | Reconnect automatically on disconnection                  |
+| =reconnect_interval_s= | =uint=   | =10=                    | Seconds between reconnection attempts                     |
+| =default_priority=     | =int64=  | =5=                     | Default priority for sent messages (0-10)                 |
+
+*** Token Types
+:PROPERTIES:
+:CUSTOM_ID: token-types
+:END:
+Gotify uses two different token types:
+
+- *Client tokens* are for /receiving/ messages. Used by the WebSocket =/stream= endpoint. Create one under Clients in the Gotify web UI.
+- *Application tokens* are for /sending/ messages. Used by the REST API. Create one under Apps in the Gotify web UI.
+
+You can configure both (combined source + handler), or just one depending on your use case.
+
+*** Using Secrets
+:PROPERTIES:
+:CUSTOM_ID: using-secrets
+:END:
+Avoid putting tokens directly in config files:
+
+#+begin_src yaml
+modules:
+  gotify:
+    client_token: "${secret:gotify/client_token}"
+    app_token: "${secret:gotify/app_token}"
+  secrets:
+    provider: "pass"
+#+end_src
+
+--------------
+
+** Architecture
+:PROPERTIES:
+:CUSTOM_ID: architecture
+:END:
+The module uses a split architecture with three source files sharing a private header:
+
+- *module.c* -- GObject boilerplate, properties, activation, shared helpers
+- *source.c* -- WebSocket event source (connects to =/stream=, parses messages, backfills)
+- *handler.c* -- REST API handler (send, delete, list messages, health check)
+
+*** WebSocket Connection Flow
+:PROPERTIES:
+:CUSTOM_ID: websocket-connection-flow
+:END:
+#+begin_example
+1. Build WebSocket URL: http://host:8080 -> ws://host:8080/stream?token=CLIENT_TOKEN
+2. Connect via libsoup WebSocket client
+3. Receive JSON messages directly (no handshake/auth required beyond token in URL)
+4. Parse each JSON message into GVariant event data
+5. Fire "on_message" event
+#+end_example
+
+*** URL Scheme Conversion
+:PROPERTIES:
+:CUSTOM_ID: url-scheme-conversion
+:END:
+The module automatically converts HTTP URLs to WebSocket URLs:
+
+| Input               | WebSocket URL                      |
+|---------------------+------------------------------------|
+| =http://host:8080=  | =ws://host:8080/stream?token=...=  |
+| =https://host:8080= | =wss://host:8080/stream?token=...= |
+| =ws://host:8080=    | =ws://host:8080/stream?token=...=  |
+
+*** Message Backfill
+:PROPERTIES:
+:CUSTOM_ID: message-backfill
+:END:
+After a reconnection, the module automatically fetches any messages that were sent
+while disconnected using =GET /message?since=<last_id>=. This ensures no messages
+are lost during brief connection interruptions. The =last_message_id= is tracked
+across the session lifetime.
+
+*** REST API Mapping
+:PROPERTIES:
+:CUSTOM_ID: rest-api-mapping
+:END:
+| Handler          | HTTP Method | Endpoint        |
+|------------------+-------------+-----------------|
+| =send_message=   | POST        | =/message=      |
+| =delete_message= | DELETE      | =/message/{id}= |
+| =delete_all=     | DELETE      | =/message=      |
+| =list_messages=  | GET         | =/message=      |
+| =health=         | GET         | =/health=       |
+
+--------------
+
+** Examples
+:PROPERTIES:
+:CUSTOM_ID: examples
+:END:
+*** Forward notifications to log
+:PROPERTIES:
+:CUSTOM_ID: forward-notifications-to-log
+:END:
+#+begin_example
+pod notifier = gotify->new();
+notifier->on_message
+  => log->write_info("Gotify [{event->priority}]: {event->title} - {event->message}");
+#+end_example
+
+*** Send notification on cron schedule
+:PROPERTIES:
+:CUSTOM_ID: send-notification-on-cron-schedule
+:END:
+#+begin_example
+pod daily = cron->new("0 9 * * *");
+daily->on_tick => gotify->send_message(
+  "Good morning!", "title: Daily Report", "priority: 3");
+#+end_example
+
+*** Relay webhook to Gotify
+:PROPERTIES:
+:CUSTOM_ID: relay-webhook-to-gotify
+:END:
+#+begin_example
+pod api = http_event->new(8080);
+api->on_post("/alert")
+  => gotify->send_message("{event->body}", "title: Webhook Alert", "priority: 8");
+#+end_example
+
+*** Connection monitoring
+:PROPERTIES:
+:CUSTOM_ID: connection-monitoring
+:END:
+#+begin_example
+pod status = gotify->new();
+status->on_connected
+  => log->write_info("Gotify WebSocket connected");
+status->on_disconnected
+  => log->write_warning("Gotify disconnected -- will reconnect");
+#+end_example
+
+*** High-priority message alert
+:PROPERTIES:
+:CUSTOM_ID: high-priority-message-alert
+:END:
+#+begin_example
+pod alerts = gotify->new();
+res msg := alerts->on_message
+  => log->write_info("Gotify message: {event->title}");
+if msg->priority >= "8" {
+  alerts->on_message
+    => exec->run("notify-send", "URGENT: {event->title}", "{event->message}");
+}
+#+end_example
+
+*** Health check via HTTP endpoint
+:PROPERTIES:
+:CUSTOM_ID: health-check-via-http-endpoint
+:END:
+#+begin_example
+pod health = http_event->new(9090);
+health->on_get("/health/gotify")
+  => gotify->health();
+#+end_example
+
+*** Delete all messages on command
+:PROPERTIES:
+:CUSTOM_ID: delete-all-messages-on-command
+:END:
+#+begin_example
+pod admin = http_event->new(8080);
+admin->on_post("/gotify/clear")
+  => gotify->delete_all();
+admin->on_post("/gotify/clear")
+  => http_event->serve_text("All Gotify messages cleared");
+#+end_example
+
+--------------
+
+** Reconnection
+:PROPERTIES:
+:CUSTOM_ID: reconnection
+:END:
+When =auto_reconnect= is enabled (default), the module automatically reconnects
+after a disconnection. The reconnection flow:
+
+1. WebSocket closes or connection fails
+2. =on_disconnected= event fires
+3. Timer starts with =reconnect_interval_s= delay
+4. Reconnect attempt starts
+5. On success: connection established, missed messages backfilled
+6. On failure: schedules another attempt
+
+The reconnect timer is properly cancelled during module deactivation and engine
+shutdown to prevent use-after-free.
+
+--------------
+
+** Gotify Priority Levels
+:PROPERTIES:
+:CUSTOM_ID: gotify-priority-levels
+:END:
+Gotify uses numeric priorities. Common conventions:
+
+| Priority | Meaning                                     |
+|----------+---------------------------------------------|
+| 0        | Minimum -- no notification on clients       |
+| 1-3      | Low -- quiet notification                   |
+| 4-7      | Normal -- standard notification             |
+| 8-10     | High -- urgent, may trigger sound/vibration |
+
+The =default_priority= config sets the default for =send_message= when no explicit
+priority is provided.

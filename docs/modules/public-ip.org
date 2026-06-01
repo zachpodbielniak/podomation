@@ -1,0 +1,72 @@
+* public_ip_event --- Public IP Monitor
+:PROPERTIES:
+:CUSTOM_ID: public_ip_event--public-ip-monitor
+:END:
+*Role:* Event Source
+*DSL name:* =public_ip_event=
+
+Periodically checks the machine's public IP address and fires an event when it matches
+or differs from an expected value. Useful for detecting IP changes on dynamic-IP connections.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+ip_watch = public_ip_event->new("203.0.113.42");
+#+end_example
+
+The constructor takes the *expected IP address* to compare against.
+
+--------------
+
+** Events
+:PROPERTIES:
+:CUSTOM_ID: events
+:END:
+*** =on_same=
+:PROPERTIES:
+:CUSTOM_ID: on_same
+:END:
+The current public IP matches the expected value.
+
+*** =on_different=
+:PROPERTIES:
+:CUSTOM_ID: on_different
+:END:
+The current public IP differs from the expected value (IP has changed).
+
+*Event data* (both events): =a{sv}=
+
+| Key           | Type | Description                                  |
+|---------------+------+----------------------------------------------|
+| =current_ip=  | =s=  | The IP address returned by the check service |
+| =expected_ip= | =s=  | The IP address passed to the constructor     |
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  public_ip:
+    check_url: "https://api.ipify.org"   # IP check service (default)
+    interval_seconds: 300                 # How often to check (default: 300)
+#+end_src
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+# Alert when IP changes
+ip_watch = public_ip_event->new("203.0.113.42");
+ip_watch->on_different => webhook->post("https://hooks.example.com/ip-changed");
+ip_watch->on_different => log->write_warning("Public IP has changed!");
+#+end_example

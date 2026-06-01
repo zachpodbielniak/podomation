@@ -1,0 +1,82 @@
+* inotify_event --- Filesystem Watcher
+:PROPERTIES:
+:CUSTOM_ID: inotify_event--filesystem-watcher
+:END:
+*Role:* Event Source
+*DSL name:* =inotify_event=
+
+Watches a file or directory using Linux inotify and fires events when it changes.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+watcher = inotify_event->new("/etc/myapp/config.yaml");
+#+end_example
+
+The constructor takes the path to watch (file or directory).
+
+--------------
+
+** Events
+:PROPERTIES:
+:CUSTOM_ID: events
+:END:
+*** =on_modify=
+:PROPERTIES:
+:CUSTOM_ID: on_modify
+:END:
+A watched file was modified.
+
+*** =on_create=
+:PROPERTIES:
+:CUSTOM_ID: on_create
+:END:
+A file was created inside the watched directory.
+
+*** =on_delete=
+:PROPERTIES:
+:CUSTOM_ID: on_delete
+:END:
+A watched file or directory entry was deleted.
+
+*** =on_move=
+:PROPERTIES:
+:CUSTOM_ID: on_move
+:END:
+A file was moved (renamed) inside the watched directory.
+
+*Event data* (all events): =a{sv}=
+
+| Key          | Type | Description                                         |
+|--------------+------+-----------------------------------------------------|
+| =path=       | =s=  | Path that triggered the event                       |
+| =event_type= | =s=  | One of ="modify"=, ="create"=, ="delete"=, ="move"= |
+| =other_path= | =s=  | Destination path (move events only)                 |
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+No global config fields. The watch path is set via the constructor argument.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+# Reload app config when it changes
+cfg_watch = inotify_event->new("/etc/myapp/config.yaml");
+cfg_watch->on_modify => system->execute("systemctl reload myapp");
+
+# Log new files in an upload directory
+uploads = inotify_event->new("/var/uploads");
+uploads->on_create => log->write_info("new upload");
+#+end_example

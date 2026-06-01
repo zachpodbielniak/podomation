@@ -1,0 +1,114 @@
+* engine --- Engine Lifecycle & Signals
+:PROPERTIES:
+:CUSTOM_ID: engine--engine-lifecycle--signals
+:END:
+*Role:* Event Source + Event Handler + Lifecycle Hook
+*DSL name:* =engine=
+
+The engine module bridges the podomation engine itself into the automation graph.
+It emits events at startup/shutdown and on Unix signals, and exposes handler actions
+to control engine behavior at runtime.
+
+This module is automatically available --- you do not need to declare it with =->new()=.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_startup=
+:PROPERTIES:
+:CUSTOM_ID: on_startup
+:END:
+Fires once when the engine finishes loading all pods and starts processing.
+
+*Event data:* =a{sv}= (empty)
+
+*** =on_shutdown=
+:PROPERTIES:
+:CUSTOM_ID: on_shutdown
+:END:
+Fires when the engine begins a graceful shutdown.
+
+*Event data:* =a{sv}= (empty)
+
+*** =on_sigusr1= / =on_sigusr2=
+:PROPERTIES:
+:CUSTOM_ID: on_sigusr1--on_sigusr2
+:END:
+Fires when the process receives SIGUSR1 or SIGUSR2.
+
+*** =on_sighup=
+:PROPERTIES:
+:CUSTOM_ID: on_sighup
+:END:
+Fires when the process receives SIGHUP (commonly used to trigger config reload).
+
+*Event data* (signal events): =a{sv}=
+
+| Key             | Type | Description          |
+|-----------------+------+----------------------|
+| =signal_name=   | =s=  | e.g. ="SIGUSR1"=     |
+| =signal_number= | =i=  | Numeric signal value |
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** =set_log_level=
+:PROPERTIES:
+:CUSTOM_ID: set_log_level
+:END:
+Change the GLib log verbosity at runtime.
+
+*Parameters:* string --- one of ="debug"=, ="info"=, ="warning"=, ="error"=
+
+*** =get_log_level=
+:PROPERTIES:
+:CUSTOM_ID: get_log_level
+:END:
+Return the current log level.
+
+*Result:* =a{sv}= with =level= key.
+
+*** =set_log_file=
+:PROPERTIES:
+:CUSTOM_ID: set_log_file
+:END:
+Redirect log output to a file.
+
+*Parameters:* string --- file path.
+
+*** =set_shutdown_timeout=
+:PROPERTIES:
+:CUSTOM_ID: set_shutdown_timeout
+:END:
+Set the graceful shutdown timeout in seconds.
+
+*Parameters:* uint32.
+
+*** =reload_config=
+:PROPERTIES:
+:CUSTOM_ID: reload_config
+:END:
+Trigger a config reload.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+# Log startup
+engine->on_startup => log->write_info("Engine started");
+
+# Enable debug logging on SIGUSR1
+engine->on_sigusr1 => engine->set_log_level("debug");
+
+# Reload config on SIGHUP
+engine->on_sighup => engine->reload_config();
+#+end_example

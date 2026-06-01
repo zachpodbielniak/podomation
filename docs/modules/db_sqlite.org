@@ -1,0 +1,259 @@
+* db_sqlite --- SQLite Database
+:PROPERTIES:
+:CUSTOM_ID: db_sqlite--sqlite-database
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =db_sqlite=
+
+Embedded SQLite database module. As a source, it fires =on_change= when a
+subscribed table is modified (INSERT/UPDATE/DELETE via sqlite3_update_hook).
+As a handler, it processes SQL queries, executes statements, manages
+transactions, and provides SQLite-specific operations like PRAGMA and backup.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+db = db_sqlite->new();
+db = db_sqlite->new("/path/to/app.db");
+#+end_example
+
+The optional constructor argument overrides the =db_path= from config.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_change=
+:PROPERTIES:
+:CUSTOM_ID: on_change
+:END:
+Fires when a subscribed table is modified (INSERT, UPDATE, or DELETE).
+
+*Event data:* =a{sv}=
+
+| Key         | Type | Description                           |
+|-------------+------+---------------------------------------|
+| =table=     | =s=  | The table that was modified           |
+| =operation= | =s=  | ="INSERT"=, ="UPDATE"=, or ="DELETE"= |
+| =rowid=     | =x=  | The rowid of the affected row         |
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** Common (inherited from base)
+:PROPERTIES:
+:CUSTOM_ID: common-inherited-from-base
+:END:
+**** =query=
+:PROPERTIES:
+:CUSTOM_ID: query
+:END:
+Execute a SELECT query and return rows.
+
+*Parameters:* =a{sv}=
+
+| Key   | Type | Required | Description      |
+|-------+------+----------+------------------|
+| =sql= | =s=  | yes      | SQL query string |
+
+*Result:* =a{sv}=
+
+| Key         | Type | Description                     |
+|-------------+------+---------------------------------|
+| =success=   | =b=  | Whether the query succeeded     |
+| =rows=      | =av= | Array of row dicts (=a{sv}=)    |
+| =row_count= | =i=  | Number of rows returned         |
+| =error=     | =s=  | Error message (only on failure) |
+
+**** =execute=
+:PROPERTIES:
+:CUSTOM_ID: execute
+:END:
+Execute a non-SELECT statement (INSERT, UPDATE, DELETE, CREATE, etc.).
+
+*Parameters:* =a{sv}=
+
+| Key   | Type | Required | Description   |
+|-------+------+----------+---------------|
+| =sql= | =s=  | yes      | SQL statement |
+
+*Result:* =a{sv}=
+
+| Key             | Type | Description                     |
+|-----------------+------+---------------------------------|
+| =success=       | =b=  | Whether the statement succeeded |
+| =affected_rows= | =i=  | Number of rows affected         |
+| =error=         | =s=  | Error message (only on failure) |
+
+**** =execute_script=
+:PROPERTIES:
+:CUSTOM_ID: execute_script
+:END:
+Execute multiple SQL statements separated by semicolons.
+
+*Parameters:* =a{sv}=
+
+| Key   | Type | Required | Description                      |
+|-------+------+----------+----------------------------------|
+| =sql= | =s=  | yes      | SQL script (multiple statements) |
+
+**** =begin= / =commit= / =rollback=
+:PROPERTIES:
+:CUSTOM_ID: begin--commit--rollback
+:END:
+Transaction control. No parameters required.
+
+**** =subscribe=
+:PROPERTIES:
+:CUSTOM_ID: subscribe
+:END:
+Subscribe to change notifications for a table.
+
+*Parameters:* =a{sv}=
+
+| Key       | Type | Required | Description         |
+|-----------+------+----------+---------------------|
+| =channel= | =s=  | yes      | Table name to watch |
+
+**** =unsubscribe=
+:PROPERTIES:
+:CUSTOM_ID: unsubscribe
+:END:
+Stop watching a table for changes.
+
+*Parameters:* =a{sv}=
+
+| Key       | Type | Required | Description                 |
+|-----------+------+----------+-----------------------------|
+| =channel= | =s=  | yes      | Table name to stop watching |
+
+*** SQLite-Specific
+:PROPERTIES:
+:CUSTOM_ID: sqlite-specific
+:END:
+**** =pragma=
+:PROPERTIES:
+:CUSTOM_ID: pragma
+:END:
+Get or set a SQLite PRAGMA value.
+
+*Parameters:* =a{sv}=
+
+| Key     | Type | Required | Description                         |
+|---------+------+----------+-------------------------------------|
+| =name=  | =s=  | yes      | PRAGMA name (e.g. ="journal_mode"=) |
+| =value= | =s=  | no       | Value to set (omit for GET)         |
+
+*Result:* =a{sv}= --- =success=, =value= (for GET), or =error=
+
+**** =table_info=
+:PROPERTIES:
+:CUSTOM_ID: table_info
+:END:
+Return column metadata for a table.
+
+*Parameters:* =a{sv}=
+
+| Key     | Type | Required | Description |
+|---------+------+----------+-------------|
+| =table= | =s=  | yes      | Table name  |
+
+*Result:* =a{sv}= --- =success=, =columns= (array of column info dicts)
+
+**** =attach=
+:PROPERTIES:
+:CUSTOM_ID: attach
+:END:
+Attach another SQLite database file.
+
+*Parameters:* =a{sv}=
+
+| Key    | Type | Required | Description                    |
+|--------+------+----------+--------------------------------|
+| =path= | =s=  | yes      | Path to database file          |
+| =name= | =s=  | yes      | Schema name for the attachment |
+
+**** =detach=
+:PROPERTIES:
+:CUSTOM_ID: detach
+:END:
+Detach a previously attached database.
+
+*Parameters:* =a{sv}=
+
+| Key    | Type | Required | Description           |
+|--------+------+----------+-----------------------|
+| =name= | =s=  | yes      | Schema name to detach |
+
+**** =backup=
+:PROPERTIES:
+:CUSTOM_ID: backup
+:END:
+Create a backup of the database using the SQLite backup API.
+
+*Parameters:* =a{sv}=
+
+| Key    | Type | Required | Description           |
+|--------+------+----------+-----------------------|
+| =path= | =s=  | yes      | Destination file path |
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  db_sqlite:
+    enabled: true
+    db_path: "/var/lib/podomation/app.db"
+    wal_mode: true
+    busy_timeout_ms: 5000
+    foreign_keys: true
+#+end_src
+
+| Field             | Default | Description                                  |
+|-------------------+---------+----------------------------------------------|
+| =db_path=         | ---     | Path to the SQLite database file (required)  |
+| =wal_mode=        | =false= | Enable WAL journal mode for concurrent reads |
+| =busy_timeout_ms= | =5000=  | Milliseconds to wait when database is locked |
+| =foreign_keys=    | =false= | Enable PRAGMA foreign_keys enforcement       |
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+db = db_sqlite->new();
+
+# Watch the events table for changes
+db->subscribe({"channel": "events"});
+
+# Log changes as they happen
+db->on_change => log->write_info("table {table} got {operation} on row {rowid}");
+
+# Insert a record when a webhook arrives
+web = http_event->new(8080);
+web->on_post("/events") => db->execute({"sql": "INSERT INTO events (payload) VALUES ('{body}')"});
+
+# Query and log on a schedule
+cron = cron_event->new("*/5 * * * *");
+res rows := cron->on_schedule => db->query({"sql": "SELECT COUNT(*) AS total FROM events"});
+cron->on_schedule => log->write_info("event count: {rows->rows}");
+
+# Nightly backup
+backup_cron = cron_event->new("0 2 * * *");
+backup_cron->on_schedule => db->backup({"path": "/var/backups/app.db"});
+#+end_example

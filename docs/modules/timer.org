@@ -1,0 +1,68 @@
+* timer --- Periodic Timer
+:PROPERTIES:
+:CUSTOM_ID: timer--periodic-timer
+:END:
+*Role:* Event Source
+*DSL name:* =timer=
+
+Fires =on_tick= at a fixed interval. The simplest way to run something repeatedly.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+ticker = timer->new(1000);
+#+end_example
+
+The constructor takes the interval in *milliseconds*.
+
+| Value   | Interval |
+|---------+----------|
+| =100=   | 10 Hz    |
+| =1000=  | 1 second |
+| =60000= | 1 minute |
+
+--------------
+
+** Events
+:PROPERTIES:
+:CUSTOM_ID: events
+:END:
+*** =on_tick=
+:PROPERTIES:
+:CUSTOM_ID: on_tick
+:END:
+Fires once per interval.
+
+*Event data:* =a{sv}= (empty --- no payload)
+
+#+begin_example
+ticker->on_tick => print->string_line("hello");
+#+end_example
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+No global config fields. The interval is set entirely via the constructor argument.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+# Print a status line every 5 seconds
+slow = timer->new(5000);
+slow->on_tick => network->http_get("http://localhost:8080/status");
+
+# Fast heartbeat
+fast = timer->new(500);
+fast->on_tick => log->write_debug("heartbeat");
+#+end_example

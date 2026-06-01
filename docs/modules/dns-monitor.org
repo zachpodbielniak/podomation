@@ -1,0 +1,82 @@
+* dns_monitor --- DNS Record Change Detection
+:PROPERTIES:
+:CUSTOM_ID: dns_monitor--dns-record-change-detection
+:END:
+*Role:* Event Source
+*DSL name:* =dns_monitor=
+
+Periodically resolves a hostname and compares the result against the previously observed value. Emits =on_changed= when the records differ or =on_same= when they match.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+dns = dns_monitor->new("example.com", "A");
+#+end_example
+
+*Constructor args:* =(hostname, record_type)=
+
+| Arg           | Type   | Default       | Description                                                   |
+|---------------+--------+---------------+---------------------------------------------------------------|
+| =hostname=    | string | ="localhost"= | Hostname to monitor                                           |
+| =record_type= | string | ="A"=         | DNS record type: =A=, =AAAA=, =MX=, =SRV=, =TXT=, =NS=, =SOA= |
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_changed=
+:PROPERTIES:
+:CUSTOM_ID: on_changed
+:END:
+Fires when the DNS resolution result differs from the previous check.
+
+*Event data:* =a{sv}=
+
+| Key           | Type   | Description                                 |
+|---------------+--------+---------------------------------------------|
+| =hostname=    | string | Monitored hostname                          |
+| =record_type= | string | Record type queried                         |
+| =current=     | string | Current resolved value(s), comma-separated  |
+| =previous=    | string | Previous resolved value(s), comma-separated |
+
+*** =on_same=
+:PROPERTIES:
+:CUSTOM_ID: on_same
+:END:
+Fires when the DNS resolution result matches the previous check.
+
+*Event data:* same as =on_changed=
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  dns_monitor:
+    check_interval_seconds: 300
+#+end_src
+
+| Field                    | Type | Default | Description                |
+|--------------------------+------+---------+----------------------------|
+| =check_interval_seconds= | uint | =300=   | Seconds between DNS checks |
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+dns = dns_monitor->new("example.com", "A");
+dns->on_changed => log->write_warning("DNS changed: {previous} -> {current}");
+dns->on_changed => webhook->post("https://notify.example.com/dns-change");
+#+end_example

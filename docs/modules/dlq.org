@@ -1,0 +1,184 @@
+* dlq --- Dead Letter Queue
+:PROPERTIES:
+:CUSTOM_ID: dlq--dead-letter-queue
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =dlq=
+
+Stores failed events to a JSONL file for later inspection and replay. Designed to be wired into =on_failure= blocks of =retry= statements so that events that exhaust all retries are preserved rather than silently dropped.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod deadletter = dlq->new();
+#+end_example
+
+No constructor arguments. The store path is configured via YAML.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_failed_event=
+:PROPERTIES:
+:CUSTOM_ID: on_failed_event
+:END:
+Emitted when a new item is added to the dead letter queue via the =store= handler.
+
+*Event data:* =a{sv}=
+
+| Key             | Type   | Description                                       |
+|-----------------+--------+---------------------------------------------------|
+| =event_name=    | string | Name of the original event that failed            |
+| =handler_name=  | string | Name of the handler that failed                   |
+| =error=         | string | Error message from the failure                    |
+| =timestamp=     | string | ISO 8601 timestamp of when the failure was stored |
+| =params=        | string | Serialized parameters from the original event     |
+| =attempt_count= | string | Number of retry attempts before exhaustion        |
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** =store=
+:PROPERTIES:
+:CUSTOM_ID: store
+:END:
+Store a failed event in the dead letter queue.
+
+*Parameters:* =(event_name, handler_name, error_msg, params_str)=
+
+| Arg            | Type   | Description                 |
+|----------------+--------+-----------------------------|
+| =event_name=   | string | Name of the failed event    |
+| =handler_name= | string | Handler that failed         |
+| =error_msg=    | string | Error description           |
+| =params_str=   | string | Serialized event parameters |
+
+*Result:* =a{sv}=
+
+| Key      | Type    | Description                               |
+|----------+---------+-------------------------------------------|
+| =stored= | boolean | Whether the entry was stored successfully |
+| =path=   | string  | Path to the JSONL store file              |
+
+*** =replay=
+:PROPERTIES:
+:CUSTOM_ID: replay
+:END:
+Re-emit all stored dead letter entries as =on_failed_event= source events.
+
+*Parameters:* none
+
+*Result:* =a{sv}=
+
+| Key        | Type   | Description                  |
+|------------+--------+------------------------------|
+| =replayed= | int32  | Number of entries replayed   |
+| =path=     | string | Path to the JSONL store file |
+
+*** =list=
+:PROPERTIES:
+:CUSTOM_ID: list
+:END:
+Count the number of entries in the dead letter queue.
+
+*Parameters:* none
+
+*Result:* =a{sv}=
+
+| Key     | Type   | Description                  |
+|---------+--------+------------------------------|
+| =count= | int32  | Number of entries in the DLQ |
+| =path=  | string | Path to the JSONL store file |
+
+*** =clear=
+:PROPERTIES:
+:CUSTOM_ID: clear
+:END:
+Truncate the dead letter queue file, removing all entries.
+
+*Parameters:* none
+
+*Result:* =a{sv}=
+
+| Key       | Type    | Description                                 |
+|-----------+---------+---------------------------------------------|
+| =cleared= | boolean | Whether the file was truncated successfully |
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  dlq:
+    enabled: true
+    store_path: "/var/lib/podomation/dlq.jsonl"
+#+end_src
+
+| Field        | Type    | Default                         | Description                    |
+|--------------+---------+---------------------------------+--------------------------------|
+| =enabled=    | boolean | =false=                         | Enable the DLQ module          |
+| =store_path= | string  | =/var/lib/podomation/dlq.jsonl= | Path to the JSONL storage file |
+
+--------------
+
+** JSONL Format
+:PROPERTIES:
+:CUSTOM_ID: jsonl-format
+:END:
+Each line in the store file is a JSON object:
+
+#+begin_src json
+{"timestamp":"2026-03-06T14:30:00Z","event_name":"on_tick","handler_name":"http_get","error":"Connection refused","params":"","attempt_count":3}
+#+end_src
+
+--------------
+
+** Examples
+:PROPERTIES:
+:CUSTOM_ID: examples
+:END:
+*** Retry with DLQ fallback
+:PROPERTIES:
+:CUSTOM_ID: retry-with-dlq-fallback
+:END:
+#+begin_example
+retry 3 backoff exponential {
+  monitor->on_tick => network->http_get("https://api.example.com");
+} on_failure {
+  monitor->on_tick => dlq->store("{event_name}", "http_get", "{error}", "");
+}
+#+end_example
+
+*** Admin endpoints for DLQ management
+:PROPERTIES:
+:CUSTOM_ID: admin-endpoints-for-dlq-management
+:END:
+#+begin_example
+pod admin = http_event->new(9090);
+admin->on_request where result->path == "/dlq/replay" => dlq->replay();
+admin->on_request where result->path == "/dlq/list" => dlq->list();
+admin->on_request where result->path == "/dlq/clear" => dlq->clear();
+#+end_example
+
+*** React to DLQ entries
+:PROPERTIES:
+:CUSTOM_ID: react-to-dlq-entries
+:END:
+#+begin_example
+pod deadletter = dlq->new();
+deadletter->on_failed_event => log->write_warning("DLQ: {event_name} failed at {handler_name}: {error}");
+deadletter->on_failed_event => email->send("ops@example.com", "alerts@example.com", "DLQ Alert", "{error}");
+#+end_example

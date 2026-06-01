@@ -1,0 +1,73 @@
+* Module Reference
+:PROPERTIES:
+:CUSTOM_ID: module-reference
+:END:
+Podomation modules are loadable =.so= plugins that connect the outside world to the automation engine.
+Each module implements one or more roles:
+
+- *Source* --- emits events (e.g. a timer firing, an HTTP request arriving)
+- *Handler* --- executes actions in response to events (e.g. send an email, call a webhook)
+- *Combined* --- acts as both source and handler
+
+--------------
+
+** Event Sources
+:PROPERTIES:
+:CUSTOM_ID: event-sources
+:END:
+| Module                                         | DSL name       | Emits                                                                |
+|------------------------------------------------+----------------+----------------------------------------------------------------------|
+| [[file:modules/cron.org][Cron]]                 | =cron=         | =on_schedule=                                                        |
+| [[file:modules/timer.org][Timer]]               | =timer=        | =on_tick=                                                            |
+| [[file:modules/inotify.org][Inotify]]           | =inotify=      | =on_modify=, =on_create=, =on_delete=, =on_move=                     |
+| [[file:modules/public-ip.org][Public IP]]       | =public_ip=    | =on_same=, =on_different=                                            |
+| [[file:modules/engine.org][Engine]]             | =engine=       | =on_startup=, =on_shutdown=, =on_sigusr1=, =on_sigusr2=, =on_sighup= |
+| [[file:modules/dbus.org][D-Bus]]                | =dbus=         | =on_signal=                                                          |
+| [[file:modules/journal.org][Journal]]           | =journal=      | =on_entry=                                                           |
+| [[file:modules/exec-pipe.org][Exec Pipe]]       | =exec_pipe=    | =on_line=, =on_exit=                                                 |
+| [[file:modules/cert-monitor.org][Cert Monitor]] | =cert_monitor= | =on_expiring=, =on_valid=, =on_error=                                |
+| [[file:modules/dns-monitor.org][DNS Monitor]]   | =dns_monitor=  | =on_changed=, =on_same=                                              |
+| [[file:modules/healthcheck.org][Healthcheck]]   | =healthcheck=  | =on_healthy=, =on_degraded=, =on_unhealthy=, =on_recovered=          |
+
+** Event Handlers
+:PROPERTIES:
+:CUSTOM_ID: event-handlers
+:END:
+| Module                                         | DSL name       | Actions                                                                       |
+|------------------------------------------------+----------------+-------------------------------------------------------------------------------|
+| [[file:modules/email.org][Email]]               | =email=        | =send=                                                                        |
+| [[file:modules/log.org][Log]]                   | =log=          | =write_info=, =write_warning=, =write_error=, =write_debug=                   |
+| [[file:modules/network.org][Network]]           | =network=      | =http_get=, =http_post=                                                       |
+| [[file:modules/print.org][Print]]               | =print=        | =string_line=, =string=                                                       |
+| [[file:modules/system.org][System]]             | =system=       | =hostname=, =uptime=, =execute=                                               |
+| [[file:modules/webhook.org][Webhook]]           | =webhook=      | =post=                                                                        |
+| [[file:modules/state-store.org][State Store]]   | =state_store=  | =set=, =get=, =delete=, =increment=, =has=                                    |
+| [[file:modules/rate-limiter.org][Rate Limiter]] | =rate_limiter= | =check=, =reset=                                                              |
+| [[file:modules/transform.org][Transform]]       | =transform=    | =json_extract=, =regex_extract=, =to_upper=, =to_lower=, =template=, =filter= |
+| [[file:modules/metrics.org][Metrics]]           | =metrics=      | =counter=, =gauge=, =histogram=, =push=                                       |
+
+** Combined (Source + Handler)
+:PROPERTIES:
+:CUSTOM_ID: combined-source--handler
+:END:
+| Module                                             | DSL name         | Source events                                                                    | Handler actions                                                                                          |
+|----------------------------------------------------+------------------+----------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------|
+| [[file:modules/gpio.org][GPIO]]                     | =gpio=           | =on_high=, =on_low=, =on_change=                                                 | =set_high=, =set_low=, =toggle=                                                                          |
+| [[file:modules/http.org][HTTP Server]]              | =http=           | =on_get=, =on_post=, =on_put=, ...                                               | =serve_text=, =serve_file=, =serve_directory=                                                            |
+| [[file:modules/process.org][Process]]               | =process=        | =on_success=, =on_error=                                                         | =execute=, =execute_and_capture=                                                                         |
+| [[file:modules/mq_mqtt.org][MQTT]]                  | =mq_mqtt=        | =on_message=                                                                     | =publish=                                                                                                |
+| [[file:modules/mq_fifo.org][FIFO]]                  | =mq_fifo=        | =on_message=                                                                     | =publish=                                                                                                |
+| [[file:modules/mq_mqueue.org][POSIX Mqueue]]        | =mq_mqueue=      | =on_message=                                                                     | =publish=                                                                                                |
+| [[file:modules/socket.org][Socket]]                 | =socket=         | =on_connect=, =on_message=, =on_disconnect=                                      | =send=                                                                                                   |
+| [[file:modules/aggregate.org][Aggregate]]           | =aggregate=      | =on_flush=                                                                       | =buffer=, =flush=, =debounce=                                                                            |
+| [[file:modules/container.org][Container]]           | =container=      | =on_start=, =on_stop=, =on_die=, =on_health=                                     | =start=, =stop=, =restart=                                                                               |
+| [[file:modules/chat.org][Chat]]                     | =chat=           | =on_message=, =on_mention=, =on_image=, =on_reaction=, =on_redaction=, =on_edit= | =send_message=, =send_formatted=, =send_image=, =send_reaction=, =redact=, =read_history=, =get_members= |
+| [[file:modules/dlq.org][DLQ]]                       | =dlq=            | =on_failed_event=                                                                | =store=, =replay=, =list=, =clear=                                                                       |
+| [[file:modules/event_store.org][Event Store]]       | =event_store=    | =on_replay=                                                                      | =record=, =start_recording=, =stop_recording=, =replay=, =count=, =clear=                                |
+| [[file:modules/ai_chat.org][AI Chat]]               | =ai_chat=        | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
+| [[file:modules/ai_claude_code.org][AI Claude Code]] | =ai_claude_code= | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
+| [[file:modules/ai_opencode.org][AI OpenCode]]       | =ai_opencode=    | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
+
+--------------
+
+See [[../module-development.md][module-development.md]] for how to write your own module.

@@ -1,0 +1,75 @@
+* journal_event --- Systemd Journal Watcher
+:PROPERTIES:
+:CUSTOM_ID: journal_event--systemd-journal-watcher
+:END:
+*Role:* Event Source
+*DSL name:* =journal_event=
+
+Watches the systemd journal by spawning =journalctl --follow --output=json= and parsing each JSON line. When a matching entry is found, it fires an =on_entry= event with the journal fields as event data.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+j = journal_event->new("sshd");
+#+end_example
+
+*Constructor args:* =(match_filter)=
+
+| Arg            | Type   | Description                                             |
+|----------------+--------+---------------------------------------------------------|
+| =match_filter= | string | Journal match filter string (e.g. unit name or pattern) |
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_entry=
+:PROPERTIES:
+:CUSTOM_ID: on_entry
+:END:
+Fires for each journal entry that passes the configured filters.
+
+*Event data:* =a{sv}=
+
+| Key          | Type   | Description                                |
+|--------------+--------+--------------------------------------------|
+| =message=    | string | The =MESSAGE= field from the journal entry |
+| =unit=       | string | The =_SYSTEMD_UNIT= field                  |
+| =priority=   | string | The =PRIORITY= field (0-7)                 |
+| =identifier= | string | The =SYSLOG_IDENTIFIER= field              |
+| =pid=        | string | The =_PID= field                           |
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  journal:
+    match_unit: "sshd.service"
+    match_pattern: "Failed password"
+#+end_src
+
+| Field           | Type   | Default | Description                                    |
+|-----------------+--------+---------+------------------------------------------------|
+| =match_unit=    | string | =null=  | Systemd unit to filter with =--unit=           |
+| =match_pattern= | string | =null=  | Regex pattern to match against =MESSAGE= field |
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+j = journal_event->new("sshd");
+j->on_entry => log->write_warning("Journal: {message}");
+#+end_example

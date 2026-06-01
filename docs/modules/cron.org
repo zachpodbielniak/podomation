@@ -1,0 +1,71 @@
+* cron_event --- Cron Scheduler
+:PROPERTIES:
+:CUSTOM_ID: cron_event--cron-scheduler
+:END:
+*Role:* Event Source
+*DSL name:* =cron_event=
+
+Fires =on_schedule= at times defined by a standard cron expression.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+scheduler = cron_event->new("*/5 * * * *");
+#+end_example
+
+The constructor takes a single argument: the cron expression string.
+
+*Cron expression format:* =minute hour day_of_month month day_of_week=
+
+#+begin_example
+# Every 5 minutes
+*/5 * * * *
+
+# Every day at midnight
+0 0 * * *
+
+# Weekdays at 9 AM
+0 9 * * 1-5
+#+end_example
+
+--------------
+
+** Events
+:PROPERTIES:
+:CUSTOM_ID: events
+:END:
+*** =on_schedule=
+:PROPERTIES:
+:CUSTOM_ID: on_schedule
+:END:
+Fires each time the cron expression matches the current time.
+
+*Event data:* =a{sv}= (empty --- no payload)
+
+#+begin_example
+scheduler->on_schedule => print->string_line("tick");
+#+end_example
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+No global config fields. The schedule is set entirely via the constructor argument.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+# Run a health check every minute
+checker = cron_event->new("* * * * *");
+checker->on_schedule => network->http_get("http://localhost:8080/health");
+#+end_example

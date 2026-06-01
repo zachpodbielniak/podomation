@@ -1,0 +1,121 @@
+* healthcheck --- Smart Health Check with State Machine
+:PROPERTIES:
+:CUSTOM_ID: healthcheck--smart-health-check-with-state-machine
+:END:
+*Role:* Event Source
+*DSL name:* =healthcheck=
+
+Periodically polls a URL via HTTP GET and emits state-transition events based on a HEALTHY -> DEGRADED -> UNHEALTHY state machine. Transitions back to HEALTHY via =on_recovered= after consecutive successes.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+hc = healthcheck->new("https://example.com/health", 30);
+#+end_example
+
+*Constructor args:* =(url, interval_seconds)=
+
+| Arg                | Type   | Default  | Description                      |
+|--------------------+--------+----------+----------------------------------|
+| =url=              | string | required | URL to health-check via HTTP GET |
+| =interval_seconds= | uint   | =30=     | Seconds between health checks    |
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_healthy=
+:PROPERTIES:
+:CUSTOM_ID: on_healthy
+:END:
+Fires on each successful check while in the HEALTHY state.
+
+*Event data:* =a{sv}=
+
+| Key                     | Type   | Description                           |
+|-------------------------+--------+---------------------------------------|
+| =url=                   | string | Health check URL                      |
+| =status_code=           | uint32 | HTTP status code                      |
+| =state=                 | string | Current health state (="healthy"=)    |
+| =consecutive_failures=  | uint32 | Current consecutive failure count (0) |
+| =consecutive_successes= | uint32 | Current consecutive success count     |
+| =response_time_ms=      | uint32 | Response time in milliseconds         |
+
+*** =on_degraded=
+:PROPERTIES:
+:CUSTOM_ID: on_degraded
+:END:
+Fires on the first failure after being HEALTHY (transitions to DEGRADED).
+
+*Event data:* same as =on_healthy=, plus:
+
+| Key     | Type   | Description                          |
+|---------+--------+--------------------------------------|
+| =error= | string | Error message (if connection failed) |
+
+*** =on_unhealthy=
+:PROPERTIES:
+:CUSTOM_ID: on_unhealthy
+:END:
+Fires when consecutive failures reach the threshold (transitions to UNHEALTHY).
+
+*Event data:* same as =on_degraded=
+
+*** =on_recovered=
+:PROPERTIES:
+:CUSTOM_ID: on_recovered
+:END:
+Fires when transitioning from DEGRADED/UNHEALTHY back to HEALTHY after 2 consecutive successes.
+
+*Event data:* same as =on_healthy=
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  healthcheck:
+    default_interval_seconds: 30
+    default_timeout_seconds: 10
+    consecutive_failures: 3
+#+end_src
+
+| Field                      | Type | Default | Description                                |
+|----------------------------+------+---------+--------------------------------------------|
+| =default_interval_seconds= | uint | =30=    | Default polling interval                   |
+| =default_timeout_seconds=  | uint | =10=    | HTTP request timeout                       |
+| =consecutive_failures=     | uint | =3=     | Failures needed to transition to UNHEALTHY |
+
+--------------
+
+** State Machine
+:PROPERTIES:
+:CUSTOM_ID: state-machine
+:END:
+#+begin_example
+HEALTHY --(1st failure)--> DEGRADED --(threshold failures)--> UNHEALTHY
+   ^                                                              |
+   +-------- RECOVERED <--(2 consecutive successes)---------------+
+#+end_example
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+hc = healthcheck->new("https://api.example.com/health", 60);
+hc->on_degraded => log->write_warning("Service degraded: {url}");
+hc->on_unhealthy => email->send("ops@example.com", "Service DOWN: {url}");
+hc->on_recovered => log->write_info("Service recovered: {url}");
+#+end_example

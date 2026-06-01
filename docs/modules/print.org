@@ -1,0 +1,48 @@
+* print --- Console Output
+:PROPERTIES:
+:CUSTOM_ID: print--console-output
+:END:
+*Role:* Event Handler
+*DSL name:* =print=
+
+Writes text to stdout. Handy for debugging, demos, and simple CLI scripts.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** =string_line=
+:PROPERTIES:
+:CUSTOM_ID: string_line
+:END:
+Print a message followed by a newline.
+
+*** =string=
+:PROPERTIES:
+:CUSTOM_ID: string
+:END:
+Print a message without a trailing newline.
+
+*Parameters:* =s= --- the string to print
+
+*Result:* =a{sv}=
+
+| Key       | Type | Description                 |
+|-----------+------+-----------------------------|
+| =message= | =s=  | The string that was printed |
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+ticker = timer_event->new(1000);
+ticker->on_tick => print->string_line("tick");
+
+engine_event->on_startup => print->string_line("Ready.");
+engine_event->on_shutdown => print->string_line("Goodbye.");
+#+end_example

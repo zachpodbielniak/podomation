@@ -1,0 +1,93 @@
+* mq_mqtt --- MQTT Message Queue
+:PROPERTIES:
+:CUSTOM_ID: mq_mqtt--mqtt-message-queue
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =mq_mqtt=
+
+Connects to an MQTT 3.1.1 broker for pub/sub messaging. As a source, it fires
+=on_message= for every received message. As a handler, it publishes messages
+to a topic.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_message=
+:PROPERTIES:
+:CUSTOM_ID: on_message
+:END:
+Fires when a message is received on a subscribed topic.
+
+*Event data:* =a{sv}=
+
+| Key       | Type | Description                      |
+|-----------+------+----------------------------------|
+| =topic=   | =s=  | The topic the message arrived on |
+| =payload= | =s=  | Message payload as a string      |
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** =publish=
+:PROPERTIES:
+:CUSTOM_ID: publish
+:END:
+Publish a message to a topic.
+
+*Parameters:* =a{sv}=
+
+| Key       | Type | Required | Description         |
+|-----------+------+----------+---------------------|
+| =topic=   | =s=  | yes      | Topic to publish to |
+| =payload= | =s=  | no       | Message payload     |
+
+*Result:* =a{sv}=
+
+| Key       | Type | Description                             |
+|-----------+------+-----------------------------------------|
+| =success= | =b=  | Whether the publish succeeded           |
+| =topic=   | =s=  | Topic published to                      |
+| =error=   | =s=  | Error message (only present on failure) |
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  mq_mqtt:
+    broker_uri: "mqtt://broker.example.com:1883"
+    client_id: "podomation"
+    keepalive_seconds: 60
+#+end_src
+
+| Field               | Default        | Description                |
+|---------------------+----------------+----------------------------|
+| =broker_uri=        | ---            | MQTT broker URI (required) |
+| =client_id=         | ="podomation"= | MQTT client identifier     |
+| =keepalive_seconds= | =60=           | Keepalive ping interval    |
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+mq = mq_mqtt->new();
+
+# Forward sensor readings to a webhook
+mq->on_message => webhook->post("https://api.example.com/sensor");
+
+# Publish a heartbeat every minute
+ticker = timer_event->new(60000);
+ticker->on_tick => mq->publish({"topic": "status/heartbeat", "payload": "ok"});
+#+end_example

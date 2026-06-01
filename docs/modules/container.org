@@ -1,0 +1,136 @@
+* container_event --- Container Lifecycle & Management
+:PROPERTIES:
+:CUSTOM_ID: container_event--container-lifecycle--management
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =container_event=
+
+Watches container runtime events (Podman or Docker) via =<runtime> events --format json= and emits source events for container lifecycle changes. Also provides handler actions to start, stop, and restart containers.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_start=
+:PROPERTIES:
+:CUSTOM_ID: on_start
+:END:
+Fires when a container starts.
+
+*Event data:* =a{sv}=
+
+| Key              | Type   | Description                    |
+|------------------+--------+--------------------------------|
+| =container_id=   | string | Container ID                   |
+| =container_name= | string | Container name                 |
+| =image=          | string | Container image                |
+| =action=         | string | The runtime action (="start"=) |
+| =status=         | string | Status string                  |
+
+*** =on_stop=
+:PROPERTIES:
+:CUSTOM_ID: on_stop
+:END:
+Fires when a container is stopped or killed.
+
+*Event data:* same as =on_start=
+
+*** =on_die=
+:PROPERTIES:
+:CUSTOM_ID: on_die
+:END:
+Fires when a container process dies.
+
+*Event data:* same as =on_start=
+
+*** =on_health=
+:PROPERTIES:
+:CUSTOM_ID: on_health
+:END:
+Fires on container health status changes.
+
+*Event data:* same as =on_start=
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** =start=
+:PROPERTIES:
+:CUSTOM_ID: start
+:END:
+Start a new container from an image (runs =<runtime> run -d <target>=).
+
+*Parameters:* =(image_name)= -- string
+
+*Result:* =a{sv}=
+
+| Key            | Type    | Description                                |
+|----------------+---------+--------------------------------------------|
+| =container_id= | string  | ID of the newly started container          |
+| =started=      | boolean | Whether the container started successfully |
+
+*** =stop=
+:PROPERTIES:
+:CUSTOM_ID: stop
+:END:
+Stop a running container.
+
+*Parameters:* =(container_id_or_name)= -- string
+
+*Result:* =a{sv}=
+
+| Key            | Type    | Description                |
+|----------------+---------+----------------------------|
+| =container_id= | string  | Container ID or name       |
+| =stopped=      | boolean | Whether the stop succeeded |
+
+*** =restart=
+:PROPERTIES:
+:CUSTOM_ID: restart
+:END:
+Restart a container.
+
+*Parameters:* =(container_id_or_name)= -- string
+
+*Result:* =a{sv}=
+
+| Key            | Type    | Description                   |
+|----------------+---------+-------------------------------|
+| =container_id= | string  | Container ID or name          |
+| =restarted=    | boolean | Whether the restart succeeded |
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  container:
+    runtime: "podman"
+    socket_path: null
+#+end_src
+
+| Field         | Type   | Default    | Description                                 |
+|---------------+--------+------------+---------------------------------------------|
+| =runtime=     | string | ="podman"= | Container runtime: ="podman"= or ="docker"= |
+| =socket_path= | string | =null=     | Optional custom socket path for the runtime |
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+container_event->on_die => log->write_error("Container died: {container_name} ({image})");
+container_event->on_die => container_event->restart("{container_id}");
+healthcheck->on_unhealthy => container_event->restart("my-web-app");
+engine_event->on_startup => container_event->start("nginx:latest");
+#+end_example

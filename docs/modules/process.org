@@ -1,0 +1,113 @@
+* process_event --- Subprocess Execution
+:PROPERTIES:
+:CUSTOM_ID: process_event--subprocess-execution
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =process_event=
+
+Runs subprocesses using GSubprocess. As a source, it launches a configured command
+and fires when it completes. As a handler, it runs arbitrary commands on demand,
+either fire-and-forget or with captured output.
+
+--------------
+
+** Declaration (as Source)
+:PROPERTIES:
+:CUSTOM_ID: declaration-as-source
+:END:
+#+begin_example
+backup = process_event->new("rsync");
+#+end_example
+
+The constructor takes the command name. Arguments can be passed via configuration
+or the =args= property.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_success=
+:PROPERTIES:
+:CUSTOM_ID: on_success
+:END:
+The subprocess exited with code 0.
+
+*** =on_error=
+:PROPERTIES:
+:CUSTOM_ID: on_error
+:END:
+The subprocess exited with a non-zero code, or failed to launch.
+
+*Event data:* =a{sv}=
+
+| Key         | Type | Description                                |
+|-------------+------+--------------------------------------------|
+| =exit_code= | =i=  | Process exit code (=-1= on launch failure) |
+| =stdout=    | =s=  | Captured standard output                   |
+| =stderr=    | =s=  | Captured standard error                    |
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** =execute=
+:PROPERTIES:
+:CUSTOM_ID: execute
+:END:
+Launch a command and return immediately (fire-and-forget).
+
+*Parameters:* =a{sv}=
+
+| Key       | Type | Required | Description    |
+|-----------+------+----------+----------------|
+| =command= | =s=  | yes      | Program to run |
+| =args=    | =as= | no       | Argument list  |
+
+*Result:* =a{sv}=
+
+| Key       | Type | Description                                          |
+|-----------+------+------------------------------------------------------|
+| =spawned= | =b=  | =true= if the process launched successfully          |
+| =error=   | =s=  | Error message (only present if =spawned= is =false=) |
+
+*** =execute_and_capture=
+:PROPERTIES:
+:CUSTOM_ID: execute_and_capture
+:END:
+Launch a command, wait for it to finish, and return its output.
+
+*Parameters:* same as =execute=
+
+*Result:* =a{sv}=
+
+| Key         | Type | Description              |
+|-------------+------+--------------------------|
+| =exit_code= | =i=  | Process exit code        |
+| =stdout=    | =s=  | Captured standard output |
+| =stderr=    | =s=  | Captured standard error  |
+
+#+begin_quote
+*Note:* =execute_and_capture= blocks the event loop until the process finishes.
+Use it for short-lived commands only.
+
+#+end_quote
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+# Run a backup script on a schedule
+schedule = cron_event->new("0 2 * * *");
+schedule->on_schedule => process_event->execute({"command": "rsync", "args": ["-av", "/data", "/backup"]});
+
+# Capture script output and log it
+ticker = timer_event->new(60000);
+ticker->on_tick => process_event->execute_and_capture({"command": "df", "args": ["-h"]});
+#+end_example

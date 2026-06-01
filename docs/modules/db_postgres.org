@@ -1,0 +1,299 @@
+* db_postgres --- PostgreSQL Database
+:PROPERTIES:
+:CUSTOM_ID: db_postgres--postgresql-database
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =db_postgres=
+
+PostgreSQL database module using libpq. As a source, it fires =on_change=
+when a LISTEN/NOTIFY notification arrives on a subscribed channel. As a
+handler, it processes SQL queries, executes statements, manages transactions,
+and provides PostgreSQL-specific operations like LISTEN/NOTIFY, prepared
+statements, and COPY.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pg = db_postgres->new();
+#+end_example
+
+Connection details come from config fields or environment variables.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_change=
+:PROPERTIES:
+:CUSTOM_ID: on_change
+:END:
+Fires when a NOTIFY arrives on a subscribed channel. Uses a custom GSource
+that watches the PQsocket() file descriptor for async delivery.
+
+*Event data:* =a{sv}=
+
+| Key       | Type | Description                             |
+|-----------+------+-----------------------------------------|
+| =channel= | =s=  | The channel name that fired             |
+| =payload= | =s=  | The notification payload (may be empty) |
+| =pid=     | =i=  | Backend PID that sent the notification  |
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** Common (inherited from base)
+:PROPERTIES:
+:CUSTOM_ID: common-inherited-from-base
+:END:
+**** =query=
+:PROPERTIES:
+:CUSTOM_ID: query
+:END:
+Execute a SELECT query and return rows.
+
+*Parameters:* =a{sv}=
+
+| Key   | Type | Required | Description      |
+|-------+------+----------+------------------|
+| =sql= | =s=  | yes      | SQL query string |
+
+*Result:* =a{sv}=
+
+| Key         | Type | Description                     |
+|-------------+------+---------------------------------|
+| =success=   | =b=  | Whether the query succeeded     |
+| =rows=      | =av= | Array of row dicts (=a{sv}=)    |
+| =row_count= | =i=  | Number of rows returned         |
+| =error=     | =s=  | Error message (only on failure) |
+
+**** =execute=
+:PROPERTIES:
+:CUSTOM_ID: execute
+:END:
+Execute a non-SELECT statement (INSERT, UPDATE, DELETE, CREATE, etc.).
+
+*Parameters:* =a{sv}=
+
+| Key   | Type | Required | Description   |
+|-------+------+----------+---------------|
+| =sql= | =s=  | yes      | SQL statement |
+
+*Result:* =a{sv}=
+
+| Key             | Type | Description                     |
+|-----------------+------+---------------------------------|
+| =success=       | =b=  | Whether the statement succeeded |
+| =affected_rows= | =i=  | Number of rows affected         |
+| =error=         | =s=  | Error message (only on failure) |
+
+**** =execute_script=
+:PROPERTIES:
+:CUSTOM_ID: execute_script
+:END:
+Execute multiple SQL statements separated by semicolons.
+
+*Parameters:* =a{sv}=
+
+| Key   | Type | Required | Description                      |
+|-------+------+----------+----------------------------------|
+| =sql= | =s=  | yes      | SQL script (multiple statements) |
+
+**** =begin= / =commit= / =rollback=
+:PROPERTIES:
+:CUSTOM_ID: begin--commit--rollback
+:END:
+Transaction control. No parameters required.
+
+**** =subscribe=
+:PROPERTIES:
+:CUSTOM_ID: subscribe
+:END:
+Subscribe to a PostgreSQL channel (issues =LISTEN channel=).
+
+*Parameters:* =a{sv}=
+
+| Key       | Type | Required | Description               |
+|-----------+------+----------+---------------------------|
+| =channel= | =s=  | yes      | Channel name to listen on |
+
+**** =unsubscribe=
+:PROPERTIES:
+:CUSTOM_ID: unsubscribe
+:END:
+Unsubscribe from a channel (issues =UNLISTEN channel=).
+
+*Parameters:* =a{sv}=
+
+| Key       | Type | Required | Description                       |
+|-----------+------+----------+-----------------------------------|
+| =channel= | =s=  | yes      | Channel name to stop listening on |
+
+*** PostgreSQL-Specific
+:PROPERTIES:
+:CUSTOM_ID: postgresql-specific
+:END:
+**** =listen= / =unlisten=
+:PROPERTIES:
+:CUSTOM_ID: listen--unlisten
+:END:
+Aliases for =subscribe= and =unsubscribe=. Same parameters.
+
+**** =notify=
+:PROPERTIES:
+:CUSTOM_ID: notify
+:END:
+Send a NOTIFY to a channel with an optional payload.
+
+*Parameters:* =a{sv}=
+
+| Key       | Type | Required | Description       |
+|-----------+------+----------+-------------------|
+| =channel= | =s=  | yes      | Channel to notify |
+| =payload= | =s=  | no       | Payload string    |
+
+**** =prepare=
+:PROPERTIES:
+:CUSTOM_ID: prepare
+:END:
+Create a named prepared statement.
+
+*Parameters:* =a{sv}=
+
+| Key    | Type | Required | Description                           |
+|--------+------+----------+---------------------------------------|
+| =name= | =s=  | yes      | Statement name                        |
+| =sql=  | =s=  | yes      | SQL with =$1=, =$2=, ... placeholders |
+
+**** =execute_prepared=
+:PROPERTIES:
+:CUSTOM_ID: execute_prepared
+:END:
+Execute a previously prepared statement.
+
+*Parameters:* =a{sv}=
+
+| Key      | Type | Required | Description               |
+|----------+------+----------+---------------------------|
+| =name=   | =s=  | yes      | Statement name            |
+| =params= | =as= | no       | Array of parameter values |
+
+**** =table_info=
+:PROPERTIES:
+:CUSTOM_ID: table_info
+:END:
+Return column metadata from =information_schema.columns=.
+
+*Parameters:* =a{sv}=
+
+| Key     | Type | Required | Description |
+|---------+------+----------+-------------|
+| =table= | =s=  | yes      | Table name  |
+
+*Result:* =a{sv}= --- =success=, =columns= (array of column info dicts)
+
+**** =copy_from=
+:PROPERTIES:
+:CUSTOM_ID: copy_from
+:END:
+Bulk-load data using PostgreSQL COPY protocol.
+
+*Parameters:* =a{sv}=
+
+| Key     | Type | Required | Description            |
+|---------+------+----------+------------------------|
+| =table= | =s=  | yes      | Target table           |
+| =data=  | =s=  | yes      | Tab-separated row data |
+
+**** =copy_to=
+:PROPERTIES:
+:CUSTOM_ID: copy_to
+:END:
+Export table data using PostgreSQL COPY protocol.
+
+*Parameters:* =a{sv}=
+
+| Key     | Type | Required | Description  |
+|---------+------+----------+--------------|
+| =table= | =s=  | yes      | Source table |
+
+*Result:* =a{sv}= --- =success=, =data= (tab-separated string)
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+Connection can be specified as a full connection string or individual fields.
+Individual fields are ignored if =connection_string= is set.
+
+#+begin_src yaml
+modules:
+  db_postgres:
+    enabled: true
+    host: "localhost"
+    port: 5432
+    dbname: "myapp"
+    user: "appuser"
+    password: "secret"
+    sslmode: "prefer"
+#+end_src
+
+Or with a full connection string:
+
+#+begin_src yaml
+modules:
+  db_postgres:
+    enabled: true
+    connection_string: "host=localhost port=5432 dbname=myapp user=appuser password=secret"
+#+end_src
+
+| Field               | Default       | Description                                                |
+|---------------------+---------------+------------------------------------------------------------|
+| =connection_string= | ---           | Full libpq connection string (overrides individual fields) |
+| =host=              | ="localhost"= | PostgreSQL server hostname                                 |
+| =port=              | =5432=        | PostgreSQL server port                                     |
+| =dbname=            | ---           | Database name                                              |
+| =user=              | ---           | Authentication username                                    |
+| =password=          | ---           | Authentication password                                    |
+| =sslmode=           | ="prefer"=    | SSL mode (=disable=, =prefer=, =require=, etc.)            |
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pg = db_postgres->new();
+
+# Listen for notifications on the "orders" channel
+pg->subscribe({"channel": "orders"});
+
+# Log incoming notifications
+pg->on_change => log->write_info("channel={channel} payload={payload}");
+
+# Forward order notifications to a webhook
+pg->on_change => webhook->post("https://api.example.com/order-hook");
+
+# Insert a record from an HTTP endpoint
+web = http_event->new(8080);
+web->on_post("/orders") => pg->execute({"sql": "INSERT INTO orders (data) VALUES ('{body}')"});
+
+# Query order stats on a schedule
+cron = cron_event->new("0 * * * *");
+res stats := cron->on_schedule => pg->query({"sql": "SELECT COUNT(*) AS total, SUM(amount) AS revenue FROM orders WHERE created_at > NOW() - INTERVAL '1 hour'"});
+cron->on_schedule => log->write_info("hourly orders: {stats->rows}");
+
+# Use prepared statements for repeated queries
+pg->prepare({"name": "get_order", "sql": "SELECT * FROM orders WHERE id = $1"});
+#+end_example
