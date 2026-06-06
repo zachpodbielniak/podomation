@@ -1,0 +1,60 @@
+# power-management.yaml - React to power state and drive the GNOME power profile
+#
+# Detects AC/battery transitions, battery thresholds, and UPS state via the
+# `power` module (UPower with sysfs fallback), and switches the power profile
+# through power-profiles-daemon.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # One power pod drives everything. No constructor args needed; pass a
+  # sysfs poll interval (ms) only if UPower is unavailable: power->new(15000)
+  pod power = power->new();
+
+  # Save power automatically when AC is unplugged; restore on plug-in.
+  power->on_battery => power->change_power_profile("power-saver");
+  power->on_ac      => power->change_power_profile("balanced");
+
+  # Log the transitions.
+  power->on_battery => log->write_info("on battery ({power_status->percent}% left)");
+  power->on_ac      => log->write_info("on AC power");
+
+  # Edge-triggered battery threshold: fires once as the battery drops to 20%.
+  power->on_battery_left(20)
+    => log->write_warning("battery low: {event->percent}% remaining");
+
+  # Critical threshold: force power-saver the moment we cross 10%.
+  power->on_battery_left(10) => power->change_power_profile("power-saver");
+
+  # Same idea expressed as a where-guard on the level event.
+  power->on_battery_level where event->percent <= "5"
+    => log->write_error("battery critical: {event->percent}%");
+
+  # Capture a snapshot on every level change for downstream use.
+  res power_status := power->on_battery_level => power->get_status();
+
+  # UPS handling: utility power lost / restored / UPS battery low.
+  power->on_ups_battery => log->write_warning("UPS on battery — utility power lost");
+  power->on_ups_online  => log->write_info("UPS back on utility power");
+  power->on_ups_low     => log->write_error("UPS battery low — shut down soon");
+
+  # React to power-profile changes made by anyone (GNOME, powerprofilesctl, us).
+  power->on_profile_changed
+    => log->write_info("power profile -> {event->profile} (was {event->previous})");
+
+  # Bind a specific target profile (quote the name in the parameterized form).
+  power->on_profile_changed("performance")
+    => log->write_info("performance mode engaged");
+
+modules:
+  power:
+    enabled: true
+  log:
+    enabled: true

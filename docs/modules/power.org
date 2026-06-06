@@ -1,0 +1,189 @@
+* power --- Power State & GNOME Power Profiles
+:PROPERTIES:
+:CUSTOM_ID: power--power-state-gnome-power-profiles
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =power=
+
+Detects power-related state changes and drives the active power profile. As a
+source, it reports AC/battery transitions, battery-level thresholds, charge
+state, UPS state, and power-profile changes. As a handler, it switches the GNOME
+power profile (=performance=, =balanced=, =power-saver=) and returns snapshots.
+
+The backend is *hybrid*: it uses UPower (=org.freedesktop.UPower=) on the system
+bus when available and falls back to polling =/sys/class/power_supply= otherwise.
+Power profiles use power-profiles-daemon (=net.hadess.PowerProfiles=, or the newer
+=org.freedesktop.UPower.PowerProfiles= alias). When power-profiles-daemon is
+absent, the profile handlers warn and return an error while power-state events
+keep working.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod power = power->new();           # auto-detect backend
+pod power = power->new(15000);      # sysfs fallback poll interval (ms)
+#+end_example
+
+The optional constructor argument is the sysfs fallback poll cadence in
+milliseconds (default =30000=). It is ignored when UPower is used, since UPower
+delivers changes via D-Bus signals.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_ac=
+:PROPERTIES:
+:CUSTOM_ID: on_ac
+:END:
+Switched to AC / line power (the charger was plugged in).
+
+*** =on_battery=
+:PROPERTIES:
+:CUSTOM_ID: on_battery
+:END:
+Switched to battery power (the charger was unplugged).
+
+*** =on_battery_left(N)=
+:PROPERTIES:
+:CUSTOM_ID: on_battery_left
+:END:
+The battery discharged to or through =N= percent. *Edge-triggered*: it fires
+once as the level crosses =N= downward and re-arms after the battery charges
+back above =N=. =N= is an integer percentage, e.g. =on_battery_left(20)=.
+
+*** =on_battery_level=
+:PROPERTIES:
+:CUSTOM_ID: on_battery_level
+:END:
+The battery percentage changed. Useful with a =where= guard, e.g.
+=where event->percent <= "10"=.
+
+*** =on_charging= / =on_discharging= / =on_battery_full=
+:PROPERTIES:
+:CUSTOM_ID: on_charging
+:END:
+The charge state transitioned to charging, discharging, or fully charged.
+
+*** =on_low= / =on_critical=
+:PROPERTIES:
+:CUSTOM_ID: on_low
+:END:
+The battery crossed the low or critical threshold. With UPower these follow its
+=WarningLevel=; with the sysfs fallback they use the configured thresholds
+(defaults: low =10=, critical =5=).
+
+*** =on_ups_battery= / =on_ups_online= / =on_ups_low=
+:PROPERTIES:
+:CUSTOM_ID: on_ups_battery
+:END:
+A UPS recognised by UPower switched to its own battery (utility power lost),
+returned to utility power, or reported a low battery.
+
+*** =on_profile_changed= / =on_profile_changed(NAME)=
+:PROPERTIES:
+:CUSTOM_ID: on_profile_changed
+:END:
+The active power profile changed. The parameterised form binds a specific target,
+e.g. =on_profile_changed(performance)=. Quote the profile name when it contains a
+hyphen: =on_profile_changed("power-saver")=.
+
+*Event data:* =a{sv}=
+
+| Key           | Type | Description                                  |
+|---------------+------+----------------------------------------------|
+| =percent=     | =i=  | Battery charge percentage (0--100)           |
+| =state=       | =s=  | =charging=/=discharging=/=full=/=empty=/=unknown= |
+| =on_battery=  | =s=  | ="true"= when running on battery             |
+| =on_ac=       | =s=  | ="true"= when on AC/line power               |
+| =profile=     | =s=  | Active power profile, if known               |
+| =ups_present= | =s=  | ="true"= when a UPS is attached              |
+| =threshold=   | =i=  | Crossed threshold (=on_battery_left= only)   |
+
+The =on_profile_changed= event instead carries =profile= and =previous=.
+Booleans are the strings ="true"=/="false"= so they compare cleanly in
+=where= guards (=event->on_battery == "true"=).
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** =change_power_profile= / =set_profile=
+:PROPERTIES:
+:CUSTOM_ID: change_power_profile
+:END:
+Set the active power profile. The argument is validated against the profiles the
+daemon advertises (falling back to =performance=, =balanced=, =power-saver=).
+
+*** =set_performance= / =set_balanced= / =set_power_saver=
+:PROPERTIES:
+:CUSTOM_ID: set_performance
+:END:
+Convenience wrappers that switch directly to the named profile.
+
+*Result:* =a{sv}= --- =profile= (=s=), =previous= (=s=), =ok= (=s=)
+
+*** =get_power_profile=
+:PROPERTIES:
+:CUSTOM_ID: get_power_profile
+:END:
+Return the active profile. *Result:* =a{sv}= --- =profile= (=s=),
+=degraded= (=s=, performance-degraded reason or empty).
+
+*** =get_status= / =get_battery=
+:PROPERTIES:
+:CUSTOM_ID: get_status
+:END:
+Return a current snapshot. *Result:* =a{sv}= --- =percent=, =state=,
+=on_battery=, =on_ac=, =profile=, =ups_present=.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+Battery/AC/UPS detection uses UPower when running, otherwise reads
+=/sys/class/power_supply=. Power-profile detection and switching require
+power-profiles-daemon on the system bus; without it, profile handlers warn and
+return an error but power-state events still work. UPS events require a UPS that
+UPower recognises (=Type = ups=).
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod power = power->new();
+
+# Save power automatically when AC is unplugged; restore on plug-in.
+power->on_battery => power->change_power_profile("power-saver");
+power->on_ac      => power->change_power_profile("balanced");
+
+# Warn once as the battery drops through 20%.
+power->on_battery_left(20)
+  => log->write_warning("battery low: {event->percent}%");
+
+# Threshold via a where-guard on the level event.
+power->on_battery_level where event->percent <= "5"
+  => log->write_error("battery critical: {event->percent}%");
+
+# UPS lost utility power.
+power->on_ups_battery => log->write_warning("running on UPS battery");
+
+# React to any power-profile change.
+power->on_profile_changed
+  => log->write_info("profile -> {event->profile} (was {event->previous})");
+#+end_example
+
+See =data/examples/power-management.yaml= for a complete configuration.

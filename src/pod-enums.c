@@ -46,6 +46,7 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_FILESYSTEM, "POD_EVENT_KIND_FILESYSTEM", "filesystem" },
             { POD_EVENT_KIND_VM, "POD_EVENT_KIND_VM", "vm" },
             { POD_EVENT_KIND_CUSTOM, "POD_EVENT_KIND_CUSTOM", "custom" },
+            { POD_EVENT_KIND_POWER, "POD_EVENT_KIND_POWER", "power" },
             { 0, NULL, NULL }
         };
 

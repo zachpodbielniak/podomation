@@ -1,0 +1,63 @@
+# power-status-log.yaml - Observe and log power state + power-profile changes
+#
+# A read-only "power dashboard in your logs": it does NOT change anything, it
+# just records every power transition. It logs when AC/battery power status
+# changes, the battery charge state, low/critical warnings, UPS events, and
+# every power-profile change (including which profile it changed to).
+#
+# Run with the debug build's modules:
+#   ./build/debug/podomation --config=data/examples/power-status-log.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod power = power->new();
+
+  # --- AC / battery power status changes ---------------------------------
+  power->on_ac
+    => log->write_info("AC power connected — now on mains ({event->percent}% battery)");
+  power->on_battery
+    => log->write_warning("AC power lost — now on battery ({event->percent}% remaining)");
+
+  # --- Battery charge state ----------------------------------------------
+  power->on_charging     => log->write_info("battery charging ({event->percent}%)");
+  power->on_discharging  => log->write_info("battery discharging ({event->percent}%)");
+  power->on_battery_full => log->write_info("battery fully charged");
+
+  # --- Battery level milestones (edge-triggered, fire once per crossing) --
+  power->on_battery_left(50) => log->write_info("battery down to 50%");
+  power->on_battery_left(20) => log->write_warning("battery low: 20% remaining");
+  power->on_battery_left(10) => log->write_warning("battery very low: 10% remaining");
+  power->on_low              => log->write_warning("battery reached the low threshold");
+  power->on_critical         => log->write_error("battery critically low — save your work");
+
+  # --- UPS (if a UPS is attached and recognised by UPower) ---------------
+  power->on_ups_battery => log->write_warning("UPS on battery — utility power lost");
+  power->on_ups_online  => log->write_info("UPS back on utility power");
+  power->on_ups_low     => log->write_error("UPS battery low — shut down soon");
+
+  # --- Power profile changes (what it changed to, and from) --------------
+  # Fires for changes made by anyone: GNOME, `powerprofilesctl`, or this engine.
+  power->on_profile_changed
+    => log->write_info("power profile changed: {event->previous} -> {event->profile}");
+
+  # You can also react to a specific target profile by name. Quote the
+  # profile name in the parameterized form (required when it has a hyphen).
+  power->on_profile_changed("performance")
+    => log->write_info("performance mode engaged");
+  power->on_profile_changed("power-saver")
+    => log->write_info("power-saver mode engaged");
+
+modules:
+  power:
+    enabled: true
+  log:
+    enabled: true

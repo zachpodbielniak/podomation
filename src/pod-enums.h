@@ -43,6 +43,7 @@ G_BEGIN_DECLS
  * @POD_EVENT_KIND_FILESYSTEM: filesystem-level event (ZFS, btrfs health/capacity)
  * @POD_EVENT_KIND_VM: virtual machine lifecycle/management event
  * @POD_EVENT_KIND_CUSTOM: user-defined custom event
+ * @POD_EVENT_KIND_POWER: power state change (AC/battery/UPS, profile, thresholds)
  *
  * Enumeration of event kinds that can trigger pod bindings.
  */
@@ -71,7 +72,8 @@ typedef enum
     POD_EVENT_KIND_MOUNT,
     POD_EVENT_KIND_FILESYSTEM,
     POD_EVENT_KIND_VM,
-    POD_EVENT_KIND_CUSTOM
+    POD_EVENT_KIND_CUSTOM,
+    POD_EVENT_KIND_POWER
 } PodEventKind;
 
 GType pod_event_kind_get_type(void);
