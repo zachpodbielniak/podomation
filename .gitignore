@@ -16,3 +16,9 @@ compile_commands.json
 
 .claude/agent-memory
 .claude/settings.local.json
+
+# Scratch/experiment DSL and Python files at the repo root.
+# (Does not affect data/examples/*.pod, tests/, or the tracked test1.pod.)
+/test*.pod
+/test*.py
+!/test1.pod
