@@ -1,0 +1,202 @@
+* wifi --- WiFi Connection, Scanning & Control
+:PROPERTIES:
+:CUSTOM_ID: wifi--wifi-connection-scanning-control
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =wifi=
+
+Observes and controls WiFi through NetworkManager. As a source it reports what
+you are connected to, what networks are around you, signal strength, internet
+connectivity, and the radio state. As a handler it can scan, connect, disconnect,
+toggle the radio, and report the current connection or surroundings.
+
+Backend: NetworkManager (=org.freedesktop.NetworkManager=) on the system bus.
+If NetworkManager is not running, no events fire and the control handlers warn
+and return an error. =connect= / =disconnect= / =set_radio= require the engine to
+be authorized for network control (an active user session, or root/polkit).
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod wifi = wifi->new();             # auto-detect the first WiFi device
+pod wifi = wifi->new("wlan0");      # pin a specific interface
+pod wifi = wifi->new("", 30);       # auto-detect; rescan every 30 seconds
+#+end_example
+
+Optional constructor args: =interface= (empty = auto-detect) and
+=scan_interval_s= (seconds between automatic scans; =0= relies on NetworkManager's
+own scanning). A scan interval keeps =on_network_available= / =on_network_lost=
+fresh while you stay connected.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_connected= / =on_disconnected=
+:PROPERTIES:
+:CUSTOM_ID: on_connected
+:END:
+Associated with, or left, a WiFi network.
+
+*** =on_network_change=
+:PROPERTIES:
+:CUSTOM_ID: on_network_change
+:END:
+The active network changed (connect, disconnect, or roam to a different SSID).
+Carries =ssid=, =previous_ssid=, =connected=.
+
+*** =on_connected_to(SSID)= / =on_disconnected_from(SSID)=
+:PROPERTIES:
+:CUSTOM_ID: on_connected_to
+:END:
+Connected to / disconnected from a *specific* network. Quote the SSID:
+=on_connected_to("Home WiFi")=.
+
+*** =on_signal_change= / =on_signal_below(N)=
+:PROPERTIES:
+:CUSTOM_ID: on_signal_change
+:END:
+The connected signal strength changed. =on_signal_below(N)= is *edge-triggered*:
+it fires once as the signal drops through =N= percent and re-arms after it
+recovers above =N=.
+
+*** =on_scan_complete=
+:PROPERTIES:
+:CUSTOM_ID: on_scan_complete
+:END:
+A scan finished. Carries =count= (networks in range).
+
+*** =on_network_available(SSID)= / =on_network_lost(SSID)=
+:PROPERTIES:
+:CUSTOM_ID: on_network_available
+:END:
+An SSID came into / left range (diffed across scans). The generic forms fire for
+every network with =ssid= in the payload; the parameterized forms bind a specific
+network, e.g. =on_network_available("Office")=.
+
+*** =on_connectivity_change= / =on_captive_portal=
+:PROPERTIES:
+:CUSTOM_ID: on_connectivity_change
+:END:
+Internet connectivity changed (=none=/=portal=/=limited=/=full=).
+=on_captive_portal= fires when a captive portal is detected (connectivity =portal=).
+
+*** =on_radio_change=
+:PROPERTIES:
+:CUSTOM_ID: on_radio_change
+:END:
+The WiFi radio was enabled or disabled. Carries =enabled=.
+
+*Event data:* =a{sv}= (connection events)
+
+| Key            | Type | Description                              |
+|----------------+------+------------------------------------------|
+| =connected=    | =s=  | ="true"= when associated                 |
+| =ssid=         | =s=  | Current network SSID                     |
+| =bssid=        | =s=  | Access point MAC address                 |
+| =signal=       | =i=  | Signal strength 0--100                   |
+| =frequency=    | =i=  | Channel frequency (MHz)                  |
+| =security=     | =s=  | =open=/=wep=/=wpa=/=wpa2=/=wpa3=/=enterprise=/=owe= |
+| =connectivity= | =s=  | =none=/=portal=/=limited=/=full=         |
+
+Scan events carry =count= / =ssid= / =signal=; =on_network_change= adds
+=previous_ssid=; =on_signal_below= adds =threshold=. Booleans are the strings
+="true"=/="false"= for clean =where= comparisons.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** =scan=
+:PROPERTIES:
+:CUSTOM_ID: scan
+:END:
+Request a WiFi scan. Results arrive asynchronously (bind =on_scan_complete=).
+
+*** =connect=
+:PROPERTIES:
+:CUSTOM_ID: connect
+:END:
+Connect to a network. Params: =ssid= (required), =password= (optional; omit for
+open networks). Creates and activates a NetworkManager connection.
+
+*** =disconnect=
+:PROPERTIES:
+:CUSTOM_ID: disconnect
+:END:
+Disconnect the WiFi device.
+
+*** =set_radio= / =enable= / =disable=
+:PROPERTIES:
+:CUSTOM_ID: set_radio
+:END:
+Turn the WiFi radio on or off. =set_radio= takes a =state= (=on=/=off=/=true=/=false=);
+=enable= / =disable= are shorthands.
+
+*** =get_status=
+:PROPERTIES:
+:CUSTOM_ID: get_status
+:END:
+Current snapshot. *Result:* =connected=, =ssid=, =bssid=, =signal=,
+=frequency=, =security=, =connectivity=, =radio_enabled=, =interface=.
+
+*** =list_networks=
+:PROPERTIES:
+:CUSTOM_ID: list_networks
+:END:
+Networks in range. *Result:* =count=, =ssids= (newline-joined), =strongest=,
+=strongest_signal=. Run =scan= (or set a scan interval) first for fresh results.
+
+*** =check_connectivity=
+:PROPERTIES:
+:CUSTOM_ID: check_connectivity
+:END:
+Force a connectivity re-check. *Result:* =connectivity=.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+NetworkManager must be running on the system bus. SSIDs with =,= or =)= cannot be
+matched by the parameterized event forms --- use
+=on_connected where event->ssid == "..."= instead. While connected,
+NetworkManager prunes its access-point list; set a =scan_interval= (or call
+=scan=) to keep =on_network_available= / =list_networks= populated.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod wifi = wifi->new("", 30);
+
+wifi->on_connected
+  => log->write_info("joined {event->ssid} ({event->signal}%, {event->security})");
+wifi->on_disconnected => log->write_warning("WiFi disconnected");
+
+# React to a specific network (quote the SSID).
+wifi->on_connected_to("HomeWiFi") => power->change_power_profile("balanced");
+
+# Arrive somewhere a known network comes into range.
+wifi->on_network_available("Office") => log->write_info("at the office");
+
+# Warn on weak signal (edge-triggered).
+wifi->on_signal_below(30) => log->write_warning("weak wifi: {event->signal}%");
+
+# Detect a captive portal.
+wifi->on_captive_portal => log->write_warning("captive portal — sign in");
+#+end_example
+
+See =data/examples/wifi-automation.yaml= for a complete configuration.

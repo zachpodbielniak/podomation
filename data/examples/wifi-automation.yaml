@@ -1,0 +1,77 @@
+# wifi-automation.yaml - React to WiFi: connections, surroundings, signal, portals
+#
+# Uses the `wifi` module (NetworkManager) to observe what you're connected to,
+# what networks are around you, signal strength, and internet connectivity --
+# and to drive automations off those changes.
+#
+#   ./build/debug/podomation --config=data/examples/wifi-automation.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # Auto-detect the WiFi device; scan every 30s so "what's around us" stays
+  # fresh even while connected. wifi->new("wlan0", 30) pins an interface.
+  pod wifi = wifi->new("", 30);
+
+  # --- What we're connected to -------------------------------------------
+  wifi->on_connected
+    => log->write_info("joined {event->ssid} ({event->signal}%, {event->security})");
+  wifi->on_disconnected
+    => log->write_warning("WiFi disconnected");
+  wifi->on_network_change
+    => log->write_info("network: {event->previous_ssid} -> {event->ssid}");
+
+  # React to a specific network by name (quote the SSID).
+  wifi->on_connected_to("podbielniak")
+    => log->write_info("on the home network");
+
+  # --- Signal strength ----------------------------------------------------
+  wifi->on_signal_change
+    => log->write_debug("signal {event->ssid}: {event->signal}%");
+  # Edge-triggered: fires once as signal drops through 30%.
+  wifi->on_signal_below(30)
+    => log->write_warning("weak WiFi signal: {event->signal}%");
+
+  # --- What's around us (scan results) -----------------------------------
+  wifi->on_scan_complete
+    => log->write_info("scan done: {event->count} networks in range");
+  wifi->on_network_available
+    => log->write_info("network appeared: {event->ssid} ({event->signal}%)");
+  wifi->on_network_lost
+    => log->write_info("network gone: {event->ssid}");
+
+  # Fire when a specific network comes into range (e.g. arriving somewhere).
+  wifi->on_network_available("Office")
+    => log->write_info("arrived at the office");
+
+  # --- Internet connectivity / captive portals ---------------------------
+  wifi->on_connectivity_change
+    => log->write_info("connectivity: {event->previous} -> {event->connectivity}");
+  wifi->on_captive_portal
+    => log->write_warning("captive portal detected on {event->ssid} — sign in");
+
+  # --- Radio ---------------------------------------------------------------
+  wifi->on_radio_change
+    => log->write_info("WiFi radio enabled={event->enabled}");
+
+  # Control handlers are available too (require network permissions), e.g.:
+  #   wifi->scan();
+  #   wifi->connect("HomeWiFi", "secret-passphrase");
+  #   wifi->disconnect();
+  #   wifi->set_radio("off");
+  #   res s := timer_tick->on_tick => wifi->get_status();
+  #   res n := timer_tick->on_tick => wifi->list_networks();
+
+modules:
+  wifi:
+    enabled: true
+  log:
+    enabled: true
