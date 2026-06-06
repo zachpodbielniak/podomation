@@ -187,6 +187,108 @@ pod_power_read_sysfs(PodPowerModule *self,
     return TRUE;
 }
 
+const gchar *
+pod_power_classify_source(PodPowerModule *self,
+                          gboolean        on_battery,
+                          gint           *watts)
+{
+    GDir        *dir;
+    const gchar *name;
+    const gchar *result    = POWER_SOURCE_UNKNOWN;
+    gboolean     mains_on  = FALSE;
+    gint         w         = 0;
+
+    (void)self;
+
+    if (watts != NULL)
+        *watts = 0;
+
+    /* On battery there is no external source to classify. */
+    if (on_battery)
+        return POWER_SOURCE_BATTERY;
+
+    dir = g_dir_open(POWER_SYSFS_BASE, 0, NULL);
+    if (dir == NULL)
+        return POWER_SOURCE_UNKNOWN;
+
+    while ((name = g_dir_read_name(dir)) != NULL)
+    {
+        gchar *devdir;
+        gchar *type;
+
+        devdir = g_build_filename(POWER_SYSFS_BASE, name, NULL);
+        type   = power_read_attr(devdir, "type");
+
+        if (type == NULL)
+        {
+            g_free(devdir);
+            continue;
+        }
+
+        if (g_ascii_strcasecmp(type, "USB") == 0)
+        {
+            gchar *online = power_read_attr(devdir, "online");
+
+            /* A UCSI / USB-C source PSY only goes online while it is
+             * actually delivering power to the system. */
+            if (online != NULL && g_strcmp0(online, "1") == 0)
+            {
+                gchar *usb_type = power_read_attr(devdir, "usb_type");
+                gchar *vn       = power_read_attr(devdir, "voltage_now");
+                gchar *cn       = power_read_attr(devdir, "current_now");
+
+                if (vn != NULL && cn != NULL)
+                {
+                    /* voltage_now is in microvolts, current_now in
+                     * microamps; W = (uV * uA) / 1e12. */
+                    gint64 v = g_ascii_strtoll(vn, NULL, 10);
+                    gint64 c = g_ascii_strtoll(cn, NULL, 10);
+
+                    if (v > 0 && c > 0)
+                        w = (gint)((v * c) / G_GINT64_CONSTANT(1000000000000));
+                }
+
+                result = (usb_type != NULL && strstr(usb_type, "PD") != NULL)
+                             ? POWER_SOURCE_USB_PD
+                             : POWER_SOURCE_USB;
+
+                g_free(usb_type);
+                g_free(vn);
+                g_free(cn);
+                g_free(online);
+                g_free(type);
+                g_free(devdir);
+                break;   /* first online USB-C source wins */
+            }
+            g_free(online);
+        }
+        else if (g_ascii_strcasecmp(type, "Mains") == 0)
+        {
+            gchar *online = power_read_attr(devdir, "online");
+            if (online != NULL && g_strcmp0(online, "1") == 0)
+                mains_on = TRUE;
+            g_free(online);
+        }
+
+        g_free(type);
+        g_free(devdir);
+    }
+
+    g_dir_close(dir);
+
+    /* No USB-C PD source delivering; a dedicated AC adapter ("Mains") that
+     * is online means a real wall adapter. (On many laptops the firmware
+     * also reports Mains online for USB-C PD, which is why the USB-C scan
+     * above takes precedence.) */
+    if (g_strcmp0(result, POWER_SOURCE_UNKNOWN) == 0 && mains_on)
+        result = POWER_SOURCE_MAINS;
+
+    if (watts != NULL)
+        *watts = w;
+
+    return result;
+}
+
 /* ------------------------------------------------------------------ */
 /* power-profiles-daemon helpers                                      */
 /* ------------------------------------------------------------------ */
@@ -362,6 +464,8 @@ pod_power_build_status(PodPowerModule *self)
                                       ? self->last_pstate
                                       : POWER_STATE_UNKNOWN;
     gboolean        ups_present = self->ups_present;
+    const gchar    *source;
+    gint            watts       = 0;
     gchar          *profile;
     gchar          *fresh_state = NULL;
 
@@ -383,6 +487,7 @@ pod_power_build_status(PodPowerModule *self)
         }
     }
 
+    source  = pod_power_classify_source(self, on_battery, &watts);
     profile = self->profile != NULL ? g_strdup(self->profile)
                                     : pod_power_ppd_get_profile(self);
 
@@ -399,6 +504,9 @@ pod_power_build_status(PodPowerModule *self)
                           g_variant_new_string(profile != NULL ? profile : ""));
     g_variant_builder_add(&b, "{sv}", "ups_present",
                           g_variant_new_string(ups_present ? "true" : "false"));
+    g_variant_builder_add(&b, "{sv}", "power_source",
+                          g_variant_new_string(source));
+    g_variant_builder_add(&b, "{sv}", "watts", g_variant_new_int32(watts));
 
     g_free(profile);
     g_free(fresh_state);
@@ -495,9 +603,14 @@ pod_power_module_get_help(PodModule *module)
         "  on_ups_battery     UPS switched to its own battery (utility lost)\n"
         "  on_ups_online      UPS utility power restored\n"
         "  on_ups_low         UPS battery low\n"
+        "  on_power_source_changed    External power source type changed\n"
+        "    Data: power_source, previous_source, watts (int), on_battery\n"
         "  on_profile_changed         Active power profile changed\n"
         "  on_profile_changed(NAME)   Active profile changed to NAME\n"
         "    Data: profile (string), previous (string)\n"
+        "\n"
+        "  Every event also carries: power_source (battery|mains|usb_pd|usb|\n"
+        "  unknown) and watts (observed USB-C PD input wattage, else 0).\n"
         "\n"
         "HANDLERS\n"
         "  change_power_profile   Set the active power profile (validated)\n"
@@ -510,7 +623,8 @@ pod_power_module_get_help(PodModule *module)
         "  get_power_profile      Return the active profile\n"
         "    Returns: profile (string), degraded (string)\n"
         "  get_status             Return a current power snapshot\n"
-        "    Returns: percent, state, on_battery, on_ac, profile, ups_present\n"
+        "    Returns: percent, state, on_battery, on_ac, power_source,\n"
+        "             watts, profile, ups_present\n"
         "  get_battery            Alias of get_status\n"
         "\n"
         "EXAMPLES\n"
@@ -533,6 +647,10 @@ pod_power_module_get_help(PodModule *module)
         "    compare cleanly in where-guards (event->on_battery == \"true\").\n"
         "  - In on_profile_changed(NAME), quote NAME when it contains a hyphen,\n"
         "    e.g. power->on_profile_changed(\"power-saver\").\n"
+        "  - power_source distinguishes USB-C Power Delivery (usb_pd) from a\n"
+        "    dedicated AC adapter (mains). It CANNOT tell a USB-C power bank\n"
+        "    from a USB-C wall charger -- both report usb_pd. watts is the\n"
+        "    negotiated PD input (e.g. 100 for 20V/5A), a rough hint only.\n"
         "  - Power-profile changes require power-profiles-daemon; UPS events\n"
         "    require a UPS recognised by UPower.\n";
 }
@@ -697,6 +815,7 @@ pod_power_module_finalize(GObject *object)
     PodPowerModule *self = POD_POWER_MODULE(object);
 
     g_clear_pointer(&self->last_pstate, g_free);
+    g_clear_pointer(&self->power_source, g_free);
     g_clear_pointer(&self->profile, g_free);
 
     G_OBJECT_CLASS(pod_power_module_parent_class)->finalize(object);
@@ -794,6 +913,9 @@ pod_power_module_init(PodPowerModule *self)
     self->ups_present    = FALSE;
     self->ups_on_battery = FALSE;
     self->ups_low        = FALSE;
+
+    self->power_source = NULL;
+    self->watts        = 0;
 
     self->profile = NULL;
 }

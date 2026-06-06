@@ -27,6 +27,18 @@
 #define POWER_STATE_FULL        "full"
 #define POWER_STATE_EMPTY       "empty"
 
+/*
+ * External power source classification. Note the OS cannot tell a USB-C
+ * power bank from a USB-C wall charger -- both present as a USB-C PD source
+ * (usb_pd). It can only distinguish USB-C PD from a dedicated AC adapter
+ * (mains) and from running on the battery (battery).
+ */
+#define POWER_SOURCE_UNKNOWN "unknown"
+#define POWER_SOURCE_BATTERY "battery"
+#define POWER_SOURCE_MAINS   "mains"
+#define POWER_SOURCE_USB_PD  "usb_pd"
+#define POWER_SOURCE_USB     "usb"
+
 struct _PodPowerModule
 {
     PodModule parent_instance;
@@ -67,6 +79,10 @@ struct _PodPowerModule
     gboolean  ups_on_battery;       /* UPS running on its own battery */
     gboolean  ups_low;
 
+    /* External power source (POWER_SOURCE_*) and its wattage */
+    gchar    *power_source;         /* current source, or NULL */
+    gint      watts;                /* observed input watts (USB-C PD), or 0 */
+
     /* Power profile */
     gchar    *profile;              /* current active profile, or NULL */
 };
@@ -80,6 +96,17 @@ gboolean  pod_power_read_sysfs   (PodPowerModule *self,
                                   gchar         **pstate,
                                   gboolean       *ups_present,
                                   gboolean       *ups_on_battery);
+
+/*
+ * Classify the external power source by scanning /sys/class/power_supply.
+ * Returns a static POWER_SOURCE_* string and, for USB-C PD, the observed
+ * input wattage via @watts (0 when unknown). When @on_battery is TRUE the
+ * source is POWER_SOURCE_BATTERY. Note: a USB-C power bank cannot be told
+ * apart from a USB-C wall charger -- both classify as POWER_SOURCE_USB_PD.
+ */
+const gchar *pod_power_classify_source (PodPowerModule *self,
+                                        gboolean        on_battery,
+                                        gint           *watts);
 
 /*
  * Lazily create (and cache) the power-profiles-daemon proxy, trying the

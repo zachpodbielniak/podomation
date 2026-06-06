@@ -251,12 +251,14 @@ pod_power_module_get_handler_return_fields(PodEventHandler *self,
         { "degraded", "string", "Performance-degraded reason, or empty" }
     };
     static const PodHandlerReturnInfo status_fields[] = {
-        { "percent",     "integer", "Battery charge percentage" },
-        { "state",       "string",  "charging|discharging|full|empty|unknown" },
-        { "on_battery",  "string",  "\"true\" when running on battery" },
-        { "on_ac",       "string",  "\"true\" when on AC/line power" },
-        { "profile",     "string",  "Active power profile, if known" },
-        { "ups_present", "string",  "\"true\" when a UPS is attached" }
+        { "percent",      "integer", "Battery charge percentage" },
+        { "state",        "string",  "charging|discharging|full|empty|unknown" },
+        { "on_battery",   "string",  "\"true\" when running on battery" },
+        { "on_ac",        "string",  "\"true\" when on AC/line power" },
+        { "power_source", "string",  "battery|mains|usb_pd|usb|unknown" },
+        { "watts",        "integer", "Observed input watts (USB-C PD), or 0" },
+        { "profile",      "string",  "Active power profile, if known" },
+        { "ups_present",  "string",  "\"true\" when a UPS is attached" }
     };
 
     (void)self;

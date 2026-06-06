@@ -23,9 +23,19 @@ pods: |
 
   # --- AC / battery power status changes ---------------------------------
   power->on_ac
-    => log->write_info("AC power connected — now on mains ({event->percent}% battery)");
+    => log->write_info("external power connected ({event->percent}% battery)");
   power->on_battery
-    => log->write_warning("AC power lost — now on battery ({event->percent}% remaining)");
+    => log->write_warning("external power lost — now on battery ({event->percent}% remaining)");
+
+  # --- How external power is delivered -----------------------------------
+  # USB-C Power Delivery vs a dedicated AC adapter (with negotiated watts).
+  # Note: a USB-C power bank and a USB-C wall charger both report usb_pd.
+  power->on_ac where event->power_source == "usb_pd"
+    => log->write_info("powered via USB-C PD ({event->watts}W)");
+  power->on_ac where event->power_source == "mains"
+    => log->write_info("powered via AC wall adapter");
+  power->on_power_source_changed
+    => log->write_info("power source: {event->previous_source} -> {event->power_source} ({event->watts}W)");
 
   # --- Battery charge state ----------------------------------------------
   power->on_charging     => log->write_info("battery charging ({event->percent}%)");

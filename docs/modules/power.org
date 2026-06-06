@@ -86,6 +86,28 @@ The battery crossed the low or critical threshold. With UPower these follow its
 A UPS recognised by UPower switched to its own battery (utility power lost),
 returned to utility power, or reported a low battery.
 
+*** =on_power_source_changed=
+:PROPERTIES:
+:CUSTOM_ID: on_power_source_changed
+:END:
+The external power *source type* changed --- for example battery → =usb_pd=, or a
+USB-C pack swapped for a wall adapter without going through the battery. Carries
+=power_source=, =previous_source=, and =watts=.
+
+The module classifies the source by scanning =/sys/class/power_supply=:
+
+- =usb_pd= --- powered over USB-C Power Delivery (a UCSI source port is online
+  with =[PD]= in its =usb_type=). =watts= is the negotiated input (=voltage_now ×
+  current_now=, e.g. 100 for 20V/5A).
+- =mains= --- a dedicated AC adapter is online and no USB-C PD port is delivering.
+- =battery= --- running on the battery.
+
+*Important:* the OS *cannot* distinguish a USB-C power bank from a USB-C wall
+charger --- both present as a USB-C PD source and report =usb_pd=. =watts= is only
+a weak hint (power banks can negotiate high wattage too). On many laptops the
+firmware also reports the =Mains= adapter as online for USB-C PD, so the USB-C
+scan takes precedence over =mains=.
+
 *** =on_profile_changed= / =on_profile_changed(NAME)=
 :PROPERTIES:
 :CUSTOM_ID: on_profile_changed
@@ -96,17 +118,20 @@ hyphen: =on_profile_changed("power-saver")=.
 
 *Event data:* =a{sv}=
 
-| Key           | Type | Description                                  |
-|---------------+------+----------------------------------------------|
-| =percent=     | =i=  | Battery charge percentage (0--100)           |
-| =state=       | =s=  | =charging=/=discharging=/=full=/=empty=/=unknown= |
-| =on_battery=  | =s=  | ="true"= when running on battery             |
-| =on_ac=       | =s=  | ="true"= when on AC/line power               |
-| =profile=     | =s=  | Active power profile, if known               |
-| =ups_present= | =s=  | ="true"= when a UPS is attached              |
-| =threshold=   | =i=  | Crossed threshold (=on_battery_left= only)   |
+| Key            | Type | Description                                  |
+|----------------+------+----------------------------------------------|
+| =percent=      | =i=  | Battery charge percentage (0--100)           |
+| =state=        | =s=  | =charging=/=discharging=/=full=/=empty=/=unknown= |
+| =on_battery=   | =s=  | ="true"= when running on battery             |
+| =on_ac=        | =s=  | ="true"= when on AC/line power               |
+| =power_source= | =s=  | =battery=/=mains=/=usb_pd=/=usb=/=unknown=    |
+| =watts=        | =i=  | Observed input watts (USB-C PD), or =0=      |
+| =profile=      | =s=  | Active power profile, if known               |
+| =ups_present=  | =s=  | ="true"= when a UPS is attached              |
+| =threshold=    | =i=  | Crossed threshold (=on_battery_left= only)   |
 
-The =on_profile_changed= event instead carries =profile= and =previous=.
+The =on_profile_changed= event instead carries =profile= and =previous=, and
+=on_power_source_changed= carries =power_source=, =previous_source=, and =watts=.
 Booleans are the strings ="true"=/="false"= so they compare cleanly in
 =where= guards (=event->on_battery == "true"=).
 
@@ -143,7 +168,7 @@ Return the active profile. *Result:* =a{sv}= --- =profile= (=s=),
 :CUSTOM_ID: get_status
 :END:
 Return a current snapshot. *Result:* =a{sv}= --- =percent=, =state=,
-=on_battery=, =on_ac=, =profile=, =ups_present=.
+=on_battery=, =on_ac=, =power_source=, =watts=, =profile=, =ups_present=.
 
 --------------
 
@@ -177,6 +202,12 @@ power->on_battery_left(20)
 # Threshold via a where-guard on the level event.
 power->on_battery_level where event->percent <= "5"
   => log->write_error("battery critical: {event->percent}%");
+
+# Distinguish USB-C Power Delivery from a dedicated AC adapter.
+power->on_ac where event->power_source == "usb_pd"
+  => log->write_info("on USB-C PD ({event->watts}W)");
+power->on_power_source_changed
+  => log->write_info("power source: {event->previous_source} -> {event->power_source}");
 
 # UPS lost utility power.
 power->on_ups_battery => log->write_warning("running on UPS battery");

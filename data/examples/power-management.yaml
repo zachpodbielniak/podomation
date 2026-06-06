@@ -22,9 +22,16 @@ pods: |
   power->on_battery => power->change_power_profile("power-saver");
   power->on_ac      => power->change_power_profile("balanced");
 
-  # Log the transitions.
-  power->on_battery => log->write_info("on battery ({power_status->percent}% left)");
-  power->on_ac      => log->write_info("on AC power");
+  # Log the transitions. The event carries percent/power_source/watts.
+  power->on_battery => log->write_info("on battery ({event->percent}% left)");
+
+  # Distinguish how external power is delivered. The OS cannot tell a USB-C
+  # power bank from a USB-C wall charger (both report usb_pd), but it can tell
+  # USB-C Power Delivery from a dedicated AC adapter.
+  power->on_ac where event->power_source == "usb_pd"
+    => log->write_info("on USB-C Power Delivery ({event->watts}W)");
+  power->on_ac where event->power_source == "mains"
+    => log->write_info("on AC wall adapter");
 
   # Edge-triggered battery threshold: fires once as the battery drops to 20%.
   power->on_battery_left(20)
@@ -37,8 +44,9 @@ pods: |
   power->on_battery_level where event->percent <= "5"
     => log->write_error("battery critical: {event->percent}%");
 
-  # Capture a snapshot on every level change for downstream use.
-  res power_status := power->on_battery_level => power->get_status();
+  # Power source changes (e.g. swapping a USB-C pack for a wall adapter).
+  power->on_power_source_changed
+    => log->write_info("power source: {event->previous_source} -> {event->power_source} ({event->watts}W)");
 
   # UPS handling: utility power lost / restored / UPS battery low.
   power->on_ups_battery => log->write_warning("UPS on battery — utility power lost");

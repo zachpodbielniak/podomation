@@ -67,7 +67,7 @@ Each module implements one or more roles:
 | [[file:modules/ai_chat.org][AI Chat]]               | =ai_chat=        | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
 | [[file:modules/ai_claude_code.org][AI Claude Code]] | =ai_claude_code= | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
 | [[file:modules/ai_opencode.org][AI OpenCode]]       | =ai_opencode=    | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
-| [[file:modules/power.org][Power]]                   | =power=          | =on_ac=, =on_battery=, =on_battery_left(N)=, =on_charging=, =on_ups_battery=, =on_profile_changed= | =change_power_profile=, =set_performance=, =set_balanced=, =set_power_saver=, =get_status=               |
+| [[file:modules/power.org][Power]]                   | =power=          | =on_ac=, =on_battery=, =on_battery_left(N)=, =on_ups_battery=, =on_power_source_changed=, =on_profile_changed= | =change_power_profile=, =set_performance=, =set_balanced=, =set_power_saver=, =get_status=               |
 
 --------------
 

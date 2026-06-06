@@ -100,6 +100,28 @@ power_new_with_log(EventLog *log, gulong *handler_id)
     return m;
 }
 
+/* Captures the payload of the first matching event. */
+typedef struct
+{
+    const gchar *want;
+    GVariant    *data;
+} EventCapture;
+
+static void
+on_event_capture(PodEventSource *source,
+                 const gchar    *event_name,
+                 GVariant       *event_data,
+                 gpointer        user_data)
+{
+    EventCapture *c = user_data;
+
+    (void)source;
+
+    if (c->data == NULL && event_data != NULL &&
+        g_strcmp0(event_name, c->want) == 0)
+        c->data = g_variant_ref(event_data);
+}
+
 static void
 power_free_with_log(PodPowerModule *m, EventLog *log, gulong handler_id)
 {
@@ -190,8 +212,9 @@ test_power_module_supported_events(void)
     g_assert_true(strv_contains(events, "on_ups_battery"));
     g_assert_true(strv_contains(events, "on_ups_online"));
     g_assert_true(strv_contains(events, "on_ups_low"));
+    g_assert_true(strv_contains(events, "on_power_source_changed"));
     g_assert_true(strv_contains(events, "on_profile_changed"));
-    g_assert_cmpuint(strv_count(events), ==, 13);
+    g_assert_cmpuint(strv_count(events), ==, 14);
 
     g_object_unref(m);
 }
@@ -223,6 +246,13 @@ test_power_module_event_data_fields(void)
         POD_EVENT_SOURCE(m), "on_profile_changed", &n);
     g_assert_nonnull(fields);
     g_assert_cmpuint(n, ==, 2);
+
+    /* on_power_source_changed advertises its own field set. */
+    n = 0;
+    fields = pod_event_source_get_event_data_fields(
+        POD_EVENT_SOURCE(m), "on_power_source_changed", &n);
+    g_assert_nonnull(fields);
+    g_assert_cmpuint(n, ==, 5);
 
     g_object_unref(m);
 }
@@ -934,9 +964,104 @@ test_power_module_build_status_keys(void)
     v = g_variant_lookup_value(status, "profile", NULL);
     g_assert_nonnull(v);
     g_variant_unref(v);
+    v = g_variant_lookup_value(status, "power_source", NULL);
+    g_assert_nonnull(v);
+    g_variant_unref(v);
+    v = g_variant_lookup_value(status, "watts", NULL);
+    g_assert_nonnull(v);
+    g_variant_unref(v);
 
     g_variant_unref(status);
     g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Power source classification (USB-C PD vs mains vs battery)         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_power_module_classify_source(void)
+{
+    PodPowerModule *m = g_object_new(POD_TYPE_POWER_MODULE, NULL);
+    const gchar *src;
+    gint watts = 999;
+
+    /* On battery the source is always "battery" with no input wattage. */
+    src = pod_power_classify_source(m, TRUE, &watts);
+    g_assert_cmpstr(src, ==, POWER_SOURCE_BATTERY);
+    g_assert_cmpint(watts, ==, 0);
+
+    /* On external power it returns one of the known external classes
+     * (depends on the host: usb_pd / usb / mains / unknown). */
+    watts = -1;
+    src = pod_power_classify_source(m, FALSE, &watts);
+    g_assert_nonnull(src);
+    g_assert_cmpstr(src, !=, POWER_SOURCE_BATTERY);
+    g_assert_true(watts >= 0);
+
+    g_object_unref(m);
+}
+
+static void
+test_power_module_source_in_payload(void)
+{
+    EventCapture cap = { "on_battery", NULL };
+    PodPowerModule *m = g_object_new(POD_TYPE_POWER_MODULE, NULL);
+    gulong id = g_signal_connect(m, "event-fired",
+                                 G_CALLBACK(on_event_capture), &cap);
+    const gchar *ps = NULL;
+    gint watts = -1;
+
+    /* Baseline on external power, then unplug -> on_battery fires. */
+    power_apply_state(m, 50, FALSE, POWER_STATE_CHARGING, -1,
+                      FALSE, FALSE, FALSE, FALSE);
+    power_apply_state(m, 50, TRUE, POWER_STATE_DISCHARGING, -1,
+                      FALSE, FALSE, FALSE, TRUE);
+
+    g_assert_nonnull(cap.data);
+    g_assert_true(g_variant_lookup(cap.data, "power_source", "&s", &ps));
+    g_assert_cmpstr(ps, ==, POWER_SOURCE_BATTERY);    /* now on battery */
+    g_assert_true(g_variant_lookup(cap.data, "watts", "i", &watts));
+    g_assert_cmpint(watts, ==, 0);
+
+    g_variant_unref(cap.data);
+    g_signal_handler_disconnect(m, id);
+    g_object_unref(m);
+}
+
+static void
+test_power_module_source_changed_event(void)
+{
+    EventLog log;
+    gulong   id;
+    PodPowerModule *m = power_new_with_log(&log, &id);
+
+    /* Baseline on external power (classify reads the host). */
+    power_apply_state(m, 50, FALSE, POWER_STATE_CHARGING, -1,
+                      FALSE, FALSE, FALSE, FALSE);
+    log_clear(&log);
+
+    /* battery<->external always changes the source class, so the dedicated
+     * source-changed event fires alongside on_battery / on_ac. */
+    power_apply_state(m, 50, TRUE, POWER_STATE_DISCHARGING, -1,
+                      FALSE, FALSE, FALSE, TRUE);
+    g_assert_cmpuint(log_count(&log, "on_battery"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_power_source_changed"), ==, 1);
+
+    /* Staying on battery (no source-type change) does not re-fire it. */
+    log_clear(&log);
+    power_apply_state(m, 45, TRUE, POWER_STATE_DISCHARGING, -1,
+                      FALSE, FALSE, FALSE, TRUE);
+    g_assert_cmpuint(log_count(&log, "on_power_source_changed"), ==, 0);
+
+    /* Back to external power changes it again. */
+    log_clear(&log);
+    power_apply_state(m, 60, FALSE, POWER_STATE_CHARGING, -1,
+                      FALSE, FALSE, FALSE, TRUE);
+    g_assert_cmpuint(log_count(&log, "on_ac"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_power_source_changed"), ==, 1);
+
+    power_free_with_log(m, &log, id);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1102,6 +1227,12 @@ main(int argc, char *argv[])
                     test_power_module_get_power_profile);
     g_test_add_func("/power-module/build-status-keys",
                     test_power_module_build_status_keys);
+    g_test_add_func("/power-module/classify-source",
+                    test_power_module_classify_source);
+    g_test_add_func("/power-module/source-in-payload",
+                    test_power_module_source_in_payload);
+    g_test_add_func("/power-module/source-changed-event",
+                    test_power_module_source_changed_event);
     g_test_add_func("/power-module/read-sysfs-sane",
                     test_power_module_read_sysfs_sane);
 

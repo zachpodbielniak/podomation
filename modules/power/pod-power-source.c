@@ -27,6 +27,7 @@ static const gchar *const supported_events[] = {
     "on_ups_battery",
     "on_ups_online",
     "on_ups_low",
+    "on_power_source_changed",
     "on_profile_changed",
     NULL
 };
@@ -62,6 +63,12 @@ power_event_data(PodPowerModule *self,
     g_variant_builder_add(&b, "{sv}", "ups_present",
                           g_variant_new_string(self->ups_present ? "true"
                                                                  : "false"));
+    g_variant_builder_add(&b, "{sv}", "power_source",
+                          g_variant_new_string(self->power_source != NULL
+                                                   ? self->power_source
+                                                   : POWER_SOURCE_UNKNOWN));
+    g_variant_builder_add(&b, "{sv}", "watts",
+                          g_variant_new_int32(self->watts));
     if (threshold >= 0)
         g_variant_builder_add(&b, "{sv}", "threshold",
                               g_variant_new_int32(threshold));
@@ -170,14 +177,19 @@ power_apply_state(PodPowerModule *self,
                   gboolean        ups_low,
                   gboolean        emit)
 {
-    gint     old_percent        = self->last_percent;
-    gboolean old_on_battery     = self->on_battery;
-    gchar   *old_pstate         = g_strdup(self->last_pstate != NULL
-                                               ? self->last_pstate
-                                               : POWER_STATE_UNKNOWN);
-    gboolean old_ups_on_battery = self->ups_on_battery;
-    gboolean old_ups_low        = self->ups_low;
-    gboolean had_state          = self->have_state;
+    gint         old_percent        = self->last_percent;
+    gboolean     old_on_battery     = self->on_battery;
+    gchar       *old_pstate         = g_strdup(self->last_pstate != NULL
+                                                   ? self->last_pstate
+                                                   : POWER_STATE_UNKNOWN);
+    gboolean     old_ups_on_battery = self->ups_on_battery;
+    gboolean     old_ups_low        = self->ups_low;
+    gchar       *old_source         = g_strdup(self->power_source != NULL
+                                                   ? self->power_source
+                                                   : POWER_SOURCE_UNKNOWN);
+    gboolean     had_state          = self->have_state;
+    gint         watts              = 0;
+    const gchar *source;
 
     /* Commit new state first so event payloads reflect current values. */
     self->on_battery = on_battery;
@@ -187,11 +199,18 @@ power_apply_state(PodPowerModule *self,
     self->ups_present    = ups_present;
     self->ups_on_battery = ups_on_battery;
     self->ups_low        = ups_low;
+
+    source = pod_power_classify_source(self, on_battery, &watts);
+    g_free(self->power_source);
+    self->power_source = g_strdup(source);
+    self->watts        = watts;
+
     self->have_state     = TRUE;
 
     if (!emit || !had_state)
     {
         g_free(old_pstate);
+        g_free(old_source);
         return;
     }
 
@@ -258,7 +277,31 @@ power_apply_state(PodPowerModule *self,
         }
     }
 
+    /* External power source type changed (e.g. battery -> usb_pd, or a
+     * USB-C pack swapped for a wall adapter without going through battery). */
+    if (g_strcmp0(self->power_source, old_source) != 0)
+    {
+        GVariantBuilder sb;
+        GVariant       *d;
+
+        g_variant_builder_init(&sb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&sb, "{sv}", "power_source",
+                              g_variant_new_string(self->power_source));
+        g_variant_builder_add(&sb, "{sv}", "previous_source",
+                              g_variant_new_string(old_source));
+        g_variant_builder_add(&sb, "{sv}", "watts",
+                              g_variant_new_int32(self->watts));
+        g_variant_builder_add(&sb, "{sv}", "on_battery",
+                              g_variant_new_string(on_battery ? "true" : "false"));
+        g_variant_builder_add(&sb, "{sv}", "on_ac",
+                              g_variant_new_string(on_battery ? "false" : "true"));
+        d = g_variant_ref_sink(g_variant_builder_end(&sb));
+        g_signal_emit_by_name(self, "event-fired", "on_power_source_changed", d);
+        g_variant_unref(d);
+    }
+
     g_free(old_pstate);
+    g_free(old_source);
 }
 
 /* ------------------------------------------------------------------ */
@@ -680,17 +723,26 @@ pod_power_module_get_event_data_fields(PodEventSource *source,
                                        guint          *n_fields)
 {
     static const PodEventDataFieldInfo battery_fields[] = {
-        { "percent",     "integer", "Battery charge percentage (0-100)" },
-        { "state",       "string",  "charging|discharging|full|empty|unknown" },
-        { "on_battery",  "string",  "\"true\" when running on battery" },
-        { "on_ac",       "string",  "\"true\" when on AC/line power" },
-        { "profile",     "string",  "Active power profile, if known" },
-        { "ups_present", "string",  "\"true\" when a UPS is attached" },
-        { "threshold",   "integer", "Crossed threshold (on_battery_left only)" }
+        { "percent",      "integer", "Battery charge percentage (0-100)" },
+        { "state",        "string",  "charging|discharging|full|empty|unknown" },
+        { "on_battery",   "string",  "\"true\" when running on battery" },
+        { "on_ac",        "string",  "\"true\" when on AC/line power" },
+        { "power_source", "string",  "battery|mains|usb_pd|usb|unknown" },
+        { "watts",        "integer", "Observed input watts (USB-C PD), or 0" },
+        { "profile",      "string",  "Active power profile, if known" },
+        { "ups_present",  "string",  "\"true\" when a UPS is attached" },
+        { "threshold",    "integer", "Crossed threshold (on_battery_left only)" }
     };
     static const PodEventDataFieldInfo profile_fields[] = {
         { "profile",  "string", "The newly active power profile" },
         { "previous", "string", "The previously active power profile" }
+    };
+    static const PodEventDataFieldInfo source_fields[] = {
+        { "power_source",    "string",  "battery|mains|usb_pd|usb|unknown" },
+        { "previous_source", "string",  "The previous power source" },
+        { "watts",           "integer", "Observed input watts (USB-C PD), or 0" },
+        { "on_battery",      "string",  "\"true\" when running on battery" },
+        { "on_ac",           "string",  "\"true\" when on external power" }
     };
 
     (void)source;
@@ -699,6 +751,11 @@ pod_power_module_get_event_data_fields(PodEventSource *source,
     {
         *n_fields = G_N_ELEMENTS(profile_fields);
         return profile_fields;
+    }
+    if (g_strcmp0(event_name, "on_power_source_changed") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(source_fields);
+        return source_fields;
     }
 
     *n_fields = G_N_ELEMENTS(battery_fields);
