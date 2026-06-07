@@ -1,0 +1,73 @@
+* astronomical --- Sun, Moon, Aurora & ISS
+:PROPERTIES:
+:CUSTOM_ID: astronomical--sun-moon-aurora-iss
+:END:
+*Role:* Source
+*DSL name:* =astronomical=
+
+Fires events for the sun (sunrise/sunset, solar noon, civil/astronomical
+twilight), the moon (daily phase, full/new), space weather (aurora via the NOAA
+planetary K-index), and the International Space Station (overhead passes). Solar
+and lunar positions are computed locally in C; aurora and ISS data come from free
+public APIs.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod sky = astronomical->new();
+#+end_example
+
+Location is set in the =modules.astronomical= config block (=latitude=,
+=longitude=, =timezone=, =check_interval_seconds=).
+
+--------------
+
+** Events
+:PROPERTIES:
+:CUSTOM_ID: events
+:END:
+| Event                  | Fires when                                  |
+|------------------------+---------------------------------------------|
+| =on_sunrise=           | the sun rises (=time=, =azimuth=)           |
+| =on_sunset=            | the sun sets (=time=, =azimuth=)            |
+| =on_solar_noon=        | the sun is highest (=time=, =elevation=)    |
+| =on_civil_dawn/dusk=   | civil twilight begins / ends                |
+| =on_astronomical_dawn/dusk= | astronomical twilight begins / ends    |
+| =on_moon_phase=        | daily lunar phase (=phase=, =illumination=, =age_days=) |
+| =on_full_moon=         | the moon is full (computed)                 |
+| =on_new_moon=          | the moon is new (computed)                  |
+| =on_aurora=            | planetary Kp index >= 5 (=kp=, =threshold=) |
+| =on_iss_pass=          | the ISS comes within ~1500 km (=latitude=, =longitude=, =distance_km=, =altitude_km=) |
+
+Solar/lunar events fire at most once per UTC day. Aurora and ISS are polled
+(~10 min and ~1 min) and are edge-triggered (fire when the condition becomes
+true, re-arm when it clears).
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+No build dependency for sun/moon (local math). Aurora needs outbound HTTPS to
+=services.swpc.noaa.gov=; ISS needs =api.wheretheiss.at=. Both degrade quietly if
+unreachable.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod sky = astronomical->new();
+sky->on_sunset   => display->set_night_light("true");
+sky->on_iss_pass => ntfy->publish("home", "ISS overhead now!");
+sky->on_aurora   => log->write_warning("aurora possible: Kp {event->kp}");
+#+end_example
+
+See =data/examples/astronomical.yaml= for a complete configuration.

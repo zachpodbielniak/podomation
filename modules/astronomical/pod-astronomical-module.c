@@ -21,8 +21,17 @@
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
+#include <libsoup/soup.h>
+#include <json-glib/json-glib.h>
 
 #include "pod-astronomical-module.h"
+
+/* Lunar + space-weather extensions */
+#define ASTRO_SYNODIC_MONTH   29.530588853
+#define ASTRO_KNOWN_NEW_MOON  2451550.1     /* JD of a known new moon */
+#define ASTRO_AURORA_URL \
+    "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"
+#define ASTRO_ISS_URL  "https://api.wheretheiss.at/v1/satellites/25544"
 
 /* --- Instance struct --- */
 
@@ -48,6 +57,15 @@ struct _PodAstronomicalModule
     gboolean   civil_dawn_fired;
     gboolean   astronomical_dusk_fired;
     gboolean   astronomical_dawn_fired;
+    gboolean   moon_fired;             /* on_moon_phase fired today */
+
+    /* Space-weather + lunar extensions */
+    SoupSession *session;              /* aurora + ISS HTTP */
+    guint        tick_count;
+    gdouble      aurora_threshold;     /* Kp threshold for on_aurora */
+    gboolean     aurora_active;        /* latched aurora state */
+    gdouble      iss_radius_km;        /* overhead radius */
+    gboolean     iss_overhead;         /* latched ISS-overhead state */
 };
 
 /* --- Properties --- */
@@ -74,6 +92,11 @@ static const gchar *source_events[] = {
     "on_civil_dusk",
     "on_astronomical_dawn",
     "on_astronomical_dusk",
+    "on_moon_phase",
+    "on_full_moon",
+    "on_new_moon",
+    "on_aurora",
+    "on_iss_pass",
     NULL
 };
 
@@ -353,6 +376,185 @@ emit_solar_noon_event(PodAstronomicalModule *self,
  * Timer callback — check all events each tick
  * ========================================================= */
 
+/* =========================================================
+ * Lunar phase + space weather (aurora, ISS) extensions
+ * ========================================================= */
+
+static gdouble
+astro_haversine_km(gdouble lat1, gdouble lon1, gdouble lat2, gdouble lon2)
+{
+    const gdouble R = 6371.0;
+    gdouble dphi = (lat2 - lat1) * G_PI / 180.0;
+    gdouble dlam = (lon2 - lon1) * G_PI / 180.0;
+    gdouble p1 = lat1 * G_PI / 180.0;
+    gdouble p2 = lat2 * G_PI / 180.0;
+    gdouble a = sin(dphi / 2) * sin(dphi / 2) +
+                cos(p1) * cos(p2) * sin(dlam / 2) * sin(dlam / 2);
+    return 2.0 * R * atan2(sqrt(a), sqrt(1.0 - a));
+}
+
+static const gchar *
+astro_moon_phase_name(gdouble frac)
+{
+    if (frac < 0.03 || frac > 0.97) return "New Moon";
+    if (frac < 0.22)                return "Waxing Crescent";
+    if (frac < 0.28)                return "First Quarter";
+    if (frac < 0.47)                return "Waxing Gibbous";
+    if (frac < 0.53)                return "Full Moon";
+    if (frac < 0.72)                return "Waning Gibbous";
+    if (frac < 0.78)                return "Last Quarter";
+    return "Waning Crescent";
+}
+
+/* Emit on_moon_phase (+ on_full_moon / on_new_moon) for a Julian day. */
+static void
+astro_emit_moon(PodAstronomicalModule *self, gdouble jd)
+{
+    gdouble         cycles = (jd - ASTRO_KNOWN_NEW_MOON) / ASTRO_SYNODIC_MONTH;
+    gdouble         frac   = cycles - floor(cycles);
+    gdouble         age    = frac * ASTRO_SYNODIC_MONTH;
+    gdouble         illum  = (1.0 - cos(2.0 * G_PI * frac)) / 2.0;
+    const gchar    *name   = astro_moon_phase_name(frac);
+    GVariantBuilder b;
+    GVariant       *data;
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "phase", g_variant_new_string(name));
+    g_variant_builder_add(&b, "{sv}", "illumination",
+                          g_variant_new_double(illum));
+    g_variant_builder_add(&b, "{sv}", "age_days", g_variant_new_double(age));
+    data = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    g_signal_emit_by_name(self, "event-fired", "on_moon_phase", data);
+    if (g_strcmp0(name, "Full Moon") == 0)
+        g_signal_emit_by_name(self, "event-fired", "on_full_moon", data);
+    else if (g_strcmp0(name, "New Moon") == 0)
+        g_signal_emit_by_name(self, "event-fired", "on_new_moon", data);
+    g_variant_unref(data);
+}
+
+static void
+astro_aurora_cb(GObject *src, GAsyncResult *res, gpointer user_data)
+{
+    PodAstronomicalModule *self = POD_ASTRONOMICAL_MODULE(user_data);
+    GBytes                *body;
+    JsonParser            *parser;
+    const gchar           *data;
+    gsize                  len;
+
+    body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    if (body == NULL)
+        return;
+    data = g_bytes_get_data(body, &len);
+    parser = json_parser_new();
+    if (json_parser_load_from_data(parser, data, (gssize)len, NULL))
+    {
+        JsonNode *root = json_parser_get_root(parser);
+        if (root != NULL && JSON_NODE_HOLDS_ARRAY(root))
+        {
+            JsonArray *arr = json_node_get_array(root);
+            guint      n = json_array_get_length(arr);
+            JsonNode  *rn = (n >= 2) ? json_array_get_element(arr, n - 1)
+                                     : NULL;
+            if (rn != NULL && JSON_NODE_HOLDS_ARRAY(rn))
+            {
+                JsonArray   *row = json_node_get_array(rn);
+                const gchar *kp_s = (json_array_get_length(row) > 1)
+                    ? json_array_get_string_element(row, 1) : NULL;
+                gdouble  kp = (kp_s != NULL) ? g_ascii_strtod(kp_s, NULL) : 0.0;
+                gboolean active = (kp >= self->aurora_threshold);
+
+                if (active && !self->aurora_active)
+                {
+                    GVariantBuilder b;
+                    GVariant       *d;
+                    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+                    g_variant_builder_add(&b, "{sv}", "kp",
+                                          g_variant_new_double(kp));
+                    g_variant_builder_add(&b, "{sv}", "threshold",
+                                          g_variant_new_double(
+                                              self->aurora_threshold));
+                    d = g_variant_ref_sink(g_variant_builder_end(&b));
+                    g_signal_emit_by_name(self, "event-fired", "on_aurora", d);
+                    g_variant_unref(d);
+                }
+                self->aurora_active = active;
+            }
+        }
+    }
+    g_object_unref(parser);
+    g_bytes_unref(body);
+}
+
+static void
+astro_iss_cb(GObject *src, GAsyncResult *res, gpointer user_data)
+{
+    PodAstronomicalModule *self = POD_ASTRONOMICAL_MODULE(user_data);
+    GBytes                *body;
+    JsonParser            *parser;
+    const gchar           *data;
+    gsize                  len;
+
+    body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    if (body == NULL)
+        return;
+    data = g_bytes_get_data(body, &len);
+    parser = json_parser_new();
+    if (json_parser_load_from_data(parser, data, (gssize)len, NULL))
+    {
+        JsonNode *root = json_parser_get_root(parser);
+        if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
+        {
+            JsonObject *o = json_node_get_object(root);
+            gdouble ilat = json_object_get_double_member_with_default(
+                o, "latitude", 0.0);
+            gdouble ilon = json_object_get_double_member_with_default(
+                o, "longitude", 0.0);
+            gdouble alt = json_object_get_double_member_with_default(
+                o, "altitude", 0.0);
+            gdouble dist = astro_haversine_km(self->latitude, self->longitude,
+                                              ilat, ilon);
+            gboolean overhead = (dist <= self->iss_radius_km);
+
+            if (overhead && !self->iss_overhead)
+            {
+                GVariantBuilder b;
+                GVariant       *d;
+                g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+                g_variant_builder_add(&b, "{sv}", "latitude",
+                                      g_variant_new_double(ilat));
+                g_variant_builder_add(&b, "{sv}", "longitude",
+                                      g_variant_new_double(ilon));
+                g_variant_builder_add(&b, "{sv}", "distance_km",
+                                      g_variant_new_double(dist));
+                g_variant_builder_add(&b, "{sv}", "altitude_km",
+                                      g_variant_new_double(alt));
+                d = g_variant_ref_sink(g_variant_builder_end(&b));
+                g_signal_emit_by_name(self, "event-fired", "on_iss_pass", d);
+                g_variant_unref(d);
+            }
+            self->iss_overhead = overhead;
+        }
+    }
+    g_object_unref(parser);
+    g_bytes_unref(body);
+}
+
+static void
+astro_query_url(PodAstronomicalModule *self, const gchar *url,
+                GAsyncReadyCallback cb)
+{
+    SoupMessage *msg;
+    if (self->session == NULL)
+        self->session = soup_session_new();
+    msg = soup_message_new("GET", url);
+    if (msg == NULL)
+        return;
+    soup_session_send_and_read_async(self->session, msg, G_PRIORITY_DEFAULT,
+                                     NULL, cb, self);
+    g_object_unref(msg);
+}
+
 static gboolean
 astronomical_timer_cb(gpointer user_data)
 {
@@ -393,6 +595,7 @@ astronomical_timer_cb(gpointer user_data)
         self->civil_dawn_fired         = FALSE;
         self->astronomical_dusk_fired  = FALSE;
         self->astronomical_dawn_fired  = FALSE;
+        self->moon_fired               = FALSE;
     }
 
     /* Current time in UTC minutes from midnight */
@@ -489,6 +692,27 @@ astronomical_timer_cb(gpointer user_data)
 
 #undef CHECK_EVENT
 
+    /* --- Moon phase: once per day --- */
+    if (!self->moon_fired)
+    {
+        self->moon_fired = TRUE;
+        astro_emit_moon(self, jd);
+    }
+
+    /* --- Space weather: throttled HTTP polls --- */
+    {
+        guint interval = self->check_interval_seconds > 0
+                             ? self->check_interval_seconds : 60;
+        guint aurora_ticks = MAX(1, 600 / interval);   /* ~10 min */
+        guint iss_ticks    = MAX(1, 60 / interval);    /* ~1 min  */
+
+        if (self->tick_count % aurora_ticks == 0)
+            astro_query_url(self, ASTRO_AURORA_URL, astro_aurora_cb);
+        if (self->tick_count % iss_ticks == 0)
+            astro_query_url(self, ASTRO_ISS_URL, astro_iss_cb);
+        self->tick_count++;
+    }
+
     g_date_time_unref(now_utc);
     return G_SOURCE_CONTINUE;
 }
@@ -534,6 +758,52 @@ pod_astronomical_module_get_config_example(PodModule *module)
         "    check_interval_seconds: 60\n";
 }
 
+static PodModule *
+pod_astronomical_module_create_instance(PodModule   *self,
+                                        const gchar *constructor_name,
+                                        GPtrArray   *constructor_args)
+{
+    gdouble lat = 0.0;
+    gdouble lon = 0.0;
+    guint   interval = 60;
+
+    (void)self;
+    (void)constructor_name;
+
+    if (constructor_args != NULL && constructor_args->len > 0)
+        lat = g_ascii_strtod(g_ptr_array_index(constructor_args, 0), NULL);
+    if (constructor_args != NULL && constructor_args->len > 1)
+        lon = g_ascii_strtod(g_ptr_array_index(constructor_args, 1), NULL);
+    if (constructor_args != NULL && constructor_args->len > 2)
+    {
+        guint64 v = g_ascii_strtoull(g_ptr_array_index(constructor_args, 2),
+                                     NULL, 10);
+        if (v > 0 && v <= G_MAXUINT)
+            interval = (guint)v;
+    }
+
+    return POD_MODULE(g_object_new(POD_TYPE_ASTRONOMICAL_MODULE,
+                                   "latitude", lat, "longitude", lon,
+                                   "check-interval-seconds", interval, NULL));
+}
+
+static const PodConstructorParamInfo astro_constructor_params[] = {
+    { "lat", "number", "Observer latitude (decimal degrees, N positive)",
+      FALSE },
+    { "lon", "number", "Observer longitude (decimal degrees, E positive)",
+      FALSE },
+    { "check_interval_s", "integer",
+      "Seconds between event checks. Default: 60.", FALSE }
+};
+
+static const PodConstructorParamInfo *
+pod_astronomical_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(astro_constructor_params);
+    return astro_constructor_params;
+}
+
 static const gchar *
 pod_astronomical_module_get_help(PodModule *module)
 {
@@ -551,6 +821,12 @@ pod_astronomical_module_get_help(PodModule *module)
         "  DSL:\n"
         "    astronomical->config(latitude: 51.5074, longitude: -0.1278);\n"
         "    astronomical->config_from_file(\"/etc/podomation/astronomical.yaml\");\n"
+        "\n"
+        "CONSTRUCTOR\n"
+        "  new([lat], [lon], [check_interval_s])\n"
+        "    lat, lon (numbers): observer location. Quote a negative longitude\n"
+        "      so its minus sign lexes: astronomical->new(\"51.5\", \"-0.13\").\n"
+        "    check_interval_s (integer, optional): default 60.\n"
         "\n"
         "EVENTS (source)\n"
         "  on_sunrise           Sun crosses the horizon (rising)\n"
@@ -574,12 +850,25 @@ pod_astronomical_module_get_help(PodModule *module)
         "  on_astronomical_dusk Astronomical twilight ends (sun at -18 degrees)\n"
         "    Data: time (string ISO 8601 UTC)\n"
         "\n"
+        "  on_moon_phase        Daily lunar phase update\n"
+        "    Data: phase (string), illumination (0-1), age_days\n"
+        "  on_full_moon / on_new_moon   The moon is full / new (daily, computed)\n"
+        "\n"
+        "  on_aurora            Geomagnetic Kp index crossed the threshold (>= 5)\n"
+        "    Data: kp, threshold  (source: NOAA SWPC)\n"
+        "\n"
+        "  on_iss_pass          The ISS came overhead (within ~1500 km)\n"
+        "    Data: latitude, longitude, distance_km, altitude_km\n"
+        "      (source: wheretheiss.at)\n"
+        "\n"
         "EXAMPLES\n"
         "  pod sky = astronomical->new();\n"
         "  sky->on_sunrise => lights->turn_off();\n"
         "  sky->on_sunset  => lights->turn_on();\n"
         "  sky->on_civil_dusk\n"
         "    => ntfy->publish(\"home\", \"civil dusk — it's getting dark\");\n"
+        "  sky->on_iss_pass => ntfy->publish(\"home\", \"ISS overhead now!\");\n"
+        "  sky->on_aurora   => log->write_info(\"aurora possible: Kp {event->kp}\");\n"
         "\n"
         "NOTES\n"
         "  - Solar times are computed using the NOAA low-precision algorithm\n"
@@ -700,6 +989,8 @@ pod_astronomical_module_dispose(GObject *object)
         self->timer_id = 0;
     }
 
+    g_clear_object(&self->session);
+
     G_OBJECT_CLASS(pod_astronomical_module_parent_class)->dispose(object);
 }
 
@@ -734,6 +1025,9 @@ pod_astronomical_module_class_init(PodAstronomicalModuleClass *klass)
     mod_class->activate           = pod_astronomical_module_activate;
     mod_class->deactivate         = pod_astronomical_module_deactivate;
     mod_class->configure          = pod_astronomical_module_configure_impl;
+    mod_class->create_instance    = pod_astronomical_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_astronomical_module_get_constructor_params;
 
     props[PROP_LATITUDE] =
         g_param_spec_double("latitude", "Latitude",
@@ -780,6 +1074,13 @@ pod_astronomical_module_init(PodAstronomicalModule *self)
     self->civil_dawn_fired       = FALSE;
     self->astronomical_dusk_fired = FALSE;
     self->astronomical_dawn_fired = FALSE;
+    self->moon_fired              = FALSE;
+    self->session                 = NULL;
+    self->tick_count              = 0;
+    self->aurora_threshold        = 5.0;
+    self->aurora_active           = FALSE;
+    self->iss_radius_km           = 1500.0;
+    self->iss_overhead            = FALSE;
 }
 
 /* --- PodEventSource interface --- */
@@ -842,13 +1143,62 @@ pod_astronomical_module_get_supported_events(PodEventSource *source)
     return (const gchar * const *)source_events;
 }
 
+static const PodEventDataFieldInfo *
+pod_astronomical_module_get_event_data_fields(PodEventSource *source,
+                                              const gchar    *event_name,
+                                              guint          *n_fields)
+{
+    static const PodEventDataFieldInfo moon_fields[] = {
+        { "phase",        "string", "Moon phase name" },
+        { "illumination", "number", "Illuminated fraction (0-1)" },
+        { "age_days",     "number", "Days since the new moon" }
+    };
+    static const PodEventDataFieldInfo aurora_fields[] = {
+        { "kp",        "number", "Planetary K-index" },
+        { "threshold", "number", "Configured alert threshold" }
+    };
+    static const PodEventDataFieldInfo iss_fields[] = {
+        { "latitude",    "number", "ISS sub-point latitude" },
+        { "longitude",   "number", "ISS sub-point longitude" },
+        { "distance_km", "number", "Distance from you (km)" },
+        { "altitude_km", "number", "ISS altitude (km)" }
+    };
+    static const PodEventDataFieldInfo time_fields[] = {
+        { "time", "string", "ISO-8601 UTC event time" }
+    };
+
+    (void)source;
+
+    if (g_strcmp0(event_name, "on_moon_phase") == 0 ||
+        g_strcmp0(event_name, "on_full_moon") == 0 ||
+        g_strcmp0(event_name, "on_new_moon") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(moon_fields);
+        return moon_fields;
+    }
+    if (g_strcmp0(event_name, "on_aurora") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(aurora_fields);
+        return aurora_fields;
+    }
+    if (g_strcmp0(event_name, "on_iss_pass") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(iss_fields);
+        return iss_fields;
+    }
+    *n_fields = G_N_ELEMENTS(time_fields);
+    return time_fields;
+}
+
 static void
 pod_astronomical_module_event_source_init(PodEventSourceInterface *iface)
 {
-    iface->start                = pod_astronomical_module_start;
-    iface->stop                 = pod_astronomical_module_stop;
-    iface->get_event_kind       = pod_astronomical_module_get_event_kind;
-    iface->get_supported_events = pod_astronomical_module_get_supported_events;
+    iface->start                 = pod_astronomical_module_start;
+    iface->stop                  = pod_astronomical_module_stop;
+    iface->get_event_kind        = pod_astronomical_module_get_event_kind;
+    iface->get_supported_events  = pod_astronomical_module_get_supported_events;
+    iface->get_event_data_fields =
+        pod_astronomical_module_get_event_data_fields;
 }
 
 /* --- Public API --- */

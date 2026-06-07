@@ -29,6 +29,7 @@ Each module implements one or more roles:
 | [[file:modules/dns-monitor.org][DNS Monitor]]   | =dns_monitor=  | =on_changed=, =on_same=                                              |
 | [[file:modules/healthcheck.org][Healthcheck]]   | =healthcheck=  | =on_healthy=, =on_degraded=, =on_unhealthy=, =on_recovered=          |
 | [[file:modules/notifications.org][Notifications]] | =notifications= | =on_notification=                                                    |
+| [[file:modules/astronomical.org][Astronomical]]  | =astronomical= | =on_sunrise=, =on_sunset=, =on_moon_phase=, =on_full_moon=, =on_aurora=, =on_iss_pass=, ... |
 
 ** Event Handlers
 :PROPERTIES:

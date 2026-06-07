@@ -60,6 +60,9 @@ static void pod_config_read_module_string(YamlMapping  *map,
 static void pod_config_read_module_uint(YamlMapping *map,
                                         const gchar *key,
                                         guint       *field);
+static void pod_config_read_module_double(YamlMapping *map,
+                                          const gchar *key,
+                                          gdouble     *field);
 
 /* ------------------------------------------------------------------ */
 /* GObject lifecycle                                                   */
@@ -1838,6 +1841,15 @@ pod_config_read_module_uint(YamlMapping *map,
 		*field = (guint)yaml_mapping_get_int_member(map, key);
 }
 
+static void
+pod_config_read_module_double(YamlMapping *map,
+                              const gchar *key,
+                              gdouble     *field)
+{
+	if (yaml_mapping_has_member(map, key))
+		*field = yaml_mapping_get_double_member(map, key);
+}
+
 /**
  * pod_config_read_module_bool:
  *
@@ -2623,6 +2635,12 @@ pod_config_load_module_configs(PodConfig   *self,
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled",
 		                            &m->astronomical.enabled);
+		pod_config_read_module_double(mod, "latitude",
+		                              &m->astronomical.latitude);
+		pod_config_read_module_double(mod, "longitude",
+		                              &m->astronomical.longitude);
+		pod_config_read_module_double(mod, "elevation",
+		                              &m->astronomical.elevation);
 		pod_config_read_module_uint(mod, "check_interval_seconds",
 		                            &m->astronomical.check_interval_seconds);
 		pod_config_read_module_string(mod, "timezone",

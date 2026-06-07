@@ -1,0 +1,42 @@
+# astronomical.yaml - Sun, moon, aurora, and ISS events for a location
+#
+#   ./build/debug/podomation --config=data/examples/astronomical.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # Pass lat/lon (and optional check interval) as constructor args.
+  # Quote the longitude so the leading minus sign lexes cleanly.
+  pod sky = astronomical->new("51.5074", "-0.1278");
+
+  # Sun
+  sky->on_sunrise => log->write_info("sunrise at {event->time}");
+  sky->on_sunset  => log->write_info("sunset at {event->time}");
+  sky->on_civil_dusk => log->write_info("getting dark");
+
+  # Moon (computed daily)
+  sky->on_moon_phase
+      => log->write_info("moon: {event->phase} ({event->illumination} lit)");
+  sky->on_full_moon => log->write_info("full moon tonight");
+
+  # Space weather (NOAA SWPC + wheretheiss.at)
+  sky->on_aurora   => log->write_warning("aurora possible: Kp {event->kp}");
+  sky->on_iss_pass => log->write_info("ISS overhead ({event->distance_km} km)");
+
+modules:
+  astronomical:
+    enabled: true
+    latitude: 51.5074
+    longitude: -0.1278
+    timezone: "Europe/London"
+    check_interval_seconds: 60
+  log:
+    enabled: true
