@@ -16,6 +16,8 @@
 static const gchar *const supported_handlers[] = {
     "connect",
     "disconnect",
+    "enable",
+    "disable",
     "get_status",
     "list_devices",
     "check_connectivity",
@@ -142,6 +144,60 @@ eth_do_disconnect(PodEthernetModule  *self,
 }
 
 static gboolean
+eth_do_set_managed(PodEthernetModule  *self,
+                   const gchar        *iface,
+                   gboolean            managed,
+                   GVariant          **result)
+{
+    WiredDevice *dev;
+    GVariant    *ret;
+    GError      *error = NULL;
+
+    dev = pod_ethernet_pick_device(self, iface);
+    if (dev == NULL || dev->dev_proxy == NULL)
+    {
+        g_warning("Ethernet: %s: no matching ethernet device%s%s",
+                  managed ? "enable" : "disable",
+                  (iface != NULL && iface[0] != '\0') ? " for " : "",
+                  (iface != NULL) ? iface : "");
+        return FALSE;
+    }
+
+    /* "Disabling" an interface = telling NetworkManager to stop managing it. */
+    ret = g_dbus_proxy_call_sync(
+        dev->dev_proxy, "org.freedesktop.DBus.Properties.Set",
+        g_variant_new("(ssv)", NM_IFACE_DEVICE, "Managed",
+                      g_variant_new_boolean(managed)),
+        G_DBUS_CALL_FLAGS_NONE, -1, NULL, &error);
+    if (ret == NULL)
+    {
+        g_warning("Ethernet: %s %s failed: %s",
+                  managed ? "enable" : "disable", dev->interface,
+                  error != NULL ? error->message : "unknown error");
+        g_clear_error(&error);
+        return FALSE;
+    }
+    g_variant_unref(ret);
+
+    g_message("Ethernet: %s %s", managed ? "enabled" : "disabled",
+              dev->interface);
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "ok", g_variant_new_string("true"));
+        g_variant_builder_add(&rb, "{sv}", "interface",
+                              g_variant_new_string(dev->interface));
+        g_variant_builder_add(&rb, "{sv}", "managed",
+                              g_variant_new_string(managed ? "true" : "false"));
+        *result = g_variant_ref_sink(g_variant_builder_end(&rb));
+    }
+    return TRUE;
+}
+
+static gboolean
 eth_do_list_devices(PodEthernetModule  *self,
                     GVariant          **result)
 {
@@ -262,6 +318,22 @@ pod_ethernet_module_handle_event(PodEventHandler  *handler,
         return ok;
     }
 
+    if (g_strcmp0(event_name, "enable") == 0)
+    {
+        gchar    *iface = eth_string_arg(params, 0);
+        gboolean  ok    = eth_do_set_managed(self, iface, TRUE, result);
+        g_free(iface);
+        return ok;
+    }
+
+    if (g_strcmp0(event_name, "disable") == 0)
+    {
+        gchar    *iface = eth_string_arg(params, 0);
+        gboolean  ok    = eth_do_set_managed(self, iface, FALSE, result);
+        g_free(iface);
+        return ok;
+    }
+
     if (g_strcmp0(event_name, "list_devices") == 0)
         return eth_do_list_devices(self, result);
 
@@ -293,6 +365,8 @@ pod_ethernet_module_get_handler_params(PodEventHandler *self,
 
     if (g_strcmp0(handler_name, "connect") == 0 ||
         g_strcmp0(handler_name, "disconnect") == 0 ||
+        g_strcmp0(handler_name, "enable") == 0 ||
+        g_strcmp0(handler_name, "disable") == 0 ||
         g_strcmp0(handler_name, "get_status") == 0)
     {
         *n_params = G_N_ELEMENTS(iface_params);
@@ -326,6 +400,11 @@ pod_ethernet_module_get_handler_return_fields(PodEventHandler *self,
         { "ok",        "string", "\"true\" on success" },
         { "interface", "string", "The affected interface" }
     };
+    static const PodHandlerReturnInfo managed_ret[] = {
+        { "ok",        "string", "\"true\" on success" },
+        { "interface", "string", "The affected interface" },
+        { "managed",   "string", "\"true\" when now managed (enabled)" }
+    };
     static const PodHandlerReturnInfo conny_ret[] = {
         { "ok",           "string", "\"true\" on success" },
         { "connectivity", "string", "none|portal|limited|full" }
@@ -348,6 +427,12 @@ pod_ethernet_module_get_handler_return_fields(PodEventHandler *self,
     {
         *n_fields = G_N_ELEMENTS(iface_ret);
         return iface_ret;
+    }
+    if (g_strcmp0(handler_name, "enable") == 0 ||
+        g_strcmp0(handler_name, "disable") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(managed_ret);
+        return managed_ret;
     }
     if (g_strcmp0(handler_name, "check_connectivity") == 0)
     {

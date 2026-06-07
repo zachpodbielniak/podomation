@@ -5,10 +5,12 @@
 *Role:* Combined (Source + Handler)
 *DSL name:* =wifi=
 
-Observes and controls WiFi through NetworkManager. As a source it reports what
-you are connected to, what networks are around you, signal strength, internet
-connectivity, and the radio state. As a handler it can scan, connect, disconnect,
-toggle the radio, and report the current connection or surroundings.
+Observes and controls WiFi through NetworkManager. It tracks *every* WiFi
+interface (or just one, if you name it) and reports what you are connected to,
+what networks are around you, signal strength, internet connectivity, and the
+radio state. Every event carries an =interface= field. As a handler it can scan,
+connect, disconnect, enable/disable an interface, toggle the radio, and report
+the current connection or surroundings.
 
 Backend: NetworkManager (=org.freedesktop.NetworkManager=) on the system bus.
 If NetworkManager is not running, no events fire and the control handlers warn
@@ -22,15 +24,17 @@ be authorized for network control (an active user session, or root/polkit).
 :CUSTOM_ID: declaration
 :END:
 #+begin_example
-pod wifi = wifi->new();             # auto-detect the first WiFi device
-pod wifi = wifi->new("wlan0");      # pin a specific interface
-pod wifi = wifi->new("", 30);       # auto-detect; rescan every 30 seconds
+pod wifi = wifi->new();             # monitor ALL WiFi interfaces
+pod wifi = wifi->new("wlan0");      # only wlan0
+pod wifi = wifi->new("", 30);       # all interfaces; rescan every 30 seconds
 #+end_example
 
-Optional constructor args: =interface= (empty = auto-detect) and
+Optional constructor args: =interface= (empty = all WiFi devices) and
 =scan_interval_s= (seconds between automatic scans; =0= relies on NetworkManager's
-own scanning). A scan interval keeps =on_network_available= / =on_network_lost=
-fresh while you stay connected.
+own scanning). With no interface, the pod watches every WiFi device and each
+event carries an =interface= field; to target one device, name it in the
+constructor or filter with =where event->interface == "wlan1"=. A scan interval
+keeps =on_network_available= / =on_network_lost= fresh while you stay connected.
 
 --------------
 
@@ -132,7 +136,15 @@ open networks). Creates and activates a NetworkManager connection.
 :PROPERTIES:
 :CUSTOM_ID: disconnect
 :END:
-Disconnect the WiFi device.
+Disconnect the WiFi device. Param: =interface= (optional).
+
+*** =enable= / =disable=
+:PROPERTIES:
+:CUSTOM_ID: enable
+:END:
+Enable or disable a WiFi interface by toggling NetworkManager's =Managed= flag
+(=disable= = unmanaged, =enable= = managed). Param: =interface= (optional).
+This is per-interface; =set_radio= toggles the whole radio instead.
 
 *** =set_radio= / =enable= / =disable=
 :PROPERTIES:

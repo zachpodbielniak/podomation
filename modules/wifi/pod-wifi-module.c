@@ -5,9 +5,11 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * This file contains:
- *   - NetworkManager D-Bus helpers shared by the source and handler
+ *   - NetworkManager D-Bus + per-device helpers shared by source and handler
  *   - GObject type registration, properties, lifecycle
  *   - PodModule virtual method overrides
+ *
+ * The module tracks every WiFi device (or just one, if an interface is given).
  *
  * Event source logic: pod-wifi-source.c
  * Event handler logic: pod-wifi-handler.c
@@ -43,95 +45,12 @@ pod_wifi_nm_proxy(PodWifiModule *self)
     if (owner == NULL)
     {
         g_object_unref(p);
-        return NULL;   /* NetworkManager not running */
+        return NULL;
     }
     g_free(owner);
 
     self->nm_proxy = p;
     return self->nm_proxy;
-}
-
-gboolean
-pod_wifi_ensure_device(PodWifiModule *self)
-{
-    GDBusProxy   *nm;
-    GVariant     *ret;
-    GVariant     *arr;
-    GVariantIter  iter;
-    const gchar  *path;
-
-    if (self->wifi_proxy != NULL)
-        return TRUE;
-
-    nm = pod_wifi_nm_proxy(self);
-    if (nm == NULL)
-        return FALSE;
-
-    ret = g_dbus_proxy_call_sync(nm, "GetAllDevices", NULL,
-                                 G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
-    if (ret == NULL)
-        ret = g_dbus_proxy_call_sync(nm, "GetDevices", NULL,
-                                     G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
-    if (ret == NULL)
-        return FALSE;
-
-    arr = g_variant_get_child_value(ret, 0);
-    g_variant_iter_init(&iter, arr);
-
-    while (g_variant_iter_next(&iter, "&o", &path))
-    {
-        GDBusProxy *dev;
-        GVariant   *tv;
-        guint       dtype;
-        gboolean    match = FALSE;
-
-        dev = g_dbus_proxy_new_for_bus_sync(
-            G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
-            NM_BUS_NAME, path, NM_IFACE_DEVICE, NULL, NULL);
-        if (dev == NULL)
-            continue;
-
-        tv    = g_dbus_proxy_get_cached_property(dev, "DeviceType");
-        dtype = (tv != NULL) ? g_variant_get_uint32(tv) : 0;
-        if (tv != NULL)
-            g_variant_unref(tv);
-
-        if (dtype == NM_DEVICE_TYPE_WIFI)
-        {
-            if (self->interface == NULL || self->interface[0] == '\0')
-            {
-                match = TRUE;
-            }
-            else
-            {
-                GVariant *iv = g_dbus_proxy_get_cached_property(dev,
-                                                                "Interface");
-                if (iv != NULL)
-                {
-                    match = (g_strcmp0(g_variant_get_string(iv, NULL),
-                                       self->interface) == 0);
-                    g_variant_unref(iv);
-                }
-            }
-        }
-
-        if (match)
-        {
-            self->device_path = g_strdup(path);
-            self->dev_proxy   = dev;
-            self->wifi_proxy  = g_dbus_proxy_new_for_bus_sync(
-                G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
-                NM_BUS_NAME, path, NM_IFACE_WIRELESS, NULL, NULL);
-            break;
-        }
-
-        g_object_unref(dev);
-    }
-
-    g_variant_unref(arr);
-    g_variant_unref(ret);
-
-    return self->wifi_proxy != NULL;
 }
 
 gchar *
@@ -150,7 +69,6 @@ pod_wifi_ssid_to_string(GVariant *ssid_ay)
 
     s = g_strndup((const gchar *)data, len);
 
-    /* SSIDs are arbitrary bytes; ensure valid UTF-8 for safe interpolation. */
     if (!g_utf8_validate(s, -1, NULL))
     {
         gchar *fixed = g_utf8_make_valid(s, -1);
@@ -199,13 +117,17 @@ pod_wifi_connectivity_string(guint conn)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Per-device helpers                                                 */
+/* ------------------------------------------------------------------ */
+
 gboolean
-pod_wifi_read_active(PodWifiModule  *self,
-                     gchar         **ssid,
-                     gchar         **bssid,
-                     gint           *signal,
-                     gint           *frequency,
-                     gchar         **security)
+pod_wifi_read_active(WifiDevice  *dev,
+                     gchar      **ssid,
+                     gchar      **bssid,
+                     gint        *signal,
+                     gint        *frequency,
+                     gchar      **security)
 {
     GVariant    *apv;
     const gchar *ap_path;
@@ -222,10 +144,10 @@ pod_wifi_read_active(PodWifiModule  *self,
     if (frequency != NULL) *frequency = 0;
     if (security != NULL)  *security = NULL;
 
-    if (self->wifi_proxy == NULL)
+    if (dev->wifi_proxy == NULL)
         return FALSE;
 
-    apv = g_dbus_proxy_get_cached_property(self->wifi_proxy,
+    apv = g_dbus_proxy_get_cached_property(dev->wifi_proxy,
                                            "ActiveAccessPoint");
     if (apv == NULL)
         return FALSE;
@@ -234,12 +156,12 @@ pod_wifi_read_active(PodWifiModule  *self,
     if (ap_path == NULL || g_strcmp0(ap_path, "/") == 0)
     {
         g_variant_unref(apv);
-        return FALSE;   /* not associated */
+        return FALSE;
     }
 
-    if (self->ap_proxy != NULL && g_strcmp0(self->ap_path, ap_path) == 0)
+    if (dev->ap_proxy != NULL && g_strcmp0(dev->ap_path, ap_path) == 0)
     {
-        ap = self->ap_proxy;
+        ap = dev->ap_proxy;
     }
     else
     {
@@ -282,23 +204,11 @@ pod_wifi_read_active(PodWifiModule  *self,
         g_variant_unref(v);
     }
     v = g_dbus_proxy_get_cached_property(ap, "Flags");
-    if (v != NULL)
-    {
-        fl = g_variant_get_uint32(v);
-        g_variant_unref(v);
-    }
+    if (v != NULL) { fl = g_variant_get_uint32(v); g_variant_unref(v); }
     v = g_dbus_proxy_get_cached_property(ap, "WpaFlags");
-    if (v != NULL)
-    {
-        wpa = g_variant_get_uint32(v);
-        g_variant_unref(v);
-    }
+    if (v != NULL) { wpa = g_variant_get_uint32(v); g_variant_unref(v); }
     v = g_dbus_proxy_get_cached_property(ap, "RsnFlags");
-    if (v != NULL)
-    {
-        rsn = g_variant_get_uint32(v);
-        g_variant_unref(v);
-    }
+    if (v != NULL) { rsn = g_variant_get_uint32(v); g_variant_unref(v); }
     if (security != NULL)
         *security = g_strdup(pod_wifi_security_from_flags(fl, wpa, rsn));
 
@@ -308,42 +218,202 @@ pod_wifi_read_active(PodWifiModule  *self,
     return TRUE;
 }
 
+WifiDevice *
+pod_wifi_make_device(PodWifiModule *self,
+                     const gchar   *path)
+{
+    GDBusProxy *dp;
+    GVariant   *tv;
+    guint       type;
+    GVariant   *iv;
+    gchar      *iface = NULL;
+    WifiDevice *dev;
+
+    dp = g_dbus_proxy_new_for_bus_sync(
+        G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
+        NM_BUS_NAME, path, NM_IFACE_DEVICE, NULL, NULL);
+    if (dp == NULL)
+        return NULL;
+
+    tv   = g_dbus_proxy_get_cached_property(dp, "DeviceType");
+    type = (tv != NULL) ? g_variant_get_uint32(tv) : 0;
+    if (tv != NULL)
+        g_variant_unref(tv);
+
+    if (type != NM_DEVICE_TYPE_WIFI)
+    {
+        g_object_unref(dp);
+        return NULL;
+    }
+
+    iv = g_dbus_proxy_get_cached_property(dp, "Interface");
+    if (iv != NULL)
+    {
+        iface = g_variant_dup_string(iv, NULL);
+        g_variant_unref(iv);
+    }
+
+    if (self->interface != NULL && self->interface[0] != '\0' &&
+        g_strcmp0(iface, self->interface) != 0)
+    {
+        g_free(iface);
+        g_object_unref(dp);
+        return NULL;
+    }
+
+    dev = g_new0(WifiDevice, 1);
+    dev->module     = self;
+    dev->path       = g_strdup(path);
+    dev->interface  = (iface != NULL) ? iface : g_strdup("");
+    dev->dev_proxy  = dp;
+    dev->wifi_proxy = g_dbus_proxy_new_for_bus_sync(
+        G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
+        NM_BUS_NAME, path, NM_IFACE_WIRELESS, NULL, NULL);
+    dev->signal     = -1;
+    dev->visible    = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                            g_free, NULL);
+
+    /* Capture a baseline. */
+    dev->connected = pod_wifi_read_active(dev, &dev->ssid, &dev->bssid,
+                                          &dev->signal, &dev->frequency,
+                                          &dev->security);
+    dev->have_state = TRUE;
+
+    return dev;
+}
+
+void
+pod_wifi_device_free(gpointer data)
+{
+    WifiDevice *dev = data;
+
+    if (dev == NULL)
+        return;
+
+    g_clear_object(&dev->ap_proxy);
+    g_clear_object(&dev->wifi_proxy);
+    g_clear_object(&dev->dev_proxy);
+    g_free(dev->path);
+    g_free(dev->interface);
+    g_free(dev->ap_path);
+    g_free(dev->ssid);
+    g_free(dev->bssid);
+    g_free(dev->security);
+    if (dev->visible != NULL)
+        g_hash_table_unref(dev->visible);
+    g_free(dev);
+}
+
+void
+pod_wifi_ensure_devices(PodWifiModule *self)
+{
+    GDBusProxy   *nm;
+    GVariant     *ret;
+    GVariant     *arr;
+    GVariantIter  iter;
+    const gchar  *path;
+
+    if (g_hash_table_size(self->devices) > 0)
+        return;
+
+    nm = pod_wifi_nm_proxy(self);
+    if (nm == NULL)
+        return;
+
+    ret = g_dbus_proxy_call_sync(nm, "GetAllDevices", NULL,
+                                 G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
+    if (ret == NULL)
+        ret = g_dbus_proxy_call_sync(nm, "GetDevices", NULL,
+                                     G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
+    if (ret == NULL)
+        return;
+
+    arr = g_variant_get_child_value(ret, 0);
+    g_variant_iter_init(&iter, arr);
+    while (g_variant_iter_next(&iter, "&o", &path))
+    {
+        WifiDevice *dev = pod_wifi_make_device(self, path);
+        if (dev != NULL)
+            g_hash_table_insert(self->devices, g_strdup(dev->path), dev);
+    }
+
+    g_variant_unref(arr);
+    g_variant_unref(ret);
+}
+
+WifiDevice *
+pod_wifi_pick_device(PodWifiModule *self,
+                     const gchar   *iface)
+{
+    GHashTableIter it;
+    gpointer       v;
+    WifiDevice    *first = NULL;
+    WifiDevice    *first_connected = NULL;
+
+    pod_wifi_ensure_devices(self);
+
+    g_hash_table_iter_init(&it, self->devices);
+    while (g_hash_table_iter_next(&it, NULL, &v))
+    {
+        WifiDevice *dev = v;
+
+        if (iface != NULL && iface[0] != '\0')
+        {
+            if (g_strcmp0(dev->interface, iface) == 0)
+                return dev;
+        }
+        else
+        {
+            if (first == NULL)
+                first = dev;
+            if (first_connected == NULL && dev->connected)
+                first_connected = dev;
+        }
+    }
+
+    if (iface != NULL && iface[0] != '\0')
+        return NULL;
+
+    return (first_connected != NULL) ? first_connected : first;
+}
+
 GVariant *
-pod_wifi_build_status(PodWifiModule *self)
+pod_wifi_build_status(PodWifiModule *self,
+                      const gchar   *iface)
 {
     GVariantBuilder b;
-    gboolean        connected;
-    gchar          *ssid     = NULL;
-    gchar          *bssid    = NULL;
-    gchar          *security = NULL;
-    gint            signal   = -1;
-    gint            freq     = 0;
-    guint           conn     = NM_CONNECTIVITY_UNKNOWN;
-    gboolean        radio    = FALSE;
+    WifiDevice     *dev;
     GDBusProxy     *nm;
+    gboolean        connected = FALSE;
+    gchar          *ssid      = NULL;
+    gchar          *bssid     = NULL;
+    gchar          *security  = NULL;
+    gint            signal    = -1;
+    gint            freq      = 0;
+    const gchar    *ifname    = "";
+    guint           conn      = NM_CONNECTIVITY_UNKNOWN;
+    gboolean        radio     = FALSE;
 
-    pod_wifi_ensure_device(self);
-    connected = pod_wifi_read_active(self, &ssid, &bssid, &signal, &freq,
-                                     &security);
+    dev = pod_wifi_pick_device(self, iface);
+    if (dev != NULL)
+    {
+        connected = pod_wifi_read_active(dev, &ssid, &bssid, &signal, &freq,
+                                         &security);
+        ifname = dev->interface;
+    }
 
     nm = pod_wifi_nm_proxy(self);
     if (nm != NULL)
     {
         GVariant *v = g_dbus_proxy_get_cached_property(nm, "Connectivity");
-        if (v != NULL)
-        {
-            conn = g_variant_get_uint32(v);
-            g_variant_unref(v);
-        }
+        if (v != NULL) { conn = g_variant_get_uint32(v); g_variant_unref(v); }
         v = g_dbus_proxy_get_cached_property(nm, "WirelessEnabled");
-        if (v != NULL)
-        {
-            radio = g_variant_get_boolean(v);
-            g_variant_unref(v);
-        }
+        if (v != NULL) { radio = g_variant_get_boolean(v); g_variant_unref(v); }
     }
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "interface",
+                          g_variant_new_string(ifname));
     g_variant_builder_add(&b, "{sv}", "connected",
                           g_variant_new_string(connected ? "true" : "false"));
     g_variant_builder_add(&b, "{sv}", "ssid",
@@ -357,14 +427,13 @@ pod_wifi_build_status(PodWifiModule *self)
         g_variant_builder_add(&b, "{sv}", "frequency",
                               g_variant_new_int32(freq));
     g_variant_builder_add(&b, "{sv}", "security",
-                          g_variant_new_string(security != NULL ? security : ""));
+                          g_variant_new_string(security != NULL
+                                                   ? security : ""));
     g_variant_builder_add(&b, "{sv}", "connectivity",
-                          g_variant_new_string(pod_wifi_connectivity_string(conn)));
+                          g_variant_new_string(
+                              pod_wifi_connectivity_string(conn)));
     g_variant_builder_add(&b, "{sv}", "radio_enabled",
                           g_variant_new_string(radio ? "true" : "false"));
-    g_variant_builder_add(&b, "{sv}", "interface",
-                          g_variant_new_string(self->interface != NULL
-                                                   ? self->interface : ""));
 
     g_free(ssid);
     g_free(bssid);
@@ -374,17 +443,17 @@ pod_wifi_build_status(PodWifiModule *self)
 }
 
 GHashTable *
-pod_wifi_scan_networks(PodWifiModule *self)
+pod_wifi_scan_networks(WifiDevice *dev)
 {
     GHashTable   *nets;
     GVariant     *apsv;
     GVariantIter  iter;
     const gchar  *ap_path;
 
-    if (!pod_wifi_ensure_device(self))
+    if (dev->wifi_proxy == NULL)
         return NULL;
 
-    apsv = g_dbus_proxy_get_cached_property(self->wifi_proxy, "AccessPoints");
+    apsv = g_dbus_proxy_get_cached_property(dev->wifi_proxy, "AccessPoints");
     if (apsv == NULL)
         return NULL;
 
@@ -419,7 +488,7 @@ pod_wifi_scan_networks(PodWifiModule *self)
 
         g_object_unref(ap);
 
-        if (ssid == NULL || ssid[0] == '\0')   /* skip hidden SSIDs */
+        if (ssid == NULL || ssid[0] == '\0')
         {
             g_free(ssid);
             continue;
@@ -427,7 +496,6 @@ pod_wifi_scan_networks(PodWifiModule *self)
 
         if (g_hash_table_lookup_extended(nets, ssid, NULL, &existing))
         {
-            /* Keep the strongest BSSID's signal for this SSID. */
             if (strength > GPOINTER_TO_INT(existing))
                 g_hash_table_insert(nets, ssid, GINT_TO_POINTER(strength));
             else
@@ -479,7 +547,7 @@ pod_wifi_module_get_description(PodModule *module)
 {
     (void)module;
     return "WiFi event source and control via NetworkManager "
-           "(connection, scan, signal, connectivity)";
+           "(connection, scan, signal, connectivity; all or one interface)";
 }
 
 static const gchar *
@@ -504,83 +572,71 @@ pod_wifi_module_get_help(PodModule *module)
         "\n"
         "CONSTRUCTOR\n"
         "  new([interface], [scan_interval_s])  Create a WiFi source + handler\n"
-        "    interface (string, optional): WiFi interface (e.g. \"wlan0\").\n"
-        "      Empty/omitted = auto-detect the first WiFi device.\n"
-        "    scan_interval_s (integer, optional): periodically request a scan\n"
-        "      every N seconds to keep surroundings fresh. 0 = rely on\n"
-        "      NetworkManager's own scanning (default).\n"
+        "    interface (string, optional): a specific WiFi interface (e.g.\n"
+        "      \"wlan0\"). Empty/omitted = monitor ALL WiFi devices.\n"
+        "    scan_interval_s (integer, optional): periodically scan every N\n"
+        "      seconds to keep surroundings fresh. 0 = rely on NM (default).\n"
         "\n"
         "BACKEND\n"
         "  Uses NetworkManager (org.freedesktop.NetworkManager) on the system\n"
-        "  bus. If NetworkManager is not running, events do not fire and the\n"
-        "  control handlers warn and return an error. connect/disconnect/\n"
-        "  set_radio require the engine to be authorized for network control.\n"
+        "  bus. Tracks every WiFi device (or just one, when an interface is\n"
+        "  given); every event carries an 'interface' field. If NetworkManager\n"
+        "  is not running, events do not fire and the control handlers warn and\n"
+        "  return an error.\n"
         "\n"
         "EVENTS (source)\n"
         "  on_connected           Associated with a WiFi network\n"
-        "    Data: ssid, bssid, signal (int), frequency (int), security\n"
+        "    Data: interface, ssid, bssid, signal (int), frequency, security\n"
         "  on_disconnected        Left/lost the WiFi connection\n"
         "  on_network_change      Active network changed (connect/disconnect/roam)\n"
-        "    Data: ssid, previous_ssid, connected\n"
         "  on_connected_to(SSID)      Connected to a specific SSID\n"
         "  on_disconnected_from(SSID) Disconnected from a specific SSID\n"
         "  on_signal_change       Connected signal strength changed\n"
-        "    Data: signal (int), ssid\n"
         "  on_signal_below(N)     Signal dropped to/through N percent (edge)\n"
-        "  on_scan_complete       A scan finished\n"
-        "    Data: count (int, networks in range)\n"
+        "  on_scan_complete       A scan finished (Data: interface, count)\n"
         "  on_network_available       A new SSID came into range\n"
         "  on_network_available(SSID) A specific SSID came into range\n"
-        "    Data: ssid, signal (int), security\n"
-        "  on_network_lost            An SSID left range\n"
-        "  on_network_lost(SSID)      A specific SSID left range\n"
-        "  on_connectivity_change Internet connectivity changed\n"
-        "    Data: connectivity (none|portal|limited|full), previous\n"
-        "  on_captive_portal      A captive portal was detected (connectivity=portal)\n"
-        "  on_radio_change        WiFi radio enabled/disabled\n"
-        "    Data: enabled (\"true\"/\"false\")\n"
+        "  on_network_lost / on_network_lost(SSID)  An SSID left range\n"
+        "  on_connectivity_change Internet connectivity changed (global)\n"
+        "  on_captive_portal      A captive portal was detected\n"
+        "  on_radio_change        WiFi radio enabled/disabled (global)\n"
         "\n"
         "HANDLERS\n"
-        "  scan                   Request a WiFi scan\n"
+        "  scan                   Request a scan (Params: interface, optional)\n"
         "  connect                Connect to a network\n"
-        "    Params: ssid (string, required), password (string, optional)\n"
-        "  disconnect             Disconnect the WiFi device\n"
-        "  set_radio              Enable/disable the WiFi radio\n"
-        "    Params: state (string, required): on|off|true|false\n"
-        "  enable / disable       Shorthand for set_radio on/off\n"
-        "  get_status             Current connection snapshot\n"
-        "    Returns: connected, ssid, bssid, signal, frequency, security,\n"
-        "             connectivity, radio_enabled\n"
-        "  list_networks          Summary of networks in range\n"
-        "    Returns: count, ssids (newline-joined), strongest, strongest_signal\n"
+        "    Params: ssid (required), password (optional), interface (optional)\n"
+        "  disconnect             Disconnect (Params: interface, optional)\n"
+        "  enable / disable       Enable/disable an interface (NM Managed)\n"
+        "    Params: interface (optional)\n"
+        "  set_radio              Enable/disable the WiFi radio (global)\n"
+        "    Params: state (string): on|off|true|false\n"
+        "  get_status             Connection snapshot (Params: interface, optional)\n"
+        "    Returns: interface, connected, ssid, bssid, signal, frequency,\n"
+        "             security, connectivity, radio_enabled\n"
+        "  list_networks          Networks in range (Params: interface, optional)\n"
+        "    Returns: count, ssids, strongest, strongest_signal\n"
         "  check_connectivity     Re-check and return connectivity\n"
         "\n"
         "EXAMPLES\n"
-        "  pod wifi = wifi->new();\n"
-        "  wifi->on_connected => log->write_info(\"joined {event->ssid} ({event->signal}%)\");\n"
-        "  wifi->on_disconnected => log->write_warning(\"wifi dropped\");\n"
+        "  pod wifi = wifi->new();              # all WiFi interfaces\n"
+        "  wifi->on_connected\n"
+        "    => log->write_info(\"{event->interface} joined {event->ssid}\");\n"
         "\n"
-        "  # React when a specific network is joined (quote the SSID).\n"
-        "  wifi->on_connected_to(\"HomeWiFi\") => power->change_power_profile(\"balanced\");\n"
+        "  # Scope a pod to one interface.\n"
+        "  pod w1 = wifi->new(\"wlan1\", 30);\n"
+        "  w1->on_signal_below(30) => log->write_warning(\"weak: {event->signal}%\");\n"
         "\n"
-        "  # React when a network comes into range.\n"
-        "  wifi->on_network_available(\"Office\") => log->write_info(\"at the office\");\n"
-        "\n"
-        "  # Warn when signal gets weak.\n"
-        "  wifi->on_signal_below(30) => log->write_warning(\"weak wifi: {event->signal}%\");\n"
-        "\n"
-        "  # Detect a captive portal.\n"
-        "  wifi->on_captive_portal => log->write_warning(\"captive portal — sign in\");\n"
+        "  # React to a specific network (quote the SSID).\n"
+        "  wifi->on_connected_to(\"HomeWiFi\") => log->write_info(\"home\");\n"
         "\n"
         "NOTES\n"
-        "  - Parameterized events take the SSID as a quoted string, e.g.\n"
-        "    on_connected_to(\"My Net\"). SSIDs with ',' or ')' will not match\n"
-        "    the parameterized form; use on_connected where event->ssid == \"...\".\n"
-        "  - on_signal_below(N) is edge-triggered: it fires once as the signal\n"
-        "    drops through N% and re-arms after it recovers above N.\n"
-        "  - Booleans in event data are the strings \"true\"/\"false\".\n"
-        "  - on_network_available/on_network_lost require scan results; set a\n"
-        "    scan_interval to keep them fresh while connected.\n";
+        "  - Parameterized SSID events take a quoted SSID, e.g.\n"
+        "    on_connected_to(\"My Net\"); SSIDs with ',' or ')' won't match --\n"
+        "    use on_connected where event->ssid == \"...\" instead.\n"
+        "  - To target a specific interface, scope the pod (wifi->new(\"wlan1\"))\n"
+        "    or filter with where event->interface == \"wlan1\".\n"
+        "  - on_signal_below(N) is edge-triggered and re-arms after recovery.\n"
+        "  - Booleans in event data are the strings \"true\"/\"false\".\n";
 }
 
 static gboolean
@@ -621,7 +677,7 @@ pod_wifi_module_create_instance(PodModule   *self,
     guint        scan_interval = WIFI_DEFAULT_SCAN_INTERVAL;
 
     (void)self;
-    (void)constructor_name;   /* always "new" */
+    (void)constructor_name;
 
     if (constructor_args != NULL && constructor_args->len > 0)
         interface = g_ptr_array_index(constructor_args, 0);
@@ -644,7 +700,7 @@ static const PodConstructorParamInfo wifi_constructor_params[] = {
     {
         "interface",
         "string",
-        "WiFi interface (e.g. \"wlan0\"). Empty = auto-detect.",
+        "A specific WiFi interface (e.g. \"wlan0\"). Empty = all WiFi devices.",
         FALSE
     },
     {
@@ -728,11 +784,8 @@ pod_wifi_module_dispose(GObject *object)
             iface->stop(POD_EVENT_SOURCE(self));
     }
 
-    g_clear_object(&self->ap_proxy);
-    g_clear_object(&self->wifi_proxy);
-    g_clear_object(&self->dev_proxy);
+    g_clear_pointer(&self->devices, g_hash_table_unref);
     g_clear_object(&self->nm_proxy);
-    g_clear_pointer(&self->visible, g_hash_table_unref);
 
     G_OBJECT_CLASS(pod_wifi_module_parent_class)->dispose(object);
 }
@@ -743,11 +796,6 @@ pod_wifi_module_finalize(GObject *object)
     PodWifiModule *self = POD_WIFI_MODULE(object);
 
     g_clear_pointer(&self->interface, g_free);
-    g_clear_pointer(&self->device_path, g_free);
-    g_clear_pointer(&self->ap_path, g_free);
-    g_clear_pointer(&self->ssid, g_free);
-    g_clear_pointer(&self->bssid, g_free);
-    g_clear_pointer(&self->security, g_free);
 
     G_OBJECT_CLASS(pod_wifi_module_parent_class)->finalize(object);
 }
@@ -775,7 +823,7 @@ pod_wifi_module_class_init(PodWifiModuleClass *klass)
 
     wifi_properties[PROP_INTERFACE] =
         g_param_spec_string("interface", "Interface",
-                            "WiFi interface name, or empty to auto-detect",
+                            "WiFi interface, or empty for all WiFi devices",
                             "",
                             G_PARAM_READWRITE |
                             G_PARAM_CONSTRUCT_ONLY |
@@ -802,29 +850,17 @@ pod_wifi_module_init(PodWifiModule *self)
     self->monitoring = FALSE;
     self->context    = NULL;
 
-    self->nm_proxy    = NULL;
-    self->device_path = NULL;
-    self->dev_proxy   = NULL;
-    self->wifi_proxy  = NULL;
-    self->ap_proxy    = NULL;
-    self->ap_path     = NULL;
-    self->nm_tried    = FALSE;
+    self->nm_proxy = NULL;
+    self->nm_tried = FALSE;
+
+    self->devices = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                          g_free, pod_wifi_device_free);
 
     self->scan_source = NULL;
 
-    self->have_state    = FALSE;
-    self->connected     = FALSE;
-    self->ssid          = NULL;
-    self->bssid         = NULL;
-    self->signal        = -1;
-    self->frequency     = 0;
-    self->security      = NULL;
+    self->have_global   = FALSE;
     self->connectivity  = NM_CONNECTIVITY_UNKNOWN;
     self->radio_enabled = FALSE;
-
-    self->visible   = g_hash_table_new_full(g_str_hash, g_str_equal,
-                                            g_free, NULL);
-    self->have_scan = FALSE;
 }
 
 /* ------------------------------------------------------------------ */

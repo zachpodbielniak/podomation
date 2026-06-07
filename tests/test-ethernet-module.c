@@ -207,11 +207,36 @@ test_eth_supported_handlers(void)
     g_assert_nonnull(h);
     g_assert_true(strv_contains(h, "connect"));
     g_assert_true(strv_contains(h, "disconnect"));
+    g_assert_true(strv_contains(h, "enable"));
+    g_assert_true(strv_contains(h, "disable"));
     g_assert_true(strv_contains(h, "get_status"));
     g_assert_true(strv_contains(h, "list_devices"));
     g_assert_true(strv_contains(h, "check_connectivity"));
-    g_assert_cmpuint(strv_count(h), ==, 5);
+    g_assert_cmpuint(strv_count(h), ==, 7);
 
+    g_object_unref(m);
+}
+
+static void
+test_eth_enable_disable_unknown_iface(void)
+{
+    PodEthernetModule *m = g_object_new(POD_TYPE_ETHERNET_MODULE, NULL);
+    GVariant *params = g_variant_ref_sink(g_variant_new("(s)", "no_such_if_xyz"));
+    gboolean ret;
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*");
+    ret = pod_event_handler_handle_event(POD_EVENT_HANDLER(m), "disable",
+                                         NULL, params, NULL);
+    g_test_assert_expected_messages();
+    g_assert_false(ret);
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*");
+    ret = pod_event_handler_handle_event(POD_EVENT_HANDLER(m), "enable",
+                                         NULL, params, NULL);
+    g_test_assert_expected_messages();
+    g_assert_false(ret);
+
+    g_variant_unref(params);
     g_object_unref(m);
 }
 
@@ -762,6 +787,8 @@ main(int argc, char *argv[])
     g_test_add_func("/ethernet/unknown-handler", test_eth_unknown_handler);
     g_test_add_func("/ethernet/connect-unknown-iface",
                     test_eth_connect_unknown_iface);
+    g_test_add_func("/ethernet/enable-disable-unknown-iface",
+                    test_eth_enable_disable_unknown_iface);
     g_test_add_func("/ethernet/disconnect-unknown-iface",
                     test_eth_disconnect_unknown_iface);
 

@@ -110,6 +110,50 @@ make_ssid_set(const gchar *const *ssids)
     return set;
 }
 
+/* A stack WifiDevice with no real D-Bus proxies, for driving the per-device
+ * state machine directly. */
+static void
+wifi_dev_init(WifiDevice *dev, PodWifiModule *m, const gchar *iface)
+{
+    memset(dev, 0, sizeof(*dev));
+    dev->module    = m;
+    dev->interface = g_strdup(iface);
+    dev->signal    = -1;
+    dev->visible   = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                           g_free, NULL);
+    dev->have_state = FALSE;
+    dev->have_scan  = FALSE;
+}
+
+static void
+wifi_dev_clear(WifiDevice *dev)
+{
+    g_free(dev->interface);
+    g_free(dev->ssid);
+    g_free(dev->bssid);
+    g_free(dev->security);
+    g_free(dev->ap_path);
+    if (dev->visible != NULL)
+        g_hash_table_unref(dev->visible);
+}
+
+typedef struct
+{
+    const gchar *want;
+    GVariant    *data;
+} EventCapture;
+
+static void
+on_event_capture(PodEventSource *source, const gchar *event_name,
+                 GVariant *event_data, gpointer user_data)
+{
+    EventCapture *c = user_data;
+    (void)source;
+    if (c->data == NULL && event_data != NULL &&
+        g_strcmp0(event_name, c->want) == 0)
+        c->data = g_variant_ref(event_data);
+}
+
 /* ------------------------------------------------------------------ */
 /* Type / identity                                                    */
 /* ------------------------------------------------------------------ */
@@ -217,17 +261,26 @@ test_wifi_handler_params(void)
     p = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m),
                                              "connect", &n);
     g_assert_nonnull(p);
-    g_assert_cmpuint(n, ==, 2);
+    g_assert_cmpuint(n, ==, 3);   /* ssid, password, interface */
     g_assert_cmpstr(p[0].name, ==, "ssid");
     g_assert_true(p[0].required);
     g_assert_cmpstr(p[1].name, ==, "password");
     g_assert_false(p[1].required);
+    g_assert_cmpstr(p[2].name, ==, "interface");
 
     n = 0;
     p = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m),
                                              "set_radio", &n);
     g_assert_nonnull(p);
     g_assert_cmpuint(n, ==, 1);
+
+    /* enable/disable take an optional interface. */
+    n = 0;
+    p = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m),
+                                             "disable", &n);
+    g_assert_nonnull(p);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpstr(p[0].name, ==, "interface");
 
     g_object_unref(m);
 }
@@ -248,7 +301,13 @@ test_wifi_handler_return_fields(void)
     f = pod_event_handler_get_handler_return_fields(POD_EVENT_HANDLER(m),
                                                     "list_networks", &n);
     g_assert_nonnull(f);
-    g_assert_cmpuint(n, ==, 4);
+    g_assert_cmpuint(n, ==, 5);   /* interface, count, ssids, strongest, ... */
+
+    n = 0;
+    f = pod_event_handler_get_handler_return_fields(POD_EVENT_HANDLER(m),
+                                                    "disable", &n);
+    g_assert_nonnull(f);
+    g_assert_cmpuint(n, ==, 3);   /* ok, interface, managed */
 
     g_object_unref(m);
 }
@@ -269,7 +328,20 @@ test_wifi_event_data_fields(void)
     f = pod_event_source_get_event_data_fields(POD_EVENT_SOURCE(m),
                                                "on_scan_complete", &n);
     g_assert_nonnull(f);
-    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpuint(n, ==, 2);   /* interface, count */
+
+    /* Every connection event now carries an interface field. */
+    {
+        guint i;
+        gboolean has_iface = FALSE;
+        n = 0;
+        f = pod_event_source_get_event_data_fields(POD_EVENT_SOURCE(m),
+                                                   "on_connected", &n);
+        for (i = 0; i < n; i++)
+            if (g_strcmp0(f[i].name, "interface") == 0)
+                has_iface = TRUE;
+        g_assert_true(has_iface);
+    }
 
     g_object_unref(m);
 }
@@ -407,31 +479,35 @@ test_wifi_signal_thresholds(void)
     EventLog log;
     gulong   id;
     PodWifiModule *m = wifi_new_with_log(&log, &id);
+    WifiDevice dev;
+
+    wifi_dev_init(&dev, m, "wlan0");
 
     /* 60 -> 40 crosses 50 once. */
-    wifi_emit_signal_thresholds(m, 60, 40);
+    wifi_emit_signal_thresholds(&dev, 60, 40);
     g_assert_cmpuint(log_count(&log, "on_signal_below(50)"), ==, 1);
 
     /* 40 -> 35 does not include 50. */
     log_clear(&log);
-    wifi_emit_signal_thresholds(m, 40, 35);
+    wifi_emit_signal_thresholds(&dev, 40, 35);
     g_assert_cmpuint(log_count(&log, "on_signal_below(50)"), ==, 0);
 
     /* Upward (recovering) emits nothing. */
     log_clear(&log);
-    wifi_emit_signal_thresholds(m, 35, 80);
+    wifi_emit_signal_thresholds(&dev, 35, 80);
     g_assert_cmpuint(log.names->len, ==, 0);
 
     /* Re-arm: cross 50 again. */
     log_clear(&log);
-    wifi_emit_signal_thresholds(m, 60, 40);
+    wifi_emit_signal_thresholds(&dev, 60, 40);
     g_assert_cmpuint(log_count(&log, "on_signal_below(50)"), ==, 1);
 
+    wifi_dev_clear(&dev);
     wifi_free_with_log(m, &log, id);
 }
 
 /* ------------------------------------------------------------------ */
-/* Connection state machine                                           */
+/* Per-device connection state machine                                */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -440,29 +516,28 @@ test_wifi_connect_disconnect(void)
     EventLog log;
     gulong   id;
     PodWifiModule *m = wifi_new_with_log(&log, &id);
+    WifiDevice dev;
+
+    wifi_dev_init(&dev, m, "wlan0");
 
     /* Baseline: disconnected. */
-    wifi_apply_state(m, FALSE, "", "", -1, 0, "", NM_CONNECTIVITY_NONE,
-                     TRUE, FALSE);
+    wifi_apply_state(&dev, FALSE, "", "", -1, 0, "", FALSE);
     log_clear(&log);
 
     /* Connect to HomeNet. */
-    wifi_apply_state(m, TRUE, "HomeNet", "AA:BB:CC", 70, 2412, "wpa2",
-                     NM_CONNECTIVITY_FULL, TRUE, TRUE);
+    wifi_apply_state(&dev, TRUE, "HomeNet", "AA:BB:CC", 70, 2412, "wpa2", TRUE);
     g_assert_true(log_has(&log, "on_connected"));
     g_assert_cmpuint(log_count(&log, "on_connected_to(HomeNet)"), ==, 1);
     g_assert_true(log_has(&log, "on_network_change"));
-    g_assert_true(log_has(&log, "on_connectivity_change"));
-    g_assert_false(log_has(&log, "on_captive_portal"));
 
     /* Disconnect. */
     log_clear(&log);
-    wifi_apply_state(m, FALSE, "", "", -1, 0, "", NM_CONNECTIVITY_NONE,
-                     TRUE, TRUE);
+    wifi_apply_state(&dev, FALSE, "", "", -1, 0, "", TRUE);
     g_assert_true(log_has(&log, "on_disconnected"));
     g_assert_cmpuint(log_count(&log, "on_disconnected_from(HomeNet)"), ==, 1);
     g_assert_true(log_has(&log, "on_network_change"));
 
+    wifi_dev_clear(&dev);
     wifi_free_with_log(m, &log, id);
 }
 
@@ -472,20 +547,21 @@ test_wifi_roam(void)
     EventLog log;
     gulong   id;
     PodWifiModule *m = wifi_new_with_log(&log, &id);
+    WifiDevice dev;
 
-    wifi_apply_state(m, TRUE, "NetA", "AA", 70, 2412, "wpa2",
-                     NM_CONNECTIVITY_FULL, TRUE, FALSE);
+    wifi_dev_init(&dev, m, "wlan0");
+    wifi_apply_state(&dev, TRUE, "NetA", "AA", 70, 2412, "wpa2", FALSE);
     log_clear(&log);
 
     /* Roam directly to a different SSID. */
-    wifi_apply_state(m, TRUE, "NetB", "BB", 65, 2412, "wpa2",
-                     NM_CONNECTIVITY_FULL, TRUE, TRUE);
+    wifi_apply_state(&dev, TRUE, "NetB", "BB", 65, 2412, "wpa2", TRUE);
     g_assert_cmpuint(log_count(&log, "on_disconnected_from(NetA)"), ==, 1);
     g_assert_cmpuint(log_count(&log, "on_connected_to(NetB)"), ==, 1);
     g_assert_true(log_has(&log, "on_network_change"));
     g_assert_false(log_has(&log, "on_connected"));
     g_assert_false(log_has(&log, "on_disconnected"));
 
+    wifi_dev_clear(&dev);
     wifi_free_with_log(m, &log, id);
 }
 
@@ -495,20 +571,97 @@ test_wifi_signal_change(void)
     EventLog log;
     gulong   id;
     PodWifiModule *m = wifi_new_with_log(&log, &id);
+    WifiDevice dev;
 
-    wifi_apply_state(m, TRUE, "NetA", "AA", 70, 2412, "wpa2",
-                     NM_CONNECTIVITY_FULL, TRUE, FALSE);
+    wifi_dev_init(&dev, m, "wlan0");
+    wifi_apply_state(&dev, TRUE, "NetA", "AA", 70, 2412, "wpa2", FALSE);
     log_clear(&log);
 
     /* Signal drops 70 -> 45, crossing 50. */
-    wifi_apply_state(m, TRUE, "NetA", "AA", 45, 2412, "wpa2",
-                     NM_CONNECTIVITY_FULL, TRUE, TRUE);
+    wifi_apply_state(&dev, TRUE, "NetA", "AA", 45, 2412, "wpa2", TRUE);
     g_assert_true(log_has(&log, "on_signal_change"));
     g_assert_cmpuint(log_count(&log, "on_signal_below(50)"), ==, 1);
     g_assert_false(log_has(&log, "on_network_change"));
 
+    wifi_dev_clear(&dev);
     wifi_free_with_log(m, &log, id);
 }
+
+static void
+test_wifi_baseline_no_emit(void)
+{
+    EventLog log;
+    gulong   id;
+    PodWifiModule *m = wifi_new_with_log(&log, &id);
+    WifiDevice dev;
+
+    wifi_dev_init(&dev, m, "wlan0");
+    /* First observation captures a baseline silently. */
+    wifi_apply_state(&dev, TRUE, "NetA", "AA", 70, 2412, "wpa2", TRUE);
+    g_assert_cmpuint(log.names->len, ==, 0);
+
+    wifi_dev_clear(&dev);
+    wifi_free_with_log(m, &log, id);
+}
+
+static void
+test_wifi_interface_in_payload(void)
+{
+    EventCapture cap = { "on_connected", NULL };
+    PodWifiModule *m = g_object_new(POD_TYPE_WIFI_MODULE, NULL);
+    gulong id = g_signal_connect(m, "event-fired",
+                                 G_CALLBACK(on_event_capture), &cap);
+    WifiDevice dev;
+    const gchar *iface = NULL;
+
+    wifi_dev_init(&dev, m, "wlan1");
+    wifi_apply_state(&dev, FALSE, "", "", -1, 0, "", FALSE);   /* baseline */
+    wifi_apply_state(&dev, TRUE, "NetA", "AA", 70, 2412, "wpa2", TRUE);
+
+    g_assert_nonnull(cap.data);
+    g_assert_true(g_variant_lookup(cap.data, "interface", "&s", &iface));
+    g_assert_cmpstr(iface, ==, "wlan1");   /* events carry the interface */
+
+    g_variant_unref(cap.data);
+    wifi_dev_clear(&dev);
+    g_signal_handler_disconnect(m, id);
+    g_object_unref(m);
+}
+
+static void
+test_wifi_multi_interface_isolation(void)
+{
+    EventLog log;
+    gulong   id;
+    PodWifiModule *m = wifi_new_with_log(&log, &id);
+    WifiDevice dev0;
+    WifiDevice dev1;
+
+    wifi_dev_init(&dev0, m, "wlan0");
+    wifi_dev_init(&dev1, m, "wlan1");
+    wifi_apply_state(&dev0, FALSE, "", "", -1, 0, "", FALSE);
+    wifi_apply_state(&dev1, FALSE, "", "", -1, 0, "", FALSE);
+    log_clear(&log);
+
+    /* wlan0 joins NetA only. */
+    wifi_apply_state(&dev0, TRUE, "NetA", "AA", 70, 2412, "wpa2", TRUE);
+    g_assert_cmpuint(log_count(&log, "on_connected_to(NetA)"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_connected_to(NetB)"), ==, 0);
+
+    /* wlan1 joins NetB only. */
+    log_clear(&log);
+    wifi_apply_state(&dev1, TRUE, "NetB", "BB", 60, 2412, "wpa2", TRUE);
+    g_assert_cmpuint(log_count(&log, "on_connected_to(NetB)"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_connected_to(NetA)"), ==, 0);
+
+    wifi_dev_clear(&dev0);
+    wifi_dev_clear(&dev1);
+    wifi_free_with_log(m, &log, id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Global state machine (connectivity + radio)                        */
+/* ------------------------------------------------------------------ */
 
 static void
 test_wifi_captive_portal(void)
@@ -517,21 +670,18 @@ test_wifi_captive_portal(void)
     gulong   id;
     PodWifiModule *m = wifi_new_with_log(&log, &id);
 
-    wifi_apply_state(m, TRUE, "Cafe", "AA", 70, 2412, "open",
-                     NM_CONNECTIVITY_FULL, TRUE, FALSE);
+    wifi_apply_global(m, NM_CONNECTIVITY_FULL, TRUE, FALSE);   /* baseline */
     log_clear(&log);
 
     /* Connectivity drops to a captive portal. */
-    wifi_apply_state(m, TRUE, "Cafe", "AA", 70, 2412, "open",
-                     NM_CONNECTIVITY_PORTAL, TRUE, TRUE);
+    wifi_apply_global(m, NM_CONNECTIVITY_PORTAL, TRUE, TRUE);
     g_assert_true(log_has(&log, "on_connectivity_change"));
     g_assert_cmpuint(log_count(&log, "on_captive_portal"), ==, 1);
 
     /* Staying in portal does not re-fire. */
     log_clear(&log);
-    wifi_apply_state(m, TRUE, "Cafe", "AA", 70, 2412, "open",
-                     NM_CONNECTIVITY_PORTAL, TRUE, TRUE);
-    g_assert_cmpuint(log_count(&log, "on_captive_portal"), ==, 0);
+    wifi_apply_global(m, NM_CONNECTIVITY_PORTAL, TRUE, TRUE);
+    g_assert_cmpuint(log.names->len, ==, 0);
 
     wifi_free_with_log(m, &log, id);
 }
@@ -543,28 +693,11 @@ test_wifi_radio_change(void)
     gulong   id;
     PodWifiModule *m = wifi_new_with_log(&log, &id);
 
-    wifi_apply_state(m, FALSE, "", "", -1, 0, "", NM_CONNECTIVITY_NONE,
-                     TRUE, FALSE);
+    wifi_apply_global(m, NM_CONNECTIVITY_FULL, TRUE, FALSE);   /* baseline */
     log_clear(&log);
 
-    wifi_apply_state(m, FALSE, "", "", -1, 0, "", NM_CONNECTIVITY_NONE,
-                     FALSE, TRUE);
+    wifi_apply_global(m, NM_CONNECTIVITY_FULL, FALSE, TRUE);
     g_assert_cmpuint(log_count(&log, "on_radio_change"), ==, 1);
-
-    wifi_free_with_log(m, &log, id);
-}
-
-static void
-test_wifi_baseline_no_emit(void)
-{
-    EventLog log;
-    gulong   id;
-    PodWifiModule *m = wifi_new_with_log(&log, &id);
-
-    /* First observation captures a baseline silently. */
-    wifi_apply_state(m, TRUE, "NetA", "AA", 70, 2412, "wpa2",
-                     NM_CONNECTIVITY_FULL, TRUE, TRUE);
-    g_assert_cmpuint(log.names->len, ==, 0);
 
     wifi_free_with_log(m, &log, id);
 }
@@ -579,15 +712,18 @@ test_wifi_scan_diff(void)
     EventLog log;
     gulong   id;
     PodWifiModule *m = wifi_new_with_log(&log, &id);
+    WifiDevice dev;
     const gchar *const set1[] = { "A", "B", NULL };
     const gchar *const set2[] = { "B", "C", NULL };
 
+    wifi_dev_init(&dev, m, "wlan0");
+
     /* Baseline scan: no emit, populates visible. */
-    wifi_apply_scan(m, make_ssid_set(set1), FALSE);
+    wifi_apply_scan(&dev, make_ssid_set(set1), FALSE);
     g_assert_cmpuint(log.names->len, ==, 0);
 
     /* {A,B} -> {B,C}: C appears, A is lost. */
-    wifi_apply_scan(m, make_ssid_set(set2), TRUE);
+    wifi_apply_scan(&dev, make_ssid_set(set2), TRUE);
     g_assert_cmpuint(log_count(&log, "on_network_available"), ==, 1);
     g_assert_cmpuint(log_count(&log, "on_network_available(C)"), ==, 1);
     g_assert_cmpuint(log_count(&log, "on_network_lost"), ==, 1);
@@ -597,6 +733,7 @@ test_wifi_scan_diff(void)
     g_assert_cmpuint(log_count(&log, "on_network_available(B)"), ==, 0);
     g_assert_cmpuint(log_count(&log, "on_network_lost(B)"), ==, 0);
 
+    wifi_dev_clear(&dev);
     wifi_free_with_log(m, &log, id);
 }
 
@@ -730,6 +867,10 @@ main(int argc, char *argv[])
     g_test_add_func("/wifi/captive-portal", test_wifi_captive_portal);
     g_test_add_func("/wifi/radio-change", test_wifi_radio_change);
     g_test_add_func("/wifi/baseline-no-emit", test_wifi_baseline_no_emit);
+    g_test_add_func("/wifi/interface-in-payload",
+                    test_wifi_interface_in_payload);
+    g_test_add_func("/wifi/multi-interface-isolation",
+                    test_wifi_multi_interface_isolation);
     g_test_add_func("/wifi/scan-diff", test_wifi_scan_diff);
 
     g_test_add_func("/wifi/get-status", test_wifi_get_status);

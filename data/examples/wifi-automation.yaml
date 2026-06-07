@@ -17,13 +17,13 @@ module_paths:
   - /usr/lib/podomation/modules
 
 pods: |
-  # Auto-detect the WiFi device; scan every 30s so "what's around us" stays
-  # fresh even while connected. wifi->new("wlan0", 30) pins an interface.
+  # Monitor ALL WiFi interfaces; scan every 30s so "what's around us" stays
+  # fresh even while connected. Pass a name to scope to one: wifi->new("wlan0").
   pod wifi = wifi->new("", 30);
 
-  # --- What we're connected to -------------------------------------------
+  # --- What we're connected to (every event carries 'interface') ---------
   wifi->on_connected
-    => log->write_info("joined {event->ssid} ({event->signal}%, {event->security})");
+    => log->write_info("{event->interface} joined {event->ssid} ({event->signal}%, {event->security})");
   wifi->on_disconnected
     => log->write_warning("WiFi disconnected");
   wifi->on_network_change
@@ -64,9 +64,11 @@ pods: |
 
   # Control handlers are available too (require network permissions), e.g.:
   #   wifi->scan();
-  #   wifi->connect("HomeWiFi", "secret-passphrase");
-  #   wifi->disconnect();
-  #   wifi->set_radio("off");
+  #   wifi->connect("HomeWiFi", "secret-passphrase");   # optional 3rd arg: interface
+  #   wifi->disconnect("wlan0");
+  #   wifi->enable("wlan0");    # NM-manage a specific interface
+  #   wifi->disable("wlan0");   # stop NM managing it
+  #   wifi->set_radio("off");   # toggle the whole radio (global)
   #   res s := timer_tick->on_tick => wifi->get_status();
   #   res n := timer_tick->on_tick => wifi->list_networks();
 

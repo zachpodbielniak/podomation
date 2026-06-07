@@ -58,6 +58,8 @@ pods: |
   # Control handlers are available too (require network permissions), e.g.:
   #   eth->connect("eth0");
   #   eth->disconnect("eth0");
+  #   eth->disable("eth0");   # stop NetworkManager managing eth0
+  #   eth->enable("eth0");    # manage it again
   #   res s := timer_tick->on_tick => ethernet->get_status("eth0");
   #   res d := timer_tick->on_tick => ethernet->list_devices();
   #

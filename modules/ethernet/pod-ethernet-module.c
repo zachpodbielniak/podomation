@@ -511,6 +511,8 @@ pod_ethernet_module_get_help(PodModule *module)
         "    Params: interface (string, optional)\n"
         "  disconnect             Disconnect a wired device\n"
         "    Params: interface (string, optional)\n"
+        "  enable / disable       Enable/disable an interface (NM Managed)\n"
+        "    Params: interface (string, optional)\n"
         "  get_status             Connection snapshot for one interface\n"
         "    Params: interface (string, optional)\n"
         "    Returns: interface, connected, carrier, state, speed, ip4,\n"

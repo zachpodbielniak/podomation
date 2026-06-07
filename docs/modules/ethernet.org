@@ -111,6 +111,14 @@ Activate or deactivate a wired connection. Param: =interface= (optional;
 defaults to the first/primary wired device). =connect= lets NetworkManager pick
 a compatible connection profile for the device.
 
+*** =enable= / =disable=
+:PROPERTIES:
+:CUSTOM_ID: enable
+:END:
+Enable or disable an interface by toggling NetworkManager's =Managed= flag for
+the device (=disable= = unmanaged, =enable= = managed). Param: =interface=
+(optional). Returns =ok=, =interface=, =managed=.
+
 *** =get_status=
 :PROPERTIES:
 :CUSTOM_ID: get_status
