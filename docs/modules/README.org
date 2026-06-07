@@ -76,6 +76,7 @@ Each module implements one or more roles:
 | [[file:modules/mpris.org][MPRIS]]                   | =mpris=          | =on_play=, =on_pause=, =on_stop=, =on_track_change=, =on_player_appear=, =on_player_vanish= | =play=, =pause=, =playpause=, =next=, =previous=, =stop=, =set_volume=, =get_now_playing=                |
 | [[file:modules/display.org][Display]]               | =display=        | =on_monitor_connected=, =on_monitor_disconnected=, =on_resolution_change=, =on_lid_close=, =on_lid_open= | =set_brightness=, =brightness_up=, =brightness_down=, =set_night_light=, =get_monitors=                  |
 | [[file:modules/audio.org][Audio]]                   | =audio=          | =on_default_sink_change=, =on_volume_change=, =on_mute=, =on_sink_added=, =on_sink_removed= | =set_volume=, =volume_up=, =volume_down=, =mute=, =unmute=, =set_default_sink=, =play_sound=, =get_status= |
+| [[file:modules/clipboard.org][Clipboard]]           | =clipboard=      | =on_copy=                                                                         | =set=, =clear=, =clear_after=, =get=                                                                     |
 
 --------------
 

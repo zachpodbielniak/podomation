@@ -1,0 +1,33 @@
+# clipboard.yaml - React to and control the Wayland clipboard
+#
+#   ./build/debug/podomation --config=data/examples/clipboard.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod clip = clipboard->new();        # poll every 2s
+  # pod clip = clipboard->new(1);     # poll every 1s
+
+  clip->on_copy => log->write_info("copied {event->length} chars");
+
+  # Auto-wipe card-number-shaped clipboards after 30s (privacy)
+  clip->on_copy where event->text =~ "[0-9]{13,19}"
+      => clipboard->clear_after("30");
+
+  # Control handlers are available too, e.g.:
+  #   greet->on_start => clipboard->set("hello from podomation");
+  #   panic->on_press => clipboard->clear();
+
+modules:
+  clipboard:
+    enabled: true
+  log:
+    enabled: true

@@ -84,7 +84,8 @@ typedef enum
     POD_EVENT_KIND_MPRIS,
     POD_EVENT_KIND_DISPLAY,
     POD_EVENT_KIND_NOTIFICATION,
-    POD_EVENT_KIND_AUDIO
+    POD_EVENT_KIND_AUDIO,
+    POD_EVENT_KIND_CLIPBOARD
 } PodEventKind;
 
 GType pod_event_kind_get_type(void);

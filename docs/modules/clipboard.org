@@ -1,0 +1,74 @@
+* clipboard --- Wayland Clipboard
+:PROPERTIES:
+:CUSTOM_ID: clipboard--wayland-clipboard
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =clipboard=
+
+Watches the Wayland clipboard for text changes and can set, clear, or
+time-clear it. Uses =wl-paste= (polled) and =wl-copy= from =wl-clipboard=.
+Degrades quietly without those tools.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod clip = clipboard->new();       # poll every 2s
+pod clip = clipboard->new(1);      # poll every 1s
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_copy=
+:PROPERTIES:
+:CUSTOM_ID: on_copy
+:END:
+The clipboard text changed (only =text/plain= is observed).
+
+*Event data:* =a{sv}= --- =text= (the clipboard contents, capped at 1 MiB),
+=length= (=i=, bytes).
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action        | Params               | Description                          |
+|---------------+----------------------+--------------------------------------|
+| =set=         | =text= (required)    | put text on the clipboard            |
+| =clear=       | ---                  | empty the clipboard                  |
+| =clear_after= | =seconds= (required) | clear the clipboard after N seconds  |
+| =get=         | ---                  | return the current clipboard text    |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+A Wayland session and the =wl-clipboard= tools (=wl-paste=, =wl-copy=; Fedora
+package =wl-clipboard=). Clipboard watching on GNOME is best-effort via polling.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod clip = clipboard->new();
+
+# Auto-wipe card-number-shaped clipboards after 30s
+clip->on_copy where event->text =~ "[0-9]{13,19}"
+    => clipboard->clear_after("30");
+#+end_example
+
+See =data/examples/clipboard.yaml= for a complete configuration.
