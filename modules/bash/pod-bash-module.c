@@ -374,16 +374,12 @@ handle_run_file(PodBashModule  *self,
         g_set_error(error, POD_BASH_ERROR, POD_BASH_ERROR_EXEC,
                     "bash script '%s' exited with code %d\nstderr: %s",
                     path, exit_code, std_err ? std_err : "");
-        g_free(std_out);
-        g_free(std_err);
         return FALSE;
     }
 
     if (result != NULL)
         *result = parse_kv_output(std_out, std_err, 0);
 
-    g_free(std_out);
-    g_free(std_err);
     return TRUE;
 }
 
@@ -468,16 +464,12 @@ handle_run_inline(PodBashModule  *self,
         g_set_error(error, POD_BASH_ERROR, POD_BASH_ERROR_EXEC,
                     "inline bash code exited with code %d\nstderr: %s",
                     exit_code, std_err ? std_err : "");
-        g_free(std_out);
-        g_free(std_err);
         return FALSE;
     }
 
     if (result != NULL)
         *result = parse_kv_output(std_out, std_err, 0);
 
-    g_free(std_out);
-    g_free(std_err);
     return TRUE;
 }
 
