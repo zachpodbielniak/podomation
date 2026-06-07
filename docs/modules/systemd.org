@@ -1,0 +1,73 @@
+* systemd --- Service Units
+:PROPERTIES:
+:CUSTOM_ID: systemd--service-units
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =systemd=
+
+Watches systemd units' =ActiveState= and observes job completions, and can
+start / stop / restart / reload / enable / disable units. Uses
+=org.freedesktop.systemd1= on the system bus.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod sd = systemd->new();                                    # job events only
+pod sd = systemd->new("nginx.service,postgresql.service");  # + watch these
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event                    | Fires when                         |
+|--------------------------+------------------------------------|
+| =on_unit_active(NAME)=   | a watched unit became active       |
+| =on_unit_inactive(NAME)= | a watched unit became inactive     |
+| =on_unit_failed(NAME)=   | a watched unit failed              |
+| =on_job_done=            | any systemd job finished           |
+
+*Event data:* =a{sv}= --- =unit=, =active_state=, =sub_state=, =result= (for
+=on_job_done=). Quote unit names: =on_unit_failed("my-app.service")=.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action                            | Params           | Description           |
+|-----------------------------------+------------------+-----------------------|
+| =start= / =stop= / =restart= / =reload= | =unit= (req) | act on a unit         |
+| =enable= / =disable=              | =unit= (req)     | enable/disable a unit |
+| =get_status=                      | =unit= (req)     | return a unit's state |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+systemd on the system bus. Control actions require privileges (polkit), exactly
+like =systemctl=.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod sd = systemd->new("nginx.service");
+sd->on_unit_failed("nginx.service")
+    => retry(3) { sd->restart("nginx.service"); }
+        on_failure => ntfy->publish("nginx will not stay up");
+#+end_example
+
+See =data/examples/systemd.yaml= for a complete configuration.

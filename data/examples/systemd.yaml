@@ -1,0 +1,35 @@
+# systemd.yaml - Watch and control systemd units
+#
+#   ./build/debug/podomation --config=data/examples/systemd.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # Watch specific units' state (quote names with dots/hyphens)
+  pod sd = systemd->new("systemd-journald.service,NetworkManager.service");
+
+  sd->on_unit_active("NetworkManager.service")
+      => log->write_info("NetworkManager up");
+  sd->on_unit_failed => log->write_warning("unit failed: {event->unit}");
+  sd->on_unit_inactive => log->write_info("{event->unit} stopped");
+
+  # Any systemd job completion (global)
+  sd->on_job_done => log->write_info("job {event->unit} -> {event->result}");
+
+  # Control handlers are available too (require privileges), e.g.:
+  #   watchdog->on_down => sd->restart("nginx.service");
+  #   deploy->on_done   => sd->reload("nginx.service");
+
+modules:
+  systemd:
+    enabled: true
+  log:
+    enabled: true
