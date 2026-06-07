@@ -21,6 +21,7 @@ static const gchar *const supported_events[] = {
     "on_network_change",
     "on_connected_to",
     "on_disconnected_from",
+    "on_roam",
     "on_signal_change",
     "on_signal_below",
     "on_scan_complete",
@@ -168,7 +169,9 @@ wifi_apply_state(WifiDevice  *dev,
     PodWifiModule *self = dev->module;
     gboolean       old_connected = dev->connected;
     gchar         *old_ssid      = g_strdup(dev->ssid != NULL ? dev->ssid : "");
+    gchar         *old_bssid     = g_strdup(dev->bssid != NULL ? dev->bssid : "");
     gint           old_signal    = dev->signal;
+    gint           old_frequency = dev->frequency;
     gboolean       had           = dev->have_state;
     gboolean       ssid_changed;
 
@@ -187,6 +190,7 @@ wifi_apply_state(WifiDevice  *dev,
     if (!emit || !had)
     {
         g_free(old_ssid);
+        g_free(old_bssid);
         return;
     }
 
@@ -219,6 +223,45 @@ wifi_apply_state(WifiDevice  *dev,
         wifi_emit_named(dev, "on_connected_to", dev->ssid);
     }
 
+    /*
+     * 802.11 roam: still associated to the same SSID but the BSSID changed
+     * (moved to a different access point, or band-steered between 2.4/5 GHz).
+     */
+    if (connected && old_connected && !ssid_changed &&
+        dev->bssid != NULL && dev->bssid[0] != '\0' &&
+        g_strcmp0(dev->bssid, old_bssid) != 0)
+    {
+        GVariantBuilder b;
+        GVariant       *d;
+
+        g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&b, "{sv}", "interface",
+                              g_variant_new_string(dev->interface != NULL
+                                                       ? dev->interface : ""));
+        g_variant_builder_add(&b, "{sv}", "ssid",
+                              g_variant_new_string(dev->ssid));
+        g_variant_builder_add(&b, "{sv}", "bssid",
+                              g_variant_new_string(dev->bssid));
+        g_variant_builder_add(&b, "{sv}", "previous_bssid",
+                              g_variant_new_string(old_bssid));
+        if (signal >= 0)
+            g_variant_builder_add(&b, "{sv}", "signal",
+                                  g_variant_new_int32(signal));
+        if (frequency > 0)
+            g_variant_builder_add(&b, "{sv}", "frequency",
+                                  g_variant_new_int32(frequency));
+        if (old_frequency > 0)
+            g_variant_builder_add(&b, "{sv}", "previous_frequency",
+                                  g_variant_new_int32(old_frequency));
+        g_variant_builder_add(&b, "{sv}", "connectivity",
+                              g_variant_new_string(
+                                  pod_wifi_connectivity_string(
+                                      (guint)self->connectivity)));
+        d = g_variant_ref_sink(g_variant_builder_end(&b));
+        g_signal_emit_by_name(self, "event-fired", "on_roam", d);
+        g_variant_unref(d);
+    }
+
     if (connected && signal >= 0 && old_signal >= 0 && signal != old_signal)
     {
         GVariant *d = wifi_event_data(dev, NULL, -1);
@@ -230,6 +273,7 @@ wifi_apply_state(WifiDevice  *dev,
     }
 
     g_free(old_ssid);
+    g_free(old_bssid);
 }
 
 /* Diff @nets against @dev's visible set; emit available/lost + scan_complete.
@@ -785,6 +829,15 @@ pod_wifi_module_get_event_data_fields(PodEventSource *source,
         { "previous_ssid", "string", "Previous network SSID" },
         { "connected",     "string", "\"true\" when now associated" }
     };
+    static const PodEventDataFieldInfo roam_fields[] = {
+        { "interface",          "string",  "WiFi interface" },
+        { "ssid",               "string",  "Network SSID (unchanged across roam)" },
+        { "bssid",              "string",  "New access point MAC address" },
+        { "previous_bssid",     "string",  "Previous access point MAC address" },
+        { "signal",             "integer", "Signal strength 0-100" },
+        { "frequency",          "integer", "New channel frequency (MHz)" },
+        { "previous_frequency", "integer", "Previous channel frequency (MHz)" }
+    };
     static const PodEventDataFieldInfo scan_fields[] = {
         { "interface", "string",  "WiFi interface" },
         { "count",     "integer", "Number of networks in range" }
@@ -808,6 +861,11 @@ pod_wifi_module_get_event_data_fields(PodEventSource *source,
     {
         *n_fields = G_N_ELEMENTS(change_fields);
         return change_fields;
+    }
+    if (g_strcmp0(event_name, "on_roam") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(roam_fields);
+        return roam_fields;
     }
     if (g_strcmp0(event_name, "on_scan_complete") == 0)
     {

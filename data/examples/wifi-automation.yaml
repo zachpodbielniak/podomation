@@ -29,6 +29,10 @@ pods: |
   wifi->on_network_change
     => log->write_info("network: {event->previous_ssid} -> {event->ssid}");
 
+  # 802.11 roam: same SSID, moved to a different AP (BSSID) or band.
+  wifi->on_roam
+    => log->write_info("roamed {event->ssid}: {event->previous_bssid} ({event->previous_frequency}MHz) -> {event->bssid} ({event->frequency}MHz)");
+
   # React to a specific network by name (quote the SSID).
   wifi->on_connected_to("podbielniak")
     => log->write_info("on the home network");

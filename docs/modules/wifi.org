@@ -62,6 +62,18 @@ Carries =ssid=, =previous_ssid=, =connected=.
 Connected to / disconnected from a *specific* network. Quote the SSID:
 =on_connected_to("Home WiFi")=.
 
+*** =on_roam=
+:PROPERTIES:
+:CUSTOM_ID: on_roam
+:END:
+An 802.11 roam: still associated to the *same SSID* but the access point
+changed --- the BSSID is different (moved between APs on a multi-AP/mesh
+network, or band-steered between 2.4 and 5 GHz). Carries =ssid=, =bssid=,
+=previous_bssid=, =frequency=, =previous_frequency=, and =signal=. A roam is
+distinct from a connect/disconnect or a network change (those fire on a *new*
+SSID); to act only on band changes, compare =frequency= against
+=previous_frequency=.
+
 *** =on_signal_change= / =on_signal_below(N)=
 :PROPERTIES:
 :CUSTOM_ID: on_signal_change

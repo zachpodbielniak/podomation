@@ -214,10 +214,11 @@ test_wifi_supported_events(void)
     g_assert_true(strv_contains(e, "on_signal_below"));
     g_assert_true(strv_contains(e, "on_scan_complete"));
     g_assert_true(strv_contains(e, "on_network_available"));
+    g_assert_true(strv_contains(e, "on_roam"));
     g_assert_true(strv_contains(e, "on_connectivity_change"));
     g_assert_true(strv_contains(e, "on_captive_portal"));
     g_assert_true(strv_contains(e, "on_radio_change"));
-    g_assert_cmpuint(strv_count(e), ==, 13);
+    g_assert_cmpuint(strv_count(e), ==, 14);
 
     g_object_unref(m);
 }
@@ -582,9 +583,73 @@ test_wifi_signal_change(void)
     g_assert_true(log_has(&log, "on_signal_change"));
     g_assert_cmpuint(log_count(&log, "on_signal_below(50)"), ==, 1);
     g_assert_false(log_has(&log, "on_network_change"));
+    g_assert_false(log_has(&log, "on_roam"));   /* same BSSID, no roam */
 
     wifi_dev_clear(&dev);
     wifi_free_with_log(m, &log, id);
+}
+
+static void
+test_wifi_roam_same_ssid(void)
+{
+    EventLog log;
+    gulong   id;
+    PodWifiModule *m = wifi_new_with_log(&log, &id);
+    WifiDevice dev;
+
+    wifi_dev_init(&dev, m, "wlan0");
+    /* Baseline: connected to HomeNet on AP "AA" @ 2.4 GHz. */
+    wifi_apply_state(&dev, TRUE, "HomeNet", "AA:11", 70, 2412, "wpa2", FALSE);
+    log_clear(&log);
+
+    /* 802.11 roam: same SSID, new BSSID (and band-steered to 5 GHz). */
+    wifi_apply_state(&dev, TRUE, "HomeNet", "BB:22", 80, 5180, "wpa2", TRUE);
+    g_assert_cmpuint(log_count(&log, "on_roam"), ==, 1);
+    /* A roam is NOT a connect/disconnect or a network change. */
+    g_assert_false(log_has(&log, "on_connected"));
+    g_assert_false(log_has(&log, "on_disconnected"));
+    g_assert_false(log_has(&log, "on_network_change"));
+
+    /* Same BSSID again (only signal moves): no roam. */
+    log_clear(&log);
+    wifi_apply_state(&dev, TRUE, "HomeNet", "BB:22", 75, 5180, "wpa2", TRUE);
+    g_assert_cmpuint(log_count(&log, "on_roam"), ==, 0);
+
+    /* A different SSID is a network switch, not a roam. */
+    log_clear(&log);
+    wifi_apply_state(&dev, TRUE, "OtherNet", "CC:33", 60, 2412, "wpa2", TRUE);
+    g_assert_cmpuint(log_count(&log, "on_roam"), ==, 0);
+    g_assert_cmpuint(log_count(&log, "on_connected_to(OtherNet)"), ==, 1);
+
+    wifi_dev_clear(&dev);
+    wifi_free_with_log(m, &log, id);
+}
+
+static void
+test_wifi_roam_payload(void)
+{
+    EventCapture cap = { "on_roam", NULL };
+    PodWifiModule *m = g_object_new(POD_TYPE_WIFI_MODULE, NULL);
+    gulong id = g_signal_connect(m, "event-fired",
+                                 G_CALLBACK(on_event_capture), &cap);
+    WifiDevice dev;
+    const gchar *bssid = NULL;
+    const gchar *prev = NULL;
+
+    wifi_dev_init(&dev, m, "wlan0");
+    wifi_apply_state(&dev, TRUE, "HomeNet", "AA:11", 70, 2412, "wpa2", FALSE);
+    wifi_apply_state(&dev, TRUE, "HomeNet", "BB:22", 80, 5180, "wpa2", TRUE);
+
+    g_assert_nonnull(cap.data);
+    g_assert_true(g_variant_lookup(cap.data, "bssid", "&s", &bssid));
+    g_assert_cmpstr(bssid, ==, "BB:22");
+    g_assert_true(g_variant_lookup(cap.data, "previous_bssid", "&s", &prev));
+    g_assert_cmpstr(prev, ==, "AA:11");
+
+    g_variant_unref(cap.data);
+    wifi_dev_clear(&dev);
+    g_signal_handler_disconnect(m, id);
+    g_object_unref(m);
 }
 
 static void
@@ -864,6 +929,8 @@ main(int argc, char *argv[])
     g_test_add_func("/wifi/connect-disconnect", test_wifi_connect_disconnect);
     g_test_add_func("/wifi/roam", test_wifi_roam);
     g_test_add_func("/wifi/signal-change", test_wifi_signal_change);
+    g_test_add_func("/wifi/roam-same-ssid", test_wifi_roam_same_ssid);
+    g_test_add_func("/wifi/roam-payload", test_wifi_roam_payload);
     g_test_add_func("/wifi/captive-portal", test_wifi_captive_portal);
     g_test_add_func("/wifi/radio-change", test_wifi_radio_change);
     g_test_add_func("/wifi/baseline-no-emit", test_wifi_baseline_no_emit);

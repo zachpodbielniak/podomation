@@ -591,6 +591,8 @@ pod_wifi_module_get_help(PodModule *module)
         "  on_network_change      Active network changed (connect/disconnect/roam)\n"
         "  on_connected_to(SSID)      Connected to a specific SSID\n"
         "  on_disconnected_from(SSID) Disconnected from a specific SSID\n"
+        "  on_roam                802.11 roam: same SSID, new AP (BSSID/band)\n"
+        "    Data: ssid, bssid, previous_bssid, frequency, previous_frequency\n"
         "  on_signal_change       Connected signal strength changed\n"
         "  on_signal_below(N)     Signal dropped to/through N percent (edge)\n"
         "  on_scan_complete       A scan finished (Data: interface, count)\n"
