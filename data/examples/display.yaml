@@ -1,0 +1,40 @@
+# display.yaml - React to monitors, lid, and control brightness / night light
+#
+#   ./build/debug/podomation --config=data/examples/display.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod screens = display->new();
+
+  # Dock / undock
+  screens->on_monitor_connected
+      => log->write_info("monitor in ({event->count} now): {event->monitors}");
+  screens->on_monitor_disconnected
+      => log->write_info("monitor out ({event->count} now)");
+  screens->on_resolution_change
+      => log->write_info("resolution change: {event->monitors}");
+
+  # Laptop lid
+  screens->on_lid_close => log->write_info("lid closed");
+  screens->on_lid_open  => log->write_info("lid opened");
+
+  # Control handlers are available too, e.g.:
+  #   dock->on_connect  => display->set_brightness("80");
+  #   sunset->on_tick   => display->set_night_light("true");
+  #   sunrise->on_tick  => display->set_night_light("false");
+  #   dim->on_press     => display->brightness_down();
+
+modules:
+  display:
+    enabled: true
+  log:
+    enabled: true

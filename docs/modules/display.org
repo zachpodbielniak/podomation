@@ -1,0 +1,78 @@
+* display --- Monitors, Lid, Brightness & Night Light
+:PROPERTIES:
+:CUSTOM_ID: display--monitors-lid-brightness
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =display=
+
+Reacts to monitor hotplug, resolution changes, and the laptop lid; controls
+screen brightness and night light. Monitors/resolution come from GNOME Mutter
+=DisplayConfig= (session bus), lid state from UPower (system bus), brightness
+from =gnome-settings-daemon=, and night light from GSettings. Each piece degrades
+independently.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod screens = display->new();
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event                       | Fires when                                  |
+|-----------------------------+---------------------------------------------|
+| =on_monitor_connected=      | a monitor was plugged in                    |
+| =on_monitor_disconnected=   | a monitor was unplugged                     |
+| =on_resolution_change=      | a monitor's mode changed (same count)       |
+| =on_lid_close=              | the laptop lid was closed                   |
+| =on_lid_open=               | the laptop lid was opened                   |
+
+*Event data:* =a{sv}= --- =count= (=i=, monitor count), =monitors= (=s=,
+=connector:WxH;...= signature).
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action            | Params                  | Description                       |
+|-------------------+-------------------------+-----------------------------------|
+| =set_brightness=  | =percent= (required)    | set screen brightness 0--100      |
+| =brightness_up=   | ---                     | step brightness up                |
+| =brightness_down= | ---                     | step brightness down              |
+| =set_night_light= | =enable= (=true=/=false=) | toggle GNOME night light        |
+| =get_monitors=    | ---                     | return =count= + =monitors=       |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+GNOME session (Mutter + =gnome-settings-daemon=) for monitors/brightness; UPower
+for lid; the =org.gnome.settings-daemon.plugins.color= GSettings schema for night
+light. All reached over D-Bus / GSettings; no build dependency.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod screens = display->new();
+screens->on_monitor_connected => display->set_brightness("80");
+screens->on_lid_close         => idle->suspend();
+sunset->on_tick               => display->set_night_light("true");
+#+end_example
+
+See =data/examples/display.yaml= for a complete configuration.

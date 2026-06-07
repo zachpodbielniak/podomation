@@ -52,6 +52,7 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_IDLE, "POD_EVENT_KIND_IDLE", "idle" },
             { POD_EVENT_KIND_BLUETOOTH, "POD_EVENT_KIND_BLUETOOTH", "bluetooth" },
             { POD_EVENT_KIND_MPRIS, "POD_EVENT_KIND_MPRIS", "mpris" },
+            { POD_EVENT_KIND_DISPLAY, "POD_EVENT_KIND_DISPLAY", "display" },
             { 0, NULL, NULL }
         };
 

@@ -189,7 +189,7 @@ subdirectories. All modules are treated equally regardless of their role.
 `process`, `aggregate`, `dlq`, `event_store`, `gotify`, `homeassistant`, `gpio`,
 `db_postgres`, `db_sqlite`, `mq_fifo`, `mq_mqtt`, `mq_mqueue`, `ai_chat`, `ai_claude_code`,
 `ai_opencode`, `email`, `slack`, `discord`, `github`, `gitlab`, `gitea`, `alertmanager`,
-`caldav`, `kubernetes`, `mastodon`, `ntfy`, `redis`, `sentry`, `serial`, `ssh`, `vault`, `git`, `power`, `wifi`, `ethernet`, `idle`, `bluetooth`, `mpris`
+`caldav`, `kubernetes`, `mastodon`, `ntfy`, `redis`, `sentry`, `serial`, `ssh`, `vault`, `git`, `power`, `wifi`, `ethernet`, `idle`, `bluetooth`, `mpris`, `display`
 
 ### Regex Handler Module
 
