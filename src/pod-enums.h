@@ -79,7 +79,8 @@ typedef enum
     POD_EVENT_KIND_POWER,
     POD_EVENT_KIND_WIFI,
     POD_EVENT_KIND_ETHERNET,
-    POD_EVENT_KIND_IDLE
+    POD_EVENT_KIND_IDLE,
+    POD_EVENT_KIND_BLUETOOTH
 } PodEventKind;
 
 GType pod_event_kind_get_type(void);

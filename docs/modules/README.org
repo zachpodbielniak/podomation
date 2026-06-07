@@ -71,6 +71,7 @@ Each module implements one or more roles:
 | [[file:modules/wifi.org][WiFi]]                     | =wifi=           | =on_connected=, =on_disconnected=, =on_connected_to(SSID)=, =on_signal_below(N)=, =on_network_available(SSID)=, =on_captive_portal= | =scan=, =connect=, =disconnect=, =set_radio=, =get_status=, =list_networks=                              |
 | [[file:modules/ethernet.org][Ethernet]]             | =ethernet=       | =on_cable_plugged(IF)=, =on_cable_unplugged(IF)=, =on_connected(IF)=, =on_ip_change(IF)=, =on_device_added(IF)=, =on_captive_portal= | =connect=, =disconnect=, =get_status=, =list_devices=, =check_connectivity=                              |
 | [[file:modules/idle.org][Idle]]                     | =idle=           | =on_idle(N)=, =on_active=, =on_lock=, =on_unlock=, =on_suspend=, =on_resume= | =lock=, =suspend=, =inhibit=, =uninhibit=, =get_status=                                                  |
+| [[file:modules/bluetooth.org][Bluetooth]]           | =bluetooth=      | =on_device_connected(NAME)=, =on_device_disconnected=, =on_device_found=, =on_paired=, =on_battery_low=, =on_rssi_change= | =scan=, =connect=, =disconnect=, =pair=, =set_power=, =get_devices=                                      |
 
 --------------
 

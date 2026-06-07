@@ -1,0 +1,83 @@
+* bluetooth --- Bluetooth Devices (BlueZ)
+:PROPERTIES:
+:CUSTOM_ID: bluetooth--bluez
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =bluetooth=
+
+Monitors and controls Bluetooth devices through BlueZ (=org.bluez=) on the system
+bus. A D-Bus ObjectManager tracks every adapter and device, so connect /
+disconnect / discovery / battery / pairing changes become events, and devices can
+be driven by MAC address. Degrades quietly when BlueZ is not running.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod bt = bluetooth->new();      # on_battery_low at 20% (default)
+pod bt = bluetooth->new(15);    # on_battery_low at 15%
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event                          | Fires when                                  |
+|--------------------------------+---------------------------------------------|
+| =on_device_connected=          | a device connected                          |
+| =on_device_connected(NAME)=    | a device named NAME connected               |
+| =on_device_disconnected=       | a device disconnected                       |
+| =on_device_disconnected(NAME)= | a device named NAME disconnected            |
+| =on_device_found=              | a new device appeared during discovery      |
+| =on_paired=                    | a device became paired                      |
+| =on_battery_low=               | a device's battery dropped below threshold  |
+| =on_rssi_change=               | a device's signal strength changed          |
+
+Quote names containing spaces: =on_device_connected("My Headphones")=.
+
+*Event data:* =a{sv}= --- =path=, =name=, =address=, =connected=, =paired=,
+=rssi= (=i=, dBm), =battery= (=i=, percent or -1). Booleans are ="true"/"false"=.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action        | Params                          | Description                       |
+|---------------+---------------------------------+-----------------------------------|
+| =scan=        | =enable= (=true=/=false=)       | start/stop discovery              |
+| =connect=     | =address= (required)            | connect a device by MAC           |
+| =disconnect=  | =address= (required)            | disconnect a device by MAC        |
+| =pair=        | =address= (required)            | pair a device by MAC              |
+| =set_power=   | =enable= (=true=/=false=)       | power the adapter on/off          |
+| =get_devices= | ---                             | list known devices (=count=, =devices=) |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+A running BlueZ daemon (Fedora package =bluez=, =bluetooth.service=). No build
+dependency --- BlueZ is reached over D-Bus.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod bt = bluetooth->new();
+bt->on_device_connected("Pixel Buds") => audio->set_default_sink("bt");
+bt->on_device_disconnected             => log->write_info("{event->name} gone");
+bt->on_battery_low => ntfy->publish("{event->name} battery {event->battery}%");
+#+end_example
+
+See =data/examples/bluetooth.yaml= for a complete configuration.

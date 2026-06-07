@@ -1,0 +1,39 @@
+# bluetooth.yaml - React to and control Bluetooth devices (BlueZ)
+#
+#   ./build/debug/podomation --config=data/examples/bluetooth.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod bt = bluetooth->new();          # on_battery_low at 20% (default)
+  # pod bt = bluetooth->new(15);      # ... or at 15%
+
+  # Device connect/disconnect (quote names with spaces)
+  bt->on_device_connected    => log->write_info("BT connected: {event->name}");
+  bt->on_device_disconnected => log->write_info("BT gone: {event->name}");
+  bt->on_device_connected("Pixel Buds")
+      => log->write_info("earbuds in -- resume audio here");
+
+  # Discovery + battery + pairing
+  bt->on_device_found => log->write_info("found {event->name} ({event->address})");
+  bt->on_battery_low  => ntfy->publish("{event->name} battery {event->battery}%");
+  bt->on_paired       => log->write_info("paired {event->name}");
+
+  # Control handlers are available too, e.g.:
+  #   arrive->on_home => bt->set_power("true");
+  #   arrive->on_home => bt->connect("AA:BB:CC:DD:EE:FF");
+  #   leave->on_away  => bt->scan("false");
+
+modules:
+  bluetooth:
+    enabled: true
+  log:
+    enabled: true
