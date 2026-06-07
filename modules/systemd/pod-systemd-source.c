@@ -84,6 +84,12 @@ sd_apply_unit(PodSystemdModule *self, SdUnit *u, const gchar *new_state,
     g_free(old);
 }
 
+static GBusType
+sd_bus_type(PodSystemdModule *self)
+{
+    return self->use_user_bus ? G_BUS_TYPE_SESSION : G_BUS_TYPE_SYSTEM;
+}
+
 static SdUnit *
 sd_find_by_proxy(PodSystemdModule *self, GDBusProxy *proxy)
 {
@@ -136,7 +142,7 @@ sd_make_unit(PodSystemdModule *self, const gchar *name)
     u->name = g_strdup(name);
     u->path = g_strdup(path);
     u->proxy = g_dbus_proxy_new_for_bus_sync(
-        G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
+        sd_bus_type(self), G_DBUS_PROXY_FLAGS_NONE, NULL,
         SD_NAME, u->path, SD_UNIT_IFACE, NULL, NULL);
     g_variant_unref(ret);
 
@@ -192,7 +198,7 @@ pod_systemd_module_start(PodEventSource  *source,
 
     self->context = context;
     self->manager = g_dbus_proxy_new_for_bus_sync(
-        G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL,
+        sd_bus_type(self), G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL,
         SD_NAME, SD_PATH, SD_MANAGER_IFACE, NULL, NULL);
 
     if (self->manager == NULL)

@@ -37,6 +37,9 @@ pod_sd_unit_status(PodSystemdModule *self, const gchar *name)
     GVariantBuilder b;
     gchar          *state = g_strdup("unknown");
     gchar          *sub   = g_strdup("");
+    GBusType        bus_type;
+
+    bus_type = self->use_user_bus ? G_BUS_TYPE_SESSION : G_BUS_TYPE_SYSTEM;
 
     if (self->manager != NULL && name != NULL && name[0] != '\0')
     {
@@ -49,7 +52,7 @@ pod_sd_unit_status(PodSystemdModule *self, const gchar *name)
             GDBusProxy  *up;
             g_variant_get(ret, "(&o)", &path);
             up = g_dbus_proxy_new_for_bus_sync(
-                G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
+                bus_type, G_DBUS_PROXY_FLAGS_NONE, NULL,
                 SD_NAME, path, SD_UNIT_IFACE, NULL, NULL);
             if (up != NULL)
             {
@@ -131,7 +134,8 @@ pod_systemd_module_get_config_example(PodModule *module)
     (void)module;
     return
         "  systemd:\n"
-        "    enabled: true\n";
+        "    enabled: true\n"
+        "    # use_sudo: false\n";
 }
 
 static const gchar *
@@ -142,15 +146,21 @@ pod_systemd_module_get_help(PodModule *module)
         "CONFIG\n"
         "  systemd:\n"
         "    enabled: true\n"
+        "    use_sudo: false   # set true to dispatch control ops via sudo systemctl\n"
+        "                      # requires NOPASSWD for systemctl in /etc/sudoers\n"
         "\n"
         "CONSTRUCTOR\n"
-        "  new([units])   Create a systemd source + handler\n"
-        "    units (string, optional): comma-separated units to watch for state\n"
-        "      changes, e.g. \"nginx.service,postgresql.service\".\n"
+        "  new([units[, bus]])   Create a systemd source + handler\n"
+        "    units (string, optional): comma-separated units to watch, e.g.\n"
+        "      \"nginx.service,postgresql.service\".\n"
+        "    bus (string, optional): \"system\" (default) or \"user\".\n"
+        "      \"user\" connects to the session bus for user-managed units\n"
+        "      (~/.config/systemd/user/).  \"system\" connects to the system bus.\n"
         "\n"
         "BACKEND\n"
-        "  org.freedesktop.systemd1 (system bus). Watched units' ActiveState is\n"
-        "  tracked; job completions are observed globally. Quiet without systemd.\n"
+        "  org.freedesktop.systemd1 on the system or session bus depending on\n"
+        "  the bus argument.  Watched units' ActiveState is tracked; job\n"
+        "  completions are observed globally.  Quiet without systemd.\n"
         "\n"
         "EVENTS (source)\n"
         "  on_unit_active(NAME)    A watched unit became active\n"
@@ -164,18 +174,41 @@ pod_systemd_module_get_help(PodModule *module)
         "    Params: unit (string, required)\n"
         "  enable / disable                  Enable/disable a unit\n"
         "    Params: unit (string, required)\n"
+        "  mask / unmask                     Mask/unmask a unit\n"
+        "    Params: unit (string, required)\n"
+        "    Masking creates a /dev/null symlink so the unit cannot be started.\n"
         "  get_status                        Return a unit's state\n"
         "    Params: unit (string, required)\n"
+        "    Returns: unit, active_state, sub_state\n"
+        "\n"
+        "PRIVILEGE\n"
+        "  System-bus control ops require privilege (polkit or root).  If polkit\n"
+        "  is not configured, set use_sudo: true and add to /etc/sudoers:\n"
+        "    podomation ALL=(ALL) NOPASSWD: /usr/bin/systemctl\n"
+        "  Wire this up at startup via the engine module:\n"
+        "    pod eng = engine->new();\n"
+        "    eng->on_startup => systemd->start(\"my.service\");\n"
         "\n"
         "EXAMPLES\n"
+        "  /* Watch system units (default) */\n"
         "  pod sd = systemd->new(\"nginx.service\");\n"
         "  sd->on_unit_failed(\"nginx.service\")\n"
         "      => retry(3) { sd->restart(\"nginx.service\"); }\n"
         "          on_failure => ntfy->publish(\"nginx will not stay up\");\n"
         "\n"
+        "  /* Watch user units */\n"
+        "  pod usd = systemd->new(\"myapp.service\", \"user\");\n"
+        "  usd->on_unit_inactive(\"myapp.service\")\n"
+        "      => usd->start(\"myapp.service\");\n"
+        "\n"
+        "  /* Mask a unit at startup (use_sudo: true in config) */\n"
+        "  pod eng = engine->new();\n"
+        "  eng->on_startup => systemd->mask(\"cups.service\");\n"
+        "\n"
         "NOTES\n"
         "  - Quote unit names with dots/hyphens: on_unit_failed(\"my-app.service\").\n"
-        "  - Start/stop/etc. require privileges (polkit) like systemctl.\n";
+        "  - User units use the session D-Bus; no sudo needed.\n"
+        "  - use_sudo only applies to system-bus control ops, not get_status.\n";
 }
 
 static gboolean
@@ -201,8 +234,14 @@ pod_systemd_module_deactivate(PodModule *module)
 static void
 pod_systemd_module_configure(PodModule *module, gpointer config)
 {
-    (void)module;
-    (void)config;
+    PodSystemdModule *self = POD_SYSTEMD_MODULE(module);
+    PodConfig        *cfg;
+
+    if (config == NULL)
+        return;
+
+    cfg = POD_CONFIG(config);
+    self->use_sudo = cfg->modules.systemd.use_sudo;
 }
 
 static PodModule *
@@ -210,21 +249,29 @@ pod_systemd_module_create_instance(PodModule   *self,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
-    const gchar *units = "";
+    const gchar      *units = "";
+    const gchar      *bus   = "system";
+    PodSystemdModule *inst;
 
     (void)self;
     (void)constructor_name;
 
     if (constructor_args != NULL && constructor_args->len > 0)
         units = g_ptr_array_index(constructor_args, 0);
+    if (constructor_args != NULL && constructor_args->len > 1)
+        bus = g_ptr_array_index(constructor_args, 1);
 
-    return POD_MODULE(g_object_new(POD_TYPE_SYSTEMD_MODULE,
-                                   "units", units, NULL));
+    inst = POD_SYSTEMD_MODULE(g_object_new(POD_TYPE_SYSTEMD_MODULE,
+                                            "units", units, NULL));
+    inst->use_user_bus = (g_strcmp0(bus, "user") == 0);
+    return POD_MODULE(inst);
 }
 
 static const PodConstructorParamInfo sd_constructor_params[] = {
     { "units", "string",
-      "Comma-separated units to watch for state changes", FALSE }
+      "Comma-separated units to watch for state changes", FALSE },
+    { "bus", "string",
+      "D-Bus to use: \"system\" (default) or \"user\"", FALSE }
 };
 
 static const PodConstructorParamInfo *

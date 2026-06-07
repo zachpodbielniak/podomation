@@ -638,6 +638,10 @@ pod_config_set_defaults(PodConfig *self)
 	/* bacon (enabled by default) */
 	m->bacon.enabled = TRUE;
 
+	/* systemd (enabled by default) */
+	m->systemd.enabled  = TRUE;
+	m->systemd.use_sudo = FALSE;
+
 	/* alertmanager (disabled by default) */
 	m->alertmanager.enabled      = FALSE;
 	m->alertmanager.api_url      = g_strdup("http://localhost:9093");
@@ -2504,6 +2508,13 @@ pod_config_load_module_configs(PodConfig   *self,
 	mod = yaml_mapping_get_mapping_member(modules_map, "bacon");
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled", &m->bacon.enabled);
+	}
+
+	/* systemd */
+	mod = yaml_mapping_get_mapping_member(modules_map, "systemd");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",  &m->systemd.enabled);
+		pod_config_read_module_bool(mod, "use_sudo", &m->systemd.use_sudo);
 	}
 
 	/* alertmanager */

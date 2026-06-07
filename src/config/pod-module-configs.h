@@ -1042,6 +1042,21 @@ typedef struct _PodBaconConfig {
 } PodBaconConfig;
 
 /**
+ * PodSystemdConfig:
+ * @enabled: whether the systemd module is loaded
+ * @use_sudo: when TRUE, control operations (start/stop/etc.) are dispatched
+ *   via `sudo systemctl` rather than D-Bus.  Requires a NOPASSWD sudoers
+ *   entry for systemctl.  Useful when podomation runs as a non-root user
+ *   without polkit authorization for org.freedesktop.systemd1.
+ *
+ * Configuration for the systemd unit monitoring and control module.
+ */
+typedef struct _PodSystemdConfig {
+	gboolean enabled;
+	gboolean use_sudo;
+} PodSystemdConfig;
+
+/**
  * PodQbittorrentConfig:
  * @enabled: whether the qBittorrent module is active
  * @url: base URL of the qBittorrent Web UI (default: http://localhost:8080)
@@ -1250,6 +1265,7 @@ typedef struct _PodModuleConfigs {
 	PodForgejoPollConfig     forgejo_poll;
 	PodBashConfig            bash;
 	PodBaconConfig           bacon;
+	PodSystemdConfig         systemd;
 } PodModuleConfigs;
 
 G_END_DECLS

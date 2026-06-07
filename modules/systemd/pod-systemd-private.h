@@ -30,6 +30,8 @@ struct _PodSystemdModule
     PodModule parent_instance;
 
     gchar    *units_csv;       /* configured units to watch */
+    gboolean  use_user_bus;    /* TRUE = session bus (user units) */
+    gboolean  use_sudo;        /* TRUE = sudo systemctl for control ops */
 
     gboolean      monitoring;
     GMainContext *context;
