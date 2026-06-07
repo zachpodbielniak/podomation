@@ -1,0 +1,83 @@
+* mpris --- Media Players (MPRIS2)
+:PROPERTIES:
+:CUSTOM_ID: mpris--mpris2
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =mpris=
+
+Monitors and controls MPRIS2 media players (Spotify, browsers, VLC, mpv, ...) on
+the session bus. Every player is tracked via =NameOwnerChanged= +
+=PropertiesChanged=, so playback and track changes become events and any player
+can be driven. Quiet when there is no session bus.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod player = mpris->new();
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event              | Fires when                       |
+|--------------------+----------------------------------|
+| =on_play=          | a player started playing         |
+| =on_pause=         | a player paused                  |
+| =on_stop=          | a player stopped                 |
+| =on_track_change=  | the current track changed        |
+| =on_player_appear= | a media player started           |
+| =on_player_vanish= | a media player quit              |
+
+*Event data:* =a{sv}= --- =player= (identity), =status= (=Playing=/=Paused=/
+=Stopped=), =title=, =artist=, =album=.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action            | Params                       | Description                  |
+|-------------------+------------------------------+------------------------------|
+| =play=            | =player= (optional)          | resume playback              |
+| =pause=           | =player= (optional)          | pause                        |
+| =playpause=       | =player= (optional)          | toggle                       |
+| =next=            | =player= (optional)          | next track                   |
+| =previous=        | =player= (optional)          | previous track               |
+| =stop=            | =player= (optional)          | stop                         |
+| =set_volume=      | =volume= (req), =player=     | set volume (0.0--1.0)        |
+| =get_now_playing= | =player= (optional)          | return the current track     |
+
+=player= matches a player's Identity or a bus-name substring (e.g. =spotify=,
+=Firefox=). With no target the *playing* (or any) player is used.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+A session bus with one or more MPRIS2-capable media players. No build dependency.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod player = mpris->new();
+pod session = idle->new();
+session->on_lock => player->pause();
+player->on_track_change
+    => log->write_info("now: {event->artist} - {event->title}");
+#+end_example
+
+See =data/examples/mpris.yaml= for a complete configuration.

@@ -1,0 +1,38 @@
+# mpris.yaml - React to and control media players (MPRIS2)
+#
+#   ./build/debug/podomation --config=data/examples/mpris.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod player = mpris->new();
+
+  # Now-playing logging
+  player->on_play  => log->write_info("playing: {event->artist} - {event->title}");
+  player->on_pause => log->write_info("paused");
+  player->on_track_change
+      => log->write_info("now: {event->artist} - {event->title} [{event->player}]");
+
+  # Players coming and going
+  player->on_player_appear => log->write_info("player up: {event->player}");
+  player->on_player_vanish => log->write_info("player gone: {event->player}");
+
+  # Control handlers are available too, e.g.:
+  #   away->on_idle(300) => player->pause();
+  #   call->on_start     => player->pause();
+  #   call->on_end       => player->play();
+  #   skip->on_press     => player->next("spotify");
+
+modules:
+  mpris:
+    enabled: true
+  log:
+    enabled: true
