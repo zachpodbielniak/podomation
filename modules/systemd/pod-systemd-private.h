@@ -43,6 +43,9 @@ struct _PodSystemdModule
 /* ---- Shared helpers (pod-systemd-module.c) ---- */
 void      pod_sd_unit_free(gpointer data);
 GVariant *pod_sd_unit_status(PodSystemdModule *self, const gchar *name);
+GVariant *pod_sd_unit_status_with_mgr(GDBusProxy  *manager,
+                                      GBusType     bus_type,
+                                      const gchar *name);
 
 /* ---- Interface inits ---- */
 void pod_systemd_module_event_source_init (PodEventSourceInterface  *iface);

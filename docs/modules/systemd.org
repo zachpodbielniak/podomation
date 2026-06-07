@@ -51,14 +51,20 @@ The optional second argument selects the D-Bus to use:
 :PROPERTIES:
 :CUSTOM_ID: handler-actions
 :END:
-| Action                                  | Params       | Description                           |
-|-----------------------------------------+--------------+---------------------------------------|
-| =start= / =stop= / =restart= / =reload= | =unit= (req) | act on a unit                         |
-| =enable= / =disable=                    | =unit= (req) | enable/disable a unit                 |
-| =mask= / =unmask=                       | =unit= (req) | mask/unmask a unit                    |
-| =get_status=                            | =unit= (req) | return unit's state (see below)       |
-| =enable_sudo=                           | none         | switch instance to sudo mode          |
-| =disable_sudo=                          | none         | revert instance to D-Bus mode         |
+| Action                                  | Params                    | Description                           |
+|-----------------------------------------+---------------------------+---------------------------------------|
+| =start= / =stop= / =restart= / =reload= | =unit= (req), =scope=     | act on a unit                         |
+| =enable= / =disable=                    | =unit= (req), =scope=     | enable/disable a unit                 |
+| =mask= / =unmask=                       | =unit= (req), =scope=     | mask/unmask a unit                    |
+| =get_status=                            | =unit= (req), =scope=     | return unit's state (see below)       |
+| =enable_sudo=                           | none                      | switch instance to sudo mode          |
+| =disable_sudo=                          | none                      | revert instance to D-Bus mode         |
+
+*=unit=* (also accepted as =service=) is the unit name, e.g. =nginx.service=.
+
+*=scope=* is optional.  Pass ="user"= to target the session bus or ="system"=
+for the system bus, overriding the instance's configured bus for that call.
+When omitted, the instance's bus is used (see Declaration above).
 
 *=mask=* creates a =/dev/null= symlink for the unit, preventing it from ever
 being started until unmasked.
@@ -128,6 +134,18 @@ sd->on_unit_failed("nginx.service")
 pod usd = systemd->new("myapp.service", "user");
 usd->on_unit_inactive("myapp.service")
     => usd->start("myapp.service");
+#+end_example
+
+*** Per-call scope: control user and system units from one pod
+#+begin_example
+/* One pod covers both buses; scope overrides per call. */
+pod sd  = systemd->new();
+pod pwr = power->new();
+
+pwr->on_battery => sd->stop(unit:  "syncthing.service", scope: "user");
+pwr->on_battery => sd->stop(unit:  "jellyfin.service");
+pwr->on_ac      => sd->start(unit: "syncthing.service", scope: "user");
+pwr->on_ac      => sd->start(unit: "jellyfin.service");
 #+end_example
 
 *** Enable sudo at startup, mask a unit

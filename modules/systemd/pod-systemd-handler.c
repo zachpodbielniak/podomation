@@ -7,6 +7,18 @@
  * Control actions: start/stop/restart/reload/enable/disable/mask/unmask
  * + get_status.  Operations run via D-Bus (system or session bus) or
  * via `sudo systemctl` when use_sudo is configured.
+ *
+ * Per-call bus selection: every control handler accepts an optional
+ * `scope` parameter ("user" or "system").  When provided it overrides
+ * the instance's configured bus for that single call, so a single pod
+ * can address both system and user units without pre-creating two pods:
+ *
+ *   pod sd = systemd->new();
+ *   power->on_battery => sd->stop(unit: "syncthing.service", scope: "user");
+ *   power->on_ac      => sd->start(unit: "syncthing.service", scope: "user");
+ *
+ * Named params: unit (alias: service), scope.
+ * Positional:   arg[0] = unit, arg[1] = scope.
  */
 
 #include <podomation.h>
@@ -29,12 +41,30 @@ static const gchar *const supported_handlers[] = {
     NULL
 };
 
+/* Extract a string param from either an a{sv} named dict or a positional
+ * tuple.  `name` is the primary named key, `alias` an optional fallback
+ * (NULL for none), `index` the zero-based positional index. */
 static gchar *
-sd_string_arg(GVariant *params, gsize index)
+sd_param_str(GVariant    *params,
+             const gchar *name,
+             const gchar *alias,
+             gsize        index)
 {
     gchar *result = NULL;
-    if (params != NULL &&
-        g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
+
+    if (params == NULL)
+        return NULL;
+
+    /* Named params: a{sv} dict (DSL named-argument form) */
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        if (!g_variant_lookup(params, name, "s", &result) && alias != NULL)
+            g_variant_lookup(params, alias, "s", &result);
+        return result;
+    }
+
+    /* Positional: tuple */
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
         g_variant_n_children(params) > index)
     {
         GVariant *v = g_variant_get_child_value(params, index);
@@ -43,6 +73,45 @@ sd_string_arg(GVariant *params, gsize index)
         g_variant_unref(v);
     }
     return result;
+}
+
+/* Determine whether this particular call targets the user (session) bus.
+ * An explicit `scope` param wins; if absent the instance's configured bus
+ * is the default. */
+static gboolean
+sd_call_is_user(PodSystemdModule *self, GVariant *params)
+{
+    gchar    *scope   = sd_param_str(params, "scope", NULL, 1);
+    gboolean  is_user;
+
+    if (scope != NULL)
+        is_user = (g_strcmp0(scope, "user") == 0);
+    else
+        is_user = self->use_user_bus;
+    g_free(scope);
+    return is_user;
+}
+
+/* Returns a ref'd GDBusProxy for the Manager interface on the requested bus.
+ * Uses the instance's cached manager when the bus matches; otherwise creates
+ * a one-shot proxy for cross-bus calls or when no manager is connected yet.
+ * Caller must g_object_unref() it.  Returns NULL (with *error set) when
+ * systemd is unreachable. */
+static GDBusProxy *
+sd_resolve_manager(PodSystemdModule *self, gboolean is_user, GError **error)
+{
+    GBusType bus;
+    gboolean matches_instance;
+
+    bus = is_user ? G_BUS_TYPE_SESSION : G_BUS_TYPE_SYSTEM;
+    matches_instance = ((gboolean)is_user == (gboolean)self->use_user_bus);
+
+    if (matches_instance && self->manager != NULL)
+        return g_object_ref(self->manager);
+
+    return g_dbus_proxy_new_for_bus_sync(
+        bus, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL,
+        SD_NAME, SD_PATH, SD_MANAGER_IFACE, NULL, error);
 }
 
 static GVariant *
@@ -66,8 +135,7 @@ sd_unit_method(const gchar *handler)
     return NULL;
 }
 
-/* Returns TRUE if event_name is a unit-files operation
- * (enable/disable/mask/unmask). */
+/* Returns TRUE if event_name is a unit-files operation. */
 static gboolean
 sd_is_unitfiles_op(const gchar *event_name)
 {
@@ -78,7 +146,7 @@ sd_is_unitfiles_op(const gchar *event_name)
 }
 
 /* Dispatch a control operation via `sudo systemctl <cmd> <unit>`.
- * Only called for system-bus (non-user) instances with use_sudo set. */
+ * Only called for system-bus (non-user) calls with use_sudo set. */
 static gboolean
 sd_sudo_systemctl(const gchar *cmd, const gchar *unit)
 {
@@ -104,9 +172,11 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
                                 GVariant         *params,
                                 GVariant        **result)
 {
-    PodSystemdModule *self = POD_SYSTEMD_MODULE(handler);
+    PodSystemdModule *self    = POD_SYSTEMD_MODULE(handler);
     const gchar      *method;
     gchar            *unit;
+    gboolean          is_user;
+    GDBusProxy       *mgr;
 
     (void)event_data;
     g_return_val_if_fail(event_name != NULL, FALSE);
@@ -114,9 +184,11 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
     if (result != NULL)
         *result = NULL;
 
-    /* enable_sudo / disable_sudo: runtime toggle, no unit arg needed.
-     * Refused on user-bus instances — sudo systemctl targets the system
-     * manager and cannot address user units. */
+    /* enable_sudo / disable_sudo: instance-level runtime toggle.
+     * Checks the instance's configured bus, not the call scope — these
+     * handlers affect persistent state, not a single call.
+     * Refused on user-bus instances: sudo systemctl operates on the system
+     * manager and cannot reach a user session. */
     if (g_strcmp0(event_name, "enable_sudo") == 0 ||
         g_strcmp0(event_name, "disable_sudo") == 0)
     {
@@ -132,18 +204,26 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
         return TRUE;
     }
 
-    /* get_status always goes via D-Bus regardless of use_sudo. */
+    /* get_status always goes via D-Bus regardless of use_sudo.
+     * Respects per-call scope to query user or system units. */
     if (g_strcmp0(event_name, "get_status") == 0)
     {
-        unit = sd_string_arg(params, 0);
+        GBusType s_bus;
+
+        unit = sd_param_str(params, "unit", "service", 0);
         if (unit == NULL || unit[0] == '\0')
         {
             g_warning("Systemd: get_status requires a unit");
             g_free(unit);
             return FALSE;
         }
+        is_user = sd_call_is_user(self, params);
+        s_bus   = is_user ? G_BUS_TYPE_SESSION : G_BUS_TYPE_SYSTEM;
+        mgr     = sd_resolve_manager(self, is_user, NULL);
         if (result != NULL)
-            *result = pod_sd_unit_status(self, unit);
+            *result = pod_sd_unit_status_with_mgr(mgr, s_bus, unit);
+        if (mgr != NULL)
+            g_object_unref(mgr);
         g_free(unit);
         return TRUE;
     }
@@ -156,7 +236,8 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
         return FALSE;
     }
 
-    unit = sd_string_arg(params, 0);
+    /* Unit param: accept "unit" or "service" as named keys; positional[0]. */
+    unit = sd_param_str(params, "unit", "service", 0);
     if (unit == NULL || unit[0] == '\0')
     {
         g_warning("Systemd: %s requires a unit", event_name);
@@ -164,8 +245,13 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
         return FALSE;
     }
 
-    /* sudo path: bypass D-Bus entirely for system-bus control ops. */
-    if (self->use_sudo && !self->use_user_bus)
+    /* Resolve the effective bus for this call. */
+    is_user = sd_call_is_user(self, params);
+
+    /* sudo path: bypass D-Bus for system-bus control ops.
+     * Never used for user-bus calls — user units need no elevated privilege,
+     * and `sudo systemctl` targets the system manager, not a user session. */
+    if (self->use_sudo && !is_user)
     {
         gboolean ok = sd_sudo_systemctl(event_name, unit);
         if (!ok)
@@ -178,9 +264,12 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
         return TRUE;
     }
 
-    if (self->manager == NULL)
+    /* Obtain (or create one-shot) manager proxy for the target bus. */
+    mgr = sd_resolve_manager(self, is_user, NULL);
+    if (mgr == NULL)
     {
-        g_warning("Systemd: %s: systemd1 unavailable", event_name);
+        g_warning("Systemd: %s: systemd1 unavailable on %s bus",
+                  event_name, is_user ? "session" : "system");
         g_free(unit);
         return FALSE;
     }
@@ -189,8 +278,9 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
     if (method != NULL)
     {
         GVariant *ret = g_dbus_proxy_call_sync(
-            self->manager, method, g_variant_new("(ss)", unit, "replace"),
+            mgr, method, g_variant_new("(ss)", unit, "replace"),
             G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
+        g_object_unref(mgr);
         g_free(unit);
         if (ret == NULL)
         {
@@ -210,33 +300,34 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
         gboolean        is_enable;
         gboolean        is_mask;
 
-        is_enable = (g_strcmp0(event_name, "enable")  == 0);
-        is_mask   = (g_strcmp0(event_name, "mask")    == 0);
+        is_enable = (g_strcmp0(event_name, "enable") == 0);
+        is_mask   = (g_strcmp0(event_name, "mask")   == 0);
 
         g_variant_builder_init(&ub, G_VARIANT_TYPE("as"));
         g_variant_builder_add(&ub, "s", unit);
 
         if (is_enable)
             ret = g_dbus_proxy_call_sync(
-                self->manager, "EnableUnitFiles",
+                mgr, "EnableUnitFiles",
                 g_variant_new("(asbb)", &ub, FALSE, TRUE),
                 G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
         else if (g_strcmp0(event_name, "disable") == 0)
             ret = g_dbus_proxy_call_sync(
-                self->manager, "DisableUnitFiles",
+                mgr, "DisableUnitFiles",
                 g_variant_new("(asb)", &ub, FALSE),
                 G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
         else if (is_mask)
             ret = g_dbus_proxy_call_sync(
-                self->manager, "MaskUnitFiles",
+                mgr, "MaskUnitFiles",
                 g_variant_new("(asbb)", &ub, FALSE, FALSE),
                 G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
         else /* unmask */
             ret = g_dbus_proxy_call_sync(
-                self->manager, "UnmaskUnitFiles",
+                mgr, "UnmaskUnitFiles",
                 g_variant_new("(asb)", &ub, FALSE),
                 G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
 
+        g_object_unref(mgr);
         g_free(unit);
         if (ret == NULL)
         {
@@ -263,7 +354,10 @@ pod_systemd_module_get_handler_params(PodEventHandler *self,
                                       guint           *n_params)
 {
     static const PodHandlerParamInfo unit_params[] = {
-        { "unit", "string", "Unit name (e.g. nginx.service)", TRUE }
+        { "unit",  "string",
+          "Unit name (e.g. nginx.service); also accepted as 'service'", TRUE  },
+        { "scope", "string",
+          "\"user\" or \"system\" — overrides the instance's configured bus", FALSE }
     };
     (void)self;
 

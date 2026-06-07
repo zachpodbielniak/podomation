@@ -32,19 +32,18 @@ pod_sd_unit_free(gpointer data)
 }
 
 GVariant *
-pod_sd_unit_status(PodSystemdModule *self, const gchar *name)
+pod_sd_unit_status_with_mgr(GDBusProxy  *manager,
+                             GBusType     bus_type,
+                             const gchar *name)
 {
     GVariantBuilder b;
     gchar          *state = g_strdup("unknown");
     gchar          *sub   = g_strdup("");
-    GBusType        bus_type;
 
-    bus_type = self->use_user_bus ? G_BUS_TYPE_SESSION : G_BUS_TYPE_SYSTEM;
-
-    if (self->manager != NULL && name != NULL && name[0] != '\0')
+    if (manager != NULL && name != NULL && name[0] != '\0')
     {
         GVariant *ret = g_dbus_proxy_call_sync(
-            self->manager, "GetUnit", g_variant_new("(s)", name),
+            manager, "GetUnit", g_variant_new("(s)", name),
             G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
         if (ret != NULL)
         {
@@ -91,6 +90,13 @@ pod_sd_unit_status(PodSystemdModule *self, const gchar *name)
     g_free(state);
     g_free(sub);
     return g_variant_ref_sink(g_variant_builder_end(&b));
+}
+
+GVariant *
+pod_sd_unit_status(PodSystemdModule *self, const gchar *name)
+{
+    GBusType bus = self->use_user_bus ? G_BUS_TYPE_SESSION : G_BUS_TYPE_SYSTEM;
+    return pod_sd_unit_status_with_mgr(self->manager, bus, name);
 }
 
 /* ------------------------------------------------------------------ */

@@ -46,6 +46,19 @@ pods: |
   # usd->on_unit_inactive("myapp.service") => usd->start("myapp.service");
   # Note: user-bus instances do not support sudo mode.
 
+  # --- Per-call scope: one pod for both system and user units ---
+  # The `scope` param overrides the instance's bus for a single call.
+  # "service" is accepted as an alias for the "unit" param.
+  #
+  # pod pwr = power->new();
+  # pwr->on_battery => sd->stop(unit:  "syncthing.service", scope: "user");
+  # pwr->on_battery => sd->stop(unit:  "jellyfin.service");
+  # pwr->on_ac      => sd->start(unit: "syncthing.service", scope: "user");
+  # pwr->on_ac      => sd->start(unit: "jellyfin.service");
+  #
+  # Positional form is equivalent:
+  # pwr->on_battery => sd->stop("syncthing.service", "user");
+
 modules:
   systemd:
     enabled: true
