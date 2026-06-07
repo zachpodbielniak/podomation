@@ -1,0 +1,257 @@
+/*
+ * pod-audio-source.c - Audio PodEventSource implementation
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Streams `pactl subscribe`, classifies each event line, and queries the
+ * default sink to emit volume/mute/default-sink change events.
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+#include "pod-audio-private.h"
+
+static const gchar *const supported_events[] = {
+    "on_default_sink_change",
+    "on_volume_change",
+    "on_mute",
+    "on_sink_added",
+    "on_sink_removed",
+    NULL
+};
+
+static void audio_read_line(PodAudioModule *self);
+
+static GVariant *
+audio_event_data(PodAudioModule *self)
+{
+    GVariantBuilder b;
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "sink",
+                          g_variant_new_string(self->sink_name != NULL
+                                                   ? self->sink_name : ""));
+    g_variant_builder_add(&b, "{sv}", "volume",
+                          g_variant_new_int32(self->volume_pct));
+    g_variant_builder_add(&b, "{sv}", "muted",
+                          g_variant_new_string(self->muted ? "true" : "false"));
+    return g_variant_ref_sink(g_variant_builder_end(&b));
+}
+
+static void
+audio_emit(PodAudioModule *self, const gchar *name)
+{
+    GVariant *d = audio_event_data(self);
+    g_signal_emit_by_name(self, "event-fired", name, d);
+    g_variant_unref(d);
+}
+
+static void
+audio_apply(PodAudioModule *self, const gchar *name, gint vol, gboolean muted,
+            gboolean emit)
+{
+    gboolean  had      = self->have_state;
+    gchar    *old_name = self->sink_name;   /* take ownership */
+    gint      old_vol  = self->volume_pct;
+    gboolean  old_muted = self->muted;
+
+    self->sink_name  = g_strdup(name);
+    self->volume_pct = vol;
+    self->muted      = muted;
+    self->have_state = TRUE;
+
+    if (emit && had)
+    {
+        if (g_strcmp0(name, old_name != NULL ? old_name : "") != 0)
+            audio_emit(self, "on_default_sink_change");
+        if (vol != old_vol && vol >= 0)
+            audio_emit(self, "on_volume_change");
+        if (muted != old_muted)
+            audio_emit(self, "on_mute");
+    }
+    g_free(old_name);
+}
+
+/* Classify one `pactl subscribe` line and react. */
+static void
+audio_handle_line(PodAudioModule *self, const gchar *line)
+{
+    gboolean is_sink   = (strstr(line, "on sink #") != NULL);
+    gboolean is_server = (strstr(line, "on server") != NULL);
+    gchar   *name      = NULL;
+    gint     vol       = -1;
+    gboolean muted     = FALSE;
+
+    if (is_sink && strstr(line, "'new'") != NULL)
+    {
+        pod_audio_query_default(&name, &vol, &muted);
+        audio_apply(self, name != NULL ? name : "", vol, muted, FALSE);
+        audio_emit(self, "on_sink_added");
+        g_free(name);
+    }
+    else if (is_sink && strstr(line, "'remove'") != NULL)
+    {
+        pod_audio_query_default(&name, &vol, &muted);
+        audio_apply(self, name != NULL ? name : "", vol, muted, FALSE);
+        audio_emit(self, "on_sink_removed");
+        g_free(name);
+    }
+    else if ((is_sink || is_server) && strstr(line, "'change'") != NULL)
+    {
+        if (pod_audio_query_default(&name, &vol, &muted))
+            audio_apply(self, name != NULL ? name : "", vol, muted, TRUE);
+        g_free(name);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Subprocess line reader                                             */
+/* ------------------------------------------------------------------ */
+
+static void
+audio_line_ready(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    PodAudioModule *self = POD_AUDIO_MODULE(user_data);
+    GError         *error = NULL;
+    gchar          *line;
+
+    line = g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(source),
+                                                result, NULL, &error);
+    if (error != NULL)
+    {
+        g_clear_error(&error);
+        return;
+    }
+    if (line == NULL)
+        return;   /* EOF: pactl exited */
+
+    if (self->monitoring)
+        audio_handle_line(self, line);
+    g_free(line);
+
+    if (self->monitoring)
+        audio_read_line(self);
+}
+
+static void
+audio_read_line(PodAudioModule *self)
+{
+    if (self->stream == NULL)
+        return;
+    g_data_input_stream_read_line_async(self->stream, G_PRIORITY_DEFAULT,
+                                        self->cancel, audio_line_ready, self);
+}
+
+/* ------------------------------------------------------------------ */
+/* PodEventSource interface                                           */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+pod_audio_module_start(PodEventSource  *source,
+                       GMainContext    *context,
+                       GError         **error)
+{
+    PodAudioModule    *self = POD_AUDIO_MODULE(source);
+    static const gchar *const argv[] = { "pactl", "subscribe", NULL };
+    GInputStream      *stdout_stream;
+    gchar             *name = NULL;
+    gint               vol  = -1;
+    gboolean           muted = FALSE;
+
+    (void)error;
+
+    if (self->monitoring)
+        return TRUE;
+
+    self->context = context;
+
+    /* baseline default-sink state, no emit */
+    if (pod_audio_query_default(&name, &vol, &muted))
+        audio_apply(self, name != NULL ? name : "", vol, muted, FALSE);
+    g_free(name);
+
+    self->subscribe_proc = g_subprocess_newv(
+        argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+        NULL);
+    if (self->subscribe_proc == NULL)
+    {
+        g_message("Audio: `pactl subscribe` unavailable; source idle");
+        self->monitoring = TRUE;
+        return TRUE;
+    }
+
+    stdout_stream = g_subprocess_get_stdout_pipe(self->subscribe_proc);
+    self->cancel = g_cancellable_new();
+    self->stream = g_data_input_stream_new(stdout_stream);
+    self->monitoring = TRUE;
+    audio_read_line(self);
+
+    g_message("Audio: monitoring (default sink=%s)",
+              self->sink_name != NULL ? self->sink_name : "?");
+    return TRUE;
+}
+
+static void
+pod_audio_module_stop(PodEventSource *source)
+{
+    PodAudioModule *self = POD_AUDIO_MODULE(source);
+
+    if (!self->monitoring)
+        return;
+
+    self->monitoring = FALSE;
+
+    if (self->cancel != NULL)
+    {
+        g_cancellable_cancel(self->cancel);
+        g_clear_object(&self->cancel);
+    }
+    g_clear_object(&self->stream);
+    if (self->subscribe_proc != NULL)
+    {
+        g_subprocess_force_exit(self->subscribe_proc);
+        g_clear_object(&self->subscribe_proc);
+    }
+    g_message("Audio: stopped monitoring");
+}
+
+static PodEventKind
+pod_audio_module_get_event_kind(PodEventSource *source)
+{
+    (void)source;
+    return POD_EVENT_KIND_AUDIO;
+}
+
+static const gchar *const *
+pod_audio_module_get_supported_events(PodEventSource *source)
+{
+    (void)source;
+    return supported_events;
+}
+
+static const PodEventDataFieldInfo *
+pod_audio_module_get_event_data_fields(PodEventSource *source,
+                                       const gchar    *event_name,
+                                       guint          *n_fields)
+{
+    static const PodEventDataFieldInfo fields[] = {
+        { "sink",   "string",  "Default sink name" },
+        { "volume", "integer", "Default sink volume percent" },
+        { "muted",  "string",  "\"true\" when muted" }
+    };
+    (void)source;
+    (void)event_name;
+    *n_fields = G_N_ELEMENTS(fields);
+    return fields;
+}
+
+void
+pod_audio_module_event_source_init(PodEventSourceInterface *iface)
+{
+    iface->start                 = pod_audio_module_start;
+    iface->stop                  = pod_audio_module_stop;
+    iface->get_event_kind        = pod_audio_module_get_event_kind;
+    iface->get_supported_events  = pod_audio_module_get_supported_events;
+    iface->get_event_data_fields = pod_audio_module_get_event_data_fields;
+}

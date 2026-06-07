@@ -1,0 +1,78 @@
+* audio --- Audio Volume, Mute & Devices
+:PROPERTIES:
+:CUSTOM_ID: audio--volume-mute-devices
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =audio=
+
+Reacts to volume / mute / default-output changes and device hotplug, and controls
+audio. Events come from =pactl subscribe=; control and queries use =wpctl= /
+=pactl= / =paplay= (PipeWire or PulseAudio). Degrades quietly if the tools are
+missing.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod sound = audio->new();
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event                      | Fires when                          |
+|----------------------------+-------------------------------------|
+| =on_default_sink_change=   | the default output device changed   |
+| =on_volume_change=         | the default sink volume changed     |
+| =on_mute=                  | the default sink mute state changed |
+| =on_sink_added=            | an output device appeared           |
+| =on_sink_removed=          | an output device was removed        |
+
+*Event data:* =a{sv}= --- =sink= (default sink name), =volume= (=i=, percent),
+=muted= (=s=, ="true"/"false"=).
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action             | Params                | Description                      |
+|--------------------+-----------------------+----------------------------------|
+| =set_volume=       | =percent= (required)  | set default sink volume (0--150) |
+| =volume_up=        | ---                   | raise volume 5%                  |
+| =volume_down=      | ---                   | lower volume 5%                  |
+| =mute= / =unmute=  | ---                   | mute / unmute default sink       |
+| =set_default_sink= | =sink= (required)     | make a sink the default          |
+| =play_sound=       | =path= (required)     | play an audio file (=paplay=)    |
+| =get_status=       | ---                   | return sink, volume, muted       |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+PipeWire or PulseAudio with the =wpctl=, =pactl=, and =paplay= command-line tools
+(Fedora packages =pipewire-utils= / =wireplumber= and =pulseaudio-utils=).
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod sound = audio->new();
+deploy->on_success => audio->play_sound("/usr/share/sounds/freedesktop/stereo/complete.oga");
+call->on_start     => audio->set_volume("20");
+sound->on_volume_change => log->write_info("vol {event->volume}%");
+#+end_example
+
+See =data/examples/audio.yaml= for a complete configuration.

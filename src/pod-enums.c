@@ -54,6 +54,7 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_MPRIS, "POD_EVENT_KIND_MPRIS", "mpris" },
             { POD_EVENT_KIND_DISPLAY, "POD_EVENT_KIND_DISPLAY", "display" },
             { POD_EVENT_KIND_NOTIFICATION, "POD_EVENT_KIND_NOTIFICATION", "notification" },
+            { POD_EVENT_KIND_AUDIO, "POD_EVENT_KIND_AUDIO", "audio" },
             { 0, NULL, NULL }
         };
 

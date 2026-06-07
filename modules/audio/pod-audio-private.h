@@ -1,0 +1,37 @@
+/*
+ * pod-audio-private.h - Shared internals for the audio module
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#pragma once
+
+#include <gio/gio.h>
+
+#include "pod-audio-module.h"
+
+struct _PodAudioModule
+{
+    PodModule parent_instance;
+
+    gboolean       monitoring;
+    GMainContext  *context;          /* not owned */
+    GSubprocess   *subscribe_proc;   /* pactl subscribe */
+    GCancellable  *cancel;
+    GDataInputStream *stream;
+
+    /* Cached default-sink state for edge detection */
+    gboolean  have_state;
+    gchar    *sink_name;
+    gint      volume_pct;
+    gboolean  muted;
+};
+
+/* ---- Shared helpers (pod-audio-module.c) ---- */
+gboolean  pod_audio_query_default(gchar **name, gint *volume, gboolean *muted);
+GVariant *pod_audio_status(PodAudioModule *self);
+
+/* ---- Interface inits ---- */
+void pod_audio_module_event_source_init (PodEventSourceInterface  *iface);
+void pod_audio_module_event_handler_init(PodEventHandlerInterface *iface);

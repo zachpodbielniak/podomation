@@ -1,0 +1,36 @@
+# audio.yaml - React to and control audio (PipeWire / PulseAudio)
+#
+#   ./build/debug/podomation --config=data/examples/audio.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod sound = audio->new();
+
+  sound->on_default_sink_change
+      => log->write_info("output -> {event->sink}");
+  sound->on_volume_change
+      => log->write_info("volume {event->volume}% (muted={event->muted})");
+  sound->on_mute  => log->write_info("mute toggled: {event->muted}");
+  sound->on_sink_added   => log->write_info("output device added");
+  sound->on_sink_removed => log->write_info("output device removed");
+
+  # Control handlers are available too, e.g.:
+  #   deploy->on_success => audio->play_sound("/usr/share/sounds/freedesktop/stereo/complete.oga");
+  #   call->on_start     => audio->set_volume("20");
+  #   call->on_end       => audio->set_volume("60");
+  #   mute_btn->on_press => audio->mute();
+
+modules:
+  audio:
+    enabled: true
+  log:
+    enabled: true
