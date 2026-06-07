@@ -1,0 +1,40 @@
+# context.yaml - Presence/context state synthesizer
+#
+#   ./build/debug/podomation --config=data/examples/context.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod ctx     = context->new("home");
+  pod session = idle->new();
+
+  # Drive context changes from the idle/active cycle
+  session->on_idle(300) => context->set_context("away");
+  session->on_active    => context->set_context("home");
+
+  # React to context transitions
+  ctx->on_enter_context("away")
+      => log->write_info("now away — context was {event->previous}");
+
+  ctx->on_leave_context("away")
+      => log->write_info("left away — now {event->state}");
+
+  # A context change of any kind
+  ctx->on_context
+      => log->write_info("context: {event->previous} -> {event->state}");
+
+modules:
+  context:
+    enabled: true
+  idle:
+    enabled: true
+  log:
+    enabled: true

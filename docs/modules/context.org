@@ -1,0 +1,101 @@
+* context --- Presence / Context State Synthesizer
+:PROPERTIES:
+:CUSTOM_ID: context--presence-context-state-synthesizer
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =context=
+
+Holds a single named context string (e.g. =home=, =away=, =focus=,
+=meeting=) that other automations can set and react to. No external
+backend — purely in-memory. Combine signals from =idle=, =geo=, =wifi=,
+=bluetooth=, or any other module to maintain one canonical presence
+context that everything else keys off.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod ctx = context->new();          # starts with "default"
+pod ctx = context->new("home");    # explicit initial context
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_context=
+:PROPERTIES:
+:CUSTOM_ID: on_context
+:END:
+Fires on every context transition regardless of direction.
+
+*Event data:* =a{sv}= --- =state= (the new context), =previous= (the
+context that was left; empty string on the very first transition).
+
+*** =on_enter_context=
+:PROPERTIES:
+:CUSTOM_ID: on_enter_context
+:END:
+Fires when entering any context (or a specific one with the parameterised
+form =on_enter_context("away")=).
+
+*Event data:* same as =on_context=.
+
+*** =on_leave_context=
+:PROPERTIES:
+:CUSTOM_ID: on_leave_context
+:END:
+Fires when leaving a context (or a specific one with the parameterised
+form =on_leave_context("away")=). Not fired for the very first transition
+(there is no context to leave).
+
+*Event data:* same as =on_context=.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action        | Params             | Returns          | Description                                  |
+|---------------+--------------------+------------------+----------------------------------------------|
+| =set_context= | =name= (required)  | =ok=, =state=    | Change the active context; fires events      |
+| =get_context= | ---                | =state=          | Return the current context (read-only)       |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+None. The module is entirely in-memory and has no external dependencies.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod ctx     = context->new("home");
+pod session = idle->new();
+
+session->on_idle(300) => context->set_context("away");
+session->on_active    => context->set_context("home");
+
+ctx->on_enter_context("away")
+    => display->set_brightness("20");
+ctx->on_leave_context("away")
+    => display->set_brightness("100");
+
+# Geo and wifi can also drive context:
+# loc->on_enter_geofence("home") => context->set_context("home");
+# wifi->on_connect("work-ssid")  => context->set_context("focus");
+#+end_example
+
+See =data/examples/context.yaml= for a complete configuration.
