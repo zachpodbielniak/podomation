@@ -405,6 +405,41 @@ HTTP server, GPIO, power, WiFi, Ethernet, idle/lock/suspend, Bluetooth, MPRIS, d
 
 See [docs/modules/](docs/modules/) for per-module documentation.
 
+### Optional module dependencies
+
+Every module **degrades gracefully** when its backend is missing (it logs, emits
+nothing, and handlers warn and return false). Most desktop modules only need a
+running service reached over D-Bus — no extra package. The notable runtime
+requirements:
+
+| Module(s) | Needs (Fedora package / service) |
+|-----------|----------------------------------|
+| `bluetooth` | BlueZ (`bluez`, `bluetooth.service`) |
+| `mpris`, `notifications` | a session bus + MPRIS players / a notification daemon |
+| `idle`, `display` | GNOME (Mutter IdleMonitor / DisplayConfig, ScreenSaver, gnome-settings-daemon) + `systemd-logind` + UPower |
+| `audio` | PipeWire/PulseAudio CLIs — `wpctl`, `pactl`, `paplay` (`wireplumber`, `pulseaudio-utils`) |
+| `clipboard` | `wl-clipboard` (`wl-paste`, `wl-copy`) on Wayland |
+| `power`, `wifi`, `ethernet` | UPower / power-profiles-daemon; NetworkManager |
+| `geo` | GeoClue2 (`geoclue2`) for precise location; otherwise IP geolocation (HTTPS) |
+| `weather`, `market`, `registry`, `octoprint`, `telegram`, `astronomical` (ISS/aurora) | outbound HTTPS — no key for Met.no/CoinGecko/NOAA; an API key/token for OctoPrint and Telegram |
+| `systemd` | systemd on the system bus |
+| `disk`, `camera` | `libgudev` (linked) + udev; `/proc` access; `pactl` (mic) |
+| `auth` | journal read access (`systemd-journal` group or root) |
+| `firewall` | `nftables` + root |
+| `acme` | `acme.sh` or `certbot` + `openssl` |
+| `ai_claude_code` (tmux mode), `ai_classify`, `ai_digest`, `ai_vision` | the bundled **ai-glib** (built statically) + an API key (`ANTHROPIC_API_KEY` / `OPENAI_API_KEY`); tmux mode also needs `tmux` + the `claude` CLI |
+
+### Potential future modules
+
+These were scoped out of the current build because they require heavy
+dependencies or are Wayland-limited; they are good candidates for follow-up:
+
+- **`kafka` / `amqp` / `nats`** — message brokers (need `librdkafka` / `rabbitmq-c` / vendored `nats.c`).
+- **`ai_voice`** — local voice loop: text-to-speech works via `piper`, but speech-to-text needs `whisper.cpp` (no Fedora package), so the STT side is deferred.
+- **`hotkey`** — global shortcuts via the `org.freedesktop.portal.GlobalShortcuts` portal (Wayland; prompts the user to confirm bindings).
+- **`activewindow`** — focused-app/usage tracking; on Wayland/GNOME this needs a GNOME Shell extension (the compositor does not expose the active window for privacy reasons).
+- **`disk` SMART health** — an `on_smart_warning` event via `smartctl` (`smartmontools` + root).
+
 ## Documentation
 
 See the [docs/](docs/) directory for detailed documentation:
