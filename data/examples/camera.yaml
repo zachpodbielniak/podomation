@@ -1,0 +1,31 @@
+# camera.yaml - React when the webcam or microphone turns on/off (privacy)
+#
+#   ./build/debug/podomation --config=data/examples/camera.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod cam = camera->new();            # poll every 2s
+
+  cam->on_in_use   => log->write_info("webcam ON");
+  cam->on_released => log->write_info("webcam OFF");
+  cam->on_mic_active   => log->write_info("microphone hot");
+  cam->on_mic_released => log->write_info("microphone idle");
+
+  # Light an "ON AIR" sign on a GPIO pin while the camera is active:
+  #   cam->on_in_use   => gpio->set_high();
+  #   cam->on_released => gpio->set_low();
+
+modules:
+  camera:
+    enabled: true
+  log:
+    enabled: true

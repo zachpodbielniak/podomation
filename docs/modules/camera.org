@@ -1,0 +1,70 @@
+* camera --- Webcam & Microphone In-Use
+:PROPERTIES:
+:CUSTOM_ID: camera--webcam-microphone-in-use
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =camera=
+
+A privacy signal: fires when the webcam or microphone starts/stops being used.
+Camera state comes from scanning =/proc/<pid>/fd= for open =/dev/video*= nodes;
+microphone state from active PulseAudio/PipeWire capture streams (=pactl=).
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod cam = camera->new();        # poll every 2s
+pod cam = camera->new(1);       # poll every 1s
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event              | Fires when                          |
+|--------------------+-------------------------------------|
+| =on_in_use=        | the webcam started being used       |
+| =on_released=      | the webcam stopped being used       |
+| =on_mic_active=    | the microphone started recording    |
+| =on_mic_released=  | the microphone stopped recording    |
+
+*Event data:* =a{sv}= --- =camera_in_use=, =mic_active= (both ="true"/"false"=).
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action       | Params | Description                          |
+|--------------+--------+--------------------------------------|
+| =get_status= | ---    | return =camera_in_use=, =mic_active= |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+Read access to =/proc= (camera) and =pactl= for the microphone. System processes
+opening the camera may not be visible without root.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod cam = camera->new();
+cam->on_in_use   => gpio->set_high();    # ON AIR sign
+cam->on_released => gpio->set_low();
+cam->on_mic_active => log->write_info("mic hot");
+#+end_example
+
+See =data/examples/camera.yaml= for a complete configuration.

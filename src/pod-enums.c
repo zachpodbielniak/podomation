@@ -56,6 +56,7 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_NOTIFICATION, "POD_EVENT_KIND_NOTIFICATION", "notification" },
             { POD_EVENT_KIND_AUDIO, "POD_EVENT_KIND_AUDIO", "audio" },
             { POD_EVENT_KIND_CLIPBOARD, "POD_EVENT_KIND_CLIPBOARD", "clipboard" },
+            { POD_EVENT_KIND_CAMERA, "POD_EVENT_KIND_CAMERA", "camera" },
             { 0, NULL, NULL }
         };
 
