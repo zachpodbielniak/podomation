@@ -1,0 +1,36 @@
+# market.yaml - React to crypto/market prices (CoinGecko, no API key)
+#
+#   ./build/debug/podomation --config=data/examples/market.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # market->new(ids, [poll_min]); ids are CoinGecko ids
+  pod mkt = market->new("bitcoin,ethereum", 5);
+
+  # Per-symbol price stream (filter with a where clause for thresholds)
+  mkt->on_price where event->symbol == "bitcoin"
+      => log->write_info("BTC ${event->price} ({event->change_24h}%)");
+  mkt->on_change => log->write_info("{event->symbol} {event->previous} -> {event->price}");
+
+  # Named edge-triggered alerts via the watch handler
+  pod start = timer->new_oneshot(1000);
+  start->on_tick => market->watch("bitcoin", "below", "50000");
+  start->on_tick => market->watch("ethereum", "above", "4000");
+  mkt->on_alert => log->write_warning("ALERT {event->symbol} at {event->price}");
+
+modules:
+  market:
+    enabled: true
+  timer:
+    enabled: true
+  log:
+    enabled: true

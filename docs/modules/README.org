@@ -80,6 +80,7 @@ Each module implements one or more roles:
 | [[file:modules/camera.org][Camera]]                 | =camera=         | =on_in_use=, =on_released=, =on_mic_active=, =on_mic_released=                     | =get_status=                                                                                            |
 | [[file:modules/geo.org][Geo]]                       | =geo=            | =on_location_change=, =on_enter_geofence(NAME)=, =on_leave_geofence(NAME)=         | =get_location=, =add_geofence=, =remove_geofence=, =refresh=                                            |
 | [[file:modules/weather.org][Weather]]               | =weather=        | =on_forecast=, =on_rain_soon=, =on_temp_above(N)=, =on_temp_below(N)=, =on_condition_change= | =get_weather=, =refresh=                                                                                |
+| [[file:modules/market.org][Market]]                 | =market=         | =on_price=, =on_change=, =on_alert(SYMBOL)=                                        | =get_price=, =watch=                                                                                    |
 
 --------------
 

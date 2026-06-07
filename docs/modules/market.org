@@ -1,0 +1,74 @@
+* market --- Crypto / Market Prices (CoinGecko)
+:PROPERTIES:
+:CUSTOM_ID: market--prices-coingecko
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =market=
+
+Polls CoinGecko simple prices (no API key) and emits per-symbol price and change
+events, plus named threshold alerts.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod mkt = market->new("bitcoin,ethereum");      # poll every 5 min
+pod mkt = market->new("bitcoin", 1);            # poll every 1 min
+#+end_example
+
+=ids= are CoinGecko ids (=bitcoin=, =ethereum=, =solana=, ...). Prices are USD.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event             | Fires when                            |
+|-------------------+---------------------------------------|
+| =on_price=        | per symbol, every poll                |
+| =on_change=       | a symbol's price changed since last   |
+| =on_alert=        | a watched threshold was crossed       |
+| =on_alert(SYMBOL)=| ... for a specific symbol             |
+
+*Event data:* =a{sv}= --- =symbol=, =price=, =change_24h= (percent), =previous=.
+
+Arbitrary price thresholds: filter =on_price= with a =where= clause, or register
+named edge-triggered alerts with the =watch= handler (re-arms on recross).
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action      | Params                       | Description                  |
+|-------------+------------------------------+------------------------------|
+| =get_price= | =symbol=                     | return a symbol's cached price |
+| =watch=     | =symbol=, =op=, =value=      | register a below/above alert |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+Outbound HTTPS to =api.coingecko.com=. No API key (the free tier is rate-limited,
+so keep the poll cadence modest).
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod mkt = market->new("bitcoin");
+start->on_tick => market->watch("bitcoin", "below", "50000");
+mkt->on_alert("bitcoin") => ntfy->publish("BTC dropped to {event->price}");
+#+end_example
+
+See =data/examples/market.yaml= for a complete configuration.
