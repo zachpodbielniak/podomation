@@ -1,0 +1,32 @@
+# weather.yaml - React to the weather forecast (Met.no, no API key)
+#
+#   ./build/debug/podomation --config=data/examples/weather.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # weather->new(lat, lon, [poll_min]); be polite -- default poll is 30 min
+  pod wx = weather->new(59.91, 10.75);
+
+  wx->on_forecast
+      => log->write_info("{event->temperature}C {event->condition} wind {event->wind}m/s");
+
+  wx->on_rain_soon     => log->write_info("rain within the hour");
+  wx->on_temp_below(0) => log->write_warning("freezing");
+  wx->on_temp_above(30) => log->write_warning("hot");
+  wx->on_condition_change
+      => log->write_info("weather now: {event->condition}");
+
+modules:
+  weather:
+    enabled: true
+  log:
+    enabled: true

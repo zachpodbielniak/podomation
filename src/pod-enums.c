@@ -58,6 +58,7 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_CLIPBOARD, "POD_EVENT_KIND_CLIPBOARD", "clipboard" },
             { POD_EVENT_KIND_CAMERA, "POD_EVENT_KIND_CAMERA", "camera" },
             { POD_EVENT_KIND_GEO, "POD_EVENT_KIND_GEO", "geo" },
+            { POD_EVENT_KIND_WEATHER, "POD_EVENT_KIND_WEATHER", "weather" },
             { 0, NULL, NULL }
         };
 

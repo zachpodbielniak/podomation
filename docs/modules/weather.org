@@ -1,0 +1,76 @@
+* weather --- Weather Forecast (Met.no)
+:PROPERTIES:
+:CUSTOM_ID: weather--forecast-metno
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =weather=
+
+Polls the Met.no location forecast (no API key) and turns it into automation
+events: periodic forecasts, temperature thresholds, rain-soon, and condition
+changes.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod wx = weather->new(59.91, 10.75);       # lat, lon; poll every 30 min
+pod wx = weather->new(59.91, 10.75, 15);   # poll every 15 min
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event                  | Fires when                              |
+|------------------------+-----------------------------------------|
+| =on_forecast=          | every poll (periodic update)            |
+| =on_rain_soon=         | rain is expected within the next hour   |
+| =on_temp_above(N)=     | temperature rose through N degrees C    |
+| =on_temp_below(N)=     | temperature fell through N degrees C    |
+| =on_condition_change=  | the weather symbol changed              |
+
+*Event data:* =a{sv}= --- =temperature= (C), =condition= (Met.no symbol code),
+=wind= (m/s), =humidity= (%), =precipitation= (next-hour mm).
+
+Temperature thresholds are edge-triggered integers; =on_forecast= fires every
+poll while the rest are edges.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action        | Params | Description                  |
+|---------------+--------+------------------------------|
+| =get_weather= | ---    | return the current forecast  |
+| =refresh=     | ---    | re-query now                 |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+Outbound HTTPS to =api.met.no=. No API key. Per Met.no terms, do not poll faster
+than roughly every 10 minutes and send a descriptive =User-Agent= (the module
+does).
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod wx = weather->new(59.91, 10.75);
+wx->on_rain_soon     => ntfy->publish("rain within the hour");
+wx->on_temp_below(0) => log->write_warning("freezing");
+#+end_example
+
+See =data/examples/weather.yaml= for a complete configuration.
