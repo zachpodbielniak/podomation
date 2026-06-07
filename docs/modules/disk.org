@@ -1,0 +1,72 @@
+* disk --- Filesystem Usage & Hotplug
+:PROPERTIES:
+:CUSTOM_ID: disk--usage-hotplug
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =disk=
+
+Watches filesystem usage (=statvfs=, polled) and block-device hotplug (=udev=).
+Fires usage-threshold events per watched mountpoint and add/remove events when
+disks are plugged in or removed.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod disk = disk->new();             # watch "/" every 30s
+pod disk = disk->new("/,/home");    # watch several mounts
+pod disk = disk->new("/data", 10);  # ... every 10s
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event               | Fires when                                |
+|---------------------+-------------------------------------------|
+| =on_disk_above(N)=  | a watched mount's usage crossed above N % |
+| =on_added=          | a block device was plugged in             |
+| =on_removed=        | a block device was removed                |
+
+*Event data:* =a{sv}= --- =mount=, =used_percent=, =free_gb= (threshold events);
+=device=, =label= (hotplug events). =on_disk_above= is edge-triggered per integer
+percent crossed up; filter the mount with a =where= clause.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action       | Params                | Description                        |
+|--------------+-----------------------+------------------------------------|
+| =get_usage=  | =mount= (default "/") | return =mount=, =used_percent=, =free_gb= |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+Linux =/proc=/=/sys= and udev (=libgudev=, linked in). SMART health monitoring
+(=smartctl=) is a possible future addition.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod disk = disk->new("/,/home");
+disk->on_disk_above(90) where event->mount == "/"
+    => ntfy->publish("root filesystem {event->used_percent}% full");
+disk->on_added => log->write_info("disk in: {event->device}");
+#+end_example
+
+See =data/examples/disk.yaml= for a complete configuration.

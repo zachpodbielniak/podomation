@@ -1,0 +1,32 @@
+# disk.yaml - React to filesystem usage thresholds + disk hotplug
+#
+#   ./build/debug/podomation --config=data/examples/disk.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # disk->new([mounts], [poll_seconds])
+  pod disk = disk->new("/,/home", 30);
+
+  disk->on_disk_above(90) where event->mount == "/"
+      => log->write_warning("root filesystem {event->used_percent}% full");
+  disk->on_disk_above(80)
+      => log->write_info("{event->mount} at {event->used_percent}%");
+
+  # Block-device hotplug
+  disk->on_added   => log->write_info("disk in: {event->device} ({event->label})");
+  disk->on_removed => log->write_info("disk out: {event->device}");
+
+modules:
+  disk:
+    enabled: true
+  log:
+    enabled: true

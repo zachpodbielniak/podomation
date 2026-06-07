@@ -63,6 +63,11 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_SYSTEMD, "POD_EVENT_KIND_SYSTEMD", "systemd" },
             { POD_EVENT_KIND_SYSMON, "POD_EVENT_KIND_SYSMON", "sysmon" },
             { POD_EVENT_KIND_REGISTRY, "POD_EVENT_KIND_REGISTRY", "registry" },
+            { POD_EVENT_KIND_DISK, "POD_EVENT_KIND_DISK", "disk" },
+            { POD_EVENT_KIND_AUTH, "POD_EVENT_KIND_AUTH", "auth" },
+            { POD_EVENT_KIND_OCTOPRINT, "POD_EVENT_KIND_OCTOPRINT", "octoprint" },
+            { POD_EVENT_KIND_TELEGRAM, "POD_EVENT_KIND_TELEGRAM", "telegram" },
+            { POD_EVENT_KIND_CONTEXT, "POD_EVENT_KIND_CONTEXT", "context" },
             { 0, NULL, NULL }
         };
 
