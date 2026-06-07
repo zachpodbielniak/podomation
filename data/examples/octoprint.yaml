@@ -1,0 +1,38 @@
+# octoprint.yaml - Monitor and control a 3D printer via OctoPrint
+#
+#   ./build/debug/podomation --config=data/examples/octoprint.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # octoprint->new(base_url, api_key, [poll_seconds]); default poll is 10 s
+  pod printer = octoprint->new("http://octopi.local", "APIKEY", 10);
+
+  printer->on_print_started
+      => log->write_info("Print started: {event->job}");
+
+  printer->on_print_progress
+      => log->write_info("{event->job}: {event->completion}% done ({event->time_left}s left)");
+
+  printer->on_print_done
+      => log->write_info("Print finished: {event->job}");
+
+  printer->on_print_failed
+      => log->write_warning("Print failed/cancelled: {event->job} state={event->state}");
+
+  printer->on_print_paused
+      => log->write_info("Print paused: {event->job}");
+
+modules:
+  octoprint:
+    enabled: true
+  log:
+    enabled: true

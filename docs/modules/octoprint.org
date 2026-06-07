@@ -1,0 +1,93 @@
+* octoprint --- 3D Printer Monitor + Control (OctoPrint REST API)
+:PROPERTIES:
+:CUSTOM_ID: octoprint--3d-printer-octoprint-rest
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =octoprint=
+
+Polls the OctoPrint =​/api/job= endpoint and emits events when the print state
+changes.  Also provides handler actions to pause, resume, cancel, query status,
+and set heater temperatures.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod printer = octoprint->new("http://octopi.local", "APIKEY");        # poll every 10 s
+pod printer = octoprint->new("http://octopi.local", "APIKEY", 30);    # poll every 30 s
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event                 | Fires when                                               |
+|-----------------------+----------------------------------------------------------|
+| =on_print_started=    | state transitions to =Printing= from any other state    |
+| =on_print_done=       | state transitions from =Printing= to =Operational=      |
+| =on_print_failed=     | state becomes =Error=, =Cancelling=, or =Cancelled=     |
+| =on_print_progress=   | every poll while state is =Printing=                    |
+| =on_print_paused=     | state becomes =Paused=                                  |
+
+*Event data:* =a{sv}= --- =state= (string), =job= (filename), =completion= (%),
+=time_left= (seconds, =-1= if unknown).
+
+=on_print_progress= fires on every poll while printing and is suitable for
+progress bars or periodic notifications.  All other events are edge-triggered
+transitions.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action       | Params                    | Description                                     |
+|--------------+---------------------------+-------------------------------------------------|
+| =pause=      | ---                       | Pause the current print                         |
+| =resume=     | ---                       | Resume a paused print                           |
+| =cancel=     | ---                       | Cancel the current print                        |
+| =get_status= | ---                       | Return cached status (no network round-trip)    |
+| =set_temp=   | =tool= (req), =temp= (req)| Set heater target temperature                   |
+
+=pause=, =resume=, =cancel=, and =set_temp= POST to the OctoPrint REST API and
+return ={ "ok": "true" }= on success.  =get_status= returns the cached snapshot
+from the last successful poll: =state=, =job=, =completion=, =time_left=.
+
+*WARNING:* These actions control a real printer.  Bind them carefully.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+- A running OctoPrint instance reachable at =base_url=.
+- An OctoPrint API key (generate in OctoPrint → Settings → API).
+- Outbound HTTP/HTTPS to the OctoPrint host.  No external internet access needed.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod printer = octoprint->new("http://octopi.local", "MYAPIKEY");
+
+printer->on_print_done
+    => ntfy->publish("Print finished: {event->job}");
+
+printer->on_print_failed
+    => log->write_warning("Print failed: {event->job} ({event->state})");
+
+printer->on_print_progress
+    => log->write_info("{event->job}: {event->completion}%");
+#+end_example
+
+See =data/examples/octoprint.yaml= for a complete configuration.
