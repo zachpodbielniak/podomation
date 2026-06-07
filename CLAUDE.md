@@ -180,16 +180,16 @@ subdirectories. All modules are treated equally regardless of their role.
 
 **Sources (event-only):** `timer`, `cron`, `inotify`, `dbus`, `journal`,
 `public_ip`, `exec_pipe`, `cert_monitor`, `dns_monitor`, `healthcheck`, `engine`,
-`astronomical`, `rss`, `notifications`
+`astronomical`, `rss`, `notifications`, `auth`
 
 **Handlers (action-only):** `log`, `print`, `network`, `webhook`, `metrics`, `state_store`,
-`rate_limiter`, `system`, `transform`, `regex`, `shell`
+`rate_limiter`, `system`, `transform`, `regex`, `shell`, `firewall`, `acme`
 
 **Combined (source+handler):** `http`, `chat`, `socket`, `container`,
 `process`, `aggregate`, `dlq`, `event_store`, `gotify`, `homeassistant`, `gpio`,
 `db_postgres`, `db_sqlite`, `mq_fifo`, `mq_mqtt`, `mq_mqueue`, `ai_chat`, `ai_claude_code`,
 `ai_opencode`, `email`, `slack`, `discord`, `github`, `gitlab`, `gitea`, `alertmanager`,
-`caldav`, `kubernetes`, `mastodon`, `ntfy`, `redis`, `sentry`, `serial`, `ssh`, `vault`, `git`, `power`, `wifi`, `ethernet`, `idle`, `bluetooth`, `mpris`, `display`, `audio`, `clipboard`, `camera`, `geo`, `weather`, `market`, `systemd`, `sysmon`, `registry`, `disk`
+`caldav`, `kubernetes`, `mastodon`, `ntfy`, `redis`, `sentry`, `serial`, `ssh`, `vault`, `git`, `power`, `wifi`, `ethernet`, `idle`, `bluetooth`, `mpris`, `display`, `audio`, `clipboard`, `camera`, `geo`, `weather`, `market`, `systemd`, `sysmon`, `registry`, `disk`, `octoprint`, `telegram`, `context`
 
 ### Regex Handler Module
 
