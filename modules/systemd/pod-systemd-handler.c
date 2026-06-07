@@ -404,10 +404,20 @@ pod_systemd_module_get_handler_params(PodEventHandler *self,
                                       const gchar     *handler_name,
                                       guint           *n_params)
 {
+    /* get_status only uses unit + scope; run_as_root is not applicable. */
+    static const PodHandlerParamInfo status_params[] = {
+        { "unit",  "string",
+          "Unit name (e.g. nginx.service); also accepted as 'service'",  TRUE  },
+        { "scope", "string",
+          "\"user\" or \"system\" — overrides the instance's configured bus", FALSE }
+    };
     static const PodHandlerParamInfo unit_params[] = {
-        { "unit",        "string",  "Unit name (e.g. nginx.service); also accepted as 'service'",  TRUE  },
-        { "scope",       "string",  "\"user\" or \"system\" — overrides the instance's configured bus", FALSE },
-        { "run_as_root", "boolean", "Force sudo systemctl for this call (system scope only)",       FALSE }
+        { "unit",        "string",
+          "Unit name (e.g. nginx.service); also accepted as 'service'",  TRUE  },
+        { "scope",       "string",
+          "\"user\" or \"system\" — overrides the instance's configured bus", FALSE },
+        { "run_as_root", "boolean",
+          "Force sudo systemctl for this call (system scope only)",       FALSE }
     };
     (void)self;
 
@@ -416,6 +426,11 @@ pod_systemd_module_get_handler_params(PodEventHandler *self,
     {
         *n_params = 0;
         return NULL;
+    }
+    if (g_strcmp0(handler_name, "get_status") == 0)
+    {
+        *n_params = G_N_ELEMENTS(status_params);
+        return status_params;
     }
     *n_params = G_N_ELEMENTS(unit_params);
     return unit_params;
