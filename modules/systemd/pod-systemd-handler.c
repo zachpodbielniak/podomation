@@ -75,6 +75,47 @@ sd_param_str(GVariant    *params,
     return result;
 }
 
+/* Extract a boolean param from an a{sv} named dict or a positional tuple.
+ * In a{sv}: accepts GVariant type "b" or string "true"/"false".
+ * In a tuple: accepts type "b" or string "true"/"false" at `index`. */
+static gboolean
+sd_param_bool(GVariant *params, const gchar *name, gsize index)
+{
+    gboolean result = FALSE;
+    gchar   *s;
+
+    if (params == NULL)
+        return FALSE;
+
+    /* Named params: a{sv} dict */
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        s = NULL;
+        if (!g_variant_lookup(params, name, "b", &result))
+        {
+            if (g_variant_lookup(params, name, "s", &s))
+            {
+                result = (g_strcmp0(s, "true") == 0);
+                g_free(s);
+            }
+        }
+        return result;
+    }
+
+    /* Positional: tuple */
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
+        g_variant_n_children(params) > index)
+    {
+        GVariant *v = g_variant_get_child_value(params, index);
+        if (g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN))
+            result = g_variant_get_boolean(v);
+        else if (g_variant_is_of_type(v, G_VARIANT_TYPE_STRING))
+            result = (g_strcmp0(g_variant_get_string(v, NULL), "true") == 0);
+        g_variant_unref(v);
+    }
+    return result;
+}
+
 /* Determine whether this particular call targets the user (session) bus.
  * An explicit `scope` param wins; if absent the instance's configured bus
  * is the default. */
@@ -172,10 +213,11 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
                                 GVariant         *params,
                                 GVariant        **result)
 {
-    PodSystemdModule *self    = POD_SYSTEMD_MODULE(handler);
+    PodSystemdModule *self        = POD_SYSTEMD_MODULE(handler);
     const gchar      *method;
     gchar            *unit;
     gboolean          is_user;
+    gboolean          run_as_root;
     GDBusProxy       *mgr;
 
     (void)event_data;
@@ -245,13 +287,22 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
         return FALSE;
     }
 
-    /* Resolve the effective bus for this call. */
-    is_user = sd_call_is_user(self, params);
+    /* Resolve the effective bus and privilege mode for this call. */
+    is_user     = sd_call_is_user(self, params);
+    run_as_root = sd_param_bool(params, "run_as_root", 2);
+
+    /* run_as_root on a user-scope call is a no-op with a warning:
+     * sudo systemctl targets the system manager, not a user session. */
+    if (run_as_root && is_user)
+    {
+        g_warning("Systemd: run_as_root ignored for user-scope calls");
+        run_as_root = FALSE;
+    }
 
     /* sudo path: bypass D-Bus for system-bus control ops.
-     * Never used for user-bus calls — user units need no elevated privilege,
-     * and `sudo systemctl` targets the system manager, not a user session. */
-    if (self->use_sudo && !is_user)
+     * Triggered by either the instance's persistent use_sudo flag or by
+     * run_as_root on this specific call.  Never for user-scope calls. */
+    if ((self->use_sudo || run_as_root) && !is_user)
     {
         gboolean ok = sd_sudo_systemctl(event_name, unit);
         if (!ok)
@@ -354,10 +405,9 @@ pod_systemd_module_get_handler_params(PodEventHandler *self,
                                       guint           *n_params)
 {
     static const PodHandlerParamInfo unit_params[] = {
-        { "unit",  "string",
-          "Unit name (e.g. nginx.service); also accepted as 'service'", TRUE  },
-        { "scope", "string",
-          "\"user\" or \"system\" — overrides the instance's configured bus", FALSE }
+        { "unit",        "string",  "Unit name (e.g. nginx.service); also accepted as 'service'",  TRUE  },
+        { "scope",       "string",  "\"user\" or \"system\" — overrides the instance's configured bus", FALSE },
+        { "run_as_root", "boolean", "Force sudo systemctl for this call (system scope only)",       FALSE }
     };
     (void)self;
 

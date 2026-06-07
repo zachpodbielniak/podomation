@@ -51,20 +51,25 @@ The optional second argument selects the D-Bus to use:
 :PROPERTIES:
 :CUSTOM_ID: handler-actions
 :END:
-| Action                                  | Params                    | Description                           |
-|-----------------------------------------+---------------------------+---------------------------------------|
-| =start= / =stop= / =restart= / =reload= | =unit= (req), =scope=     | act on a unit                         |
-| =enable= / =disable=                    | =unit= (req), =scope=     | enable/disable a unit                 |
-| =mask= / =unmask=                       | =unit= (req), =scope=     | mask/unmask a unit                    |
-| =get_status=                            | =unit= (req), =scope=     | return unit's state (see below)       |
-| =enable_sudo=                           | none                      | switch instance to sudo mode          |
-| =disable_sudo=                          | none                      | revert instance to D-Bus mode         |
+| Action                                  | Params                                       | Description                           |
+|-----------------------------------------+----------------------------------------------+---------------------------------------|
+| =start= / =stop= / =restart= / =reload= | =unit= (req), =scope=, =run_as_root=         | act on a unit                         |
+| =enable= / =disable=                    | =unit= (req), =scope=, =run_as_root=         | enable/disable a unit                 |
+| =mask= / =unmask=                       | =unit= (req), =scope=, =run_as_root=         | mask/unmask a unit                    |
+| =get_status=                            | =unit= (req), =scope=                        | return unit's state (see below)       |
+| =enable_sudo=                           | none                                         | switch instance to sudo mode          |
+| =disable_sudo=                          | none                                         | revert instance to D-Bus mode         |
 
 *=unit=* (also accepted as =service=) is the unit name, e.g. =nginx.service=.
 
 *=scope=* is optional.  Pass ="user"= to target the session bus or ="system"=
 for the system bus, overriding the instance's configured bus for that call.
 When omitted, the instance's bus is used (see Declaration above).
+
+*=run_as_root=* is an optional boolean (default =false=).  When =true=,
+dispatches this single call via =sudo systemctl= instead of D-Bus, regardless
+of the instance's =use_sudo= setting.  Silently ignored when =scope: "user"=
+is also set (user units never need elevated privilege).
 
 *=mask=* creates a =/dev/null= symlink for the unit, preventing it from ever
 being started until unmasked.

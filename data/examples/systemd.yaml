@@ -59,6 +59,14 @@ pods: |
   # Positional form is equivalent:
   # pwr->on_battery => sd->stop("syncthing.service", "user");
 
+  # --- Per-call root: elevate a single call via sudo without toggling use_sudo ---
+  # run_as_root: true dispatches just that call via `sudo systemctl`.
+  # Requires NOPASSWD for systemctl in /etc/sudoers (same as use_sudo: true).
+  # Ignored silently when scope is "user".
+  #
+  # sd->mask("cups.service", run_as_root: true);
+  # sd->stop(unit: "nginx.service", run_as_root: true);
+
 modules:
   systemd:
     enabled: true
