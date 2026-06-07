@@ -1,0 +1,79 @@
+* firewall --- nftables Firewall Management
+:PROPERTIES:
+:CUSTOM_ID: firewall--nftables-management
+:END:
+*Role:* Handler
+*DSL name:* =firewall=
+
+Manages a dedicated =inet= table named =podomation= in nftables (=nft=).
+Provides IP ban/unban, port blocking, table listing, and flush.  All
+mutating actions require root (or =CAP_NET_ADMIN=).
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod fw = firewall->new();
+#+end_example
+
+The constructor takes no arguments.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action         | Params                                | Description                              |
+|----------------+---------------------------------------+------------------------------------------|
+| =ban=          | =ip= (required)                       | add an IP/CIDR to the banned set         |
+| =unban=        | =ip= (required)                       | remove an IP/CIDR from the banned set    |
+| =block_port=   | =port= (required), =proto= (optional) | drop incoming traffic on a port          |
+| =allow_port=   | =port= (required), =proto= (optional) | accept incoming traffic on a port        |
+| =list=         | ---                                   | return the full table as a string        |
+| =flush=        | ---                                   | flush all rules in the podomation table  |
+
+=proto= defaults to =tcp= when omitted.
+
+*Return values:*
+- =ban=, =unban=, =block_port=, =allow_port=, =flush= → =a{sv}= with =ok= (string, ="true"=)
+- =list= → =a{sv}= with =table= (string, nft output)
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+- =nft= (nftables) must be installed and in =PATH=.
+- The process must have root privileges or =CAP_NET_ADMIN=.
+- The module manages only its own =podomation= table and never touches
+  other tables in the system ruleset.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod fw   = firewall->new();
+pod auth = auth->new();
+
+/* Ban IPs that fail SSH authentication */
+auth->on_failed_login => firewall->ban("{event->ip}");
+
+/* Block an unwanted port */
+pod night = cron->new("0 0 * * *");
+night->on_tick => firewall->block_port("4444", "tcp");
+
+/* Inspect the current ruleset */
+pod tick = timer->new(60000);
+res tbl := tick->on_tick => firewall->list();
+tick->on_tick => log->write_info("ruleset: {tbl->table}");
+#+end_example
+
+See =data/examples/firewall.yaml= for a complete configuration.

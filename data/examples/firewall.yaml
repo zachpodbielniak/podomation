@@ -1,0 +1,35 @@
+# firewall.yaml - Ban IPs and manage ports via nftables
+#
+#   ./build/debug/podomation --config=data/examples/firewall.yaml \
+#       -M build/debug/modules run
+#
+# NOTE: This configuration modifies live nftables rules.
+#       Run as root or with CAP_NET_ADMIN.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod fw   = firewall->new();
+  pod auth = auth->new();
+
+  # Ban source IP on every failed SSH login
+  auth->on_failed_login => firewall->ban("{event->ip}");
+
+  # Log each ban
+  auth->on_failed_login
+      => log->write_warning("banned {event->ip} after failed login");
+
+modules:
+  firewall:
+    enabled: true
+  auth:
+    enabled: true
+  log:
+    enabled: true
