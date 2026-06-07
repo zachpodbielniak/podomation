@@ -6,8 +6,10 @@
 *DSL name:* =systemd=
 
 Watches systemd units' =ActiveState= and observes job completions, and can
-start / stop / restart / reload / enable / disable units. Uses
-=org.freedesktop.systemd1= on the system bus.
+start / stop / restart / reload / enable / disable / mask / unmask units.
+Supports both the *system bus* (system units, default) and the *session bus*
+(user units). Control actions can optionally be dispatched via =sudo systemctl=
+for environments where polkit is not configured.
 
 --------------
 
@@ -16,9 +18,15 @@ start / stop / restart / reload / enable / disable units. Uses
 :CUSTOM_ID: declaration
 :END:
 #+begin_example
-pod sd = systemd->new();                                    # job events only
-pod sd = systemd->new("nginx.service,postgresql.service");  # + watch these
+pod sd  = systemd->new();                                    # job events only, system bus
+pod sd  = systemd->new("nginx.service,postgresql.service");  # watch these, system bus
+pod usd = systemd->new("myapp.service", "user");             # watch a user unit
 #+end_example
+
+The optional second argument selects the D-Bus to use:
+- =system= (default) — connects to =org.freedesktop.systemd1= on the system bus
+- =user= — connects to =org.freedesktop.systemd1= on the session bus for units
+  under =~/.config/systemd/user/=
 
 --------------
 
@@ -26,15 +34,16 @@ pod sd = systemd->new("nginx.service,postgresql.service");  # + watch these
 :PROPERTIES:
 :CUSTOM_ID: events-source
 :END:
-| Event                    | Fires when                         |
-|--------------------------+------------------------------------|
-| =on_unit_active(NAME)=   | a watched unit became active       |
-| =on_unit_inactive(NAME)= | a watched unit became inactive     |
-| =on_unit_failed(NAME)=   | a watched unit failed              |
-| =on_job_done=            | any systemd job finished           |
+| Event                    | Fires when                     |
+|--------------------------+--------------------------------|
+| =on_unit_active(NAME)=   | a watched unit became active   |
+| =on_unit_inactive(NAME)= | a watched unit became inactive |
+| =on_unit_failed(NAME)=   | a watched unit failed          |
+| =on_job_done=            | any systemd job finished       |
 
 *Event data:* =a{sv}= --- =unit=, =active_state=, =sub_state=, =result= (for
-=on_job_done=). Quote unit names: =on_unit_failed("my-app.service")=.
+=on_job_done=). Quote unit names with dots or hyphens:
+=on_unit_failed("my-app.service")=.
 
 --------------
 
@@ -42,11 +51,53 @@ pod sd = systemd->new("nginx.service,postgresql.service");  # + watch these
 :PROPERTIES:
 :CUSTOM_ID: handler-actions
 :END:
-| Action                            | Params           | Description           |
-|-----------------------------------+------------------+-----------------------|
-| =start= / =stop= / =restart= / =reload= | =unit= (req) | act on a unit         |
-| =enable= / =disable=              | =unit= (req)     | enable/disable a unit |
-| =get_status=                      | =unit= (req)     | return a unit's state |
+| Action                                  | Params       | Description                           |
+|-----------------------------------------+--------------+---------------------------------------|
+| =start= / =stop= / =restart= / =reload= | =unit= (req) | act on a unit                         |
+| =enable= / =disable=                    | =unit= (req) | enable/disable a unit                 |
+| =mask= / =unmask=                       | =unit= (req) | mask/unmask a unit                    |
+| =get_status=                            | =unit= (req) | return unit's state (see below)       |
+| =enable_sudo=                           | none         | switch instance to sudo mode          |
+| =disable_sudo=                          | none         | revert instance to D-Bus mode         |
+
+*=mask=* creates a =/dev/null= symlink for the unit, preventing it from ever
+being started until unmasked.
+
+*=get_status=* returns =a{sv}= with =unit=, =active_state=, and =sub_state=.
+It always uses D-Bus regardless of sudo mode.
+
+--------------
+
+** Privilege and sudo mode
+:PROPERTIES:
+:CUSTOM_ID: privilege
+:END:
+System-bus control actions (start / stop / mask / etc.) require privilege,
+exactly like running =systemctl= directly. Two options when polkit is not
+available:
+
+*** Option 1: YAML config (applies to all system-bus instances)
+#+begin_src yaml
+modules:
+  systemd:
+    use_sudo: true
+#+end_src
+
+*** Option 2: Runtime handler (per-instance, no YAML needed)
+#+begin_example
+pod sd  = systemd->new("nginx.service");
+pod eng = engine->new();
+eng->on_startup => sd->enable_sudo();
+#+end_example
+
+Either way, add a =NOPASSWD= entry to =/etc/sudoers=:
+#+begin_example
+podomation ALL=(ALL) NOPASSWD: /usr/bin/systemctl
+#+end_example
+
+*Important:* =enable_sudo= is refused on user-bus instances. =sudo systemctl=
+operates on the *system* manager and cannot reach a user session bus. User
+units are controlled directly via session D-Bus without any elevated privilege.
 
 --------------
 
@@ -54,20 +105,45 @@ pod sd = systemd->new("nginx.service,postgresql.service");  # + watch these
 :PROPERTIES:
 :CUSTOM_ID: requirements
 :END:
-systemd on the system bus. Control actions require privileges (polkit), exactly
-like =systemctl=.
+systemd with =org.freedesktop.systemd1= available on the system or session bus.
+The module is silent (no errors, no events) if systemd is not found.
 
 --------------
 
-** Example
+** Examples
 :PROPERTIES:
-:CUSTOM_ID: example
+:CUSTOM_ID: examples
 :END:
+
+*** Watch and auto-restart a system service
 #+begin_example
 pod sd = systemd->new("nginx.service");
 sd->on_unit_failed("nginx.service")
     => retry(3) { sd->restart("nginx.service"); }
         on_failure => ntfy->publish("nginx will not stay up");
+#+end_example
+
+*** Watch a user unit (session bus)
+#+begin_example
+pod usd = systemd->new("myapp.service", "user");
+usd->on_unit_inactive("myapp.service")
+    => usd->start("myapp.service");
+#+end_example
+
+*** Enable sudo at startup, mask a unit
+#+begin_example
+pod sd  = systemd->new();
+pod eng = engine->new();
+eng->on_startup => sd->enable_sudo();
+eng->on_startup => sd->mask("cups.service");
+#+end_example
+
+*** React to any job completion
+#+begin_example
+pod sd = systemd->new("postgresql.service");
+sd->on_job_done
+    where event->result == "done"
+    => log->write_info("job finished: {event->unit}");
 #+end_example
 
 See =data/examples/systemd.yaml= for a complete configuration.

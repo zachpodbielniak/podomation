@@ -13,23 +13,43 @@ module_paths:
   - /usr/lib/podomation/modules
 
 pods: |
-  # Watch specific units' state (quote names with dots/hyphens)
+  # --- System units (system bus, default) ---
+
   pod sd = systemd->new("systemd-journald.service,NetworkManager.service");
 
   sd->on_unit_active("NetworkManager.service")
       => log->write_info("NetworkManager up");
-  sd->on_unit_failed => log->write_warning("unit failed: {event->unit}");
-  sd->on_unit_inactive => log->write_info("{event->unit} stopped");
+  sd->on_unit_failed
+      => log->write_warning("unit failed: {event->unit}");
+  sd->on_unit_inactive
+      => log->write_info("{event->unit} stopped");
+  sd->on_job_done
+      => log->write_info("job {event->unit} -> {event->result}");
 
-  # Any systemd job completion (global)
-  sd->on_job_done => log->write_info("job {event->unit} -> {event->result}");
+  # Auto-restart with retry/circuit-breaker:
+  #   sd->on_unit_failed("nginx.service")
+  #       => retry(3) { sd->restart("nginx.service"); }
+  #           on_failure => ntfy->publish("nginx will not stay up");
 
-  # Control handlers are available too (require privileges), e.g.:
-  #   watchdog->on_down => sd->restart("nginx.service");
-  #   deploy->on_done   => sd->reload("nginx.service");
+  # --- sudo mode (when polkit is not configured) ---
+  # Add to /etc/sudoers:
+  #   podomation ALL=(ALL) NOPASSWD: /usr/bin/systemctl
+  #
+  # Then enable at startup (no need for use_sudo: true in config):
+  #   pod eng = engine->new();
+  #   eng->on_startup => sd->enable_sudo();
+  #   eng->on_startup => sd->mask("cups.service");
+
+  # --- User units (session bus) ---
+
+  # pod usd = systemd->new("myapp.service", "user");
+  # usd->on_unit_inactive("myapp.service") => usd->start("myapp.service");
+  # Note: user-bus instances do not support sudo mode.
 
 modules:
   systemd:
     enabled: true
+    # use_sudo: false   # set true to use sudo systemctl instead of D-Bus
+                        # for system-bus control ops (start/stop/mask/etc.)
   log:
     enabled: true
