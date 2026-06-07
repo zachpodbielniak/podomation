@@ -24,6 +24,8 @@ static const gchar *const supported_handlers[] = {
     "mask",
     "unmask",
     "get_status",
+    "enable_sudo",
+    "disable_sudo",
     NULL
 };
 
@@ -111,6 +113,24 @@ pod_systemd_module_handle_event(PodEventHandler  *handler,
 
     if (result != NULL)
         *result = NULL;
+
+    /* enable_sudo / disable_sudo: runtime toggle, no unit arg needed.
+     * Refused on user-bus instances — sudo systemctl targets the system
+     * manager and cannot address user units. */
+    if (g_strcmp0(event_name, "enable_sudo") == 0 ||
+        g_strcmp0(event_name, "disable_sudo") == 0)
+    {
+        if (self->use_user_bus)
+        {
+            g_warning("Systemd: %s has no effect on user-bus instances; "
+                      "sudo systemctl cannot control user units", event_name);
+            return FALSE;
+        }
+        self->use_sudo = (event_name[0] == 'e'); /* enable = TRUE, disable = FALSE */
+        if (result != NULL)
+            *result = sd_ok();
+        return TRUE;
+    }
 
     /* get_status always goes via D-Bus regardless of use_sudo. */
     if (g_strcmp0(event_name, "get_status") == 0)
@@ -246,7 +266,13 @@ pod_systemd_module_get_handler_params(PodEventHandler *self,
         { "unit", "string", "Unit name (e.g. nginx.service)", TRUE }
     };
     (void)self;
-    (void)handler_name;
+
+    if (g_strcmp0(handler_name, "enable_sudo")  == 0 ||
+        g_strcmp0(handler_name, "disable_sudo") == 0)
+    {
+        *n_params = 0;
+        return NULL;
+    }
     *n_params = G_N_ELEMENTS(unit_params);
     return unit_params;
 }

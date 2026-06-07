@@ -180,14 +180,31 @@ pod_systemd_module_get_help(PodModule *module)
         "  get_status                        Return a unit's state\n"
         "    Params: unit (string, required)\n"
         "    Returns: unit, active_state, sub_state\n"
+        "  enable_sudo                       Switch this instance to sudo mode\n"
+        "    No params.  After this call all control ops (start/stop/etc.) are\n"
+        "    dispatched via `sudo systemctl` instead of D-Bus.  Only valid on\n"
+        "    system-bus instances; refused with a warning on user-bus instances.\n"
+        "  disable_sudo                      Revert to D-Bus mode\n"
+        "    No params.  Undoes enable_sudo.\n"
         "\n"
         "PRIVILEGE\n"
-        "  System-bus control ops require privilege (polkit or root).  If polkit\n"
-        "  is not configured, set use_sudo: true and add to /etc/sudoers:\n"
+        "  System-bus control ops require privilege (polkit or root).  Two ways\n"
+        "  to grant it when polkit is not configured:\n"
+        "\n"
+        "  1. YAML config (applies to all system-bus instances):\n"
+        "       systemd:\n"
+        "         use_sudo: true\n"
+        "\n"
+        "  2. Runtime handler (per-instance, no YAML needed):\n"
+        "       pod sd  = systemd->new(\"nginx.service\");\n"
+        "       pod eng = engine->new();\n"
+        "       eng->on_startup => sd->enable_sudo();\n"
+        "\n"
+        "  Either way, add a NOPASSWD entry to /etc/sudoers:\n"
         "    podomation ALL=(ALL) NOPASSWD: /usr/bin/systemctl\n"
-        "  Wire this up at startup via the engine module:\n"
-        "    pod eng = engine->new();\n"
-        "    eng->on_startup => systemd->start(\"my.service\");\n"
+        "\n"
+        "  sudo mode is silently refused for user-bus instances: `sudo systemctl`\n"
+        "  addresses the system manager and cannot reach a user session.\n"
         "\n"
         "EXAMPLES\n"
         "  /* Watch system units (default) */\n"
@@ -245,7 +262,7 @@ pod_systemd_module_configure(PodModule *module, gpointer config)
 }
 
 static PodModule *
-pod_systemd_module_create_instance(PodModule   *self,
+pod_systemd_module_create_instance(PodModule   *tmpl,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
@@ -253,7 +270,6 @@ pod_systemd_module_create_instance(PodModule   *self,
     const gchar      *bus   = "system";
     PodSystemdModule *inst;
 
-    (void)self;
     (void)constructor_name;
 
     if (constructor_args != NULL && constructor_args->len > 0)
@@ -264,6 +280,13 @@ pod_systemd_module_create_instance(PodModule   *self,
     inst = POD_SYSTEMD_MODULE(g_object_new(POD_TYPE_SYSTEMD_MODULE,
                                             "units", units, NULL));
     inst->use_user_bus = (g_strcmp0(bus, "user") == 0);
+
+    /* Propagate use_sudo from the template, but only for system-bus
+     * instances.  sudo systemctl operates on system units; it cannot
+     * control user units (it would address root's session, not ours). */
+    if (!inst->use_user_bus)
+        inst->use_sudo = POD_SYSTEMD_MODULE(tmpl)->use_sudo;
+
     return POD_MODULE(inst);
 }
 
