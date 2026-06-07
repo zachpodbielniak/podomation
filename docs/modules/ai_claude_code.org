@@ -68,12 +68,30 @@ agent->complete("Fix the failing test in src/main.c");
 :PROPERTIES:
 :CUSTOM_ID: resume-a-session
 :END:
-The constructor argument is the session ID to resume:
+The first constructor argument is the session ID to resume:
 
 #+begin_example
 pod agent = ai_claude_code->new("session-abc123");
 agent->chat("Now also add a test for the edge case");
 #+end_example
+
+*** tmux mode (subscription billing)
+:PROPERTIES:
+:CUSTOM_ID: tmux-mode
+:END:
+The second constructor argument selects the runtime/billing mode: =print=
+(default, =claude --print=, Agent-SDK per-call billing) or =tmux=, which drives
+Claude in a persistent interactive =tmux= session on the regular subscription
+budget. Pass an empty session ID to start fresh:
+
+#+begin_example
+pod agent = ai_claude_code->new("", "tmux");
+agent->chat("Review the latest diff and summarise the risks");
+#+end_example
+
+tmux mode requires the =tmux= and =claude= CLIs on =PATH=. The two modes are
+otherwise interchangeable (same events, handlers, session resume, and
+=cost_usd= reporting).
 
 *** Event-driven agent
 :PROPERTIES:

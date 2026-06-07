@@ -28,7 +28,14 @@ struct _PodAiClaudeCodeModule
     gboolean     session_persist;
     gboolean     skip_permissions;
     gchar       *working_directory;
+    gchar       *mode;          /* "print" (default) or "tmux" */
 };
+
+static gboolean
+pod_ai_claude_code_is_tmux(PodAiClaudeCodeModule *self)
+{
+    return self->mode != NULL && g_strcmp0(self->mode, "tmux") == 0;
+}
 
 G_DEFINE_FINAL_TYPE(PodAiClaudeCodeModule, pod_ai_claude_code_module,
                     POD_TYPE_AI_MODULE)
@@ -39,23 +46,34 @@ static AiProvider *
 pod_ai_claude_code_module_create_provider(PodAiModule *ai_module)
 {
     PodAiClaudeCodeModule *self = POD_AI_CLAUDE_CODE_MODULE(ai_module);
-    AiClaudeCodeClient    *client;
+    AiCliClient           *client;
 
-    client = ai_claude_code_client_new();
+    /* "tmux" runs Claude in an interactive tmux session (subscription
+     * billing); "print" uses `claude --print` (Agent-SDK per-call billing). */
+    if (pod_ai_claude_code_is_tmux(self))
+    {
+        AiClaudeTmuxClient *tmux = ai_claude_tmux_client_new();
+        ai_claude_tmux_client_set_skip_permissions(tmux,
+                                                   self->skip_permissions);
+        client = AI_CLI_CLIENT(tmux);
+    }
+    else
+    {
+        AiClaudeCodeClient *cc = ai_claude_code_client_new();
+        ai_claude_code_client_set_skip_permissions(cc, self->skip_permissions);
+        client = AI_CLI_CLIENT(cc);
+    }
 
     if (self->model != NULL && self->model[0] != '\0')
-        ai_cli_client_set_model(AI_CLI_CLIENT(client), self->model);
+        ai_cli_client_set_model(client, self->model);
 
     if (self->session_id != NULL && self->session_id[0] != '\0')
-        ai_cli_client_set_session_id(AI_CLI_CLIENT(client), self->session_id);
+        ai_cli_client_set_session_id(client, self->session_id);
 
-    ai_cli_client_set_session_persistence(AI_CLI_CLIENT(client),
-                                          self->session_persist);
-    ai_claude_code_client_set_skip_permissions(client, self->skip_permissions);
+    ai_cli_client_set_session_persistence(client, self->session_persist);
 
     if (self->working_directory != NULL && self->working_directory[0] != '\0')
-        ai_cli_client_set_working_directory(AI_CLI_CLIENT(client),
-                                            self->working_directory);
+        ai_cli_client_set_working_directory(client, self->working_directory);
 
     {
         const gchar *sys_prompt;
@@ -106,9 +124,13 @@ pod_ai_claude_code_module_build_result(PodAiModule     *ai_module,
         }
     }
 
-    /* Add cost_usd */
-    cost = ai_claude_code_client_get_total_cost(
-               AI_CLAUDE_CODE_CLIENT(provider));
+    /* Add cost_usd (getter differs per client) */
+    if (pod_ai_claude_code_is_tmux(self))
+        cost = ai_claude_tmux_client_get_total_cost(
+                   AI_CLAUDE_TMUX_CLIENT(provider));
+    else
+        cost = ai_claude_code_client_get_total_cost(
+                   AI_CLAUDE_CODE_CLIENT(provider));
     if (cost > 0.0)
         g_variant_builder_add(builder, "{sv}", "cost_usd",
                               g_variant_new_double(cost));
@@ -197,8 +219,13 @@ pod_ai_claude_code_module_get_help(PodModule *module)
         "    working_directory: \"\"         # Working directory for the agent\n"
         "\n"
         "CONSTRUCTOR\n"
-        "  new([session_id])     Create a Claude Code AI agent instance\n"
+        "  new([session_id], [mode])  Create a Claude Code AI agent instance\n"
         "    session_id (string, optional): Resume a previous session by UUID\n"
+        "    mode (string, optional): \"print\" (default) or \"tmux\". tmux runs\n"
+        "      Claude in a persistent interactive tmux session on the regular\n"
+        "      subscription budget instead of `claude --print` (Agent-SDK\n"
+        "      per-call billing). Pass an empty session_id to keep a fresh\n"
+        "      session: ai_claude_code->new(\"\", \"tmux\").\n"
         "\n"
         "EVENTS (source, inherited from PodAiModule)\n"
         "  on_response       Agent response completed\n"
@@ -239,7 +266,8 @@ pod_ai_claude_code_module_get_help(PodModule *module)
         "    => db_postgres->execute(\"INSERT INTO costs (usd) VALUES ($1)\");\n"
         "\n"
         "NOTES\n"
-        "  - Runs Claude Code as a CLI subprocess.\n"
+        "  - Runs Claude Code as a CLI subprocess (print mode) or in a tmux\n"
+        "    session (tmux mode, subscription billing).\n"
         "  - Sessions persist by default; use session_id to resume.\n"
         "  - Constructor arg sets the session ID for resume:\n"
         "    ai_claude_code->new(\"session-abc123\")\n"
@@ -254,6 +282,13 @@ static const PodConstructorParamInfo claude_code_constructor_params[] = {
         "session_id",
         "string",
         "Resume a previous session by UUID. Starts a fresh session if omitted.",
+        FALSE  /* optional */
+    },
+    {
+        "mode",
+        "string",
+        "\"print\" (default, claude --print) or \"tmux\" (persistent tmux "
+        "session using subscription billing).",
         FALSE  /* optional */
     }
 };
@@ -285,6 +320,20 @@ pod_ai_claude_code_module_create_instance(PodModule   *module,
     inst->session_persist   = tmpl->session_persist;
     inst->skip_permissions  = tmpl->skip_permissions;
     inst->working_directory = g_strdup(tmpl->working_directory);
+    inst->mode              = g_strdup(tmpl->mode);
+
+    /* Second constructor arg selects the billing/runtime mode:
+     *   ai_claude_code->new("", "tmux")  → persistent tmux session
+     *   ai_claude_code->new()            → `claude --print` (default) */
+    if (constructor_args != NULL && constructor_args->len > 1)
+    {
+        const gchar *m = g_ptr_array_index(constructor_args, 1);
+        if (m != NULL && m[0] != '\0')
+        {
+            g_free(inst->mode);
+            inst->mode = g_strdup(m);
+        }
+    }
 
     /* First constructor arg is the session ID for resume:
      *   ai_claude_code->new("550e8400-...")  → resume session
@@ -323,6 +372,7 @@ pod_ai_claude_code_module_finalize(GObject *object)
     g_free(self->model);
     g_free(self->session_id);
     g_free(self->working_directory);
+    g_free(self->mode);
 
     G_OBJECT_CLASS(pod_ai_claude_code_module_parent_class)->finalize(object);
 }
@@ -358,6 +408,7 @@ pod_ai_claude_code_module_init(PodAiClaudeCodeModule *self)
     self->session_persist   = TRUE;
     self->skip_permissions  = TRUE;
     self->working_directory = NULL;
+    self->mode              = g_strdup("print");
 }
 
 /* --- Module entry point --- */
