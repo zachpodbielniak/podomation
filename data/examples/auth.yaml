@@ -1,0 +1,37 @@
+# auth.yaml - Monitor system authentication events from the journal
+#
+#   ./build/debug/podomation --config=data/examples/auth.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod a = auth->new();
+
+  a->on_failed_login
+      => log->write_warning("failed login {event->user} from {event->ip}");
+
+  a->on_login
+      => log->write_info("login {event->user} from {event->ip}");
+
+  a->on_sudo
+      => log->write_info("sudo {event->user}: {event->command}");
+
+  a->on_session_open
+      => log->write_info("session opened for {event->user}");
+
+  a->on_session_close
+      => log->write_info("session closed for {event->user}");
+
+modules:
+  auth:
+    enabled: true
+  log:
+    enabled: true

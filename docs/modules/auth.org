@@ -1,0 +1,72 @@
+* auth --- System Authentication Monitor
+:PROPERTIES:
+:CUSTOM_ID: auth--system-authentication-monitor
+:END:
+*Role:* Source
+*DSL name:* =auth=
+
+Tails the systemd journal via =journalctl -f -o cat -n 0= and emits events
+for SSH logins, failed authentication attempts, sudo invocations, and PAM
+session open/close transitions. No external dependency beyond =journalctl=.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod a = auth->new();
+#+end_example
+
+No constructor arguments.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event              | Fires when                                        |
+|--------------------+---------------------------------------------------|
+| =on_login=         | Successful SSH login (password/publickey/pam)     |
+| =on_failed_login=  | Failed SSH authentication attempt                 |
+| =on_sudo=          | A user executed a command via sudo                |
+| =on_session_open=  | A PAM session was opened for a user               |
+| =on_session_close= | A PAM session was closed for a user               |
+
+*Event data:* =a{sv}= --- =user=, =ip=, =command=, =service=, =message=.
+Unused fields for a given event are set to empty string (e.g. =ip= on
+=on_sudo=, =command= on =on_login=).
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+Read access to the systemd journal. On most distributions this requires the
+invoking user to be a member of the =systemd-journal= group (or to run as
+root). If =journalctl= cannot be spawned the source degrades gracefully and
+the pod remains idle.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod a = auth->new();
+
+/* Alert on repeated failed logins from external IPs */
+a->on_failed_login
+    where event->ip =~ "^(?!192\.168\.|10\.)"
+    => ntfy->publish("Suspicious login attempt: {event->user} from {event->ip}");
+
+/* Audit all sudo usage */
+a->on_sudo
+    => log->write_warning("sudo {event->user}: {event->command}");
+#+end_example
+
+See =data/examples/auth.yaml= for a complete configuration.
