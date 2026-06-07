@@ -180,7 +180,7 @@ subdirectories. All modules are treated equally regardless of their role.
 
 **Sources (event-only):** `timer`, `cron`, `inotify`, `dbus`, `journal`,
 `public_ip`, `exec_pipe`, `cert_monitor`, `dns_monitor`, `healthcheck`, `engine`,
-`astronomical`, `rss`
+`astronomical`, `rss`, `notifications`
 
 **Handlers (action-only):** `log`, `print`, `network`, `webhook`, `metrics`, `state_store`,
 `rate_limiter`, `system`, `transform`, `regex`, `shell`

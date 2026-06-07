@@ -7,7 +7,7 @@ Podomation is a modular, event-driven automation engine written in C on top of G
 ## Key Features
 
 - **Declarative DSL** -- wire event sources to handlers in a simple `pod name = module->constructor(args);` syntax
-- **45 built-in modules** -- timers, cron, HTTP, inotify, GPIO, power (battery/AC/UPS + GNOME power profiles), WiFi and Ethernet (NetworkManager: connection, scan/cable, signal/IP, connectivity), idle/lock/suspend, Bluetooth (BlueZ), MPRIS media, display/monitors, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, chat), MQTT, containers, sockets, metrics, dead letter queue, event store, and more
+- **46 built-in modules** -- timers, cron, HTTP, inotify, GPIO, power (battery/AC/UPS + GNOME power profiles), WiFi and Ethernet (NetworkManager: connection, scan/cable, signal/IP, connectivity), idle/lock/suspend, Bluetooth (BlueZ), MPRIS media, display/monitors, desktop notifications, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, chat), MQTT, containers, sockets, metrics, dead letter queue, event store, and more
 - **Pipe operator** -- chain handler outputs: `fetch->get("url") | transform->json("{pipe->body}") | log->write("{pipe->result}")`
 - **Conditionals** -- branch on captured results: `if result->status == "200" { ... } else { ... }`
 - **Retry and parallel blocks** -- resilient execution with configurable backoff and fan-out
@@ -391,9 +391,9 @@ Options:
 
 ## Modules
 
-### Event Sources (11)
+### Event Sources (12)
 
-timer, cron, inotify, D-Bus, journal, DNS monitor, certificate monitor, health check, public IP monitor, exec pipe, engine event
+timer, cron, inotify, D-Bus, journal, DNS monitor, certificate monitor, health check, public IP monitor, exec pipe, engine event, desktop notifications
 
 ### Event Handlers (10)
 

@@ -1,0 +1,37 @@
+# notifications.yaml - React to desktop notifications
+#
+# Observes org.freedesktop.Notifications and turns every desktop notification
+# into an automation event. Filter with a where clause on app/summary/body/urgency.
+#
+#   ./build/debug/podomation --config=data/examples/notifications.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod notes = notifications->new();
+
+  # Log everything
+  notes->on_notification
+      => log->write_info("[{event->app}] {event->summary}: {event->body}");
+
+  # Forward Slack notifications to your phone
+  notes->on_notification where event->app == "Slack"
+      => ntfy->publish("{event->summary}: {event->body}");
+
+  # Escalate critical notifications
+  notes->on_notification where event->urgency == "critical"
+      => log->write_warning("!! {event->app}: {event->summary}");
+
+modules:
+  notifications:
+    enabled: true
+  log:
+    enabled: true

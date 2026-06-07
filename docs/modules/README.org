@@ -28,6 +28,7 @@ Each module implements one or more roles:
 | [[file:modules/cert-monitor.org][Cert Monitor]] | =cert_monitor= | =on_expiring=, =on_valid=, =on_error=                                |
 | [[file:modules/dns-monitor.org][DNS Monitor]]   | =dns_monitor=  | =on_changed=, =on_same=                                              |
 | [[file:modules/healthcheck.org][Healthcheck]]   | =healthcheck=  | =on_healthy=, =on_degraded=, =on_unhealthy=, =on_recovered=          |
+| [[file:modules/notifications.org][Notifications]] | =notifications= | =on_notification=                                                    |
 
 ** Event Handlers
 :PROPERTIES:

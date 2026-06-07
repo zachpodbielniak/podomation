@@ -82,7 +82,8 @@ typedef enum
     POD_EVENT_KIND_IDLE,
     POD_EVENT_KIND_BLUETOOTH,
     POD_EVENT_KIND_MPRIS,
-    POD_EVENT_KIND_DISPLAY
+    POD_EVENT_KIND_DISPLAY,
+    POD_EVENT_KIND_NOTIFICATION
 } PodEventKind;
 
 GType pod_event_kind_get_type(void);

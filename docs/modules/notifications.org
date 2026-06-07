@@ -1,0 +1,63 @@
+* notifications --- Desktop Notifications
+:PROPERTIES:
+:CUSTOM_ID: notifications--desktop-notifications
+:END:
+*Role:* Source
+*DSL name:* =notifications=
+
+Turns every desktop notification into an automation event by becoming a D-Bus
+monitor on the session bus and observing =org.freedesktop.Notifications.Notify=
+calls. Filter with a =where= clause on app, summary, body, or urgency.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod notes = notifications->new();
+#+end_example
+
+--------------
+
+** Events
+:PROPERTIES:
+:CUSTOM_ID: events
+:END:
+*** =on_notification=
+:PROPERTIES:
+:CUSTOM_ID: on_notification
+:END:
+A desktop notification was posted.
+
+*Event data:* =a{sv}= --- =app= (originating application), =summary= (title),
+=body= (text), =urgency= (=low=/=normal=/=critical=), =id= (replaces-id).
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+A session bus that permits monitoring (the normal case for your own login
+session). The module uses =org.freedesktop.DBus.Monitoring.BecomeMonitor=; if the
+bus refuses, the source stays quiet. No build dependency.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod notes = notifications->new();
+
+notes->on_notification where event->app == "Slack"
+    => ntfy->publish("{event->summary}: {event->body}");
+
+notes->on_notification where event->urgency == "critical"
+    => log->write_warning("!! {event->app}: {event->summary}");
+#+end_example
+
+See =data/examples/notifications.yaml= for a complete configuration.
