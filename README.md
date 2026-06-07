@@ -7,7 +7,7 @@ Podomation is a modular, event-driven automation engine written in C on top of G
 ## Key Features
 
 - **Declarative DSL** -- wire event sources to handlers in a simple `pod name = module->constructor(args);` syntax
-- **49 built-in modules** -- timers, cron, HTTP, inotify, GPIO, power (battery/AC/UPS + GNOME power profiles), WiFi and Ethernet (NetworkManager: connection, scan/cable, signal/IP, connectivity), idle/lock/suspend, Bluetooth (BlueZ), MPRIS media, display/monitors, desktop notifications, audio, clipboard, camera/mic privacy, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, chat), MQTT, containers, sockets, metrics, dead letter queue, event store, and more
+- **50 built-in modules** -- timers, cron, HTTP, inotify, GPIO, power (battery/AC/UPS + GNOME power profiles), WiFi and Ethernet (NetworkManager: connection, scan/cable, signal/IP, connectivity), idle/lock/suspend, Bluetooth (BlueZ), MPRIS media, display/monitors, desktop notifications, audio, clipboard, camera/mic privacy, geolocation, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, chat), MQTT, containers, sockets, metrics, dead letter queue, event store, and more
 - **Pipe operator** -- chain handler outputs: `fetch->get("url") | transform->json("{pipe->body}") | log->write("{pipe->result}")`
 - **Conditionals** -- branch on captured results: `if result->status == "200" { ... } else { ... }`
 - **Retry and parallel blocks** -- resilient execution with configurable backoff and fan-out
@@ -399,9 +399,9 @@ timer, cron, inotify, D-Bus, journal, DNS monitor, certificate monitor, health c
 
 print, log, email, network (HTTP client), webhook, system, transform, metrics, state store, rate limiter
 
-### Combined (Source + Handler) (27)
+### Combined (Source + Handler) (28)
 
-HTTP server, GPIO, power, WiFi, Ethernet, idle/lock/suspend, Bluetooth, MPRIS, display, audio, clipboard, camera, process, MQTT, container, socket, PostgreSQL, SQLite, FIFO event bus, POSIX message queue, aggregate, AI chat, AI Claude Code, AI OpenCode, chat, dead letter queue, event store
+HTTP server, GPIO, power, WiFi, Ethernet, idle/lock/suspend, Bluetooth, MPRIS, display, audio, clipboard, camera, geo, process, MQTT, container, socket, PostgreSQL, SQLite, FIFO event bus, POSIX message queue, aggregate, AI chat, AI Claude Code, AI OpenCode, chat, dead letter queue, event store
 
 See [docs/modules/](docs/modules/) for per-module documentation.
 

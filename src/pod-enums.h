@@ -86,7 +86,8 @@ typedef enum
     POD_EVENT_KIND_NOTIFICATION,
     POD_EVENT_KIND_AUDIO,
     POD_EVENT_KIND_CLIPBOARD,
-    POD_EVENT_KIND_CAMERA
+    POD_EVENT_KIND_CAMERA,
+    POD_EVENT_KIND_GEO
 } PodEventKind;
 
 GType pod_event_kind_get_type(void);

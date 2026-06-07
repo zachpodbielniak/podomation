@@ -78,6 +78,7 @@ Each module implements one or more roles:
 | [[file:modules/audio.org][Audio]]                   | =audio=          | =on_default_sink_change=, =on_volume_change=, =on_mute=, =on_sink_added=, =on_sink_removed= | =set_volume=, =volume_up=, =volume_down=, =mute=, =unmute=, =set_default_sink=, =play_sound=, =get_status= |
 | [[file:modules/clipboard.org][Clipboard]]           | =clipboard=      | =on_copy=                                                                         | =set=, =clear=, =clear_after=, =get=                                                                     |
 | [[file:modules/camera.org][Camera]]                 | =camera=         | =on_in_use=, =on_released=, =on_mic_active=, =on_mic_released=                     | =get_status=                                                                                            |
+| [[file:modules/geo.org][Geo]]                       | =geo=            | =on_location_change=, =on_enter_geofence(NAME)=, =on_leave_geofence(NAME)=         | =get_location=, =add_geofence=, =remove_geofence=, =refresh=                                            |
 
 --------------
 

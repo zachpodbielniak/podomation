@@ -1,0 +1,41 @@
+# geo.yaml - Location awareness and geofences (GeoClue2 / IP / manual)
+#
+#   ./build/debug/podomation --config=data/examples/geo.yaml \
+#       -M build/debug/modules run
+#
+# method "auto" tries GeoClue2 then falls back to IP geolocation (a one-time
+# lookup against ip-api.com). Use "manual" with fixed coordinates for a fixed
+# install, or "ip" to force IP-only.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod loc = geo->new("auto");
+  # pod loc = geo->new("manual", "37.7749", "-122.4194");
+
+  # Register a geofence at startup
+  pod startup = timer->new_oneshot(1000);
+  startup->on_tick
+      => geo->add_geofence("home", "37.7749", "-122.4194", "200");
+
+  loc->on_location_change
+      => log->write_info("at {event->city} ({event->latitude}, {event->longitude}) via {event->source}");
+
+  # Quote geofence names with hyphens, e.g. on_enter_geofence("the-office")
+  loc->on_enter_geofence("home") => log->write_info("arrived home");
+  loc->on_leave_geofence("home") => log->write_info("left home");
+
+modules:
+  geo:
+    enabled: true
+  timer:
+    enabled: true
+  log:
+    enabled: true

@@ -1,0 +1,85 @@
+* geo --- Geolocation & Geofences
+:PROPERTIES:
+:CUSTOM_ID: geo--geolocation-geofences
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =geo=
+
+Provides the machine's location by *multiple means* --- GeoClue2 (precise, via
+GPS/Wi-Fi/cell), IP geolocation (city-level, no key), or a manual fixed
+position --- and fires geofence enter/leave events.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod loc = geo->new("auto");                       # GeoClue2, fall back to IP
+pod loc = geo->new("ip");                          # IP geolocation only
+pod loc = geo->new("geoclue");                     # GeoClue2 only
+pod loc = geo->new("manual", "37.7749", "-122.4194");  # fixed position
+#+end_example
+
+| Method    | Backend                                                        |
+|-----------+---------------------------------------------------------------|
+| =auto=    | GeoClue2 if available, else IP geolocation                     |
+| =geoclue= | GeoClue2 (=org.freedesktop.GeoClue2=; may need an allowlisted agent) |
+| =ip=      | =http://ip-api.com/json/= (city-level, no key), polled        |
+| =manual=  | a fixed lat/lon you provide                                   |
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event                     | Fires when                          |
+|---------------------------+-------------------------------------|
+| =on_location_change=      | the position moved more than 50 m   |
+| =on_enter_geofence(NAME)= | entered the named geofence          |
+| =on_leave_geofence(NAME)= | left the named geofence             |
+
+*Event data:* =a{sv}= --- =latitude=, =longitude=, =accuracy= (meters), =source=
+(=geoclue=/=ip=/=manual=), =city=.
+
+Geofences are edge-triggered: no event fires for a fence you are already inside
+when it is defined. Quote names with hyphens: =on_enter_geofence("the-office")=.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action            | Params                            | Description              |
+|-------------------+-----------------------------------+--------------------------|
+| =get_location=    | ---                               | return the current fix   |
+| =add_geofence=    | =name=, =lat=, =lon=, =radius_m=  | define a circular fence  |
+| =remove_geofence= | =name=                            | remove a fence           |
+| =refresh=         | ---                               | re-query the position    |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+For =geoclue=: the GeoClue2 service (Fedora package =geoclue2=) and an
+allowlisted agent. For =ip=: outbound HTTP. =manual= needs nothing.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod loc = geo->new("auto");
+pod startup = timer->new_oneshot(1000);
+startup->on_tick => geo->add_geofence("home", "37.77", "-122.41", "150");
+loc->on_enter_geofence("home") => idle->lock();
+#+end_example
+
+See =data/examples/geo.yaml= for a complete configuration.
