@@ -1,0 +1,169 @@
+* ethernet --- Wired Network Connection & Control
+:PROPERTIES:
+:CUSTOM_ID: ethernet--wired-network-connection-control
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =ethernet=
+
+Observes and controls wired (ethernet) networking through NetworkManager. It
+tracks *every* ethernet interface (or just one, if you name it) and reports
+cable/link changes, connection up/down, IPv4 and link-speed changes, device
+hotplug, and internet connectivity. As a handler it can connect, disconnect,
+and report status for a specific interface or all of them.
+
+Backend: NetworkManager (=org.freedesktop.NetworkManager=) on the system bus.
+A device is treated as wired when it exposes the NM =Device.Wired= interface
+(so physical NICs, USB adapters, and =veth= are all covered, while
+wifi/bridge/tun are not). If NetworkManager is not running, no events fire and
+the control handlers warn and return an error. =connect= / =disconnect= require
+the engine to be authorized for network control.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod eth = ethernet->new();          # monitor ALL ethernet interfaces
+pod eth = ethernet->new("eth0");    # monitor only eth0
+#+end_example
+
+With no argument the pod watches every wired interface; events carry an
+=interface= field and also fire a per-interface form (see below). Passing an
+interface scopes the whole pod to that one device.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+Every event carries an =interface= field *and* fires a parameterized form
+=on_<event>(INTERFACE)=, e.g. =on_cable_plugged(eth0)= --- so you can bind a
+specific interface even while monitoring all of them.
+
+*** =on_connected= / =on_disconnected=
+:PROPERTIES:
+:CUSTOM_ID: on_connected
+:END:
+NetworkManager activated (or deactivated) the connection on a device.
+
+*** =on_cable_plugged= / =on_cable_unplugged=
+:PROPERTIES:
+:CUSTOM_ID: on_cable_plugged
+:END:
+The physical link (carrier) came up or went down --- i.e. a cable was plugged in
+or removed. Distinct from =on_connected=: carrier is the cable, =connected= means
+NetworkManager fully brought the connection up (got an IP, etc.).
+
+*** =on_ip_change=
+:PROPERTIES:
+:CUSTOM_ID: on_ip_change
+:END:
+The IPv4 address changed. Carries =ip4=, =previous_ip=, =interface=.
+
+*** =on_speed_change= / =on_state_change=
+:PROPERTIES:
+:CUSTOM_ID: on_speed_change
+:END:
+The link speed (Mb/s) or the NM device state changed.
+
+*** =on_device_added= / =on_device_removed=
+:PROPERTIES:
+:CUSTOM_ID: on_device_added
+:END:
+A wired device appeared or disappeared --- e.g. plugging in a USB ethernet
+dongle. Carries the new device's =interface=.
+
+*** =on_connectivity_change= / =on_captive_portal=
+:PROPERTIES:
+:CUSTOM_ID: on_connectivity_change
+:END:
+Internet connectivity changed (=none=/=portal=/=limited=/=full=), or a captive
+portal was detected. These are global (not per-interface).
+
+*Event data:* =a{sv}= (device events)
+
+| Key         | Type | Description                              |
+|-------------+------+------------------------------------------|
+| =interface= | =s=  | Interface name (e.g. =eth0=)             |
+| =connected= | =s=  | ="true"= when NM activated the connection |
+| =carrier=   | =s=  | ="true"= when a cable/link is present    |
+| =state=     | =s=  | NM device state (=activated=/=disconnected=/...) |
+| =speed=     | =i=  | Link speed in Mb/s                       |
+| =ip4=       | =s=  | Primary IPv4 address, if any             |
+
+=on_ip_change= adds =previous_ip=; =on_connectivity_change= carries
+=connectivity= + =previous=. Booleans are the strings ="true"=/="false"=.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** =connect= / =disconnect=
+:PROPERTIES:
+:CUSTOM_ID: connect
+:END:
+Activate or deactivate a wired connection. Param: =interface= (optional;
+defaults to the first/primary wired device). =connect= lets NetworkManager pick
+a compatible connection profile for the device.
+
+*** =get_status=
+:PROPERTIES:
+:CUSTOM_ID: get_status
+:END:
+Snapshot for one interface (param =interface=, optional). *Result:*
+=interface=, =connected=, =carrier=, =state=, =speed=, =ip4=, =connectivity=.
+
+*** =list_devices=
+:PROPERTIES:
+:CUSTOM_ID: list_devices
+:END:
+Summarise all ethernet devices. *Result:* =count=, =interfaces=
+(newline-joined), =connected_count=.
+
+*** =check_connectivity=
+:PROPERTIES:
+:CUSTOM_ID: check_connectivity
+:END:
+Force a connectivity re-check. *Result:* =connectivity=.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+NetworkManager must be running on the system bus. The parameterized event forms
+take the interface name as the argument; standard names (=eth0=, =enp3s0=) need
+no quotes. =carrier= reflects the physical link; =connected= reflects NM having
+fully activated the connection.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod eth = ethernet->new();
+
+eth->on_cable_plugged
+  => log->write_info("cable in on {event->interface} ({event->speed} Mb/s)");
+eth->on_cable_unplugged => log->write_warning("cable out: {event->interface}");
+eth->on_connected => log->write_info("{event->interface} up — IP {event->ip4}");
+eth->on_ip_change
+  => log->write_info("{event->interface}: {event->previous_ip} -> {event->ip4}");
+
+# Bind a specific interface even while monitoring all of them.
+eth->on_connected(eth0) => log->write_info("primary uplink up");
+
+# Prefer wired: turn WiFi off when a cable is plugged in.
+eth->on_cable_plugged   => wifi->set_radio("off");
+eth->on_cable_unplugged => wifi->set_radio("on");
+#+end_example
+
+See =data/examples/ethernet-automation.yaml= for a complete configuration.

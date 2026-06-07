@@ -1,0 +1,73 @@
+# ethernet-automation.yaml - React to wired networks: cable, connection, IP
+#
+# Uses the `ethernet` module (NetworkManager) to observe every wired interface
+# (or a specific one) -- cable plugged/unplugged, connection up/down, IP and
+# speed changes, device hotplug, and internet connectivity.
+#
+#   ./build/debug/podomation --config=data/examples/ethernet-automation.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # Monitor ALL ethernet interfaces. Pass a name to scope to one:
+  #   pod eth = ethernet->new("eth0");
+  pod eth = ethernet->new();
+
+  # --- Cable / physical link ---------------------------------------------
+  eth->on_cable_plugged
+    => log->write_info("cable plugged on {event->interface} ({event->speed} Mb/s)");
+  eth->on_cable_unplugged
+    => log->write_warning("cable unplugged on {event->interface}");
+
+  # --- Connection up / down ----------------------------------------------
+  eth->on_connected
+    => log->write_info("{event->interface} connected — IP {event->ip4}");
+  eth->on_disconnected
+    => log->write_warning("{event->interface} disconnected");
+
+  # --- IP and speed -------------------------------------------------------
+  eth->on_ip_change
+    => log->write_info("{event->interface} IP: {event->previous_ip} -> {event->ip4}");
+  eth->on_speed_change
+    => log->write_info("{event->interface} link speed: {event->speed} Mb/s");
+
+  # --- Per-interface binding (works even while monitoring all of them) ----
+  eth->on_connected(eth0)
+    => log->write_info("primary uplink eth0 is up: {event->ip4}");
+
+  # --- Device hotplug (e.g. a USB ethernet dongle) -----------------------
+  eth->on_device_added
+    => log->write_info("wired device appeared: {event->interface}");
+  eth->on_device_removed
+    => log->write_warning("wired device removed: {event->interface}");
+
+  # --- Internet connectivity / captive portals ---------------------------
+  eth->on_connectivity_change
+    => log->write_info("connectivity: {event->previous} -> {event->connectivity}");
+  eth->on_captive_portal
+    => log->write_warning("captive portal on the wired network — sign in");
+
+  # Control handlers are available too (require network permissions), e.g.:
+  #   eth->connect("eth0");
+  #   eth->disconnect("eth0");
+  #   res s := timer_tick->on_tick => ethernet->get_status("eth0");
+  #   res d := timer_tick->on_tick => ethernet->list_devices();
+  #
+  # A common automation: prefer wired over wireless by turning the WiFi radio
+  # off when a cable is plugged in, and back on when it is unplugged:
+  #   eth->on_cable_plugged   => wifi->set_radio("off");
+  #   eth->on_cable_unplugged => wifi->set_radio("on");
+
+modules:
+  ethernet:
+    enabled: true
+  log:
+    enabled: true

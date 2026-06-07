@@ -69,6 +69,7 @@ Each module implements one or more roles:
 | [[file:modules/ai_opencode.org][AI OpenCode]]       | =ai_opencode=    | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
 | [[file:modules/power.org][Power]]                   | =power=          | =on_ac=, =on_battery=, =on_battery_left(N)=, =on_ups_battery=, =on_power_source_changed=, =on_profile_changed= | =change_power_profile=, =set_performance=, =set_balanced=, =set_power_saver=, =get_status=               |
 | [[file:modules/wifi.org][WiFi]]                     | =wifi=           | =on_connected=, =on_disconnected=, =on_connected_to(SSID)=, =on_signal_below(N)=, =on_network_available(SSID)=, =on_captive_portal= | =scan=, =connect=, =disconnect=, =set_radio=, =get_status=, =list_networks=                              |
+| [[file:modules/ethernet.org][Ethernet]]             | =ethernet=       | =on_cable_plugged(IF)=, =on_cable_unplugged(IF)=, =on_connected(IF)=, =on_ip_change(IF)=, =on_device_added(IF)=, =on_captive_portal= | =connect=, =disconnect=, =get_status=, =list_devices=, =check_connectivity=                              |
 
 --------------
 
