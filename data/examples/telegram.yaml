@@ -1,0 +1,35 @@
+# telegram.yaml - Telegram Bot API source + handler
+#
+#   ./build/debug/podomation --config=data/examples/telegram.yaml \
+#       -M build/debug/modules run
+#
+# Get your bot token from @BotFather on Telegram.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod bot = telegram->new("BOT_TOKEN");
+
+  # Reply to specific commands
+  bot->on_command("/status") => telegram->reply("all systems go");
+  bot->on_command("/help")   => telegram->reply("commands: /status /help");
+
+  # Log every incoming message
+  bot->on_message => log->write_info("{event->from}: {event->text}");
+
+  # Echo unrecognised messages back
+  bot->on_message where event->command == ""
+      => telegram->reply("you said: {event->text}");
+
+modules:
+  telegram:
+    enabled: true
+  log:
+    enabled: true

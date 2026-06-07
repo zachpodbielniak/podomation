@@ -1,0 +1,75 @@
+* telegram --- Telegram Bot API
+:PROPERTIES:
+:CUSTOM_ID: telegram--bot-api
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =telegram=
+
+Long-polls the Telegram Bot API (getUpdates) and emits events for incoming
+messages and commands; provides send, reply, and send_photo handler actions.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod bot = telegram->new("BOT_TOKEN");
+#+end_example
+
+=token= is your Telegram bot token, obtained from =@BotFather=.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event                  | Fires when                                        |
+|------------------------+---------------------------------------------------|
+| =on_message=           | Any incoming message that contains text           |
+| =on_command=           | Any message whose text starts with =/=            |
+| =on_command(/cmd)=     | Specific command, e.g. =on_command(/status)=      |
+| =on_callback=          | Inline keyboard callback_query received           |
+
+*Event data:* =a{sv}= --- =chat_id=, =text=, =from= (username), =command= (e.g. =/start=, or empty).
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action       | Params                         | Description                         |
+|--------------+--------------------------------+-------------------------------------|
+| =send=       | =chat_id=, =text=              | Send a message to the given chat    |
+| =reply=      | =text=                         | Reply to the last received message  |
+| =send_photo= | =chat_id=, =photo_url=         | Send a photo by URL to a chat       |
+
+All actions return =a{sv}= with an =ok= field (="true"= on success).
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+- A Telegram bot token from =@BotFather=.
+- Outbound HTTPS to =api.telegram.org=.
+- No webhook configuration required; the module uses long-polling.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod bot = telegram->new("BOT_TOKEN");
+
+bot->on_command("/status") => telegram->reply("all systems go");
+bot->on_message => log->write_info("{event->from}: {event->text}");
+#+end_example
+
+See =data/examples/telegram.yaml= for a complete configuration.
