@@ -214,7 +214,8 @@ test_power_module_supported_events(void)
     g_assert_true(strv_contains(events, "on_ups_low"));
     g_assert_true(strv_contains(events, "on_power_source_changed"));
     g_assert_true(strv_contains(events, "on_profile_changed"));
-    g_assert_cmpuint(strv_count(events), ==, 14);
+    g_assert_true(strv_contains(events, "on_kbd_backlight_change"));
+    g_assert_cmpuint(strv_count(events), ==, 15);
 
     g_object_unref(m);
 }
@@ -277,7 +278,72 @@ test_power_module_supported_handlers(void)
     g_assert_true(strv_contains(handlers, "get_power_profile"));
     g_assert_true(strv_contains(handlers, "get_status"));
     g_assert_true(strv_contains(handlers, "get_battery"));
-    g_assert_cmpuint(strv_count(handlers), ==, 8);
+    g_assert_true(strv_contains(handlers, "set_kbd_backlight"));
+    g_assert_true(strv_contains(handlers, "get_kbd_backlight"));
+    g_assert_cmpuint(strv_count(handlers), ==, 10);
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Keyboard backlight                                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_power_module_kbd_emit(void)
+{
+    EventLog log;
+    gulong   id;
+    PodPowerModule *m = power_new_with_log(&log, &id);
+
+    m->kbd_max = 100;
+
+    /* Baseline (emit=FALSE) just records, no event. */
+    power_apply_kbd(m, 50, FALSE);
+    g_assert_cmpuint(log.names->len, ==, 0);
+
+    /* A change fires on_kbd_backlight_change. */
+    power_apply_kbd(m, 75, TRUE);
+    g_assert_cmpuint(log_count(&log, "on_kbd_backlight_change"), ==, 1);
+
+    /* No change does not re-fire. */
+    log_clear(&log);
+    power_apply_kbd(m, 75, TRUE);
+    g_assert_cmpuint(log_count(&log, "on_kbd_backlight_change"), ==, 0);
+
+    power_free_with_log(m, &log, id);
+}
+
+static void
+test_power_module_get_kbd_backlight(void)
+{
+    PodPowerModule *m = g_object_new(POD_TYPE_POWER_MODULE, NULL);
+    GVariant *result = NULL;
+    gboolean ret;
+    const gchar *available = NULL;
+
+    ret = pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "get_kbd_backlight", NULL, NULL, &result);
+    g_assert_true(ret);
+    g_assert_nonnull(result);
+    g_assert_true(g_variant_lookup(result, "available", "&s", &available));
+    g_assert_nonnull(available);
+
+    g_variant_unref(result);
+    g_object_unref(m);
+}
+
+static void
+test_power_module_set_kbd_backlight_no_arg(void)
+{
+    PodPowerModule *m = g_object_new(POD_TYPE_POWER_MODULE, NULL);
+    gboolean ret;
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*level*");
+    ret = pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "set_kbd_backlight", NULL, NULL, NULL);
+    g_test_assert_expected_messages();
+    g_assert_false(ret);
 
     g_object_unref(m);
 }
@@ -1165,6 +1231,12 @@ main(int argc, char *argv[])
 
     g_test_add_func("/power-module/supported-handlers",
                     test_power_module_supported_handlers);
+    g_test_add_func("/power-module/kbd-emit",
+                    test_power_module_kbd_emit);
+    g_test_add_func("/power-module/get-kbd-backlight",
+                    test_power_module_get_kbd_backlight);
+    g_test_add_func("/power-module/set-kbd-backlight-no-arg",
+                    test_power_module_set_kbd_backlight_no_arg);
     g_test_add_func("/power-module/handler-params/profile",
                     test_power_module_handler_params_profile);
     g_test_add_func("/power-module/handler-return-fields",

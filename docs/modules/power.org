@@ -116,6 +116,13 @@ The active power profile changed. The parameterised form binds a specific target
 e.g. =on_profile_changed(performance)=. Quote the profile name when it contains a
 hyphen: =on_profile_changed("power-saver")=.
 
+*** =on_kbd_backlight_change=
+:PROPERTIES:
+:CUSTOM_ID: on_kbd_backlight_change
+:END:
+The keyboard backlight brightness changed (e.g. via the GNOME toggle or the
+keyboard keys). Carries =brightness=, =max=, and =percent=.
+
 *Event data:* =a{sv}=
 
 | Key            | Type | Description                                  |
@@ -168,7 +175,17 @@ Return the active profile. *Result:* =a{sv}= --- =profile= (=s=),
 :CUSTOM_ID: get_status
 :END:
 Return a current snapshot. *Result:* =a{sv}= --- =percent=, =state=,
-=on_battery=, =on_ac=, =power_source=, =watts=, =profile=, =ups_present=.
+=on_battery=, =on_ac=, =power_source=, =watts=, =profile=, =ups_present=,
+=kbd_backlight=.
+
+*** =get_kbd_backlight= / =set_kbd_backlight=
+:PROPERTIES:
+:CUSTOM_ID: kbd_backlight
+:END:
+Read or set the keyboard backlight. =get_kbd_backlight= returns =brightness=,
+=max=, =percent=, =available=. =set_kbd_backlight= takes a =level= (raw value in
+=0..max=) and returns =ok=, =brightness=, =max=. Uses UPower's =KbdBacklight=
+interface (the GNOME toggle) with a =/sys/class/leds/*kbd_backlight*= fallback.
 
 --------------
 

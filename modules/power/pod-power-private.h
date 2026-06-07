@@ -17,6 +17,11 @@
 #define POWER_LOW_THRESHOLD      10      /* default % for on_low */
 #define POWER_CRITICAL_THRESHOLD 5       /* default % for on_critical */
 
+/* Keyboard backlight: UPower KbdBacklight (primary) + sysfs LED fallback */
+#define UPOWER_KBD_PATH   "/org/freedesktop/UPower/KbdBacklight"
+#define UPOWER_KBD_IFACE  "org.freedesktop.UPower.KbdBacklight"
+#define POWER_LEDS_BASE   "/sys/class/leds"
+
 /*
  * Charge state, normalised across UPower and sysfs into a small set of
  * canonical strings used in event payloads and transition detection.
@@ -83,6 +88,13 @@ struct _PodPowerModule
     gchar    *power_source;         /* current source, or NULL */
     gint      watts;                /* observed input watts (USB-C PD), or 0 */
 
+    /* Keyboard backlight (UPower KbdBacklight, sysfs LED fallback) */
+    GDBusProxy *kbd_proxy;          /* UPower KbdBacklight, or NULL */
+    gboolean    kbd_tried;          /* lazy-create guard */
+    gchar      *kbd_led_path;       /* sysfs LED dir, or NULL */
+    gint        kbd_brightness;     /* cached brightness, -1 unknown */
+    gint        kbd_max;            /* cached max brightness, -1 unknown */
+
     /* Power profile */
     gchar    *profile;              /* current active profile, or NULL */
 };
@@ -135,6 +147,22 @@ gchar    **pod_power_ppd_list_profiles (PodPowerModule *self);
 
 /* Build an a{sv} status snapshot from cached state (transfer full, sunk). */
 GVariant  *pod_power_build_status (PodPowerModule *self);
+
+/*
+ * Lazily create (and cache) the UPower KbdBacklight proxy, or %NULL if it is
+ * unavailable (no keyboard backlight, or UPower not running).
+ */
+GDBusProxy *pod_power_kbd_proxy (PodPowerModule *self);
+
+/*
+ * Read the keyboard backlight brightness and max (via UPower KbdBacklight, or
+ * the sysfs LED fallback). Out params optional. Returns TRUE if a keyboard
+ * backlight exists.
+ */
+gboolean pod_power_kbd_get (PodPowerModule *self, gint *brightness, gint *max);
+
+/* Set the keyboard backlight brightness (clamped to [0, max]). */
+gboolean pod_power_kbd_set (PodPowerModule *self, gint value, GError **error);
 
 /* ---- Interface inits (pod-power-source.c / pod-power-handler.c) ---- */
 

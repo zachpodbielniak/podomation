@@ -23,6 +23,8 @@ static const gchar *const supported_handlers[] = {
     "get_power_profile",
     "get_status",
     "get_battery",
+    "set_kbd_backlight",
+    "get_kbd_backlight",
     NULL
 };
 
@@ -61,6 +63,31 @@ power_first_string_arg(GVariant *params)
     }
 
     return result;
+}
+
+static gboolean
+power_first_int_arg(GVariant *params, gint *out)
+{
+    if (params != NULL &&
+        g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
+        g_variant_n_children(params) > 0)
+    {
+        GVariant *v0 = g_variant_get_child_value(params, 0);
+        gboolean  ok = TRUE;
+
+        if (g_variant_is_of_type(v0, G_VARIANT_TYPE_INT32))
+            *out = g_variant_get_int32(v0);
+        else if (g_variant_is_of_type(v0, G_VARIANT_TYPE_UINT32))
+            *out = (gint)g_variant_get_uint32(v0);
+        else if (g_variant_is_of_type(v0, G_VARIANT_TYPE_STRING))
+            *out = (gint)g_ascii_strtoll(g_variant_get_string(v0, NULL),
+                                         NULL, 10);
+        else
+            ok = FALSE;
+        g_variant_unref(v0);
+        return ok;
+    }
+    return FALSE;
 }
 
 static gboolean
@@ -202,6 +229,75 @@ pod_power_module_handle_event(PodEventHandler  *handler,
     if (g_strcmp0(event_name, "set_power_saver") == 0)
         return power_do_set_profile(self, "power-saver", result);
 
+    if (g_strcmp0(event_name, "get_kbd_backlight") == 0)
+    {
+        gint     b     = -1;
+        gint     m     = -1;
+        gboolean avail = pod_power_kbd_get(self, &b, &m);
+
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            if (b >= 0)
+                g_variant_builder_add(&rb, "{sv}", "brightness",
+                                      g_variant_new_int32(b));
+            if (m >= 0)
+                g_variant_builder_add(&rb, "{sv}", "max",
+                                      g_variant_new_int32(m));
+            if (b >= 0 && m > 0)
+                g_variant_builder_add(&rb, "{sv}", "percent",
+                                      g_variant_new_int32(b * 100 / m));
+            g_variant_builder_add(&rb, "{sv}", "available",
+                                  g_variant_new_string(avail ? "true"
+                                                             : "false"));
+            *result = g_variant_ref_sink(g_variant_builder_end(&rb));
+        }
+        return TRUE;
+    }
+
+    if (g_strcmp0(event_name, "set_kbd_backlight") == 0)
+    {
+        gint    level;
+        GError *error = NULL;
+
+        if (!power_first_int_arg(params, &level))
+        {
+            g_warning("Power: set_kbd_backlight requires a brightness level");
+            return FALSE;
+        }
+
+        if (!pod_power_kbd_set(self, level, &error))
+        {
+            g_warning("Power: set_kbd_backlight failed: %s",
+                      error != NULL ? error->message : "unknown error");
+            g_clear_error(&error);
+            return FALSE;
+        }
+
+        g_message("Power: keyboard backlight set to %d", level);
+
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+            gint            b = -1;
+            gint            m = -1;
+
+            pod_power_kbd_get(self, &b, &m);
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "ok", g_variant_new_string("true"));
+            if (b >= 0)
+                g_variant_builder_add(&rb, "{sv}", "brightness",
+                                      g_variant_new_int32(b));
+            if (m >= 0)
+                g_variant_builder_add(&rb, "{sv}", "max",
+                                      g_variant_new_int32(m));
+            *result = g_variant_ref_sink(g_variant_builder_end(&rb));
+        }
+        return TRUE;
+    }
+
     g_warning("Power: unsupported handler event '%s'", event_name);
     return FALSE;
 }
@@ -222,6 +318,10 @@ pod_power_module_get_handler_params(PodEventHandler *self,
         { "profile", "string",
           "Target power profile: performance|balanced|power-saver", TRUE }
     };
+    static const PodHandlerParamInfo kbd_params[] = {
+        { "level", "integer",
+          "Keyboard backlight brightness (0..max, see get_kbd_backlight)", TRUE }
+    };
 
     (void)self;
 
@@ -230,6 +330,11 @@ pod_power_module_get_handler_params(PodEventHandler *self,
     {
         *n_params = G_N_ELEMENTS(profile_params);
         return profile_params;
+    }
+    if (g_strcmp0(handler_name, "set_kbd_backlight") == 0)
+    {
+        *n_params = G_N_ELEMENTS(kbd_params);
+        return kbd_params;
     }
 
     *n_params = 0;
@@ -260,6 +365,17 @@ pod_power_module_get_handler_return_fields(PodEventHandler *self,
         { "profile",      "string",  "Active power profile, if known" },
         { "ups_present",  "string",  "\"true\" when a UPS is attached" }
     };
+    static const PodHandlerReturnInfo kbd_get_fields[] = {
+        { "brightness", "integer", "Current keyboard backlight brightness" },
+        { "max",        "integer", "Maximum backlight value" },
+        { "percent",    "integer", "Brightness as a percentage of max" },
+        { "available",  "string",  "\"true\" if a keyboard backlight exists" }
+    };
+    static const PodHandlerReturnInfo kbd_set_fields[] = {
+        { "ok",         "string",  "\"true\" on success" },
+        { "brightness", "integer", "The brightness now in effect" },
+        { "max",        "integer", "Maximum backlight value" }
+    };
 
     (void)self;
 
@@ -282,6 +398,16 @@ pod_power_module_get_handler_return_fields(PodEventHandler *self,
     {
         *n_fields = G_N_ELEMENTS(set_fields);
         return set_fields;
+    }
+    if (g_strcmp0(handler_name, "get_kbd_backlight") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(kbd_get_fields);
+        return kbd_get_fields;
+    }
+    if (g_strcmp0(handler_name, "set_kbd_backlight") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(kbd_set_fields);
+        return kbd_set_fields;
     }
 
     *n_fields = 0;

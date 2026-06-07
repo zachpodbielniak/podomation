@@ -29,6 +29,7 @@ static const gchar *const supported_events[] = {
     "on_ups_low",
     "on_power_source_changed",
     "on_profile_changed",
+    "on_kbd_backlight_change",
     NULL
 };
 
@@ -493,6 +494,90 @@ power_setup_upower(PodPowerModule *self)
 }
 
 /* ------------------------------------------------------------------ */
+/* Keyboard backlight                                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+power_apply_kbd(PodPowerModule *self,
+                gint            brightness,
+                gboolean        emit)
+{
+    gint old = self->kbd_brightness;
+
+    self->kbd_brightness = brightness;
+
+    if (!emit || old < 0 || old == brightness || brightness < 0)
+        return;
+
+    {
+        GVariantBuilder b;
+        GVariant       *d;
+        gint            pct = (self->kbd_max > 0)
+                                  ? (brightness * 100 / self->kbd_max) : -1;
+
+        g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&b, "{sv}", "brightness",
+                              g_variant_new_int32(brightness));
+        if (self->kbd_max >= 0)
+            g_variant_builder_add(&b, "{sv}", "max",
+                                  g_variant_new_int32(self->kbd_max));
+        if (pct >= 0)
+            g_variant_builder_add(&b, "{sv}", "percent",
+                                  g_variant_new_int32(pct));
+        d = g_variant_ref_sink(g_variant_builder_end(&b));
+        g_signal_emit_by_name(self, "event-fired", "on_kbd_backlight_change", d);
+        g_variant_unref(d);
+    }
+}
+
+static void
+power_on_kbd_signal(GDBusProxy *proxy, const gchar *sender,
+                    const gchar *signal_name, GVariant *params,
+                    gpointer user_data)
+{
+    PodPowerModule *self  = POD_POWER_MODULE(user_data);
+    gint            value = -1;
+
+    (void)proxy;
+    (void)sender;
+
+    if (g_strcmp0(signal_name, "BrightnessChanged") == 0)
+    {
+        g_variant_get(params, "(i)", &value);
+    }
+    else if (g_strcmp0(signal_name, "BrightnessChangedWithSource") == 0)
+    {
+        const gchar *src = NULL;
+        g_variant_get(params, "(i&s)", &value, &src);
+    }
+    else
+    {
+        return;
+    }
+
+    power_apply_kbd(self, value, TRUE);
+}
+
+static void
+power_setup_kbd(PodPowerModule *self)
+{
+    GDBusProxy *kbd;
+    gint        b = -1;
+    gint        m = -1;
+
+    if (pod_power_kbd_get(self, &b, &m))
+    {
+        self->kbd_brightness = b;
+        self->kbd_max        = m;
+    }
+
+    kbd = pod_power_kbd_proxy(self);
+    if (kbd != NULL)
+        g_signal_connect(kbd, "g-signal",
+                         G_CALLBACK(power_on_kbd_signal), self);
+}
+
+/* ------------------------------------------------------------------ */
 /* sysfs backend                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -513,6 +598,18 @@ power_refresh_sysfs(PodPowerModule *self,
     power_apply_state(self, percent, on_battery,
                       pstate != NULL ? pstate : POWER_STATE_UNKNOWN,
                       -1, ups_present, ups_on_battery, FALSE, emit);
+
+    /* Keyboard backlight has no sysfs uevent we watch, so poll it here too. */
+    {
+        gint kb = -1;
+        gint km = -1;
+        if (pod_power_kbd_get(self, &kb, &km))
+        {
+            if (km >= 0)
+                self->kbd_max = km;
+            power_apply_kbd(self, kb, emit);
+        }
+    }
 
     g_free(pstate);
 }
@@ -661,6 +758,9 @@ pod_power_module_start(PodEventSource  *source,
         }
     }
 
+    /* Keyboard backlight: UPower KbdBacklight signal (or sysfs poll above). */
+    power_setup_kbd(self);
+
     self->monitoring = TRUE;
     return TRUE;
 }
@@ -694,6 +794,9 @@ pod_power_module_stop(PodEventSource *source)
     if (self->ppd_proxy != NULL)
         g_signal_handlers_disconnect_by_func(
             self->ppd_proxy, G_CALLBACK(power_on_ppd_changed), self);
+    if (self->kbd_proxy != NULL)
+        g_signal_handlers_disconnect_by_func(
+            self->kbd_proxy, G_CALLBACK(power_on_kbd_signal), self);
 
     g_clear_object(&self->upower_proxy);
     g_clear_object(&self->display_device);
@@ -744,6 +847,11 @@ pod_power_module_get_event_data_fields(PodEventSource *source,
         { "on_battery",      "string",  "\"true\" when running on battery" },
         { "on_ac",           "string",  "\"true\" when on external power" }
     };
+    static const PodEventDataFieldInfo kbd_fields[] = {
+        { "brightness", "integer", "Keyboard backlight brightness" },
+        { "max",        "integer", "Maximum backlight value" },
+        { "percent",    "integer", "Brightness as a percentage of max" }
+    };
 
     (void)source;
 
@@ -756,6 +864,11 @@ pod_power_module_get_event_data_fields(PodEventSource *source,
     {
         *n_fields = G_N_ELEMENTS(source_fields);
         return source_fields;
+    }
+    if (g_strcmp0(event_name, "on_kbd_backlight_change") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(kbd_fields);
+        return kbd_fields;
     }
 
     *n_fields = G_N_ELEMENTS(battery_fields);

@@ -508,10 +508,227 @@ pod_power_build_status(PodPowerModule *self)
                           g_variant_new_string(source));
     g_variant_builder_add(&b, "{sv}", "watts", g_variant_new_int32(watts));
 
+    {
+        gint kbd_b = -1;
+        gint kbd_m = -1;
+
+        if (pod_power_kbd_get(self, &kbd_b, &kbd_m))
+        {
+            if (kbd_b >= 0)
+                g_variant_builder_add(&b, "{sv}", "kbd_backlight",
+                                      g_variant_new_int32(kbd_b));
+            if (kbd_m >= 0)
+                g_variant_builder_add(&b, "{sv}", "kbd_backlight_max",
+                                      g_variant_new_int32(kbd_m));
+        }
+    }
+
     g_free(profile);
     g_free(fresh_state);
 
     return g_variant_ref_sink(g_variant_builder_end(&b));
+}
+
+/* ------------------------------------------------------------------ */
+/* Keyboard backlight                                                 */
+/* ------------------------------------------------------------------ */
+
+GDBusProxy *
+pod_power_kbd_proxy(PodPowerModule *self)
+{
+    GDBusProxy *p;
+    gchar      *owner;
+
+    if (self->kbd_tried)
+        return self->kbd_proxy;
+
+    self->kbd_tried = TRUE;
+
+    p = g_dbus_proxy_new_for_bus_sync(
+        G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL,
+        "org.freedesktop.UPower", UPOWER_KBD_PATH, UPOWER_KBD_IFACE,
+        NULL, NULL);
+    if (p == NULL)
+        return NULL;
+
+    owner = g_dbus_proxy_get_name_owner(p);
+    if (owner == NULL)
+    {
+        g_object_unref(p);
+        return NULL;
+    }
+    g_free(owner);
+
+    self->kbd_proxy = p;
+    return self->kbd_proxy;
+}
+
+static const gchar *
+power_find_kbd_led(PodPowerModule *self)
+{
+    GDir        *dir;
+    const gchar *name;
+
+    if (self->kbd_led_path != NULL)
+        return self->kbd_led_path;
+
+    dir = g_dir_open(POWER_LEDS_BASE, 0, NULL);
+    if (dir == NULL)
+        return NULL;
+
+    while ((name = g_dir_read_name(dir)) != NULL)
+    {
+        if (strstr(name, "kbd_backlight") != NULL)
+        {
+            self->kbd_led_path = g_build_filename(POWER_LEDS_BASE, name, NULL);
+            break;
+        }
+    }
+
+    g_dir_close(dir);
+    return self->kbd_led_path;
+}
+
+gboolean
+pod_power_kbd_get(PodPowerModule *self,
+                  gint           *brightness,
+                  gint           *max)
+{
+    GDBusProxy  *kbd;
+    const gchar *led;
+
+    if (brightness != NULL) *brightness = -1;
+    if (max != NULL)        *max = -1;
+
+    kbd = pod_power_kbd_proxy(self);
+    if (kbd != NULL)
+    {
+        GVariant *bv = g_dbus_proxy_call_sync(kbd, "GetBrightness", NULL,
+                                              G_DBUS_CALL_FLAGS_NONE, -1,
+                                              NULL, NULL);
+        GVariant *mv = g_dbus_proxy_call_sync(kbd, "GetMaxBrightness", NULL,
+                                              G_DBUS_CALL_FLAGS_NONE, -1,
+                                              NULL, NULL);
+        gboolean ok = FALSE;
+
+        if (bv != NULL)
+        {
+            gint v = -1;
+            g_variant_get(bv, "(i)", &v);
+            if (brightness != NULL) *brightness = v;
+            g_variant_unref(bv);
+            ok = TRUE;
+        }
+        if (mv != NULL)
+        {
+            gint v = -1;
+            g_variant_get(mv, "(i)", &v);
+            if (max != NULL) *max = v;
+            g_variant_unref(mv);
+        }
+        if (ok)
+            return TRUE;
+    }
+
+    /* sysfs fallback: /sys/class/leds/<name>kbd_backlight/{brightness,max_brightness} */
+    led = power_find_kbd_led(self);
+    if (led != NULL)
+    {
+        gchar   *bp = g_build_filename(led, "brightness", NULL);
+        gchar   *mp = g_build_filename(led, "max_brightness", NULL);
+        gchar   *bc = NULL;
+        gchar   *mc = NULL;
+        gboolean ok = FALSE;
+
+        if (g_file_get_contents(bp, &bc, NULL, NULL))
+        {
+            if (brightness != NULL)
+                *brightness = (gint)g_ascii_strtoll(bc, NULL, 10);
+            ok = TRUE;
+        }
+        if (g_file_get_contents(mp, &mc, NULL, NULL))
+        {
+            if (max != NULL)
+                *max = (gint)g_ascii_strtoll(mc, NULL, 10);
+        }
+
+        g_free(bc);
+        g_free(mc);
+        g_free(bp);
+        g_free(mp);
+        return ok;
+    }
+
+    return FALSE;
+}
+
+gboolean
+pod_power_kbd_set(PodPowerModule *self,
+                  gint            value,
+                  GError        **error)
+{
+    GDBusProxy  *kbd;
+    const gchar *led;
+
+    if (value < 0)
+        value = 0;
+
+    kbd = pod_power_kbd_proxy(self);
+    if (kbd != NULL)
+    {
+        GVariant *mv = g_dbus_proxy_call_sync(kbd, "GetMaxBrightness", NULL,
+                                              G_DBUS_CALL_FLAGS_NONE, -1,
+                                              NULL, NULL);
+        GVariant *ret;
+
+        if (mv != NULL)
+        {
+            gint mx = -1;
+            g_variant_get(mv, "(i)", &mx);
+            g_variant_unref(mv);
+            if (mx >= 0 && value > mx)
+                value = mx;
+        }
+
+        ret = g_dbus_proxy_call_sync(kbd, "SetBrightness",
+                                     g_variant_new("(i)", value),
+                                     G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
+        if (ret != NULL)
+        {
+            g_variant_unref(ret);
+            return TRUE;
+        }
+        /* fall through to sysfs */
+    }
+
+    led = power_find_kbd_led(self);
+    if (led != NULL)
+    {
+        gchar   *mp = g_build_filename(led, "max_brightness", NULL);
+        gchar   *bp = g_build_filename(led, "brightness", NULL);
+        gchar   *mc = NULL;
+        gchar   *valstr;
+        gboolean ok;
+
+        if (g_file_get_contents(mp, &mc, NULL, NULL))
+        {
+            gint mx = (gint)g_ascii_strtoll(mc, NULL, 10);
+            if (mx >= 0 && value > mx)
+                value = mx;
+        }
+        valstr = g_strdup_printf("%d", value);
+        ok = g_file_set_contents(bp, valstr, -1, error);
+
+        g_free(valstr);
+        g_free(mc);
+        g_free(mp);
+        g_free(bp);
+        return ok;
+    }
+
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                        "no keyboard backlight found");
+    return FALSE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -608,9 +825,11 @@ pod_power_module_get_help(PodModule *module)
         "  on_profile_changed         Active power profile changed\n"
         "  on_profile_changed(NAME)   Active profile changed to NAME\n"
         "    Data: profile (string), previous (string)\n"
+        "  on_kbd_backlight_change    Keyboard backlight brightness changed\n"
+        "    Data: brightness (int), max (int), percent (int)\n"
         "\n"
-        "  Every event also carries: power_source (battery|mains|usb_pd|usb|\n"
-        "  unknown) and watts (observed USB-C PD input wattage, else 0).\n"
+        "  Every battery event also carries: power_source (battery|mains|usb_pd|\n"
+        "  usb|unknown) and watts (observed USB-C PD input wattage, else 0).\n"
         "\n"
         "HANDLERS\n"
         "  change_power_profile   Set the active power profile (validated)\n"
@@ -624,8 +843,12 @@ pod_power_module_get_help(PodModule *module)
         "    Returns: profile (string), degraded (string)\n"
         "  get_status             Return a current power snapshot\n"
         "    Returns: percent, state, on_battery, on_ac, power_source,\n"
-        "             watts, profile, ups_present\n"
+        "             watts, profile, ups_present, kbd_backlight\n"
         "  get_battery            Alias of get_status\n"
+        "  get_kbd_backlight      Read the keyboard backlight\n"
+        "    Returns: brightness (int), max (int), percent (int), available\n"
+        "  set_kbd_backlight      Set the keyboard backlight brightness\n"
+        "    Params: level (integer, 0..max)\n"
         "\n"
         "EXAMPLES\n"
         "  # Save power automatically when AC is unplugged\n"
@@ -651,6 +874,10 @@ pod_power_module_get_help(PodModule *module)
         "    dedicated AC adapter (mains). It CANNOT tell a USB-C power bank\n"
         "    from a USB-C wall charger -- both report usb_pd. watts is the\n"
         "    negotiated PD input (e.g. 100 for 20V/5A), a rough hint only.\n"
+        "  - Keyboard backlight uses UPower KbdBacklight (the GNOME toggle) with\n"
+        "    a /sys/class/leds/*kbd_backlight* fallback. Levels are raw values\n"
+        "    in 0..max (get_kbd_backlight reports max); sysfs writes may need\n"
+        "    permission, but the UPower path works for the active session.\n"
         "  - Power-profile changes require power-profiles-daemon; UPS events\n"
         "    require a UPS recognised by UPower.\n";
 }
@@ -805,6 +1032,7 @@ pod_power_module_dispose(GObject *object)
     g_clear_object(&self->display_device);
     g_clear_object(&self->ups_device);
     g_clear_object(&self->ppd_proxy);
+    g_clear_object(&self->kbd_proxy);
 
     G_OBJECT_CLASS(pod_power_module_parent_class)->dispose(object);
 }
@@ -816,6 +1044,7 @@ pod_power_module_finalize(GObject *object)
 
     g_clear_pointer(&self->last_pstate, g_free);
     g_clear_pointer(&self->power_source, g_free);
+    g_clear_pointer(&self->kbd_led_path, g_free);
     g_clear_pointer(&self->profile, g_free);
 
     G_OBJECT_CLASS(pod_power_module_parent_class)->finalize(object);
@@ -916,6 +1145,12 @@ pod_power_module_init(PodPowerModule *self)
 
     self->power_source = NULL;
     self->watts        = 0;
+
+    self->kbd_proxy      = NULL;
+    self->kbd_tried      = FALSE;
+    self->kbd_led_path   = NULL;
+    self->kbd_brightness = -1;
+    self->kbd_max        = -1;
 
     self->profile = NULL;
 }
