@@ -46,6 +46,7 @@ G_BEGIN_DECLS
  * @POD_EVENT_KIND_POWER: power state change (AC/battery/UPS, profile, thresholds)
  * @POD_EVENT_KIND_WIFI: WiFi state change (connection, scan, signal, connectivity)
  * @POD_EVENT_KIND_ETHERNET: wired network change (cable, connection, IP, connectivity)
+ * @POD_EVENT_KIND_IDLE: session idle / lock / suspend change
  *
  * Enumeration of event kinds that can trigger pod bindings.
  */
@@ -77,7 +78,8 @@ typedef enum
     POD_EVENT_KIND_CUSTOM,
     POD_EVENT_KIND_POWER,
     POD_EVENT_KIND_WIFI,
-    POD_EVENT_KIND_ETHERNET
+    POD_EVENT_KIND_ETHERNET,
+    POD_EVENT_KIND_IDLE
 } PodEventKind;
 
 GType pod_event_kind_get_type(void);

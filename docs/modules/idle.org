@@ -1,0 +1,114 @@
+* idle --- Session Idle, Lock & Suspend
+:PROPERTIES:
+:CUSTOM_ID: idle--session-idle-lock-suspend
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =idle=
+
+Reacts to the session going idle, the screen locking/unlocking, and the system
+suspending/resuming --- the keystone of "do X when I step away / lock / sleep"
+automation. As a handler it can lock, suspend, and hold a sleep/idle inhibitor.
+
+Backends (each degrades independently): idle time via GNOME =Mutter.IdleMonitor=
+(session bus), lock/unlock via GNOME =ScreenSaver=, suspend/resume via
+=systemd-logind= (system bus, =PrepareForSleep=).
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod session = idle->new();         # poll idle time every 2s (default)
+pod session = idle->new(5);        # poll every 5s
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_idle(N)=
+:PROPERTIES:
+:CUSTOM_ID: on_idle
+:END:
+The session has been idle for =N= seconds. *Edge-triggered* (fires once at =N=)
+and re-arms after the user becomes active. =N= is in seconds.
+
+*** =on_active=
+:PROPERTIES:
+:CUSTOM_ID: on_active
+:END:
+The user became active again (idle time reset).
+
+*** =on_lock= / =on_unlock=
+:PROPERTIES:
+:CUSTOM_ID: on_lock
+:END:
+The screen was locked / unlocked (GNOME ScreenSaver).
+
+*** =on_suspend= / =on_resume=
+:PROPERTIES:
+:CUSTOM_ID: on_suspend
+:END:
+The system is about to suspend / has resumed (logind =PrepareForSleep=).
+
+*Event data:* =a{sv}= --- =idle_seconds= (=i=), =locked= (=s=, ="true"/"false"=).
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+*** =lock= / =suspend=
+:PROPERTIES:
+:CUSTOM_ID: lock
+:END:
+Lock the screen (GNOME ScreenSaver) or suspend the system (logind).
+
+*** =inhibit= / =uninhibit=
+:PROPERTIES:
+:CUSTOM_ID: inhibit
+:END:
+Hold a logind inhibitor to block sleep/idle/lid until released. =inhibit= takes
+an optional =what= (=sleep=/=idle=/=shutdown=, default =sleep=); =uninhibit=
+releases it. The inhibitor fd is held by the pod and dropped on shutdown.
+
+*** =get_status=
+:PROPERTIES:
+:CUSTOM_ID: get_status
+:END:
+*Result:* =idle_seconds=, =locked=, =inhibited=.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+A running GNOME session for idle time + lock/unlock; =systemd-logind= for
+suspend/resume + inhibitors (present on any systemd host). Missing pieces simply
+go quiet rather than failing.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod session = idle->new();
+session->on_idle(300) => power->change_power_profile("power-saver");
+session->on_active    => power->change_power_profile("balanced");
+session->on_lock      => mpris->pause();
+session->on_resume    => wifi->scan();
+
+# Keep the machine awake during a long build
+build->on_start => idle->inhibit("idle");
+build->on_done  => idle->uninhibit();
+#+end_example
+
+See =data/examples/idle.yaml= for a complete configuration.

@@ -49,6 +49,7 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_POWER, "POD_EVENT_KIND_POWER", "power" },
             { POD_EVENT_KIND_WIFI, "POD_EVENT_KIND_WIFI", "wifi" },
             { POD_EVENT_KIND_ETHERNET, "POD_EVENT_KIND_ETHERNET", "ethernet" },
+            { POD_EVENT_KIND_IDLE, "POD_EVENT_KIND_IDLE", "idle" },
             { 0, NULL, NULL }
         };
 

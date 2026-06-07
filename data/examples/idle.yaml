@@ -1,0 +1,45 @@
+# idle.yaml - React to the session going idle, locking, and suspending
+#
+# The keystone of desktop automation: do things when you step away, lock,
+# or the machine sleeps/wakes. Uses GNOME Mutter IdleMonitor (idle time),
+# GNOME ScreenSaver (lock/unlock), and systemd-logind (suspend/resume).
+#
+#   ./build/debug/podomation --config=data/examples/idle.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod session = idle->new();
+
+  # --- Idle thresholds (edge-triggered, seconds) -------------------------
+  session->on_idle(60)   => log->write_info("idle 1 min");
+  session->on_idle(300)  => power->change_power_profile("power-saver");
+  session->on_active     => power->change_power_profile("balanced");
+
+  # --- Lock / unlock ------------------------------------------------------
+  session->on_lock   => log->write_info("screen locked");   # | mpris->pause();
+  session->on_unlock => log->write_info("screen unlocked");
+
+  # --- Suspend / resume ---------------------------------------------------
+  session->on_suspend => log->write_info("suspending...");
+  session->on_resume  => log->write_info("resumed") | wifi->scan();
+
+  # Control handlers are available too, e.g.:
+  #   build->on_start => idle->inhibit("idle");   # keep awake during a job
+  #   build->on_done  => idle->uninhibit();
+  #   away->on_trigger => idle->lock();
+  #   night->on_tick   => idle->suspend();
+
+modules:
+  idle:
+    enabled: true
+  log:
+    enabled: true
