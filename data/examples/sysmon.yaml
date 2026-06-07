@@ -1,0 +1,30 @@
+# sysmon.yaml - React to CPU / memory / load / temperature / swap thresholds
+#
+#   ./build/debug/podomation --config=data/examples/sysmon.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  pod sys = sysmon->new(5);          # sample every 5s
+
+  sys->on_metrics
+      => log->write_info("cpu={event->cpu}% free={event->mem_free}% load={event->load} temp={event->temp}C");
+
+  sys->on_cpu_above(90)    => log->write_warning("CPU pegged ({event->cpu}%)");
+  sys->on_memory_below(10) => log->write_warning("low memory ({event->mem_free}% free)");
+  sys->on_load_above(8)    => log->write_warning("load high ({event->load})");
+  sys->on_temp_above(85)   => power->change_power_profile("power-saver");
+
+modules:
+  sysmon:
+    enabled: true
+  log:
+    enabled: true

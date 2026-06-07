@@ -90,7 +90,8 @@ typedef enum
     POD_EVENT_KIND_GEO,
     POD_EVENT_KIND_WEATHER,
     POD_EVENT_KIND_MARKET,
-    POD_EVENT_KIND_SYSTEMD
+    POD_EVENT_KIND_SYSTEMD,
+    POD_EVENT_KIND_SYSMON
 } PodEventKind;
 
 GType pod_event_kind_get_type(void);

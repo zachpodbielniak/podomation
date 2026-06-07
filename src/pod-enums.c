@@ -61,6 +61,7 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_WEATHER, "POD_EVENT_KIND_WEATHER", "weather" },
             { POD_EVENT_KIND_MARKET, "POD_EVENT_KIND_MARKET", "market" },
             { POD_EVENT_KIND_SYSTEMD, "POD_EVENT_KIND_SYSTEMD", "systemd" },
+            { POD_EVENT_KIND_SYSMON, "POD_EVENT_KIND_SYSMON", "sysmon" },
             { 0, NULL, NULL }
         };
 

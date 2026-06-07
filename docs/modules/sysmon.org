@@ -1,0 +1,71 @@
+* sysmon --- System Resource Monitor
+:PROPERTIES:
+:CUSTOM_ID: sysmon--system-resource-monitor
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =sysmon=
+
+Samples CPU, memory, load average, temperature, and swap and fires
+threshold-crossing events. Reads =/proc= and =/sys=; no external dependency.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod sys = sysmon->new();      # sample every 10s
+pod sys = sysmon->new(5);     # sample every 5s
+#+end_example
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event                | Fires when                              |
+|----------------------+-----------------------------------------|
+| =on_metrics=         | every poll                              |
+| =on_cpu_above(N)=    | CPU busy crossed above N percent        |
+| =on_memory_below(N)= | free RAM crossed below N percent        |
+| =on_load_above(N)=   | 1-minute load crossed above N           |
+| =on_temp_above(N)=   | max temperature crossed above N degrees |
+| =on_swap_above(N)=   | swap usage crossed above N percent      |
+
+*Event data:* =a{sv}= --- =cpu=, =mem_free=, =load=, =temp=, =swap=. Thresholds
+are edge-triggered integers (fire once per crossing).
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action        | Params | Description              |
+|---------------+--------+--------------------------|
+| =get_metrics= | ---    | return the latest sample |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+A Linux =/proc= and =/sys= (temperature needs =/sys/class/thermal=). No build
+dependency.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod sys = sysmon->new(5);
+sys->on_cpu_above(90)  => log->write_warning("CPU pegged");
+sys->on_temp_above(85) => power->change_power_profile("power-saver");
+#+end_example
+
+See =data/examples/sysmon.yaml= for a complete configuration.
