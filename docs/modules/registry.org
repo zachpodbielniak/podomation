@@ -1,0 +1,73 @@
+* registry --- Container Registry Tags
+:PROPERTIES:
+:CUSTOM_ID: registry--container-registry-tags
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =registry=
+
+Polls a Docker Registry v2 repository's tag list and fires =on_new_tag= when a
+new tag appears --- the basis for GitOps-style "new image pushed → redeploy"
+automation.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod reg = registry->new("https://registry.example.com", "web/app");
+pod reg = registry->new("https://registry.example.com", "web/app", "TOKEN", 2);
+#+end_example
+
+=token= is an optional bearer token for private registries; =poll_min= defaults
+to 5 minutes.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*** =on_new_tag(TAG)=
+:PROPERTIES:
+:CUSTOM_ID: on_new_tag
+:END:
+A new tag appeared in the repository. The first poll seeds the tag set silently;
+subsequent new tags fire the event. Quote tags with dots: =on_new_tag("v1.2.3")=.
+
+*Event data:* =a{sv}= --- =repo=, =tag=.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action     | Params | Description                |
+|------------+--------+----------------------------|
+| =get_tags= | ---    | return the known tag list  |
+| =refresh=  | ---    | re-query now               |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+Outbound HTTPS to a Docker Registry v2 endpoint. Public Docker Hub repos need a
+pull token (=token=); self-hosted registries usually work anonymously.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod reg = registry->new("https://reg.example.com", "web/app");
+reg->on_new_tag("latest")
+    => system->execute("kubectl rollout restart deploy/app");
+#+end_example
+
+See =data/examples/registry.yaml= for a complete configuration.

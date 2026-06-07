@@ -84,6 +84,7 @@ Each module implements one or more roles:
 | [[file:modules/market.org][Market]]                 | =market=         | =on_price=, =on_change=, =on_alert(SYMBOL)=                                        | =get_price=, =watch=                                                                                    |
 | [[file:modules/systemd.org][systemd]]               | =systemd=        | =on_unit_active(NAME)=, =on_unit_inactive(NAME)=, =on_unit_failed(NAME)=, =on_job_done= | =start=, =stop=, =restart=, =reload=, =enable=, =disable=, =get_status=                                  |
 | [[file:modules/sysmon.org][Sysmon]]                 | =sysmon=         | =on_metrics=, =on_cpu_above(N)=, =on_memory_below(N)=, =on_load_above(N)=, =on_temp_above(N)=, =on_swap_above(N)= | =get_metrics=                                                                                           |
+| [[file:modules/registry.org][Registry]]             | =registry=       | =on_new_tag(TAG)=                                                                  | =get_tags=, =refresh=                                                                                   |
 
 --------------
 

@@ -1,0 +1,31 @@
+# registry.yaml - Watch a container registry repo for new image tags
+#
+#   ./build/debug/podomation --config=data/examples/registry.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # registry->new(base_url, repo, [token], [poll_min])
+  pod reg = registry->new("https://registry.example.com", "web/app", "", 5);
+
+  reg->on_new_tag => log->write_info("new tag {event->tag} in {event->repo}");
+
+  # GitOps: roll the deployment when :latest is re-pushed (quote the tag)
+  reg->on_new_tag("latest")
+      => system->execute("kubectl rollout restart deploy/app");
+
+modules:
+  registry:
+    enabled: true
+  log:
+    enabled: true
+  system:
+    enabled: true
