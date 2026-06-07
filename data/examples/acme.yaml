@@ -1,0 +1,54 @@
+# acme.yaml - ACME TLS certificate management
+#
+# Issue, renew, and revoke TLS certificates via acme.sh or certbot,
+# and inspect local certificate expiry dates via openssl.
+#
+# The cert_monitor source watches live TLS handshakes and fires
+# on_expiring when a certificate is within the warning window; acme
+# is the handler that actually drives the renewal.
+#
+#   ./build/debug/podomation --config=data/examples/acme.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # ACME handler using acme.sh (default)
+  pod ca = acme->new();
+
+  # ACME handler using certbot
+  # pod ca = acme->new("certbot");
+
+  # Monitor the live certificate on example.com
+  pod cert = cert_monitor->new("example.com", 443);
+
+  # Renew automatically when the cert is about to expire
+  cert->on_expiring => acme->renew("example.com");
+  cert->on_expiring => system->execute("systemctl reload nginx");
+
+  # Inspect a local certificate file on a daily timer
+  pod daily = timer->new(86400000);
+  res exp := daily->on_tick => acme->get_expiry("/etc/letsencrypt/live/example.com/cert.pem");
+  daily->on_tick where exp->ok == "true"
+      => log->write_info("cert expires: {exp->not_after}");
+
+modules:
+  acme:
+    enabled: true
+  cert_monitor:
+    enabled: true
+    warning_days: 14
+    check_interval_seconds: 86400
+  timer:
+    enabled: true
+  system:
+    enabled: true
+  log:
+    enabled: true

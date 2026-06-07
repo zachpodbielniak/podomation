@@ -1,0 +1,83 @@
+* acme --- ACME TLS Certificate Management
+:PROPERTIES:
+:CUSTOM_ID: acme--tls-certificate-management
+:END:
+*Role:* Handler
+*DSL name:* =acme=
+
+Issues, renews, and revokes TLS certificates by shelling out to an ACME
+client (=acme.sh= or =certbot=). Reads certificate expiry dates from local
+PEM files via =openssl x509=. Pairs naturally with the =cert_monitor= source
+to automate renewals before certificates expire.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod ca = acme->new();             /* uses acme.sh by default */
+pod ca = acme->new("certbot");    /* use Let's Encrypt certbot instead */
+#+end_example
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action        | Params                       | Returns                          |
+|---------------+------------------------------+----------------------------------|
+| =issue=       | =domain= (required)          | =ok=                             |
+| =renew=       | =domain= (optional)          | =ok=                             |
+| =revoke=      | =domain= (required)          | =ok=                             |
+| =get_expiry=  | =cert_path= (required)       | =cert_path=, =not_after=, =ok=   |
+
+*=issue=*: Runs =acme.sh --issue -d <domain> --standalone= (or the certbot
+equivalent). DNS / HTTP challenge infrastructure must be configured
+beforehand.
+
+*=renew=*: With a domain, renews that certificate (=--renew -d <domain>=).
+Without a domain, renews all certificates (=--renew-all=).
+
+*=revoke=*: Revokes the certificate for the given domain.
+
+*=get_expiry=*: Read-only. Runs =openssl x509 -enddate -noout -in <cert_path>=
+and returns the raw =notAfter= date string. Returns =ok= = ="false"= if the
+file is missing or =openssl= cannot parse it.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+- An ACME client (=acme.sh= or =certbot=) installed and on =PATH= (or supply
+  the full path as the =client= constructor argument).
+- DNS / HTTP challenge infrastructure configured for the ACME client before
+  calling =issue= or =renew=.
+- =openssl= on =PATH= for =get_expiry= (present on virtually all systems).
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod ca   = acme->new();
+pod cert = cert_monitor->new("example.com", 443);
+
+/* Auto-renew when the certificate is within the warning window */
+cert->on_expiring => acme->renew("example.com");
+cert->on_expiring => system->execute("systemctl reload nginx");
+
+/* Daily expiry check on a local file */
+pod daily = timer->new(86400000);
+res exp := daily->on_tick => acme->get_expiry("/etc/ssl/certs/example.pem");
+daily->on_tick where exp->ok == "true"
+    => log->write_info("cert expires: {exp->not_after}");
+#+end_example
+
+See =data/examples/acme.yaml= for a complete configuration.
