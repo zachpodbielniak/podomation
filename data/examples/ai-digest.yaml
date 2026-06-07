@@ -1,0 +1,50 @@
+# ai-digest.yaml - AI text summarization (digest) via RSS polling
+#
+# Demonstrates the ai_digest handler module. An RSS feed is polled every
+# 5 minutes; each new article description is summarized by the LLM and
+# the summary is logged. A cron job also produces a nightly bullet-point
+# summary of a simulated exec_pipe output.
+#
+# Prerequisites: ANTHROPIC_API_KEY (or pass api_key as ctor arg)
+#
+#   ./build/debug/podomation --config=data/examples/ai-digest.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # Create the digest handler — defaults to claude + ANTHROPIC_API_KEY
+  pod dgst = ai_digest->new();
+
+  # Poll an RSS feed every 5 minutes and summarize each new item
+  pod feed = rss->new("https://feeds.example.com/news.rss", 300);
+  res d := feed->on_item
+    => ai_digest->summarize("{event->description}");
+  feed->on_item => log->write_info("Summary: {d->summary}");
+
+  # Nightly bullet-point digest of a command's output
+  pod night  = cron->new("0 6 * * *");
+  pod reader = exec_pipe->new("journalctl --since yesterday --no-pager -q");
+  res s := reader->on_output
+    => ai_digest->summarize("{event->text}", "bullet");
+  reader->on_output
+    => log->write_info("Daily digest: {s->summary}");
+
+modules:
+  ai_digest:
+    enabled: true
+  rss:
+    enabled: true
+  cron:
+    enabled: true
+  exec_pipe:
+    enabled: true
+  log:
+    enabled: true

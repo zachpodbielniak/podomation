@@ -1,0 +1,108 @@
+* AI Digest Module (=ai_digest=)
+:PROPERTIES:
+:CUSTOM_ID: ai-digest-module-ai_digest
+:END:
+*Role:* Handler
+*DSL name:* =ai_digest=
+*Library:* =libpod-module-ai_digest.so=
+
+The AI digest module sends text to an LLM with a summarization prompt and
+returns the concise summary.  Useful for condensing log output, RSS article
+bodies, webhook payloads, or any other verbose text stream into actionable
+notifications.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action                       | Params                     | Description                                   |
+|------------------------------+----------------------------+-----------------------------------------------|
+| =summarize(text, [style])=   | text (req), style (opt)    | Summarize =text=, optionally with a style hint |
+
+*** Return fields (=res d := ... => ai_digest->summarize(...)=)
+:PROPERTIES:
+:CUSTOM_ID: return-fields
+:END:
+| Field     | Type   | Description             |
+|-----------+--------+-------------------------|
+| =summary= | string | The generated summary   |
+
+Style hints passed as the second argument influence the system prompt:
+=bullet=, =one-sentence=, =executive=, =technical=, etc.
+
+--------------
+
+** Constructor
+:PROPERTIES:
+:CUSTOM_ID: constructor
+:END:
+#+begin_example
+pod d = ai_digest->new();                                    # claude, ANTHROPIC_API_KEY
+pod d = ai_digest->new("openai");                           # OpenAI, OPENAI_API_KEY
+pod d = ai_digest->new("claude", "claude-haiku-4-5-20251001");  # specific model
+pod d = ai_digest->new("claude", "", "${MY_KEY}");          # explicit key
+#+end_example
+
+Constructor arguments (all optional):
+
+| Position | Name       | Default  | Description                                          |
+|----------+------------+----------+------------------------------------------------------|
+| 1        | =provider= | =claude= | Provider name: =claude=, =openai=, =gemini=, =grok=, =ollama= |
+| 2        | =model=    | (none)   | Provider-specific model name                         |
+| 3        | =api_key=  | (none)   | API key; falls back to the provider's env variable   |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+An API key for the chosen provider must be available either as a constructor
+argument or via the provider's standard environment variable:
+
+| Provider | Environment variable(s)                   |
+|----------+-------------------------------------------|
+| claude   | =ANTHROPIC_API_KEY= or =CLAUDE_API_KEY=   |
+| openai   | =OPENAI_API_KEY=                          |
+| gemini   | =GEMINI_API_KEY=                          |
+| grok     | =XAI_API_KEY= or =GROK_API_KEY=           |
+| ollama   | None — local HTTP, no key required        |
+
+If no key is available, the handler logs a warning and returns =FALSE=
+(graceful degradation; no crash).
+
+--------------
+
+** DSL Example
+:PROPERTIES:
+:CUSTOM_ID: dsl-example
+:END:
+#+begin_example
+pod dgst = ai_digest->new();
+pod feed = rss->new("https://feeds.example.com/news.rss", 300);
+
+# Plain summary
+res d := feed->on_item
+  => ai_digest->summarize("{event->description}");
+feed->on_item => log->write_info("Summary: {d->summary}");
+
+# Bullet-point digest with a cron-triggered nightly pipeline
+pod night  = cron->new("0 6 * * *");
+pod reader = exec_pipe->new("journalctl --since yesterday --no-pager -q");
+res s := reader->on_output
+  => ai_digest->summarize("{event->text}", "bullet");
+reader->on_output
+  => gotify->send_message("{s->summary}", "title: Daily Digest");
+#+end_example
+
+--------------
+
+** See Also
+:PROPERTIES:
+:CUSTOM_ID: see-also
+:END:
+- [[file:ai_chat.org][ai_chat]] --- Stateful AI chat (source + handler)
+- [[file:ai_classify.org][ai_classify]] --- AI text classification handler
+- [[file:ai_vision.org][ai_vision]] --- AI image description/detection handler

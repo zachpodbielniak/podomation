@@ -183,7 +183,7 @@ subdirectories. All modules are treated equally regardless of their role.
 `astronomical`, `rss`, `notifications`, `auth`
 
 **Handlers (action-only):** `log`, `print`, `network`, `webhook`, `metrics`, `state_store`,
-`rate_limiter`, `system`, `transform`, `regex`, `shell`, `firewall`, `acme`
+`rate_limiter`, `system`, `transform`, `regex`, `shell`, `firewall`, `acme`, `ai_classify`, `ai_digest`, `ai_vision`
 
 **Combined (source+handler):** `http`, `chat`, `socket`, `container`,
 `process`, `aggregate`, `dlq`, `event_store`, `gotify`, `homeassistant`, `gpio`,

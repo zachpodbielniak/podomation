@@ -1,0 +1,53 @@
+# ai-vision.yaml - AI image description and detection via inotify
+#
+# Demonstrates the ai_vision handler module. An inotify source watches
+# a directory for new image files; each new file is described by the
+# vision handler and checked for the presence of a person or vehicle.
+#
+# NOTE: ai_vision currently requires ai-glib multimodal input support
+# (AiImageContent API) which is not yet available in the bundled ai-glib.
+# Both handlers log a warning and return FALSE until that API is added.
+# Validation and introspection work correctly in all cases.
+#
+# Prerequisites: ANTHROPIC_API_KEY with a multimodal-capable model
+#               (e.g. claude-sonnet-4-6, gpt-4o, gemini-2.5-flash)
+#
+#   ./build/debug/podomation --config=data/examples/ai-vision.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # Create the vision handler — defaults to claude + ANTHROPIC_API_KEY
+  pod vis = ai_vision->new();
+
+  # Watch a directory for new image files
+  pod cam = inotify->new("/mnt/camera/frames");
+
+  # Describe every new image
+  res d := cam->on_create
+    => ai_vision->describe("{event->path}");
+  cam->on_create => log->write_info("Image: {d->description}");
+
+  # Detect persons or vehicles and alert
+  res det := cam->on_create
+    => ai_vision->detect("{event->path}", "a person|a vehicle");
+  if det->detected == "true" {
+    cam->on_create
+      => log->write_warning("Detected {det->label} in {det->image}");
+  }
+
+modules:
+  ai_vision:
+    enabled: true
+  inotify:
+    enabled: true
+  log:
+    enabled: true

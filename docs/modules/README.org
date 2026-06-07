@@ -50,6 +50,9 @@ Each module implements one or more roles:
 | [[file:modules/metrics.org][Metrics]]           | =metrics=      | =counter=, =gauge=, =histogram=, =push=                                       |
 | [[file:modules/firewall.org][Firewall]]         | =firewall=     | =ban=, =unban=, =block_port=, =allow_port=, =list=, =flush=                    |
 | [[file:modules/acme.org][ACME]]                 | =acme=         | =issue=, =renew=, =revoke=, =get_expiry=                                       |
+| [[file:modules/ai_classify.org][AI Classify]]    | =ai_classify=  | =classify=                                                                    |
+| [[file:modules/ai_digest.org][AI Digest]]        | =ai_digest=    | =summarize=                                                                   |
+| [[file:modules/ai_vision.org][AI Vision]]        | =ai_vision=    | =describe=, =detect=                                                          |
 
 ** Combined (Source + Handler)
 :PROPERTIES:

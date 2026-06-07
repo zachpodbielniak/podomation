@@ -1,0 +1,48 @@
+# ai-classify.yaml - AI text classification via polling
+#
+# Demonstrates the ai_classify handler module. A timer fires every 30
+# seconds and classifies a text string into one of several labels.
+# In production replace the timer with an inotify, http, journal, or
+# rss source and interpolate the real text field.
+#
+# Prerequisites: ANTHROPIC_API_KEY (or pass api_key as ctor arg)
+#
+#   ./build/debug/podomation --config=data/examples/ai-classify.yaml \
+#       -M build/debug/modules run
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # Create the classifier — provider defaults to "claude"; api_key is
+  # read from ANTHROPIC_API_KEY when the ctor arg is omitted.
+  pod cls = ai_classify->new();
+
+  # Classify a static string every 30 s (replace with a real source)
+  pod tick = timer->new(30000);
+
+  # Classify and capture the result
+  res r := tick->on_tick
+    => ai_classify->classify("URGENT: production database is down!", "urgent|normal|spam");
+
+  # Log the label regardless of outcome
+  tick->on_tick => log->write_info("Classification label: {r->label}");
+
+  # Conditional branch on the result
+  if r->label == "urgent" {
+    tick->on_tick => log->write_warning("Urgent item detected: {r->text}");
+  }
+
+modules:
+  ai_classify:
+    enabled: true
+  timer:
+    enabled: true
+  log:
+    enabled: true

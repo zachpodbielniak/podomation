@@ -1,0 +1,128 @@
+* AI Vision Module (=ai_vision=)
+:PROPERTIES:
+:CUSTOM_ID: ai-vision-module-ai_vision
+:END:
+*Role:* Handler
+*DSL name:* =ai_vision=
+*Library:* =libpod-module-ai_vision.so=
+
+The AI vision module provides image description and object/subject detection
+by sending an image file to a multimodal LLM.  Suitable for camera automation,
+security alerting, and image-tagging pipelines.
+
+*Note:* The bundled ai-glib does not yet expose a public API for attaching image
+bytes to a chat message (the =AiImageContent= class and =ai_message_add_image_block()=
+are absent from the public model headers).  Both handlers gracefully degrade until
+that API is added: they log a warning and return =FALSE=.  The module loads
+correctly and all introspection (=list-modules=, =help-module=, =validate=) works.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action                        | Params                    | Description                                   |
+|-------------------------------+---------------------------+-----------------------------------------------|
+| =describe(image, [prompt])=   | image (req), prompt (opt) | Describe the contents of an image file        |
+| =detect(image, what)=         | image (req), what (req)   | Detect whether subjects are present           |
+
+*** Return fields --- =describe=
+:PROPERTIES:
+:CUSTOM_ID: return-fields-describe
+:END:
+| Field         | Type   | Description                         |
+|---------------+--------+-------------------------------------|
+| =description= | string | LLM-generated image description     |
+| =image=       | string | Path to the analyzed image          |
+
+*** Return fields --- =detect=
+:PROPERTIES:
+:CUSTOM_ID: return-fields-detect
+:END:
+| Field      | Type   | Description                                          |
+|------------+--------+------------------------------------------------------|
+| =detected= | string | ="true"= if any target was found, ="false"= otherwise |
+| =label=    | string | Which detection target matched (if any)              |
+| =image=    | string | Path to the analyzed image                           |
+
+The =what= parameter is a pipe-separated list of detection targets, e.g.
+="a person|a vehicle|a package"=.
+
+--------------
+
+** Constructor
+:PROPERTIES:
+:CUSTOM_ID: constructor
+:END:
+#+begin_example
+pod v = ai_vision->new();                                         # claude, ANTHROPIC_API_KEY
+pod v = ai_vision->new("openai", "gpt-4o");                      # OpenAI GPT-4o
+pod v = ai_vision->new("gemini", "gemini-2.5-flash");            # Gemini 2.5 Flash
+pod v = ai_vision->new("claude", "claude-sonnet-4-6", "${KEY}"); # explicit key
+#+end_example
+
+Constructor arguments (all optional):
+
+| Position | Name       | Default  | Description                                               |
+|----------+------------+----------+-----------------------------------------------------------|
+| 1        | =provider= | =claude= | Provider: =claude=, =openai=, =gemini=, =grok=, =ollama= |
+| 2        | =model=    | (none)   | Multimodal-capable model name                             |
+| 3        | =api_key=  | (none)   | API key; falls back to the provider's env variable        |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+- *Multimodal-capable provider and model* — e.g. =claude-sonnet-4-6=,
+  =gpt-4o=, =gemini-2.5-flash=, or an Ollama vision model (=llava=, =moondream=).
+- *API key* available as a constructor argument or environment variable:
+
+| Provider | Environment variable(s)                   |
+|----------+-------------------------------------------|
+| claude   | =ANTHROPIC_API_KEY= or =CLAUDE_API_KEY=   |
+| openai   | =OPENAI_API_KEY=                          |
+| gemini   | =GEMINI_API_KEY=                          |
+| grok     | =XAI_API_KEY= or =GROK_API_KEY=           |
+| ollama   | None — local HTTP, no key required        |
+
+- *ai-glib multimodal input API* — both handlers degrade gracefully until
+  =AiImageContent= is available in the bundled ai-glib.
+
+--------------
+
+** DSL Example
+:PROPERTIES:
+:CUSTOM_ID: dsl-example
+:END:
+#+begin_example
+pod vis = ai_vision->new("claude", "claude-sonnet-4-6");
+pod cam = inotify->new("/mnt/camera/frames");
+
+# Describe every new image
+res d := cam->on_create
+  => ai_vision->describe("{event->path}");
+cam->on_create => log->write_info("Frame: {d->description}");
+
+# Detect and alert on persons or vehicles
+res det := cam->on_create
+  => ai_vision->detect("{event->path}", "a person|a vehicle");
+if det->detected == "true" {
+  cam->on_create
+    => gotify->send_message("Detected: {det->label} in {det->image}",
+                            "title: Security Alert", "priority: 9");
+}
+#+end_example
+
+--------------
+
+** See Also
+:PROPERTIES:
+:CUSTOM_ID: see-also
+:END:
+- [[file:ai_chat.org][ai_chat]] --- Stateful AI chat (source + handler)
+- [[file:ai_classify.org][ai_classify]] --- AI text classification handler
+- [[file:ai_digest.org][ai_digest]] --- AI text summarization handler
+- [[file:camera.org][camera]] --- Webcam/microphone in-use detection (separate from ai_vision)

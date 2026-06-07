@@ -1,0 +1,103 @@
+* AI Classify Module (=ai_classify=)
+:PROPERTIES:
+:CUSTOM_ID: ai-classify-module-ai_classify
+:END:
+*Role:* Handler
+*DSL name:* =ai_classify=
+*Library:* =libpod-module-ai_classify.so=
+
+The AI classify module sends text to an LLM with a strict label constraint and
+returns the chosen label.  Useful for routing, triage, and content moderation
+pipelines where events need to be bucketed at runtime.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action                      | Params                   | Description                                    |
+|-----------------------------+--------------------------+------------------------------------------------|
+| =classify(text, labels)=    | text (req), labels (req) | Classify =text= into one of the pipe-separated =labels= |
+
+*** Return fields (=res r := ... => ai_classify->classify(...)=)
+:PROPERTIES:
+:CUSTOM_ID: return-fields
+:END:
+| Field    | Type   | Description                                 |
+|----------+--------+---------------------------------------------|
+| =label=  | string | The chosen label (trimmed LLM response)     |
+| =text=   | string | Full LLM response text                      |
+
+--------------
+
+** Constructor
+:PROPERTIES:
+:CUSTOM_ID: constructor
+:END:
+#+begin_example
+pod c = ai_classify->new();                                    # claude, ANTHROPIC_API_KEY
+pod c = ai_classify->new("openai");                           # OpenAI, OPENAI_API_KEY
+pod c = ai_classify->new("claude", "claude-haiku-4-5-20251001");  # specific model
+pod c = ai_classify->new("claude", "", "${MY_KEY}");          # explicit key
+#+end_example
+
+Constructor arguments (all optional):
+
+| Position | Name       | Default  | Description                                          |
+|----------+------------+----------+------------------------------------------------------|
+| 1        | =provider= | =claude= | Provider name: =claude=, =openai=, =gemini=, =grok=, =ollama= |
+| 2        | =model=    | (none)   | Provider-specific model name                         |
+| 3        | =api_key=  | (none)   | API key; falls back to the provider's env variable   |
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+An API key for the chosen provider must be available either as a constructor
+argument or via the provider's standard environment variable:
+
+| Provider | Environment variable(s)                   |
+|----------+-------------------------------------------|
+| claude   | =ANTHROPIC_API_KEY= or =CLAUDE_API_KEY=   |
+| openai   | =OPENAI_API_KEY=                          |
+| gemini   | =GEMINI_API_KEY=                          |
+| grok     | =XAI_API_KEY= or =GROK_API_KEY=           |
+| ollama   | None — local HTTP, no key required        |
+
+If no key is available, the handler logs a warning and returns =FALSE=
+(graceful degradation; no crash).
+
+--------------
+
+** DSL Example
+:PROPERTIES:
+:CUSTOM_ID: dsl-example
+:END:
+#+begin_example
+pod cls  = ai_classify->new();
+pod tick = timer->new(30000);
+
+# Classify and branch on the result
+res r := tick->on_tick
+  => ai_classify->classify("Server CPU at 99% for 10 minutes", "urgent|normal|info");
+
+tick->on_tick => log->write_info("Label: {r->label}");
+
+if r->label == "urgent" {
+  tick->on_tick
+    => gotify->send_message("{r->text}", "title: Alert", "priority: 8");
+}
+#+end_example
+
+--------------
+
+** See Also
+:PROPERTIES:
+:CUSTOM_ID: see-also
+:END:
+- [[file:ai_chat.org][ai_chat]] --- Stateful AI chat (source + handler)
+- [[file:ai_digest.org][ai_digest]] --- AI text summarization handler
+- [[file:ai_vision.org][ai_vision]] --- AI image description/detection handler

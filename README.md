@@ -7,7 +7,7 @@ Podomation is a modular, event-driven automation engine written in C on top of G
 ## Key Features
 
 - **Declarative DSL** -- wire event sources to handlers in a simple `pod name = module->constructor(args);` syntax
-- **62 built-in modules** -- timers, cron, HTTP, inotify, GPIO, power (battery/AC/UPS + GNOME power profiles), WiFi and Ethernet (NetworkManager: connection, scan/cable, signal/IP, connectivity), idle/lock/suspend, Bluetooth (BlueZ), MPRIS media, display/monitors, desktop notifications, audio, clipboard, camera/mic privacy, geolocation, weather, market prices, systemd units, system metrics, container registries, disk usage/hotplug, SSH/sudo auth, nftables firewall, ACME certs, OctoPrint, Telegram, context, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, chat), MQTT, containers, sockets, metrics, dead letter queue, event store, and more
+- **65 built-in modules** -- timers, cron, HTTP, inotify, GPIO, power (battery/AC/UPS + GNOME power profiles), WiFi and Ethernet (NetworkManager: connection, scan/cable, signal/IP, connectivity), idle/lock/suspend, Bluetooth (BlueZ), MPRIS media, display/monitors, desktop notifications, audio, clipboard, camera/mic privacy, geolocation, weather, market prices, systemd units, system metrics, container registries, disk usage/hotplug, SSH/sudo auth, nftables firewall, ACME certs, OctoPrint, Telegram, context, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, chat), MQTT, containers, sockets, metrics, dead letter queue, event store, and more
 - **Pipe operator** -- chain handler outputs: `fetch->get("url") | transform->json("{pipe->body}") | log->write("{pipe->result}")`
 - **Conditionals** -- branch on captured results: `if result->status == "200" { ... } else { ... }`
 - **Retry and parallel blocks** -- resilient execution with configurable backoff and fan-out
@@ -395,9 +395,9 @@ Options:
 
 timer, cron, inotify, D-Bus, journal, DNS monitor, certificate monitor, health check, public IP monitor, exec pipe, engine event, desktop notifications, SSH/sudo auth
 
-### Event Handlers (12)
+### Event Handlers (15)
 
-print, log, email, network (HTTP client), webhook, system, transform, metrics, state store, rate limiter, nftables firewall, ACME certificates
+print, log, email, network (HTTP client), webhook, system, transform, metrics, state store, rate limiter, nftables firewall, ACME certificates, AI classify, AI digest, AI vision
 
 ### Combined (Source + Handler) (37)
 
