@@ -22,12 +22,20 @@ pods: |
   pod wifi = wifi->new("", 30);
 
   # --- What we're connected to (every event carries 'interface') ---------
+  # on_connected/on_disconnected also fire ONCE per device at startup,
+  # reflecting current state — so this logs the present status at boot, not
+  # only after a change. No DSL needed to "prime" the state.
   wifi->on_connected
     => log->write_info("{event->interface} joined {event->ssid} ({event->signal}%, {event->security})");
   wifi->on_disconnected
     => log->write_warning("WiFi disconnected");
   wifi->on_network_change
     => log->write_info("network: {event->previous_ssid} -> {event->ssid}");
+
+  # The startup emit carries initial="true". Filter it out with a where-guard
+  # when you only want real transitions (e.g. a "joined" notification).
+  wifi->on_connected where event->initial != "true"
+    => log->write_info("just joined {event->ssid}");
 
   # 802.11 roam: same SSID, moved to a different AP (BSSID) or band.
   wifi->on_roam

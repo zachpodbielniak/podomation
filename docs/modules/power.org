@@ -42,13 +42,18 @@ delivers changes via D-Bus signals.
 :PROPERTIES:
 :CUSTOM_ID: on_ac
 :END:
-Switched to AC / line power (the charger was plugged in).
+On AC / line power (the charger was plugged in). In addition to firing on the
+transition, =on_ac= also fires *once at startup* if Podomation comes up already
+on AC, so bindings reflect the current state without waiting for a change. The
+startup emit carries =initial="true"= (see [[#initial][Startup emit]]).
 
 *** =on_battery=
 :PROPERTIES:
 :CUSTOM_ID: on_battery
 :END:
-Switched to battery power (the charger was unplugged).
+On battery power (the charger was unplugged). Like =on_ac=, this also fires
+*once at startup* if Podomation comes up already on battery, with
+=initial="true"= (see [[#initial][Startup emit]]).
 
 *** =on_battery_left(N)=
 :PROPERTIES:
@@ -135,12 +140,42 @@ keyboard keys). Carries =brightness=, =max=, and =percent=.
 | =watts=        | =i=  | Observed input watts (USB-C PD), or =0=      |
 | =profile=      | =s=  | Active power profile, if known               |
 | =ups_present=  | =s=  | ="true"= when a UPS is attached              |
+| =initial=      | =s=  | ="true"= on the once-at-startup =on_ac=/=on_battery= emit |
 | =threshold=    | =i=  | Crossed threshold (=on_battery_left= only)   |
 
 The =on_profile_changed= event instead carries =profile= and =previous=, and
 =on_power_source_changed= carries =power_source=, =previous_source=, and =watts=.
 Booleans are the strings ="true"=/="false"= so they compare cleanly in
 =where= guards (=event->on_battery == "true"=).
+
+--------------
+
+** Startup emit
+:PROPERTIES:
+:CUSTOM_ID: initial
+:END:
+When the engine starts, the power source fires =on_ac= or =on_battery= once to
+reflect the *current* state --- not only on a later plug/unplug transition. This
+lets state-driven bindings (e.g. selecting a power profile) settle correctly at
+boot instead of staying wrong until the first change.
+
+The startup emit carries the same payload as a transition plus =initial="true"=.
+Normal transitions carry =initial="false"=. To react only to real transitions
+and ignore the startup emit, filter it with a =where= guard:
+
+#+begin_src
+/* Runs on every real plug/unplug, but NOT on the startup emit. */
+power->on_ac where event->initial != "true"
+    => notify->send("Charger plugged in");
+
+/* Runs on the startup emit AND on transitions: keep the profile in sync. */
+power->on_battery => power->change_power_profile("power-saver");
+power->on_ac      => power->change_power_profile("balanced");
+#+end_src
+
+The startup emit is deferred to a one-shot idle so it fires after every binding
+is wired and the main loop is running. It is skipped if the current power state
+could not be determined at startup.
 
 --------------
 

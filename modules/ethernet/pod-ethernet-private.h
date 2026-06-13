@@ -67,6 +67,7 @@ struct _PodEthernetModule
     /* Runtime */
     gboolean      monitoring;
     GMainContext *context;      /* not owned */
+    GSource      *initial_source; /* one-shot idle: emit startup connect state */
 
     GDBusProxy *nm_proxy;       /* org.freedesktop.NetworkManager */
     gboolean    nm_tried;       /* lazy-create guard */

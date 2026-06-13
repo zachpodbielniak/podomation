@@ -489,9 +489,11 @@ pod_ethernet_module_get_help(PodModule *module)
         "  Every event carries an 'interface' field and also fires a\n"
         "  parameterized form on_<event>(INTERFACE), e.g. on_cable_plugged(eth0).\n"
         "\n"
-        "  on_connected           Device activated (got a working connection)\n"
-        "    Data: interface, connected, carrier, state, speed, ip4\n"
-        "  on_disconnected        Device deactivated\n"
+        "  on_connected           Device activated (got a working connection).\n"
+        "                         Also fires once at startup if already connected.\n"
+        "    Data: interface, connected, carrier, state, speed, ip4, initial\n"
+        "  on_disconnected        Device deactivated. Also fires once at startup\n"
+        "                         if not currently connected.\n"
         "  on_cable_plugged       A cable was plugged in (carrier/link up)\n"
         "  on_cable_unplugged     A cable was unplugged (carrier/link down)\n"
         "  on_ip_change           The IPv4 address changed\n"
@@ -535,6 +537,10 @@ pod_ethernet_module_get_help(PodModule *module)
         "  eth0->on_ip_change => log->write_info(\"eth0 IP: {event->ip4}\");\n"
         "\n"
         "NOTES\n"
+        "  - on_connected / on_disconnected fire once per device at startup\n"
+        "    reflecting the current state (not just on a later transition). The\n"
+        "    startup emit carries initial=\"true\"; filter it with a where-guard\n"
+        "    if you only want real transitions: where event->initial != \"true\".\n"
         "  - on_<event>(INTERFACE) takes the interface name as the argument.\n"
         "    Standard names (eth0, enp3s0) need no quotes.\n"
         "  - 'carrier' is the physical link (cable present); 'connected' means\n"
@@ -720,8 +726,9 @@ pod_ethernet_module_init(PodEthernetModule *self)
 {
     self->interface = g_strdup("");
 
-    self->monitoring = FALSE;
-    self->context    = NULL;
+    self->monitoring     = FALSE;
+    self->context        = NULL;
+    self->initial_source = NULL;
 
     self->nm_proxy = NULL;
     self->nm_tried = FALSE;

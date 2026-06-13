@@ -806,8 +806,10 @@ pod_power_module_get_help(PodModule *module)
         "  warn and return an error while power-state events keep working.\n"
         "\n"
         "EVENTS (source)\n"
-        "  on_ac              Switched to AC / line power (plugged in)\n"
-        "  on_battery         Switched to battery power (AC unplugged)\n"
+        "  on_ac              On AC / line power (plugged in). Also fires once\n"
+        "                     at startup if currently on AC.\n"
+        "  on_battery         On battery power (AC unplugged). Also fires once\n"
+        "                     at startup if currently on battery.\n"
         "  on_battery_left(N) Battery discharged to/through N percent (edge)\n"
         "    Data: percent (int), threshold (int), on_battery, state\n"
         "  on_battery_level   Battery percentage changed\n"
@@ -864,6 +866,10 @@ pod_power_module_get_help(PodModule *module)
         "    => power->change_power_profile(\"power-saver\");\n"
         "\n"
         "NOTES\n"
+        "  - on_ac / on_battery fire once at startup reflecting the current\n"
+        "    power source (not just on a later transition). The startup emit\n"
+        "    carries initial=\"true\"; filter it out with a where-guard if you\n"
+        "    only want real transitions: where event->initial != \"true\".\n"
         "  - on_battery_left(N) is edge-triggered: it fires once as the battery\n"
         "    discharges through N% and re-arms after charging back above N.\n"
         "  - Booleans in event data are the strings \"true\"/\"false\" so they\n"
@@ -1120,8 +1126,9 @@ pod_power_module_init(PodPowerModule *self)
     self->critical_threshold = POWER_CRITICAL_THRESHOLD;
     self->monitor_profiles   = TRUE;
 
-    self->monitoring   = FALSE;
-    self->context      = NULL;
+    self->monitoring     = FALSE;
+    self->context        = NULL;
+    self->initial_source = NULL;
 
     self->upower_proxy   = NULL;
     self->display_device = NULL;

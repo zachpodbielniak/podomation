@@ -19,11 +19,18 @@ pods: |
   pod power = power->new();
 
   # Save power automatically when AC is unplugged; restore on plug-in.
+  # on_ac/on_battery also fire ONCE at startup reflecting the current state,
+  # so the profile is set correctly at boot, not only after a plug/unplug.
   power->on_battery => power->change_power_profile("power-saver");
   power->on_ac      => power->change_power_profile("balanced");
 
   # Log the transitions. The event carries percent/power_source/watts.
   power->on_battery => log->write_info("on battery ({event->percent}% left)");
+
+  # The startup emit carries initial="true". Skip it with a where-guard when
+  # you only want to react to actual plug/unplug events (e.g. a notification).
+  power->on_ac where event->initial != "true"
+    => log->write_info("charger plugged in");
 
   # Distinguish how external power is delivered. The OS cannot tell a USB-C
   # power bank from a USB-C wall charger (both report usb_pd), but it can tell

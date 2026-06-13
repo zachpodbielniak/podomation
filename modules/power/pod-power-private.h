@@ -57,6 +57,7 @@ struct _PodPowerModule
     /* Runtime */
     gboolean      monitoring;
     GMainContext *context;          /* not owned */
+    GSource      *initial_source;   /* one-shot idle: emit startup on_ac/on_battery */
 
     /* UPower (system D-Bus) -- primary backend */
     GDBusProxy   *upower_proxy;     /* org.freedesktop.UPower */

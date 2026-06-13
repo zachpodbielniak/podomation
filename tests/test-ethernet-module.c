@@ -118,6 +118,42 @@ wired_dev_clear(WiredDevice *dev)
     g_free(dev->ip4);
 }
 
+/* Captures the payload of the first matching event. */
+typedef struct
+{
+    const gchar *want;
+    GVariant    *data;
+} EventCapture;
+
+static void
+on_event_capture(PodEventSource *source, const gchar *event_name,
+                 GVariant *event_data, gpointer user_data)
+{
+    EventCapture *c = user_data;
+    (void)source;
+    if (c->data == NULL && event_data != NULL &&
+        g_strcmp0(event_name, c->want) == 0)
+        c->data = g_variant_ref(event_data);
+}
+
+/* Insert a heap WiredDevice into the module's device table. The table's value
+ * destructor frees it when the module is unref'd. */
+static WiredDevice *
+eth_table_device(PodEthernetModule *m, const gchar *iface, gboolean connected)
+{
+    WiredDevice *dev = g_new0(WiredDevice, 1);
+    dev->module     = m;
+    dev->path       = g_strdup_printf("/eth/%s", iface);
+    dev->interface  = g_strdup(iface);
+    dev->connected  = connected;
+    dev->carrier    = connected;
+    dev->state      = connected ? NM_DEVICE_STATE_ACTIVATED
+                                : NM_DEVICE_STATE_DISCONNECTED;
+    dev->have_state = TRUE;
+    g_hash_table_insert(m->devices, g_strdup(dev->path), dev);
+    return dev;
+}
+
 /* ------------------------------------------------------------------ */
 /* Type / identity                                                    */
 /* ------------------------------------------------------------------ */
@@ -575,11 +611,170 @@ test_eth_device_added_event(void)
 
     wired_dev_init(&dev, m, "eth1");
     /* The hotplug emit helper fires the generic + parameterized forms. */
-    eth_emit_dev(m, &dev, "on_device_added", NULL);
+    eth_emit_dev(m, &dev, "on_device_added", NULL, FALSE);
     g_assert_cmpuint(log_count(&log, "on_device_added"), ==, 1);
     g_assert_cmpuint(log_count(&log, "on_device_added(eth1)"), ==, 1);
 
     wired_dev_clear(&dev);
+    eth_free_with_log(m, &log, id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Initial-state emission (on_connected / on_disconnected at startup) */
+/* ------------------------------------------------------------------ */
+
+static void
+test_eth_initial_emit_connected(void)
+{
+    EventLog log;
+    gulong   id;
+    PodEthernetModule *m = eth_new_with_log(&log, &id);
+
+    eth_table_device(m, "eth0", TRUE);
+    m->monitoring = TRUE;
+
+    eth_emit_initial_cb(m);
+
+    g_assert_cmpuint(log_count(&log, "on_connected"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_connected(eth0)"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_disconnected"), ==, 0);
+
+    eth_free_with_log(m, &log, id);
+}
+
+static void
+test_eth_initial_emit_disconnected(void)
+{
+    EventLog log;
+    gulong   id;
+    PodEthernetModule *m = eth_new_with_log(&log, &id);
+
+    eth_table_device(m, "eth0", FALSE);
+    m->monitoring = TRUE;
+
+    eth_emit_initial_cb(m);
+
+    g_assert_cmpuint(log_count(&log, "on_disconnected"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_disconnected(eth0)"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_connected"), ==, 0);
+
+    eth_free_with_log(m, &log, id);
+}
+
+static void
+test_eth_initial_emit_per_device(void)
+{
+    EventLog log;
+    gulong   id;
+    PodEthernetModule *m = eth_new_with_log(&log, &id);
+
+    /* Mixed fleet: one up, one down -> one of each, correctly scoped. */
+    eth_table_device(m, "eth0", TRUE);
+    eth_table_device(m, "eth1", FALSE);
+    m->monitoring = TRUE;
+
+    eth_emit_initial_cb(m);
+
+    g_assert_cmpuint(log_count(&log, "on_connected(eth0)"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_disconnected(eth1)"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_connected"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_disconnected"), ==, 1);
+
+    eth_free_with_log(m, &log, id);
+}
+
+static void
+test_eth_initial_guards(void)
+{
+    EventLog log;
+    gulong   id;
+    PodEthernetModule *m = eth_new_with_log(&log, &id);
+    WiredDevice *dev = eth_table_device(m, "eth0", TRUE);
+
+    /* No baseline captured -> the device is skipped. */
+    dev->have_state = FALSE;
+    m->monitoring = TRUE;
+    eth_emit_initial_cb(m);
+    g_assert_cmpuint(log.names->len, ==, 0);
+
+    /* Not monitoring (stopped before the idle ran) -> nothing fires. */
+    dev->have_state = TRUE;
+    m->monitoring = FALSE;
+    eth_emit_initial_cb(m);
+    g_assert_cmpuint(log.names->len, ==, 0);
+
+    eth_free_with_log(m, &log, id);
+}
+
+static void
+test_eth_initial_field_marker(void)
+{
+    EventCapture cap = { "on_connected", NULL };
+    PodEthernetModule *m = g_object_new(POD_TYPE_ETHERNET_MODULE, NULL);
+    gulong id = g_signal_connect(m, "event-fired",
+                                 G_CALLBACK(on_event_capture), &cap);
+    const gchar *initial = NULL;
+
+    eth_table_device(m, "eth0", TRUE);
+    m->monitoring = TRUE;
+    eth_emit_initial_cb(m);
+
+    g_assert_nonnull(cap.data);
+    g_assert_true(g_variant_lookup(cap.data, "initial", "&s", &initial));
+    g_assert_cmpstr(initial, ==, "true");
+
+    g_variant_unref(cap.data);
+    g_signal_handler_disconnect(m, id);
+    g_object_unref(m);
+}
+
+static void
+test_eth_transition_not_initial(void)
+{
+    EventCapture cap = { "on_connected", NULL };
+    PodEthernetModule *m = g_object_new(POD_TYPE_ETHERNET_MODULE, NULL);
+    gulong id = g_signal_connect(m, "event-fired",
+                                 G_CALLBACK(on_event_capture), &cap);
+    WiredDevice dev;
+    const gchar *initial = NULL;
+
+    /* A real disconnected->connected transition carries initial="false". */
+    wired_dev_init(&dev, m, "eth0");
+    eth_apply_device_state(m, &dev, FALSE, TRUE, NM_DEVICE_STATE_DISCONNECTED,
+                           1000, "", FALSE);                       /* baseline */
+    eth_apply_device_state(m, &dev, TRUE, TRUE, NM_DEVICE_STATE_ACTIVATED,
+                           1000, "10.0.0.5", TRUE);                /* connect */
+
+    g_assert_nonnull(cap.data);
+    g_assert_true(g_variant_lookup(cap.data, "initial", "&s", &initial));
+    g_assert_cmpstr(initial, ==, "false");
+
+    g_variant_unref(cap.data);
+    wired_dev_clear(&dev);
+    g_signal_handler_disconnect(m, id);
+    g_object_unref(m);
+}
+
+static void
+test_eth_initial_via_start(void)
+{
+    EventLog log;
+    gulong   id;
+    PodEthernetModule *m = eth_new_with_log(&log, &id);
+    GMainContext *ctx = g_main_context_new();
+
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), ctx, NULL));
+
+    /* Drain the context so any scheduled one-shot idle dispatches. Whether the
+     * idle was scheduled at all depends on NetworkManager being present, so the
+     * only firm invariant is that the one-shot clears itself and never leaks a
+     * spurious transition event. */
+    while (g_main_context_iteration(ctx, FALSE))
+        ;
+    g_assert_null(m->initial_source);
+
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_main_context_unref(ctx);
     eth_free_with_log(m, &log, id);
 }
 
@@ -777,6 +972,21 @@ main(int argc, char *argv[])
                     test_eth_no_change_no_refire);
     g_test_add_func("/ethernet/per-interface-isolation",
                     test_eth_per_interface_isolation);
+    g_test_add_func("/ethernet/initial/emit-connected",
+                    test_eth_initial_emit_connected);
+    g_test_add_func("/ethernet/initial/emit-disconnected",
+                    test_eth_initial_emit_disconnected);
+    g_test_add_func("/ethernet/initial/per-device",
+                    test_eth_initial_emit_per_device);
+    g_test_add_func("/ethernet/initial/guards",
+                    test_eth_initial_guards);
+    g_test_add_func("/ethernet/initial/field-marker",
+                    test_eth_initial_field_marker);
+    g_test_add_func("/ethernet/initial/transition-not-initial",
+                    test_eth_transition_not_initial);
+    g_test_add_func("/ethernet/initial/via-start",
+                    test_eth_initial_via_start);
+
     g_test_add_func("/ethernet/device-added-event",
                     test_eth_device_added_event);
     g_test_add_func("/ethernet/connectivity-and-portal",

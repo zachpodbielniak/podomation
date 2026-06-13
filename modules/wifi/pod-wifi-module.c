@@ -585,9 +585,12 @@ pod_wifi_module_get_help(PodModule *module)
         "  return an error.\n"
         "\n"
         "EVENTS (source)\n"
-        "  on_connected           Associated with a WiFi network\n"
-        "    Data: interface, ssid, bssid, signal (int), frequency, security\n"
-        "  on_disconnected        Left/lost the WiFi connection\n"
+        "  on_connected           Associated with a WiFi network. Also fires\n"
+        "                         once at startup if already connected.\n"
+        "    Data: interface, ssid, bssid, signal (int), frequency, security,\n"
+        "          initial\n"
+        "  on_disconnected        Left/lost the WiFi connection. Also fires once\n"
+        "                         at startup if not currently connected.\n"
         "  on_network_change      Active network changed (connect/disconnect/roam)\n"
         "  on_connected_to(SSID)      Connected to a specific SSID\n"
         "  on_disconnected_from(SSID) Disconnected from a specific SSID\n"
@@ -632,6 +635,11 @@ pod_wifi_module_get_help(PodModule *module)
         "  wifi->on_connected_to(\"HomeWiFi\") => log->write_info(\"home\");\n"
         "\n"
         "NOTES\n"
+        "  - on_connected / on_disconnected fire once per device at startup\n"
+        "    reflecting the current state (not just on a later transition); when\n"
+        "    connected, on_connected_to(SSID) fires too. The startup emit carries\n"
+        "    initial=\"true\"; filter it with a where-guard if you only want real\n"
+        "    transitions: where event->initial != \"true\".\n"
         "  - Parameterized SSID events take a quoted SSID, e.g.\n"
         "    on_connected_to(\"My Net\"); SSIDs with ',' or ')' won't match --\n"
         "    use on_connected where event->ssid == \"...\" instead.\n"
@@ -849,8 +857,9 @@ pod_wifi_module_init(PodWifiModule *self)
     self->interface     = g_strdup("");
     self->scan_interval = WIFI_DEFAULT_SCAN_INTERVAL;
 
-    self->monitoring = FALSE;
-    self->context    = NULL;
+    self->monitoring     = FALSE;
+    self->context        = NULL;
+    self->initial_source = NULL;
 
     self->nm_proxy = NULL;
     self->nm_tried = FALSE;

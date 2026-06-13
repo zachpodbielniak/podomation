@@ -39,7 +39,8 @@ static const gchar *const supported_events[] = {
 
 static GVariant *
 power_event_data(PodPowerModule *self,
-                 gint            threshold)
+                 gint            threshold,
+                 gboolean        initial)
 {
     GVariantBuilder b;
 
@@ -70,6 +71,8 @@ power_event_data(PodPowerModule *self,
                                                    : POWER_SOURCE_UNKNOWN));
     g_variant_builder_add(&b, "{sv}", "watts",
                           g_variant_new_int32(self->watts));
+    g_variant_builder_add(&b, "{sv}", "initial",
+                          g_variant_new_string(initial ? "true" : "false"));
     if (threshold >= 0)
         g_variant_builder_add(&b, "{sv}", "threshold",
                               g_variant_new_int32(threshold));
@@ -99,7 +102,7 @@ power_emit_battery_thresholds(PodPowerModule *self,
         GVariant *data;
 
         name = g_strdup_printf("on_battery_left(%d)", k);
-        data = power_event_data(self, k);
+        data = power_event_data(self, k, FALSE);
         g_signal_emit_by_name(self, "event-fired", name, data);
         g_variant_unref(data);
         g_free(name);
@@ -144,7 +147,7 @@ power_apply_low_critical(PodPowerModule *self,
 
     if (is_critical && !self->warned_critical)
     {
-        GVariant *d = power_event_data(self, -1);
+        GVariant *d = power_event_data(self, -1, FALSE);
         g_signal_emit_by_name(self, "event-fired", "on_critical", d);
         g_variant_unref(d);
         self->warned_critical = TRUE;
@@ -156,7 +159,7 @@ power_apply_low_critical(PodPowerModule *self,
 
     if (is_low && !self->warned_low)
     {
-        GVariant *d = power_event_data(self, -1);
+        GVariant *d = power_event_data(self, -1, FALSE);
         g_signal_emit_by_name(self, "event-fired", "on_low", d);
         g_variant_unref(d);
         self->warned_low = TRUE;
@@ -218,7 +221,7 @@ power_apply_state(PodPowerModule *self,
     /* AC <-> battery */
     if (on_battery != old_on_battery)
     {
-        GVariant *d = power_event_data(self, -1);
+        GVariant *d = power_event_data(self, -1, FALSE);
         g_signal_emit_by_name(self, "event-fired",
                               on_battery ? "on_battery" : "on_ac", d);
         g_variant_unref(d);
@@ -238,7 +241,7 @@ power_apply_state(PodPowerModule *self,
 
         if (ev != NULL)
         {
-            GVariant *d = power_event_data(self, -1);
+            GVariant *d = power_event_data(self, -1, FALSE);
             g_signal_emit_by_name(self, "event-fired", ev, d);
             g_variant_unref(d);
         }
@@ -247,7 +250,7 @@ power_apply_state(PodPowerModule *self,
     /* Battery level + threshold crossings */
     if (percent >= 0 && old_percent >= 0 && percent != old_percent)
     {
-        GVariant *d = power_event_data(self, -1);
+        GVariant *d = power_event_data(self, -1, FALSE);
         g_signal_emit_by_name(self, "event-fired", "on_battery_level", d);
         g_variant_unref(d);
 
@@ -263,7 +266,7 @@ power_apply_state(PodPowerModule *self,
     {
         if (ups_on_battery != old_ups_on_battery)
         {
-            GVariant *d = power_event_data(self, -1);
+            GVariant *d = power_event_data(self, -1, FALSE);
             g_signal_emit_by_name(self, "event-fired",
                                   ups_on_battery ? "on_ups_battery"
                                                  : "on_ups_online", d);
@@ -272,7 +275,7 @@ power_apply_state(PodPowerModule *self,
 
         if (ups_low && !old_ups_low)
         {
-            GVariant *d = power_event_data(self, -1);
+            GVariant *d = power_event_data(self, -1, FALSE);
             g_signal_emit_by_name(self, "event-fired", "on_ups_low", d);
             g_variant_unref(d);
         }
@@ -695,6 +698,37 @@ power_on_ppd_changed(GDBusProxy *proxy,
 }
 
 /* ------------------------------------------------------------------ */
+/* Initial-state emission                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One-shot idle, scheduled at start(), that emits the current power source as
+ * either on_ac or on_battery. The engine starts every event source and only
+ * then connects each one's "event-fired" signal, so emitting synchronously
+ * from start() would be lost; deferring to an idle guarantees all bindings are
+ * wired and the main loop is running before this fires.
+ *
+ * The payload carries initial="true" so a binding that only cares about real
+ * transitions can opt out with `where event->initial != "true"`.
+ */
+static gboolean
+power_emit_initial_cb(gpointer user_data)
+{
+    PodPowerModule *self = POD_POWER_MODULE(user_data);
+
+    if (self->monitoring && self->have_state)
+    {
+        GVariant *d = power_event_data(self, -1, TRUE);
+        g_signal_emit_by_name(self, "event-fired",
+                              self->on_battery ? "on_battery" : "on_ac", d);
+        g_variant_unref(d);
+    }
+
+    g_clear_pointer(&self->initial_source, g_source_unref);
+    return G_SOURCE_REMOVE;
+}
+
+/* ------------------------------------------------------------------ */
 /* PodEventSource interface                                           */
 /* ------------------------------------------------------------------ */
 
@@ -762,6 +796,21 @@ pod_power_module_start(PodEventSource  *source,
     power_setup_kbd(self);
 
     self->monitoring = TRUE;
+
+    /*
+     * Fire the current power source once on startup (on_ac / on_battery), so
+     * bindings reflect the present state without waiting for a transition.
+     * Deferred to an idle: see power_emit_initial_cb.
+     */
+    if (self->initial_source == NULL)
+    {
+        self->initial_source = g_idle_source_new();
+        g_source_set_callback(self->initial_source, power_emit_initial_cb,
+                              self, NULL);
+        g_source_attach(self->initial_source,
+                        context != NULL ? context : g_main_context_default());
+    }
+
     return TRUE;
 }
 
@@ -774,6 +823,13 @@ pod_power_module_stop(PodEventSource *source)
         return;
 
     self->monitoring = FALSE;
+
+    if (self->initial_source != NULL)
+    {
+        g_source_destroy(self->initial_source);
+        g_source_unref(self->initial_source);
+        self->initial_source = NULL;
+    }
 
     if (self->poll_source != NULL)
     {
@@ -834,6 +890,7 @@ pod_power_module_get_event_data_fields(PodEventSource *source,
         { "watts",        "integer", "Observed input watts (USB-C PD), or 0" },
         { "profile",      "string",  "Active power profile, if known" },
         { "ups_present",  "string",  "\"true\" when a UPS is attached" },
+        { "initial",      "string",  "\"true\" on the once-at-startup on_ac/on_battery emit" },
         { "threshold",    "integer", "Crossed threshold (on_battery_left only)" }
     };
     static const PodEventDataFieldInfo profile_fields[] = {

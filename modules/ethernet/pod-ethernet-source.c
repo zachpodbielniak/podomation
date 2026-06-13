@@ -31,9 +31,11 @@ static const gchar *const supported_events[] = {
 };
 
 /* Forward declarations */
-static GVariant *eth_device_data(WiredDevice *dev, const gchar *previous_ip);
+static GVariant *eth_device_data(WiredDevice *dev, const gchar *previous_ip,
+                                 gboolean initial);
 static void eth_emit_dev(PodEthernetModule *self, WiredDevice *dev,
-                         const gchar *base, const gchar *previous_ip);
+                         const gchar *base, const gchar *previous_ip,
+                         gboolean initial);
 static void eth_apply_device_state(PodEthernetModule *self, WiredDevice *dev,
                                    gboolean connected, gboolean carrier,
                                    gint state, gint speed, const gchar *ip4,
@@ -62,7 +64,8 @@ static void eth_on_nm_signal(GDBusProxy *proxy, const gchar *sender,
 
 static GVariant *
 eth_device_data(WiredDevice *dev,
-                const gchar *previous_ip)
+                const gchar *previous_ip,
+                gboolean     initial)
 {
     GVariantBuilder b;
 
@@ -88,6 +91,8 @@ eth_device_data(WiredDevice *dev,
     if (previous_ip != NULL)
         g_variant_builder_add(&b, "{sv}", "previous_ip",
                               g_variant_new_string(previous_ip));
+    g_variant_builder_add(&b, "{sv}", "initial",
+                          g_variant_new_string(initial ? "true" : "false"));
 
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }
@@ -96,9 +101,10 @@ static void
 eth_emit_dev(PodEthernetModule *self,
              WiredDevice       *dev,
              const gchar       *base,
-             const gchar       *previous_ip)
+             const gchar       *previous_ip,
+             gboolean           initial)
 {
-    GVariant *d = eth_device_data(dev, previous_ip);
+    GVariant *d = eth_device_data(dev, previous_ip, initial);
 
     g_signal_emit_by_name(self, "event-fired", base, d);
 
@@ -151,20 +157,22 @@ eth_apply_device_state(PodEthernetModule *self,
     /* Physical link first. */
     if (carrier != old_carrier)
         eth_emit_dev(self, dev,
-                     carrier ? "on_cable_plugged" : "on_cable_unplugged", NULL);
+                     carrier ? "on_cable_plugged" : "on_cable_unplugged", NULL,
+                     FALSE);
 
     if (connected != old_connected)
         eth_emit_dev(self, dev,
-                     connected ? "on_connected" : "on_disconnected", NULL);
+                     connected ? "on_connected" : "on_disconnected", NULL,
+                     FALSE);
 
     if (state != old_state)
-        eth_emit_dev(self, dev, "on_state_change", NULL);
+        eth_emit_dev(self, dev, "on_state_change", NULL, FALSE);
 
     if (speed != old_speed && speed > 0)
-        eth_emit_dev(self, dev, "on_speed_change", NULL);
+        eth_emit_dev(self, dev, "on_speed_change", NULL, FALSE);
 
     if (g_strcmp0(dev->ip4, old_ip4) != 0)
-        eth_emit_dev(self, dev, "on_ip_change", old_ip4);
+        eth_emit_dev(self, dev, "on_ip_change", old_ip4, FALSE);
 
     g_free(old_ip4);
 }
@@ -274,7 +282,7 @@ eth_add_device(PodEthernetModule *self,
     if (self->monitoring)
         eth_connect_device_signals(dev);
     if (emit)
-        eth_emit_dev(self, dev, "on_device_added", NULL);
+        eth_emit_dev(self, dev, "on_device_added", NULL, FALSE);
 }
 
 static void
@@ -288,7 +296,7 @@ eth_remove_device(PodEthernetModule *self,
         return;
 
     if (emit)
-        eth_emit_dev(self, dev, "on_device_removed", NULL);
+        eth_emit_dev(self, dev, "on_device_removed", NULL, FALSE);
 
     eth_disconnect_device_signals(dev);
     g_hash_table_remove(self->devices, path);   /* frees dev */
@@ -357,6 +365,48 @@ eth_on_nm_signal(GDBusProxy *proxy, const gchar *sender,
 }
 
 /* ------------------------------------------------------------------ */
+/* Initial-state emission                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One-shot idle, scheduled at start(), that emits each tracked device's
+ * current connection state as on_connected or on_disconnected (plus the
+ * parameterized on_<event>(INTERFACE) form). The engine starts every event
+ * source and only then connects each one's "event-fired" signal, so emitting
+ * synchronously from start() would be lost; deferring to an idle guarantees all
+ * bindings are wired and the main loop is running before this fires.
+ *
+ * The payload carries initial="true" so a binding that only cares about real
+ * transitions can opt out with `where event->initial != "true"`.
+ */
+static gboolean
+eth_emit_initial_cb(gpointer user_data)
+{
+    PodEthernetModule *self = POD_ETHERNET_MODULE(user_data);
+    GHashTableIter     it;
+    gpointer           v;
+
+    if (self->monitoring)
+    {
+        g_hash_table_iter_init(&it, self->devices);
+        while (g_hash_table_iter_next(&it, NULL, &v))
+        {
+            WiredDevice *dev = v;
+
+            if (!dev->have_state)
+                continue;
+
+            eth_emit_dev(self, dev,
+                         dev->connected ? "on_connected" : "on_disconnected",
+                         NULL, TRUE);
+        }
+    }
+
+    g_clear_pointer(&self->initial_source, g_source_unref);
+    return G_SOURCE_REMOVE;
+}
+
+/* ------------------------------------------------------------------ */
 /* PodEventSource interface                                           */
 /* ------------------------------------------------------------------ */
 
@@ -405,6 +455,22 @@ pod_ethernet_module_start(PodEventSource  *source,
     g_signal_connect(nm, "g-signal", G_CALLBACK(eth_on_nm_signal), self);
 
     self->monitoring = TRUE;
+
+    /*
+     * Fire each device's current connection state once on startup
+     * (on_connected / on_disconnected), so bindings reflect the present state
+     * without waiting for a transition. Deferred to an idle: see
+     * eth_emit_initial_cb.
+     */
+    if (self->initial_source == NULL)
+    {
+        self->initial_source = g_idle_source_new();
+        g_source_set_callback(self->initial_source, eth_emit_initial_cb,
+                              self, NULL);
+        g_source_attach(self->initial_source,
+                        context != NULL ? context : g_main_context_default());
+    }
+
     g_message("Ethernet: monitoring %u device(s) via NetworkManager",
               g_hash_table_size(self->devices));
     return TRUE;
@@ -421,6 +487,13 @@ pod_ethernet_module_stop(PodEventSource *source)
         return;
 
     self->monitoring = FALSE;
+
+    if (self->initial_source != NULL)
+    {
+        g_source_destroy(self->initial_source);
+        g_source_unref(self->initial_source);
+        self->initial_source = NULL;
+    }
 
     g_hash_table_iter_init(&it, self->devices);
     while (g_hash_table_iter_next(&it, NULL, &v))
@@ -462,7 +535,8 @@ pod_ethernet_module_get_event_data_fields(PodEventSource *source,
         { "carrier",   "string",  "\"true\" when a cable/link is present" },
         { "state",     "string",  "NM device state (activated|disconnected|...)" },
         { "speed",     "integer", "Link speed in Mb/s" },
-        { "ip4",       "string",  "Primary IPv4 address, if any" }
+        { "ip4",       "string",  "Primary IPv4 address, if any" },
+        { "initial",   "string",  "\"true\" on the once-at-startup on_connected/on_disconnected emit" }
     };
     static const PodEventDataFieldInfo ip_fields[] = {
         { "interface",   "string", "Interface name" },

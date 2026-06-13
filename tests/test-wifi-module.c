@@ -154,6 +154,25 @@ on_event_capture(PodEventSource *source, const gchar *event_name,
         c->data = g_variant_ref(event_data);
 }
 
+/* Insert a heap WifiDevice into the module's device table. The table's value
+ * destructor frees it when the module is unref'd. */
+static WifiDevice *
+wifi_table_device(PodWifiModule *m, const gchar *iface, gboolean connected,
+                  const gchar *ssid)
+{
+    WifiDevice *dev = g_new0(WifiDevice, 1);
+    dev->module     = m;
+    dev->path       = g_strdup_printf("/wifi/%s", iface);
+    dev->interface  = g_strdup(iface);
+    dev->connected  = connected;
+    dev->ssid       = g_strdup(connected ? ssid : "");
+    dev->signal     = connected ? 70 : -1;
+    dev->frequency  = connected ? 2412 : 0;
+    dev->have_state = TRUE;
+    g_hash_table_insert(m->devices, g_strdup(dev->path), dev);
+    return dev;
+}
+
 /* ------------------------------------------------------------------ */
 /* Type / identity                                                    */
 /* ------------------------------------------------------------------ */
@@ -894,6 +913,142 @@ test_wifi_multiple_instances(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Initial-state emission (on_connected / on_disconnected at startup) */
+/* ------------------------------------------------------------------ */
+
+static void
+test_wifi_initial_emit_connected(void)
+{
+    EventLog log;
+    gulong   id;
+    PodWifiModule *m = wifi_new_with_log(&log, &id);
+
+    wifi_table_device(m, "wlan0", TRUE, "HomeNet");
+    m->monitoring = TRUE;
+
+    wifi_emit_initial_cb(m);
+
+    g_assert_cmpuint(log_count(&log, "on_connected"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_connected_to(HomeNet)"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_disconnected"), ==, 0);
+
+    wifi_free_with_log(m, &log, id);
+}
+
+static void
+test_wifi_initial_emit_disconnected(void)
+{
+    EventLog log;
+    gulong   id;
+    PodWifiModule *m = wifi_new_with_log(&log, &id);
+
+    wifi_table_device(m, "wlan0", FALSE, NULL);
+    m->monitoring = TRUE;
+
+    wifi_emit_initial_cb(m);
+
+    g_assert_cmpuint(log_count(&log, "on_disconnected"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_connected"), ==, 0);
+    /* No named on_connected_to fires when not associated. */
+    g_assert_cmpuint(log.names->len, ==, 1);
+
+    wifi_free_with_log(m, &log, id);
+}
+
+static void
+test_wifi_initial_guards(void)
+{
+    EventLog log;
+    gulong   id;
+    PodWifiModule *m = wifi_new_with_log(&log, &id);
+    WifiDevice *dev = wifi_table_device(m, "wlan0", TRUE, "HomeNet");
+
+    /* No baseline captured -> the device is skipped. */
+    dev->have_state = FALSE;
+    m->monitoring = TRUE;
+    wifi_emit_initial_cb(m);
+    g_assert_cmpuint(log.names->len, ==, 0);
+
+    /* Not monitoring (stopped before the idle ran) -> nothing fires. */
+    dev->have_state = TRUE;
+    m->monitoring = FALSE;
+    wifi_emit_initial_cb(m);
+    g_assert_cmpuint(log.names->len, ==, 0);
+
+    wifi_free_with_log(m, &log, id);
+}
+
+static void
+test_wifi_initial_field_marker(void)
+{
+    EventCapture cap = { "on_connected", NULL };
+    PodWifiModule *m = g_object_new(POD_TYPE_WIFI_MODULE, NULL);
+    gulong id = g_signal_connect(m, "event-fired",
+                                 G_CALLBACK(on_event_capture), &cap);
+    const gchar *initial = NULL;
+
+    wifi_table_device(m, "wlan0", TRUE, "HomeNet");
+    m->monitoring = TRUE;
+    wifi_emit_initial_cb(m);
+
+    g_assert_nonnull(cap.data);
+    g_assert_true(g_variant_lookup(cap.data, "initial", "&s", &initial));
+    g_assert_cmpstr(initial, ==, "true");
+
+    g_variant_unref(cap.data);
+    g_signal_handler_disconnect(m, id);
+    g_object_unref(m);
+}
+
+static void
+test_wifi_transition_not_initial(void)
+{
+    EventCapture cap = { "on_connected", NULL };
+    PodWifiModule *m = g_object_new(POD_TYPE_WIFI_MODULE, NULL);
+    gulong id = g_signal_connect(m, "event-fired",
+                                 G_CALLBACK(on_event_capture), &cap);
+    WifiDevice dev;
+    const gchar *initial = NULL;
+
+    /* A real disconnected->connected transition carries initial="false". */
+    wifi_dev_init(&dev, m, "wlan0");
+    wifi_apply_state(&dev, FALSE, "", "", -1, 0, "", FALSE);        /* baseline */
+    wifi_apply_state(&dev, TRUE, "HomeNet", "AA:BB", 70, 2412, "wpa2", TRUE);
+
+    g_assert_nonnull(cap.data);
+    g_assert_true(g_variant_lookup(cap.data, "initial", "&s", &initial));
+    g_assert_cmpstr(initial, ==, "false");
+
+    g_variant_unref(cap.data);
+    wifi_dev_clear(&dev);
+    g_signal_handler_disconnect(m, id);
+    g_object_unref(m);
+}
+
+static void
+test_wifi_initial_via_start(void)
+{
+    EventLog log;
+    gulong   id;
+    PodWifiModule *m = wifi_new_with_log(&log, &id);
+    GMainContext *ctx = g_main_context_new();
+
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), ctx, NULL));
+
+    /* Drain the context so any scheduled one-shot idle dispatches. Whether the
+     * idle was scheduled at all depends on NetworkManager being present, so the
+     * only firm invariant is that the one-shot clears itself and never leaks a
+     * spurious transition event. */
+    while (g_main_context_iteration(ctx, FALSE))
+        ;
+    g_assert_null(m->initial_source);
+
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_main_context_unref(ctx);
+    wifi_free_with_log(m, &log, id);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -939,6 +1094,17 @@ main(int argc, char *argv[])
     g_test_add_func("/wifi/multi-interface-isolation",
                     test_wifi_multi_interface_isolation);
     g_test_add_func("/wifi/scan-diff", test_wifi_scan_diff);
+
+    g_test_add_func("/wifi/initial/emit-connected",
+                    test_wifi_initial_emit_connected);
+    g_test_add_func("/wifi/initial/emit-disconnected",
+                    test_wifi_initial_emit_disconnected);
+    g_test_add_func("/wifi/initial/guards", test_wifi_initial_guards);
+    g_test_add_func("/wifi/initial/field-marker",
+                    test_wifi_initial_field_marker);
+    g_test_add_func("/wifi/initial/transition-not-initial",
+                    test_wifi_transition_not_initial);
+    g_test_add_func("/wifi/initial/via-start", test_wifi_initial_via_start);
 
     g_test_add_func("/wifi/get-status", test_wifi_get_status);
     g_test_add_func("/wifi/unknown-handler", test_wifi_unknown_handler);

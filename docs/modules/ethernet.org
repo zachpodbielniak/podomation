@@ -47,7 +47,11 @@ specific interface even while monitoring all of them.
 :PROPERTIES:
 :CUSTOM_ID: on_connected
 :END:
-NetworkManager activated (or deactivated) the connection on a device.
+NetworkManager activated (or deactivated) the connection on a device. In
+addition to firing on the transition, these also fire *once per device at
+startup* reflecting the current state, so bindings settle correctly at boot
+without waiting for a change. The startup emit carries =initial="true"= (see
+[[#initial][Startup emit]]).
 
 *** =on_cable_plugged= / =on_cable_unplugged=
 :PROPERTIES:
@@ -93,9 +97,39 @@ portal was detected. These are global (not per-interface).
 | =state=     | =s=  | NM device state (=activated=/=disconnected=/...) |
 | =speed=     | =i=  | Link speed in Mb/s                       |
 | =ip4=       | =s=  | Primary IPv4 address, if any             |
+| =initial=   | =s=  | ="true"= on the once-at-startup =on_connected=/=on_disconnected= emit |
 
 =on_ip_change= adds =previous_ip=; =on_connectivity_change= carries
 =connectivity= + =previous=. Booleans are the strings ="true"=/="false"=.
+
+--------------
+
+** Startup emit
+:PROPERTIES:
+:CUSTOM_ID: initial
+:END:
+When the engine starts, each tracked device fires =on_connected= or
+=on_disconnected= once to reflect its *current* state --- not only on a later
+cable/activation transition. This lets state-driven bindings settle correctly at
+boot instead of staying wrong until the first change.
+
+The startup emit carries the same payload as a transition plus =initial="true"=
+(transitions carry =initial="false"=). To react only to real transitions and
+ignore the startup emit, filter it with a =where= guard:
+
+#+begin_src
+/* Runs on every real activation, but NOT on the startup emit. */
+eth->on_connected where event->initial != "true"
+    => notify->send("Ethernet up on {event->interface}");
+
+/* Runs on the startup emit AND on transitions: keep a mount in sync. */
+eth->on_connected    => system->run("systemctl --user start backup.timer");
+eth->on_disconnected => system->run("systemctl --user stop backup.timer");
+#+end_src
+
+The startup emit is deferred to a one-shot idle so it fires after every binding
+is wired and the main loop is running. Devices whose state could not be read are
+skipped.
 
 --------------
 

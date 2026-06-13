@@ -35,9 +35,9 @@ static const gchar *const supported_events[] = {
 
 /* Forward declarations */
 static GVariant *wifi_event_data(WifiDevice *dev, const gchar *previous_ssid,
-                                 gint threshold);
+                                 gint threshold, gboolean initial);
 static void wifi_emit_named(WifiDevice *dev, const gchar *base,
-                            const gchar *ssid);
+                            const gchar *ssid, gboolean initial);
 static void wifi_emit_signal_thresholds(WifiDevice *dev, gint old_sig,
                                         gint new_sig);
 static void wifi_apply_state(WifiDevice *dev, gboolean connected,
@@ -73,7 +73,8 @@ static void wifi_on_nm_signal(GDBusProxy *proxy, const gchar *sender,
 static GVariant *
 wifi_event_data(WifiDevice  *dev,
                 const gchar *previous_ssid,
-                gint         threshold)
+                gint         threshold,
+                gboolean     initial)
 {
     GVariantBuilder b;
 
@@ -106,6 +107,8 @@ wifi_event_data(WifiDevice  *dev,
     if (previous_ssid != NULL)
         g_variant_builder_add(&b, "{sv}", "previous_ssid",
                               g_variant_new_string(previous_ssid));
+    g_variant_builder_add(&b, "{sv}", "initial",
+                          g_variant_new_string(initial ? "true" : "false"));
     if (threshold >= 0)
         g_variant_builder_add(&b, "{sv}", "threshold",
                               g_variant_new_int32(threshold));
@@ -116,7 +119,8 @@ wifi_event_data(WifiDevice  *dev,
 static void
 wifi_emit_named(WifiDevice  *dev,
                 const gchar *base,
-                const gchar *ssid)
+                const gchar *ssid,
+                gboolean     initial)
 {
     gchar    *name;
     GVariant *d;
@@ -125,7 +129,7 @@ wifi_emit_named(WifiDevice  *dev,
         return;
 
     name = g_strdup_printf("%s(%s)", base, ssid);
-    d    = wifi_event_data(dev, NULL, -1);
+    d    = wifi_event_data(dev, NULL, -1, initial);
     g_signal_emit_by_name(dev->module, "event-fired", name, d);
     g_variant_unref(d);
     g_free(name);
@@ -144,7 +148,7 @@ wifi_emit_signal_thresholds(WifiDevice *dev,
     for (k = old_sig - 1; k >= new_sig; k--)
     {
         gchar    *name = g_strdup_printf("on_signal_below(%d)", k);
-        GVariant *d    = wifi_event_data(dev, NULL, k);
+        GVariant *d    = wifi_event_data(dev, NULL, k, FALSE);
 
         g_signal_emit_by_name(dev->module, "event-fired", name, d);
         g_variant_unref(d);
@@ -198,29 +202,29 @@ wifi_apply_state(WifiDevice  *dev,
 
     if (connected != old_connected || ssid_changed)
     {
-        GVariant *d = wifi_event_data(dev, old_ssid, -1);
+        GVariant *d = wifi_event_data(dev, old_ssid, -1, FALSE);
         g_signal_emit_by_name(self, "event-fired", "on_network_change", d);
         g_variant_unref(d);
     }
 
     if (connected && !old_connected)
     {
-        GVariant *d = wifi_event_data(dev, NULL, -1);
+        GVariant *d = wifi_event_data(dev, NULL, -1, FALSE);
         g_signal_emit_by_name(self, "event-fired", "on_connected", d);
         g_variant_unref(d);
-        wifi_emit_named(dev, "on_connected_to", dev->ssid);
+        wifi_emit_named(dev, "on_connected_to", dev->ssid, FALSE);
     }
     else if (!connected && old_connected)
     {
-        GVariant *d = wifi_event_data(dev, NULL, -1);
+        GVariant *d = wifi_event_data(dev, NULL, -1, FALSE);
         g_signal_emit_by_name(self, "event-fired", "on_disconnected", d);
         g_variant_unref(d);
-        wifi_emit_named(dev, "on_disconnected_from", old_ssid);
+        wifi_emit_named(dev, "on_disconnected_from", old_ssid, FALSE);
     }
     else if (connected && old_connected && ssid_changed)
     {
-        wifi_emit_named(dev, "on_disconnected_from", old_ssid);
-        wifi_emit_named(dev, "on_connected_to", dev->ssid);
+        wifi_emit_named(dev, "on_disconnected_from", old_ssid, FALSE);
+        wifi_emit_named(dev, "on_connected_to", dev->ssid, FALSE);
     }
 
     /*
@@ -264,7 +268,7 @@ wifi_apply_state(WifiDevice  *dev,
 
     if (connected && signal >= 0 && old_signal >= 0 && signal != old_signal)
     {
-        GVariant *d = wifi_event_data(dev, NULL, -1);
+        GVariant *d = wifi_event_data(dev, NULL, -1, FALSE);
         g_signal_emit_by_name(self, "event-fired", "on_signal_change", d);
         g_variant_unref(d);
 
@@ -706,6 +710,55 @@ wifi_scan_tick(gpointer user_data)
 }
 
 /* ------------------------------------------------------------------ */
+/* Initial-state emission                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One-shot idle, scheduled at start(), that emits each tracked device's
+ * current connection state as on_connected or on_disconnected (plus the
+ * parameterized on_connected_to(SSID) form when associated). The engine starts
+ * every event source and only then connects each one's "event-fired" signal,
+ * so emitting synchronously from start() would be lost; deferring to an idle
+ * guarantees all bindings are wired and the main loop is running before this
+ * fires.
+ *
+ * The payload carries initial="true" so a binding that only cares about real
+ * transitions can opt out with `where event->initial != "true"`.
+ */
+static gboolean
+wifi_emit_initial_cb(gpointer user_data)
+{
+    PodWifiModule *self = POD_WIFI_MODULE(user_data);
+    GHashTableIter it;
+    gpointer       v;
+
+    if (self->monitoring)
+    {
+        g_hash_table_iter_init(&it, self->devices);
+        while (g_hash_table_iter_next(&it, NULL, &v))
+        {
+            WifiDevice *dev = v;
+            GVariant   *d;
+
+            if (!dev->have_state)
+                continue;
+
+            d = wifi_event_data(dev, NULL, -1, TRUE);
+            g_signal_emit_by_name(self, "event-fired",
+                                  dev->connected ? "on_connected"
+                                                 : "on_disconnected", d);
+            g_variant_unref(d);
+
+            if (dev->connected)
+                wifi_emit_named(dev, "on_connected_to", dev->ssid, TRUE);
+        }
+    }
+
+    g_clear_pointer(&self->initial_source, g_source_unref);
+    return G_SOURCE_REMOVE;
+}
+
+/* ------------------------------------------------------------------ */
 /* PodEventSource interface                                           */
 /* ------------------------------------------------------------------ */
 
@@ -755,6 +808,21 @@ pod_wifi_module_start(PodEventSource  *source,
                         context != NULL ? context : g_main_context_default());
     }
 
+    /*
+     * Fire each device's current connection state once on startup
+     * (on_connected / on_disconnected), so bindings reflect the present state
+     * without waiting for a transition. Deferred to an idle: see
+     * wifi_emit_initial_cb.
+     */
+    if (self->initial_source == NULL)
+    {
+        self->initial_source = g_idle_source_new();
+        g_source_set_callback(self->initial_source, wifi_emit_initial_cb,
+                              self, NULL);
+        g_source_attach(self->initial_source,
+                        context != NULL ? context : g_main_context_default());
+    }
+
     g_message("Wifi: monitoring %u device(s) via NetworkManager",
               g_hash_table_size(self->devices));
     return TRUE;
@@ -771,6 +839,13 @@ pod_wifi_module_stop(PodEventSource *source)
         return;
 
     self->monitoring = FALSE;
+
+    if (self->initial_source != NULL)
+    {
+        g_source_destroy(self->initial_source);
+        g_source_unref(self->initial_source);
+        self->initial_source = NULL;
+    }
 
     if (self->scan_source != NULL)
     {
@@ -821,7 +896,8 @@ pod_wifi_module_get_event_data_fields(PodEventSource *source,
         { "signal",       "integer", "Signal strength 0-100" },
         { "frequency",    "integer", "Channel frequency (MHz)" },
         { "security",     "string",  "open|wep|wpa|wpa2|wpa3|enterprise|owe" },
-        { "connectivity", "string",  "none|portal|limited|full" }
+        { "connectivity", "string",  "none|portal|limited|full" },
+        { "initial",      "string",  "\"true\" on the once-at-startup on_connected/on_disconnected emit" }
     };
     static const PodEventDataFieldInfo change_fields[] = {
         { "interface",     "string", "WiFi interface" },

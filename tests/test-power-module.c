@@ -1131,6 +1131,175 @@ test_power_module_source_changed_event(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Initial-state emission (on_ac / on_battery at startup)             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_power_module_initial_emit_battery(void)
+{
+    EventLog log;
+    gulong   id;
+    PodPowerModule *m = power_new_with_log(&log, &id);
+
+    /* Simulate a captured baseline on battery, then run the startup idle. */
+    m->monitoring = TRUE;
+    m->have_state = TRUE;
+    m->on_battery = TRUE;
+
+    power_emit_initial_cb(m);
+
+    g_assert_cmpuint(log_count(&log, "on_battery"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_ac"), ==, 0);
+
+    power_free_with_log(m, &log, id);
+}
+
+static void
+test_power_module_initial_emit_ac(void)
+{
+    EventLog log;
+    gulong   id;
+    PodPowerModule *m = power_new_with_log(&log, &id);
+
+    m->monitoring = TRUE;
+    m->have_state = TRUE;
+    m->on_battery = FALSE;
+
+    power_emit_initial_cb(m);
+
+    g_assert_cmpuint(log_count(&log, "on_ac"), ==, 1);
+    g_assert_cmpuint(log_count(&log, "on_battery"), ==, 0);
+
+    power_free_with_log(m, &log, id);
+}
+
+static void
+test_power_module_initial_emit_guards(void)
+{
+    EventLog log;
+    gulong   id;
+    PodPowerModule *m = power_new_with_log(&log, &id);
+
+    /* No baseline captured -> nothing fires even though monitoring is on. */
+    m->monitoring = TRUE;
+    m->have_state = FALSE;
+    power_emit_initial_cb(m);
+    g_assert_cmpuint(log.names->len, ==, 0);
+
+    /* Not monitoring (e.g. stopped before the idle ran) -> nothing fires. */
+    m->monitoring = FALSE;
+    m->have_state = TRUE;
+    power_emit_initial_cb(m);
+    g_assert_cmpuint(log.names->len, ==, 0);
+
+    power_free_with_log(m, &log, id);
+}
+
+static void
+test_power_module_initial_field_marker(void)
+{
+    EventCapture cap = { "on_battery", NULL };
+    PodPowerModule *m = g_object_new(POD_TYPE_POWER_MODULE, NULL);
+    gulong id = g_signal_connect(m, "event-fired",
+                                 G_CALLBACK(on_event_capture), &cap);
+    const gchar *initial = NULL;
+
+    /* The startup emit carries initial="true". */
+    m->monitoring = TRUE;
+    m->have_state = TRUE;
+    m->on_battery = TRUE;
+    power_emit_initial_cb(m);
+
+    g_assert_nonnull(cap.data);
+    g_assert_true(g_variant_lookup(cap.data, "initial", "&s", &initial));
+    g_assert_cmpstr(initial, ==, "true");
+
+    g_variant_unref(cap.data);
+    g_signal_handler_disconnect(m, id);
+    g_object_unref(m);
+}
+
+static void
+test_power_module_transition_not_initial(void)
+{
+    EventCapture cap = { "on_battery", NULL };
+    PodPowerModule *m = g_object_new(POD_TYPE_POWER_MODULE, NULL);
+    gulong id = g_signal_connect(m, "event-fired",
+                                 G_CALLBACK(on_event_capture), &cap);
+    const gchar *initial = NULL;
+
+    /* A real AC->battery transition carries initial="false". */
+    power_apply_state(m, 50, FALSE, POWER_STATE_CHARGING, -1,
+                      FALSE, FALSE, FALSE, FALSE);   /* baseline */
+    power_apply_state(m, 50, TRUE, POWER_STATE_DISCHARGING, -1,
+                      FALSE, FALSE, FALSE, TRUE);     /* unplug */
+
+    g_assert_nonnull(cap.data);
+    g_assert_true(g_variant_lookup(cap.data, "initial", "&s", &initial));
+    g_assert_cmpstr(initial, ==, "false");
+
+    g_variant_unref(cap.data);
+    g_signal_handler_disconnect(m, id);
+    g_object_unref(m);
+}
+
+static void
+test_power_module_start_schedules_initial(void)
+{
+    EventLog log;
+    gulong   id;
+    PodPowerModule *m = power_new_with_log(&log, &id);
+    GMainContext *ctx = g_main_context_new();
+
+    /* start() always schedules the one-shot initial-state idle. */
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), ctx, NULL));
+    g_assert_nonnull(m->initial_source);
+
+    /* Drain the context so the idle dispatches. Whether on_ac or on_battery
+     * fires (and whether anything fires at all) depends on the host's power
+     * state, so only assert the invariant: at most one of the two, and the
+     * idle clears its own source handle after running. */
+    while (g_main_context_iteration(ctx, FALSE))
+        ;
+
+    g_assert_null(m->initial_source);
+    g_assert_cmpuint(log_count(&log, "on_ac") + log_count(&log, "on_battery"),
+                     <=, 1);
+    if (m->have_state)
+        g_assert_cmpuint(log_count(&log, "on_ac") +
+                         log_count(&log, "on_battery"), ==, 1);
+
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+
+    g_main_context_unref(ctx);
+    power_free_with_log(m, &log, id);
+}
+
+static void
+test_power_module_stop_cancels_initial(void)
+{
+    EventLog log;
+    gulong   id;
+    PodPowerModule *m = power_new_with_log(&log, &id);
+    GMainContext *ctx = g_main_context_new();
+
+    /* Stopping before the idle runs must cancel it: no startup event fires. */
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), ctx, NULL));
+    g_assert_nonnull(m->initial_source);
+
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_assert_null(m->initial_source);
+
+    while (g_main_context_iteration(ctx, FALSE))
+        ;
+    g_assert_cmpuint(log_count(&log, "on_ac"), ==, 0);
+    g_assert_cmpuint(log_count(&log, "on_battery"), ==, 0);
+
+    g_main_context_unref(ctx);
+    power_free_with_log(m, &log, id);
+}
+
+/* ------------------------------------------------------------------ */
 /* sysfs read (environment-tolerant)                                  */
 /* ------------------------------------------------------------------ */
 
@@ -1305,6 +1474,22 @@ main(int argc, char *argv[])
                     test_power_module_source_in_payload);
     g_test_add_func("/power-module/source-changed-event",
                     test_power_module_source_changed_event);
+
+    g_test_add_func("/power-module/initial/emit-battery",
+                    test_power_module_initial_emit_battery);
+    g_test_add_func("/power-module/initial/emit-ac",
+                    test_power_module_initial_emit_ac);
+    g_test_add_func("/power-module/initial/guards",
+                    test_power_module_initial_emit_guards);
+    g_test_add_func("/power-module/initial/field-marker",
+                    test_power_module_initial_field_marker);
+    g_test_add_func("/power-module/initial/transition-not-initial",
+                    test_power_module_transition_not_initial);
+    g_test_add_func("/power-module/initial/start-schedules",
+                    test_power_module_start_schedules_initial);
+    g_test_add_func("/power-module/initial/stop-cancels",
+                    test_power_module_stop_cancels_initial);
+
     g_test_add_func("/power-module/read-sysfs-sane",
                     test_power_module_read_sysfs_sane);
 

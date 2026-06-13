@@ -28,10 +28,18 @@ pods: |
     => log->write_warning("cable unplugged on {event->interface}");
 
   # --- Connection up / down ----------------------------------------------
+  # on_connected/on_disconnected also fire ONCE per device at startup,
+  # reflecting current state — so this logs the present status at boot, not
+  # only after a change. No DSL needed to "prime" the state.
   eth->on_connected
     => log->write_info("{event->interface} connected — IP {event->ip4}");
   eth->on_disconnected
     => log->write_warning("{event->interface} disconnected");
+
+  # The startup emit carries initial="true". Filter it out with a where-guard
+  # when you only want real transitions (e.g. a notification on plug-in).
+  eth->on_connected where event->initial != "true"
+    => log->write_info("ethernet just came up on {event->interface}");
 
   # --- IP and speed -------------------------------------------------------
   eth->on_ip_change
