@@ -1,0 +1,281 @@
+* cmacs --- Emacs/cmacs Editor Bridge (D-Bus)
+:PROPERTIES:
+:CUSTOM_ID: cmacs--editor-bridge-dbus
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =cmacs=
+
+Bridges a running [[https://example.invalid/cmacs][cmacs]] editor (an Emacs-derived editor that exposes a rich
+D-Bus API) to Podomation over the *session bus*. As a *source* it subscribes to
+every signal cmacs emits on =/org/cmacs/Editor= --- file/buffer/frame/project
+lifecycle, text changes, and a unified firehose --- and maps each to a Podomation
+event with named payload fields. As a *handler* it drives the editor: evaluate
+Elisp, show messages, insert/replace text, navigate, and manage buffers,
+clipboard, bookmarks, config, packages, projects and version control.
+
+cmacs registers the well-known name =org.cmacs.Editor= for the primary instance
+(and a per-PID =org.cmacs.Editor.PidN= for each). The module targets the primary
+instance by default; pass a specific name to the constructor to target another.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod c = cmacs->new();                              # the primary instance
+pod c = cmacs->new("org.cmacs.Editor.Pid12345");   # a specific instance
+#+end_example
+
+The optional constructor argument is the D-Bus well-known name of the target
+cmacs instance (default =org.cmacs.Editor=).
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+Each cmacs D-Bus signal maps to one Podomation event. The payload is an =a{sv}=
+whose keys are the signal's named arguments; integers are stored as =i= and
+booleans as the strings ="true"=/="false"=.
+
+| Event                          | Data fields                          | Description                  |
+|--------------------------------+--------------------------------------+------------------------------|
+| =on_file_opened=               | =path=                               | A file was opened            |
+| =on_file_saved=                | =path=                               | A file was saved             |
+| =on_file_closed=               | =path=                               | A file was closed            |
+| =on_buffer_created=            | =name=                               | A buffer was created         |
+| =on_buffer_killed=             | =name=                               | A buffer was killed          |
+| =on_buffer_switched=           | =name=, =previous=                   | The current buffer changed   |
+| =on_buffer_saved=              | =name=, =file=                       | A buffer was saved to a file |
+| =on_buffer_modified=           | =name=                               | A buffer became modified     |
+| =on_buffer_unmodified=         | =name=                               | A buffer became unmodified   |
+| =on_buffer_added=              | =name=                               | A buffer was added           |
+| =on_buffer_removed=            | =name=                               | A buffer was removed         |
+| =on_project_switched=          | =root=, =previous=                   | The active project changed   |
+| =on_window_selection_changed=  | =buffer=, =frame=                    | Window selection changed     |
+| =on_frame_opened=              | =frame=                              | A frame was opened           |
+| =on_frame_closed=              | =frame=                              | A frame was closed           |
+| =on_frame_focused=             | =frame=                              | A frame gained focus         |
+| =on_frame_unfocused=           | =frame=                              | A frame lost focus           |
+| =on_editor_startup=            | ---                                  | The editor started up        |
+| =on_editor_shutdown=           | ---                                  | The editor is shutting down  |
+| =on_text_changed=              | =name=, =beg=, =end=, =length=       | Buffer text changed          |
+| =on_browser_load_changed=      | =buffer=, =state=                    | Browser load state changed   |
+| =on_browser_uri_changed=       | =buffer=, =uri=                      | Browser URI changed          |
+| =on_browser_title_changed=     | =buffer=, =title=                    | Browser title changed        |
+| =on_browser_crashed=           | =buffer=                             | Browser page crashed         |
+| =on_ai_message=                | =room=, =sender=, =text=             | An AI chat message arrived   |
+| =on_patch_applied=             | =function=                           | A C patch was applied        |
+| =on_message_logged=            | =line=                               | A line was logged            |
+| =on_event=                     | =category=, =name=, =detail=, =event_type=, =timestamp_us=, + data | Firehose: any event |
+
+*** Firehose and unmatched signals
+:PROPERTIES:
+:CUSTOM_ID: firehose
+:END:
+=on_event= is the unified firehose (=Events.Event=): it fires for every editor
+event and carries =category=, =name=, =detail=, the derived =event_type=
+(="category/name"=), a =timestamp_us=, plus every key from the event's data dict
+flattened into the payload. Match it for broad rules:
+
+#+begin_src
+c->on_event where event->category == "buffer"
+  => log->write_info("{event->event_type}");
+#+end_src
+
+Any signal cmacs emits that is not in the table above (for example signals from
+build-gated subsystems) surfaces automatically as =on_<member>= in snake_case,
+carrying =arg0=, =arg1=, ... So a =Gsurf.LoadChanged= signal becomes
+=on_load_changed=.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+Every handler call invokes a cmacs D-Bus method. Arguments are passed positionally
+and a named =a{sv}= result is returned (the reply fields below). Buffer arguments
+are optional and default to the current buffer when empty.
+
+*** Core / Eval
+:PROPERTIES:
+:CUSTOM_ID: core
+:END:
+| Handler                          | Result | Description                       |
+|----------------------------------+--------+-----------------------------------|
+| =eval(code)=                     | =result= | Evaluate an Elisp expression    |
+| =find_file(path)=                | ---    | Open a file by path               |
+| =message(text)=                  | ---    | Show a minibuffer message         |
+| =gi_require(namespace, version)= | =ok=   | Load a GI namespace               |
+| =gi_call(namespace, function, args...)= | =result= | Call a GI function       |
+| =gi_list_functions(namespace)=   | =result= | List GI functions               |
+
+*** Text & Edit
+:PROPERTIES:
+:CUSTOM_ID: text-edit
+:END:
+| Handler                                      | Result | Description                  |
+|----------------------------------------------+--------+------------------------------|
+| =get_content(buffer)=                        | =result= | Get buffer content         |
+| =set_content(buffer, content)=               | =result= | Replace buffer content     |
+| =edit_exact(buffer, old, new, all)=          | =result= | Replace exact text         |
+| =edit_replace(buffer, pattern, replacement)= | =result= | Regexp replace             |
+| =edit_search(buffer, pattern)=               | =result= | Regexp search              |
+| =goto_line(buffer, line)=                    | =result= | Go to a line               |
+| =get_org_content(buffer, match, max_depth, body, props)= | =result= | Org tree as JSON |
+| =insert_org(buffer, content, options)=       | =result= | Insert an org block        |
+| =insert(text, buffer)=                       | =result= | Insert text at point       |
+| =append(text, buffer)=                       | =result= | Append text to a buffer    |
+| =delete(start, end, buffer)=                 | =result= | Delete a region            |
+| =get_line(line, buffer)=                     | =result= | Get a line by number       |
+
+The =options= argument of =insert_org= is a =k=v;k=v= string (e.g.
+="heading=Tasks;todo=TODO"=) parsed into the method's =a{ss}= dict.
+
+*** Input
+:PROPERTIES:
+:CUSTOM_ID: input
+:END:
+| Handler                  | Result | Description                 |
+|--------------------------+--------+-----------------------------|
+| =send_keys(keys)=        | =ok=   | Run a keyboard macro, e.g. ="C-x C-s"= |
+| =execute_command(command)= | =result= | Run an interactive command |
+
+*** Buffers & Navigation
+:PROPERTIES:
+:CUSTOM_ID: buffers-nav
+:END:
+| Handler                  | Result      | Description                |
+|--------------------------+-------------+----------------------------|
+| =list_buffers()=         | =result=    | All buffer names           |
+| =buffer_exists(buffer)=  | =exists=    | Does a buffer exist?       |
+| =current_buffer()=       | =result=    | Current buffer name        |
+| =buffer_filename(buffer)=| =result=    | Buffer's file path         |
+| =buffer_point(buffer)=   | =result=    | Buffer's point (integer)   |
+| =buffer_modified(buffer)=| =modified=  | Is the buffer modified?    |
+| =kill_buffer(buffer)=    | =ok=        | Kill a buffer              |
+| =save_current()=         | =ok=        | Save the current buffer    |
+| =create_buffer(name)=    | =ok=        | Create a buffer            |
+| =switch_buffer(name)=    | =ok=        | Switch to a buffer         |
+| =save_buffer(name)=      | =ok=        | Save a buffer to its file  |
+| =point()=                | =line=, =col= | Current line and column  |
+| =goto(line, col)=        | =result=    | Go to line and column      |
+
+*** Files, Search, Clipboard, Bookmarks
+:PROPERTIES:
+:CUSTOM_ID: files-search-clipboard
+:END:
+| Handler                          | Result | Description                |
+|----------------------------------+--------+----------------------------|
+| =file_open(path)=                | =result= | Open a file              |
+| =file_save(path)=                | =result= | Save a file (empty=current) |
+| =file_close(buffer)=             | =result= | Close a buffer           |
+| =recent_files(count)=            | =result= | Recent file paths        |
+| =search(pattern)=                | =result= | Find a pattern           |
+| =search_replace(pattern, replacement)= | =result= | Replace a pattern  |
+| =occur(pattern)=                 | =result= | List all matches         |
+| =copy(start, end)=               | =result= | Copy a region            |
+| =cut(start, end)=                | =result= | Cut a region             |
+| =paste()=                        | =result= | Paste from the kill ring |
+| =clipboard_list()=               | =result= | List kill-ring entries   |
+| =clipboard_put(text)=            | =result= | Add to the kill ring     |
+| =clipboard_get()=                | =result= | Get the clipboard text   |
+| =put_selection(selection, text)= | =result= | Set an X11 selection     |
+| =get_selection(selection)=       | =result= | Get an X11 selection     |
+| =bookmark_set(name)=             | =result= | Set a bookmark           |
+| =bookmark_list()=                | =result= | List bookmarks           |
+| =bookmark_jump(name)=            | =result= | Jump to a bookmark       |
+| =bookmark_delete(name)=          | =result= | Delete a bookmark        |
+
+*** Config, Packages, Project, VC, Debug, Instance, Log
+:PROPERTIES:
+:CUSTOM_ID: config-project-vc
+:END:
+| Handler                          | Result | Description                |
+|----------------------------------+--------+----------------------------|
+| =config_set(variable, value)=    | =result= | Set a variable           |
+| =config_get(variable)=           | =result= | Get a variable           |
+| =theme(name)=                    | =result= | Load a theme             |
+| =font(family, size)=             | =result= | Set the font             |
+| =mode(name)=                     | =result= | Enable a major mode      |
+| =package_install(name)=          | =result= | Install a package        |
+| =package_remove(name)=           | =result= | Remove a package         |
+| =package_list()=                 | =result= | List installed packages  |
+| =package_refresh()=              | =result= | Refresh package lists    |
+| =grep(pattern, directory)=       | =result= | Grep a directory         |
+| =project_find(filename, directory)= | =result= | Find a file in a dir  |
+| =project_root()=                 | =result= | Project root directory   |
+| =compile(command)=               | =result= | Run a compile command    |
+| =next_error()= / =prev_error()=  | =result= | Jump between errors      |
+| =list_files()=                   | =result= | List project files       |
+| =read_file(path)=                | =result= | Read a file              |
+| =write_file(path, content)=      | =ok=   | Write a file               |
+| =vc_status()=                    | =result= | VCS status               |
+| =vc_diff(file)=                  | =result= | Diff a file or tree      |
+| =vc_log(count, file)=            | =result= | Git log                  |
+| =vc_blame(file)=                 | =result= | Git blame                |
+| =backtrace()= / =memory_info()= / =list_hooks()= | =result= | Introspection |
+| =describe_mode()= / =describe_function(symbol)= / =describe_variable(symbol)= | =result= | Help |
+| =apropos(pattern)= / =completions(prefix)= | =result= | Discovery          |
+| =profiler_start()= / =profiler_stop()= / =profiler_report()= | =result= | CPU profiler |
+| =info()= / =features()=          | =result= | Instance identity        |
+| =recent_messages(count)=         | =result= | Tail of =*Messages*=     |
+
+*** Escape hatches
+:PROPERTIES:
+:CUSTOM_ID: escape-hatches
+:END:
+- =eval(code)= runs arbitrary Elisp --- the universal way to reach anything cmacs
+  can do.
+- =call(interface, method, signature, args)= invokes any cmacs D-Bus method by an
+  explicit signature, including build-gated subsystems (browser, compositor,
+  monitor, geo, 3D, AI). =interface= is a suffix (e.g. ="Edit"=) or a full name;
+  =args= is GVariant text matching =signature=:
+
+#+begin_src
+c->on_x => cmacs->call("Text", "Delete", "(xxs)", "(10, 20, '')");
+#+end_src
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+A running cmacs that owns =org.cmacs.Editor= (or the per-PID name you target) on
+the *session bus*. Some events and methods require the corresponding cmacs feature
+to be compiled in (e.g. browser =on_browser_*= events, the AI/geo/compositor
+methods reachable via =call=); when a method is unavailable the handler warns and
+returns false while the rest keep working.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod c = cmacs->new();
+
+# React to editor activity.
+c->on_file_opened => log->write_info("opened {event->path}");
+c->on_buffer_switched
+  => log->write_info("buffer {event->previous} -> {event->name}");
+c->on_text_changed where event->length > "100"
+  => log->write_warning("large edit in {event->name}");
+
+# Match everything via the firehose.
+c->on_event => log->write_info("cmacs {event->category}/{event->name}");
+
+# Drive the editor.
+c->on_file_opened => cmacs->message("podomation saw {event->path}");
+res name := c->on_buffer_created => cmacs->eval("(buffer-name)");
+c->on_editor_startup => cmacs->insert("# opened via podomation\n");
+c->on_file_saved => cmacs->edit_exact("", "TODO", "DONE", "true");
+#+end_example
+
+See =data/examples/cmacs.yaml= for a complete configuration.

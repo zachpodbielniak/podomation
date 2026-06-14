@@ -1,0 +1,69 @@
+# cmacs.yaml - Bridge a cmacs editor to Podomation over D-Bus
+#
+# The `cmacs` module is a combined source + handler. As a source it subscribes
+# to every D-Bus signal a cmacs editor emits on /org/cmacs/Editor (session bus)
+# and maps each to a Podomation event. As a handler it drives the editor: eval,
+# message, insert/edit text, navigate, manage buffers, and more.
+#
+# Requires a running cmacs that owns org.cmacs.Editor on the session bus.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+  - /usr/lib/podomation/modules
+
+pods: |
+  # Connect to the primary editor instance. Pass a per-PID well-known name
+  # (e.g. cmacs->new("org.cmacs.Editor.Pid12345")) to target a specific one.
+  pod c = cmacs->new();
+
+  # ---- React to editor activity (source) ----
+
+  # Log file lifecycle.
+  c->on_file_opened => log->write_info("opened {event->path}");
+  c->on_file_saved  => log->write_info("saved {event->path}");
+
+  # Buffer switches carry both the new and previous buffer name.
+  c->on_buffer_switched
+    => log->write_info("buffer {event->previous} -> {event->name}");
+
+  # Text edits carry the changed region (integers compare in where-guards).
+  c->on_text_changed where event->length > "100"
+    => log->write_warning("large edit in {event->name} ({event->length} chars)");
+
+  # The firehose carries every editor event; match it for broad rules and read
+  # event->category / event->name / event->detail.
+  c->on_event => log->write_info("cmacs {event->category}/{event->name}");
+
+  # Unmatched/optional signals surface as on_<member>, e.g. a browser buffer:
+  c->on_browser_title_changed
+    => log->write_info("page: {event->title}");
+
+  # ---- Drive the editor (handler) ----
+
+  # Greet in the minibuffer whenever a file opens.
+  c->on_file_opened => cmacs->message("podomation saw {event->path}");
+
+  # Capture a handler result and reuse it.
+  res name := c->on_buffer_created => cmacs->eval("(buffer-name)");
+  c->on_buffer_created => log->write_info("created buffer: {name->result}");
+
+  # Insert text at point (text first; buffer is optional, empty = current).
+  c->on_editor_startup => cmacs->insert("# opened via podomation\n");
+
+  # Exact text replacement: buffer, old, new, replace-all.
+  c->on_file_saved => cmacs->edit_exact("", "TODO", "DONE", "true");
+
+  # Escape hatch: call any cmacs D-Bus method by signature (here a low-level
+  # Text.Delete of a region in the current buffer).
+  # c->on_x => cmacs->call("Text", "Delete", "(xxs)", "(10, 20, '')");
+
+modules:
+  cmacs:
+    enabled: true
+  log:
+    enabled: true

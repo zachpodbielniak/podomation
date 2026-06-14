@@ -68,6 +68,7 @@ pod_event_kind_get_type(void)
             { POD_EVENT_KIND_OCTOPRINT, "POD_EVENT_KIND_OCTOPRINT", "octoprint" },
             { POD_EVENT_KIND_TELEGRAM, "POD_EVENT_KIND_TELEGRAM", "telegram" },
             { POD_EVENT_KIND_CONTEXT, "POD_EVENT_KIND_CONTEXT", "context" },
+            { POD_EVENT_KIND_CMACS, "POD_EVENT_KIND_CMACS", "cmacs" },
             { 0, NULL, NULL }
         };
 
