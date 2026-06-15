@@ -362,6 +362,234 @@ test_extract_pipe_stage_arrow_in_string(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Result-variable resolution ({result-> / {name->)                    */
+/*                                                                     */
+/* Regression guard: while the user types "{r->" the line has an       */
+/* unterminated string, so the parser fails and doc->program is NULL.  */
+/* resolve_result_handler must still resolve the producing handler via */
+/* a raw-text scan, otherwise completion falls through to handler-arg  */
+/* kwargs (e.g. log->write_info's "message"). See resolve_result_*.    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_resolve_result_text_basic(void)
+{
+	gchar *mod_name     = NULL;
+	gchar *handler_name = NULL;
+
+	resolve_result_handler_from_text(
+		"pod c = cmacs->new();\n"
+		"res r := c->on_buffer_created => cmacs->insert(\"hi\");\n"
+		"c->on_x => log->write_info(\"{r->",
+		"r", &mod_name, &handler_name);
+
+	g_assert_cmpstr(mod_name, ==, "cmacs");
+	g_assert_cmpstr(handler_name, ==, "insert");
+
+	g_free(mod_name);
+	g_free(handler_name);
+}
+
+static void
+test_resolve_result_text_persist_where(void)
+{
+	gchar *mod_name     = NULL;
+	gchar *handler_name = NULL;
+
+	/* "persist" modifier plus a where-guard containing "==" must not
+	 * confuse the scan for the "=>" bind arrow. */
+	resolve_result_handler_from_text(
+		"res persist r := c->on_x where event->name == \"z\" "
+		"=> power->get_status();\n",
+		"r", &mod_name, &handler_name);
+
+	g_assert_cmpstr(mod_name, ==, "power");
+	g_assert_cmpstr(handler_name, ==, "get_status");
+
+	g_free(mod_name);
+	g_free(handler_name);
+}
+
+static void
+test_resolve_result_text_pipe(void)
+{
+	gchar *mod_name     = NULL;
+	gchar *handler_name = NULL;
+
+	/* The result captures the primary handler (first stage after =>). */
+	resolve_result_handler_from_text(
+		"res r := s->ev => alpha->one(\"x\") | beta->two(\"y\");\n",
+		"r", &mod_name, &handler_name);
+
+	g_assert_cmpstr(mod_name, ==, "alpha");
+	g_assert_cmpstr(handler_name, ==, "one");
+
+	g_free(mod_name);
+	g_free(handler_name);
+}
+
+static void
+test_resolve_result_text_arrow_in_string(void)
+{
+	gchar *mod_name     = NULL;
+	gchar *handler_name = NULL;
+
+	/* A "=>" inside a quoted argument before the real bind arrow must be
+	 * skipped, so the real handler (mod->fn) is found. */
+	resolve_result_handler_from_text(
+		"res r := s->ev => mod->fn(\"a => b\");\n",
+		"r", &mod_name, &handler_name);
+
+	g_assert_cmpstr(mod_name, ==, "mod");
+	g_assert_cmpstr(handler_name, ==, "fn");
+
+	g_free(mod_name);
+	g_free(handler_name);
+}
+
+static void
+test_resolve_result_text_not_found(void)
+{
+	gchar *mod_name     = NULL;
+	gchar *handler_name = NULL;
+
+	/* No "res other :=" binding -> leaves the out params untouched. */
+	resolve_result_handler_from_text(
+		"res r := s->ev => mod->fn(\"x\");\n",
+		"other", &mod_name, &handler_name);
+
+	g_assert_null(mod_name);
+	g_assert_null(handler_name);
+}
+
+static void
+test_resolve_result_text_substring_guard(void)
+{
+	gchar *mod_name     = NULL;
+	gchar *handler_name = NULL;
+
+	/* "result_name" is matched as a whole identifier: looking up "r" must
+	 * not match the "rr" binding. */
+	resolve_result_handler_from_text(
+		"res rr := s->ev => wrong->w(\"x\");\n",
+		"r", &mod_name, &handler_name);
+
+	g_assert_null(mod_name);
+	g_assert_null(handler_name);
+}
+
+/* The exact regression: a doc whose parse FAILED (program == NULL) must
+ * still resolve via resolve_result_handler()'s text fallback. */
+static void
+test_resolve_result_handler_ast_null_fallback(void)
+{
+	PodLspDocument doc;
+	gchar         *mod_name     = NULL;
+	gchar         *handler_name = NULL;
+
+	memset(&doc, 0, sizeof doc);
+	doc.text =
+		(gchar *)"pod c = cmacs->new();\n"
+		"res r := c->on_buffer_created => cmacs->insert(\"hi\");\n"
+		"c->on_x => log->write_info(\"{r->";
+	doc.program = NULL;   /* parser failed on the unterminated string */
+
+	resolve_result_handler(&doc, NULL, "r", &mod_name, &handler_name);
+
+	g_assert_cmpstr(mod_name, ==, "cmacs");
+	g_assert_cmpstr(handler_name, ==, "insert");
+
+	g_free(mod_name);
+	g_free(handler_name);
+}
+
+/* The AST path still wins when the document parses cleanly. */
+static void
+test_resolve_result_handler_prefers_ast(void)
+{
+	PodLspDocument doc;
+	PodDslParser  *parser;
+	gchar         *mod_name     = NULL;
+	gchar         *handler_name = NULL;
+
+	memset(&doc, 0, sizeof doc);
+	doc.text =
+		(gchar *)"pod s = timer->new(1000);\n"
+		"res r := s->on_tick => log->write_info(\"hi\");\n";
+
+	parser      = pod_dsl_parser_new();
+	doc.program = pod_dsl_parser_parse(parser, doc.text, NULL);
+	g_object_unref(parser);
+	g_assert_nonnull(doc.program);
+
+	resolve_result_handler(&doc, NULL, "r", &mod_name, &handler_name);
+
+	g_assert_cmpstr(mod_name, ==, "log");
+	g_assert_cmpstr(handler_name, ==, "write_info");
+
+	g_free(mod_name);
+	g_free(handler_name);
+	pod_dsl_program_free(doc.program);
+}
+
+/*
+ * End-to-end: pod_lsp_complete() for "{r->" in a mid-edit document must
+ * offer the producing handler's return fields, NOT the enclosing handler's
+ * arg kwargs (the old "message" bug). Needs the built modules; skips if the
+ * cmacs module is unavailable.
+ */
+static void
+test_complete_result_field_end_to_end(void)
+{
+	const gchar      *dirs[] = { "build/debug/modules",
+	                             "build/release/modules", NULL };
+	PodModuleManager *mgr;
+	PodLspDocument    doc;
+	JsonArray        *arr;
+	const gchar      *cursor_line = "c->on_x => log->write_info(\"{r->";
+	gboolean          has_result  = FALSE;
+	gboolean          has_message = FALSE;
+	guint             i;
+
+	mgr = pod_module_manager_new();
+	for (i = 0; dirs[i] != NULL; i++)
+		if (g_file_test(dirs[i], G_FILE_TEST_IS_DIR))
+			pod_module_manager_load_from_directory(mgr, dirs[i]);
+
+	if (pod_module_manager_get_module(mgr, "cmacs") == NULL) {
+		g_test_skip("cmacs module not built; skipping e2e completion");
+		g_object_unref(mgr);
+		return;
+	}
+
+	memset(&doc, 0, sizeof doc);
+	doc.text =
+		(gchar *)"pod c = cmacs->new();\n"
+		"res r := c->on_buffer_created => cmacs->insert(\"hi\");\n"
+		"c->on_x => log->write_info(\"{r->";
+	doc.program = NULL;   /* mid-edit: parser fails */
+
+	arr = pod_lsp_complete(&doc, 2, (guint)strlen(cursor_line), mgr);
+	g_assert_nonnull(arr);
+
+	for (i = 0; i < json_array_get_length(arr); i++) {
+		JsonObject  *o = json_array_get_object_element(arr, i);
+		const gchar *label = json_object_get_string_member(o, "label");
+
+		if (g_strcmp0(label, "result") == 0)
+			has_result = TRUE;
+		if (g_strcmp0(label, "message") == 0)
+			has_message = TRUE;
+	}
+
+	g_assert_true(has_result);
+	g_assert_false(has_message);   /* the old fall-through bug */
+
+	json_array_unref(arr);
+	g_object_unref(mgr);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -398,6 +626,25 @@ main(int argc, char *argv[])
 	                test_detect_interp_match_array_index);
 	g_test_add_func("/lsp/interpolation/extract-pipe-stage-arrow-in-string",
 	                test_extract_pipe_stage_arrow_in_string);
+
+	g_test_add_func("/lsp/interpolation/resolve-result-text-basic",
+	                test_resolve_result_text_basic);
+	g_test_add_func("/lsp/interpolation/resolve-result-text-persist-where",
+	                test_resolve_result_text_persist_where);
+	g_test_add_func("/lsp/interpolation/resolve-result-text-pipe",
+	                test_resolve_result_text_pipe);
+	g_test_add_func("/lsp/interpolation/resolve-result-text-arrow-in-string",
+	                test_resolve_result_text_arrow_in_string);
+	g_test_add_func("/lsp/interpolation/resolve-result-text-not-found",
+	                test_resolve_result_text_not_found);
+	g_test_add_func("/lsp/interpolation/resolve-result-text-substring-guard",
+	                test_resolve_result_text_substring_guard);
+	g_test_add_func("/lsp/interpolation/resolve-result-ast-null-fallback",
+	                test_resolve_result_handler_ast_null_fallback);
+	g_test_add_func("/lsp/interpolation/resolve-result-prefers-ast",
+	                test_resolve_result_handler_prefers_ast);
+	g_test_add_func("/lsp/interpolation/complete-result-field-e2e",
+	                test_complete_result_field_end_to_end);
 
 	return g_test_run();
 }

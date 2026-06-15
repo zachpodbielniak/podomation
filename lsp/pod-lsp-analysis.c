@@ -2075,7 +2075,150 @@ extract_previous_pipe_stage(const gchar *line_prefix,
 }
 
 /*
- * Look up a result variable's handler and module from the AST.
+ * Advance *pp past the first "=>" before the end of the statement (';') or the
+ * text, skipping over string literals so a "=>" inside a quoted where-guard or
+ * argument is not mistaken for the bind arrow. Returns TRUE on success.
+ */
+static gboolean
+scan_to_bind_arrow(const gchar **pp)
+{
+    const gchar *s     = *pp;
+    gchar        quote = 0;
+
+    for (; *s != '\0'; s++) {
+        if (quote != 0) {
+            if (*s == '\\' && s[1] != '\0') {
+                s++;
+                continue;
+            }
+            if (*s == quote)
+                quote = 0;
+            continue;
+        }
+        if (*s == '"' || *s == '\'') {
+            quote = *s;
+            continue;
+        }
+        if (*s == ';')
+            return FALSE;                 /* end of statement, no arrow */
+        if (*s == '=' && s[1] == '>') {
+            *pp = s + 2;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/*
+ * Parse a "<module> -> <handler>" reference at @s (leading whitespace allowed).
+ * On success sets *out_module and *out_handler (newly allocated). Leaves them
+ * untouched if @s is not such a reference (e.g. an inline parallel/retry block).
+ */
+static void
+parse_module_handler_ref(const gchar  *s,
+                         gchar       **out_module,
+                         gchar       **out_handler)
+{
+    const gchar *ms;
+    const gchar *me;
+    const gchar *hs;
+    const gchar *he;
+
+    while (g_ascii_isspace(*s))
+        s++;
+
+    ms = s;
+    while (g_ascii_isalnum(*s) || *s == '_')
+        s++;
+    me = s;
+    if (me == ms)
+        return;
+
+    while (g_ascii_isspace(*s))
+        s++;
+    if (!(s[0] == '-' && s[1] == '>'))
+        return;
+    s += 2;
+    while (g_ascii_isspace(*s))
+        s++;
+
+    hs = s;
+    while (g_ascii_isalnum(*s) || *s == '_')
+        s++;
+    he = s;
+    if (he == hs)
+        return;
+
+    *out_module  = g_strndup(ms, (gsize)(me - ms));
+    *out_handler = g_strndup(hs, (gsize)(he - hs));
+}
+
+/*
+ * Scan raw source text for "res [persist] <result_name> := ... => <module>->
+ * <handler>" and extract the producing handler's module and function. Works
+ * even when the parser fails (e.g. user mid-edit). Mirrors
+ * resolve_pod_module_from_text(); used as the fallback in
+ * resolve_result_handler().
+ */
+static void
+resolve_result_handler_from_text(const gchar  *text,
+                                 const gchar  *result_name,
+                                 gchar       **out_module,
+                                 gchar       **out_handler)
+{
+    const gchar *p;
+    gsize        name_len;
+
+    if (text == NULL || result_name == NULL || *result_name == '\0')
+        return;
+
+    name_len = strlen(result_name);
+
+    for (p = text; (p = strstr(p, "res")) != NULL; p += 3) {
+        const gchar *q;
+        gboolean     boundary_ok;
+
+        /* "res" must be a standalone keyword. */
+        boundary_ok = (p == text) || g_ascii_isspace(p[-1]) ||
+                      p[-1] == ';' || p[-1] == '{' || p[-1] == '}';
+        q = p + 3;
+        if (!boundary_ok || !g_ascii_isspace(*q))
+            continue;
+
+        while (g_ascii_isspace(*q))
+            q++;
+
+        /* Optional "persist " modifier. */
+        if (strncmp(q, "persist", 7) == 0 && g_ascii_isspace(q[7])) {
+            q += 7;
+            while (g_ascii_isspace(*q))
+                q++;
+        }
+
+        /* The result variable name as a whole identifier. */
+        if (strncmp(q, result_name, name_len) != 0 ||
+            g_ascii_isalnum(q[name_len]) || q[name_len] == '_')
+            continue;
+
+        q += name_len;
+        while (g_ascii_isspace(*q))
+            q++;
+        if (!(q[0] == ':' && q[1] == '='))
+            continue;
+
+        q += 2;
+        if (scan_to_bind_arrow(&q)) {
+            parse_module_handler_ref(q, out_module, out_handler);
+            if (*out_handler != NULL)
+                return;
+            g_clear_pointer(out_module, g_free);
+        }
+    }
+}
+
+/*
+ * Look up a result variable's handler and module: the parsed AST when
+ * available, otherwise a raw-text scan (the parser usually fails mid-edit).
  * Sets *out_module and *out_handler (newly allocated or NULL).
  */
 static void
@@ -2087,25 +2230,39 @@ resolve_result_handler(PodLspDocument *doc,
 {
     guint i;
 
+    (void)mgr;
+
     *out_module  = NULL;
     *out_handler = NULL;
 
-    if (doc == NULL || doc->program == NULL ||
-        doc->program->bindings == NULL || result_name == NULL)
+    if (doc == NULL || result_name == NULL)
         return;
 
-    for (i = 0; i < doc->program->bindings->len; i++) {
-        PodDslBinding *b;
+    /* Prefer the parsed AST when it is available. */
+    if (doc->program != NULL && doc->program->bindings != NULL) {
+        for (i = 0; i < doc->program->bindings->len; i++) {
+            PodDslBinding *b;
 
-        b = g_ptr_array_index(doc->program->bindings, i);
-        if (g_strcmp0(b->result_name, result_name) == 0) {
-            if (b->module_name != NULL)
-                *out_module = g_strdup(b->module_name);
-            if (b->handler_name != NULL)
-                *out_handler = g_strdup(b->handler_name);
-            return;
+            b = g_ptr_array_index(doc->program->bindings, i);
+            if (g_strcmp0(b->result_name, result_name) == 0) {
+                if (b->module_name != NULL)
+                    *out_module = g_strdup(b->module_name);
+                if (b->handler_name != NULL)
+                    *out_handler = g_strdup(b->handler_name);
+                return;
+            }
         }
     }
+
+    /*
+     * Fall back to scanning the raw text. The parser almost always fails while
+     * the user is mid-edit (the line being completed has an unterminated string
+     * literal, e.g. "{r->"), leaving doc->program NULL. Without this fallback
+     * the result-variable fields would never resolve during editing — exactly
+     * when completion is requested. Mirrors resolve_pod_module_from_text().
+     */
+    resolve_result_handler_from_text(doc->text, result_name,
+                                     out_module, out_handler);
 }
 
 /*
