@@ -74,7 +74,7 @@ else
     OBJDIR := $(OBJDIR_RELEASE)
     OUTDIR := $(BINDIR_RELEASE)
     BUILD_TYPE := release
-    CFLAGS_OPT = -O2 -DNDEBUG
+    CFLAGS_OPT = -Og -g -DNDEBUG
 endif
 
 # Sanitizer flags
