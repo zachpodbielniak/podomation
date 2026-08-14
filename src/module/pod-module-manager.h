@@ -82,12 +82,18 @@ void              pod_module_manager_load_from_paths     (PodModuleManager   *se
 /**
  * pod_module_manager_register:
  * @self: a #PodModuleManager
- * @module: a #PodModule to register
+ * @module: (transfer full): a #PodModule to register
  *
  * Registers an already-instantiated module with the manager. The
  * module is inspected for interface implementations (#PodEventSource,
  * #PodEventHandler, #PodLifecycleHook) and added to the appropriate
  * internal lists.
+ *
+ * On success the manager takes ownership of @module's reference. On
+ * failure the reference stays with the caller, who must release it.
+ * Passing a module held in a `g_autoptr()` is therefore a
+ * use-after-free: the manager and the autoptr would both own the one
+ * reference.
  *
  * Returns: %TRUE if the module was registered successfully, %FALSE
  *   if a module with the same name is already registered
