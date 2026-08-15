@@ -1,0 +1,64 @@
+# ssh-multi-host.yaml - Managing several remote hosts from one engine
+#
+# Each ssh pod is an independent connection target. The module-level `ssh:`
+# block below supplies shared defaults (user, key, host-key policy) and each
+# pod names only the host it talks to.
+#
+# Bind through the POD name -- backup->run_command(...) -- not the module
+# name. `ssh->run_command(...)` resolves to whichever ssh pod was declared
+# first, which is ambiguous once you have more than one.
+
+engine:
+  log_level: info
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # One pod per host. Only the host differs; user and key come from the
+  # ssh: config block below.
+  pod pub    = ssh->new("pub-apps");
+  pod backup = ssh->new("nas-backup");
+
+  # Overrides where a host needs them: its own account and a non-default port.
+  pod hel = ssh->new(host: "nas-helsinki", user: "root", port: 2222);
+
+  # Nightly maintenance, fanned out across all three hosts.
+  pod nightly = cron->new("0 3 * * *");
+
+  res pub_disk := nightly->on_schedule => pub->run_command("df -h /");
+  nightly->on_schedule
+      => log->write_info("pub-apps disk: {pub_disk->stdout}");
+
+  res snap := nightly->on_schedule
+      => backup->run_command("zfs snapshot tank@nightly-$(date +%Y%m%d)");
+  nightly->on_schedule where snap->exit_code != "0"
+      => log->write_error("nas-backup snapshot failed: {snap->stderr}");
+
+  res scrub := nightly->on_schedule => hel->run_command("zpool status -x");
+  nightly->on_schedule where scrub->stdout !~ "all pools are healthy"
+      => log->write_warning("nas-helsinki: {scrub->stdout}");
+
+  # Deploy to one specific host without touching the others.
+  pod deploys = timer->new(300000);
+  res deploy := deploys->on_tick
+      => pub->run_script("cd /opt/app && git pull && systemctl restart app");
+  deploys->on_tick
+      => log->write_info("deploy on {deploy->host} exit={deploy->exit_code}");
+
+modules:
+  ssh:
+    enabled: true
+    # Defaults inherited by every ssh pod that does not override them.
+    user: "deploy"
+    port: 22
+    private_key_file: "~/.ssh/id_ed25519"
+    strict_host_checking: true
+    use_agent: true
+
+  cron:
+    enabled: true
+  timer:
+    enabled: true
+  log:
+    enabled: true

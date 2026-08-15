@@ -1,0 +1,232 @@
+* ssh --- Remote Commands and SFTP
+:PROPERTIES:
+:CUSTOM_ID: ssh--remote-commands-and-sftp
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =ssh=
+
+Runs commands on remote hosts, transfers files over SFTP, restarts remote
+systemd services, and streams the output of a long-running remote command as
+events. Built on libssh2; no =ssh= or =sftp= binary is required.
+
+*One pod per host.* Each pod is an independent connection target, so a single
+engine can drive as many machines as you declare pods for.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod backup = ssh->new("nas-backup");
+pod hel    = ssh->new("nas-helsinki", "root", 2222);
+pod pub    = ssh->new(host: "pub-apps", user: "deploy");
+#+end_example
+
+| Argument           | Position | Required | Default                    |
+|--------------------+----------+----------+----------------------------|
+| =host=             |        0 | yes      | ---                        |
+| =user=             |        1 | no       | =ssh.user=                 |
+| =port=             |        2 | no       | =ssh.port= (22)            |
+| =private_key_file= |        3 | no       | =ssh.private_key_file=     |
+
+Constructor arguments override the module-level =ssh:= config, which supplies
+the defaults. Declare shared credentials once in YAML and give each pod only
+the host it talks to.
+
+Constructor arguments are interpolated, so =ssh->new("${NAS_HOST}")= works.
+
+--------------
+
+** Addressing the right host
+:PROPERTIES:
+:CUSTOM_ID: addressing-the-right-host
+:END:
+Bind through the *pod* name, not the module name:
+
+#+begin_example
+pod backup = ssh->new("nas-backup");
+pod hel    = ssh->new("nas-helsinki");
+pod nightly = cron->new("0 3 * * *");
+
+nightly->on_schedule => backup->run_command("zpool status");   # nas-backup
+nightly->on_schedule => hel->run_command("zpool status");      # nas-helsinki
+#+end_example
+
+Handler resolution tries the pod name first, then any pod whose *module* is
+named =ssh=, then the shared module template. So =ssh->run_command(...)=
+resolves to whichever ssh pod was declared first --- unambiguous with one
+host, silently wrong with several. Always use the pod name.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+Source events require =watch_command= to be configured; without it the pod is
+handler-only.
+
+| Event               | Fires when                                |
+|---------------------+-------------------------------------------|
+| =on_line=           | one line of stdout (=line_mode: true=)    |
+| =on_data=           | a raw stdout chunk (=line_mode: false=)   |
+| =on_command_exit=   | the watch command exited                  |
+| =on_connected=      | the SSH session was established           |
+| =on_disconnected=   | the session dropped                       |
+| =on_error=          | a connection or auth error occurred       |
+
+*Event data:* =a{sv}=. Every event carries =host=, so a binding shared by
+several pods can still tell them apart.
+
+Note that =on_error= is a reserved DSL keyword and cannot be written as a bare
+event name. Match it with a pattern: =watcher->/on_error/ => ...=.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action            | Params                                            |
+|-------------------+---------------------------------------------------|
+| =run_command=     | =command= (req)                                   |
+| =run_script=      | =script= (req), =interpreter= (default =bash=)    |
+| =upload_file=     | =local_path= (req), =remote_path= (req)           |
+| =download_file=   | =remote_path= (req), =local_path= (req)           |
+| =read_file=       | =remote_path= (req)                               |
+| =write_file=      | =remote_path= (req), =content= (req), =mode=      |
+| =restart_service= | =service= (req)                                   |
+
+Positional and keyword forms both work, in the order listed above:
+
+#+begin_example
+backup->run_command("zpool status");
+backup->write_file("/etc/app.conf", "key = value", 600);
+backup->write_file(remote_path: "/etc/app.conf", content: "key = value");
+#+end_example
+
+Every result includes =host= alongside the action's own fields, so a shared
+log line can report which machine answered:
+
+#+begin_example
+res r := nightly->on_schedule => backup->run_command("df -h /");
+nightly->on_schedule
+    => log->write_info("{r->host}: exit={r->exit_code} {r->stdout}");
+#+end_example
+
+=run_command= and =run_script= return =stdout=, =stderr=, =exit_code=, =host=.
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  ssh:
+    enabled: true
+    # Defaults for every ssh pod. Per-pod constructor args override these.
+    user: "deploy"
+    port: 22
+    private_key_file: "~/.ssh/id_ed25519"
+    strict_host_checking: true
+    use_agent: true
+
+    # Source-only: the command to stream as events.
+    watch_command: "tail -f /var/log/app.log"
+    line_mode: true
+    auto_reconnect: true
+    reconnect_interval_s: 10
+#+end_src
+
+Setting =host:= here gives every pod a default host. It is only useful when a
+deployment truly has one host; prefer naming the host per pod.
+
+Authentication order is SSH agent, then private key, then password. With
+=strict_host_checking: true= (the default, and recommended) each host must
+already be in =known_hosts= --- add them with =ssh-keyscan= first.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+libssh2 (=libssh2-devel= on Fedora). No external =ssh= or =sftp= binary is
+used.
+
+--------------
+
+** Notes
+:PROPERTIES:
+:CUSTOM_ID: notes
+:END:
+- No connection pooling: each handler call opens and closes its own session.
+  A pod polling a remote host every few seconds will reconnect every time.
+- The source (=watch_command=) keeps one persistent background connection,
+  separate from handler calls.
+- =run_script= uploads the script to =/tmp/pod-ssh-<pid>.sh=, runs it, then
+  removes it. Script content must be UTF-8 text.
+- For large transfers prefer =upload_file= / =download_file=; they stream,
+  whereas =read_file= / =write_file= hold the whole file in memory.
+- A handler failure aborts the remaining bindings on that same event. When
+  fanning out across hosts that may be unreachable, give each host its own
+  event (or wrap the call in =try { } on_error { };=) so one dead machine
+  does not stop the rest.
+
+--------------
+
+** Examples
+:PROPERTIES:
+:CUSTOM_ID: examples
+:END:
+
+*** Nightly maintenance across three hosts
+#+begin_example
+pod pub    = ssh->new("pub-apps");
+pod backup = ssh->new("nas-backup");
+pod hel    = ssh->new(host: "nas-helsinki", user: "root", port: 2222);
+
+pod nightly = cron->new("0 3 * * *");
+
+nightly->on_schedule => pub->run_command("df -h /");
+nightly->on_schedule => backup->run_command("zfs snapshot tank@nightly");
+nightly->on_schedule => hel->run_command("zpool scrub tank");
+#+end_example
+
+*** Guard on the remote exit code
+#+begin_example
+pod backup  = ssh->new("nas-backup");
+pod nightly = cron->new("0 3 * * *");
+
+res snap := nightly->on_schedule
+    => backup->run_command("zfs snapshot tank@nightly");
+
+nightly->on_schedule where snap->exit_code != "0"
+    => log->write_error("snapshot failed on {snap->host}: {snap->stderr}");
+#+end_example
+
+*** Stream a remote log and alert on errors
+#+begin_example
+pod app_log = ssh->new("app-server");
+
+app_log->on_line where app_log->line =~ "ERROR"
+    => log->write_error("{app_log->host}: {app_log->line}");
+#+end_example
+
+*** Deploy to one host, leaving the others alone
+#+begin_example
+pod pub  = ssh->new("pub-apps");
+pod repo = github->new();
+
+res deploy := repo->on_push
+    => pub->run_script("cd /opt/app && git pull && systemctl restart app");
+
+repo->on_push
+    => log->write_info("deployed to {deploy->host}: exit={deploy->exit_code}");
+#+end_example
+
+See =data/examples/ssh-multi-host.yaml= for a complete configuration.

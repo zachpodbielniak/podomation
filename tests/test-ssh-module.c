@@ -1191,6 +1191,289 @@ test_ssh_module_property_roundtrip_reconnect_interval(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Multi-host support                                                  */
+/*                                                                     */
+/* The module used to inherit a single host from the module-level      */
+/* `ssh:` config for every pod: create_instance was not overridden, so */
+/* the base class default discarded the constructor arguments and      */
+/* ssh->new("some-host") silently pointed at the configured host       */
+/* instead. An engine could therefore address exactly one machine no   */
+/* matter how many ssh pods were declared.                             */
+/* ------------------------------------------------------------------ */
+
+/* Build the positional argument array the engine hands to create_instance. */
+static GPtrArray *
+ssh_test_ctor_args(const gchar *host,
+                   const gchar *user,
+                   const gchar *port,
+                   const gchar *key_file)
+{
+	GPtrArray *args = g_ptr_array_new_with_free_func(g_free);
+
+	g_ptr_array_add(args, g_strdup(host     != NULL ? host     : ""));
+	g_ptr_array_add(args, g_strdup(user     != NULL ? user     : ""));
+	g_ptr_array_add(args, g_strdup(port     != NULL ? port     : ""));
+	g_ptr_array_add(args, g_strdup(key_file != NULL ? key_file : ""));
+
+	return args;
+}
+
+static void
+test_ssh_module_ctor_sets_host(void)
+{
+	PodSshModule *template_mod;
+	PodModule    *instance;
+	GPtrArray    *args;
+	gchar        *host = NULL;
+
+	template_mod = pod_ssh_module_new();
+	args = ssh_test_ctor_args("nas-backup", NULL, NULL, NULL);
+
+	instance = pod_module_create_instance(POD_MODULE(template_mod),
+	                                      "new", args);
+	g_assert_nonnull(instance);
+
+	g_object_get(instance, "host", &host, NULL);
+	g_assert_cmpstr(host, ==, "nas-backup");
+
+	g_free(host);
+	g_ptr_array_unref(args);
+	g_object_unref(instance);
+	g_object_unref(template_mod);
+}
+
+/* The regression itself: distinct pods must reach distinct hosts. */
+static void
+test_ssh_module_ctor_distinct_hosts(void)
+{
+	PodSshModule *template_mod;
+	const gchar  *hosts[] = { "pub-apps", "nas-backup", "nas-helsinki" };
+	PodModule    *instances[3];
+	guint         i;
+
+	template_mod = pod_ssh_module_new();
+
+	for (i = 0; i < G_N_ELEMENTS(hosts); i++)
+	{
+		GPtrArray *args = ssh_test_ctor_args(hosts[i], NULL, NULL, NULL);
+
+		instances[i] = pod_module_create_instance(POD_MODULE(template_mod),
+		                                          "new", args);
+		g_assert_nonnull(instances[i]);
+		g_ptr_array_unref(args);
+	}
+
+	for (i = 0; i < G_N_ELEMENTS(hosts); i++)
+	{
+		gchar *host = NULL;
+
+		g_object_get(instances[i], "host", &host, NULL);
+		g_assert_cmpstr(host, ==, hosts[i]);
+		g_free(host);
+	}
+
+	/* Separate objects, not aliases of the template. */
+	g_assert_true(instances[0] != instances[1]);
+	g_assert_true(instances[1] != instances[2]);
+	g_assert_true(instances[0] != POD_MODULE(template_mod));
+
+	for (i = 0; i < G_N_ELEMENTS(hosts); i++)
+		g_object_unref(instances[i]);
+
+	g_object_unref(template_mod);
+}
+
+/* Module-level config supplies defaults; the constructor overrides them. */
+static void
+test_ssh_module_ctor_inherits_defaults(void)
+{
+	PodSshModule *template_mod;
+	PodModule    *instance;
+	GPtrArray    *args;
+	gchar        *host = NULL;
+	gchar        *user = NULL;
+	gchar        *key  = NULL;
+	guint         port = 0;
+
+	template_mod = pod_ssh_module_new();
+	g_object_set(template_mod,
+	             "host",             "configured-host",
+	             "user",             "deploy",
+	             "private-key-file", "/keys/id_ed25519",
+	             "port",             (guint)2200,
+	             NULL);
+
+	/* Only the host is given; everything else must come from the template. */
+	args = ssh_test_ctor_args("nas-helsinki", NULL, NULL, NULL);
+	instance = pod_module_create_instance(POD_MODULE(template_mod),
+	                                      "new", args);
+	g_assert_nonnull(instance);
+
+	g_object_get(instance,
+	             "host", &host,
+	             "user", &user,
+	             "private-key-file", &key,
+	             "port", &port,
+	             NULL);
+
+	g_assert_cmpstr(host, ==, "nas-helsinki");   /* overridden */
+	g_assert_cmpstr(user, ==, "deploy");         /* inherited */
+	g_assert_cmpstr(key,  ==, "/keys/id_ed25519");
+	g_assert_cmpuint(port, ==, 2200);
+
+	g_free(host);
+	g_free(user);
+	g_free(key);
+	g_ptr_array_unref(args);
+	g_object_unref(instance);
+	g_object_unref(template_mod);
+}
+
+static void
+test_ssh_module_ctor_overrides_user_and_port(void)
+{
+	PodSshModule *template_mod;
+	PodModule    *instance;
+	GPtrArray    *args;
+	gchar        *user = NULL;
+	guint         port = 0;
+
+	template_mod = pod_ssh_module_new();
+	g_object_set(template_mod, "user", "deploy", "port", (guint)22, NULL);
+
+	args = ssh_test_ctor_args("nas-backup", "root", "2222", NULL);
+	instance = pod_module_create_instance(POD_MODULE(template_mod),
+	                                      "new", args);
+
+	g_object_get(instance, "user", &user, "port", &port, NULL);
+	g_assert_cmpstr(user, ==, "root");
+	g_assert_cmpuint(port, ==, 2222);
+
+	g_free(user);
+	g_ptr_array_unref(args);
+	g_object_unref(instance);
+	g_object_unref(template_mod);
+}
+
+/* An out-of-range port is rejected rather than silently truncated. */
+static void
+test_ssh_module_ctor_bad_port_keeps_default(void)
+{
+	PodSshModule *template_mod;
+	PodModule    *instance;
+	GPtrArray    *args;
+	guint         port = 0;
+
+	template_mod = pod_ssh_module_new();
+	g_object_set(template_mod, "port", (guint)22, NULL);
+
+	args = ssh_test_ctor_args("nas-backup", NULL, "99999", NULL);
+
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*out-of-range port*");
+	instance = pod_module_create_instance(POD_MODULE(template_mod),
+	                                      "new", args);
+	g_test_assert_expected_messages();
+
+	g_object_get(instance, "port", &port, NULL);
+	g_assert_cmpuint(port, ==, 22);
+
+	g_ptr_array_unref(args);
+	g_object_unref(instance);
+	g_object_unref(template_mod);
+}
+
+static void
+test_ssh_module_constructor_params(void)
+{
+	PodSshModule                  *m;
+	const PodConstructorParamInfo *params;
+	guint                          n = 0;
+
+	m = pod_ssh_module_new();
+	params = pod_module_get_constructor_params(POD_MODULE(m), &n);
+
+	g_assert_nonnull(params);
+	g_assert_cmpuint(n, ==, 4);
+
+	/* host must be first and required, so kwargs map correctly. */
+	g_assert_cmpstr(params[0].name, ==, "host");
+	g_assert_true(params[0].required);
+
+	g_assert_cmpstr(params[1].name, ==, "user");
+	g_assert_false(params[1].required);
+	g_assert_cmpstr(params[2].name, ==, "port");
+	g_assert_cmpstr(params[3].name, ==, "private_key_file");
+
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Handler parameter shapes                                            */
+/*                                                                     */
+/* The engine builds a GVariant tuple for handler arguments, but the   */
+/* handlers read them with g_variant_lookup(), which only works on an  */
+/* a{sv} dict. Every positional binding -- ssh->run_command("uptime")  */
+/* -- therefore found no parameter at all and failed with "'command'   */
+/* parameter is required".                                             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_ssh_param_from_tuple(void)
+{
+	GVariant *params;
+
+	params = g_variant_ref_sink(g_variant_new("(ss)", "uptime", "extra"));
+
+	g_assert_cmpstr(ssh_param_str(params, "command", 0), ==, "uptime");
+	g_assert_cmpstr(ssh_param_str(params, "other",   1), ==, "extra");
+	g_assert_null(ssh_param_str(params, "missing", 7));
+
+	g_variant_unref(params);
+}
+
+static void
+test_ssh_param_from_dict(void)
+{
+	GVariantBuilder b;
+	GVariant       *params;
+
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "command",
+	                      g_variant_new_string("zpool status"));
+	params = g_variant_ref_sink(g_variant_builder_end(&b));
+
+	/* Name wins for a dict; the index is irrelevant. */
+	g_assert_cmpstr(ssh_param_str(params, "command", 3), ==, "zpool status");
+	g_assert_null(ssh_param_str(params, "absent", 0));
+
+	g_variant_unref(params);
+}
+
+static void
+test_ssh_param_int_shapes(void)
+{
+	GVariant       *tuple;
+	GVariantBuilder b;
+	GVariant       *dict;
+
+	/* Positional args arrive as strings. */
+	tuple = g_variant_ref_sink(
+	    g_variant_new("(sss)", "/tmp/f", "body", "755"));
+	g_assert_cmpint(ssh_param_int(tuple, "mode", 2, 0644), ==, 755);
+	g_assert_cmpint(ssh_param_int(tuple, "mode", 9, 0644), ==, 0644);
+	g_variant_unref(tuple);
+
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "mode", g_variant_new_int64(600));
+	dict = g_variant_ref_sink(g_variant_builder_end(&b));
+	g_assert_cmpint(ssh_param_int(dict, "mode", 2, 0644), ==, 600);
+	g_variant_unref(dict);
+
+	g_assert_cmpint(ssh_param_int(NULL, "mode", 0, 0644), ==, 0644);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1304,6 +1587,25 @@ main(int   argc,
 	                test_ssh_module_property_roundtrip_auto_reconnect);
 	g_test_add_func("/ssh-module/property-roundtrip-reconnect-interval",
 	                test_ssh_module_property_roundtrip_reconnect_interval);
+
+	g_test_add_func("/ssh-module/ctor-sets-host",
+	                test_ssh_module_ctor_sets_host);
+	g_test_add_func("/ssh-module/ctor-distinct-hosts",
+	                test_ssh_module_ctor_distinct_hosts);
+	g_test_add_func("/ssh-module/ctor-inherits-defaults",
+	                test_ssh_module_ctor_inherits_defaults);
+	g_test_add_func("/ssh-module/ctor-overrides-user-and-port",
+	                test_ssh_module_ctor_overrides_user_and_port);
+	g_test_add_func("/ssh-module/ctor-bad-port-keeps-default",
+	                test_ssh_module_ctor_bad_port_keeps_default);
+	g_test_add_func("/ssh-module/constructor-params",
+	                test_ssh_module_constructor_params);
+	g_test_add_func("/ssh-module/param-from-tuple",
+	                test_ssh_param_from_tuple);
+	g_test_add_func("/ssh-module/param-from-dict",
+	                test_ssh_param_from_dict);
+	g_test_add_func("/ssh-module/param-int-shapes",
+	                test_ssh_param_int_shapes);
 
 	return g_test_run();
 }

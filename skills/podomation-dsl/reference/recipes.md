@@ -104,6 +104,40 @@ t->on_tick => network->http_get("https://example.com/")
             | log->write_info("status={pipe->status_code}");
 ```
 
+## Talk to several remote hosts
+
+One pod per host, then bind through the **pod** name. Binding through the module
+name (`ssh->run_command(...)`) resolves to whichever ssh pod was declared first,
+which is silently wrong once you have more than one.
+
+```pod
+pod pub    = ssh->new("pub-apps");
+pod backup = ssh->new("nas-backup", "root");
+pod hel    = ssh->new(host: "nas-helsinki", port: 2222);
+
+pod nightly = cron->new("0 3 * * *");
+
+nightly->on_schedule => pub->run_command("df -h /");
+nightly->on_schedule => backup->run_command("zfs snapshot tank@nightly");
+nightly->on_schedule => hel->run_command("zpool scrub tank");
+```
+
+Constructor args override the module-level `ssh:` config, so shared credentials
+live in YAML once and each pod names only its host. Every ssh result carries
+`host`, so one log line can report which machine answered:
+
+```pod
+pod backup  = ssh->new("nas-backup");
+pod nightly = cron->new("0 3 * * *");
+
+res snap := nightly->on_schedule => backup->run_command("zfs list");
+nightly->on_schedule where snap->exit_code != "0"
+    => log->write_error("{snap->host} failed: {snap->stderr}");
+```
+
+The same shape applies to any module whose constructor takes connection
+details — check `podomation help-module <name>` for its CONSTRUCTOR section.
+
 ## Watch a directory and react
 
 ```pod

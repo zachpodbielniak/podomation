@@ -33,6 +33,88 @@ static const gchar *handler_events[] = {
     NULL
 };
 
+/* --- Internal: parameter extraction --- */
+
+/*
+ * ssh_param_str:
+ * @params: the handler parameter variant, or %NULL
+ * @name: parameter name, as declared in get_handler_params()
+ * @index: the parameter's positional index in that same declaration
+ *
+ * Reads a string parameter from either shape the engine can deliver.
+ *
+ * Bindings written positionally -- ssh->run_command("uptime") -- arrive as
+ * a GVariant tuple, while other call paths deliver an a{sv} dict. Looking
+ * up by name alone silently found nothing for every positional binding,
+ * so handlers reported "'command' parameter is required" for a command
+ * that was plainly there.
+ *
+ * Returns: (nullable): the value, borrowed from @params, or %NULL
+ */
+static const gchar *
+ssh_param_str(GVariant *params, const gchar *name, guint index)
+{
+    const gchar *value = NULL;
+
+    if (params == NULL)
+        return NULL;
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        g_variant_lookup(params, name, "&s", &value);
+        return value;
+    }
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
+    {
+        GVariant *child;
+
+        if (index >= g_variant_n_children(params))
+            return NULL;
+
+        child = g_variant_get_child_value(params, index);
+        if (g_variant_is_of_type(child, G_VARIANT_TYPE_STRING))
+            value = g_variant_get_string(child, NULL);
+        g_variant_unref(child);
+
+        return value;
+    }
+
+    /* A lone string argument is delivered unwrapped. */
+    if (index == 0 && g_variant_is_of_type(params, G_VARIANT_TYPE_STRING))
+        return g_variant_get_string(params, NULL);
+
+    return NULL;
+}
+
+/*
+ * ssh_param_int:
+ *
+ * Integer counterpart to ssh_param_str(). Accepts a real integer or a
+ * decimal string, since positional arguments arrive as strings.
+ */
+static gint64
+ssh_param_int(GVariant *params, const gchar *name, guint index,
+              gint64 default_value)
+{
+    const gchar *str;
+
+    if (params != NULL &&
+        g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        gint64 value = default_value;
+
+        if (g_variant_lookup(params, name, "x", &value))
+            return value;
+    }
+
+    str = ssh_param_str(params, name, index);
+    if (str != NULL && str[0] != '\0')
+        return g_ascii_strtoll(str, NULL, 10);
+
+    return default_value;
+}
+
 /* --- Internal: execute a blocking command and collect output --- */
 
 static gboolean
@@ -291,8 +373,7 @@ handle_run_command(PodSshModule *self,
 
     effective_host = (self->host != NULL) ? self->host : "";
 
-    if (params != NULL)
-        g_variant_lookup(params, "command", "&s", &command);
+    command = ssh_param_str(params, "command", 0);
 
     if (command == NULL || command[0] == '\0')
     {
@@ -358,11 +439,8 @@ handle_upload_file(PodSshModule *self,
 
     effective_host = (self->host != NULL) ? self->host : "";
 
-    if (params != NULL)
-    {
-        g_variant_lookup(params, "local_path",  "&s", &local_path);
-        g_variant_lookup(params, "remote_path", "&s", &remote_path);
-    }
+    local_path  = ssh_param_str(params, "local_path",  0);
+    remote_path = ssh_param_str(params, "remote_path", 1);
 
     if (local_path == NULL || remote_path == NULL)
     {
@@ -431,11 +509,8 @@ handle_download_file(PodSshModule *self,
 
     effective_host = (self->host != NULL) ? self->host : "";
 
-    if (params != NULL)
-    {
-        g_variant_lookup(params, "remote_path", "&s", &remote_path);
-        g_variant_lookup(params, "local_path",  "&s", &local_path);
-    }
+    remote_path = ssh_param_str(params, "remote_path", 0);
+    local_path  = ssh_param_str(params, "local_path",  1);
 
     if (remote_path == NULL || local_path == NULL)
     {
@@ -502,8 +577,7 @@ handle_read_file(PodSshModule *self,
 
     effective_host = (self->host != NULL) ? self->host : "";
 
-    if (params != NULL)
-        g_variant_lookup(params, "remote_path", "&s", &remote_path);
+    remote_path = ssh_param_str(params, "remote_path", 0);
 
     if (remote_path == NULL)
     {
@@ -565,17 +639,13 @@ handle_write_file(PodSshModule *self,
     int              sock;
     LIBSSH2_SESSION *session;
     GVariantBuilder  builder;
-    GVariant        *result;
     const gchar     *effective_host;
 
     effective_host = (self->host != NULL) ? self->host : "";
 
-    if (params != NULL)
-    {
-        g_variant_lookup(params, "remote_path", "&s", &remote_path);
-        g_variant_lookup(params, "content",     "&s", &content);
-        g_variant_lookup(params, "mode",        "x",  &mode_val);
-    }
+    remote_path = ssh_param_str(params, "remote_path", 0);
+    content     = ssh_param_str(params, "content",     1);
+    mode_val    = ssh_param_int(params, "mode", 2, 0644);
 
     if (remote_path == NULL || content == NULL)
     {
@@ -630,13 +700,11 @@ handle_restart_service(PodSshModule *self,
     LIBSSH2_SESSION *session;
     int              exit_code = -1;
     GVariantBuilder  builder;
-    GVariant        *result;
     const gchar     *effective_host;
 
     effective_host = (self->host != NULL) ? self->host : "";
 
-    if (params != NULL)
-        g_variant_lookup(params, "service", "&s", &service);
+    service = ssh_param_str(params, "service", 0);
 
     if (service == NULL || service[0] == '\0')
     {
@@ -702,10 +770,11 @@ handle_run_script(PodSshModule *self,
 
     effective_host = (self->host != NULL) ? self->host : "";
 
-    if (params != NULL)
+    script      = ssh_param_str(params, "script",      0);
     {
-        g_variant_lookup(params, "script",      "&s", &script);
-        g_variant_lookup(params, "interpreter", "&s", &interpreter);
+        const gchar *given = ssh_param_str(params, "interpreter", 1);
+        if (given != NULL && given[0] != '\0')
+            interpreter = given;
     }
 
     if (script == NULL || script[0] == '\0')
@@ -813,17 +882,25 @@ pod_ssh_module_handle_event(PodEventHandler *handler,
 
     if (result == NULL)
     {
-        const gchar *msg;
-
-        msg = (error != NULL) ? error->message : "unknown error";
-        g_signal_emit_by_name(self, "handler-error",
-                              event_name, msg, NULL);
+        /*
+         * Report the failure ourselves. handle_event() has no GError
+         * out-parameter, so the message dies here if we drop it -- and
+         * with several ssh pods the host that failed is exactly what the
+         * operator needs to see.
+         *
+         * This previously emitted "handler-error"/"handler-done" signals,
+         * which PodSshModule never declares: every failure produced a
+         * GLib-GObject-CRITICAL about an invalid signal name and silently
+         * discarded the real error.
+         */
+        g_warning("ssh: %s on host '%s' failed: %s",
+                  event_name,
+                  (self->host != NULL && self->host[0] != '\0')
+                      ? self->host : "(unset)",
+                  (error != NULL) ? error->message : "unknown error");
         g_clear_error(&error);
         return FALSE;
     }
-
-    g_signal_emit_by_name(self, "handler-done",
-                          event_name, result, NULL);
 
     if (result_out != NULL)
         *result_out = result;

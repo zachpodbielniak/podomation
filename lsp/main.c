@@ -104,6 +104,7 @@ main(int argc, char **argv)
                 "  --module-path=PATHS    Colon or comma-separated list of\n"
                 "                         module directories to search\n"
                 "  --module-path PATHS    (alternate form)\n"
+                "  --modules-path PATHS   (plural alias, same meaning)\n"
                 "\n"
                 "This program is meant to be launched by an LSP-capable editor.\n"
                 "Do not run it interactively.\n"
@@ -120,6 +121,25 @@ main(int argc, char **argv)
                 fprintf(stderr, "error: --module-path requires an argument\n");
                 return 1;
             }
+        } else if (strncmp(argv[i], "--modules-path=", 15) == 0) {
+            /* Plural alias: the engine binary spells this --module-path too,
+             * but editor configs commonly use the plural. Accepting it stops
+             * a silent fall back to the installed modules, which made the
+             * server report stale metadata for a locally built module. */
+            modules_path = argv[i] + 15;
+        } else if (strcmp(argv[i], "--modules-path") == 0) {
+            if (i + 1 < argc) {
+                modules_path = argv[++i];
+            } else {
+                fprintf(stderr, "error: --modules-path requires an argument\n");
+                return 1;
+            }
+        } else {
+            /* Warn rather than exit: an editor-launched server that refuses
+             * to start is harder to diagnose than one that says why. */
+            fprintf(stderr,
+                    "warning: ignoring unrecognized option '%s' "
+                    "(see --help)\n", argv[i]);
         }
     }
 

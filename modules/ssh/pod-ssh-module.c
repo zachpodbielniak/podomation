@@ -378,6 +378,24 @@ pod_ssh_module_get_help(PodModule *module)
         "  Authentication order: SSH agent -> private key -> password.\n"
         "  For strict_host_checking, add hosts first with ssh-keyscan or ssh(1).\n"
         "\n"
+        "  The ssh: block supplies DEFAULTS for every ssh pod. Point each pod at\n"
+        "  its own host with the constructor below -- the engine is not limited\n"
+        "  to a single machine.\n"
+        "\n"
+        "CONSTRUCTOR\n"
+        "  new(host[, user[, port[, private_key_file]]])\n"
+        "    host (string, required): remote host for THIS pod\n"
+        "    user (string, optional): defaults to ssh.user\n"
+        "    port (integer, optional): defaults to ssh.port (22)\n"
+        "    private_key_file (string, optional): defaults to ssh.private_key_file\n"
+        "\n"
+        "    pod backup = ssh->new(\"nas-backup\");\n"
+        "    pod hel    = ssh->new(\"nas-helsinki\", \"root\", 2222);\n"
+        "    pod pub    = ssh->new(host: \"pub-apps\", user: \"deploy\");\n"
+        "\n"
+        "  Declare one pod per host, then bind through the POD name:\n"
+        "    nightly->on_schedule => backup->run_command(\"zpool status\");\n"
+        "\n"
         "EVENTS (source -- requires watch_command)\n"
         "  on_line           One line of command stdout (line_mode: true)\n"
         "    Data: line (string), host (string)\n"
@@ -429,25 +447,42 @@ pod_ssh_module_get_help(PodModule *module)
         "    Result: stdout (string), stderr (string), exit_code (int), host (string)\n"
         "\n"
         "EXAMPLES\n"
-        "  # Stream a remote log file, alert on ERROR lines\n"
-        "  pod app_log = ssh->new();\n"
-        "  app_log->on_line\n"
-        "    => log->write_info(\"{event->line}\") when \"{event->line}\" contains \"ERROR\";\n"
+        "  # Several hosts, one pod each. Bind through the POD name so the\n"
+        "  # call reaches that host.\n"
+        "  pod pub    = ssh->new(\"pub-apps\");\n"
+        "  pod backup = ssh->new(\"nas-backup\", \"root\");\n"
+        "  pod hel    = ssh->new(host: \"nas-helsinki\", port: 2222);\n"
         "\n"
-        "  # Run a deploy script when main branch is pushed\n"
+        "  pod nightly = cron->new(\"0 3 * * *\");\n"
+        "  nightly->on_schedule => backup->run_command(\"zfs snapshot tank@nightly\");\n"
+        "  nightly->on_schedule => hel->run_command(\"zpool scrub tank\");\n"
+        "\n"
+        "  # Stream a remote log file, alert on ERROR lines\n"
+        "  pod app_log = ssh->new(\"app-server\");\n"
+        "  app_log->on_line where app_log->line =~ \"ERROR\"\n"
+        "    => log->write_error(\"{app_log->host}: {app_log->line}\");\n"
+        "\n"
+        "  # Run a deploy script when main is pushed\n"
         "  pod repo = github->new();\n"
-        "  repo->on_push\n"
-        "    => ssh->run_script(\"cd /opt/app && git pull && systemctl restart app\") when \"{event->ref}\" == \"refs/heads/main\";\n"
+        "  res push := repo->on_push => pub->run_script(\"cd /opt/app && git pull\");\n"
         "\n"
         "  # Download a config file and log its content\n"
-        "  pod ticker = timer->new();\n"
-        "  ticker->on_tick => ssh->read_file(\"/etc/app/config.yaml\");\n"
+        "  pod ticker = timer->new(60000);\n"
+        "  ticker->on_tick => pub->read_file(\"/etc/app/config.yaml\");\n"
         "\n"
         "  # Restart a service when an alert fires\n"
         "  pod alerts = alertmanager->new();\n"
-        "  alerts->on_firing => ssh->restart_service(\"nginx\") when \"{event->alertname}\" == \"NginxDown\";\n"
+        "  alerts->on_firing => pub->restart_service(\"nginx\");\n"
         "\n"
         "NOTES\n"
+        "  - Each pod is an independent connection target. Declare one pod per\n"
+        "    host and bind through the POD name (backup->run_command(...)).\n"
+        "  - Binding through the MODULE name (ssh->run_command(...)) resolves to\n"
+        "    whichever ssh pod was declared first, which is ambiguous once more\n"
+        "    than one exists. Use the pod name.\n"
+        "  - Constructor arguments override the module-level ssh: config, which\n"
+        "    supplies the defaults. Declare shared credentials once in config and\n"
+        "    give each pod only the host it talks to.\n"
         "  - No connection pooling: each handler call opens and closes its own SSH session.\n"
         "  - The source (watch_command) maintains a single persistent background connection.\n"
         "  - SFTP operations use libssh2's SFTP subsystem; no external sftp binary needed.\n"
@@ -691,6 +726,190 @@ pod_ssh_module_finalize(GObject *object)
     G_OBJECT_CLASS(pod_ssh_module_parent_class)->finalize(object);
 }
 
+/* --- Constructor parameter introspection --- */
+
+/*
+ * Per-pod connection settings.
+ *
+ * Only 'host' is required. Everything else falls back to the module-level
+ * `ssh:` config block, so a deployment can declare shared credentials once
+ * and give each pod nothing but the host it talks to.
+ */
+static const PodConstructorParamInfo ssh_constructor_params[] = {
+    {
+        "host",
+        "string",
+        "Remote hostname or IP address for this pod. Each pod may target "
+        "a different host.",
+        TRUE   /* required */
+    },
+    {
+        "user",
+        "string",
+        "SSH username. Defaults to the module-level ssh.user.",
+        FALSE
+    },
+    {
+        "port",
+        "integer",
+        "SSH port. Defaults to the module-level ssh.port (22).",
+        FALSE
+    },
+    {
+        "private_key_file",
+        "string",
+        "Path to the private key. Defaults to the module-level "
+        "ssh.private_key_file.",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_ssh_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(ssh_constructor_params);
+    return ssh_constructor_params;
+}
+
+/*
+ * Copy connection and source settings from the template module onto a new
+ * instance, so module-level `ssh:` config acts as the default for every
+ * pod. Constructor arguments are applied on top of this.
+ */
+static void
+ssh_inherit_config(PodSshModule *dst, PodSshModule *src)
+{
+    dst->port                 = src->port;
+    dst->strict_host_checking = src->strict_host_checking;
+    dst->use_agent            = src->use_agent;
+    dst->line_mode            = src->line_mode;
+    dst->auto_reconnect       = src->auto_reconnect;
+    dst->reconnect_interval_s = src->reconnect_interval_s;
+
+    g_free(dst->host);
+    dst->host = g_strdup(src->host);
+
+    g_free(dst->user);
+    dst->user = g_strdup(src->user);
+
+    g_free(dst->password);
+    dst->password = g_strdup(src->password);
+
+    g_free(dst->private_key_file);
+    dst->private_key_file = g_strdup(src->private_key_file);
+
+    g_free(dst->public_key_file);
+    dst->public_key_file = g_strdup(src->public_key_file);
+
+    g_free(dst->known_hosts_file);
+    dst->known_hosts_file = g_strdup(src->known_hosts_file);
+
+    g_free(dst->watch_command);
+    dst->watch_command = g_strdup(src->watch_command);
+}
+
+/*
+ * Unset optional constructor arguments arrive as empty strings (the engine
+ * pads the positional list when mapping kwargs), so treat "" as absent
+ * rather than as a deliberate override.
+ */
+static const gchar *
+ssh_ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * pod_ssh_module_create_instance:
+ *
+ * Builds the per-pod instance behind `pod name = ssh->new("host", ...)`.
+ *
+ * Without this the base class default would return a bare instance and
+ * silently discard the constructor arguments, so every pod inherited the
+ * single module-level host -- the engine could address only one machine
+ * no matter how many ssh pods were declared.
+ *
+ * Bind handlers through the POD name to reach a specific host:
+ *
+ *   pod nas = ssh->new("nas-backup");
+ *   timer->on_tick => nas->run_command("zpool status");
+ */
+static PodModule *
+pod_ssh_module_create_instance(PodModule   *self,
+                               const gchar *constructor_name,
+                               GPtrArray   *constructor_args)
+{
+    PodSshModule *instance;
+    const gchar  *host;
+    const gchar  *user;
+    const gchar  *port;
+    const gchar  *key_file;
+
+    (void)constructor_name;
+
+    instance = pod_ssh_module_new();
+
+    /* Module-level config first, constructor arguments on top. */
+    ssh_inherit_config(instance, POD_SSH_MODULE(self));
+
+    host     = ssh_ctor_arg(constructor_args, 0);
+    user     = ssh_ctor_arg(constructor_args, 1);
+    port     = ssh_ctor_arg(constructor_args, 2);
+    key_file = ssh_ctor_arg(constructor_args, 3);
+
+    if (host != NULL)
+    {
+        g_free(instance->host);
+        instance->host = g_strdup(host);
+    }
+
+    if (user != NULL)
+    {
+        g_free(instance->user);
+        instance->user = g_strdup(user);
+    }
+
+    if (port != NULL)
+    {
+        guint64 parsed = g_ascii_strtoull(port, NULL, 10);
+
+        if (parsed >= 1 && parsed <= 65535)
+            instance->port = (guint)parsed;
+        else
+            g_warning("ssh: ignoring out-of-range port '%s' for host '%s'",
+                      port, instance->host != NULL ? instance->host : "");
+    }
+
+    if (key_file != NULL)
+    {
+        g_free(instance->private_key_file);
+        instance->private_key_file = g_strdup(key_file);
+    }
+
+    /*
+     * A pod with no host at all connects nowhere. The validator cannot
+     * catch this -- it does not check constructor arity -- so say so now
+     * rather than at the first handler call.
+     */
+    if (instance->host == NULL || instance->host[0] == '\0')
+    {
+        g_warning("ssh: pod created with no host; set one with "
+                  "ssh->new(\"hostname\") or a module-level ssh.host");
+    }
+
+    return POD_MODULE(instance);
+}
+
 /* --- Class and instance init --- */
 
 static void
@@ -711,6 +930,9 @@ pod_ssh_module_class_init(PodSshModuleClass *klass)
     mod_class->activate           = pod_ssh_module_activate;
     mod_class->deactivate         = pod_ssh_module_deactivate;
     mod_class->configure          = pod_ssh_module_configure_impl;
+    mod_class->create_instance    = pod_ssh_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_ssh_module_get_constructor_params;
 
     props[PROP_HOST] =
         g_param_spec_string("host", "Host",
