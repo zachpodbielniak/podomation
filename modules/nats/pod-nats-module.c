@@ -1483,6 +1483,19 @@ pod_nats_module_get_help(PodModule *module)
         "  library dependency. Supports auto-reconnect with subscription\n"
         "  recovery.\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([url[, token[, user[, password]]]])\n"
+        "    url (string): NATS server for THIS pod\n"
+        "    token / user / password (string): credentials\n"
+        "\n"
+        "  One pod per target -- each connects to its own:\n"
+        "    pod edge = nats->new(\"nats://edge.example.com:4222\", \"tokE\");\n"
+        "    pod core = nats->new(\"nats://core.example.com:4222\", \"tokC\");\n"
+        "\n"
+        "  Every argument is optional and falls back to the module-level\n"
+        "  nats: config, so an existing setup that configures everything\n"
+        "  in YAML and writes nats->new() keeps working unchanged.\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_message        Message received on subscribed subject\n"
         "    Data: subject (string), data (string), reply_to (string, optional), sid (string)\n"
@@ -1680,6 +1693,103 @@ pod_nats_module_finalize(GObject *object)
 /* Class and instance init                                             */
 /* ------------------------------------------------------------------ */
 
+/* --- Constructor instance creation --- */
+
+/*
+ * Per-pod connection settings.
+ *
+ * Every parameter is optional and falls back to the module-level
+ * `nats:` config, so an existing configuration that sets everything in
+ * YAML and writes nats->new() keeps working unchanged. Naming a target
+ * here is what lets one engine talk to more than one.
+ */
+static const PodConstructorParamInfo nats_constructor_params[] = {
+    {
+        "url",
+        "string",
+        "NATS server URL for THIS pod. Defaults to the module-level nats: config.",
+        FALSE
+    },
+    {
+        "token",
+        "string",
+        "Auth token. Defaults to the module-level nats: config.",
+        FALSE
+    },
+    {
+        "user",
+        "string",
+        "Username. Defaults to the module-level nats: config.",
+        FALSE
+    },
+    {
+        "password",
+        "string",
+        "Password. Defaults to the module-level nats: config.",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_nats_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(nats_constructor_params);
+    return nats_constructor_params;
+}
+
+/* Unset optional arguments arrive as empty strings when the engine pads
+ * a kwargs call, so treat "" as absent. */
+static const gchar *
+ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * Without this the base class default discarded the constructor
+ * arguments, so every pod shared the single target named in the
+ * module-level config -- one server for the whole runtime.
+ */
+static PodModule *
+pod_nats_module_create_instance(PodModule   *self,
+                                 const gchar *constructor_name,
+                                 GPtrArray   *constructor_args)
+{
+    PodNatsModule *instance;
+    const gchar *arg;
+
+    (void)constructor_name;
+
+    instance = pod_nats_module_new();
+
+    /* YAML config first, constructor arguments on top. */
+    pod_module_inherit_config(POD_MODULE(instance), self);
+
+    arg = ctor_arg(constructor_args, 0);
+    if (arg != NULL)
+        g_object_set(instance, "url", arg, NULL);
+    arg = ctor_arg(constructor_args, 1);
+    if (arg != NULL)
+        g_object_set(instance, "token", arg, NULL);
+    arg = ctor_arg(constructor_args, 2);
+    if (arg != NULL)
+        g_object_set(instance, "user", arg, NULL);
+    arg = ctor_arg(constructor_args, 3);
+    if (arg != NULL)
+        g_object_set(instance, "password", arg, NULL);
+    return POD_MODULE(instance);
+}
+
 static void
 pod_nats_module_class_init(PodNatsModuleClass *klass)
 {
@@ -1698,6 +1808,9 @@ pod_nats_module_class_init(PodNatsModuleClass *klass)
     mod_class->activate           = pod_nats_module_activate;
     mod_class->deactivate         = pod_nats_module_deactivate;
     mod_class->configure          = pod_nats_module_configure_impl;
+    mod_class->create_instance = pod_nats_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_nats_module_get_constructor_params;
 
     props[PROP_URL] =
         g_param_spec_string("url", "URL",

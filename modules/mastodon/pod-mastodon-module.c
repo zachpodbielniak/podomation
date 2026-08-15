@@ -286,6 +286,19 @@ pod_mastodon_module_get_help(PodModule *module)
         "  Create an access token under Settings > Development > New application.\n"
         "  Required scopes: read write follow push.\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([server_url[, access_token]])\n"
+        "    server_url (string): Mastodon instance for THIS pod\n"
+        "    access_token (string): access token for that instance\n"
+        "\n"
+        "  One pod per target -- each connects to its own:\n"
+        "    pod main = mastodon->new(\"https://fosstodon.org\", \"tokA\");\n"
+        "    pod alt  = mastodon->new(\"https://mastodon.social\", \"tokB\");\n"
+        "\n"
+        "  Every argument is optional and falls back to the module-level\n"
+        "  mastodon: config, so an existing setup that configures everything\n"
+        "  in YAML and writes mastodon->new() keeps working unchanged.\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_status      New status/toot in home timeline\n"
         "    Data: status_id, account_id, username, display_name, content,\n"
@@ -498,6 +511,85 @@ pod_mastodon_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+/*
+ * Per-pod connection settings.
+ *
+ * Every parameter is optional and falls back to the module-level
+ * `mastodon:` config, so an existing configuration that sets everything in
+ * YAML and writes mastodon->new() keeps working unchanged. Naming a target
+ * here is what lets one engine talk to more than one.
+ */
+static const PodConstructorParamInfo mastodon_constructor_params[] = {
+    {
+        "server_url",
+        "string",
+        "Mastodon instance URL for THIS pod. Defaults to the module-level mastodon: config.",
+        FALSE
+    },
+    {
+        "access_token",
+        "string",
+        "Access token for that instance. Defaults to the module-level mastodon: config.",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_mastodon_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(mastodon_constructor_params);
+    return mastodon_constructor_params;
+}
+
+/* Unset optional arguments arrive as empty strings when the engine pads
+ * a kwargs call, so treat "" as absent. */
+static const gchar *
+ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * Without this the base class default discarded the constructor
+ * arguments, so every pod shared the single target named in the
+ * module-level config -- one server for the whole runtime.
+ */
+static PodModule *
+pod_mastodon_module_create_instance(PodModule   *self,
+                                 const gchar *constructor_name,
+                                 GPtrArray   *constructor_args)
+{
+    PodMastodonModule *instance;
+    const gchar *arg;
+
+    (void)constructor_name;
+
+    instance = pod_mastodon_module_new();
+
+    /* YAML config first, constructor arguments on top. */
+    pod_module_inherit_config(POD_MODULE(instance), self);
+
+    arg = ctor_arg(constructor_args, 0);
+    if (arg != NULL)
+        g_object_set(instance, "server-url", arg, NULL);
+    arg = ctor_arg(constructor_args, 1);
+    if (arg != NULL)
+        g_object_set(instance, "access-token", arg, NULL);
+    return POD_MODULE(instance);
+}
+
 static void
 pod_mastodon_module_class_init(PodMastodonModuleClass *klass)
 {
@@ -516,6 +608,9 @@ pod_mastodon_module_class_init(PodMastodonModuleClass *klass)
     mod_class->activate           = pod_mastodon_module_activate;
     mod_class->deactivate         = pod_mastodon_module_deactivate;
     mod_class->configure          = pod_mastodon_module_configure_impl;
+    mod_class->create_instance = pod_mastodon_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_mastodon_module_get_constructor_params;
 
     props[PROP_SERVER_URL] =
         g_param_spec_string("server-url", "Server URL",

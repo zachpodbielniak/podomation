@@ -93,6 +93,20 @@ pod_vault_module_get_help(PodModule *module)
         "    vault->config(address: \"http://127.0.0.1:8200\", token: \"hvs.xxxxx\", namespace: \"production\");\n"
         "    vault->config_from_file(\"/etc/podomation/vault.yaml\");\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([address[, token[, namespace]]])\n"
+        "    address (string): Vault address for THIS pod\n"
+        "    token (string): Vault token\n"
+        "    namespace (string): Vault namespace\n"
+        "\n"
+        "  One pod per target -- each connects to its own:\n"
+        "    pod prod = vault->new(\"https://vault.prod.example.com\", \"tokP\");\n"
+        "    pod dev  = vault->new(\"https://vault.dev.example.com\", \"tokD\");\n"
+        "\n"
+        "  Every argument is optional and falls back to the module-level\n"
+        "  vault: config, so an existing setup that configures everything\n"
+        "  in YAML and writes vault->new() keeps working unchanged.\n"
+        "\n"
         "EVENTS (source - periodic polling)\n"
         "  on_token_expiring    Token expires within 5 minutes\n"
         "    Data: seconds_remaining (int64), token_accessor (string)\n"
@@ -339,6 +353,94 @@ pod_vault_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+/*
+ * Per-pod connection settings.
+ *
+ * Every parameter is optional and falls back to the module-level
+ * `vault:` config, so an existing configuration that sets everything in
+ * YAML and writes vault->new() keeps working unchanged. Naming a target
+ * here is what lets one engine talk to more than one.
+ */
+static const PodConstructorParamInfo vault_constructor_params[] = {
+    {
+        "address",
+        "string",
+        "Vault address for THIS pod. Defaults to the module-level vault: config.",
+        FALSE
+    },
+    {
+        "token",
+        "string",
+        "Vault token. Defaults to the module-level vault: config.",
+        FALSE
+    },
+    {
+        "namespace",
+        "string",
+        "Vault namespace. Defaults to the module-level vault: config.",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_vault_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(vault_constructor_params);
+    return vault_constructor_params;
+}
+
+/* Unset optional arguments arrive as empty strings when the engine pads
+ * a kwargs call, so treat "" as absent. */
+static const gchar *
+ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * Without this the base class default discarded the constructor
+ * arguments, so every pod shared the single target named in the
+ * module-level config -- one server for the whole runtime.
+ */
+static PodModule *
+pod_vault_module_create_instance(PodModule   *self,
+                                 const gchar *constructor_name,
+                                 GPtrArray   *constructor_args)
+{
+    PodVaultModule *instance;
+    const gchar *arg;
+
+    (void)constructor_name;
+
+    instance = pod_vault_module_new();
+
+    /* YAML config first, constructor arguments on top. */
+    pod_module_inherit_config(POD_MODULE(instance), self);
+
+    arg = ctor_arg(constructor_args, 0);
+    if (arg != NULL)
+        g_object_set(instance, "address", arg, NULL);
+    arg = ctor_arg(constructor_args, 1);
+    if (arg != NULL)
+        g_object_set(instance, "token", arg, NULL);
+    arg = ctor_arg(constructor_args, 2);
+    if (arg != NULL)
+        g_object_set(instance, "namespace", arg, NULL);
+    return POD_MODULE(instance);
+}
+
 static void
 pod_vault_module_class_init(PodVaultModuleClass *klass)
 {
@@ -357,6 +459,9 @@ pod_vault_module_class_init(PodVaultModuleClass *klass)
     mod_class->activate           = pod_vault_module_activate;
     mod_class->deactivate         = pod_vault_module_deactivate;
     mod_class->configure          = pod_vault_module_configure_impl;
+    mod_class->create_instance = pod_vault_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_vault_module_get_constructor_params;
 
     props[PROP_ADDRESS] =
         g_param_spec_string("address", "Address",

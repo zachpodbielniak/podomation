@@ -162,6 +162,19 @@ pod_ntfy_module_get_help(PodModule *module)
         "    ntfy->config(server_url: \"https://ntfy.sh\", access_token: \"tk_xxx\");\n"
         "    ntfy->config_from_file(\"/etc/podomation/ntfy.yaml\");\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([server_url[, access_token[, username[, password]]]])\n"
+        "    server_url (string): ntfy server for THIS pod\n"
+        "    access_token / username / password (string): credentials\n"
+        "\n"
+        "  One pod per target -- each connects to its own:\n"
+        "    pod pub  = ntfy->new(\"https://ntfy.sh\");\n"
+        "    pod priv = ntfy->new(\"https://ntfy.example.com\", \"tok1\");\n"
+        "\n"
+        "  Every argument is optional and falls back to the module-level\n"
+        "  ntfy: config, so an existing setup that configures everything\n"
+        "  in YAML and writes ntfy->new() keeps working unchanged.\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_message      Notification received from a subscribed topic\n"
         "    Data: topic (string), id (string), time (int64), event (string),\n"
@@ -380,6 +393,103 @@ pod_ntfy_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+/*
+ * Per-pod connection settings.
+ *
+ * Every parameter is optional and falls back to the module-level
+ * `ntfy:` config, so an existing configuration that sets everything in
+ * YAML and writes ntfy->new() keeps working unchanged. Naming a target
+ * here is what lets one engine talk to more than one.
+ */
+static const PodConstructorParamInfo ntfy_constructor_params[] = {
+    {
+        "server_url",
+        "string",
+        "ntfy server URL for THIS pod. Defaults to the module-level ntfy: config.",
+        FALSE
+    },
+    {
+        "access_token",
+        "string",
+        "Access token. Defaults to the module-level ntfy: config.",
+        FALSE
+    },
+    {
+        "username",
+        "string",
+        "Username. Defaults to the module-level ntfy: config.",
+        FALSE
+    },
+    {
+        "password",
+        "string",
+        "Password. Defaults to the module-level ntfy: config.",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_ntfy_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(ntfy_constructor_params);
+    return ntfy_constructor_params;
+}
+
+/* Unset optional arguments arrive as empty strings when the engine pads
+ * a kwargs call, so treat "" as absent. */
+static const gchar *
+ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * Without this the base class default discarded the constructor
+ * arguments, so every pod shared the single target named in the
+ * module-level config -- one server for the whole runtime.
+ */
+static PodModule *
+pod_ntfy_module_create_instance(PodModule   *self,
+                                 const gchar *constructor_name,
+                                 GPtrArray   *constructor_args)
+{
+    PodNtfyModule *instance;
+    const gchar *arg;
+
+    (void)constructor_name;
+
+    instance = pod_ntfy_module_new();
+
+    /* YAML config first, constructor arguments on top. */
+    pod_module_inherit_config(POD_MODULE(instance), self);
+
+    arg = ctor_arg(constructor_args, 0);
+    if (arg != NULL)
+        g_object_set(instance, "server-url", arg, NULL);
+    arg = ctor_arg(constructor_args, 1);
+    if (arg != NULL)
+        g_object_set(instance, "access-token", arg, NULL);
+    arg = ctor_arg(constructor_args, 2);
+    if (arg != NULL)
+        g_object_set(instance, "username", arg, NULL);
+    arg = ctor_arg(constructor_args, 3);
+    if (arg != NULL)
+        g_object_set(instance, "password", arg, NULL);
+    return POD_MODULE(instance);
+}
+
 static void
 pod_ntfy_module_class_init(PodNtfyModuleClass *klass)
 {
@@ -398,6 +508,9 @@ pod_ntfy_module_class_init(PodNtfyModuleClass *klass)
     mod_class->activate           = pod_ntfy_module_activate;
     mod_class->deactivate         = pod_ntfy_module_deactivate;
     mod_class->configure          = pod_ntfy_module_configure_impl;
+    mod_class->create_instance = pod_ntfy_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_ntfy_module_get_constructor_params;
 
     props[PROP_SERVER_URL] =
         g_param_spec_string("server-url", "Server URL",

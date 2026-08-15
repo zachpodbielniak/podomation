@@ -366,6 +366,48 @@ pod_module_create_instance(PodModule   *self,
                                                        constructor_args);
 }
 
+void
+pod_module_inherit_config(PodModule *dst,
+                          PodModule *src)
+{
+    GParamSpec **specs;
+    guint        n_specs = 0;
+    guint        i;
+
+    g_return_if_fail(POD_IS_MODULE(dst));
+    g_return_if_fail(POD_IS_MODULE(src));
+
+    /*
+     * Only meaningful between instances of the same type; a mismatch
+     * means the caller passed the wrong template.
+     */
+    g_return_if_fail(G_OBJECT_TYPE(dst) == G_OBJECT_TYPE(src));
+
+    specs = g_object_class_list_properties(G_OBJECT_GET_CLASS(src),
+                                           &n_specs);
+
+    for (i = 0; i < n_specs; i++)
+    {
+        GParamSpec *spec = specs[i];
+        GValue      value = G_VALUE_INIT;
+
+        if ((spec->flags & G_PARAM_READABLE) == 0 ||
+            (spec->flags & G_PARAM_WRITABLE) == 0)
+            continue;
+
+        /* Cannot be assigned after g_object_new(). */
+        if ((spec->flags & G_PARAM_CONSTRUCT_ONLY) != 0)
+            continue;
+
+        g_value_init(&value, spec->value_type);
+        g_object_get_property(G_OBJECT(src), spec->name, &value);
+        g_object_set_property(G_OBJECT(dst), spec->name, &value);
+        g_value_unset(&value);
+    }
+
+    g_free(specs);
+}
+
 const gchar *const *
 pod_module_get_dependencies(PodModule *self)
 {

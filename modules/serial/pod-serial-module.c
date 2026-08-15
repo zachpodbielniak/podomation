@@ -91,6 +91,19 @@ pod_serial_module_get_help(PodModule *module)
         "    serial->config(device: \"/dev/ttyUSB0\", baud_rate: 115200);\n"
         "    serial->config_from_file(\"/etc/podomation/serial.yaml\");\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([device[, baud_rate]])\n"
+        "    device (string): serial device THIS pod opens\n"
+        "    baud_rate (integer): baud rate\n"
+        "\n"
+        "  One pod per target -- each connects to its own:\n"
+        "    pod gps    = serial->new(\"/dev/ttyUSB0\", 9600);\n"
+        "    pod sensor = serial->new(\"/dev/ttyUSB1\", 115200);\n"
+        "\n"
+        "  Every argument is optional and falls back to the module-level\n"
+        "  serial: config, so an existing setup that configures everything\n"
+        "  in YAML and writes serial->new() keeps working unchanged.\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_data          Raw data received from serial port (non-line_mode)\n"
         "    Data: data (string), bytes (int64)\n"
@@ -288,6 +301,92 @@ pod_serial_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+/*
+ * Per-pod connection settings.
+ *
+ * Every parameter is optional and falls back to the module-level
+ * `serial:` config, so an existing configuration that sets everything in
+ * YAML and writes serial->new() keeps working unchanged. Naming a target
+ * here is what lets one engine talk to more than one.
+ */
+static const PodConstructorParamInfo serial_constructor_params[] = {
+    {
+        "device",
+        "string",
+        "Serial device THIS pod opens (e.g. /dev/ttyUSB0). Defaults to the module-level serial: config.",
+        FALSE
+    },
+    {
+        "baud_rate",
+        "integer",
+        "Baud rate. Defaults to the module-level serial: config.",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_serial_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(serial_constructor_params);
+    return serial_constructor_params;
+}
+
+/* Unset optional arguments arrive as empty strings when the engine pads
+ * a kwargs call, so treat "" as absent. */
+static const gchar *
+ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * Without this the base class default discarded the constructor
+ * arguments, so every pod shared the single target named in the
+ * module-level config -- one server for the whole runtime.
+ */
+static PodModule *
+pod_serial_module_create_instance(PodModule   *self,
+                                 const gchar *constructor_name,
+                                 GPtrArray   *constructor_args)
+{
+    PodSerialModule *instance;
+    const gchar *arg;
+
+    (void)constructor_name;
+
+    instance = pod_serial_module_new();
+
+    /* YAML config first, constructor arguments on top. */
+    pod_module_inherit_config(POD_MODULE(instance), self);
+
+    arg = ctor_arg(constructor_args, 0);
+    if (arg != NULL)
+        g_object_set(instance, "device", arg, NULL);
+    arg = ctor_arg(constructor_args, 1);
+    if (arg != NULL)
+    {
+        guint64 parsed = g_ascii_strtoull(arg, NULL, 10);
+
+        if (parsed > 0 && parsed <= G_MAXUINT)
+            g_object_set(instance, "baud-rate", (guint)parsed, NULL);
+        else
+            g_warning("serial: ignoring invalid baud_rate '%s'", arg);
+    }
+    return POD_MODULE(instance);
+}
+
 static void
 pod_serial_module_class_init(PodSerialModuleClass *klass)
 {
@@ -306,6 +405,9 @@ pod_serial_module_class_init(PodSerialModuleClass *klass)
     mod_class->activate           = pod_serial_module_activate;
     mod_class->deactivate         = pod_serial_module_deactivate;
     mod_class->configure          = pod_serial_module_configure_impl;
+    mod_class->create_instance = pod_serial_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_serial_module_get_constructor_params;
 
     props[PROP_DEVICE] =
         g_param_spec_string("device", "Device",

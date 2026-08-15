@@ -1426,6 +1426,98 @@ test_nats_handler_subscribe_increments_sid(void)
 /* main                                                                */
 /* ================================================================== */
 
+
+/* ------------------------------------------------------------------ */
+/* Per-pod targets                                                     */
+/*                                                                     */
+/* The module took its target only from the `modules:` YAML block, so   */
+/* one engine could talk to exactly one server. Each pod now names its  */
+/* own, falling back to the module-level config when it does not.       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_instance_keeps_ctor_target(void)
+{
+    PodNatsModule    *tmpl;
+    PodModule *inst;
+    GPtrArray *args;
+    gchar     *val = NULL;
+
+    tmpl = pod_nats_module_new();
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("nats://a:4222"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "url", &val, NULL);
+    g_assert_cmpstr(val, ==, "nats://a:4222");
+
+    g_free(val);
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
+static void
+test_instances_target_different_servers(void)
+{
+    PodNatsModule    *tmpl;
+    PodModule *a;
+    PodModule *b;
+    GPtrArray *args;
+    gchar     *va = NULL;
+    gchar     *vb = NULL;
+
+    tmpl = pod_nats_module_new();
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("nats://a:4222"));
+    a = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("nats://b:4222"));
+    b = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    g_object_get(a, "url", &va, NULL);
+    g_object_get(b, "url", &vb, NULL);
+
+    g_assert_cmpstr(va, ==, "nats://a:4222");
+    g_assert_cmpstr(vb, ==, "nats://b:4222");
+    g_assert_true(a != b);
+
+    g_free(va);
+    g_free(vb);
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(tmpl);
+}
+
+/* No constructor argument: the module-level config must still apply. */
+static void
+test_instance_inherits_module_config(void)
+{
+    PodNatsModule    *tmpl;
+    PodModule *inst;
+    gchar     *val = NULL;
+
+    tmpl = pod_nats_module_new();
+    g_object_set(tmpl, "url", "nats://a:4222", NULL);
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", NULL);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "url", &val, NULL);
+    g_assert_cmpstr(val, ==, "nats://a:4222");
+
+    g_free(val);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1583,6 +1675,13 @@ main(int   argc,
                     test_nats_handler_unsubscribe_removes);
     g_test_add_func("/nats/handler/subscribe-increments-sid",
                     test_nats_handler_subscribe_increments_sid);
+
+    g_test_add_func("/nats/instance/keeps-ctor-target",
+                    test_instance_keeps_ctor_target);
+    g_test_add_func("/nats/instance/different-servers",
+                    test_instances_target_different_servers);
+    g_test_add_func("/nats/instance/inherits-config",
+                    test_instance_inherits_module_config);
 
     return g_test_run();
 }

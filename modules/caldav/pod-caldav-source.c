@@ -13,6 +13,7 @@
 #include <podomation.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>   /* sscanf() when parsing iCal timestamps */
 
 #include "pod-caldav-private.h"
 

@@ -91,6 +91,21 @@ pod_redis_module_get_help(PodModule *module)
         "  The subscribe source uses a dedicated persistent socket.\n"
         "  Command handlers use fresh connections per call.\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([host[, port[, password[, db_index]]]])\n"
+        "    host (string): Redis host for THIS pod\n"
+        "    port (integer): Redis port\n"
+        "    password (string): auth password\n"
+        "    db_index (integer): database index\n"
+        "\n"
+        "  One pod per target -- each connects to its own:\n"
+        "    pod cache = redis->new(\"cache.example.com\", 6379);\n"
+        "    pod queue = redis->new(host: \"queue.example.com\", port: 6380);\n"
+        "\n"
+        "  Every argument is optional and falls back to the module-level\n"
+        "  redis: config, so an existing setup that configures everything\n"
+        "  in YAML and writes redis->new() keeps working unchanged.\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_message         Message received on a subscribed channel\n"
         "    Data: channel (string), message (string), pattern (string, psubscribe only)\n"
@@ -321,6 +336,117 @@ pod_redis_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+/*
+ * Per-pod connection settings.
+ *
+ * Every parameter is optional and falls back to the module-level
+ * `redis:` config, so an existing configuration that sets everything in
+ * YAML and writes redis->new() keeps working unchanged. Naming a target
+ * here is what lets one engine talk to more than one.
+ */
+static const PodConstructorParamInfo redis_constructor_params[] = {
+    {
+        "host",
+        "string",
+        "Redis host for THIS pod. Defaults to the module-level redis: config.",
+        FALSE
+    },
+    {
+        "port",
+        "integer",
+        "Redis port. Defaults to the module-level redis: config.",
+        FALSE
+    },
+    {
+        "password",
+        "string",
+        "Redis password. Defaults to the module-level redis: config.",
+        FALSE
+    },
+    {
+        "db_index",
+        "integer",
+        "Redis database index. Defaults to the module-level redis: config.",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_redis_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(redis_constructor_params);
+    return redis_constructor_params;
+}
+
+/* Unset optional arguments arrive as empty strings when the engine pads
+ * a kwargs call, so treat "" as absent. */
+static const gchar *
+ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * Without this the base class default discarded the constructor
+ * arguments, so every pod shared the single target named in the
+ * module-level config -- one server for the whole runtime.
+ */
+static PodModule *
+pod_redis_module_create_instance(PodModule   *self,
+                                 const gchar *constructor_name,
+                                 GPtrArray   *constructor_args)
+{
+    PodRedisModule *instance;
+    const gchar *arg;
+
+    (void)constructor_name;
+
+    instance = pod_redis_module_new();
+
+    /* YAML config first, constructor arguments on top. */
+    pod_module_inherit_config(POD_MODULE(instance), self);
+
+    arg = ctor_arg(constructor_args, 0);
+    if (arg != NULL)
+        g_object_set(instance, "host", arg, NULL);
+    arg = ctor_arg(constructor_args, 1);
+    if (arg != NULL)
+    {
+        guint64 parsed = g_ascii_strtoull(arg, NULL, 10);
+
+        if (parsed > 0 && parsed <= G_MAXUINT)
+            g_object_set(instance, "port", (guint)parsed, NULL);
+        else
+            g_warning("redis: ignoring invalid port '%s'", arg);
+    }
+    arg = ctor_arg(constructor_args, 2);
+    if (arg != NULL)
+        g_object_set(instance, "password", arg, NULL);
+    arg = ctor_arg(constructor_args, 3);
+    if (arg != NULL)
+    {
+        guint64 parsed = g_ascii_strtoull(arg, NULL, 10);
+
+        if (parsed > 0 && parsed <= G_MAXUINT)
+            g_object_set(instance, "db-index", (guint)parsed, NULL);
+        else
+            g_warning("redis: ignoring invalid db_index '%s'", arg);
+    }
+    return POD_MODULE(instance);
+}
+
 static void
 pod_redis_module_class_init(PodRedisModuleClass *klass)
 {
@@ -339,6 +465,9 @@ pod_redis_module_class_init(PodRedisModuleClass *klass)
     mod_class->activate           = pod_redis_module_activate;
     mod_class->deactivate         = pod_redis_module_deactivate;
     mod_class->configure          = pod_redis_module_configure_impl;
+    mod_class->create_instance = pod_redis_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_redis_module_get_constructor_params;
 
     props[PROP_HOST] =
         g_param_spec_string("host", "Host",

@@ -799,6 +799,98 @@ test_redis_module_handler_params_unknown(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* Per-pod targets                                                     */
+/*                                                                     */
+/* The module took its target only from the `modules:` YAML block, so   */
+/* one engine could talk to exactly one server. Each pod now names its  */
+/* own, falling back to the module-level config when it does not.       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_instance_keeps_ctor_target(void)
+{
+    PodRedisModule    *tmpl;
+    PodModule *inst;
+    GPtrArray *args;
+    gchar     *val = NULL;
+
+    tmpl = pod_redis_module_new();
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("cache-a"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "host", &val, NULL);
+    g_assert_cmpstr(val, ==, "cache-a");
+
+    g_free(val);
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
+static void
+test_instances_target_different_servers(void)
+{
+    PodRedisModule    *tmpl;
+    PodModule *a;
+    PodModule *b;
+    GPtrArray *args;
+    gchar     *va = NULL;
+    gchar     *vb = NULL;
+
+    tmpl = pod_redis_module_new();
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("cache-a"));
+    a = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("cache-b"));
+    b = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    g_object_get(a, "host", &va, NULL);
+    g_object_get(b, "host", &vb, NULL);
+
+    g_assert_cmpstr(va, ==, "cache-a");
+    g_assert_cmpstr(vb, ==, "cache-b");
+    g_assert_true(a != b);
+
+    g_free(va);
+    g_free(vb);
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(tmpl);
+}
+
+/* No constructor argument: the module-level config must still apply. */
+static void
+test_instance_inherits_module_config(void)
+{
+    PodRedisModule    *tmpl;
+    PodModule *inst;
+    gchar     *val = NULL;
+
+    tmpl = pod_redis_module_new();
+    g_object_set(tmpl, "host", "cache-a", NULL);
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", NULL);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "host", &val, NULL);
+    g_assert_cmpstr(val, ==, "cache-a");
+
+    g_free(val);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -871,6 +963,13 @@ main(int   argc,
 	                test_redis_module_handler_params_keys);
 	g_test_add_func("/redis-module/handler-params-unknown",
 	                test_redis_module_handler_params_unknown);
+
+	g_test_add_func("/redis/instance/keeps-ctor-target",
+	                test_instance_keeps_ctor_target);
+	g_test_add_func("/redis/instance/different-servers",
+	                test_instances_target_different_servers);
+	g_test_add_func("/redis/instance/inherits-config",
+	                test_instance_inherits_module_config);
 
 	return g_test_run();
 }

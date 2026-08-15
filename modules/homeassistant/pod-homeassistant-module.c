@@ -154,6 +154,19 @@ pod_homeassistant_module_get_help(PodModule *module)
         "    homeassistant->config(url: \"ws://localhost:8123/api/websocket\", access_token: \"your_token\");\n"
         "    homeassistant->config_from_file(\"/etc/podomation/homeassistant.yaml\");\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([url[, access_token]])\n"
+        "    url (string): Home Assistant instance for THIS pod\n"
+        "    access_token (string): long-lived access token\n"
+        "\n"
+        "  One pod per target -- each connects to its own:\n"
+        "    pod house = homeassistant->new(\"https://ha.example.com\", \"tok1\");\n"
+        "    pod cabin = homeassistant->new(\"https://cabin.example.com\", \"tok2\");\n"
+        "\n"
+        "  Every argument is optional and falls back to the module-level\n"
+        "  homeassistant: config, so an existing setup that configures everything\n"
+        "  in YAML and writes homeassistant->new() keeps working unchanged.\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_state_changed          Entity state changed\n"
         "    Data: entity_id (string), old_state (string), new_state (string),\n"
@@ -408,6 +421,85 @@ pod_homeassistant_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+/*
+ * Per-pod connection settings.
+ *
+ * Every parameter is optional and falls back to the module-level
+ * `homeassistant:` config, so an existing configuration that sets everything in
+ * YAML and writes homeassistant->new() keeps working unchanged. Naming a target
+ * here is what lets one engine talk to more than one.
+ */
+static const PodConstructorParamInfo homeassistant_constructor_params[] = {
+    {
+        "url",
+        "string",
+        "Home Assistant URL for THIS pod. Defaults to the module-level homeassistant: config.",
+        FALSE
+    },
+    {
+        "access_token",
+        "string",
+        "Long-lived access token. Defaults to the module-level homeassistant: config.",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_homeassistant_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(homeassistant_constructor_params);
+    return homeassistant_constructor_params;
+}
+
+/* Unset optional arguments arrive as empty strings when the engine pads
+ * a kwargs call, so treat "" as absent. */
+static const gchar *
+ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * Without this the base class default discarded the constructor
+ * arguments, so every pod shared the single target named in the
+ * module-level config -- one server for the whole runtime.
+ */
+static PodModule *
+pod_homeassistant_module_create_instance(PodModule   *self,
+                                 const gchar *constructor_name,
+                                 GPtrArray   *constructor_args)
+{
+    PodHomeassistantModule *instance;
+    const gchar *arg;
+
+    (void)constructor_name;
+
+    instance = pod_homeassistant_module_new();
+
+    /* YAML config first, constructor arguments on top. */
+    pod_module_inherit_config(POD_MODULE(instance), self);
+
+    arg = ctor_arg(constructor_args, 0);
+    if (arg != NULL)
+        g_object_set(instance, "url", arg, NULL);
+    arg = ctor_arg(constructor_args, 1);
+    if (arg != NULL)
+        g_object_set(instance, "access-token", arg, NULL);
+    return POD_MODULE(instance);
+}
+
 static void
 pod_homeassistant_module_class_init(PodHomeassistantModuleClass *klass)
 {
@@ -426,6 +518,9 @@ pod_homeassistant_module_class_init(PodHomeassistantModuleClass *klass)
     mod_class->activate           = pod_homeassistant_module_activate;
     mod_class->deactivate      = pod_homeassistant_module_deactivate;
     mod_class->configure       = pod_homeassistant_module_configure_impl;
+    mod_class->create_instance = pod_homeassistant_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_homeassistant_module_get_constructor_params;
 
     props[PROP_URL] =
         g_param_spec_string("url", "URL",

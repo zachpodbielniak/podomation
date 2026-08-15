@@ -762,6 +762,98 @@ test_caldav_module_handler_params_unknown(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* Per-pod targets                                                     */
+/*                                                                     */
+/* The module took its target only from the `modules:` YAML block, so   */
+/* one engine could talk to exactly one server. Each pod now names its  */
+/* own, falling back to the module-level config when it does not.       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_instance_keeps_ctor_target(void)
+{
+    PodCaldavModule    *tmpl;
+    PodModule *inst;
+    GPtrArray *args;
+    gchar     *val = NULL;
+
+    tmpl = pod_caldav_module_new();
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("https://a.example.com"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "server-url", &val, NULL);
+    g_assert_cmpstr(val, ==, "https://a.example.com");
+
+    g_free(val);
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
+static void
+test_instances_target_different_servers(void)
+{
+    PodCaldavModule    *tmpl;
+    PodModule *a;
+    PodModule *b;
+    GPtrArray *args;
+    gchar     *va = NULL;
+    gchar     *vb = NULL;
+
+    tmpl = pod_caldav_module_new();
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("https://a.example.com"));
+    a = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("https://b.example.com"));
+    b = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    g_object_get(a, "server-url", &va, NULL);
+    g_object_get(b, "server-url", &vb, NULL);
+
+    g_assert_cmpstr(va, ==, "https://a.example.com");
+    g_assert_cmpstr(vb, ==, "https://b.example.com");
+    g_assert_true(a != b);
+
+    g_free(va);
+    g_free(vb);
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(tmpl);
+}
+
+/* No constructor argument: the module-level config must still apply. */
+static void
+test_instance_inherits_module_config(void)
+{
+    PodCaldavModule    *tmpl;
+    PodModule *inst;
+    gchar     *val = NULL;
+
+    tmpl = pod_caldav_module_new();
+    g_object_set(tmpl, "server-url", "https://a.example.com", NULL);
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", NULL);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "server-url", &val, NULL);
+    g_assert_cmpstr(val, ==, "https://a.example.com");
+
+    g_free(val);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -826,6 +918,13 @@ main(int   argc,
 	                test_caldav_module_handler_params_list_events);
 	g_test_add_func("/caldav-module/handler-params/unknown",
 	                test_caldav_module_handler_params_unknown);
+
+	g_test_add_func("/caldav/instance/keeps-ctor-target",
+	                test_instance_keeps_ctor_target);
+	g_test_add_func("/caldav/instance/different-servers",
+	                test_instances_target_different_servers);
+	g_test_add_func("/caldav/instance/inherits-config",
+	                test_instance_inherits_module_config);
 
 	return g_test_run();
 }

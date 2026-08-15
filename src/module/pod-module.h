@@ -250,6 +250,28 @@ PodModule   *pod_module_create_instance (PodModule   *self,
                                          GPtrArray   *constructor_args);
 
 /**
+ * pod_module_inherit_config:
+ * @dst: the new per-pod instance
+ * @src: the registered template module, already configured from YAML
+ *
+ * Copies every readable and writable GObject property from @src to @dst.
+ *
+ * The template module is where the `modules:` YAML block lands, via
+ * configure(). A create_instance() implementation that builds a bare
+ * instance would therefore throw that configuration away, leaving pods
+ * with no server URL, token or credentials.
+ *
+ * Call this first, then apply the pod's constructor arguments on top.
+ * Shared settings stay in YAML once, and each pod names only what
+ * differs from them.
+ *
+ * Construct-only properties are skipped: they cannot be assigned after
+ * construction and must be passed to g_object_new() instead.
+ */
+void         pod_module_inherit_config  (PodModule *dst,
+                                         PodModule *src);
+
+/**
  * pod_module_get_dependencies:
  * @self: a #PodModule
  *

@@ -246,6 +246,20 @@ pod_caldav_module_get_help(PodModule *module)
         "  Works with any CalDAV-compliant server: Nextcloud, Radicale, Baikal,\n"
         "  Apple Calendar Server, Google Calendar (via CalDAV), etc.\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([server_url[, calendar_path[, username[, password]]]])\n"
+        "    server_url (string): CalDAV server for THIS pod\n"
+        "    calendar_path (string): calendar path on that server\n"
+        "    username / password (string): credentials\n"
+        "\n"
+        "  One pod per target -- each connects to its own:\n"
+        "    pod work = caldav->new(\"https://dav.work.example.com\", \"/cal/work\");\n"
+        "    pod home = caldav->new(\"https://dav.home.example.com\", \"/cal/home\");\n"
+        "\n"
+        "  Every argument is optional and falls back to the module-level\n"
+        "  caldav: config, so an existing setup that configures everything\n"
+        "  in YAML and writes caldav->new() keeps working unchanged.\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_event_starting  Event starts within lookahead_minutes\n"
         "    Data: uid, summary, description, location, dtstart (ISO 8601),\n"
@@ -467,6 +481,103 @@ pod_caldav_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+/*
+ * Per-pod connection settings.
+ *
+ * Every parameter is optional and falls back to the module-level
+ * `caldav:` config, so an existing configuration that sets everything in
+ * YAML and writes caldav->new() keeps working unchanged. Naming a target
+ * here is what lets one engine talk to more than one.
+ */
+static const PodConstructorParamInfo caldav_constructor_params[] = {
+    {
+        "server_url",
+        "string",
+        "CalDAV server URL for THIS pod. Defaults to the module-level caldav: config.",
+        FALSE
+    },
+    {
+        "calendar_path",
+        "string",
+        "Calendar path on that server. Defaults to the module-level caldav: config.",
+        FALSE
+    },
+    {
+        "username",
+        "string",
+        "CalDAV username. Defaults to the module-level caldav: config.",
+        FALSE
+    },
+    {
+        "password",
+        "string",
+        "CalDAV password. Defaults to the module-level caldav: config.",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_caldav_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(caldav_constructor_params);
+    return caldav_constructor_params;
+}
+
+/* Unset optional arguments arrive as empty strings when the engine pads
+ * a kwargs call, so treat "" as absent. */
+static const gchar *
+ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * Without this the base class default discarded the constructor
+ * arguments, so every pod shared the single target named in the
+ * module-level config -- one server for the whole runtime.
+ */
+static PodModule *
+pod_caldav_module_create_instance(PodModule   *self,
+                                 const gchar *constructor_name,
+                                 GPtrArray   *constructor_args)
+{
+    PodCaldavModule *instance;
+    const gchar *arg;
+
+    (void)constructor_name;
+
+    instance = pod_caldav_module_new();
+
+    /* YAML config first, constructor arguments on top. */
+    pod_module_inherit_config(POD_MODULE(instance), self);
+
+    arg = ctor_arg(constructor_args, 0);
+    if (arg != NULL)
+        g_object_set(instance, "server-url", arg, NULL);
+    arg = ctor_arg(constructor_args, 1);
+    if (arg != NULL)
+        g_object_set(instance, "calendar-path", arg, NULL);
+    arg = ctor_arg(constructor_args, 2);
+    if (arg != NULL)
+        g_object_set(instance, "username", arg, NULL);
+    arg = ctor_arg(constructor_args, 3);
+    if (arg != NULL)
+        g_object_set(instance, "password", arg, NULL);
+    return POD_MODULE(instance);
+}
+
 static void
 pod_caldav_module_class_init(PodCaldavModuleClass *klass)
 {
@@ -485,6 +596,9 @@ pod_caldav_module_class_init(PodCaldavModuleClass *klass)
     mod_class->activate           = pod_caldav_module_activate;
     mod_class->deactivate         = pod_caldav_module_deactivate;
     mod_class->configure          = pod_caldav_module_configure_impl;
+    mod_class->create_instance = pod_caldav_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_caldav_module_get_constructor_params;
 
     props[PROP_SERVER_URL] =
         g_param_spec_string("server-url", "Server URL",

@@ -150,6 +150,20 @@ pod_gotify_module_get_help(PodModule *module)
         "  Requires a Gotify server. Create a client (for receiving) and/or an\n"
         "  application (for sending) in the Gotify web UI to get your tokens.\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([url[, app_token[, client_token]]])\n"
+        "    url (string): Gotify server for THIS pod\n"
+        "    app_token (string): token used to send messages\n"
+        "    client_token (string): token used to receive messages\n"
+        "\n"
+        "  One pod per target -- each connects to its own:\n"
+        "    pod prod = gotify->new(\"https://gotify.prod.example.com\", \"tokP\");\n"
+        "    pod home = gotify->new(\"https://gotify.home.example.com\", \"tokH\");\n"
+        "\n"
+        "  Every argument is optional and falls back to the module-level\n"
+        "  gotify: config, so an existing setup that configures everything\n"
+        "  in YAML and writes gotify->new() keeps working unchanged.\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_message       New push notification received via WebSocket\n"
         "    Data: id (int), appid (int), priority (int), message (string),\n"
@@ -370,6 +384,94 @@ pod_gotify_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+/*
+ * Per-pod connection settings.
+ *
+ * Every parameter is optional and falls back to the module-level
+ * `gotify:` config, so an existing configuration that sets everything in
+ * YAML and writes gotify->new() keeps working unchanged. Naming a target
+ * here is what lets one engine talk to more than one.
+ */
+static const PodConstructorParamInfo gotify_constructor_params[] = {
+    {
+        "url",
+        "string",
+        "Gotify server URL for THIS pod. Defaults to the module-level gotify: config.",
+        FALSE
+    },
+    {
+        "app_token",
+        "string",
+        "Application token used to send messages. Defaults to the module-level gotify: config.",
+        FALSE
+    },
+    {
+        "client_token",
+        "string",
+        "Client token used to receive messages. Defaults to the module-level gotify: config.",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_gotify_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(gotify_constructor_params);
+    return gotify_constructor_params;
+}
+
+/* Unset optional arguments arrive as empty strings when the engine pads
+ * a kwargs call, so treat "" as absent. */
+static const gchar *
+ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * Without this the base class default discarded the constructor
+ * arguments, so every pod shared the single target named in the
+ * module-level config -- one server for the whole runtime.
+ */
+static PodModule *
+pod_gotify_module_create_instance(PodModule   *self,
+                                 const gchar *constructor_name,
+                                 GPtrArray   *constructor_args)
+{
+    PodGotifyModule *instance;
+    const gchar *arg;
+
+    (void)constructor_name;
+
+    instance = pod_gotify_module_new();
+
+    /* YAML config first, constructor arguments on top. */
+    pod_module_inherit_config(POD_MODULE(instance), self);
+
+    arg = ctor_arg(constructor_args, 0);
+    if (arg != NULL)
+        g_object_set(instance, "url", arg, NULL);
+    arg = ctor_arg(constructor_args, 1);
+    if (arg != NULL)
+        g_object_set(instance, "app-token", arg, NULL);
+    arg = ctor_arg(constructor_args, 2);
+    if (arg != NULL)
+        g_object_set(instance, "client-token", arg, NULL);
+    return POD_MODULE(instance);
+}
+
 static void
 pod_gotify_module_class_init(PodGotifyModuleClass *klass)
 {
@@ -388,6 +490,9 @@ pod_gotify_module_class_init(PodGotifyModuleClass *klass)
     mod_class->activate           = pod_gotify_module_activate;
     mod_class->deactivate      = pod_gotify_module_deactivate;
     mod_class->configure       = pod_gotify_module_configure_impl;
+    mod_class->create_instance = pod_gotify_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_gotify_module_get_constructor_params;
 
     props[PROP_URL] =
         g_param_spec_string("url", "URL",
