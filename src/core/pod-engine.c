@@ -1974,6 +1974,12 @@ dispatch_statements(PodEngine      *self,
                     PodPod    *pod;
                     PodModule *pod_source;
 
+                    /* An unbound direct handler call has a NULL pod name.
+                     * Engine setup rejects these, but guard anyway: a NULL
+                     * key would crash g_str_hash() rather than miss. */
+                    if (dsl_b->pod_name == NULL)
+                        continue;
+
                     pod = g_hash_table_lookup(self->pods_by_name,
                                               dsl_b->pod_name);
                     if (pod == NULL)
@@ -4353,6 +4359,47 @@ pod_engine_get_module_manager(PodEngine *self)
 /* --- DSL processing helpers --- */
 
 /*
+ * pod_engine_check_binding_bound:
+ *
+ * A direct handler call — "module->handler(args);" with no "pod->event =>"
+ * prefix — parses into a PodDslBinding whose pod_name and event_name are
+ * both NULL (see parse_binding_body() in src/dsl/pod-dsl-parser.c).
+ *
+ * Inside an inline "=> parallel { }" or "=> sync { }" block the enclosing
+ * binding rewrites those two fields with the outer pod and event, so the
+ * inner calls dispatch normally. Anywhere else — at top level, inside a
+ * conditional, or inside a standalone parallel/sync block — there is no
+ * event to bind to and the binding can never fire.
+ *
+ * Such a binding must be rejected before it reaches g_hash_table_lookup()
+ * on pods_by_name, because g_str_hash() dereferences its key and would
+ * crash on the NULL pod name.
+ *
+ * @location describes where the binding was found, for the error message.
+ *
+ * Returns: TRUE when the binding is event-bound, FALSE with @error set.
+ */
+static gboolean
+pod_engine_check_binding_bound(PodDslBinding  *dsl_binding,
+                                const gchar    *location,
+                                GError        **error)
+{
+    if (dsl_binding->pod_name != NULL && dsl_binding->event_name != NULL)
+        return TRUE;
+
+    g_set_error(error,
+                POD_ERROR,
+                POD_ERROR_DSL_INVALID_BINDING,
+                "Direct handler call '%s->%s()' %s is not bound to an event; "
+                "direct calls are only valid inside an inline "
+                "'=> parallel { }' or '=> sync { }' block",
+                dsl_binding->module_name  ? dsl_binding->module_name  : "?",
+                dsl_binding->handler_name ? dsl_binding->handler_name : "?",
+                location);
+    return FALSE;
+}
+
+/*
  * pod_engine_create_bindings_from_stmts:
  *
  * Recursively walks a statement array and creates runtime PodBinding
@@ -4378,6 +4425,12 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
         {
             PodDslBinding *dsl_b = stmt->binding;
             PodPod        *pod;
+
+            /* Reject unbound direct handler calls before the hash lookup */
+            if (!pod_engine_check_binding_bound(dsl_b,
+                                                "in a conditional or nested block",
+                                                error))
+                return FALSE;
 
             pod = g_hash_table_lookup(self->pods_by_name, dsl_b->pod_name);
             if (pod == NULL)
@@ -5211,6 +5264,13 @@ pod_engine_parse_dsl(PodEngine   *self,
         if (dsl_binding->handler_parallel != NULL ||
             dsl_binding->handler_sync != NULL)
             continue;
+
+        /* Reject unbound direct handler calls before the hash lookup */
+        if (!pod_engine_check_binding_bound(dsl_binding, "at top level", error))
+        {
+            pod_dsl_program_free(program);
+            return FALSE;
+        }
 
         /* Find the pod this binding references */
         pod = g_hash_table_lookup(self->pods_by_name,

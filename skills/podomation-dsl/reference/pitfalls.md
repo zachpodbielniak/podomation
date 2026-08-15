@@ -328,14 +328,44 @@ podomation validate data/examples/hello.pod
 
 ---
 
-## Known engine bug
+## Unbound direct handler calls
 
-A `.pod` file whose only statement is a top-level direct handler call segfaults the
-validator instead of reporting an error:
+A handler call with no `pod->event =>` prefix is a "direct call". It is only meaningful
+inside an inline `=> parallel { }` or `=> sync { }` block, where the enclosing binding
+supplies the pod and event. Anywhere else there is nothing to trigger it:
 
-```
+```pod-bad
 log->write_info("boot");
 ```
 
-Always bind handlers to an event. Direct calls are only meaningful inside a `parallel`
-or `sync` block reached through `=>`.
+```
+Error: Direct handler call 'log->write_info()' at top level is not bound to an event;
+direct calls are only valid inside an inline '=> parallel { }' or '=> sync { }' block
+```
+
+The same applies inside a conditional or a **standalone** `parallel { }` block — a
+standalone block is not attached to any event, so its inner calls are unbound too:
+
+```pod-bad
+pod t = timer->new(1000);
+parallel {
+    log->write_info("a");
+};
+```
+
+```
+Error: Direct handler call 'log->write_info()' in a conditional or nested block is not
+bound to an event; ...
+```
+
+The inline form is the one that works, because the outer binding supplies the event:
+
+```pod
+pod t = timer->new(1000);
+t->on_tick => parallel {
+    log->write_info("a");
+};
+```
+
+Always bind handlers to an event unless you are inside an inline `=> parallel` /
+`=> sync` block.
