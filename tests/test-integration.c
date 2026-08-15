@@ -529,6 +529,85 @@ test_multi_pod_source_isolation_conditional(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: bindings inside a standalone sync block actually fire         */
+/*                                                                     */
+/* A standalone "sync { }" statement is not attached to an event, but  */
+/* the event-bound bindings inside it are, and must dispatch normally. */
+/*                                                                     */
+/* These silently never fired: pod_engine_create_bindings_from_stmts() */
+/* did not recurse into POD_DSL_STMT_SYNC, so no runtime PodBinding    */
+/* was ever created for the inner binding, and dispatch logged         */
+/* "binding for pod ... has no resolved runtime binding" instead of    */
+/* calling the handler.                                                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_standalone_sync_block_fires(void)
+{
+	PodEngine           *engine;
+	PodMockEventSource  *source;
+	PodMockEventHandler *handler;
+	GPtrArray           *calls;
+	PodMockHandlerCall  *call;
+	const gchar         *dsl =
+		"pod my_pod = mock_source->New();\n"
+		"sync {\n"
+		"    my_pod -> on_test => mock_handler->in_sync(\"x\");\n"
+		"};\n";
+
+	engine  = setup_engine(dsl);
+	source  = find_pod_source(engine, "my_pod");
+	handler = get_mock_handler(engine);
+
+	run_engine_with_event(engine, source, "on_test", NULL);
+
+	calls = pod_mock_event_handler_get_calls(handler);
+	g_assert_cmpuint(calls->len, ==, 1);
+
+	call = g_ptr_array_index(calls, 0);
+	g_assert_cmpstr(call->handler_name, ==, "in_sync");
+
+	g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: bindings inside a standalone parallel block actually fire     */
+/*                                                                     */
+/* The control for the sync test above -- parallel already recursed    */
+/* correctly, so this confirms the harness really does observe a       */
+/* handler firing from inside a standalone block.                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_standalone_parallel_block_fires(void)
+{
+	PodEngine           *engine;
+	PodMockEventSource  *source;
+	PodMockEventHandler *handler;
+	GPtrArray           *calls;
+	PodMockHandlerCall  *call;
+	const gchar         *dsl =
+		"pod my_pod = mock_source->New();\n"
+		"parallel {\n"
+		"    my_pod -> on_test => mock_handler->in_parallel(\"x\");\n"
+		"};\n";
+
+	engine  = setup_engine(dsl);
+	source  = find_pod_source(engine, "my_pod");
+	handler = get_mock_handler(engine);
+
+	run_engine_with_event(engine, source, "on_test", NULL);
+
+	calls = pod_mock_event_handler_get_calls(handler);
+	g_assert_cmpuint(calls->len, ==, 1);
+
+	call = g_ptr_array_index(calls, 0);
+	g_assert_cmpstr(call->handler_name, ==, "in_parallel");
+
+	g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -554,6 +633,10 @@ main(int   argc,
 	                test_multi_pod_source_isolation);
 	g_test_add_func("/integration/multi-pod-source-isolation-conditional",
 	                test_multi_pod_source_isolation_conditional);
+	g_test_add_func("/integration/standalone-sync-block-fires",
+	                test_standalone_sync_block_fires);
+	g_test_add_func("/integration/standalone-parallel-block-fires",
+	                test_standalone_parallel_block_fires);
 
 	return g_test_run();
 }

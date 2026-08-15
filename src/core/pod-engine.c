@@ -4657,6 +4657,19 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                 }
             }
         }
+        else if (stmt->kind == POD_DSL_STMT_SYNC)
+        {
+            PodDslSyncBlock *sy = stmt->sync_block;
+
+            if (sy->body_stmts != NULL)
+            {
+                if (!pod_engine_create_bindings_from_stmts(
+                        self, sy->body_stmts, error))
+                {
+                    return FALSE;
+                }
+            }
+        }
         else if (stmt->kind == POD_DSL_STMT_SEQUENTIAL)
         {
             PodDslSequentialBlock *seq = stmt->sequential_block;

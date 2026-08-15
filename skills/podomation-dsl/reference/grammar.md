@@ -377,7 +377,8 @@ parser rejects it and tells you to use `crispy->run_fn(...)` instead.
 `module->handler(args);` with no event is parsed as a "direct call". It is meaningful
 **only inside** an inline `=> parallel { }` or `=> sync { }` block, where it inherits the
 outer pod and event. Anywhere else — top level, inside a conditional, or inside a
-*standalone* `parallel { }` block — it is unbound and rejected at validate time:
+*standalone* `parallel { }` or `sync { }` block — it is unbound and rejected at validate
+time:
 
 ```
 Error: Direct handler call 'log->write_info()' at top level is not bound to an event;

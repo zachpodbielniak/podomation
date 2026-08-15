@@ -343,12 +343,20 @@ Error: Direct handler call 'log->write_info()' at top level is not bound to an e
 direct calls are only valid inside an inline '=> parallel { }' or '=> sync { }' block
 ```
 
-The same applies inside a conditional or a **standalone** `parallel { }` block — a
-standalone block is not attached to any event, so its inner calls are unbound too:
+The same applies inside a conditional or a **standalone** `parallel { }` / `sync { }`
+block — a standalone block is not attached to any event, so its inner calls are unbound
+too:
 
 ```pod-bad
 pod t = timer->new(1000);
 parallel {
+    log->write_info("a");
+};
+```
+
+```pod-bad
+pod t = timer->new(1000);
+sync {
     log->write_info("a");
 };
 ```

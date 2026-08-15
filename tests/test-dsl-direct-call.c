@@ -132,38 +132,23 @@ test_direct_call_in_inline_parallel_accepted(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: a direct call in a standalone sync block does not crash       */
+/* Test: direct call in a standalone sync block is rejected            */
 /*                                                                     */
-/* pod_engine_create_bindings_from_stmts() recurses into conditional,  */
-/* retry, parallel, sequential, foreach, switch and try blocks, but    */
-/* NOT into POD_DSL_STMT_SYNC, so an unbound direct call inside a      */
-/* standalone "sync { }" is not reported at validate time the way the  */
-/* parallel equivalent is. That inconsistency is tracked separately.   */
-/*                                                                     */
-/* What this test pins down is the property that matters here: the     */
-/* NULL pod name must never reach g_str_hash(). Whether the engine     */
-/* accepts or rejects it, it must not crash.                           */
+/* A standalone "sync { }" is not attached to any event, exactly like  */
+/* the standalone "parallel { }" above, so it must be reported the     */
+/* same way. This previously validated clean because                   */
+/* pod_engine_create_bindings_from_stmts() did not recurse into        */
+/* POD_DSL_STMT_SYNC and so never visited the inner binding.           */
 /* ------------------------------------------------------------------ */
 
 static void
-test_direct_call_in_standalone_sync_does_not_crash(void)
+test_direct_call_in_standalone_sync(void)
 {
-    PodEngine *engine;
-    GError    *error = NULL;
-
-    engine = pod_engine_new();
-
-    /* Return value deliberately unchecked -- the assertion is that this
-     * call returns at all rather than faulting. */
-    pod_engine_parse_dsl(engine,
-                         "pod t = timer->new(1000);\n"
-                         "sync {\n"
-                         "    log->write_info(\"a\");\n"
-                         "};\n",
-                         &error);
-
-    g_clear_error(&error);
-    g_object_unref(engine);
+    assert_rejected_as_unbound(
+        "pod t = timer->new(1000);\n"
+        "sync {\n"
+        "    log->write_info(\"a\");\n"
+        "};\n");
 }
 
 /* ------------------------------------------------------------------ */
@@ -211,8 +196,8 @@ main(int argc, char *argv[])
                     test_direct_call_in_conditional);
     g_test_add_func("/dsl/direct-call/inline-parallel-accepted",
                     test_direct_call_in_inline_parallel_accepted);
-    g_test_add_func("/dsl/direct-call/standalone-sync-no-crash",
-                    test_direct_call_in_standalone_sync_does_not_crash);
+    g_test_add_func("/dsl/direct-call/standalone-sync",
+                    test_direct_call_in_standalone_sync);
     g_test_add_func("/dsl/direct-call/normal-binding",
                     test_normal_binding_not_rejected);
 
