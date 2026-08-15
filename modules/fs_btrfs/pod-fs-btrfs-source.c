@@ -76,20 +76,39 @@ static const PodEventDataFieldInfo device_error_fields[] = {
 /* ------------------------------------------------------------------ */
 
 static gchar *
-run_btrfs_command(const gchar *cmdline, GError **error)
+run_btrfs_command(PodFsBtrfsModule *self, const gchar *cmdline,
+                  GError **error)
 {
-    gchar  *stdout_buf = NULL;
-    gchar  *stderr_buf = NULL;
-    gint    exit_status = 0;
+    gchar       *stdout_buf = NULL;
+    gchar       *stderr_buf = NULL;
+    gchar       *wrapped    = NULL;
+    const gchar *argv[4];
+    gint         exit_status = 0;
 
-    if (!g_spawn_command_line_sync(cmdline, &stdout_buf, &stderr_buf,
-                                   &exit_status, error))
+    /* Poll the pod's host when one is configured. */
+    wrapped = pod_fs_btrfs_wrap_cmdline(self, cmdline);
+
+    argv[0] = "/bin/sh";
+    argv[1] = "-c";
+    argv[2] = wrapped;
+    argv[3] = NULL;
+
+    /*
+     * Bounded, and critically so: this runs from the poll timeout on the
+     * engine main loop, where a hung btrfs or an unreachable host would
+     * stop every other pod.
+     */
+    if (!pod_subprocess_run_sync(argv, NULL, FS_BTRFS_COMMAND_TIMEOUT_MS,
+                                 &stdout_buf, &stderr_buf, &exit_status,
+                                 error))
     {
         g_free(stdout_buf);
         g_free(stderr_buf);
+        g_free(wrapped);
         return NULL;
     }
 
+    g_free(wrapped);
     g_free(stderr_buf);
 
     if (exit_status != 0)
@@ -133,7 +152,7 @@ poll_scrub_status(PodFsBtrfsModule *self)
     gint64 errors_uncorrectable = 0;
 
     cmdline = g_strdup_printf("btrfs scrub status %s", self->mountpoint);
-    output = run_btrfs_command(cmdline, NULL);
+    output = run_btrfs_command(self, cmdline, NULL);
     g_free(cmdline);
 
     if (output == NULL)
@@ -231,7 +250,7 @@ poll_balance_status(PodFsBtrfsModule *self)
     gint64 chunks_considered = 0;
 
     cmdline = g_strdup_printf("btrfs balance status %s", self->mountpoint);
-    output = run_btrfs_command(cmdline, NULL);
+    output = run_btrfs_command(self, cmdline, NULL);
     g_free(cmdline);
 
     if (output == NULL)
@@ -311,7 +330,7 @@ poll_device_stats(PodFsBtrfsModule *self)
     GHashTable *new_stats;
 
     cmdline = g_strdup_printf("btrfs device stats %s", self->mountpoint);
-    output = run_btrfs_command(cmdline, NULL);
+    output = run_btrfs_command(self, cmdline, NULL);
     g_free(cmdline);
 
     if (output == NULL)
@@ -465,7 +484,7 @@ poll_capacity(PodFsBtrfsModule *self)
 
     cmdline = g_strdup_printf("btrfs filesystem usage -b %s",
                               self->mountpoint);
-    output = run_btrfs_command(cmdline, NULL);
+    output = run_btrfs_command(self, cmdline, NULL);
     g_free(cmdline);
 
     if (output == NULL)
@@ -625,7 +644,7 @@ poll_subvolumes(PodFsBtrfsModule *self)
     guint i;
 
     cmdline = g_strdup_printf("btrfs subvolume list %s", self->mountpoint);
-    output = run_btrfs_command(cmdline, NULL);
+    output = run_btrfs_command(self, cmdline, NULL);
     g_free(cmdline);
 
     if (output == NULL)

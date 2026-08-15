@@ -213,9 +213,16 @@ test_fs_mount_constructor_params(void)
     m = pod_fs_mount_module_new(NULL);
     params = pod_module_get_constructor_params(POD_MODULE(m), &n);
     g_assert_nonnull(params);
-    g_assert_cmpuint(n, ==, 1);
+
+    /* mountpoint, then the optional remote target. */
+    g_assert_cmpuint(n, ==, 4);
     g_assert_cmpstr(params[0].name, ==, "mountpoint");
     g_assert_false(params[0].required);
+    g_assert_cmpstr(params[1].name, ==, "host");
+    g_assert_false(params[1].required);
+    g_assert_cmpstr(params[2].name, ==, "user");
+    g_assert_cmpstr(params[3].name, ==, "port");
+
     g_object_unref(m);
 }
 
@@ -1254,6 +1261,104 @@ test_fs_mount_handle_mount_missing_device(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* Remote host support                                                 */
+/*                                                                     */
+/* mount/umount can be sent to another machine. Mount WATCHING stays   */
+/* local: the source polls the kernel's own /proc/self/mountinfo via   */
+/* poll(POLLPRI), which has no remote equivalent.                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_remote_argv_local_unchanged(void)
+{
+    static const gchar *const argv[] = { "/usr/bin/mount", "-t", "ext4", NULL };
+    PodFsMountModule *m;
+    gchar           **out;
+
+    m = pod_fs_mount_module_new("*");
+    out = pod_fs_mount_wrap_argv(m, argv);
+
+    g_assert_cmpstr(out[0], ==, "/usr/bin/mount");
+    g_assert_cmpstr(out[2], ==, "ext4");
+    g_assert_null(out[3]);
+
+    g_strfreev(out);
+    g_object_unref(m);
+}
+
+static void
+test_remote_argv_wraps(void)
+{
+    static const gchar *const argv[] = {
+        "/usr/bin/mount", "-t", "ext4", "/dev/sdb1", "/mnt/x", NULL
+    };
+    PodFsMountModule *m;
+    gchar           **out;
+    guint             n;
+
+    m = pod_fs_mount_module_new("*");
+    g_object_set(m, "host", "nas-helsinki", "user", "root",
+                 "port", (guint)2222, NULL);
+
+    out = pod_fs_mount_wrap_argv(m, argv);
+
+    g_assert_cmpstr(out[0], ==, "ssh");
+    for (n = 0; out[n] != NULL; n++)
+        ;
+    g_assert_nonnull(strstr(out[n - 1], "/dev/sdb1"));
+
+    {
+        gboolean saw_target = FALSE;
+        guint    k;
+
+        for (k = 0; out[k] != NULL; k++)
+        {
+            if (g_strcmp0(out[k], "root@nas-helsinki") == 0)
+                saw_target = TRUE;
+        }
+        g_assert_true(saw_target);
+    }
+
+    g_strfreev(out);
+    g_object_unref(m);
+}
+
+static void
+test_remote_constructor_args(void)
+{
+    PodFsMountModule *tmpl;
+    PodModule        *inst;
+    GPtrArray        *args;
+    gchar            *host = NULL;
+    gchar            *mp   = NULL;
+    guint             port = 0;
+
+    tmpl = pod_fs_mount_module_new("*");
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("/mnt/data"));
+    g_ptr_array_add(args, g_strdup("nas-backup"));
+    g_ptr_array_add(args, g_strdup(""));
+    g_ptr_array_add(args, g_strdup("2222"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "watch-mountpoint", &mp, "host", &host,
+                 "port", &port, NULL);
+    g_assert_cmpstr(mp, ==, "/mnt/data");
+    g_assert_cmpstr(host, ==, "nas-backup");
+    g_assert_cmpuint(port, ==, 2222);
+
+    g_free(mp);
+    g_free(host);
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1387,6 +1492,13 @@ main(int   argc,
                     test_fs_mount_multiple_instances);
     g_test_add_func("/fs_mount/dispose-finalize",
                     test_fs_mount_dispose_finalize);
+
+    g_test_add_func("/fs_mount/remote/argv-local-unchanged",
+                    test_remote_argv_local_unchanged);
+    g_test_add_func("/fs_mount/remote/argv-wraps",
+                    test_remote_argv_wraps);
+    g_test_add_func("/fs_mount/remote/constructor-args",
+                    test_remote_constructor_args);
 
     return g_test_run();
 }

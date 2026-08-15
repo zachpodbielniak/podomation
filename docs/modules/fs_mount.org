@@ -1,0 +1,165 @@
+* fs_mount --- Mount Table
+:PROPERTIES:
+:CUSTOM_ID: fs_mount--mount-table
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =fs_mount=
+
+Watches the kernel mount table for mounts, unmounts, remounts and read-only
+transitions, and performs mount / unmount / remount / bind-mount operations.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod all    = fs_mount->new("*");
+pod data   = fs_mount->new("/mnt/data");
+pod remote = fs_mount->new("*", "nas-backup");
+#+end_example
+
+| Argument      | Position | Required | Meaning                              |
+|---------------+----------+----------+--------------------------------------|
+| =mountpoint=  |        0 | no       | mountpoint to watch, or ="*"= (default) |
+| =host=        |        1 | no       | run mount/umount on this host        |
+| =user=        |        2 | no       | SSH user (default: ssh(1) default)   |
+| =port=        |        3 | no       | SSH port (default: ssh(1) default)   |
+
+--------------
+
+** Remote hosts --- handlers only
+:PROPERTIES:
+:CUSTOM_ID: remote-hosts
+:END:
+=host= applies to the *handler actions* --- =mount=, =unmount=,
+=lazy_unmount=, =force_unmount=, =remount=, =bind_mount=. Those are sent to
+that machine over =ssh(1)=:
+
+#+begin_example
+pod remote = fs_mount->new("*", "nas-backup");
+pod boot   = engine->new();
+
+boot->on_startup => remote->mount("/dev/sdb1", "/mnt/backup", "ext4");
+#+end_example
+
+*Mount watching stays local.* The source detects changes by =poll(POLLPRI)= on
+this kernel's =/proc/self/mountinfo=, which is a local file descriptor with no
+remote equivalent. A pod with a =host= set therefore still emits *no* mount
+events for that host --- only its handler calls go remote.
+
+To react to mount changes on another machine, run a podomation instance there
+and forward the events (for example over =mq_mqtt= or =http=), or poll it with
+an =ssh= pod:
+
+#+begin_example
+pod nas = ssh->new("nas-backup");
+pod t   = timer->new(30000);
+
+res mounts := t->on_tick => nas->run_command("findmnt -rn -o TARGET /mnt/data");
+t->on_tick where mounts->stdout == ""
+    => log->write_error("nas-backup: /mnt/data is not mounted");
+#+end_example
+
+*Authentication must be non-interactive.* =BatchMode=yes= is forced on, so a
+password prompt can never block the engine main loop. Use a key or an agent.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event          | Fires when                                |
+|----------------+-------------------------------------------|
+| =on_mount=     | a filesystem was mounted                  |
+| =on_unmount=   | a filesystem was unmounted                |
+| =on_remount=   | mount options changed                     |
+| =on_readonly=  | a filesystem was remounted read-only      |
+
+*Event data:* =device=, =mountpoint=, =fstype=, =options=.
+
+=on_readonly= is the one to watch for failing disks --- the kernel remounts a
+filesystem read-only when it hits errors.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action           | Params                                                    |
+|------------------+-----------------------------------------------------------|
+| =mount=          | =device= (req), =mountpoint= (req), =fstype=, =options=   |
+| =unmount=        | =mountpoint= (req)                                        |
+| =lazy_unmount=   | =mountpoint= (req)                                        |
+| =force_unmount=  | =mountpoint= (req)                                        |
+| =remount=        | =mountpoint= (req), =options= (req)                       |
+| =bind_mount=     | =source= (req), =target= (req)                            |
+| =is_mounted=     | =mountpoint= (req)                                        |
+| =get_info=       | =mountpoint= (req)                                        |
+| =get_usage=      | =mountpoint= (req)                                        |
+
+Positional and keyword forms both work, in the order listed:
+
+#+begin_example
+remote->mount("/dev/sdb1", "/mnt/backup", "ext4", "noatime");
+remote->mount(device: "/dev/sdb1", mountpoint: "/mnt/backup", fstype: "ext4");
+#+end_example
+
+=is_mounted=, =get_info= and =get_usage= inspect the *local* mount table and
+are unaffected by =host=.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+Linux, =/proc/self/mountinfo=, and =/usr/bin/mount=. Mount operations need
+privilege, exactly as running =mount= by hand does. Remote pods additionally
+need an =ssh= client locally.
+
+--------------
+
+** Notes
+:PROPERTIES:
+:CUSTOM_ID: notes
+:END:
+- Mount and remount are bounded by a 30 s timeout: =mount(8)= against a dead
+  NFS server is the classic unbounded hang, and it would otherwise freeze the
+  engine main loop.
+- A handler failure aborts the remaining bindings on that same event.
+
+--------------
+
+** Examples
+:PROPERTIES:
+:CUSTOM_ID: examples
+:END:
+
+*** Alert when a filesystem goes read-only
+#+begin_example
+pod mounts = fs_mount->new("*");
+
+mounts->on_readonly
+    => log->write_error("{mounts->mountpoint} went read-only ({mounts->device})");
+#+end_example
+
+*** Mount a disk on a remote host at startup
+#+begin_example
+pod remote = fs_mount->new("*", "nas-backup", "root");
+pod boot   = engine->new();
+
+boot->on_startup => remote->mount("/dev/sdb1", "/mnt/backup", "ext4", "noatime");
+#+end_example
+
+*** Watch one mountpoint locally
+#+begin_example
+pod data = fs_mount->new("/mnt/data");
+
+data->on_unmount => log->write_warning("/mnt/data disappeared");
+#+end_example
+
+See =data/examples/fs-remote-hosts.yaml= for a complete configuration.

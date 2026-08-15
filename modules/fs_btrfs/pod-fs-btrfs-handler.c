@@ -132,56 +132,50 @@ static const PodHandlerReturnInfo list_subvolumes_returns[] = {
 /* Helper: extract string param from GVariant dict                    */
 /* ------------------------------------------------------------------ */
 
-static const gchar *
-get_string_param(GVariant    *params,
-                 const gchar *key)
-{
-    GVariant    *v;
-    const gchar *val = NULL;
-
-    if (params == NULL)
-        return NULL;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_STRING);
-        if (v != NULL)
-        {
-            val = g_variant_get_string(v, NULL);
-            g_variant_unref(v);
-        }
-    }
-
-    return val;
-}
 
 /* ------------------------------------------------------------------ */
 /* Helper: run command and return stdout                               */
 /* ------------------------------------------------------------------ */
 
 static gchar *
-run_command_sync(const gchar *cmdline,
+run_command_sync(PodFsBtrfsModule *self,
+                 const gchar *cmdline,
                  gchar      **out_stderr,
                  gboolean    *out_success)
 {
-    gchar  *stdout_buf = NULL;
-    gchar  *stderr_buf = NULL;
-    gint    exit_status = 0;
-    GError *err = NULL;
+    gchar       *stdout_buf = NULL;
+    gchar       *stderr_buf = NULL;
+    gchar       *wrapped    = NULL;
+    const gchar *argv[4];
+    gint         exit_status = 0;
+    GError      *err = NULL;
 
-    if (!g_spawn_command_line_sync(cmdline, &stdout_buf, &stderr_buf,
-                                   &exit_status, &err))
+    /* Redirect to the pod's host when one is configured. */
+    wrapped = pod_fs_btrfs_wrap_cmdline(self, cmdline);
+
+    argv[0] = "/bin/sh";
+    argv[1] = "-c";
+    argv[2] = wrapped;
+    argv[3] = NULL;
+
+    /* Bounded: btrfs and ssh both run on the engine main loop here. */
+    if (!pod_subprocess_run_sync(argv, NULL, FS_BTRFS_COMMAND_TIMEOUT_MS,
+                                 &stdout_buf, &stderr_buf, &exit_status, &err))
     {
-        g_warning("FsBtrfsModule: command failed: %s", err->message);
+        g_warning("FsBtrfsModule: command failed on %s: %s",
+                  pod_remote_describe(self->host), err->message);
         g_error_free(err);
         g_free(stdout_buf);
         g_free(stderr_buf);
+        g_free(wrapped);
         if (out_success != NULL)
             *out_success = FALSE;
         if (out_stderr != NULL)
             *out_stderr = NULL;
         return NULL;
     }
+
+    g_free(wrapped);
 
     if (out_success != NULL)
         *out_success = (exit_status == 0);
@@ -219,7 +213,8 @@ make_error_string(gchar       *stderr_buf,
 /* ------------------------------------------------------------------ */
 
 static gboolean
-handle_create_snapshot(GVariant  *params,
+handle_create_snapshot(PodFsBtrfsModule *self,
+                       GVariant  *params,
                        GVariant **result)
 {
     const gchar     *source;
@@ -230,8 +225,8 @@ handle_create_snapshot(GVariant  *params,
     gboolean         success;
     GVariantBuilder  rb;
 
-    source = get_string_param(params, "source");
-    dest   = get_string_param(params, "dest");
+    source = pod_params_get_string(params, "source", 0);
+    dest   = pod_params_get_string(params, "dest", 1);
 
     if (source == NULL || dest == NULL)
     {
@@ -248,7 +243,7 @@ handle_create_snapshot(GVariant  *params,
         return FALSE;
     }
 
-    readonly = get_string_param(params, "readonly");
+    readonly = pod_params_get_string(params, "readonly", 2);
 
     if (readonly != NULL && g_strcmp0(readonly, "true") == 0)
         cmdline = g_strdup_printf("btrfs subvolume snapshot -r %s %s",
@@ -258,7 +253,7 @@ handle_create_snapshot(GVariant  *params,
                                   source, dest);
 
     stderr_buf = NULL;
-    g_free(run_command_sync(cmdline, &stderr_buf, &success));
+    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
     g_free(cmdline);
 
     if (result != NULL)
@@ -298,7 +293,8 @@ handle_create_snapshot(GVariant  *params,
 /* ------------------------------------------------------------------ */
 
 static gboolean
-handle_delete_snapshot(GVariant  *params,
+handle_delete_snapshot(PodFsBtrfsModule *self,
+                       GVariant  *params,
                        GVariant **result)
 {
     const gchar     *path;
@@ -307,7 +303,7 @@ handle_delete_snapshot(GVariant  *params,
     gboolean         success;
     GVariantBuilder  rb;
 
-    path = get_string_param(params, "path");
+    path = pod_params_get_string(params, "path", 0);
     if (path == NULL)
     {
         if (result != NULL)
@@ -325,7 +321,7 @@ handle_delete_snapshot(GVariant  *params,
 
     cmdline = g_strdup_printf("btrfs subvolume delete %s", path);
     stderr_buf = NULL;
-    g_free(run_command_sync(cmdline, &stderr_buf, &success));
+    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
     g_free(cmdline);
 
     if (result != NULL)
@@ -365,7 +361,8 @@ handle_delete_snapshot(GVariant  *params,
 /* ------------------------------------------------------------------ */
 
 static gboolean
-handle_list_snapshots(GVariant  *params,
+handle_list_snapshots(PodFsBtrfsModule *self,
+                       GVariant  *params,
                       GVariant **result)
 {
     const gchar     *mountpoint;
@@ -376,7 +373,7 @@ handle_list_snapshots(GVariant  *params,
     GVariantBuilder  arr;
     guint32          count;
 
-    mountpoint = get_string_param(params, "mountpoint");
+    mountpoint = pod_params_get_string(params, "mountpoint", 0);
     if (mountpoint == NULL)
     {
         if (result != NULL)
@@ -393,7 +390,7 @@ handle_list_snapshots(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("btrfs subvolume list -s %s", mountpoint);
-    output = run_command_sync(cmdline, NULL, &success);
+    output = run_command_sync(self, cmdline, NULL, &success);
     g_free(cmdline);
 
     count = 0;
@@ -471,7 +468,8 @@ handle_list_snapshots(GVariant  *params,
 /* ------------------------------------------------------------------ */
 
 static gboolean
-handle_start_scrub(GVariant  *params,
+handle_start_scrub(PodFsBtrfsModule *self,
+                       GVariant  *params,
                    GVariant **result)
 {
     const gchar     *mountpoint;
@@ -480,7 +478,7 @@ handle_start_scrub(GVariant  *params,
     gboolean         success;
     GVariantBuilder  rb;
 
-    mountpoint = get_string_param(params, "mountpoint");
+    mountpoint = pod_params_get_string(params, "mountpoint", 0);
     if (mountpoint == NULL)
     {
         if (result != NULL)
@@ -498,7 +496,7 @@ handle_start_scrub(GVariant  *params,
 
     cmdline = g_strdup_printf("btrfs scrub start %s", mountpoint);
     stderr_buf = NULL;
-    g_free(run_command_sync(cmdline, &stderr_buf, &success));
+    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
     g_free(cmdline);
 
     if (result != NULL)
@@ -538,7 +536,8 @@ handle_start_scrub(GVariant  *params,
 /* ------------------------------------------------------------------ */
 
 static gboolean
-handle_start_balance(GVariant  *params,
+handle_start_balance(PodFsBtrfsModule *self,
+                       GVariant  *params,
                      GVariant **result)
 {
     const gchar     *mountpoint;
@@ -548,7 +547,7 @@ handle_start_balance(GVariant  *params,
     gboolean         success;
     GVariantBuilder  rb;
 
-    mountpoint = get_string_param(params, "mountpoint");
+    mountpoint = pod_params_get_string(params, "mountpoint", 0);
     if (mountpoint == NULL)
     {
         if (result != NULL)
@@ -564,7 +563,7 @@ handle_start_balance(GVariant  *params,
         return FALSE;
     }
 
-    filters = get_string_param(params, "filters");
+    filters = pod_params_get_string(params, "filters", 1);
 
     if (filters != NULL && filters[0] != '\0')
         cmdline = g_strdup_printf("btrfs balance start %s %s",
@@ -573,7 +572,7 @@ handle_start_balance(GVariant  *params,
         cmdline = g_strdup_printf("btrfs balance start %s", mountpoint);
 
     stderr_buf = NULL;
-    g_free(run_command_sync(cmdline, &stderr_buf, &success));
+    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
     g_free(cmdline);
 
     if (result != NULL)
@@ -613,7 +612,8 @@ handle_start_balance(GVariant  *params,
 /* ------------------------------------------------------------------ */
 
 static gboolean
-handle_defrag(GVariant  *params,
+handle_defrag(PodFsBtrfsModule *self,
+                       GVariant  *params,
               GVariant **result)
 {
     const gchar     *path;
@@ -622,7 +622,7 @@ handle_defrag(GVariant  *params,
     gboolean         success;
     GVariantBuilder  rb;
 
-    path = get_string_param(params, "path");
+    path = pod_params_get_string(params, "path", 0);
     if (path == NULL)
     {
         if (result != NULL)
@@ -640,7 +640,7 @@ handle_defrag(GVariant  *params,
 
     cmdline = g_strdup_printf("btrfs filesystem defragment %s", path);
     stderr_buf = NULL;
-    g_free(run_command_sync(cmdline, &stderr_buf, &success));
+    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
     g_free(cmdline);
 
     if (result != NULL)
@@ -680,7 +680,8 @@ handle_defrag(GVariant  *params,
 /* ------------------------------------------------------------------ */
 
 static gboolean
-handle_get_property(GVariant  *params,
+handle_get_property(PodFsBtrfsModule *self,
+                       GVariant  *params,
                     GVariant **result)
 {
     const gchar     *path;
@@ -690,8 +691,8 @@ handle_get_property(GVariant  *params,
     gboolean         success;
     GVariantBuilder  rb;
 
-    path     = get_string_param(params, "path");
-    property = get_string_param(params, "property");
+    path     = pod_params_get_string(params, "path", 0);
+    property = pod_params_get_string(params, "property", 1);
 
     if (path == NULL || property == NULL)
     {
@@ -708,7 +709,7 @@ handle_get_property(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("btrfs property get %s %s", path, property);
-    output = run_command_sync(cmdline, NULL, &success);
+    output = run_command_sync(self, cmdline, NULL, &success);
     g_free(cmdline);
 
     if (result != NULL)
@@ -731,7 +732,8 @@ handle_get_property(GVariant  *params,
 /* ------------------------------------------------------------------ */
 
 static gboolean
-handle_set_property(GVariant  *params,
+handle_set_property(PodFsBtrfsModule *self,
+                       GVariant  *params,
                     GVariant **result)
 {
     const gchar     *path;
@@ -742,9 +744,9 @@ handle_set_property(GVariant  *params,
     gboolean         success;
     GVariantBuilder  rb;
 
-    path     = get_string_param(params, "path");
-    property = get_string_param(params, "property");
-    value    = get_string_param(params, "value");
+    path     = pod_params_get_string(params, "path", 0);
+    property = pod_params_get_string(params, "property", 1);
+    value    = pod_params_get_string(params, "value", 2);
 
     if (path == NULL || property == NULL || value == NULL)
     {
@@ -765,7 +767,7 @@ handle_set_property(GVariant  *params,
     cmdline = g_strdup_printf("btrfs property set %s %s %s",
                               path, property, value);
     stderr_buf = NULL;
-    g_free(run_command_sync(cmdline, &stderr_buf, &success));
+    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
     g_free(cmdline);
 
     if (result != NULL)
@@ -805,7 +807,8 @@ handle_set_property(GVariant  *params,
 /* ------------------------------------------------------------------ */
 
 static gboolean
-handle_get_usage(GVariant  *params,
+handle_get_usage(PodFsBtrfsModule *self,
+                       GVariant  *params,
                  GVariant **result)
 {
     const gchar     *mountpoint;
@@ -817,7 +820,7 @@ handle_get_usage(GVariant  *params,
     guint32          capacity_pct = 0;
     GVariantBuilder  rb;
 
-    mountpoint = get_string_param(params, "mountpoint");
+    mountpoint = pod_params_get_string(params, "mountpoint", 0);
     if (mountpoint == NULL)
     {
         if (result != NULL)
@@ -835,7 +838,7 @@ handle_get_usage(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("btrfs filesystem usage -b %s", mountpoint);
-    output = run_command_sync(cmdline, NULL, &success);
+    output = run_command_sync(self, cmdline, NULL, &success);
     g_free(cmdline);
 
     if (output != NULL)
@@ -893,7 +896,8 @@ handle_get_usage(GVariant  *params,
 /* ------------------------------------------------------------------ */
 
 static gboolean
-handle_list_subvolumes(GVariant  *params,
+handle_list_subvolumes(PodFsBtrfsModule *self,
+                       GVariant  *params,
                        GVariant **result)
 {
     const gchar     *mountpoint;
@@ -904,7 +908,7 @@ handle_list_subvolumes(GVariant  *params,
     GVariantBuilder  arr;
     guint32          count;
 
-    mountpoint = get_string_param(params, "mountpoint");
+    mountpoint = pod_params_get_string(params, "mountpoint", 0);
     if (mountpoint == NULL)
     {
         if (result != NULL)
@@ -921,7 +925,7 @@ handle_list_subvolumes(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("btrfs subvolume list %s", mountpoint);
-    output = run_command_sync(cmdline, NULL, &success);
+    output = run_command_sync(self, cmdline, NULL, &success);
     g_free(cmdline);
 
     count = 0;
@@ -1013,32 +1017,33 @@ pod_fs_btrfs_module_handle_event(PodEventHandler  *handler,
                                  GVariant         *params,
                                  GVariant        **result)
 {
-    (void)handler;
+    PodFsBtrfsModule *self = POD_FS_BTRFS_MODULE(handler);
+
     (void)event_data;
 
     if (result != NULL)
         *result = NULL;
 
     if (g_strcmp0(event_name, "create_snapshot") == 0)
-        return handle_create_snapshot(params, result);
+        return handle_create_snapshot(self, params, result);
     if (g_strcmp0(event_name, "delete_snapshot") == 0)
-        return handle_delete_snapshot(params, result);
+        return handle_delete_snapshot(self, params, result);
     if (g_strcmp0(event_name, "list_snapshots") == 0)
-        return handle_list_snapshots(params, result);
+        return handle_list_snapshots(self, params, result);
     if (g_strcmp0(event_name, "start_scrub") == 0)
-        return handle_start_scrub(params, result);
+        return handle_start_scrub(self, params, result);
     if (g_strcmp0(event_name, "start_balance") == 0)
-        return handle_start_balance(params, result);
+        return handle_start_balance(self, params, result);
     if (g_strcmp0(event_name, "defrag") == 0)
-        return handle_defrag(params, result);
+        return handle_defrag(self, params, result);
     if (g_strcmp0(event_name, "get_property") == 0)
-        return handle_get_property(params, result);
+        return handle_get_property(self, params, result);
     if (g_strcmp0(event_name, "set_property") == 0)
-        return handle_set_property(params, result);
+        return handle_set_property(self, params, result);
     if (g_strcmp0(event_name, "get_usage") == 0)
-        return handle_get_usage(params, result);
+        return handle_get_usage(self, params, result);
     if (g_strcmp0(event_name, "list_subvolumes") == 0)
-        return handle_list_subvolumes(params, result);
+        return handle_list_subvolumes(self, params, result);
 
     return FALSE;
 }

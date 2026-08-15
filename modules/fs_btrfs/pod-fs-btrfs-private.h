@@ -11,11 +11,27 @@
 
 #include "pod-fs-btrfs-module.h"
 
+/*
+ * Time budget for a btrfs invocation, in milliseconds. Generous, since
+ * scrub/balance status on a large filesystem is not instant and a remote
+ * call adds an SSH round trip.
+ */
+#define FS_BTRFS_COMMAND_TIMEOUT_MS (30000)
+
 struct _PodFsBtrfsModule
 {
     PodModule parent_instance;
 
     gchar      *mountpoint;             /* btrfs filesystem mountpoint */
+
+    /*
+     * Remote target. When host is set, every btrfs command this instance
+     * runs is sent there over ssh(1) instead of executing locally.
+     * NULL or empty means local.
+     */
+    gchar      *host;
+    gchar      *user;                   /* SSH user, NULL = ssh(1) default */
+    guint       port;                   /* SSH port, 0 = ssh(1) default */
     guint       poll_interval_seconds;
     guint       capacity_threshold;     /* percentage, default 80 */
 
@@ -32,3 +48,11 @@ struct _PodFsBtrfsModule
 /* Interface inits (defined in pod-fs-btrfs-source.c / pod-fs-btrfs-handler.c) */
 void pod_fs_btrfs_module_event_source_init (PodEventSourceInterface  *iface);
 void pod_fs_btrfs_module_event_handler_init(PodEventHandlerInterface *iface);
+
+/*
+ * pod_fs_btrfs_wrap_cmdline:
+ *
+ * Returns: (transfer full): @cmdline unchanged for a local instance, or
+ *   wrapped in ssh(1) for a remote one. Free with g_free().
+ */
+gchar *pod_fs_btrfs_wrap_cmdline(PodFsBtrfsModule *self, const gchar *cmdline);

@@ -22,6 +22,9 @@ enum
 {
     PROP_0,
     PROP_MOUNTPOINT,
+    PROP_HOST,
+    PROP_USER,
+    PROP_PORT,
     N_PROPERTIES
 };
 
@@ -72,6 +75,28 @@ pod_fs_btrfs_module_get_help(PodModule *module)
         "\n"
         "  The mountpoint is set per-pod via the construct property.\n"
         "  All btrfs operations are performed via the btrfs CLI tool.\n"
+        "\n"
+        "CONSTRUCTOR\n"
+        "  new(mountpoint[, host[, user[, port]]])\n"
+        "    mountpoint (string): btrfs filesystem to watch and manage\n"
+        "    host (string, optional): manage the filesystem on THIS host\n"
+        "                             over SSH instead of locally\n"
+        "    user (string, optional): SSH user (default: ssh(1) default)\n"
+        "    port (integer, optional): SSH port (default: ssh(1) default)\n"
+        "\n"
+        "  One pod per filesystem, and per machine:\n"
+        "    pod local  = fs_btrfs->new(\"/mnt/data\");\n"
+        "    pod backup = fs_btrfs->new(\"/mnt/data\", \"nas-backup\");\n"
+        "    pod hel    = fs_btrfs->new(mountpoint: \"/srv\",\n"
+        "                               host: \"nas-helsinki\", port: 2222);\n"
+        "\n"
+        "  With a host set, every btrfs command this pod runs -- polling and\n"
+        "  every handler -- is sent there over ssh(1). ~/.ssh/config aliases\n"
+        "  work. Key or agent auth is required: BatchMode is forced on so a\n"
+        "  prompt can never hang the engine.\n"
+        "\n"
+        "  Bind through the POD name to reach a specific host:\n"
+        "    nightly->on_schedule => backup->start_scrub(\"/mnt/data\");\n"
         "\n"
         "EVENTS (source)\n"
         "  on_scrub_complete       Btrfs scrub finished\n"
@@ -224,20 +249,63 @@ pod_fs_btrfs_module_configure_impl(PodModule *module,
 /* create_instance / get_constructor_params                           */
 /* ------------------------------------------------------------------ */
 
+/* Optional args arrive as empty strings when the engine pads kwargs. */
+static const gchar *
+fs_btrfs_ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
 static PodModule *
 pod_fs_btrfs_module_create_instance(PodModule   *self,
                                     const gchar *constructor_name,
                                     GPtrArray   *constructor_args)
 {
-    const gchar *mountpoint = "/";
+    PodFsBtrfsModule *instance;
+    const gchar      *mountpoint;
+    const gchar      *host;
+    const gchar      *user;
+    const gchar      *port;
 
     (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        mountpoint = g_ptr_array_index(constructor_args, 0);
+    mountpoint = fs_btrfs_ctor_arg(constructor_args, 0);
+    if (mountpoint == NULL)
+        mountpoint = "/";
 
-    return POD_MODULE(pod_fs_btrfs_module_new(mountpoint));
+    instance = pod_fs_btrfs_module_new(mountpoint);
+
+    host = fs_btrfs_ctor_arg(constructor_args, 1);
+    user = fs_btrfs_ctor_arg(constructor_args, 2);
+    port = fs_btrfs_ctor_arg(constructor_args, 3);
+
+    if (host != NULL)
+        g_object_set(instance, "host", host, NULL);
+    if (user != NULL)
+        g_object_set(instance, "user", user, NULL);
+
+    if (port != NULL)
+    {
+        guint64 parsed = g_ascii_strtoull(port, NULL, 10);
+
+        if (parsed >= 1 && parsed <= 65535)
+            g_object_set(instance, "port", (guint)parsed, NULL);
+        else
+            g_warning("fs_btrfs: ignoring out-of-range port '%s' for host "
+                      "'%s'", port, host != NULL ? host : "");
+    }
+
+    return POD_MODULE(instance);
 }
 
 static const PodConstructorParamInfo fs_btrfs_constructor_params[] = {
@@ -246,8 +314,34 @@ static const PodConstructorParamInfo fs_btrfs_constructor_params[] = {
         "string",
         "Btrfs filesystem mountpoint to monitor and manage.",
         TRUE  /* required */
+    },
+    {
+        "host",
+        "string",
+        "Manage the filesystem on this host over SSH instead of locally. "
+        "Accepts anything ssh(1) accepts, including ~/.ssh/config aliases.",
+        FALSE
+    },
+    {
+        "user",
+        "string",
+        "SSH username for a remote filesystem (default: the ssh(1) default)",
+        FALSE
+    },
+    {
+        "port",
+        "integer",
+        "SSH port for a remote filesystem (default: the ssh(1) default)",
+        FALSE
     }
 };
+
+gchar *
+pod_fs_btrfs_wrap_cmdline(PodFsBtrfsModule *self, const gchar *cmdline)
+{
+    return pod_remote_command_line(self->host, self->user, self->port,
+                                   cmdline);
+}
 
 static const PodConstructorParamInfo *
 pod_fs_btrfs_module_get_constructor_params(PodModule *self, guint *n_params)
@@ -274,6 +368,15 @@ pod_fs_btrfs_module_get_property(GObject    *object,
     case PROP_MOUNTPOINT:
         g_value_set_string(value, self->mountpoint);
         break;
+    case PROP_HOST:
+        g_value_set_string(value, self->host);
+        break;
+    case PROP_USER:
+        g_value_set_string(value, self->user);
+        break;
+    case PROP_PORT:
+        g_value_set_uint(value, self->port);
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
         break;
@@ -293,6 +396,17 @@ pod_fs_btrfs_module_set_property(GObject      *object,
     case PROP_MOUNTPOINT:
         g_free(self->mountpoint);
         self->mountpoint = g_value_dup_string(value);
+        break;
+    case PROP_HOST:
+        g_free(self->host);
+        self->host = g_value_dup_string(value);
+        break;
+    case PROP_USER:
+        g_free(self->user);
+        self->user = g_value_dup_string(value);
+        break;
+    case PROP_PORT:
+        self->port = g_value_get_uint(value);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -323,6 +437,8 @@ pod_fs_btrfs_module_finalize(GObject *object)
     PodFsBtrfsModule *self = POD_FS_BTRFS_MODULE(object);
 
     g_free(self->mountpoint);
+    g_free(self->host);
+    g_free(self->user);
 
     if (self->last_device_stats != NULL)
         g_hash_table_unref(self->last_device_stats);
@@ -371,6 +487,25 @@ pod_fs_btrfs_module_class_init(PodFsBtrfsModuleClass *klass)
                             G_PARAM_READWRITE |
                             G_PARAM_CONSTRUCT_ONLY |
                             G_PARAM_STATIC_STRINGS);
+
+    fs_btrfs_properties[PROP_HOST] =
+        g_param_spec_string("host", "Host",
+                            "Manage the filesystem on this host over SSH "
+                            "(empty = local)",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    fs_btrfs_properties[PROP_USER] =
+        g_param_spec_string("user", "User",
+                            "SSH username for a remote filesystem",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    fs_btrfs_properties[PROP_PORT] =
+        g_param_spec_uint("port", "Port",
+                          "SSH port for a remote filesystem (0 = ssh default)",
+                          0, 65535, 0,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,
                                       fs_btrfs_properties);

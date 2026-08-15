@@ -81,25 +81,43 @@ static const PodEventDataFieldInfo pool_export_fields[] = {
 /* --- Helper: run a command and capture stdout --- */
 
 static gchar *
-run_command_sync(const gchar *cmdline, gint *exit_status)
+run_command_sync(PodFsZfsModule *self, const gchar *cmdline,
+                 gint *exit_status)
 {
-    gchar  *stdout_buf = NULL;
-    gchar  *stderr_buf = NULL;
-    GError *error = NULL;
-    gint    status = -1;
+    gchar       *stdout_buf = NULL;
+    gchar       *stderr_buf = NULL;
+    gchar       *wrapped    = NULL;
+    const gchar *argv[4];
+    GError      *error  = NULL;
+    gint         status = -1;
 
-    if (!g_spawn_command_line_sync(cmdline, &stdout_buf, &stderr_buf,
-                                   &status, &error))
+    /* Poll the pod's host when one is configured. */
+    wrapped = pod_fs_zfs_wrap_cmdline(self, cmdline);
+
+    argv[0] = "/bin/sh";
+    argv[1] = "-c";
+    argv[2] = wrapped;
+    argv[3] = NULL;
+
+    /*
+     * Bounded, and critically so: this runs from the poll timeout on the
+     * engine main loop, where a hung zfs or an unreachable host would stop
+     * every other pod.
+     */
+    if (!pod_subprocess_run_sync(argv, NULL, FS_ZFS_COMMAND_TIMEOUT_MS,
+                                 &stdout_buf, &stderr_buf, &status, &error))
     {
-        g_warning("FsZfsModule: failed to run '%s': %s",
-                  cmdline, error->message);
+        g_warning("FsZfsModule: failed to run '%s' on %s: %s",
+                  cmdline, pod_remote_describe(self->host), error->message);
         g_error_free(error);
         g_free(stderr_buf);
+        g_free(wrapped);
         if (exit_status != NULL)
             *exit_status = -1;
         return NULL;
     }
 
+    g_free(wrapped);
     g_free(stderr_buf);
 
     if (exit_status != NULL)
@@ -318,7 +336,7 @@ check_pool_state(PodFsZfsModule *self)
         cmdline = g_strdup_printf("zpool list -Hp -o name,health,cap %s",
                                   self->pool_name);
 
-    output = run_command_sync(cmdline, &exit_status);
+    output = run_command_sync(self, cmdline, &exit_status);
     g_free(cmdline);
 
     if (output == NULL || exit_status != 0)
@@ -404,7 +422,7 @@ check_snapshots(PodFsZfsModule *self)
             "zfs list -Hp -t snapshot -o name,creation -r %s",
             self->pool_name);
 
-    output = run_command_sync(cmdline, &exit_status);
+    output = run_command_sync(self, cmdline, &exit_status);
     g_free(cmdline);
 
     if (output == NULL || exit_status != 0)
@@ -540,6 +558,19 @@ pod_fs_zfs_module_start(PodEventSource  *source,
         cmdline = g_strdup("zpool events -f -H");
     else
         cmdline = g_strdup_printf("zpool events -f -H %s", self->pool_name);
+
+    /*
+     * Stream the event feed from the pod's host when one is configured.
+     * This is a long-lived subprocess rather than a one-shot command, so
+     * remotely it becomes a persistent `ssh host zpool events -f` --
+     * exactly what the local case does, one hop away.
+     */
+    {
+        gchar *wrapped = pod_fs_zfs_wrap_cmdline(self, cmdline);
+
+        g_free(cmdline);
+        cmdline = wrapped;
+    }
 
     self->events_proc = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE,
                                           &local_error,

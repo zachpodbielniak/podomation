@@ -1,0 +1,90 @@
+# fs-remote-hosts.yaml - Managing storage on several machines from one engine
+#
+# fs_zfs, fs_btrfs and fs_mount each take an optional host after their primary
+# argument. With one set, that pod's commands run on that machine over ssh(1)
+# instead of locally -- so a fleet needs one uniform set of pods rather than a
+# module for the local box and bash handlers for everything else.
+#
+# The host is whatever you would type after `ssh`, so ~/.ssh/config aliases,
+# ProxyJump and IdentityFile all apply. Authentication must be non-interactive
+# (key or agent): BatchMode is forced on so a password prompt can never block
+# the engine main loop.
+#
+# Bind through the POD name -- backup->start_scrub(...) -- not the module name.
+# fs_zfs->start_scrub(...) resolves to whichever fs_zfs pod came first.
+
+engine:
+  log_level: info
+
+module_paths:
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # --- ZFS: the local pool and two remote ones -------------------------
+  pod tank_local = fs_zfs->new("tank");
+  pod tank_backup = fs_zfs->new("tank", "nas-backup");
+  pod tank_hel = fs_zfs->new(pool_name: "tank", host: "nas-helsinki",
+                             user: "root", port: 2222);
+
+  # --- Btrfs on a remote host ------------------------------------------
+  pod srv_btrfs = fs_btrfs->new("/srv", "pub-apps");
+
+  # Nightly maintenance, fanned out across every machine.
+  pod nightly = cron->new("0 3 * * *");
+
+  nightly->on_schedule => tank_local->start_scrub("tank");
+  nightly->on_schedule => tank_backup->start_scrub("tank");
+  nightly->on_schedule => tank_hel->start_scrub("tank");
+  nightly->on_schedule => srv_btrfs->start_scrub("/srv");
+
+  # Each pod's events carry the pool, so one binding per host stays readable.
+  tank_backup->on_pool_state_change
+      => log->write_error("nas-backup {tank_backup->pool}: {tank_backup->new_state}");
+
+  tank_hel->on_capacity_threshold
+      => log->write_warning("nas-helsinki tank at {tank_hel->capacity_percent}%");
+
+  srv_btrfs->on_device_error
+      => log->write_error("pub-apps /srv device error");
+
+  # Hourly snapshot of a remote dataset, with the result logged.
+  pod hourly = cron->new("0 * * * *");
+
+  res snap := hourly->on_schedule
+      => tank_backup->create_snapshot("tank/data", "hourly");
+  hourly->on_schedule
+      => log->write_info("snapshot taken: {snap->snapshot_name}");
+
+  # --- Mounts ----------------------------------------------------------
+  # fs_mount's HANDLERS can go remote; mount WATCHING cannot -- the source
+  # polls this kernel's /proc/self/mountinfo, which has no remote analogue.
+  pod local_mounts = fs_mount->new("*");
+  pod remote_mounts = fs_mount->new("*", "nas-backup");
+
+  # Local watching: catch a disk the kernel forced read-only.
+  local_mounts->on_readonly
+      => log->write_error("{local_mounts->mountpoint} went read-only");
+
+  # Remote action: mount a disk on nas-backup at startup.
+  pod boot = engine->new();
+  boot->on_startup
+      => remote_mounts->mount("/dev/sdb1", "/mnt/backup", "ext4", "noatime");
+
+modules:
+  fs_zfs:
+    enabled: true
+    poll_interval_seconds: 60
+    capacity_threshold: 80
+
+  fs_btrfs:
+    enabled: true
+    poll_interval_seconds: 60
+    capacity_threshold: 80
+
+  fs_mount:
+    enabled: true
+
+  cron:
+    enabled: true
+  log:
+    enabled: true

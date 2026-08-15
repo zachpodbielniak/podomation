@@ -22,6 +22,9 @@ enum
 {
     PROP_0,
     PROP_WATCH_MOUNTPOINT,
+    PROP_HOST,
+    PROP_USER,
+    PROP_PORT,
     N_PROPERTIES
 };
 
@@ -69,6 +72,24 @@ pod_fs_mount_module_get_help(PodModule *module)
         "\n"
         "  Monitors /proc/self/mountinfo via poll(POLLPRI) for kernel\n"
         "  mount table changes. No periodic polling needed.\n"
+        "\n"
+        "CONSTRUCTOR\n"
+        "  new(mountpoint[, host[, user[, port]]])\n"
+        "    mountpoint (string, optional): mountpoint to watch, or \"*\"\n"
+        "    host (string, optional): run mount/umount on THIS host over SSH\n"
+        "    user (string, optional): SSH user (default: ssh(1) default)\n"
+        "    port (integer, optional): SSH port (default: ssh(1) default)\n"
+        "\n"
+        "    pod local  = fs_mount->new(\"*\");\n"
+        "    pod remote = fs_mount->new(\"*\", \"nas-backup\");\n"
+        "\n"
+        "  IMPORTANT: host affects the HANDLERS only (mount, unmount,\n"
+        "  remount, bind_mount). Mount WATCHING stays local -- the source\n"
+        "  polls this kernel's /proc/self/mountinfo, which has no remote\n"
+        "  equivalent. A remote pod still emits no mount events.\n"
+        "\n"
+        "  Bind through the POD name to reach a specific host:\n"
+        "    boot->on_startup => remote->mount(\"/dev/sdb1\", \"/mnt/x\", \"ext4\");\n"
         "\n"
         "EVENTS (source)\n"
         "  on_mount          New filesystem mounted\n"
@@ -192,24 +213,69 @@ pod_fs_mount_module_configure_impl(PodModule *module,
 
 /* --- Constructor instance creation --- */
 
+/* Optional args arrive as empty strings when the engine pads kwargs. */
+static const gchar *
+fs_mount_ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+gchar **
+pod_fs_mount_wrap_argv(PodFsMountModule *self, const gchar *const *argv)
+{
+    return pod_remote_argv(self->host, self->user, self->port, argv);
+}
+
 static PodModule *
 pod_fs_mount_module_create_instance(PodModule   *self,
                                     const gchar *constructor_name,
                                     GPtrArray   *constructor_args)
 {
-    const gchar *mountpoint = "*";
+    PodFsMountModule *instance;
+    const gchar      *mountpoint;
+    const gchar      *host;
+    const gchar      *user;
+    const gchar      *port;
 
     (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
+    mountpoint = fs_mount_ctor_arg(constructor_args, 0);
+    if (mountpoint == NULL)
+        mountpoint = "*";
+
+    instance = pod_fs_mount_module_new(mountpoint);
+
+    host = fs_mount_ctor_arg(constructor_args, 1);
+    user = fs_mount_ctor_arg(constructor_args, 2);
+    port = fs_mount_ctor_arg(constructor_args, 3);
+
+    if (host != NULL)
+        g_object_set(instance, "host", host, NULL);
+    if (user != NULL)
+        g_object_set(instance, "user", user, NULL);
+
+    if (port != NULL)
     {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
-        if (arg != NULL && arg[0] != '\0')
-            mountpoint = arg;
+        guint64 parsed = g_ascii_strtoull(port, NULL, 10);
+
+        if (parsed >= 1 && parsed <= 65535)
+            g_object_set(instance, "port", (guint)parsed, NULL);
+        else
+            g_warning("fs_mount: ignoring out-of-range port '%s' for host "
+                      "'%s'", port, host != NULL ? host : "");
     }
 
-    return POD_MODULE(pod_fs_mount_module_new(mountpoint));
+    return POD_MODULE(instance);
 }
 
 /* --- Constructor parameter introspection --- */
@@ -220,6 +286,25 @@ static const PodConstructorParamInfo fs_mount_constructor_params[] = {
         "string",
         "Specific mountpoint to watch, or \"*\" for all mounts. Default: \"*\".",
         FALSE  /* optional */
+    },
+    {
+        "host",
+        "string",
+        "Run mount/umount on this host over SSH instead of locally. Mount "
+        "WATCHING stays local -- the kernel poll has no remote equivalent.",
+        FALSE
+    },
+    {
+        "user",
+        "string",
+        "SSH username for a remote host (default: the ssh(1) default)",
+        FALSE
+    },
+    {
+        "port",
+        "integer",
+        "SSH port for a remote host (default: the ssh(1) default)",
+        FALSE
     }
 };
 
@@ -246,6 +331,15 @@ pod_fs_mount_module_get_property(GObject    *object,
     case PROP_WATCH_MOUNTPOINT:
         g_value_set_string(value, self->watch_mountpoint);
         break;
+    case PROP_HOST:
+        g_value_set_string(value, self->host);
+        break;
+    case PROP_USER:
+        g_value_set_string(value, self->user);
+        break;
+    case PROP_PORT:
+        g_value_set_uint(value, self->port);
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
         break;
@@ -265,6 +359,17 @@ pod_fs_mount_module_set_property(GObject      *object,
     case PROP_WATCH_MOUNTPOINT:
         g_free(self->watch_mountpoint);
         self->watch_mountpoint = g_value_dup_string(value);
+        break;
+    case PROP_HOST:
+        g_free(self->host);
+        self->host = g_value_dup_string(value);
+        break;
+    case PROP_USER:
+        g_free(self->user);
+        self->user = g_value_dup_string(value);
+        break;
+    case PROP_PORT:
+        self->port = g_value_get_uint(value);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -294,6 +399,8 @@ pod_fs_mount_module_finalize(GObject *object)
     PodFsMountModule *self = POD_FS_MOUNT_MODULE(object);
 
     g_free(self->watch_mountpoint);
+    g_free(self->host);
+    g_free(self->user);
 
     if (self->known_mounts != NULL)
         g_hash_table_destroy(self->known_mounts);
@@ -337,6 +444,25 @@ pod_fs_mount_module_class_init(PodFsMountModuleClass *klass)
                             G_PARAM_READWRITE |
                             G_PARAM_CONSTRUCT_ONLY |
                             G_PARAM_STATIC_STRINGS);
+
+    fs_mount_properties[PROP_HOST] =
+        g_param_spec_string("host", "Host",
+                            "Run mount/umount on this host over SSH "
+                            "(empty = local)",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    fs_mount_properties[PROP_USER] =
+        g_param_spec_string("user", "User",
+                            "SSH username for a remote host",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    fs_mount_properties[PROP_PORT] =
+        g_param_spec_uint("port", "Port",
+                          "SSH port for a remote host (0 = ssh default)",
+                          0, 65535, 0,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,
                                       fs_mount_properties);

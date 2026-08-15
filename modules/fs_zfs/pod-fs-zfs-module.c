@@ -22,6 +22,9 @@ enum
 {
     PROP_0,
     PROP_POOL_NAME,
+    PROP_HOST,
+    PROP_USER,
+    PROP_PORT,
     N_PROPERTIES
 };
 
@@ -71,6 +74,27 @@ pod_fs_zfs_module_get_help(PodModule *module)
         "\n"
         "  The pool name is set per-pod via the constructor. Use \"*\" to\n"
         "  watch all pools.\n"
+        "\n"
+        "CONSTRUCTOR\n"
+        "  new(pool_name[, host[, user[, port]]])\n"
+        "    pool_name (string): pool to watch, or \"*\" for all\n"
+        "    host (string, optional): manage the pool on THIS host over SSH\n"
+        "    user (string, optional): SSH user (default: ssh(1) default)\n"
+        "    port (integer, optional): SSH port (default: ssh(1) default)\n"
+        "\n"
+        "  One pod per pool, and per machine:\n"
+        "    pod local  = fs_zfs->new(\"tank\");\n"
+        "    pod backup = fs_zfs->new(\"tank\", \"nas-backup\");\n"
+        "    pod hel    = fs_zfs->new(pool_name: \"tank\",\n"
+        "                             host: \"nas-helsinki\", port: 2222);\n"
+        "\n"
+        "  With a host set, every zfs/zpool command this pod runs -- polling,\n"
+        "  the zpool event stream, and every handler -- is sent there over\n"
+        "  ssh(1). ~/.ssh/config aliases work. Key or agent auth is required:\n"
+        "  BatchMode is forced on so a prompt can never hang the engine.\n"
+        "\n"
+        "  Bind through the POD name to reach a specific host:\n"
+        "    nightly->on_schedule => backup->start_scrub(\"tank\");\n"
         "\n"
         "EVENTS (source)\n"
         "  on_pool_state_change   Pool health state changed (e.g. ONLINE -> DEGRADED)\n"
@@ -229,8 +253,46 @@ static const PodConstructorParamInfo fs_zfs_constructor_params[] = {
         "string",
         "ZFS pool to watch, or \"*\" for all pools",
         TRUE
+    },
+    {
+        "host",
+        "string",
+        "Manage the pool on this host over SSH instead of locally. "
+        "Accepts anything ssh(1) accepts, including ~/.ssh/config aliases.",
+        FALSE
+    },
+    {
+        "user",
+        "string",
+        "SSH username for a remote pool (default: the ssh(1) default)",
+        FALSE
+    },
+    {
+        "port",
+        "integer",
+        "SSH port for a remote pool (default: the ssh(1) default)",
+        FALSE
     }
 };
+
+/*
+ * Optional constructor arguments arrive as empty strings when the engine
+ * pads a kwargs call, so treat "" as absent.
+ */
+static const gchar *
+fs_zfs_ctor_arg(GPtrArray *args, guint index)
+{
+    const gchar *value;
+
+    if (args == NULL || index >= args->len)
+        return NULL;
+
+    value = g_ptr_array_index(args, index);
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
 
 static PodModule *
 pod_fs_zfs_module_create_instance(PodModule   *self,
@@ -238,19 +300,48 @@ pod_fs_zfs_module_create_instance(PodModule   *self,
                                    GPtrArray   *constructor_args)
 {
     PodFsZfsModule *instance;
-    const gchar    *pool_name = NULL;
+    const gchar    *pool_name;
+    const gchar    *host;
+    const gchar    *user;
+    const gchar    *port;
 
     (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        pool_name = g_ptr_array_index(constructor_args, 0);
-
-    if (pool_name == NULL || pool_name[0] == '\0')
+    pool_name = fs_zfs_ctor_arg(constructor_args, 0);
+    if (pool_name == NULL)
         pool_name = "*";
 
     instance = pod_fs_zfs_module_new(pool_name);
+
+    host = fs_zfs_ctor_arg(constructor_args, 1);
+    user = fs_zfs_ctor_arg(constructor_args, 2);
+    port = fs_zfs_ctor_arg(constructor_args, 3);
+
+    if (host != NULL)
+        g_object_set(instance, "host", host, NULL);
+    if (user != NULL)
+        g_object_set(instance, "user", user, NULL);
+
+    if (port != NULL)
+    {
+        guint64 parsed = g_ascii_strtoull(port, NULL, 10);
+
+        if (parsed >= 1 && parsed <= 65535)
+            g_object_set(instance, "port", (guint)parsed, NULL);
+        else
+            g_warning("fs_zfs: ignoring out-of-range port '%s' for host '%s'",
+                      port, host != NULL ? host : "");
+    }
+
     return POD_MODULE(instance);
+}
+
+gchar *
+pod_fs_zfs_wrap_cmdline(PodFsZfsModule *self, const gchar *cmdline)
+{
+    return pod_remote_command_line(self->host, self->user, self->port,
+                                   cmdline);
 }
 
 static const PodConstructorParamInfo *
@@ -276,6 +367,15 @@ pod_fs_zfs_module_get_property(GObject    *object,
     case PROP_POOL_NAME:
         g_value_set_string(value, self->pool_name);
         break;
+    case PROP_HOST:
+        g_value_set_string(value, self->host);
+        break;
+    case PROP_USER:
+        g_value_set_string(value, self->user);
+        break;
+    case PROP_PORT:
+        g_value_set_uint(value, self->port);
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
         break;
@@ -295,6 +395,17 @@ pod_fs_zfs_module_set_property(GObject      *object,
     case PROP_POOL_NAME:
         g_free(self->pool_name);
         self->pool_name = g_value_dup_string(value);
+        break;
+    case PROP_HOST:
+        g_free(self->host);
+        self->host = g_value_dup_string(value);
+        break;
+    case PROP_USER:
+        g_free(self->user);
+        self->user = g_value_dup_string(value);
+        break;
+    case PROP_PORT:
+        self->port = g_value_get_uint(value);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -329,6 +440,8 @@ pod_fs_zfs_module_finalize(GObject *object)
     PodFsZfsModule *self = POD_FS_ZFS_MODULE(object);
 
     g_free(self->pool_name);
+    g_free(self->host);
+    g_free(self->user);
     g_free(self->last_pool_state);
 
     if (self->last_snapshots != NULL)
@@ -373,6 +486,34 @@ pod_fs_zfs_module_class_init(PodFsZfsModuleClass *klass)
                             G_PARAM_READWRITE |
                             G_PARAM_CONSTRUCT_ONLY |
                             G_PARAM_STATIC_STRINGS);
+
+    /**
+     * PodFsZfsModule:host:
+     *
+     * When set, zfs/zpool commands run on this host over ssh(1) rather
+     * than locally, so one engine can manage pools on several machines.
+     */
+    fs_zfs_properties[PROP_HOST] =
+        g_param_spec_string("host",
+                            "Host",
+                            "Manage the pool on this host over SSH "
+                            "(empty = local)",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    fs_zfs_properties[PROP_USER] =
+        g_param_spec_string("user",
+                            "User",
+                            "SSH username for a remote pool",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    fs_zfs_properties[PROP_PORT] =
+        g_param_spec_uint("port",
+                          "Port",
+                          "SSH port for a remote pool (0 = ssh default)",
+                          0, 65535, 0,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,
                                       fs_zfs_properties);

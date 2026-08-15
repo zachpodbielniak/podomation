@@ -1,0 +1,189 @@
+* fs_zfs --- ZFS Pools and Datasets
+:PROPERTIES:
+:CUSTOM_ID: fs_zfs--zfs-pools-and-datasets
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =fs_zfs=
+
+Watches ZFS pool health, capacity, scrubs, resilvers and snapshots, and manages
+snapshots, scrubs, properties and pool import/export.
+
+*One pod per pool --- and per machine.* A pod can be pointed at another host,
+in which case every =zfs= / =zpool= command it runs is sent there over SSH.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod local  = fs_zfs->new("tank");
+pod backup = fs_zfs->new("tank", "nas-backup");
+pod hel    = fs_zfs->new(pool_name: "tank", host: "nas-helsinki", port: 2222);
+pod every  = fs_zfs->new("*");
+#+end_example
+
+| Argument     | Position | Required | Meaning                              |
+|--------------+----------+----------+--------------------------------------|
+| =pool_name=  |        0 | yes      | pool to watch, or ="*"= for all      |
+| =host=       |        1 | no       | run this pod's commands on this host |
+| =user=       |        2 | no       | SSH user (default: ssh(1) default)   |
+| =port=       |        3 | no       | SSH port (default: ssh(1) default)   |
+
+--------------
+
+** Remote pools
+:PROPERTIES:
+:CUSTOM_ID: remote-pools
+:END:
+With =host= set, *everything* this pod does happens on that machine: the
+periodic =zpool list= poll, the =zpool events -f= stream that drives the source
+events, and every handler call.
+
+#+begin_example
+pod backup = fs_zfs->new("tank", "nas-backup");
+pod nightly = cron->new("0 3 * * *");
+
+nightly->on_schedule => backup->start_scrub("tank");
+backup->on_pool_state_change
+    => log->write_error("nas-backup tank: {backup->new_state}");
+#+end_example
+
+The wrapper shells out to =ssh(1)=, so =~/.ssh/config= is honoured --- host
+aliases, =ProxyJump=, =IdentityFile= and agent forwarding all behave exactly as
+they do from a terminal. Pass whatever you would type after =ssh=.
+
+*Authentication must be non-interactive.* =BatchMode=yes= is forced on, because
+a password prompt would block the engine main loop and stop every other pod.
+Use a key or an agent.
+
+Bind through the *pod* name. =fs_zfs->start_scrub(...)= resolves to whichever
+fs_zfs pod was declared first, which is silently wrong once you have several.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event                    | Fires when                              |
+|--------------------------+-----------------------------------------|
+| =on_pool_state_change=   | pool health changed (ONLINE → DEGRADED) |
+| =on_scrub_complete=      | a scrub finished                        |
+| =on_resilver_complete=   | a resilver finished                     |
+| =on_capacity_threshold=  | capacity crossed the configured percent |
+| =on_error=               | an I/O, checksum or data error          |
+| =on_snapshot=            | a new snapshot appeared                 |
+| =on_pool_import=         | a pool was imported                     |
+| =on_pool_export=         | a pool was exported                     |
+
+Every event carries =pool=, so one binding shared by several pods can still
+tell them apart.
+
+=on_error= is a reserved DSL keyword and cannot be written as a bare event
+name. Match it with a pattern: =backup->/on_error/ => ...=.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action               | Params                                    |
+|----------------------+-------------------------------------------|
+| =create_snapshot=    | =dataset= (req), =name= (req)             |
+| =destroy_snapshot=   | =name= (req, =dataset@snap=)              |
+| =list_snapshots=     | =dataset=                                 |
+| =rollback_snapshot=  | =name= (req)                              |
+| =start_scrub=        | =pool= (req)                              |
+| =get_property=       | =dataset= (req), =property= (req)         |
+| =set_property=       | =dataset= (req), =property= (req), =value= (req) |
+| =get_pool_status=    | =pool= (falls back to the pod's pool)     |
+| =import_pool=        | =pool= (req)                              |
+| =export_pool=        | =pool= (req)                              |
+
+Positional and keyword forms both work, in the order listed:
+
+#+begin_example
+backup->set_property("tank/data", "compression", "lz4");
+backup->set_property(dataset: "tank/data", property: "compression", value: "lz4");
+#+end_example
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  fs_zfs:
+    enabled: true
+    poll_interval_seconds: 60
+    capacity_threshold: 80
+#+end_src
+
+These are module-wide. The pool and the host are per pod, via the constructor.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+ZFS userland (=zfs=, =zpool=) on whichever machine the pod targets. For remote
+pods that means the *remote* host needs them, plus an =ssh= client locally.
+
+--------------
+
+** Notes
+:PROPERTIES:
+:CUSTOM_ID: notes
+:END:
+- Commands are bounded by a 30 s timeout. A wedged pool or an unreachable host
+  fails that pod's call instead of freezing the engine.
+- A remote pod opens a new SSH connection per command. For frequent polling,
+  an =ssh= =ControlMaster= entry in =~/.ssh/config= avoids repeated handshakes.
+- A handler failure aborts the remaining bindings on that same event. When
+  fanning out across machines that may be down, give each host its own event
+  or wrap the call in =try { } on_error { };=.
+
+--------------
+
+** Examples
+:PROPERTIES:
+:CUSTOM_ID: examples
+:END:
+
+*** Nightly scrub on two machines
+#+begin_example
+pod local  = fs_zfs->new("tank");
+pod backup = fs_zfs->new("tank", "nas-backup");
+
+pod nightly = cron->new("0 3 * * *");
+
+nightly->on_schedule => local->start_scrub("tank");
+nightly->on_schedule => backup->start_scrub("tank");
+#+end_example
+
+*** Alert on a remote pool degrading
+#+begin_example
+pod backup = fs_zfs->new("tank", "nas-backup");
+
+backup->on_pool_state_change
+    => log->write_error("{backup->pool} went {backup->new_state}");
+#+end_example
+
+*** Snapshot a remote dataset on a schedule
+#+begin_example
+pod backup  = fs_zfs->new("tank", "nas-backup", "root");
+pod hourly  = cron->new("0 * * * *");
+
+res snap := hourly->on_schedule
+    => backup->create_snapshot("tank/data", "hourly");
+
+hourly->on_schedule => log->write_info("snapshot: {snap->snapshot_name}");
+#+end_example
+
+See =data/examples/fs-remote-hosts.yaml= for a complete configuration.

@@ -145,13 +145,21 @@ handle_mount(PodEventHandler  *handler,
     argv[argc++] = (gchar *)mountpoint;
     argv[argc]   = NULL;
 
-    ok = g_spawn_sync(NULL,
-                      argv,
-                      NULL,
-                      G_SPAWN_DEFAULT,
-                      NULL, NULL,
-                      &std_out, &std_err,
-                      &exit_status, &error);
+    {
+        PodFsMountModule  *self = POD_FS_MOUNT_MODULE(handler);
+        gchar            **wrapped;
+
+        /* Run on the pod's host when one is configured. */
+        wrapped = pod_fs_mount_wrap_argv(self, (const gchar *const *)argv);
+
+        /* Bounded: mount(8) can block on a dead NFS server, and ssh on an
+         * unreachable host; handlers run on the engine main loop. */
+        ok = pod_subprocess_run_sync((const gchar *const *)wrapped, NULL,
+                                     FS_MOUNT_COMMAND_TIMEOUT_MS,
+                                     &std_out, &std_err, &exit_status,
+                                     &error);
+        g_strfreev(wrapped);
+    }
 
     if (!ok)
     {
@@ -171,7 +179,7 @@ handle_mount(PodEventHandler  *handler,
         return FALSE;
     }
 
-    if (!g_spawn_check_wait_status(exit_status, &error))
+    if (exit_status != 0)
     {
         if (result != NULL)
         {
@@ -179,8 +187,8 @@ handle_mount(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "success",
                 g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                g_variant_new_string(std_err != NULL ? std_err :
-                                     error->message));
+                g_variant_new_string((std_err != NULL && std_err[0] != '\0')
+                                     ? std_err : "mount failed"));
             *result = g_variant_builder_end(&rb);
         }
         g_free(std_out);
@@ -287,12 +295,21 @@ handle_remount(PodEventHandler  *handler,
     argv[argc++] = (gchar *)mountpoint;
     argv[argc]   = NULL;
 
-    ok = g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT,
-                      NULL, NULL, &std_out, &std_err,
-                      &exit_status, &error);
+    {
+        PodFsMountModule  *self = POD_FS_MOUNT_MODULE(handler);
+        gchar            **wrapped;
+
+        wrapped = pod_fs_mount_wrap_argv(self, (const gchar *const *)argv);
+
+        ok = pod_subprocess_run_sync((const gchar *const *)wrapped, NULL,
+                                     FS_MOUNT_COMMAND_TIMEOUT_MS,
+                                     &std_out, &std_err, &exit_status,
+                                     &error);
+        g_strfreev(wrapped);
+    }
 
     if (ok)
-        ok = g_spawn_check_wait_status(exit_status, &error);
+        ok = (exit_status == 0);
 
     if (result != NULL)
     {

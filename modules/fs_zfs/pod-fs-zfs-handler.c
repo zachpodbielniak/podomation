@@ -128,56 +128,53 @@ static const PodHandlerReturnInfo export_pool_return_fields[] = {
     { "error",   "string",  "Error message on failure" }
 };
 
-/* --- Helper: extract string param from variant --- */
-
-static const gchar *
-get_string_param(GVariant    *params,
-                 const gchar *key)
-{
-    GVariant    *v;
-    const gchar *val = NULL;
-
-    if (params == NULL)
-        return NULL;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_STRING);
-        if (v != NULL)
-        {
-            val = g_variant_get_string(v, NULL);
-            g_variant_unref(v);
-        }
-    }
-
-    return val;
-}
-
 /* --- Helper: run a command and capture stdout --- */
 
 static gchar *
-run_command(const gchar *cmdline,
-            gint        *exit_status,
-            gchar      **stderr_out)
+run_command(PodFsZfsModule *self,
+            const gchar    *cmdline,
+            gint           *exit_status,
+            gchar         **stderr_out)
 {
-    gchar  *stdout_buf = NULL;
-    gchar  *stderr_buf = NULL;
-    GError *error = NULL;
-    gint    status = -1;
+    gchar       *stdout_buf = NULL;
+    gchar       *stderr_buf = NULL;
+    gchar       *wrapped    = NULL;
+    const gchar *argv[4];
+    GError      *error  = NULL;
+    gint         status = -1;
 
-    if (!g_spawn_command_line_sync(cmdline, &stdout_buf, &stderr_buf,
-                                   &status, &error))
+    /*
+     * Redirect to the pod's host when one is configured. A local instance
+     * gets the command back unchanged.
+     */
+    wrapped = pod_fs_zfs_wrap_cmdline(self, cmdline);
+
+    argv[0] = "/bin/sh";
+    argv[1] = "-c";
+    argv[2] = wrapped;
+    argv[3] = NULL;
+
+    /*
+     * Bounded: zfs can block indefinitely on an unresponsive pool, and ssh
+     * on an unreachable host. Either would otherwise wedge the engine main
+     * loop, since handlers run on it.
+     */
+    if (!pod_subprocess_run_sync(argv, NULL, FS_ZFS_COMMAND_TIMEOUT_MS,
+                                 &stdout_buf, &stderr_buf, &status, &error))
     {
-        g_warning("FsZfsHandler: command failed '%s': %s",
-                  cmdline, error->message);
+        g_warning("FsZfsHandler: command failed on %s: '%s': %s",
+                  pod_remote_describe(self->host), cmdline, error->message);
         g_error_free(error);
         g_free(stderr_buf);
+        g_free(wrapped);
         if (exit_status != NULL)
             *exit_status = -1;
         if (stderr_out != NULL)
             *stderr_out = NULL;
         return NULL;
     }
+
+    g_free(wrapped);
 
     if (exit_status != NULL)
         *exit_status = status;
@@ -193,7 +190,8 @@ run_command(const gchar *cmdline,
 /* --- Handler: create_snapshot --- */
 
 static gboolean
-handle_create_snapshot(GVariant  *params,
+handle_create_snapshot(PodFsZfsModule *self,
+                       GVariant  *params,
                        GVariant **result)
 {
     const gchar    *dataset;
@@ -205,8 +203,8 @@ handle_create_snapshot(GVariant  *params,
     gint            exit_status;
     GVariantBuilder rb;
 
-    dataset = get_string_param(params, "dataset");
-    name    = get_string_param(params, "name");
+    dataset = pod_params_get_string(params, "dataset", 0);
+    name    = pod_params_get_string(params, "name", 1);
 
     if (dataset == NULL || name == NULL)
     {
@@ -226,7 +224,7 @@ handle_create_snapshot(GVariant  *params,
 
     snap_name = g_strdup_printf("%s@%s", dataset, name);
     cmdline   = g_strdup_printf("zfs snapshot %s", snap_name);
-    output    = run_command(cmdline, &exit_status, &stderr_buf);
+    output    = run_command(self, cmdline, &exit_status, &stderr_buf);
     g_free(cmdline);
 
     if (exit_status != 0)
@@ -275,8 +273,9 @@ handle_create_snapshot(GVariant  *params,
 /* --- Handler: destroy_snapshot --- */
 
 static gboolean
-handle_destroy_snapshot(GVariant  *params,
-                        GVariant **result)
+handle_destroy_snapshot(PodFsZfsModule *self,
+                       GVariant  *params,
+                       GVariant **result)
 {
     const gchar    *name;
     gchar          *cmdline;
@@ -285,7 +284,7 @@ handle_destroy_snapshot(GVariant  *params,
     gint            exit_status;
     GVariantBuilder rb;
 
-    name = get_string_param(params, "name");
+    name = pod_params_get_string(params, "name", 0);
     if (name == NULL)
     {
         if (result != NULL)
@@ -301,7 +300,7 @@ handle_destroy_snapshot(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("zfs destroy %s", name);
-    output  = run_command(cmdline, &exit_status, &stderr_buf);
+    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
     g_free(cmdline);
 
     if (exit_status != 0)
@@ -344,8 +343,9 @@ handle_destroy_snapshot(GVariant  *params,
 /* --- Handler: list_snapshots --- */
 
 static gboolean
-handle_list_snapshots(GVariant  *params,
-                      GVariant **result)
+handle_list_snapshots(PodFsZfsModule *self,
+                       GVariant  *params,
+                       GVariant **result)
 {
     const gchar    *dataset;
     gchar          *cmdline;
@@ -357,7 +357,7 @@ handle_list_snapshots(GVariant  *params,
     GVariantBuilder rb;
     GVariantBuilder arr;
 
-    dataset = get_string_param(params, "dataset");
+    dataset = pod_params_get_string(params, "dataset", 0);
 
     if (dataset != NULL)
         cmdline = g_strdup_printf(
@@ -365,7 +365,7 @@ handle_list_snapshots(GVariant  *params,
     else
         cmdline = g_strdup("zfs list -Hp -t snapshot -o name,creation");
 
-    output = run_command(cmdline, &exit_status, NULL);
+    output = run_command(self, cmdline, &exit_status, NULL);
     g_free(cmdline);
 
     if (exit_status != 0)
@@ -412,8 +412,9 @@ handle_list_snapshots(GVariant  *params,
 /* --- Handler: rollback_snapshot --- */
 
 static gboolean
-handle_rollback_snapshot(GVariant  *params,
-                         GVariant **result)
+handle_rollback_snapshot(PodFsZfsModule *self,
+                       GVariant  *params,
+                       GVariant **result)
 {
     const gchar    *name;
     gchar          *cmdline;
@@ -422,7 +423,7 @@ handle_rollback_snapshot(GVariant  *params,
     gint            exit_status;
     GVariantBuilder rb;
 
-    name = get_string_param(params, "name");
+    name = pod_params_get_string(params, "name", 0);
     if (name == NULL)
     {
         if (result != NULL)
@@ -438,7 +439,7 @@ handle_rollback_snapshot(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("zfs rollback %s", name);
-    output  = run_command(cmdline, &exit_status, &stderr_buf);
+    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
     g_free(cmdline);
 
     if (exit_status != 0)
@@ -481,8 +482,9 @@ handle_rollback_snapshot(GVariant  *params,
 /* --- Handler: start_scrub --- */
 
 static gboolean
-handle_start_scrub(GVariant  *params,
-                   GVariant **result)
+handle_start_scrub(PodFsZfsModule *self,
+                       GVariant  *params,
+                       GVariant **result)
 {
     const gchar    *pool;
     gchar          *cmdline;
@@ -491,7 +493,7 @@ handle_start_scrub(GVariant  *params,
     gint            exit_status;
     GVariantBuilder rb;
 
-    pool = get_string_param(params, "pool");
+    pool = pod_params_get_string(params, "pool", 0);
     if (pool == NULL)
     {
         if (result != NULL)
@@ -507,7 +509,7 @@ handle_start_scrub(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("zpool scrub %s", pool);
-    output  = run_command(cmdline, &exit_status, &stderr_buf);
+    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
     g_free(cmdline);
 
     if (exit_status != 0)
@@ -550,8 +552,9 @@ handle_start_scrub(GVariant  *params,
 /* --- Handler: get_property --- */
 
 static gboolean
-handle_get_property(GVariant  *params,
-                    GVariant **result)
+handle_get_property(PodFsZfsModule *self,
+                       GVariant  *params,
+                       GVariant **result)
 {
     const gchar    *dataset;
     const gchar    *property;
@@ -560,8 +563,8 @@ handle_get_property(GVariant  *params,
     gint            exit_status;
     GVariantBuilder rb;
 
-    dataset  = get_string_param(params, "dataset");
-    property = get_string_param(params, "property");
+    dataset  = pod_params_get_string(params, "dataset", 0);
+    property = pod_params_get_string(params, "property", 1);
 
     if (dataset == NULL || property == NULL)
     {
@@ -578,7 +581,7 @@ handle_get_property(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("zfs get -Hp -o value %s %s", property, dataset);
-    output  = run_command(cmdline, &exit_status, NULL);
+    output  = run_command(self, cmdline, &exit_status, NULL);
     g_free(cmdline);
 
     if (exit_status != 0)
@@ -624,8 +627,9 @@ handle_get_property(GVariant  *params,
 /* --- Handler: set_property --- */
 
 static gboolean
-handle_set_property(GVariant  *params,
-                    GVariant **result)
+handle_set_property(PodFsZfsModule *self,
+                       GVariant  *params,
+                       GVariant **result)
 {
     const gchar    *dataset;
     const gchar    *property;
@@ -636,9 +640,9 @@ handle_set_property(GVariant  *params,
     gint            exit_status;
     GVariantBuilder rb;
 
-    dataset  = get_string_param(params, "dataset");
-    property = get_string_param(params, "property");
-    value    = get_string_param(params, "value");
+    dataset  = pod_params_get_string(params, "dataset", 0);
+    property = pod_params_get_string(params, "property", 1);
+    value    = pod_params_get_string(params, "value", 2);
 
     if (dataset == NULL || property == NULL || value == NULL)
     {
@@ -655,7 +659,7 @@ handle_set_property(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("zfs set %s=%s %s", property, value, dataset);
-    output  = run_command(cmdline, &exit_status, &stderr_buf);
+    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
     g_free(cmdline);
 
     if (exit_status != 0)
@@ -698,7 +702,7 @@ handle_set_property(GVariant  *params,
 /* --- Handler: get_pool_status --- */
 
 static gboolean
-handle_get_pool_status(PodEventHandler *handler,
+handle_get_pool_status(PodFsZfsModule  *self,
                        GVariant        *params,
                        GVariant       **result)
 {
@@ -709,13 +713,11 @@ handle_get_pool_status(PodEventHandler *handler,
     gchar         **fields;
     GVariantBuilder rb;
 
-    pool = get_string_param(params, "pool");
+    pool = pod_params_get_string(params, "pool", 0);
 
     /* Fall back to the module's configured pool_name */
     if (pool == NULL)
     {
-        PodFsZfsModule *self = POD_FS_ZFS_MODULE(handler);
-
         if (self->pool_name != NULL)
             pool = self->pool_name;
     }
@@ -737,7 +739,7 @@ handle_get_pool_status(PodEventHandler *handler,
     cmdline = g_strdup_printf(
         "zpool list -Hp -o name,health,size,alloc,free,cap,dedup,frag %s",
         pool);
-    output = run_command(cmdline, &exit_status, NULL);
+    output = run_command(self, cmdline, &exit_status, NULL);
     g_free(cmdline);
 
     if (exit_status != 0)
@@ -793,8 +795,9 @@ handle_get_pool_status(PodEventHandler *handler,
 /* --- Handler: import_pool --- */
 
 static gboolean
-handle_import_pool(GVariant  *params,
-                   GVariant **result)
+handle_import_pool(PodFsZfsModule *self,
+                       GVariant  *params,
+                       GVariant **result)
 {
     const gchar    *pool;
     gchar          *cmdline;
@@ -803,7 +806,7 @@ handle_import_pool(GVariant  *params,
     gint            exit_status;
     GVariantBuilder rb;
 
-    pool = get_string_param(params, "pool");
+    pool = pod_params_get_string(params, "pool", 0);
     if (pool == NULL)
     {
         if (result != NULL)
@@ -819,7 +822,7 @@ handle_import_pool(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("zpool import %s", pool);
-    output  = run_command(cmdline, &exit_status, &stderr_buf);
+    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
     g_free(cmdline);
 
     if (exit_status != 0)
@@ -862,8 +865,9 @@ handle_import_pool(GVariant  *params,
 /* --- Handler: export_pool --- */
 
 static gboolean
-handle_export_pool(GVariant  *params,
-                   GVariant **result)
+handle_export_pool(PodFsZfsModule *self,
+                       GVariant  *params,
+                       GVariant **result)
 {
     const gchar    *pool;
     gchar          *cmdline;
@@ -872,7 +876,7 @@ handle_export_pool(GVariant  *params,
     gint            exit_status;
     GVariantBuilder rb;
 
-    pool = get_string_param(params, "pool");
+    pool = pod_params_get_string(params, "pool", 0);
     if (pool == NULL)
     {
         if (result != NULL)
@@ -888,7 +892,7 @@ handle_export_pool(GVariant  *params,
     }
 
     cmdline = g_strdup_printf("zpool export %s", pool);
-    output  = run_command(cmdline, &exit_status, &stderr_buf);
+    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
     g_free(cmdline);
 
     if (exit_status != 0)
@@ -937,31 +941,33 @@ pod_fs_zfs_module_handle_event(PodEventHandler  *handler,
                                GVariant         *params,
                                GVariant        **result)
 {
+    PodFsZfsModule *self = POD_FS_ZFS_MODULE(handler);
+
     (void)event_data;
 
     if (result != NULL)
         *result = NULL;
 
     if (g_strcmp0(event_name, "create_snapshot") == 0)
-        return handle_create_snapshot(params, result);
+        return handle_create_snapshot(self, params, result);
     if (g_strcmp0(event_name, "destroy_snapshot") == 0)
-        return handle_destroy_snapshot(params, result);
+        return handle_destroy_snapshot(self, params, result);
     if (g_strcmp0(event_name, "list_snapshots") == 0)
-        return handle_list_snapshots(params, result);
+        return handle_list_snapshots(self, params, result);
     if (g_strcmp0(event_name, "rollback_snapshot") == 0)
-        return handle_rollback_snapshot(params, result);
+        return handle_rollback_snapshot(self, params, result);
     if (g_strcmp0(event_name, "start_scrub") == 0)
-        return handle_start_scrub(params, result);
+        return handle_start_scrub(self, params, result);
     if (g_strcmp0(event_name, "get_property") == 0)
-        return handle_get_property(params, result);
+        return handle_get_property(self, params, result);
     if (g_strcmp0(event_name, "set_property") == 0)
-        return handle_set_property(params, result);
+        return handle_set_property(self, params, result);
     if (g_strcmp0(event_name, "get_pool_status") == 0)
-        return handle_get_pool_status(handler, params, result);
+        return handle_get_pool_status(self, params, result);
     if (g_strcmp0(event_name, "import_pool") == 0)
-        return handle_import_pool(params, result);
+        return handle_import_pool(self, params, result);
     if (g_strcmp0(event_name, "export_pool") == 0)
-        return handle_export_pool(params, result);
+        return handle_export_pool(self, params, result);
 
     return FALSE;
 }

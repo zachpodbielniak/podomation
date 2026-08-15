@@ -708,6 +708,142 @@ test_dispose_finalize(void)
 /* main                                                                */
 /* ================================================================== */
 
+
+/* ------------------------------------------------------------------ */
+/* Remote host support                                                 */
+/*                                                                     */
+/* A pod may target another machine, so one engine can manage several. */
+/* With no host the command must come back byte-for-byte unchanged --  */
+/* the local path must not gain an ssh hop.                            */
+/* ------------------------------------------------------------------ */
+
+static void
+test_remote_local_unchanged(void)
+{
+    PodFsZfsModule *m;
+    gchar  *out;
+
+    m = pod_fs_zfs_module_new("tank");
+    out = pod_fs_zfs_wrap_cmdline(m, "zpool status tank");
+    g_assert_cmpstr(out, ==, "zpool status tank");
+
+    g_free(out);
+    g_object_unref(m);
+}
+
+static void
+test_remote_host_wraps(void)
+{
+    PodFsZfsModule *m;
+    gchar  *out;
+
+    m = pod_fs_zfs_module_new("tank");
+    g_object_set(m, "host", "nas-backup", NULL);
+
+    out = pod_fs_zfs_wrap_cmdline(m, "zpool status tank");
+    g_assert_nonnull(strstr(out, "ssh "));
+    g_assert_nonnull(strstr(out, "nas-backup"));
+    g_assert_nonnull(strstr(out, "BatchMode=yes"));
+    g_assert_nonnull(strstr(out, "'zpool status tank'"));
+
+    g_free(out);
+    g_object_unref(m);
+}
+
+static void
+test_remote_user_and_port(void)
+{
+    PodFsZfsModule *m;
+    gchar  *out;
+
+    m = pod_fs_zfs_module_new("tank");
+    g_object_set(m, "host", "nas-helsinki", "user", "root",
+                 "port", (guint)2222, NULL);
+
+    out = pod_fs_zfs_wrap_cmdline(m, "zpool status tank");
+    g_assert_nonnull(strstr(out, "root@nas-helsinki"));
+    g_assert_nonnull(strstr(out, "-p 2222"));
+
+    g_free(out);
+    g_object_unref(m);
+}
+
+/* Constructor: pool-name first, then host/user/port. */
+static void
+test_remote_constructor_args(void)
+{
+    PodFsZfsModule *tmpl;
+    PodModule *inst;
+    GPtrArray *args;
+    gchar     *host = NULL;
+    gchar     *user = NULL;
+    gchar     *primary = NULL;
+    guint      port = 0;
+
+    tmpl = pod_fs_zfs_module_new("tank");
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("tank"));
+    g_ptr_array_add(args, g_strdup("nas-backup"));
+    g_ptr_array_add(args, g_strdup("root"));
+    g_ptr_array_add(args, g_strdup("2222"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "pool-name", &primary, "host", &host,
+                 "user", &user, "port", &port, NULL);
+    g_assert_cmpstr(primary, ==, "tank");
+    g_assert_cmpstr(host, ==, "nas-backup");
+    g_assert_cmpstr(user, ==, "root");
+    g_assert_cmpuint(port, ==, 2222);
+
+    g_free(primary);
+    g_free(host);
+    g_free(user);
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
+/* Two pods, two machines: the whole point of the feature. */
+static void
+test_remote_distinct_hosts(void)
+{
+    PodFsZfsModule *tmpl;
+    PodModule *a;
+    PodModule *b;
+    GPtrArray *args;
+    gchar     *ha = NULL;
+    gchar     *hb = NULL;
+
+    tmpl = pod_fs_zfs_module_new("tank");
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("tank"));
+    g_ptr_array_add(args, g_strdup("host-a"));
+    a = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("tank"));
+    g_ptr_array_add(args, g_strdup("host-b"));
+    b = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    g_object_get(a, "host", &ha, NULL);
+    g_object_get(b, "host", &hb, NULL);
+    g_assert_cmpstr(ha, ==, "host-a");
+    g_assert_cmpstr(hb, ==, "host-b");
+    g_assert_true(a != b);
+
+    g_free(ha);
+    g_free(hb);
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(tmpl);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -797,6 +933,17 @@ main(int   argc,
                     test_multiple_instantiation);
     g_test_add_func("/fs_zfs/lifecycle/dispose-finalize",
                     test_dispose_finalize);
+
+    g_test_add_func("/fs_zfs/remote/local-unchanged",
+                    test_remote_local_unchanged);
+    g_test_add_func("/fs_zfs/remote/host-wraps",
+                    test_remote_host_wraps);
+    g_test_add_func("/fs_zfs/remote/user-and-port",
+                    test_remote_user_and_port);
+    g_test_add_func("/fs_zfs/remote/constructor-args",
+                    test_remote_constructor_args);
+    g_test_add_func("/fs_zfs/remote/distinct-hosts",
+                    test_remote_distinct_hosts);
 
     return g_test_run();
 }
