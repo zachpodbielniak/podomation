@@ -256,6 +256,14 @@ pod_cron_module_get_help(PodModule *module)
         "  via the GObject construct property (cron-expression).\n"
         "  Requires a running GLib main loop (polls every second).\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new(cron_expression)\n"
+        "    cron_expression (string, required): five-field schedule\n"
+        "\n"
+        "  One pod per schedule -- each keeps its own:\n"
+        "    pod hourly  = cron->new(\"0 * * * *\");\n"
+        "    pod nightly = cron->new(\"0 3 * * *\");\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_schedule       Fired when the current time matches the cron expression\n"
         "    Data: (none)\n"
@@ -390,6 +398,56 @@ pod_cron_module_dispose(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+static const PodConstructorParamInfo cron_constructor_params[] = {
+    {
+        "cron_expression",
+        "string",
+        "Five-field cron expression for THIS pod (e.g. \"0 3 * * *\"). "
+        "Each cron pod keeps its own schedule.",
+        TRUE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_cron_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(cron_constructor_params);
+    return cron_constructor_params;
+}
+
+/*
+ * Without this the base class default would discard the constructor
+ * argument, leaving every cron pod on whatever single expression the
+ * module-level config supplied -- one schedule for the whole engine.
+ */
+static PodModule *
+pod_cron_module_create_instance(PodModule   *self,
+                                const gchar *constructor_name,
+                                GPtrArray   *constructor_args)
+{
+    const gchar *expression = NULL;
+
+    (void)self;
+    (void)constructor_name;
+
+    if (constructor_args != NULL && constructor_args->len > 0)
+    {
+        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+
+        if (arg != NULL && arg[0] != '\0')
+            expression = arg;
+    }
+
+    if (expression == NULL)
+        g_warning("cron: pod created with no cron expression; "
+                  "use cron->new(\"0 3 * * *\")");
+
+    return POD_MODULE(pod_cron_module_new(expression));
+}
+
 static void
 pod_cron_module_class_init(PodCronModuleClass *klass)
 {
@@ -408,6 +466,9 @@ pod_cron_module_class_init(PodCronModuleClass *klass)
     module_class->activate           = pod_cron_module_activate;
     module_class->deactivate      = pod_cron_module_deactivate;
     module_class->configure       = pod_cron_module_configure_impl;
+    module_class->create_instance = pod_cron_module_create_instance;
+    module_class->get_constructor_params =
+        pod_cron_module_get_constructor_params;
 
     /**
      * PodCronModule:cron-expression:

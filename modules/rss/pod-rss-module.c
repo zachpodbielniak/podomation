@@ -530,6 +530,17 @@ pod_rss_module_get_help(PodModule *module)
         "    rss->config(poll_interval_seconds: 300, max_items_per_feed: 50);\n"
         "    rss->config_from_file(\"/etc/podomation/rss.yaml\");\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([url[, poll_interval_seconds]])\n"
+        "    url (string, optional): feed THIS pod polls\n"
+        "    poll_interval_seconds (integer, optional): poll cadence\n"
+        "\n"
+        "  One pod per feed -- each keeps its own feed list:\n"
+        "    pod news = rss->new(\"https://example.com/news.rss\", 300);\n"
+        "    pod blog = rss->new(\"https://example.com/blog.rss\");\n"
+        "\n"
+        "  Add more feeds to a pod at runtime with add_feed.\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_new_item     New RSS/Atom item found (not seen before)\n"
         "    Data: url (string, feed URL), title (string), link (string),\n"
@@ -674,6 +685,92 @@ pod_rss_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+static const PodConstructorParamInfo rss_constructor_params[] = {
+    {
+        "url",
+        "string",
+        "Feed URL THIS pod polls. Each rss pod keeps its own feed list; "
+        "add more at runtime with add_feed.",
+        FALSE
+    },
+    {
+        "poll_interval_seconds",
+        "integer",
+        "How often THIS pod polls, in seconds (default: module-level "
+        "poll_interval_seconds).",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_rss_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(rss_constructor_params);
+    return rss_constructor_params;
+}
+
+/*
+ * Without this the base class default discarded both arguments, so the
+ * documented rss->new(url, interval) form produced a pod with no feeds
+ * and every rss pod shared the module-level configuration.
+ */
+static PodModule *
+pod_rss_module_create_instance(PodModule   *self,
+                               const gchar *constructor_name,
+                               GPtrArray   *constructor_args)
+{
+    PodRssModule *instance;
+    const gchar  *url = NULL;
+
+    (void)constructor_name;
+
+    instance = pod_rss_module_new();
+
+    /* Inherit the module-level defaults, then apply constructor args. */
+    {
+        guint interval = 0;
+        guint max_items = 0;
+
+        g_object_get(self, "poll-interval-seconds", &interval,
+                     "max-items-per-feed", &max_items, NULL);
+        if (interval > 0)
+            g_object_set(instance, "poll-interval-seconds", interval, NULL);
+        if (max_items > 0)
+            g_object_set(instance, "max-items-per-feed", max_items, NULL);
+    }
+
+    if (constructor_args != NULL && constructor_args->len > 0)
+    {
+        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+
+        if (arg != NULL && arg[0] != '\0')
+            url = arg;
+    }
+
+    if (constructor_args != NULL && constructor_args->len > 1)
+    {
+        const gchar *arg = g_ptr_array_index(constructor_args, 1);
+
+        if (arg != NULL && arg[0] != '\0')
+        {
+            guint64 parsed = g_ascii_strtoull(arg, NULL, 10);
+
+            if (parsed > 0)
+                g_object_set(instance, "poll-interval-seconds",
+                             (guint)parsed, NULL);
+        }
+    }
+
+    if (url != NULL)
+        instance->feed_urls = g_list_append(instance->feed_urls,
+                                            g_strdup(url));
+
+    return POD_MODULE(instance);
+}
+
 static void
 pod_rss_module_class_init(PodRssModuleClass *klass)
 {
@@ -692,6 +789,9 @@ pod_rss_module_class_init(PodRssModuleClass *klass)
     mod_class->activate           = pod_rss_module_activate;
     mod_class->deactivate         = pod_rss_module_deactivate;
     mod_class->configure          = pod_rss_module_configure_impl;
+    mod_class->create_instance    = pod_rss_module_create_instance;
+    mod_class->get_constructor_params =
+        pod_rss_module_get_constructor_params;
 
     props[PROP_POLL_INTERVAL] =
         g_param_spec_uint("poll-interval-seconds", "Poll Interval",

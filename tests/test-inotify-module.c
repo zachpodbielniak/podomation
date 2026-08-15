@@ -308,6 +308,77 @@ test_inotify_module_parent_type(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* Per-pod instances                                                   */
+/*                                                                     */
+/* Each pod must carry its own configuration. The module did not        */
+/* override create_instance, so the base class default discarded the    */
+/* constructor argument and every pod shared one value for the whole    */
+/* runtime.                                                             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_instance_keeps_ctor_arg(void)
+{
+    PodInotifyModule    *tmpl;
+    PodModule *inst;
+    GPtrArray *args;
+    gchar     *val = NULL;
+
+    tmpl = pod_inotify_module_new("/tmp");
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("/var/spool/a"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "watch-path", &val, NULL);
+    g_assert_cmpstr(val, ==, "/var/spool/a");
+
+    g_free(val);
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
+static void
+test_instances_are_independent(void)
+{
+    PodInotifyModule    *tmpl;
+    PodModule *a;
+    PodModule *b;
+    GPtrArray *args;
+    gchar     *va = NULL;
+    gchar     *vb = NULL;
+
+    tmpl = pod_inotify_module_new("/tmp");
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("/var/spool/a"));
+    a = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("/var/spool/b"));
+    b = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    g_object_get(a, "watch-path", &va, NULL);
+    g_object_get(b, "watch-path", &vb, NULL);
+
+    g_assert_cmpstr(va, ==, "/var/spool/a");
+    g_assert_cmpstr(vb, ==, "/var/spool/b");
+    g_assert_true(a != b);
+
+    g_free(va);
+    g_free(vb);
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(tmpl);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -344,6 +415,11 @@ main(int   argc,
 	                test_inotify_module_multiple_instances);
 	g_test_add_func("/inotify-module/parent-type",
 	                test_inotify_module_parent_type);
+
+	g_test_add_func("/inotify-module/instance/keeps-ctor-arg",
+	                test_instance_keeps_ctor_arg);
+	g_test_add_func("/inotify-module/instance/independent",
+	                test_instances_are_independent);
 
 	return g_test_run();
 }

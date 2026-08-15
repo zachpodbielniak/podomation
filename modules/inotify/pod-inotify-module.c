@@ -262,6 +262,14 @@ pod_inotify_module_get_help(PodModule *module)
         "  The watch path is set per-pod via the construct property.\n"
         "  Uses GFileMonitor (gio) — works on files and directories.\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new(path)\n"
+        "    path (string, required): file or directory to watch\n"
+        "\n"
+        "  One pod per watched path -- each watches its own:\n"
+        "    pod jobs = inotify->new(\"/var/spool/jobs\");\n"
+        "    pod conf = inotify->new(\"/etc/myapp\");\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_modify         File content or attributes changed\n"
         "    Data: path (string), event_type (string)\n"
@@ -390,6 +398,56 @@ pod_inotify_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+static const PodConstructorParamInfo inotify_constructor_params[] = {
+    {
+        "path",
+        "string",
+        "File or directory THIS pod watches. Each inotify pod watches its "
+        "own path.",
+        TRUE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_inotify_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(inotify_constructor_params);
+    return inotify_constructor_params;
+}
+
+/*
+ * Without this the base class default discarded the path, so every
+ * inotify pod started with no watch path at all and failed outright --
+ * the documented inotify->new("/some/dir") form did nothing.
+ */
+static PodModule *
+pod_inotify_module_create_instance(PodModule   *self,
+                                   const gchar *constructor_name,
+                                   GPtrArray   *constructor_args)
+{
+    const gchar *path = NULL;
+
+    (void)self;
+    (void)constructor_name;
+
+    if (constructor_args != NULL && constructor_args->len > 0)
+    {
+        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+
+        if (arg != NULL && arg[0] != '\0')
+            path = arg;
+    }
+
+    if (path == NULL)
+        g_warning("inotify: pod created with no watch path; "
+                  "use inotify->new(\"/path/to/watch\")");
+
+    return POD_MODULE(pod_inotify_module_new(path));
+}
+
 static void
 pod_inotify_module_class_init(PodInotifyModuleClass *klass)
 {
@@ -408,6 +466,9 @@ pod_inotify_module_class_init(PodInotifyModuleClass *klass)
     module_class->activate           = pod_inotify_module_activate;
     module_class->deactivate      = pod_inotify_module_deactivate;
     module_class->configure       = pod_inotify_module_configure_impl;
+    module_class->create_instance = pod_inotify_module_create_instance;
+    module_class->get_constructor_params =
+        pod_inotify_module_get_constructor_params;
 
     /**
      * PodInotifyModule:watch-path:

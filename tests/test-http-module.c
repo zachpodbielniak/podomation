@@ -486,6 +486,74 @@ test_http_module_handler_params_unknown(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* Per-pod instances                                                   */
+/*                                                                     */
+/* Each pod must carry its own configuration. The module did not        */
+/* override create_instance, so the base class default discarded the    */
+/* constructor argument -- every pod shared one value for the whole     */
+/* runtime, and two pods could not use different ones.                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_instance_keeps_ctor_arg(void)
+{
+    PodHttpModule    *tmpl;
+    PodModule *inst;
+    GPtrArray *args;
+    guint      val = 0;
+
+    tmpl = pod_http_module_new(8080);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("8081"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "port", &val, NULL);
+    g_assert_cmpuint(val, ==, 8081);
+
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
+static void
+test_instances_are_independent(void)
+{
+    PodHttpModule    *tmpl;
+    PodModule *a;
+    PodModule *b;
+    GPtrArray *args;
+    guint      va = 0;
+    guint      vb = 0;
+
+    tmpl = pod_http_module_new(8080);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("8081"));
+    a = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("8082"));
+    b = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    g_object_get(a, "port", &va, NULL);
+    g_object_get(b, "port", &vb, NULL);
+
+    g_assert_cmpuint(va, ==, 8081);
+    g_assert_cmpuint(vb, ==, 8082);
+    g_assert_true(a != b);
+
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(tmpl);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -538,6 +606,11 @@ main(int   argc,
 	                test_http_module_handler_params_serve_directory);
 	g_test_add_func("/http-module/handler-params/unknown",
 	                test_http_module_handler_params_unknown);
+
+	g_test_add_func("/http/instance/keeps-ctor-arg",
+	                test_instance_keeps_ctor_arg);
+	g_test_add_func("/http/instance/independent",
+	                test_instances_are_independent);
 
 	return g_test_run();
 }

@@ -1316,6 +1316,77 @@ test_rss_module_process_feed_body_max_items(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* Per-pod instances                                                   */
+/*                                                                     */
+/* rss->new(url, interval) is the documented form, but the module did   */
+/* not override create_instance so both arguments were discarded: the   */
+/* pod started with no feeds and every rss pod shared the module-level  */
+/* configuration.                                                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_instance_keeps_ctor_args(void)
+{
+    PodRssModule *tmpl;
+    PodModule    *inst;
+    GPtrArray    *args;
+    guint         interval = 0;
+
+    tmpl = pod_rss_module_new();
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("https://a.example.com/feed.xml"));
+    g_ptr_array_add(args, g_strdup("120"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "poll-interval-seconds", &interval, NULL);
+    g_assert_cmpuint(interval, ==, 120);
+
+    /* The feed named in the constructor is registered on this pod. */
+    g_assert_cmpuint(g_list_length(POD_RSS_MODULE(inst)->feed_urls), ==, 1);
+    g_assert_cmpstr((const gchar *)POD_RSS_MODULE(inst)->feed_urls->data,
+                    ==, "https://a.example.com/feed.xml");
+
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
+static void
+test_instances_are_independent(void)
+{
+    PodRssModule *tmpl;
+    PodModule    *a;
+    PodModule    *b;
+    GPtrArray    *args;
+
+    tmpl = pod_rss_module_new();
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("https://a.example.com/feed.xml"));
+    a = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("https://b.example.com/feed.xml"));
+    b = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    g_assert_cmpstr((const gchar *)POD_RSS_MODULE(a)->feed_urls->data,
+                    ==, "https://a.example.com/feed.xml");
+    g_assert_cmpstr((const gchar *)POD_RSS_MODULE(b)->feed_urls->data,
+                    ==, "https://b.example.com/feed.xml");
+    g_assert_true(a != b);
+
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(tmpl);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1422,6 +1493,11 @@ main(int   argc,
 	                test_rss_module_process_feed_body_dedup);
 	g_test_add_func("/rss-module/process-feed-body/max-items",
 	                test_rss_module_process_feed_body_max_items);
+
+	g_test_add_func("/rss/instance/keeps-ctor-args",
+	                test_instance_keeps_ctor_args);
+	g_test_add_func("/rss/instance/independent",
+	                test_instances_are_independent);
 
 	return g_test_run();
 }

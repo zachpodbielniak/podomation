@@ -99,6 +99,15 @@ pod_udev_module_get_help(PodModule *module)
         "  The subsystem is required and set per-pod via the constructor.\n"
         "  The optional devtype narrows the filter within the subsystem.\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new(subsystem[, devtype])\n"
+        "    subsystem (string, required): udev subsystem to monitor\n"
+        "    devtype (string, optional): device type filter\n"
+        "\n"
+        "  One pod per subsystem -- each monitors its own:\n"
+        "    pod disks = udev->new(\"block\", \"disk\");\n"
+        "    pod nics  = udev->new(\"net\");\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_add              Device added to the system\n"
         "  on_remove           Device removed from the system\n"
@@ -294,6 +303,47 @@ pod_udev_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+/*
+ * udev already declared constructor parameters, so kwargs were mapped to
+ * positional arguments and then discarded by the base class default --
+ * every udev pod monitored whatever the module-level config said.
+ */
+static PodModule *
+pod_udev_module_create_instance(PodModule   *self,
+                                const gchar *constructor_name,
+                                GPtrArray   *constructor_args)
+{
+    const gchar *subsystem = NULL;
+    const gchar *devtype   = NULL;
+
+    (void)self;
+    (void)constructor_name;
+
+    if (constructor_args != NULL && constructor_args->len > 0)
+    {
+        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+
+        if (arg != NULL && arg[0] != '\0')
+            subsystem = arg;
+    }
+
+    if (constructor_args != NULL && constructor_args->len > 1)
+    {
+        const gchar *arg = g_ptr_array_index(constructor_args, 1);
+
+        if (arg != NULL && arg[0] != '\0')
+            devtype = arg;
+    }
+
+    if (subsystem == NULL)
+        g_warning("udev: pod created with no subsystem; "
+                  "use udev->new(\"block\")");
+
+    return POD_MODULE(pod_udev_module_new(subsystem, devtype));
+}
+
 static void
 pod_udev_module_class_init(PodUdevModuleClass *klass)
 {
@@ -312,6 +362,7 @@ pod_udev_module_class_init(PodUdevModuleClass *klass)
     module_class->activate               = pod_udev_module_activate;
     module_class->deactivate             = pod_udev_module_deactivate;
     module_class->configure              = pod_udev_module_configure_impl;
+    module_class->create_instance        = pod_udev_module_create_instance;
     module_class->get_constructor_params = pod_udev_module_get_constructor_params;
 
     /**

@@ -782,6 +782,77 @@ test_udev_dispose_finalize(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* Per-pod instances                                                   */
+/*                                                                     */
+/* Each pod must carry its own configuration. The module did not        */
+/* override create_instance, so the base class default discarded the    */
+/* constructor argument and every pod shared one value for the whole    */
+/* runtime.                                                             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_instance_keeps_ctor_arg(void)
+{
+    PodUdevModule    *tmpl;
+    PodModule *inst;
+    GPtrArray *args;
+    gchar     *val = NULL;
+
+    tmpl = pod_udev_module_new("block", NULL);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("block"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "subsystem", &val, NULL);
+    g_assert_cmpstr(val, ==, "block");
+
+    g_free(val);
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
+static void
+test_instances_are_independent(void)
+{
+    PodUdevModule    *tmpl;
+    PodModule *a;
+    PodModule *b;
+    GPtrArray *args;
+    gchar     *va = NULL;
+    gchar     *vb = NULL;
+
+    tmpl = pod_udev_module_new("block", NULL);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("block"));
+    a = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("net"));
+    b = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    g_object_get(a, "subsystem", &va, NULL);
+    g_object_get(b, "subsystem", &vb, NULL);
+
+    g_assert_cmpstr(va, ==, "block");
+    g_assert_cmpstr(vb, ==, "net");
+    g_assert_true(a != b);
+
+    g_free(va);
+    g_free(vb);
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(tmpl);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -853,6 +924,11 @@ main(int argc, char *argv[])
                     test_udev_multiple_instantiation);
     g_test_add_func("/udev/dispose-finalize",
                     test_udev_dispose_finalize);
+
+    g_test_add_func("/udev/instance/keeps-ctor-arg",
+                    test_instance_keeps_ctor_arg);
+    g_test_add_func("/udev/instance/independent",
+                    test_instances_are_independent);
 
     return g_test_run();
 }

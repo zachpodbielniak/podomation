@@ -195,6 +195,14 @@ pod_gpio_module_get_help(PodModule *module)
         "    gpio->config(pin: 17);\n"
         "    gpio->config_from_file(\"/etc/podomation/gpio.yaml\");\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new(pin)\n"
+        "    pin (integer, required): GPIO pin THIS pod drives\n"
+        "\n"
+        "  One pod per pin -- each owns its own:\n"
+        "    pod button = gpio->new(17);\n"
+        "    pod led    = gpio->new(27);\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_high           GPIO pin went high\n"
         "    Data: pin (uint), value (boolean)\n"
@@ -335,6 +343,57 @@ pod_gpio_module_finalize(GObject *object)
     G_OBJECT_CLASS(pod_gpio_module_parent_class)->finalize(object);
 }
 
+/* --- Constructor instance creation --- */
+
+static const PodConstructorParamInfo gpio_constructor_params[] = {
+    {
+        "pin",
+        "integer",
+        "GPIO pin number THIS pod drives. Each gpio pod owns its own pin.",
+        TRUE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_gpio_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(gpio_constructor_params);
+    return gpio_constructor_params;
+}
+
+/*
+ * Without this the base class default discarded the pin number, so every
+ * gpio pod fell back to pin 0 no matter what gpio->new(17) said.
+ */
+static PodModule *
+pod_gpio_module_create_instance(PodModule   *self,
+                                const gchar *constructor_name,
+                                GPtrArray   *constructor_args)
+{
+    guint pin = 0;
+
+    (void)self;
+    (void)constructor_name;
+
+    if (constructor_args != NULL && constructor_args->len > 0)
+    {
+        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+
+        if (arg != NULL && arg[0] != '\0')
+            pin = (guint)g_ascii_strtoull(arg, NULL, 10);
+        else
+            g_warning("gpio: pod created with no pin; use gpio->new(17)");
+    }
+    else
+    {
+        g_warning("gpio: pod created with no pin; use gpio->new(17)");
+    }
+
+    /* "pin" is construct-only, so it must be set at construction. */
+    return POD_MODULE(g_object_new(POD_TYPE_GPIO_MODULE, "pin", pin, NULL));
+}
+
 static void
 pod_gpio_module_class_init(PodGpioModuleClass *klass)
 {
@@ -353,6 +412,9 @@ pod_gpio_module_class_init(PodGpioModuleClass *klass)
     module_class->activate           = pod_gpio_module_activate;
     module_class->deactivate      = pod_gpio_module_deactivate;
     module_class->configure       = pod_gpio_module_configure;
+    module_class->create_instance = pod_gpio_module_create_instance;
+    module_class->get_constructor_params =
+        pod_gpio_module_get_constructor_params;
 
     gpio_properties[PROP_PIN] =
         g_param_spec_uint("pin", "Pin", "GPIO pin number",

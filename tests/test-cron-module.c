@@ -310,8 +310,11 @@ test_cron_module_constructor_params(void)
 	m = pod_cron_module_new("* * * * *");
 	params = pod_module_get_constructor_params(POD_MODULE(m), &n);
 
-	g_assert_null(params);
-	g_assert_cmpuint(n, ==, 0);
+	/* The schedule is per pod, so it is declared as a constructor param. */
+	g_assert_nonnull(params);
+	g_assert_cmpuint(n, ==, 1);
+	g_assert_cmpstr(params[0].name, ==, "cron_expression");
+	g_assert_true(params[0].required);
 
 	g_object_unref(m);
 }
@@ -319,6 +322,77 @@ test_cron_module_constructor_params(void)
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
+
+
+/* ------------------------------------------------------------------ */
+/* Per-pod instances                                                   */
+/*                                                                     */
+/* Each pod must carry its own configuration. The module did not        */
+/* override create_instance, so the base class default discarded the    */
+/* constructor argument and every pod shared one value for the whole    */
+/* runtime.                                                             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_instance_keeps_ctor_arg(void)
+{
+    PodCronModule    *tmpl;
+    PodModule *inst;
+    GPtrArray *args;
+    gchar     *val = NULL;
+
+    tmpl = pod_cron_module_new("* * * * *");
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("0 3 * * *"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "cron-expression", &val, NULL);
+    g_assert_cmpstr(val, ==, "0 3 * * *");
+
+    g_free(val);
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
+static void
+test_instances_are_independent(void)
+{
+    PodCronModule    *tmpl;
+    PodModule *a;
+    PodModule *b;
+    GPtrArray *args;
+    gchar     *va = NULL;
+    gchar     *vb = NULL;
+
+    tmpl = pod_cron_module_new("* * * * *");
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("0 3 * * *"));
+    a = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("0 30 * * *"));
+    b = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    g_object_get(a, "cron-expression", &va, NULL);
+    g_object_get(b, "cron-expression", &vb, NULL);
+
+    g_assert_cmpstr(va, ==, "0 3 * * *");
+    g_assert_cmpstr(vb, ==, "0 30 * * *");
+    g_assert_true(a != b);
+
+    g_free(va);
+    g_free(vb);
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(tmpl);
+}
 
 int
 main(int   argc,
@@ -358,6 +432,11 @@ main(int   argc,
 	                test_cron_module_parent_type);
 	g_test_add_func("/cron-module/constructor-params",
 	                test_cron_module_constructor_params);
+
+	g_test_add_func("/cron-module/instance/keeps-ctor-arg",
+	                test_instance_keeps_ctor_arg);
+	g_test_add_func("/cron-module/instance/independent",
+	                test_instances_are_independent);
 
 	return g_test_run();
 }

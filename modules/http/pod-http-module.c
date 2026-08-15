@@ -73,6 +73,17 @@ pod_http_module_get_help(PodModule *module)
         "    http->config(port: 8080, bind_address: \"0.0.0.0\");\n"
         "    http->config_from_file(\"/etc/podomation/http.yaml\");\n"
         "\n"
+        "CONSTRUCTOR\n"
+        "  new([port[, bind_address]])\n"
+        "    port (integer, optional): port THIS pod listens on\n"
+        "    bind_address (string, optional): address to bind\n"
+        "\n"
+        "  One pod per listener -- each binds its own port:\n"
+        "    pod api  = http->new(8081);\n"
+        "    pod hook = http->new(8082);\n"
+        "\n"
+        "  Omitted values fall back to the module-level http: config.\n"
+        "\n"
         "EVENTS (source)\n"
         "  on_get            HTTP GET request received\n"
         "  on_post           HTTP POST request received\n"
@@ -242,6 +253,93 @@ pod_http_module_finalize(GObject *object)
 
 /* --- Class and instance init --- */
 
+/* --- Constructor instance creation --- */
+
+static const PodConstructorParamInfo http_constructor_params[] = {
+    {
+        "port",
+        "integer",
+        "TCP port THIS pod listens on. Each http pod binds its own port.",
+        FALSE
+    },
+    {
+        "bind_address",
+        "string",
+        "Address to bind (default: the module-level bind_address).",
+        FALSE
+    }
+};
+
+static const PodConstructorParamInfo *
+pod_http_module_get_constructor_params(PodModule *self, guint *n_params)
+{
+    (void)self;
+    *n_params = G_N_ELEMENTS(http_constructor_params);
+    return http_constructor_params;
+}
+
+/*
+ * Without this the base class default discarded the port, so every http
+ * pod fell back to the single module-level port and they fought over it:
+ * "Error binding to address 0.0.0.0:8080: Address already in use".
+ */
+static PodModule *
+pod_http_module_create_instance(PodModule   *self,
+                                const gchar *constructor_name,
+                                GPtrArray   *constructor_args)
+{
+    PodHttpModule *instance;
+    guint          port = 0;
+    const gchar   *bind_address = NULL;
+
+    (void)constructor_name;
+
+    if (constructor_args != NULL && constructor_args->len > 0)
+    {
+        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+
+        if (arg != NULL && arg[0] != '\0')
+        {
+            guint64 parsed = g_ascii_strtoull(arg, NULL, 10);
+
+            if (parsed >= 1 && parsed <= 65535)
+                port = (guint)parsed;
+            else
+                g_warning("http: ignoring out-of-range port '%s'", arg);
+        }
+    }
+
+    if (constructor_args != NULL && constructor_args->len > 1)
+    {
+        const gchar *arg = g_ptr_array_index(constructor_args, 1);
+
+        if (arg != NULL && arg[0] != '\0')
+            bind_address = arg;
+    }
+
+    /* No port given: inherit whatever the module-level config set. */
+    if (port == 0)
+        g_object_get(self, "port", &port, NULL);
+
+    instance = pod_http_module_new(port);
+
+    if (bind_address != NULL)
+        g_object_set(instance, "bind-address", bind_address, NULL);
+    else
+    {
+        gchar *inherited = NULL;
+
+        g_object_get(self, "bind-address", &inherited, NULL);
+        if (inherited != NULL)
+        {
+            g_object_set(instance, "bind-address", inherited, NULL);
+            g_free(inherited);
+        }
+    }
+
+    return POD_MODULE(instance);
+}
+
 static void
 pod_http_module_class_init(PodHttpModuleClass *klass)
 {
@@ -260,6 +358,9 @@ pod_http_module_class_init(PodHttpModuleClass *klass)
     module_class->activate           = pod_http_module_activate;
     module_class->deactivate      = pod_http_module_deactivate;
     module_class->configure       = pod_http_module_configure_impl;
+    module_class->create_instance = pod_http_module_create_instance;
+    module_class->get_constructor_params =
+        pod_http_module_get_constructor_params;
 
     /**
      * PodHttpModule:port:

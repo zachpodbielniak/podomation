@@ -440,6 +440,74 @@ test_gpio_module_handler_params_unknown(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* Per-pod instances                                                   */
+/*                                                                     */
+/* Each pod must carry its own configuration. The module did not        */
+/* override create_instance, so the base class default discarded the    */
+/* constructor argument -- every pod shared one value for the whole     */
+/* runtime, and two pods could not use different ones.                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_instance_keeps_ctor_arg(void)
+{
+    PodGpioModule    *tmpl;
+    PodModule *inst;
+    GPtrArray *args;
+    guint      val = 0;
+
+    tmpl = g_object_new(POD_TYPE_GPIO_MODULE, "pin", (guint)0, NULL);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("17"));
+
+    inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_assert_nonnull(inst);
+
+    g_object_get(inst, "pin", &val, NULL);
+    g_assert_cmpuint(val, ==, 17);
+
+    g_ptr_array_unref(args);
+    g_object_unref(inst);
+    g_object_unref(tmpl);
+}
+
+static void
+test_instances_are_independent(void)
+{
+    PodGpioModule    *tmpl;
+    PodModule *a;
+    PodModule *b;
+    GPtrArray *args;
+    guint      va = 0;
+    guint      vb = 0;
+
+    tmpl = g_object_new(POD_TYPE_GPIO_MODULE, "pin", (guint)0, NULL);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("17"));
+    a = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup("27"));
+    b = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+    g_ptr_array_unref(args);
+
+    g_object_get(a, "pin", &va, NULL);
+    g_object_get(b, "pin", &vb, NULL);
+
+    g_assert_cmpuint(va, ==, 17);
+    g_assert_cmpuint(vb, ==, 27);
+    g_assert_true(a != b);
+
+    g_object_unref(a);
+    g_object_unref(b);
+    g_object_unref(tmpl);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -488,6 +556,11 @@ main(int   argc,
 	                test_gpio_module_handler_params_toggle);
 	g_test_add_func("/gpio-module/handler-params/unknown",
 	                test_gpio_module_handler_params_unknown);
+
+	g_test_add_func("/gpio/instance/keeps-ctor-arg",
+	                test_instance_keeps_ctor_arg);
+	g_test_add_func("/gpio/instance/independent",
+	                test_instances_are_independent);
 
 	return g_test_run();
 }
