@@ -52,19 +52,14 @@ acme_string_arg(GVariant *params, gsize index)
 static gboolean
 acme_run(const gchar *const *argv)
 {
-    GSubprocess *p;
-    gboolean     ok;
+    gint exit_status = -1;
 
-    p = g_subprocess_newv(argv,
-                          G_SUBPROCESS_FLAGS_STDOUT_SILENCE |
-                          G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                          NULL);
-    if (p == NULL)
+    /* Bounded, generously -- see ACME_TIMEOUT_MS. */
+    if (!pod_subprocess_run_sync(argv, NULL, ACME_TIMEOUT_MS,
+                                 NULL, NULL, &exit_status, NULL))
         return FALSE;
 
-    ok = g_subprocess_wait_check(p, NULL, NULL);
-    g_object_unref(p);
-    return ok;
+    return (exit_status == 0);
 }
 
 /*
@@ -75,24 +70,17 @@ acme_run(const gchar *const *argv)
 static gchar *
 acme_capture(const gchar *const *argv)
 {
-    GSubprocess *proc;
-    gchar       *out = NULL;
+    gchar *out = NULL;
 
-    proc = g_subprocess_newv(argv,
-                             G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                             G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                             NULL);
-    if (proc == NULL)
+    /*
+     * Bounded, but generously: acme.sh / certbot legitimately take a while
+     * (ACME challenge round-trips), so this needs far more headroom than a
+     * local CLI query.
+     */
+    if (!pod_subprocess_run_sync(argv, NULL, ACME_TIMEOUT_MS,
+                                 &out, NULL, NULL, NULL))
         return NULL;
 
-    if (!g_subprocess_communicate_utf8(proc, NULL, NULL, &out, NULL, NULL))
-    {
-        g_object_unref(proc);
-        g_free(out);
-        return NULL;
-    }
-
-    g_object_unref(proc);
     return out;
 }
 

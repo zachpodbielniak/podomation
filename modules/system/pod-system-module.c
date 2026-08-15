@@ -17,6 +17,14 @@
 
 #include "pod-system-module.h"
 
+/*
+ * Time budget for a shell command run by the system module, in
+ * milliseconds. These are arbitrary user-supplied commands, so the budget
+ * is loose; it exists to stop a command that never returns from wedging
+ * the engine, not to enforce a latency target.
+ */
+#define SYSTEM_COMMAND_TIMEOUT_MS (60000)   /* 1 minute */
+
 /* ------------------------------------------------------------------ */
 /* PodSystemModule instance                                           */
 /* ------------------------------------------------------------------ */
@@ -88,35 +96,25 @@ static gboolean
 execute_command(const gchar  *command,
                 gchar       **output)
 {
-    GSubprocess *subprocess = NULL;
+    const gchar *argv[]     = { "/bin/sh", "-c", NULL, NULL };
     GError      *error      = NULL;
     gchar       *stdout_buf = NULL;
+    gint         exit_status = -1;
     gboolean     success    = FALSE;
 
-    subprocess = g_subprocess_new(
-        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE,
-        &error,
-        "/bin/sh", "-c", command, NULL);
+    argv[2] = command;
 
-    if (subprocess == NULL)
+    /* Bounded: an arbitrary user command must not wedge the engine. */
+    if (!pod_subprocess_run_sync(argv, NULL, SYSTEM_COMMAND_TIMEOUT_MS,
+                                 &stdout_buf, NULL, &exit_status, &error))
     {
-        g_warning("System: failed to spawn command '%s' - %s",
+        g_warning("System: command '%s' failed - %s",
                   command, error->message);
         g_error_free(error);
         return FALSE;
     }
 
-    if (!g_subprocess_communicate_utf8(subprocess, NULL, NULL,
-                                       &stdout_buf, NULL, &error))
-    {
-        g_warning("System: failed to read output of '%s' - %s",
-                  command, error->message);
-        g_error_free(error);
-        g_object_unref(subprocess);
-        return FALSE;
-    }
-
-    if (g_subprocess_get_successful(subprocess))
+    if (exit_status == 0)
     {
         success = TRUE;
     }
@@ -133,7 +131,6 @@ execute_command(const gchar  *command,
     else
         g_free(stdout_buf);
 
-    g_object_unref(subprocess);
     return success;
 }
 

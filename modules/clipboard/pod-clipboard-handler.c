@@ -48,19 +48,10 @@ clip_ok(void)
 static gboolean
 clip_run(const gchar *const *argv, const gchar *stdin_text)
 {
-    GSubprocess *p = g_subprocess_newv(
-        argv,
-        (stdin_text != NULL ? G_SUBPROCESS_FLAGS_STDIN_PIPE
-                            : G_SUBPROCESS_FLAGS_NONE) |
-            G_SUBPROCESS_FLAGS_STDOUT_SILENCE |
-            G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-        NULL);
-    gboolean ok;
-    if (p == NULL)
-        return FALSE;
-    ok = g_subprocess_communicate_utf8(p, stdin_text, NULL, NULL, NULL, NULL);
-    g_object_unref(p);
-    return ok;
+    /* Bounded: wl-copy can sit waiting on the compositor. */
+    return pod_subprocess_run_sync(argv, stdin_text,
+                                   POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                                   NULL, NULL, NULL, NULL);
 }
 
 static gboolean

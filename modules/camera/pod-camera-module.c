@@ -86,29 +86,61 @@ pod_camera_detect_video(void)
     return in_use;
 }
 
+static const gchar *const mic_probe_argv[] = { "pactl", "list", "short",
+                                               "source-outputs", NULL };
+
+/*
+ * Any non-empty listing means at least one client is recording. Shared by
+ * the sync and async paths so they cannot drift apart.
+ */
+static gboolean
+mic_active_from_output(gchar *out)
+{
+    if (out == NULL)
+        return FALSE;
+
+    g_strstrip(out);
+    return (out[0] != '\0');
+}
+
 /* Is the microphone recording (any PulseAudio/PipeWire source-output)? */
 gboolean
 pod_camera_detect_mic(void)
 {
-    static const gchar *const argv[] = { "pactl", "list", "short",
-                                         "source-outputs", NULL };
-    GSubprocess *proc;
-    gchar       *out = NULL;
-    gboolean     active = FALSE;
+    gchar    *out    = NULL;
+    gboolean  active = FALSE;
 
-    proc = g_subprocess_newv(argv,
-                             G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                                 G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                             NULL);
-    if (proc == NULL)
+    /* Bounded: pactl can block against a wedged sound server. */
+    if (!pod_subprocess_run_sync(mic_probe_argv, NULL,
+                                 POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                                 &out, NULL, NULL, NULL))
         return FALSE;
-    if (g_subprocess_communicate_utf8(proc, NULL, NULL, &out, NULL, NULL) &&
-        out != NULL)
-    {
-        g_strstrip(out);
-        active = (out[0] != '\0');
-    }
-    g_object_unref(proc);
+
+    active = mic_active_from_output(out);
+    g_free(out);
+    return active;
+}
+
+void
+pod_camera_detect_mic_async(GCancellable        *cancellable,
+                            GAsyncReadyCallback  callback,
+                            gpointer             user_data)
+{
+    pod_subprocess_run_async(mic_probe_argv, NULL,
+                             POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                             cancellable, callback, user_data);
+}
+
+gboolean
+pod_camera_detect_mic_finish(GAsyncResult *result)
+{
+    gchar    *out    = NULL;
+    gboolean  active = FALSE;
+
+    if (!pod_subprocess_run_finish(result, &out, NULL, NULL, NULL))
+        return FALSE;
+
+    active = mic_active_from_output(out);
     g_free(out);
     return active;
 }
@@ -313,6 +345,10 @@ pod_camera_module_dispose(GObject *object)
         if (iface->stop != NULL)
             iface->stop(POD_EVENT_SOURCE(self));
     }
+
+    /* stop() already cancelled any in-flight probe; drop the handle. */
+    g_clear_object(&self->mic_cancellable);
+
     G_OBJECT_CLASS(pod_camera_module_parent_class)->dispose(object);
 }
 

@@ -48,18 +48,82 @@ clip_apply(PodClipboardModule *self, const gchar *text, gboolean emit)
     }
 }
 
-static gboolean
-clip_poll_cb(gpointer user_data)
+/*
+ * Completion for an async poll read.
+ *
+ * @user_data is the module. The read holds no reference beyond the
+ * cancellable, which stop()/dispose() trigger, so a completion that
+ * arrives after monitoring stopped is dropped without touching state.
+ */
+static void
+clip_read_done(GObject      *source_object,
+               GAsyncResult *result,
+               gpointer      user_data)
 {
     PodClipboardModule *self = POD_CLIPBOARD_MODULE(user_data);
     gchar              *text;
 
+    (void)source_object;
+
+    self->read_in_flight = FALSE;
+
+    if (!self->monitoring)
+        return;
+
+    text = pod_clip_read_finish(result);
+    clip_apply(self, text != NULL ? text : "", TRUE);
+    g_free(text);
+}
+
+/*
+ * Completion for the startup baseline read.
+ *
+ * Records the clipboard contents that were already present when the
+ * source started, without emitting on_copy for them.
+ */
+static void
+clip_baseline_done(GObject      *source_object,
+                   GAsyncResult *result,
+                   gpointer      user_data)
+{
+    PodClipboardModule *self = POD_CLIPBOARD_MODULE(user_data);
+    gchar              *text;
+
+    (void)source_object;
+
+    self->read_in_flight = FALSE;
+
+    if (!self->monitoring)
+        return;
+
+    text = pod_clip_read_finish(result);
+    clip_apply(self, text != NULL ? text : "", FALSE);   /* baseline */
+    g_free(text);
+}
+
+/*
+ * Poll tick.
+ *
+ * Starts a non-blocking read and returns immediately, so the engine main
+ * loop keeps dispatching every other pod while wl-paste works -- or while
+ * it hangs waiting on an unresponsive clipboard owner.
+ */
+static gboolean
+clip_poll_cb(gpointer user_data)
+{
+    PodClipboardModule *self = POD_CLIPBOARD_MODULE(user_data);
+
     if (!self->monitoring)
         return G_SOURCE_REMOVE;
 
-    text = pod_clip_read();
-    clip_apply(self, text != NULL ? text : "", TRUE);
-    g_free(text);
+    /* A read is still outstanding: skip this tick rather than stacking up
+     * one wl-paste per interval against a slow compositor. */
+    if (self->read_in_flight)
+        return G_SOURCE_CONTINUE;
+
+    self->read_in_flight = TRUE;
+    pod_clip_read_async(self->read_cancellable, clip_read_done, self);
+
     return G_SOURCE_CONTINUE;
 }
 
@@ -73,7 +137,6 @@ pod_clipboard_module_start(PodEventSource  *source,
                            GError         **error)
 {
     PodClipboardModule *self = POD_CLIPBOARD_MODULE(source);
-    gchar              *text;
 
     (void)error;
 
@@ -82,16 +145,25 @@ pod_clipboard_module_start(PodEventSource  *source,
 
     self->context = context;
 
-    text = pod_clip_read();
-    clip_apply(self, text != NULL ? text : "", FALSE);   /* baseline */
-    g_free(text);
+    g_clear_object(&self->read_cancellable);
+    self->read_cancellable = g_cancellable_new();
+
+    /*
+     * Baseline the current clipboard asynchronously. Reading it here
+     * synchronously would stall engine startup for as long as wl-paste
+     * takes -- up to the full timeout if the compositor is unresponsive.
+     * clip_apply() is called with emit=FALSE for the first result, so no
+     * spurious on_copy fires for pre-existing content.
+     */
+    self->monitoring     = TRUE;
+    self->read_in_flight = TRUE;
+    pod_clip_read_async(self->read_cancellable, clip_baseline_done, self);
 
     self->poll_source = g_timeout_source_new_seconds(self->poll_interval);
     g_source_set_callback(self->poll_source, clip_poll_cb, self, NULL);
     g_source_attach(self->poll_source,
                     context != NULL ? context : g_main_context_default());
 
-    self->monitoring = TRUE;
     g_message("Clipboard: monitoring (poll %us)", self->poll_interval);
     return TRUE;
 }
@@ -111,6 +183,12 @@ pod_clipboard_module_stop(PodEventSource *source)
         g_source_unref(self->poll_source);
         self->poll_source = NULL;
     }
+
+    /* Cancel any outstanding read. Its callback still runs, sees
+     * monitoring == FALSE, and returns without touching state. */
+    if (self->read_cancellable != NULL)
+        g_cancellable_cancel(self->read_cancellable);
+
     g_message("Clipboard: stopped monitoring");
 }
 

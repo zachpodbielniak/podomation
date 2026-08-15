@@ -12,6 +12,15 @@
 
 #include "pod-process-private.h"
 
+/*
+ * Time budget for execute_and_capture, in milliseconds.
+ *
+ * The command is user-supplied and may legitimately do real work, so the
+ * budget is loose. It exists so a command that never exits cannot hold
+ * the dispatch path open indefinitely.
+ */
+#define PROCESS_CAPTURE_TIMEOUT_MS (60000)   /* 1 minute */
+
 static const gchar *handler_events[] = { "execute", "execute_and_capture", NULL };
 
 /* --- Build argv from params --- */
@@ -161,10 +170,11 @@ pod_process_module_handle_event(PodEventHandler  *handler,
     else if (g_strcmp0(event_name, "execute_and_capture") == 0)
     {
         gchar       **argv;
-        GSubprocess  *proc;
         GError       *err = NULL;
         gchar        *stdout_buf = NULL;
         gchar        *stderr_buf = NULL;
+        gint          exit_code  = -1;
+        gboolean      ok;
 
         if (params == NULL)
             return FALSE;
@@ -173,13 +183,15 @@ pod_process_module_handle_event(PodEventHandler  *handler,
         if (argv == NULL)
             return FALSE;
 
-        proc = g_subprocess_newv((const gchar *const *)argv,
-                                 G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                                 G_SUBPROCESS_FLAGS_STDERR_PIPE,
-                                 &err);
+        /* Bounded: a captured command that never exits would otherwise
+         * hold the dispatch path open forever. */
+        ok = pod_subprocess_run_sync((const gchar *const *)argv, NULL,
+                                     PROCESS_CAPTURE_TIMEOUT_MS,
+                                     &stdout_buf, &stderr_buf,
+                                     &exit_code, &err);
         g_strfreev(argv);
 
-        if (proc == NULL)
+        if (!ok)
         {
             g_warning("ProcessModule: execute_and_capture failed: %s",
                       err->message);
@@ -187,24 +199,11 @@ pod_process_module_handle_event(PodEventHandler  *handler,
             return FALSE;
         }
 
-        if (!g_subprocess_communicate_utf8(proc, NULL, NULL,
-                                           &stdout_buf, &stderr_buf, &err))
-        {
-            g_warning("ProcessModule: communicate failed: %s", err->message);
-            g_error_free(err);
-            g_object_unref(proc);
-            return FALSE;
-        }
-
         if (result != NULL)
-        {
-            gint exit_code = g_subprocess_get_exit_status(proc);
             *result = build_completion_data(exit_code, stdout_buf, stderr_buf);
-        }
 
         g_free(stdout_buf);
         g_free(stderr_buf);
-        g_object_unref(proc);
         return TRUE;
     }
 

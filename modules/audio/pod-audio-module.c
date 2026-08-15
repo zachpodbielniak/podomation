@@ -23,22 +23,14 @@
 static gchar *
 audio_capture(const gchar *const *argv)
 {
-    GSubprocess *proc;
-    gchar       *out = NULL;
+    gchar *out = NULL;
 
-    proc = g_subprocess_newv(argv,
-                             G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                                 G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                             NULL);
-    if (proc == NULL)
+    /* Bounded: wpctl/pactl hanging must not stall the caller. */
+    if (!pod_subprocess_run_sync(argv, NULL,
+                                 POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                                 &out, NULL, NULL, NULL))
         return NULL;
-    if (!g_subprocess_communicate_utf8(proc, NULL, NULL, &out, NULL, NULL))
-    {
-        g_object_unref(proc);
-        g_free(out);
-        return NULL;
-    }
-    g_object_unref(proc);
+
     return out;
 }
 

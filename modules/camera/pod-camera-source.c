@@ -64,14 +64,60 @@ camera_apply(PodCameraModule *self, gboolean cam, gboolean mic, gboolean emit)
         cam_emit(self, mic ? "on_mic_active" : "on_mic_released");
 }
 
+/*
+ * Completion for an async mic probe.
+ *
+ * Video detection is pure filesystem inspection and stays inline; only
+ * the pactl probe is deferred, so both halves land together here.
+ */
+static void
+camera_mic_probe_done(GObject      *source_object,
+                      GAsyncResult *result,
+                      gpointer      user_data)
+{
+    PodCameraModule *self = POD_CAMERA_MODULE(user_data);
+    gboolean         mic;
+
+    (void)source_object;
+
+    self->mic_probe_in_flight = FALSE;
+
+    if (!self->monitoring)
+        return;
+
+    mic = pod_camera_detect_mic_finish(result);
+
+    /*
+     * emit=TRUE unconditionally is safe: camera_apply() only emits when it
+     * already had a previous reading, so the first probe after start()
+     * establishes the baseline silently.
+     */
+    camera_apply(self, pod_camera_detect_video(), mic, TRUE);
+}
+
+/*
+ * Poll tick.
+ *
+ * Starts a non-blocking pactl probe and returns immediately, so a wedged
+ * sound server cannot freeze the engine main loop.
+ */
 static gboolean
 camera_poll_cb(gpointer user_data)
 {
     PodCameraModule *self = POD_CAMERA_MODULE(user_data);
+
     if (!self->monitoring)
         return G_SOURCE_REMOVE;
-    camera_apply(self, pod_camera_detect_video(), pod_camera_detect_mic(),
-                 TRUE);
+
+    /* A probe is still outstanding: skip rather than stacking up one
+     * pactl per interval. */
+    if (self->mic_probe_in_flight)
+        return G_SOURCE_CONTINUE;
+
+    self->mic_probe_in_flight = TRUE;
+    pod_camera_detect_mic_async(self->mic_cancellable,
+                                camera_mic_probe_done, self);
+
     return G_SOURCE_CONTINUE;
 }
 
@@ -92,18 +138,27 @@ pod_camera_module_start(PodEventSource  *source,
         return TRUE;
 
     self->context = context;
-    camera_apply(self, pod_camera_detect_video(), pod_camera_detect_mic(),
-                 FALSE);   /* baseline */
+
+    g_clear_object(&self->mic_cancellable);
+    self->mic_cancellable = g_cancellable_new();
+
+    /*
+     * Baseline asynchronously. Probing pactl synchronously here would
+     * stall engine startup for as long as it takes to answer -- up to the
+     * full timeout if the sound server is wedged. The first probe lands
+     * with no previous reading, so it emits nothing.
+     */
+    self->monitoring          = TRUE;
+    self->mic_probe_in_flight = TRUE;
+    pod_camera_detect_mic_async(self->mic_cancellable,
+                                camera_mic_probe_done, self);
 
     self->poll_source = g_timeout_source_new_seconds(self->poll_interval);
     g_source_set_callback(self->poll_source, camera_poll_cb, self, NULL);
     g_source_attach(self->poll_source,
                     context != NULL ? context : g_main_context_default());
 
-    self->monitoring = TRUE;
-    g_message("Camera: monitoring (camera=%s mic=%s)",
-              self->cam_in_use ? "in-use" : "idle",
-              self->mic_active ? "active" : "idle");
+    g_message("Camera: monitoring (poll %us)", self->poll_interval);
     return TRUE;
 }
 
@@ -122,6 +177,12 @@ pod_camera_module_stop(PodEventSource *source)
         g_source_unref(self->poll_source);
         self->poll_source = NULL;
     }
+
+    /* Cancel any outstanding probe. Its callback still runs, sees
+     * monitoring == FALSE, and returns without touching state. */
+    if (self->mic_cancellable != NULL)
+        g_cancellable_cancel(self->mic_cancellable);
+
     g_message("Camera: stopped monitoring");
 }
 

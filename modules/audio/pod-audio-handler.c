@@ -52,15 +52,15 @@ audio_ok(void)
 static gboolean
 audio_run(const gchar *const *argv)
 {
-    GSubprocess *p = g_subprocess_newv(
-        argv, G_SUBPROCESS_FLAGS_STDOUT_SILENCE |
-                  G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
-    gboolean ok;
-    if (p == NULL)
+    gint exit_status = -1;
+
+    /* Bounded: wpctl/pactl hanging must not stall dispatch. */
+    if (!pod_subprocess_run_sync(argv, NULL,
+                                 POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                                 NULL, NULL, &exit_status, NULL))
         return FALSE;
-    ok = g_subprocess_wait_check(p, NULL, NULL);
-    g_object_unref(p);
-    return ok;
+
+    return (exit_status == 0);
 }
 
 static gboolean

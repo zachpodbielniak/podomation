@@ -88,6 +88,22 @@ pod_exec_pipe_module_fire_exit(PodExecPipeModule *self)
 
 /* --- Async line reader callback --- */
 
+/*
+ * Completion for the post-EOF reap. g_subprocess_wait_async() only
+ * collects the exit status; a failure there still leaves the child's
+ * status unset, and fire_exit() reports exit_code -1 in that case.
+ */
+static void
+pod_exec_pipe_module_wait_done(GObject      *source,
+                               GAsyncResult *result,
+                               gpointer      user_data)
+{
+    PodExecPipeModule *self = POD_EXEC_PIPE_MODULE(user_data);
+
+    g_subprocess_wait_finish(G_SUBPROCESS(source), result, NULL);
+    pod_exec_pipe_module_fire_exit(self);
+}
+
 static void
 pod_exec_pipe_module_line_ready(GObject      *source,
                                 GAsyncResult *result,
@@ -112,10 +128,23 @@ pod_exec_pipe_module_line_ready(GObject      *source,
 
     if (line == NULL)
     {
-        /* EOF — subprocess exited, wait for it then fire on_exit */
+        /*
+         * EOF on stdout. Reap the child before firing on_exit so the
+         * event carries a real exit code.
+         *
+         * This waits asynchronously: a child that closes stdout but does
+         * not exit promptly would otherwise block the engine main loop
+         * here indefinitely. on_exit fires from the wait callback.
+         */
         if (self->subprocess != NULL)
-            g_subprocess_wait(self->subprocess, NULL, NULL);
-        pod_exec_pipe_module_fire_exit(self);
+        {
+            g_subprocess_wait_async(self->subprocess, NULL,
+                                    pod_exec_pipe_module_wait_done, self);
+        }
+        else
+        {
+            pod_exec_pipe_module_fire_exit(self);
+        }
         return;
     }
 

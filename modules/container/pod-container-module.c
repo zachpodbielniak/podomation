@@ -937,24 +937,21 @@ container_resolve_named_connection(PodContainerModule *self,
                                     const gchar        *name,
                                     GError            **error)
 {
-    GSubprocess *proc;
+    const gchar *argv[] = {
+        "podman", "system", "connection", "inspect",
+        NULL, "--format", "json", NULL
+    };
     gchar       *stdout_buf = NULL;
     gboolean     ok;
     JsonParser  *parser;
     gchar       *resolved_uri = NULL;
 
-    proc = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                            G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                            error,
-                            "podman", "system", "connection", "inspect",
-                            name, "--format", "json",
-                            NULL);
-    if (proc == NULL)
-        return FALSE;
+    argv[4] = name;
 
-    ok = g_subprocess_communicate_utf8(proc, NULL, NULL,
-                                        &stdout_buf, NULL, error);
-    g_object_unref(proc);
+    /* Bounded: podman can block on an unreachable remote connection. */
+    ok = pod_subprocess_run_sync(argv, NULL,
+                                 POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                                 &stdout_buf, NULL, NULL, error);
 
     if (!ok || stdout_buf == NULL)
     {

@@ -20,31 +20,58 @@
 /* Shell-out helpers                                                  */
 /* ------------------------------------------------------------------ */
 
-gchar *
-pod_clip_read(void)
+static const gchar *const clip_read_argv[] = { "wl-paste", "-n", "-t",
+                                               "text/plain", NULL };
+
+/*
+ * Apply the size cap in one place, so the sync and async paths agree.
+ */
+static gchar *
+clip_truncate(gchar *out)
 {
-    static const gchar *const argv[] = { "wl-paste", "-n", "-t",
-                                         "text/plain", NULL };
-    GSubprocess *proc;
-    gchar       *out = NULL;
-
-    proc = g_subprocess_newv(argv,
-                             G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                                 G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                             NULL);
-    if (proc == NULL)
-        return NULL;
-    if (!g_subprocess_communicate_utf8(proc, NULL, NULL, &out, NULL, NULL))
-    {
-        g_object_unref(proc);
-        g_free(out);
-        return NULL;
-    }
-    g_object_unref(proc);
-
     if (out != NULL && strlen(out) > CLIP_MAX_BYTES)
         out[CLIP_MAX_BYTES] = '\0';
     return out;
+}
+
+gchar *
+pod_clip_read(void)
+{
+    gchar *out = NULL;
+
+    /*
+     * Bounded. A Wayland clipboard read waits on the selection owner to
+     * serve the data, so an unresponsive owner would otherwise block here
+     * forever. The poll path uses pod_clip_read_async() instead; this
+     * remains for the handler path, where a caller wants an answer now.
+     */
+    if (!pod_subprocess_run_sync(clip_read_argv, NULL,
+                                 POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                                 &out, NULL, NULL, NULL))
+        return NULL;
+
+    return clip_truncate(out);
+}
+
+void
+pod_clip_read_async(GCancellable        *cancellable,
+                    GAsyncReadyCallback  callback,
+                    gpointer             user_data)
+{
+    pod_subprocess_run_async(clip_read_argv, NULL,
+                             POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                             cancellable, callback, user_data);
+}
+
+gchar *
+pod_clip_read_finish(GAsyncResult *result)
+{
+    gchar *out = NULL;
+
+    if (!pod_subprocess_run_finish(result, &out, NULL, NULL, NULL))
+        return NULL;
+
+    return clip_truncate(out);
 }
 
 GVariant *
@@ -254,6 +281,10 @@ pod_clipboard_module_dispose(GObject *object)
         g_source_remove(self->clear_timer);
         self->clear_timer = 0;
     }
+
+    /* stop() already cancelled any in-flight read; drop the handle. */
+    g_clear_object(&self->read_cancellable);
+
     g_clear_pointer(&self->last_text, g_free);
     G_OBJECT_CLASS(pod_clipboard_module_parent_class)->dispose(object);
 }

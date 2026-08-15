@@ -680,6 +680,98 @@ G_DEFINE_FINAL_TYPE_WITH_CODE(PodHttpModule,
 
 The module manager assigns such modules the =POD_MODULE_ROLE_DUAL= role.
 
+** Shelling Out to External Tools
+:PROPERTIES:
+:CUSTOM_ID: shelling-out
+:END:
+Many modules drive an external CLI -- =wl-paste=, =pactl=, =nft=, =podman=. *Never call =g_subprocess_communicate_utf8()= or =g_subprocess_wait_check()= directly.* Neither has a timeout, so a child that never exits blocks the caller forever.
+
+That is not a local problem. Event sources poll from a =GMainLoop= timeout callback, and the engine runs every pod on one main loop, so a single wedged child freezes *every* pod in the engine -- timers stop, events stop dispatching, nothing recovers. This happened in practice: a =wl-paste= waiting on an unresponsive Wayland selection owner took the whole engine down.
+
+Use the bounded wrappers in =core/pod-subprocess.h= instead.
+
+*** Handler paths: bounded and synchronous
+Handlers already run inside a dispatch, so a blocking call is acceptable as long as it is bounded:
+
+#+begin_src C
+static gchar *
+my_capture(const gchar *const *argv)
+{
+    gchar *out = NULL;
+
+    if (!pod_subprocess_run_sync(argv, NULL,
+                                 POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                                 &out, NULL, NULL, NULL))
+        return NULL;
+
+    return out;
+}
+#+end_src
+
+On expiry the child is killed and the call fails with =POD_ERROR_SUBPROCESS_TIMEOUT=. A non-zero exit is *not* an error -- it comes back through the =exit_status= out-parameter, so a =wait_check=-style caller writes:
+
+#+begin_src C
+gint exit_status = -1;
+
+if (!pod_subprocess_run_sync(argv, NULL, POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                             NULL, NULL, &exit_status, NULL))
+    return FALSE;
+
+return (exit_status == 0);
+#+end_src
+
+Pick a timeout that matches the work. =POD_SUBPROCESS_DEFAULT_TIMEOUT_MS= (5s) suits a local query; a module doing real remote work should define its own, as the acme module does with =ACME_TIMEOUT_MS=.
+
+*** Poll paths: always asynchronous
+Anything reached from a main-loop callback must not block at all, even briefly. Use the async form and keep a re-entry guard so a slow child cannot stack up one process per tick:
+
+#+begin_src C
+static void
+my_probe_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    MyModule *self = MY_MODULE(user_data);
+    gchar    *out;
+
+    self->probe_in_flight = FALSE;
+
+    /* A completion can arrive after stop(); drop it. */
+    if (!self->monitoring)
+        return;
+
+    if (pod_subprocess_run_finish(result, &out, NULL, NULL, NULL))
+    {
+        my_apply(self, out);
+        g_free(out);
+    }
+}
+
+static gboolean
+my_poll_cb(gpointer user_data)
+{
+    MyModule *self = MY_MODULE(user_data);
+
+    if (!self->monitoring)
+        return G_SOURCE_REMOVE;
+
+    if (self->probe_in_flight)      /* previous probe still running */
+        return G_SOURCE_CONTINUE;
+
+    self->probe_in_flight = TRUE;
+    pod_subprocess_run_async(argv, NULL, POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                             self->cancellable, my_probe_done, self);
+
+    return G_SOURCE_CONTINUE;
+}
+#+end_src
+
+Three rules for the async form:
+
+1. Baseline in =start()= asynchronously too, or engine startup stalls on the first probe.
+2. Hold a =GCancellable=, cancel it in =stop()=, and unref it in =dispose()=.
+3. Check =monitoring= in the completion callback -- it can fire after the source stopped.
+
+The clipboard and camera modules follow this pattern end to end; copy from them.
+
 ** Testing Modules
 :PROPERTIES:
 :CUSTOM_ID: testing-modules

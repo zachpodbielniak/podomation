@@ -56,6 +56,7 @@ G_BEGIN_DECLS
  * @POD_ERROR_HANDLER_ASYNC_FAILED: async handler invocation failed
  * @POD_ERROR_CONDITION_EVAL_FAILED: DSL conditional evaluation failed
  * @POD_ERROR_ADMIN_SOCKET: admin API socket error
+ * @POD_ERROR_SUBPROCESS_TIMEOUT: child process exceeded its time budget
  *
  * Error codes for libpodomation operations.
  */
@@ -97,7 +98,8 @@ typedef enum {
     POD_ERROR_RELOAD_FAILED,
     POD_ERROR_SECRET_RETRIEVE,
     POD_ERROR_SECRET_PROVIDER,
-    POD_ERROR_ADMIN_SOCKET      /* admin API socket error */
+    POD_ERROR_ADMIN_SOCKET,     /* admin API socket error */
+    POD_ERROR_SUBPROCESS_TIMEOUT /* child process exceeded its time budget */
 } PodError;
 
 GQuark pod_error_quark(void);

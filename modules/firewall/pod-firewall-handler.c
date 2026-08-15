@@ -42,18 +42,15 @@ static const gchar *const supported_handlers[] = {
 static gboolean
 firewall_run(const gchar *const *argv)
 {
-    GSubprocess *p;
-    gboolean     ok;
+    gint exit_status = -1;
 
-    p = g_subprocess_newv(argv,
-                          G_SUBPROCESS_FLAGS_STDOUT_SILENCE |
-                              G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                          NULL);
-    if (p == NULL)
+    /* Bounded: a wedged nft must not stall dispatch. */
+    if (!pod_subprocess_run_sync(argv, NULL,
+                                 POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                                 NULL, NULL, &exit_status, NULL))
         return FALSE;
-    ok = g_subprocess_wait_check(p, NULL, NULL);
-    g_object_unref(p);
-    return ok;
+
+    return (exit_status == 0);
 }
 
 /*
@@ -66,22 +63,14 @@ firewall_run(const gchar *const *argv)
 static gchar *
 firewall_capture(const gchar *const *argv)
 {
-    GSubprocess *proc;
-    gchar       *out = NULL;
+    gchar *out = NULL;
 
-    proc = g_subprocess_newv(argv,
-                             G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                                 G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                             NULL);
-    if (proc == NULL)
+    /* Bounded: a wedged firewall backend must not stall dispatch. */
+    if (!pod_subprocess_run_sync(argv, NULL,
+                                 POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
+                                 &out, NULL, NULL, NULL))
         return NULL;
-    if (!g_subprocess_communicate_utf8(proc, NULL, NULL, &out, NULL, NULL))
-    {
-        g_object_unref(proc);
-        g_free(out);
-        return NULL;
-    }
-    g_object_unref(proc);
+
     return out;
 }
 
