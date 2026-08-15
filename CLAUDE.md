@@ -45,6 +45,10 @@ deps/         - Bundled libraries (yaml-glib, crispy, mcp-glib, ai-glib)
 
 **RULE #1: Always verify examples against `data/examples/*.yaml`. Never write DSL from memory alone.**
 
+**RULE #2: Any change to the DSL must be mirrored into `skills/podomation-dsl/`.** That skill is
+the grounded reference shipped to AI coding tools; if it drifts from the parser it teaches people
+and agents to write broken DSL. See [Agent Skill — Keep In Sync](#agent-skill--keep-in-sync).
+
 ### Core Constructs
 
 ```
@@ -236,6 +240,52 @@ if parsed->matched == "true" {
 | `name->event -> handler->func()` | `name->event => handler->func()` |
 | `result.field` | `result->field` |
 
+## Agent Skill — Keep In Sync
+
+`skills/podomation-dsl/` is an agent skill that teaches AI coding tools (Claude Code,
+Claude Desktop, OpenCode, ...) to write correct Podomation DSL. It is installed at the
+user level with `make install-skill` and is grounded in the lexer and parser, not in prose.
+
+**It is part of the DSL's public surface. Treat it like documentation that can fail a build.**
+
+### When you MUST update the skill
+
+Update `skills/podomation-dsl/` in the *same commit* as any of these:
+
+| Change | Update |
+|--------|--------|
+| New/changed/removed keyword or token in `pod-dsl-lexer.c` | `reference/grammar.md` (keyword list, lexical rules) |
+| New/changed statement, block, or operator in `pod-dsl-parser.c` | `reference/grammar.md`, and `SKILL.md` if it is common enough to belong in the main body |
+| Changed precedence, modifier order, or semicolon rules | `reference/grammar.md` + the "traps" table in `SKILL.md` |
+| New/changed interpolation syntax, filter, or operator in `pod-interpolation.c` | `reference/interpolation.md` (the filter table is exhaustive — keep it that way) |
+| New/renamed/removed module | `reference/modules.md` inventory and counts |
+| New or changed validation error message | `reference/pitfalls.md` (error text is quoted verbatim) |
+| Anything that makes a previously-valid form invalid | `reference/pitfalls.md`, with the real error |
+| New CLI subcommand or flag relevant to authoring DSL | `SKILL.md` workflow section |
+| Deepening what `validate` checks | The "what validate does and does not catch" table in `SKILL.md` |
+
+Reflect the same change in the DSL Syntax section above, so this file and the skill agree.
+
+### How to verify
+
+Every DSL snippet in the skill is machine-checked against the real parser. Fenced blocks
+tagged ` ```pod ` must validate; blocks tagged ` ```pod-bad ` must fail.
+
+```bash
+make verify-skill      # required to pass before committing a DSL change
+```
+
+Add a ` ```pod ` snippet for each new construct and a ` ```pod-bad ` snippet for each new
+error case — that is what stops the skill from rotting.
+
+### Ground rules for skill content
+
+- Verify against the parser, never from memory or from this file. `podomation validate` decides.
+- `data/examples/` is **not** a trustworthy reference — a number of those files do not validate.
+- Prefer teaching discovery (`podomation list-modules`, `help-module <name>`) over hardcoded lists
+  that go stale.
+- Keep `SKILL.md` to the load-bearing rules; depth belongs in `reference/`.
+
 ## Testing
 
 Tests use GLib's test framework (`g_test_*`). Test files are in `tests/` and named `test-*.c`.
@@ -257,6 +307,7 @@ make test                           # Run all
 | `src/core/pod-pod.c` | Pod instance object |
 | `src/core/pod-scope.c` | Variable/result scope |
 | `src/config/pod-config.c` | YAML config loading |
+| `skills/podomation-dsl/` | Agent skill teaching the DSL -- update with any DSL change |
 
 ## Conventions
 
@@ -266,6 +317,8 @@ make test                           # Run all
 - Use `g_autoptr`, `g_clear_pointer`, `g_clear_object` for cleanup
 - Error handling via `GError` out-parameters
 - No `exit()` or `abort()` in library code -- propagate errors up
+- DSL changes (lexer, parser, interpolation, modules) require a matching update to
+  `skills/podomation-dsl/` and a passing `make verify-skill` in the same commit
 
 ## PodModuleClass Virtual Methods
 

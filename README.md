@@ -249,6 +249,38 @@ make help
 
 Output lands in `build/release/` (or `build/debug/` with `DEBUG=1`).
 
+## AI Agent Skill
+
+`skills/podomation-dsl/` is an [agent skill](skills/podomation-dsl/SKILL.md) that teaches
+AI coding assistants to write correct Podomation DSL. It is grounded in the actual lexer
+and parser rather than prose docs, and every DSL snippet in it is checked against
+`podomation validate`.
+
+```bash
+# Install for every AI coding tool detected on this machine (user level)
+make install-skill
+
+# Preview, inspect, remove
+./skills/install-skill.sh --dry-run
+make list-skill
+make uninstall-skill
+
+# Re-check every snippet in the skill against the real parser
+make verify-skill
+```
+
+Detected harnesses and their user-level skill directories:
+
+| Tool | Directory |
+|------|-----------|
+| Claude Code / Claude Desktop | `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/` |
+| OpenCode | `${XDG_CONFIG_HOME:-~/.config}/opencode/skills/` |
+| Generic (`AGENTS.md` ecosystem) | `~/.agents/skills/` |
+
+A tool counts as present when its config directory exists or its binary is on `PATH`;
+nothing is created for tools you do not use. Installs are symlinks into this repository,
+so `git pull` updates every harness at once.
+
 ## Dependencies
 
 ### Build Requirements

@@ -356,6 +356,26 @@ uninstall:
 	rm -f $(DESTDIR)$(TYPELIBDIR)/Podomation-1.0.typelib
 	@echo "Uninstallation complete!"
 
+# Agent skill (podomation-dsl) — user-level install for AI coding tools.
+# Auto-detects Claude Code / Claude Desktop, OpenCode, and ~/.agents, and
+# symlinks the skill so a git pull updates every harness at once.
+.PHONY: install-skill
+install-skill:
+	@./skills/install-skill.sh
+
+.PHONY: uninstall-skill
+uninstall-skill:
+	@./skills/install-skill.sh --uninstall
+
+.PHONY: list-skill
+list-skill:
+	@./skills/install-skill.sh --list
+
+# Validate every DSL snippet embedded in the skill against the real parser.
+.PHONY: verify-skill
+verify-skill:
+	@./skills/verify-skill.sh
+
 # Print variables (for debugging)
 .PHONY: vars
 vars:
