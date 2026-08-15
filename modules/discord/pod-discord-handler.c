@@ -178,10 +178,10 @@ handle_send_message(PodDiscordModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "channel_id", "&s", &channel_id);
-        g_variant_lookup(params, "content", "&s", &content);
-        g_variant_lookup(params, "embeds", "&s", &embeds);
-        g_variant_lookup(params, "tts", "b", &tts);
+        channel_id = pod_params_get_string_or(params, "channel_id", 0, channel_id);
+        content = pod_params_get_string_or(params, "content", 1, content);
+        embeds = pod_params_get_string_or(params, "embeds", 2, embeds);
+        tts = pod_params_get_boolean(params, "tts", 3, tts);
     }
 
     if (channel_id == NULL || content == NULL)
@@ -279,11 +279,10 @@ handle_reply_interaction(PodDiscordModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "interaction_id", "&s", &interaction_id);
-        g_variant_lookup(params, "interaction_token", "&s",
-                         &interaction_token);
-        g_variant_lookup(params, "content", "&s", &content);
-        g_variant_lookup(params, "ephemeral", "b", &ephemeral);
+        interaction_id = pod_params_get_string_or(params, "interaction_id", 0, interaction_id);
+        interaction_token = pod_params_get_string_or(params, "interaction_token", 1, interaction_token);
+        content = pod_params_get_string_or(params, "content", 2, content);
+        ephemeral = pod_params_get_boolean(params, "ephemeral", 3, ephemeral);
     }
 
     if (interaction_id == NULL || interaction_token == NULL ||
@@ -369,9 +368,9 @@ handle_edit_message(PodDiscordModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "channel_id", "&s", &channel_id);
-        g_variant_lookup(params, "message_id", "&s", &message_id);
-        g_variant_lookup(params, "content", "&s", &content);
+        channel_id = pod_params_get_string_or(params, "channel_id", 0, channel_id);
+        message_id = pod_params_get_string_or(params, "message_id", 1, message_id);
+        content = pod_params_get_string_or(params, "content", 2, content);
     }
 
     if (channel_id == NULL || message_id == NULL || content == NULL)
@@ -436,8 +435,8 @@ handle_delete_message(PodDiscordModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "channel_id", "&s", &channel_id);
-        g_variant_lookup(params, "message_id", "&s", &message_id);
+        channel_id = pod_params_get_string_or(params, "channel_id", 0, channel_id);
+        message_id = pod_params_get_string_or(params, "message_id", 1, message_id);
     }
 
     if (channel_id == NULL || message_id == NULL)
@@ -485,9 +484,9 @@ handle_add_reaction(PodDiscordModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "channel_id", "&s", &channel_id);
-        g_variant_lookup(params, "message_id", "&s", &message_id);
-        g_variant_lookup(params, "emoji", "&s", &emoji);
+        channel_id = pod_params_get_string_or(params, "channel_id", 0, channel_id);
+        message_id = pod_params_get_string_or(params, "message_id", 1, message_id);
+        emoji = pod_params_get_string_or(params, "emoji", 2, emoji);
     }
 
     if (channel_id == NULL || message_id == NULL || emoji == NULL)
@@ -536,7 +535,7 @@ handle_get_guild_info(PodDiscordModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "guild_id", "&s", &guild_id);
+        guild_id = pod_params_get_string_or(params, "guild_id", 0, guild_id);
 
     if (guild_id == NULL)
     {
@@ -590,8 +589,8 @@ handle_list_guild_members(PodDiscordModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "guild_id", "&s", &guild_id);
-        g_variant_lookup(params, "limit", "x", &limit);
+        guild_id = pod_params_get_string_or(params, "guild_id", 0, guild_id);
+        limit = pod_params_get_int64(params, "limit", 1, limit);
     }
 
     if (guild_id == NULL)

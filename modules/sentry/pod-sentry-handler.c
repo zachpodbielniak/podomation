@@ -144,7 +144,7 @@ handle_resolve_issue(PodSentryModule *self,
     gboolean     ok;
 
     if (params != NULL)
-        g_variant_lookup(params, "issue_id", "&s", &issue_id);
+        issue_id = pod_params_get_string_or(params, "issue_id", 0, issue_id);
     if (issue_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "issue_id", "&s", &issue_id);
 
@@ -194,7 +194,7 @@ handle_ignore_issue(PodSentryModule *self,
     gboolean     ok;
 
     if (params != NULL)
-        g_variant_lookup(params, "issue_id", "&s", &issue_id);
+        issue_id = pod_params_get_string_or(params, "issue_id", 0, issue_id);
     if (issue_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "issue_id", "&s", &issue_id);
 
@@ -244,7 +244,7 @@ handle_delete_issue(PodSentryModule *self,
     gboolean     ok;
 
     if (params != NULL)
-        g_variant_lookup(params, "issue_id", "&s", &issue_id);
+        issue_id = pod_params_get_string_or(params, "issue_id", 0, issue_id);
     if (issue_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "issue_id", "&s", &issue_id);
 
@@ -298,8 +298,8 @@ handle_assign_issue(PodSentryModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "issue_id", "&s", &issue_id);
-        g_variant_lookup(params, "assignee", "&s", &assignee);
+        issue_id = pod_params_get_string_or(params, "issue_id", 0, issue_id);
+        assignee = pod_params_get_string_or(params, "assignee", 1, assignee);
     }
     if (issue_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "issue_id", "&s", &issue_id);
@@ -375,8 +375,8 @@ handle_list_issues(PodSentryModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "project", "&s", &project);
-        g_variant_lookup(params, "query", "&s", &query);
+        project = pod_params_get_string_or(params, "project", 0, project);
+        query = pod_params_get_string_or(params, "query", 1, query);
     }
 
     if (self->organization == NULL || self->organization[0] == '\0')
@@ -471,8 +471,8 @@ handle_add_comment(PodSentryModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "issue_id", "&s", &issue_id);
-        g_variant_lookup(params, "comment", "&s", &comment);
+        issue_id = pod_params_get_string_or(params, "issue_id", 0, issue_id);
+        comment = pod_params_get_string_or(params, "comment", 1, comment);
     }
     if (issue_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "issue_id", "&s", &issue_id);

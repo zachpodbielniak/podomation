@@ -270,9 +270,9 @@ handle_create_issue(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "title", "&s", &title);
-        g_variant_lookup(params, "body", "&s", &issue_body);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        title = pod_params_get_string_or(params, "title", 1, title);
+        issue_body = pod_params_get_string_or(params, "body", 2, issue_body);
     }
 
     if (owner_repo == NULL || title == NULL)
@@ -354,9 +354,9 @@ handle_comment_issue(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "issue_number", "&s", &issue_number);
-        g_variant_lookup(params, "body", "&s", &comment_body);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        issue_number = pod_params_get_string_or(params, "issue_number", 1, issue_number);
+        comment_body = pod_params_get_string_or(params, "body", 2, comment_body);
     }
 
     if (owner_repo == NULL || issue_number == NULL || comment_body == NULL)
@@ -431,8 +431,8 @@ handle_close_issue(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "issue_number", "&s", &issue_number);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        issue_number = pod_params_get_string_or(params, "issue_number", 1, issue_number);
     }
 
     if (owner_repo == NULL || issue_number == NULL)
@@ -496,11 +496,11 @@ handle_create_pr(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "title", "&s", &title);
-        g_variant_lookup(params, "head", "&s", &head);
-        g_variant_lookup(params, "base", "&s", &base);
-        g_variant_lookup(params, "body", "&s", &pr_body);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        title = pod_params_get_string_or(params, "title", 1, title);
+        head = pod_params_get_string_or(params, "head", 2, head);
+        base = pod_params_get_string_or(params, "base", 3, base);
+        pr_body = pod_params_get_string_or(params, "body", 4, pr_body);
     }
 
     if (owner_repo == NULL || title == NULL ||
@@ -597,8 +597,8 @@ handle_merge_pr(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "pr_number", "&s", &pr_number);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        pr_number = pod_params_get_string_or(params, "pr_number", 1, pr_number);
     }
 
     if (owner_repo == NULL || pr_number == NULL)
@@ -662,8 +662,8 @@ handle_close_pr(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "pr_number", "&s", &pr_number);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        pr_number = pod_params_get_string_or(params, "pr_number", 1, pr_number);
     }
 
     if (owner_repo == NULL || pr_number == NULL)
@@ -726,12 +726,12 @@ handle_update_status(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "sha", "&s", &sha);
-        g_variant_lookup(params, "state", "&s", &state);
-        g_variant_lookup(params, "target_url", "&s", &target_url);
-        g_variant_lookup(params, "description", "&s", &description);
-        g_variant_lookup(params, "context", "&s", &context_str);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        sha = pod_params_get_string_or(params, "sha", 1, sha);
+        state = pod_params_get_string_or(params, "state", 2, state);
+        target_url = pod_params_get_string_or(params, "target_url", 3, target_url);
+        description = pod_params_get_string_or(params, "description", 4, description);
+        context_str = pod_params_get_string_or(params, "context", 5, context_str);
     }
 
     if (owner_repo == NULL || sha == NULL || state == NULL)
@@ -829,10 +829,10 @@ handle_create_release(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "tag_name", "&s", &tag_name);
-        g_variant_lookup(params, "name", "&s", &name);
-        g_variant_lookup(params, "body", "&s", &release_body);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        tag_name = pod_params_get_string_or(params, "tag_name", 1, tag_name);
+        name = pod_params_get_string_or(params, "name", 2, name);
+        release_body = pod_params_get_string_or(params, "body", 3, release_body);
     }
 
     if (owner_repo == NULL || tag_name == NULL)
@@ -918,9 +918,9 @@ handle_add_label(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "issue_number", "&s", &issue_number);
-        g_variant_lookup(params, "label", "&s", &label);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        issue_number = pod_params_get_string_or(params, "issue_number", 1, issue_number);
+        label = pod_params_get_string_or(params, "label", 2, label);
     }
 
     if (owner_repo == NULL || issue_number == NULL || label == NULL)
@@ -981,9 +981,9 @@ handle_remove_label(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "issue_number", "&s", &issue_number);
-        g_variant_lookup(params, "label", "&s", &label);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        issue_number = pod_params_get_string_or(params, "issue_number", 1, issue_number);
+        label = pod_params_get_string_or(params, "label", 2, label);
     }
 
     if (owner_repo == NULL || issue_number == NULL || label == NULL)
@@ -1045,9 +1045,9 @@ handle_request_review(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "pr_number", "&s", &pr_number);
-        g_variant_lookup(params, "reviewers", "&s", &reviewers);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        pr_number = pod_params_get_string_or(params, "pr_number", 1, pr_number);
+        reviewers = pod_params_get_string_or(params, "reviewers", 2, reviewers);
     }
 
     if (owner_repo == NULL || pr_number == NULL || reviewers == NULL)
@@ -1131,9 +1131,9 @@ handle_api_call(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "method", "&s", &method);
-        g_variant_lookup(params, "endpoint", "&s", &endpoint);
-        g_variant_lookup(params, "body", "&s", &call_body);
+        method = pod_params_get_string_or(params, "method", 0, method);
+        endpoint = pod_params_get_string_or(params, "endpoint", 1, endpoint);
+        call_body = pod_params_get_string_or(params, "body", 2, call_body);
     }
 
     if (endpoint == NULL)
@@ -1191,11 +1191,11 @@ handle_create_repo(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "name", "&s", &name);
-        g_variant_lookup(params, "description", "&s", &description);
-        g_variant_lookup(params, "default_branch", "&s", &default_branch);
-        g_variant_lookup(params, "org", "&s", &org);
-        g_variant_lookup(params, "private", "b", &is_private);
+        name = pod_params_get_string_or(params, "name", 0, name);
+        description = pod_params_get_string_or(params, "description", 1, description);
+        default_branch = pod_params_get_string_or(params, "default_branch", 3, default_branch);
+        org = pod_params_get_string_or(params, "org", 4, org);
+        is_private = pod_params_get_boolean(params, "private", 2, is_private);
     }
 
     if (name == NULL || name[0] == '\0')
@@ -1273,7 +1273,7 @@ handle_delete_repo(PodGithubModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
 
     if (owner_repo == NULL)
     {
@@ -1329,8 +1329,8 @@ handle_fork_repo(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "org", "&s", &org);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        org = pod_params_get_string_or(params, "org", 1, org);
     }
 
     if (owner_repo == NULL)
@@ -1400,10 +1400,10 @@ handle_list_repos(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "type", "&s", &type);
-        g_variant_lookup(params, "page", "&s", &page);
-        g_variant_lookup(params, "per_page", "&s", &per_page);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        type = pod_params_get_string_or(params, "type", 1, type);
+        page = pod_params_get_string_or(params, "page", 2, page);
+        per_page = pod_params_get_string_or(params, "per_page", 3, per_page);
     }
 
     if (owner == NULL || owner[0] == '\0')
@@ -1485,7 +1485,7 @@ handle_get_repo(PodGithubModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
 
     if (owner_repo == NULL)
     {
@@ -1553,11 +1553,11 @@ handle_list_issues(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "state", "&s", &state);
-        g_variant_lookup(params, "labels", "&s", &labels);
-        g_variant_lookup(params, "page", "&s", &page);
-        g_variant_lookup(params, "per_page", "&s", &per_page);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        state = pod_params_get_string_or(params, "state", 1, state);
+        labels = pod_params_get_string_or(params, "labels", 2, labels);
+        page = pod_params_get_string_or(params, "page", 3, page);
+        per_page = pod_params_get_string_or(params, "per_page", 4, per_page);
     }
 
     if (owner_repo == NULL)
@@ -1640,8 +1640,8 @@ handle_get_issue(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "issue_number", "&s", &issue_number);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        issue_number = pod_params_get_string_or(params, "issue_number", 1, issue_number);
     }
 
     if (owner_repo == NULL || issue_number == NULL)
@@ -1707,8 +1707,8 @@ handle_reopen_issue(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "issue_number", "&s", &issue_number);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        issue_number = pod_params_get_string_or(params, "issue_number", 1, issue_number);
     }
 
     if (owner_repo == NULL || issue_number == NULL)
@@ -1769,9 +1769,9 @@ handle_list_issue_comments(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "issue_number", "&s", &issue_number);
-        g_variant_lookup(params, "page", "&s", &page);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        issue_number = pod_params_get_string_or(params, "issue_number", 1, issue_number);
+        page = pod_params_get_string_or(params, "page", 2, page);
     }
 
     if (owner_repo == NULL || issue_number == NULL)
@@ -1848,8 +1848,8 @@ handle_delete_comment(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "comment_id", "&s", &comment_id);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        comment_id = pod_params_get_string_or(params, "comment_id", 1, comment_id);
     }
 
     if (owner_repo == NULL || comment_id == NULL)
@@ -1909,9 +1909,9 @@ handle_list_prs(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "state", "&s", &state);
-        g_variant_lookup(params, "page", "&s", &page);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        state = pod_params_get_string_or(params, "state", 1, state);
+        page = pod_params_get_string_or(params, "page", 2, page);
     }
 
     if (owner_repo == NULL)
@@ -1994,8 +1994,8 @@ handle_get_pr(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "pr_number", "&s", &pr_number);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        pr_number = pod_params_get_string_or(params, "pr_number", 1, pr_number);
     }
 
     if (owner_repo == NULL || pr_number == NULL)
@@ -2060,8 +2060,8 @@ handle_reopen_pr(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "pr_number", "&s", &pr_number);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        pr_number = pod_params_get_string_or(params, "pr_number", 1, pr_number);
     }
 
     if (owner_repo == NULL || pr_number == NULL)
@@ -2119,8 +2119,8 @@ handle_list_releases(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "page", "&s", &page);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        page = pod_params_get_string_or(params, "page", 1, page);
     }
 
     if (owner_repo == NULL)
@@ -2197,8 +2197,8 @@ handle_get_release(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "release_id", "&s", &release_id);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        release_id = pod_params_get_string_or(params, "release_id", 1, release_id);
     }
 
     if (owner_repo == NULL || release_id == NULL)
@@ -2273,8 +2273,8 @@ handle_list_branches(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "page", "&s", &page);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        page = pod_params_get_string_or(params, "page", 1, page);
     }
 
     if (owner_repo == NULL)
@@ -2354,9 +2354,9 @@ handle_create_branch(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "branch", "&s", &branch);
-        g_variant_lookup(params, "sha", "&s", &sha);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        branch = pod_params_get_string_or(params, "branch", 1, branch);
+        sha = pod_params_get_string_or(params, "sha", 2, sha);
     }
 
     if (owner_repo == NULL || branch == NULL || sha == NULL)
@@ -2435,8 +2435,8 @@ handle_delete_branch(PodGithubModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner_repo", "&s", &owner_repo);
-        g_variant_lookup(params, "branch", "&s", &branch);
+        owner_repo = pod_params_get_string_or(params, "owner_repo", 0, owner_repo);
+        branch = pod_params_get_string_or(params, "branch", 1, branch);
     }
 
     if (owner_repo == NULL || branch == NULL)

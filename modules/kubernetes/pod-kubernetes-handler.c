@@ -222,9 +222,9 @@ handle_scale_deployment(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",  "&s", &ns);
-        g_variant_lookup(params, "deployment", "&s", &deployment);
-        g_variant_lookup(params, "replicas",   "x",  &replicas);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        deployment = pod_params_get_string_or(params, "deployment", 1, deployment);
+        replicas = pod_params_get_int64(params, "replicas", 2, replicas);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -308,8 +308,8 @@ handle_restart_deployment(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",  "&s", &ns);
-        g_variant_lookup(params, "deployment", "&s", &deployment);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        deployment = pod_params_get_string_or(params, "deployment", 1, deployment);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -395,10 +395,10 @@ handle_get_pod_logs(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",  "&s", &ns);
-        g_variant_lookup(params, "pod",        "&s", &pod);
-        g_variant_lookup(params, "container",  "&s", &container);
-        g_variant_lookup(params, "tail_lines", "x",  &tail_lines);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        pod = pod_params_get_string_or(params, "pod", 1, pod);
+        container = pod_params_get_string_or(params, "container", 2, container);
+        tail_lines = pod_params_get_int64(params, "tail_lines", 3, tail_lines);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -485,8 +485,8 @@ handle_get_pod(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace", "&s", &ns);
-        g_variant_lookup(params, "pod",       "&s", &pod);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        pod = pod_params_get_string_or(params, "pod", 1, pod);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -644,8 +644,8 @@ handle_get_deployment(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",  "&s", &ns);
-        g_variant_lookup(params, "deployment", "&s", &deployment);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        deployment = pod_params_get_string_or(params, "deployment", 1, deployment);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -766,8 +766,8 @@ handle_delete_pod(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace", "&s", &ns);
-        g_variant_lookup(params, "pod",       "&s", &pod);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        pod = pod_params_get_string_or(params, "pod", 1, pod);
     }
 
     /* Fall back to event_data fields */
@@ -842,8 +842,8 @@ handle_list_pods(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",      "&s", &ns);
-        g_variant_lookup(params, "label_selector", "&s", &label_selector);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        label_selector = pod_params_get_string_or(params, "label_selector", 1, label_selector);
     }
 
     if (ns == NULL)
@@ -921,7 +921,7 @@ handle_list_deployments(PodKubernetesModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "namespace", "&s", &ns);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
 
     if (ns == NULL)
         ns = "";
@@ -983,7 +983,7 @@ handle_list_nodes(PodKubernetesModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "label_selector", "&s", &label_selector);
+        label_selector = pod_params_get_string_or(params, "label_selector", 0, label_selector);
 
     if (label_selector != NULL && label_selector[0] != '\0')
     {
@@ -1044,7 +1044,7 @@ handle_get_node(PodKubernetesModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "node", "&s", &node_name);
+        node_name = pod_params_get_string_or(params, "node", 0, node_name);
 
     if (node_name == NULL || node_name[0] == '\0')
     {
@@ -1208,8 +1208,8 @@ handle_list_statefulsets(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",      "&s", &ns);
-        g_variant_lookup(params, "label_selector", "&s", &label_selector);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        label_selector = pod_params_get_string_or(params, "label_selector", 1, label_selector);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -1287,8 +1287,8 @@ handle_restart_statefulset(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",   "&s", &ns);
-        g_variant_lookup(params, "statefulset", "&s", &statefulset);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        statefulset = pod_params_get_string_or(params, "statefulset", 1, statefulset);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -1375,10 +1375,10 @@ handle_create_job(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace", "&s", &ns);
-        g_variant_lookup(params, "name",      "&s", &name);
-        g_variant_lookup(params, "image",     "&s", &image);
-        g_variant_lookup(params, "command",   "&s", &command);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        name = pod_params_get_string_or(params, "name", 1, name);
+        image = pod_params_get_string_or(params, "image", 2, image);
+        command = pod_params_get_string_or(params, "command", 3, command);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -1477,8 +1477,8 @@ handle_list_jobs(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",      "&s", &ns);
-        g_variant_lookup(params, "label_selector", "&s", &label_selector);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        label_selector = pod_params_get_string_or(params, "label_selector", 1, label_selector);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -1551,8 +1551,8 @@ handle_delete_job(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace", "&s", &ns);
-        g_variant_lookup(params, "job",       "&s", &job);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        job = pod_params_get_string_or(params, "job", 1, job);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -1621,8 +1621,8 @@ handle_list_services(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",      "&s", &ns);
-        g_variant_lookup(params, "label_selector", "&s", &label_selector);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        label_selector = pod_params_get_string_or(params, "label_selector", 1, label_selector);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -1696,8 +1696,8 @@ handle_list_configmaps(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",      "&s", &ns);
-        g_variant_lookup(params, "label_selector", "&s", &label_selector);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        label_selector = pod_params_get_string_or(params, "label_selector", 1, label_selector);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -1770,8 +1770,8 @@ handle_delete_configmap(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace", "&s", &ns);
-        g_variant_lookup(params, "name",      "&s", &name);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        name = pod_params_get_string_or(params, "name", 1, name);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -1846,9 +1846,9 @@ handle_apply_configmap(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace", "&s", &ns);
-        g_variant_lookup(params, "name",      "&s", &name);
-        g_variant_lookup(params, "data",      "&s", &data);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        name = pod_params_get_string_or(params, "name", 1, name);
+        data = pod_params_get_string_or(params, "data", 2, data);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -1962,9 +1962,9 @@ handle_apply_secret(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace", "&s", &ns);
-        g_variant_lookup(params, "name",      "&s", &name);
-        g_variant_lookup(params, "data",      "&s", &data);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        name = pod_params_get_string_or(params, "name", 1, name);
+        data = pod_params_get_string_or(params, "data", 2, data);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -2078,16 +2078,18 @@ handle_label_or_annotate(PodKubernetesModule *self,
 
     field = is_label ? "labels" : "annotations";
 
-    if (params != NULL)
-    {
-        g_variant_lookup(params, "namespace", "&s", &ns);
-        g_variant_lookup(params, "kind",      "&s", &kind);
-        g_variant_lookup(params, "name",      "&s", &name);
-        if (is_label)
-            g_variant_lookup(params, "labels",      "&s", &values_json);
-        else
-            g_variant_lookup(params, "annotations", "&s", &values_json);
-    }
+    /* label_resource and annotate_resource declare the same first three
+     * parameters, differing only in the name of the fourth. */
+    ns   = pod_params_get_string_or(params, "namespace", 0, ns);
+    kind = pod_params_get_string_or(params, "kind",      1, kind);
+    name = pod_params_get_string_or(params, "name",      2, name);
+
+    if (is_label)
+        values_json = pod_params_get_string_or(params, "labels", 3,
+                                               values_json);
+    else
+        values_json = pod_params_get_string_or(params, "annotations", 3,
+                                               values_json);
 
     if (kind == NULL || kind[0] == '\0')
     {
@@ -2205,8 +2207,8 @@ handle_top_pods(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace",      "&s", &ns);
-        g_variant_lookup(params, "label_selector", "&s", &label_selector);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        label_selector = pod_params_get_string_or(params, "label_selector", 1, label_selector);
     }
 
     if (ns == NULL || ns[0] == '\0')
@@ -2334,8 +2336,7 @@ handle_cordon_node_impl(PodKubernetesModule *self,
 
     (void)event_data;
 
-    if (params != NULL)
-        g_variant_lookup(params, "node", "&s", &node);
+    node = pod_params_get_string_or(params, "node", 0, node);
 
     if (node == NULL || node[0] == '\0')
     {
@@ -2424,8 +2425,8 @@ handle_describe_event(PodKubernetesModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "namespace", "&s", &ns);
-        g_variant_lookup(params, "name",      "&s", &name);
+        ns = pod_params_get_string_or(params, "namespace", 0, ns);
+        name = pod_params_get_string_or(params, "name", 1, name);
     }
 
     if (ns == NULL || ns[0] == '\0')

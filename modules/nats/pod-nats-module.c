@@ -878,9 +878,9 @@ handle_publish(PodNatsModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "subject",  "&s", &subject);
-        g_variant_lookup(params, "data",     "&s", &data);
-        g_variant_lookup(params, "reply_to", "&s", &reply_to);
+        subject = pod_params_get_string_or(params, "subject", 0, subject);
+        data = pod_params_get_string_or(params, "data", 1, data);
+        reply_to = pod_params_get_string_or(params, "reply_to", 2, reply_to);
     }
 
     if (subject == NULL || subject[0] == '\0')
@@ -936,8 +936,8 @@ handle_subscribe(PodNatsModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "subject",     "&s", &subject);
-        g_variant_lookup(params, "queue_group", "&s", &queue_group);
+        subject = pod_params_get_string_or(params, "subject", 0, subject);
+        queue_group = pod_params_get_string_or(params, "queue_group", 1, queue_group);
     }
 
     if (subject == NULL || subject[0] == '\0')
@@ -999,8 +999,8 @@ handle_unsubscribe(PodNatsModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "sid",      "&s", &sid_str);
-        g_variant_lookup(params, "max_msgs", "x",  &max_msgs);
+        sid_str = pod_params_get_string_or(params, "sid", 0, sid_str);
+        max_msgs = pod_params_get_int64(params, "max_msgs", 1, max_msgs);
     }
 
     if (sid_str == NULL || sid_str[0] == '\0')
@@ -1116,9 +1116,9 @@ handle_request(PodNatsModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "subject",    "&s", &subject);
-        g_variant_lookup(params, "data",       "&s", &data);
-        g_variant_lookup(params, "timeout_ms", "x",  &timeout_ms);
+        subject = pod_params_get_string_or(params, "subject", 0, subject);
+        data = pod_params_get_string_or(params, "data", 1, data);
+        timeout_ms = pod_params_get_int64(params, "timeout_ms", 2, timeout_ms);
     }
 
     if (subject == NULL || subject[0] == '\0')

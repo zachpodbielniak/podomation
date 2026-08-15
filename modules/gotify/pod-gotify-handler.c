@@ -143,9 +143,9 @@ handle_send_message(PodGotifyModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "message", "&s", &message);
-        g_variant_lookup(params, "title", "&s", &title);
-        g_variant_lookup(params, "priority", "x", &priority);
+        message = pod_params_get_string_or(params, "message", 0, message);
+        title = pod_params_get_string_or(params, "title", 1, title);
+        priority = pod_params_get_int64(params, "priority", 2, priority);
     }
 
     /* Fall back to event_data message if params don't have one */
@@ -269,7 +269,7 @@ handle_delete_message(PodGotifyModule *self,
     gboolean  ok;
 
     if (params != NULL)
-        g_variant_lookup(params, "id", "x", &msg_id);
+        msg_id = pod_params_get_int64(params, "id", 0, msg_id);
     if (msg_id == 0 && event_data != NULL)
         g_variant_lookup(event_data, "id", "x", &msg_id);
 
@@ -315,7 +315,7 @@ handle_delete_all(PodGotifyModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "appid", "x", &appid);
+        appid = pod_params_get_int64(params, "appid", 0, appid);
 
     /* Delete all messages or just for a specific app */
     if (appid > 0)
@@ -360,9 +360,9 @@ handle_list_messages(PodGotifyModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "limit", "x", &limit);
-        g_variant_lookup(params, "since", "x", &since);
-        g_variant_lookup(params, "appid", "x", &appid);
+        limit = pod_params_get_int64(params, "limit", 0, limit);
+        since = pod_params_get_int64(params, "since", 1, since);
+        appid = pod_params_get_int64(params, "appid", 2, appid);
     }
 
     if (appid > 0)

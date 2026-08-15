@@ -30,44 +30,6 @@ pod_remote_describe(const gchar *host)
     return pod_remote_is_remote(host) ? host : "local";
 }
 
-const gchar *
-pod_params_get_string(GVariant    *params,
-                      const gchar *name,
-                      guint        index)
-{
-    const gchar *value = NULL;
-
-    if (params == NULL)
-        return NULL;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        g_variant_lookup(params, name, "&s", &value);
-        return value;
-    }
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
-    {
-        GVariant *child;
-
-        if (index >= g_variant_n_children(params))
-            return NULL;
-
-        child = g_variant_get_child_value(params, index);
-        if (g_variant_is_of_type(child, G_VARIANT_TYPE_STRING))
-            value = g_variant_get_string(child, NULL);
-        g_variant_unref(child);
-
-        return value;
-    }
-
-    /* A single string argument is delivered unwrapped. */
-    if (index == 0 && g_variant_is_of_type(params, G_VARIANT_TYPE_STRING))
-        return g_variant_get_string(params, NULL);
-
-    return NULL;
-}
-
 /*
  * Build the leading "ssh <options> [user@]host" portion shared by both
  * wrappers. Returns a GPtrArray of newly-allocated strings.

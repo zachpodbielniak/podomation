@@ -65,7 +65,7 @@ handle_subscribe(PodRedisModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "channels", "&s", &channels_str);
+        channels_str = pod_params_get_string_or(params, "channels", 0, channels_str);
 
     if (channels_str == NULL || channels_str[0] == '\0')
     {
@@ -131,7 +131,7 @@ handle_psubscribe(PodRedisModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "patterns", "&s", &patterns_str);
+        patterns_str = pod_params_get_string_or(params, "patterns", 0, patterns_str);
 
     if (patterns_str == NULL || patterns_str[0] == '\0')
     {
@@ -200,8 +200,8 @@ handle_publish(PodRedisModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "channel", "&s", &channel);
-        g_variant_lookup(params, "message", "&s", &message);
+        channel = pod_params_get_string_or(params, "channel", 0, channel);
+        message = pod_params_get_string_or(params, "message", 1, message);
     }
 
     if (channel == NULL || channel[0] == '\0')
@@ -274,9 +274,9 @@ handle_set(PodRedisModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "key",            "&s", &key);
-        g_variant_lookup(params, "value",          "&s", &value);
-        g_variant_lookup(params, "expire_seconds", "x",  &expire);
+        key = pod_params_get_string_or(params, "key", 0, key);
+        value = pod_params_get_string_or(params, "value", 1, value);
+        expire = pod_params_get_int64(params, "expire_seconds", 2, expire);
     }
 
     if (key == NULL || key[0] == '\0')
@@ -355,7 +355,7 @@ handle_get(PodRedisModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "key", "&s", &key);
+        key = pod_params_get_string_or(params, "key", 0, key);
 
     if (key == NULL || key[0] == '\0')
     {
@@ -425,7 +425,7 @@ handle_del(PodRedisModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "keys", "&s", &keys_str);
+        keys_str = pod_params_get_string_or(params, "keys", 0, keys_str);
 
     if (keys_str == NULL || keys_str[0] == '\0')
     {
@@ -504,8 +504,8 @@ handle_expire(PodRedisModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "key",     "&s", &key);
-        g_variant_lookup(params, "seconds", "x",  &seconds);
+        key = pod_params_get_string_or(params, "key", 0, key);
+        seconds = pod_params_get_int64(params, "seconds", 1, seconds);
     }
 
     if (key == NULL || key[0] == '\0')
@@ -574,8 +574,8 @@ handle_lpush(PodRedisModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "key",   "&s", &key);
-        g_variant_lookup(params, "value", "&s", &value);
+        key = pod_params_get_string_or(params, "key", 0, key);
+        value = pod_params_get_string_or(params, "value", 1, value);
     }
 
     if (key == NULL || key[0] == '\0')
@@ -648,8 +648,8 @@ handle_rpush(PodRedisModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "key",   "&s", &key);
-        g_variant_lookup(params, "value", "&s", &value);
+        key = pod_params_get_string_or(params, "key", 0, key);
+        value = pod_params_get_string_or(params, "value", 1, value);
     }
 
     if (key == NULL || key[0] == '\0')
@@ -725,9 +725,9 @@ handle_lrange(PodRedisModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "key",   "&s", &key);
-        g_variant_lookup(params, "start", "x",  &start);
-        g_variant_lookup(params, "stop",  "x",  &stop);
+        key = pod_params_get_string_or(params, "key", 0, key);
+        start = pod_params_get_int64(params, "start", 1, start);
+        stop = pod_params_get_int64(params, "stop", 2, stop);
     }
 
     if (key == NULL || key[0] == '\0')
@@ -801,9 +801,9 @@ handle_hset(PodRedisModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "key",   "&s", &key);
-        g_variant_lookup(params, "field", "&s", &field);
-        g_variant_lookup(params, "value", "&s", &value);
+        key = pod_params_get_string_or(params, "key", 0, key);
+        field = pod_params_get_string_or(params, "field", 1, field);
+        value = pod_params_get_string_or(params, "value", 2, value);
     }
 
     if (key == NULL || key[0] == '\0' || field == NULL || field[0] == '\0')
@@ -865,8 +865,8 @@ handle_hget(PodRedisModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "key",   "&s", &key);
-        g_variant_lookup(params, "field", "&s", &field);
+        key = pod_params_get_string_or(params, "key", 0, key);
+        field = pod_params_get_string_or(params, "field", 1, field);
     }
 
     if (key == NULL || key[0] == '\0' || field == NULL || field[0] == '\0')
@@ -936,8 +936,8 @@ handle_hdel(PodRedisModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "key",   "&s", &key);
-        g_variant_lookup(params, "field", "&s", &field);
+        key = pod_params_get_string_or(params, "key", 0, key);
+        field = pod_params_get_string_or(params, "field", 1, field);
     }
 
     if (key == NULL || key[0] == '\0' || field == NULL || field[0] == '\0')
@@ -1006,7 +1006,7 @@ handle_incr(PodRedisModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "key", "&s", &key);
+        key = pod_params_get_string_or(params, "key", 0, key);
 
     if (key == NULL || key[0] == '\0')
     {
@@ -1073,7 +1073,7 @@ handle_keys(PodRedisModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "pattern", "&s", &pattern);
+        pattern = pod_params_get_string_or(params, "pattern", 0, pattern);
 
     if (pattern == NULL || pattern[0] == '\0')
         pattern = "*";

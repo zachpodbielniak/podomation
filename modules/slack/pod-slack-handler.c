@@ -215,10 +215,10 @@ handle_post_message(PodSlackModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "channel", "&s", &channel);
-        g_variant_lookup(params, "text", "&s", &text);
-        g_variant_lookup(params, "thread_ts", "&s", &thread_ts);
-        g_variant_lookup(params, "blocks", "&s", &blocks);
+        channel = pod_params_get_string_or(params, "channel", 0, channel);
+        text = pod_params_get_string_or(params, "text", 1, text);
+        thread_ts = pod_params_get_string_or(params, "thread_ts", 2, thread_ts);
+        blocks = pod_params_get_string_or(params, "blocks", 3, blocks);
     }
 
     if (channel == NULL || text == NULL)
@@ -321,9 +321,9 @@ handle_post_ephemeral(PodSlackModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "channel", "&s", &channel);
-        g_variant_lookup(params, "user", "&s", &user);
-        g_variant_lookup(params, "text", "&s", &text);
+        channel = pod_params_get_string_or(params, "channel", 0, channel);
+        user = pod_params_get_string_or(params, "user", 1, user);
+        text = pod_params_get_string_or(params, "text", 2, text);
     }
 
     if (channel == NULL || user == NULL || text == NULL)
@@ -391,9 +391,9 @@ handle_add_reaction(PodSlackModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "channel", "&s", &channel);
-        g_variant_lookup(params, "timestamp", "&s", &timestamp);
-        g_variant_lookup(params, "reaction", "&s", &reaction);
+        channel = pod_params_get_string_or(params, "channel", 0, channel);
+        timestamp = pod_params_get_string_or(params, "timestamp", 1, timestamp);
+        reaction = pod_params_get_string_or(params, "reaction", 2, reaction);
     }
 
     if (channel == NULL || timestamp == NULL || reaction == NULL)
@@ -459,7 +459,7 @@ handle_get_user_info(PodSlackModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "user_id", "&s", &user_id);
+        user_id = pod_params_get_string_or(params, "user_id", 0, user_id);
 
     if (user_id == NULL)
     {
@@ -571,10 +571,10 @@ handle_upload_file(PodSlackModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "channels", "&s", &channels);
-        g_variant_lookup(params, "content", "&s", &content);
-        g_variant_lookup(params, "filename", "&s", &filename);
-        g_variant_lookup(params, "title", "&s", &title);
+        channels = pod_params_get_string_or(params, "channels", 0, channels);
+        content = pod_params_get_string_or(params, "content", 1, content);
+        filename = pod_params_get_string_or(params, "filename", 2, filename);
+        title = pod_params_get_string_or(params, "title", 3, title);
     }
 
     if (channels == NULL || content == NULL)

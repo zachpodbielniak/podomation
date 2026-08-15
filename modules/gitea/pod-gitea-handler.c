@@ -249,11 +249,11 @@ handle_create_issue(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "title", "&s", &title);
-        g_variant_lookup(params, "body", "&s", &issue_body);
-        g_variant_lookup(params, "labels", "&s", &labels);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        title = pod_params_get_string_or(params, "title", 2, title);
+        issue_body = pod_params_get_string_or(params, "body", 3, issue_body);
+        labels = pod_params_get_string_or(params, "labels", 4, labels);
     }
 
     if (owner == NULL || repo == NULL || title == NULL)
@@ -350,10 +350,10 @@ handle_comment_issue(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "issue_number", "x", &issue_number);
-        g_variant_lookup(params, "comment", "&s", &comment_body);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        issue_number = pod_params_get_int64(params, "issue_number", 2, issue_number);
+        comment_body = pod_params_get_string_or(params, "comment", 3, comment_body);
     }
 
     if (owner == NULL || repo == NULL ||
@@ -419,9 +419,9 @@ handle_close_issue(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "issue_number", "x", &issue_number);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        issue_number = pod_params_get_int64(params, "issue_number", 2, issue_number);
     }
 
     if (owner == NULL || repo == NULL || issue_number <= 0)
@@ -473,10 +473,10 @@ handle_create_label(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "name", "&s", &name);
-        g_variant_lookup(params, "color", "&s", &color);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        name = pod_params_get_string_or(params, "name", 2, name);
+        color = pod_params_get_string_or(params, "color", 3, color);
     }
 
     if (owner == NULL || repo == NULL || name == NULL || color == NULL)
@@ -583,8 +583,8 @@ handle_get_repo(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
     }
 
     if (owner == NULL || repo == NULL)
@@ -646,13 +646,13 @@ handle_create_release(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "tag", "&s", &tag);
-        g_variant_lookup(params, "name", "&s", &name);
-        g_variant_lookup(params, "body", "&s", &release_body);
-        g_variant_lookup(params, "draft", "b", &draft);
-        g_variant_lookup(params, "prerelease", "b", &prerelease);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        tag = pod_params_get_string_or(params, "tag", 2, tag);
+        name = pod_params_get_string_or(params, "name", 3, name);
+        release_body = pod_params_get_string_or(params, "body", 4, release_body);
+        draft = pod_params_get_boolean(params, "draft", 5, draft);
+        prerelease = pod_params_get_boolean(params, "prerelease", 6, prerelease);
     }
 
     if (owner == NULL || repo == NULL || tag == NULL)
@@ -739,10 +739,10 @@ handle_merge_pull_request(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "index", "x", &index);
-        g_variant_lookup(params, "merge_style", "&s", &merge_style);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        index = pod_params_get_int64(params, "index", 2, index);
+        merge_style = pod_params_get_string_or(params, "merge_style", 3, merge_style);
     }
 
     if (owner == NULL || repo == NULL || index <= 0)
@@ -808,12 +808,12 @@ handle_create_repo(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "name", "&s", &name);
-        g_variant_lookup(params, "description", "&s", &description);
-        g_variant_lookup(params, "private", "b", &private_repo);
-        g_variant_lookup(params, "auto_init", "b", &auto_init);
-        g_variant_lookup(params, "default_branch", "&s", &default_branch);
-        g_variant_lookup(params, "org", "&s", &org);
+        name = pod_params_get_string_or(params, "name", 0, name);
+        description = pod_params_get_string_or(params, "description", 1, description);
+        private_repo = pod_params_get_boolean(params, "private", 2, private_repo);
+        auto_init = pod_params_get_boolean(params, "auto_init", 3, auto_init);
+        default_branch = pod_params_get_string_or(params, "default_branch", 4, default_branch);
+        org = pod_params_get_string_or(params, "org", 5, org);
     }
 
     if (name == NULL)
@@ -900,8 +900,8 @@ handle_delete_repo(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
     }
 
     if (owner == NULL || repo == NULL)
@@ -949,9 +949,9 @@ handle_fork_repo(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "organization", "&s", &organization);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        organization = pod_params_get_string_or(params, "organization", 2, organization);
     }
 
     if (owner == NULL || repo == NULL)
@@ -1027,13 +1027,13 @@ handle_list_issues(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "state", "&s", &state);
-        g_variant_lookup(params, "type", "&s", &type);
-        g_variant_lookup(params, "labels", "&s", &labels);
-        g_variant_lookup(params, "page", "x", &page);
-        g_variant_lookup(params, "limit", "x", &limit);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        state = pod_params_get_string_or(params, "state", 2, state);
+        type = pod_params_get_string_or(params, "type", 3, type);
+        labels = pod_params_get_string_or(params, "labels", 4, labels);
+        page = pod_params_get_int64(params, "page", 5, page);
+        limit = pod_params_get_int64(params, "limit", 6, limit);
     }
 
     if (owner == NULL || repo == NULL)
@@ -1104,9 +1104,9 @@ handle_get_issue(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "issue_number", "x", &issue_number);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        issue_number = pod_params_get_int64(params, "issue_number", 2, issue_number);
     }
 
     if (owner == NULL || repo == NULL || issue_number <= 0)
@@ -1163,9 +1163,9 @@ handle_reopen_issue(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "issue_number", "x", &issue_number);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        issue_number = pod_params_get_int64(params, "issue_number", 2, issue_number);
     }
 
     if (owner == NULL || repo == NULL || issue_number <= 0)
@@ -1218,11 +1218,11 @@ handle_list_issue_comments(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "issue_number", "x", &issue_number);
-        g_variant_lookup(params, "page", "x", &page);
-        g_variant_lookup(params, "limit", "x", &limit);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        issue_number = pod_params_get_int64(params, "issue_number", 2, issue_number);
+        page = pod_params_get_int64(params, "page", 3, page);
+        limit = pod_params_get_int64(params, "limit", 4, limit);
     }
 
     if (owner == NULL || repo == NULL || issue_number <= 0)
@@ -1288,9 +1288,9 @@ handle_delete_comment(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "comment_id", "x", &comment_id);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        comment_id = pod_params_get_int64(params, "comment_id", 2, comment_id);
     }
 
     if (owner == NULL || repo == NULL || comment_id <= 0)
@@ -1343,12 +1343,12 @@ handle_create_pr(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "title", "&s", &title);
-        g_variant_lookup(params, "head", "&s", &head);
-        g_variant_lookup(params, "base", "&s", &base);
-        g_variant_lookup(params, "body", "&s", &pr_body);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        title = pod_params_get_string_or(params, "title", 2, title);
+        head = pod_params_get_string_or(params, "head", 3, head);
+        base = pod_params_get_string_or(params, "base", 4, base);
+        pr_body = pod_params_get_string_or(params, "body", 5, pr_body);
     }
 
     if (owner == NULL || repo == NULL ||
@@ -1428,9 +1428,9 @@ handle_close_pr(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "index", "x", &index);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        index = pod_params_get_int64(params, "index", 2, index);
     }
 
     if (owner == NULL || repo == NULL || index <= 0)
@@ -1482,11 +1482,11 @@ handle_list_prs(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "state", "&s", &state);
-        g_variant_lookup(params, "page", "x", &page);
-        g_variant_lookup(params, "limit", "x", &limit);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        state = pod_params_get_string_or(params, "state", 2, state);
+        page = pod_params_get_int64(params, "page", 3, page);
+        limit = pod_params_get_int64(params, "limit", 4, limit);
     }
 
     if (owner == NULL || repo == NULL)
@@ -1553,9 +1553,9 @@ handle_get_pr(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "index", "x", &index);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        index = pod_params_get_int64(params, "index", 2, index);
     }
 
     if (owner == NULL || repo == NULL || index <= 0)
@@ -1615,10 +1615,10 @@ handle_list_branches(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "page", "x", &page);
-        g_variant_lookup(params, "limit", "x", &limit);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        page = pod_params_get_int64(params, "page", 2, page);
+        limit = pod_params_get_int64(params, "limit", 3, limit);
     }
 
     if (owner == NULL || repo == NULL)
@@ -1686,10 +1686,10 @@ handle_create_branch(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "branch", "&s", &branch);
-        g_variant_lookup(params, "from", "&s", &from);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        branch = pod_params_get_string_or(params, "branch", 2, branch);
+        from = pod_params_get_string_or(params, "from", 3, from);
     }
 
     if (owner == NULL || repo == NULL || branch == NULL || from == NULL)
@@ -1757,9 +1757,9 @@ handle_delete_branch(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "branch", "&s", &branch);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        branch = pod_params_get_string_or(params, "branch", 2, branch);
     }
 
     if (owner == NULL || repo == NULL || branch == NULL)
@@ -1813,10 +1813,10 @@ handle_list_releases(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "page", "x", &page);
-        g_variant_lookup(params, "limit", "x", &limit);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        page = pod_params_get_int64(params, "page", 2, page);
+        limit = pod_params_get_int64(params, "limit", 3, limit);
     }
 
     if (owner == NULL || repo == NULL)
@@ -1883,10 +1883,10 @@ handle_add_label(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "issue_number", "x", &issue_number);
-        g_variant_lookup(params, "label_id", "x", &label_id);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        issue_number = pod_params_get_int64(params, "issue_number", 2, issue_number);
+        label_id = pod_params_get_int64(params, "label_id", 3, label_id);
     }
 
     if (owner == NULL || repo == NULL || issue_number <= 0 || label_id <= 0)
@@ -1947,10 +1947,10 @@ handle_remove_label(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "owner", "&s", &owner);
-        g_variant_lookup(params, "repo", "&s", &repo);
-        g_variant_lookup(params, "issue_number", "x", &issue_number);
-        g_variant_lookup(params, "label_id", "x", &label_id);
+        owner = pod_params_get_string_or(params, "owner", 0, owner);
+        repo = pod_params_get_string_or(params, "repo", 1, repo);
+        issue_number = pod_params_get_int64(params, "issue_number", 2, issue_number);
+        label_id = pod_params_get_int64(params, "label_id", 3, label_id);
     }
 
     if (owner == NULL || repo == NULL || issue_number <= 0 || label_id <= 0)
@@ -1997,9 +1997,9 @@ handle_api_call(PodGiteaModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "method", "&s", &method);
-        g_variant_lookup(params, "path", "&s", &path);
-        g_variant_lookup(params, "body", "&s", &body_json);
+        method = pod_params_get_string_or(params, "method", 0, method);
+        path = pod_params_get_string_or(params, "path", 1, path);
+        body_json = pod_params_get_string_or(params, "body", 2, body_json);
     }
 
     if (path == NULL)

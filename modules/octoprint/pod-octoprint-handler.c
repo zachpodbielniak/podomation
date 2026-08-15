@@ -161,8 +161,8 @@ pod_octoprint_module_handle_event(PodEventHandler  *handler,
 
         if (params != NULL)
         {
-            g_variant_lookup(params, "tool", "&s", &tool);
-            g_variant_lookup(params, "temp", "&s", &temp);
+            tool = pod_params_get_string_or(params, "tool", 0, tool);
+            temp = pod_params_get_string_or(params, "temp", 1, temp);
         }
 
         if (tool == NULL || temp == NULL)

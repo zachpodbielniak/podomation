@@ -248,8 +248,9 @@ extract_entity_id(GVariant *params, GVariant *event_data)
 {
     const gchar *entity_id = NULL;
 
-    if (params != NULL)
-        g_variant_lookup(params, "entity_id", "&s", &entity_id);
+    /* entity_id is the first declared parameter for every handler that
+     * calls this, so index 0 is correct for the positional shape too. */
+    entity_id = pod_params_get_string_or(params, "entity_id", 0, entity_id);
 
     if (entity_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "entity_id", "&s", &entity_id);
@@ -296,8 +297,8 @@ handle_call_service(PodHomeassistantModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "domain", "&s", &domain);
-        g_variant_lookup(params, "service", "&s", &service);
+        domain = pod_params_get_string_or(params, "domain", 0, domain);
+        service = pod_params_get_string_or(params, "service", 1, service);
     }
 
     if (domain == NULL || service == NULL)
@@ -417,7 +418,7 @@ handle_set_state(PodHomeassistantModule *self,
     }
 
     if (params != NULL)
-        g_variant_lookup(params, "state", "&s", &state);
+        state = pod_params_get_string_or(params, "state", 1, state);
     if (state == NULL)
     {
         g_warning("homeassistant: set_state requires 'state' param");
@@ -468,7 +469,7 @@ handle_fire_event(PodHomeassistantModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "event_type", "&s", &event_type);
+        event_type = pod_params_get_string_or(params, "event_type", 0, event_type);
     if (event_type == NULL)
     {
         g_warning("homeassistant: fire_event requires 'event_type' param");
@@ -597,9 +598,9 @@ handle_notify(PodHomeassistantModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "message", "&s", &message);
-        g_variant_lookup(params, "title", "&s", &title);
-        g_variant_lookup(params, "target", "&s", &target);
+        message = pod_params_get_string_or(params, "message", 0, message);
+        title = pod_params_get_string_or(params, "title", 1, title);
+        target = pod_params_get_string_or(params, "target", 2, target);
     }
 
     if (message == NULL)

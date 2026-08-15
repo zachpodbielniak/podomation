@@ -42,7 +42,7 @@ handle_read_secret(PodVaultModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "path", "&s", &path);
+        path = pod_params_get_string_or(params, "path", 0, path);
 
     if (path == NULL || path[0] == '\0')
     {
@@ -137,8 +137,8 @@ handle_write_secret(PodVaultModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "path", "&s", &path);
-        g_variant_lookup(params, "data", "&s", &data_json);
+        path = pod_params_get_string_or(params, "path", 0, path);
+        data_json = pod_params_get_string_or(params, "data", 1, data_json);
     }
 
     if (path == NULL || path[0] == '\0')
@@ -198,7 +198,7 @@ handle_delete_secret(PodVaultModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "path", "&s", &path);
+        path = pod_params_get_string_or(params, "path", 0, path);
 
     if (path == NULL || path[0] == '\0')
     {
@@ -242,7 +242,7 @@ handle_list_secrets(PodVaultModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "path", "&s", &path);
+        path = pod_params_get_string_or(params, "path", 0, path);
 
     if (path == NULL || path[0] == '\0')
     {
@@ -338,7 +338,7 @@ handle_rotate_secret(PodVaultModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "role", "&s", &role);
+        role = pod_params_get_string_or(params, "role", 0, role);
 
     if (role == NULL || role[0] == '\0')
     {

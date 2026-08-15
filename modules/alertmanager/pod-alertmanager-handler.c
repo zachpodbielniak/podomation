@@ -222,10 +222,10 @@ handle_create_silence(PodAlertmanagerModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "matchers", "&s", &matchers_str);
-        g_variant_lookup(params, "duration_hours", "x", &duration_hours);
-        g_variant_lookup(params, "comment", "&s", &comment);
-        g_variant_lookup(params, "created_by", "&s", &created_by);
+        matchers_str = pod_params_get_string_or(params, "matchers", 0, matchers_str);
+        duration_hours = pod_params_get_int64(params, "duration_hours", 1, duration_hours);
+        comment = pod_params_get_string_or(params, "comment", 2, comment);
+        created_by = pod_params_get_string_or(params, "created_by", 3, created_by);
     }
 
     if (matchers_str == NULL || matchers_str[0] == '\0')
@@ -367,7 +367,7 @@ handle_delete_silence(PodAlertmanagerModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "silence_id", "&s", &silence_id);
+        silence_id = pod_params_get_string_or(params, "silence_id", 0, silence_id);
 
     if (silence_id == NULL || silence_id[0] == '\0')
     {
@@ -449,7 +449,7 @@ handle_list_alerts(PodAlertmanagerModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "filter", "&s", &filter);
+        filter = pod_params_get_string_or(params, "filter", 0, filter);
 
     if (filter != NULL && filter[0] != '\0')
     {

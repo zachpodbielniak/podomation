@@ -194,12 +194,12 @@ handle_create_event(PodCaldavModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "summary",     "&s", &summary);
-        g_variant_lookup(params, "dtstart",     "&s", &dtstart);
-        g_variant_lookup(params, "dtend",       "&s", &dtend);
-        g_variant_lookup(params, "description", "&s", &description);
-        g_variant_lookup(params, "location",    "&s", &location);
-        g_variant_lookup(params, "uid",         "&s", &uid_param);
+        summary = pod_params_get_string_or(params, "summary", 0, summary);
+        dtstart = pod_params_get_string_or(params, "dtstart", 1, dtstart);
+        dtend = pod_params_get_string_or(params, "dtend", 2, dtend);
+        description = pod_params_get_string_or(params, "description", 3, description);
+        location = pod_params_get_string_or(params, "location", 4, location);
+        uid_param = pod_params_get_string_or(params, "uid", 5, uid_param);
     }
 
     if (summary == NULL || summary[0] == '\0')
@@ -292,7 +292,7 @@ handle_delete_event(PodCaldavModule *self,
     gboolean     ok;
 
     if (params != NULL)
-        g_variant_lookup(params, "uid", "&s", &uid);
+        uid = pod_params_get_string_or(params, "uid", 0, uid);
     if ((uid == NULL || uid[0] == '\0') && event_data != NULL)
         g_variant_lookup(event_data, "uid", "&s", &uid);
 
@@ -368,10 +368,10 @@ handle_update_event(PodCaldavModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "uid",         "&s", &uid);
-        g_variant_lookup(params, "summary",     "&s", &summary);
-        g_variant_lookup(params, "description", "&s", &description);
-        g_variant_lookup(params, "location",    "&s", &location);
+        uid = pod_params_get_string_or(params, "uid", 0, uid);
+        summary = pod_params_get_string_or(params, "summary", 1, summary);
+        description = pod_params_get_string_or(params, "description", 2, description);
+        location = pod_params_get_string_or(params, "location", 3, location);
     }
 
     if ((uid == NULL || uid[0] == '\0') && event_data != NULL)
@@ -684,7 +684,7 @@ handle_list_events(PodCaldavModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "days_ahead", "x", &days_ahead);
+        days_ahead = pod_params_get_int64(params, "days_ahead", 0, days_ahead);
 
     if (days_ahead <= 0)
         days_ahead = 7;

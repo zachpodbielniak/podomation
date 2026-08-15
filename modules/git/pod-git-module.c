@@ -959,7 +959,7 @@ handle_status(PodGitModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 0, repo_path_override);
 
     repo = (repo_path_override != NULL && repo_path_override[0] != '\0')
            ? repo_path_override : self->repo_path;
@@ -1007,8 +1007,8 @@ handle_log(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "count", "x", &count);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        count = pod_params_get_int64(params, "count", 0, count);
     }
 
     repo = (repo_path_override != NULL && repo_path_override[0] != '\0')
@@ -1060,8 +1060,8 @@ handle_diff(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "staged", "b", &staged);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        staged = pod_params_get_boolean(params, "staged", 0, staged);
     }
 
     repo = (repo_path_override != NULL && repo_path_override[0] != '\0')
@@ -1106,8 +1106,8 @@ handle_add(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "paths", "&s", &paths_param);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        paths_param = pod_params_get_string_or(params, "paths", 0, paths_param);
     }
 
     repo = (repo_path_override != NULL && repo_path_override[0] != '\0')
@@ -1163,9 +1163,9 @@ handle_commit(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "message", "&s", &message);
-        g_variant_lookup(params, "allow_empty", "b", &allow_empty);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 2, repo_path_override);
+        message = pod_params_get_string_or(params, "message", 0, message);
+        allow_empty = pod_params_get_boolean(params, "allow_empty", 1, allow_empty);
     }
 
     if (message == NULL || message[0] == '\0')
@@ -1228,8 +1228,8 @@ handle_checkout(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "branch", "&s", &branch);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        branch = pod_params_get_string_or(params, "branch", 0, branch);
     }
 
     if (branch == NULL || branch[0] == '\0')
@@ -1289,9 +1289,9 @@ handle_create_branch(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "branch", "&s", &branch);
-        g_variant_lookup(params, "from", "&s", &from);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 2, repo_path_override);
+        branch = pod_params_get_string_or(params, "branch", 0, branch);
+        from = pod_params_get_string_or(params, "from", 1, from);
     }
 
     if (branch == NULL || branch[0] == '\0')
@@ -1355,9 +1355,9 @@ handle_delete_branch(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "branch", "&s", &branch);
-        g_variant_lookup(params, "force", "b", &force);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 2, repo_path_override);
+        branch = pod_params_get_string_or(params, "branch", 0, branch);
+        force = pod_params_get_boolean(params, "force", 1, force);
     }
 
     if (branch == NULL || branch[0] == '\0')
@@ -1418,10 +1418,10 @@ handle_tag(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "name", "&s", &name);
-        g_variant_lookup(params, "commit", "&s", &commit);
-        g_variant_lookup(params, "message", "&s", &message);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 3, repo_path_override);
+        name = pod_params_get_string_or(params, "name", 0, name);
+        commit = pod_params_get_string_or(params, "commit", 1, commit);
+        message = pod_params_get_string_or(params, "message", 2, message);
     }
 
     if (name == NULL || name[0] == '\0')
@@ -1494,8 +1494,8 @@ handle_delete_tag(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "name", "&s", &name);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        name = pod_params_get_string_or(params, "name", 0, name);
     }
 
     if (name == NULL || name[0] == '\0')
@@ -1554,8 +1554,8 @@ handle_stash(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "message", "&s", &message);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        message = pod_params_get_string_or(params, "message", 0, message);
     }
 
     repo = (repo_path_override != NULL && repo_path_override[0] != '\0')
@@ -1609,7 +1609,7 @@ handle_stash_pop(PodGitModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 0, repo_path_override);
 
     repo = (repo_path_override != NULL && repo_path_override[0] != '\0')
            ? repo_path_override : self->repo_path;
@@ -1660,9 +1660,9 @@ handle_pull(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "remote", "&s", &remote);
-        g_variant_lookup(params, "branch", "&s", &branch);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 2, repo_path_override);
+        remote = pod_params_get_string_or(params, "remote", 0, remote);
+        branch = pod_params_get_string_or(params, "branch", 1, branch);
     }
 
     repo = (repo_path_override != NULL && repo_path_override[0] != '\0')
@@ -1723,10 +1723,10 @@ handle_push(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "remote", "&s", &remote);
-        g_variant_lookup(params, "branch", "&s", &branch);
-        g_variant_lookup(params, "force", "b", &force);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 3, repo_path_override);
+        remote = pod_params_get_string_or(params, "remote", 0, remote);
+        branch = pod_params_get_string_or(params, "branch", 1, branch);
+        force = pod_params_get_boolean(params, "force", 2, force);
     }
 
     repo = (repo_path_override != NULL && repo_path_override[0] != '\0')
@@ -1787,8 +1787,8 @@ handle_fetch(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "remote", "&s", &remote);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        remote = pod_params_get_string_or(params, "remote", 0, remote);
     }
 
     repo = (repo_path_override != NULL && repo_path_override[0] != '\0')
@@ -1846,9 +1846,9 @@ handle_merge(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "branch", "&s", &branch);
-        g_variant_lookup(params, "no_ff", "b", &no_ff);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 2, repo_path_override);
+        branch = pod_params_get_string_or(params, "branch", 0, branch);
+        no_ff = pod_params_get_boolean(params, "no_ff", 1, no_ff);
     }
 
     if (branch == NULL || branch[0] == '\0')
@@ -1911,8 +1911,8 @@ handle_rebase(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "onto", "&s", &onto);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        onto = pod_params_get_string_or(params, "onto", 0, onto);
     }
 
     if (onto == NULL || onto[0] == '\0')
@@ -1972,9 +1972,9 @@ handle_reset(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "ref", "&s", &ref);
-        g_variant_lookup(params, "mode", "&s", &mode);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 2, repo_path_override);
+        ref = pod_params_get_string_or(params, "ref", 0, ref);
+        mode = pod_params_get_string_or(params, "mode", 1, mode);
     }
 
     if (ref == NULL || ref[0] == '\0')
@@ -2035,8 +2035,8 @@ handle_cherry_pick(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "hash", "&s", &hash);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        hash = pod_params_get_string_or(params, "hash", 0, hash);
     }
 
     if (hash == NULL || hash[0] == '\0')
@@ -2095,8 +2095,8 @@ handle_revert(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "hash", "&s", &hash);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        hash = pod_params_get_string_or(params, "hash", 0, hash);
     }
 
     if (hash == NULL || hash[0] == '\0')
@@ -2154,8 +2154,8 @@ handle_run(PodGitModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "repo_path", "&s", &repo_path_override);
-        g_variant_lookup(params, "args", "&s", &args_param);
+        repo_path_override = pod_params_get_string_or(params, "repo_path", 1, repo_path_override);
+        args_param = pod_params_get_string_or(params, "args", 0, args_param);
     }
 
     if (args_param == NULL || args_param[0] == '\0')

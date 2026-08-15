@@ -53,10 +53,10 @@ handle_post_status(PodMastodonModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "status",         "&s", &status_text);
-        g_variant_lookup(params, "visibility",     "&s", &visibility);
-        g_variant_lookup(params, "in_reply_to_id", "&s", &in_reply_to);
-        g_variant_lookup(params, "spoiler_text",   "&s", &spoiler_text);
+        status_text = pod_params_get_string_or(params, "status", 0, status_text);
+        visibility = pod_params_get_string_or(params, "visibility", 1, visibility);
+        in_reply_to = pod_params_get_string_or(params, "in_reply_to_id", 2, in_reply_to);
+        spoiler_text = pod_params_get_string_or(params, "spoiler_text", 3, spoiler_text);
     }
 
     if (status_text == NULL)
@@ -165,7 +165,7 @@ handle_reblog(PodMastodonModule *self,
     gboolean     ok;
 
     if (params != NULL)
-        g_variant_lookup(params, "status_id", "&s", &status_id);
+        status_id = pod_params_get_string_or(params, "status_id", 0, status_id);
     if (status_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "status_id", "&s", &status_id);
 
@@ -206,7 +206,7 @@ handle_favourite(PodMastodonModule *self,
     gboolean     ok;
 
     if (params != NULL)
-        g_variant_lookup(params, "status_id", "&s", &status_id);
+        status_id = pod_params_get_string_or(params, "status_id", 0, status_id);
     if (status_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "status_id", "&s", &status_id);
 
@@ -247,7 +247,7 @@ handle_unreblog(PodMastodonModule *self,
     gboolean     ok;
 
     if (params != NULL)
-        g_variant_lookup(params, "status_id", "&s", &status_id);
+        status_id = pod_params_get_string_or(params, "status_id", 0, status_id);
     if (status_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "status_id", "&s", &status_id);
 
@@ -288,7 +288,7 @@ handle_unfavourite(PodMastodonModule *self,
     gboolean     ok;
 
     if (params != NULL)
-        g_variant_lookup(params, "status_id", "&s", &status_id);
+        status_id = pod_params_get_string_or(params, "status_id", 0, status_id);
     if (status_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "status_id", "&s", &status_id);
 
@@ -329,7 +329,7 @@ handle_delete_status(PodMastodonModule *self,
     gboolean     ok;
 
     if (params != NULL)
-        g_variant_lookup(params, "status_id", "&s", &status_id);
+        status_id = pod_params_get_string_or(params, "status_id", 0, status_id);
     if (status_id == NULL && event_data != NULL)
         g_variant_lookup(event_data, "status_id", "&s", &status_id);
 
@@ -372,7 +372,7 @@ handle_follow(PodMastodonModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "account_id", "&s", &account_id);
+        account_id = pod_params_get_string_or(params, "account_id", 0, account_id);
 
     if (account_id == NULL)
     {
@@ -413,7 +413,7 @@ handle_unfollow(PodMastodonModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "account_id", "&s", &account_id);
+        account_id = pod_params_get_string_or(params, "account_id", 0, account_id);
 
     if (account_id == NULL)
     {
@@ -455,7 +455,7 @@ handle_get_timeline(PodMastodonModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "limit", "x", &limit);
+        limit = pod_params_get_int64(params, "limit", 0, limit);
 
     path = g_strdup_printf("api/v1/timelines/home?limit=%ld", (long)limit);
     ok = mastodon_rest_call(self, "GET", path, NULL, &response_text, &error);
@@ -502,8 +502,8 @@ handle_get_notifications(PodMastodonModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "limit", "x", &limit);
-        g_variant_lookup(params, "types", "&s", &types);
+        limit = pod_params_get_int64(params, "limit", 0, limit);
+        types = pod_params_get_string_or(params, "types", 1, types);
     }
 
     if (types != NULL)

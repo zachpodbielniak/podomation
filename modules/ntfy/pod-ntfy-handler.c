@@ -52,13 +52,13 @@ handle_publish(PodNtfyModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "topic",    "&s", &topic);
-        g_variant_lookup(params, "message",  "&s", &message);
-        g_variant_lookup(params, "title",    "&s", &title);
-        g_variant_lookup(params, "tags",     "&s", &tags);
-        g_variant_lookup(params, "click",    "&s", &click);
-        g_variant_lookup(params, "delay",    "&s", &delay);
-        g_variant_lookup(params, "priority", "x",  &priority);
+        topic = pod_params_get_string_or(params, "topic", 0, topic);
+        message = pod_params_get_string_or(params, "message", 1, message);
+        title = pod_params_get_string_or(params, "title", 2, title);
+        tags = pod_params_get_string_or(params, "tags", 3, tags);
+        click = pod_params_get_string_or(params, "click", 4, click);
+        delay = pod_params_get_string_or(params, "delay", 5, delay);
+        priority = pod_params_get_int64(params, "priority", 6, priority);
     }
 
     /* Fall back to event_data for message if params don't have one */
@@ -186,7 +186,7 @@ handle_subscribe(PodNtfyModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "topic", "&s", &topic);
+        topic = pod_params_get_string_or(params, "topic", 0, topic);
 
     if (topic == NULL || topic[0] == '\0')
     {
@@ -224,7 +224,7 @@ handle_unsubscribe(PodNtfyModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "topic", "&s", &topic);
+        topic = pod_params_get_string_or(params, "topic", 0, topic);
 
     if (topic == NULL || topic[0] == '\0')
     {

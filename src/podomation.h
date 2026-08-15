@@ -57,6 +57,7 @@
 #include "core/pod-tracer.h"
 #include "core/pod-subprocess.h"
 #include "core/pod-remote.h"
+#include "core/pod-params.h"
 
 /* secrets/ */
 #include "secrets/pod-secret-provider.h"

@@ -87,7 +87,7 @@ handle_write(PodSerialModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "data", "&s", &data);
+        data = pod_params_get_string_or(params, "data", 0, data);
 
     if (data == NULL)
     {
@@ -134,7 +134,7 @@ handle_write_line(PodSerialModule *self,
     (void)event_data;
 
     if (params != NULL)
-        g_variant_lookup(params, "data", "&s", &data);
+        data = pod_params_get_string_or(params, "data", 0, data);
 
     if (data == NULL)
     {

@@ -901,7 +901,7 @@ handle_add_feed(PodRssModule *self,
     gboolean     already;
 
     if (params != NULL)
-        g_variant_lookup(params, "url", "&s", &url);
+        url = pod_params_get_string_or(params, "url", 0, url);
 
     if (url == NULL || url[0] == '\0')
     {
@@ -952,7 +952,7 @@ handle_remove_feed(PodRssModule *self,
     gboolean     found;
 
     if (params != NULL)
-        g_variant_lookup(params, "url", "&s", &url);
+        url = pod_params_get_string_or(params, "url", 0, url);
 
     if (url == NULL || url[0] == '\0')
     {

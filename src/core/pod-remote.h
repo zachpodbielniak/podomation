@@ -99,26 +99,6 @@ gchar **pod_remote_argv(const gchar        *host,
                         const gchar *const *argv);
 
 /**
- * pod_params_get_string:
- * @params: (nullable): the handler parameter variant
- * @name: parameter name, as declared in get_handler_params()
- * @index: that parameter's positional index in the same declaration
- *
- * Reads a string parameter from whichever shape the engine delivered.
- *
- * The engine builds handler arguments as a GVariant tuple, so a module
- * that looks parameters up by name alone finds nothing for a positional
- * binding -- `pool->start_scrub("tank")` silently does nothing while
- * `pool->start_scrub(pool: "tank")` works. Reading through this helper
- * accepts a dict, a tuple, or a lone unwrapped string.
- *
- * Returns: (nullable) (transfer none): the value, borrowed from @params
- */
-const gchar *pod_params_get_string(GVariant    *params,
-                                   const gchar *name,
-                                   guint        index);
-
-/**
  * pod_remote_describe:
  * @host: (nullable): target host, or %NULL/empty for local
  *

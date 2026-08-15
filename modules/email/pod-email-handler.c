@@ -219,10 +219,10 @@ handle_send(PodEmailModule *self,
 
     if (params != NULL)
     {
-        g_variant_lookup(params, "to",      "&s", &to);
-        g_variant_lookup(params, "from",    "&s", &from);
-        g_variant_lookup(params, "subject", "&s", &subject);
-        g_variant_lookup(params, "body",    "&s", &body);
+        to = pod_params_get_string_or(params, "to", 0, to);
+        from = pod_params_get_string_or(params, "from", 1, from);
+        subject = pod_params_get_string_or(params, "subject", 2, subject);
+        body = pod_params_get_string_or(params, "body", 3, body);
     }
 
     if (to == NULL)

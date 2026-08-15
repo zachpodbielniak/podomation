@@ -228,6 +228,100 @@ test_params_null(void)
     g_assert_null(pod_params_get_string(NULL, "pool", 0));
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Shape-tolerant parameter access                                     */
+/*                                                                     */
+/* Modules read parameters by name; the engine delivers them as a      */
+/* positional tuple. These cover both shapes plus the string fallback  */
+/* that preserves an existing value on a miss, matching what           */
+/* g_variant_lookup() did.                                             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_params_string_or_keeps_existing(void)
+{
+    GVariant *params;
+
+    params = g_variant_ref_sink(g_variant_new("(s)", "given"));
+
+    g_assert_cmpstr(pod_params_get_string_or(params, "a", 0, "fallback"),
+                    ==, "given");
+    /* Absent: the caller's current value survives, as before. */
+    g_assert_cmpstr(pod_params_get_string_or(params, "b", 5, "fallback"),
+                    ==, "fallback");
+    g_assert_null(pod_params_get_string_or(NULL, "b", 0, NULL));
+
+    g_variant_unref(params);
+}
+
+static void
+test_params_int64_shapes(void)
+{
+    GVariantBuilder b;
+    GVariant       *tuple;
+    GVariant       *dict;
+
+    /* Positional arguments arrive as strings. */
+    tuple = g_variant_ref_sink(g_variant_new("(ss)", "d", "3"));
+    g_assert_cmpint(pod_params_get_int64(tuple, "replicas", 1, 1), ==, 3);
+    g_assert_cmpint(pod_params_get_int64(tuple, "missing", 9, 7), ==, 7);
+    g_variant_unref(tuple);
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "replicas", g_variant_new_int64(5));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+    g_assert_cmpint(pod_params_get_int64(dict, "replicas", 1, 1), ==, 5);
+    g_variant_unref(dict);
+
+    /* A numeric kwarg supplied as a string still parses. */
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "replicas", g_variant_new_string("9"));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+    g_assert_cmpint(pod_params_get_int64(dict, "replicas", 1, 1), ==, 9);
+    g_variant_unref(dict);
+}
+
+static void
+test_params_boolean_shapes(void)
+{
+    GVariantBuilder b;
+    GVariant       *tuple;
+    GVariant       *dict;
+
+    tuple = g_variant_ref_sink(g_variant_new("(ss)", "x", "true"));
+    g_assert_true(pod_params_get_boolean(tuple, "force", 1, FALSE));
+    g_variant_unref(tuple);
+
+    tuple = g_variant_ref_sink(g_variant_new("(ss)", "x", "no"));
+    g_assert_false(pod_params_get_boolean(tuple, "force", 1, TRUE));
+    g_variant_unref(tuple);
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "force", g_variant_new_boolean(TRUE));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+    g_assert_true(pod_params_get_boolean(dict, "force", 1, FALSE));
+    g_variant_unref(dict);
+
+    /* Absent leaves the caller's default alone. */
+    g_assert_true(pod_params_get_boolean(NULL, "force", 0, TRUE));
+}
+
+static void
+test_params_has(void)
+{
+    GVariant *tuple;
+
+    tuple = g_variant_ref_sink(g_variant_new("(ss)", "a", "b"));
+
+    g_assert_true(pod_params_has(tuple, "first", 0));
+    g_assert_true(pod_params_has(tuple, "second", 1));
+    g_assert_false(pod_params_has(tuple, "third", 2));
+    g_assert_false(pod_params_has(NULL, "first", 0));
+
+    g_variant_unref(tuple);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -252,6 +346,11 @@ main(int argc, char *argv[])
     g_test_add_func("/remote/params-from-dict", test_params_from_dict);
     g_test_add_func("/remote/params-bare-string", test_params_bare_string);
     g_test_add_func("/remote/params-null", test_params_null);
+
+    g_test_add_func("/remote/params-string-or", test_params_string_or_keeps_existing);
+    g_test_add_func("/remote/params-int64-shapes", test_params_int64_shapes);
+    g_test_add_func("/remote/params-boolean-shapes", test_params_boolean_shapes);
+    g_test_add_func("/remote/params-has", test_params_has);
 
     return g_test_run();
 }
