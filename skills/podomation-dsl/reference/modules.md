@@ -41,7 +41,8 @@ Error: Binding in pod 't' references unknown handler module 'timer'
 
 ## Inventory as of podomation 1.0.0
 
-82 modules. Re-run `list-modules` rather than trusting this list.
+110 modules: 17 `event-source`, 21 `event-handler`, 72 `dual`. Re-run `list-modules` rather
+than trusting this list.
 
 ### event-source (17)
 
@@ -55,7 +56,7 @@ Error: Binding in pod 't' references unknown handler module 'timer'
 `network` `otel` `print` `rate_limiter` `regex` `shell` `state_store` `system` `text`
 `transform` `varfile` `webhook`
 
-### dual — source and handler (44)
+### dual — source and handler (72)
 
 `aggregate` `ai_chat` `ai_claude_code` `ai_opencode` `alertmanager` `audio` `bacon`
 `bash` `bluetooth` `caldav` `camera` `clipboard` `cmacs` `container` `context` `crispy`

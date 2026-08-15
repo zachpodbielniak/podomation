@@ -41,53 +41,89 @@ tests/        - Unit tests (GLib test framework)
 deps/         - Bundled libraries (yaml-glib, crispy, mcp-glib, ai-glib)
 ```
 
-## DSL Syntax — Complete Reference
+## DSL Syntax — Quick Reference
 
-**RULE #1: Always verify examples against `data/examples/*.yaml`. Never write DSL from memory alone.**
+**RULE #1: The parser is the only authority. Verify every DSL you write:**
 
-**RULE #2: Any change to the DSL must be mirrored into `skills/podomation-dsl/`.** That skill is
-the grounded reference shipped to AI coding tools; if it drifts from the parser it teaches people
-and agents to write broken DSL. See [Agent Skill — Keep In Sync](#agent-skill--keep-in-sync).
+```bash
+./build/release/podomation validate FILE.pod -M ./build/release/modules
+```
+
+**RULE #2: `skills/podomation-dsl/` is the full reference.** It is grounded in the lexer and
+parser, and `make verify-skill` machine-checks every snippet in it against the real parser.
+Read it before writing anything non-trivial:
+
+| File | Covers |
+|------|--------|
+| `skills/podomation-dsl/SKILL.md` | workflow, core grammar, top traps |
+| `reference/grammar.md` | complete grammar, every block form, modifier order |
+| `reference/interpolation.md` | `{}`, `${}`, `$()`, filters, `??`, ternary, math |
+| `reference/pitfalls.md` | failure modes with verbatim validator errors |
+| `reference/modules.md` | module inventory and discovery |
+| `reference/recipes.md` | verified working patterns |
+
+**RULE #3: Any change to the DSL must be mirrored into that skill, in the same commit.**
+See [Agent Skill — Keep In Sync](#agent-skill--keep-in-sync).
+
+**RULE #4: `data/examples/` is NOT a trustworthy reference.** As of 1.0.0, 25 of the ~90 files
+there fail to validate. Validate an example before copying from it. Known-good starting points:
+`hello.pod`, `sequential-elif.pod`, `new-constructs.pod`, `heartbeat.yaml`, `http-api.yaml`.
+
+### What `validate` does and does not catch
+
+It checks **syntax**, **module existence**, and **`->config()` property names**. It does **not**
+check handler function names, event names, argument counts, or result properties — those fail
+only at runtime. `print->no_such_function()` and `t->on_typo` both validate clean. Confirm names
+with `podomation help-module <name>`, and check wiring with `podomation simulate FILE.pod`.
 
 ### Core Constructs
 
-```
-/* Pod declaration */
-pod name = module_name->new(arg1, arg2);
+Comments are `#` only. `/* */` and `//` are lexer errors.
 
-/* Binding */
+```
+# Pod declaration
+pod name = module_name->new(arg1, arg2);
+pod name = module_name->new(kwarg: value);      # kwargs form
+
+# Binding
 name->event_name => handler->function(args);
 
-/* Result capture */
+# Result capture
 res result := name->event => handler->function(args);
 
-/* Persistent result (survives across events) */
-res persist result := name->event => handler->function(args);
+# Persistent result (survives across events) — 'persist' follows ':='
+res result := persist name->event => handler->function(args);
 
-/* Pipe chain */
+# Pipe chain
 name->event => handler1->func(args) | handler2->func("{pipe->field}");
 
-/* Where clause guard */
+# Where clause guard (&& || ! and parentheses are supported)
 name->event where result->field == "value" => handler->func(args);
 
-/* Conditional */
+# Conditional — if/elif/else takes NO trailing semicolon
 if result->field == "value" {
+    name->event => handler->func(args);
+} elif result->field == "other" {
     name->event => handler->func(args);
 } else {
     name->event => handler->func(args);
 }
 
-/* Retry with circuit breaker */
-name->event => retry(3, backoff: "exponential") {
-    res r := handler->func(args) circuit_breaker(threshold: 5, reset: "1m");
+# Retry — a STANDALONE statement; it can never follow '=>'
+retry(3, backoff: "exponential") {
+    res r := name->event => handler->func(args)
+             circuit_breaker(threshold: 5, reset: "1m");
 } on_failure => log->write_error("failed: {error}");
 
-/* Parallel block */
+# Parallel block — inline form inherits the outer pod and event
 name->event => parallel {
     res a := handler1->func(args);
     res b := handler2->func(args);
 };
 ```
+
+Every statement ends in `;` except `if/elif/else`. Other blocks — `parallel`, `sync`, bare
+sequential `{ }`, `retry`, `foreach`, `switch`, `try/on_error` — end with `};` or `;`.
 
 ### Operators
 
@@ -105,27 +141,37 @@ name->event => parallel {
 
 ### Interpolation
 
+All interpolation happens **inside double-quoted strings**.
+
 ```
-"{result->field}"                     /* property access on a result */
-"{result->field[key]}"                /* nested dict key lookup */
-"{pipe->field}"                       /* current pipe stage value */
-"{pipe[N]->field}"                    /* Nth pipe stage (0-based) */
-"{pipe[-1]->field}"                   /* last pipe stage */
-"${ENV_VAR}"                          /* environment variable */
-"$(command)"                          /* shell substitution — stdout, newlines stripped */
-"{field|regex(\"pat\",\"rep\")}"      /* inline regex substitution */
-"{field|regex(\"pat\")}"              /* inline regex extraction (first match) */
+"{result->field}"                     # property access on a result
+"{result->field[key]}"                # nested dict key lookup
+"{pipe->field}"                       # current pipe stage value
+"{pipe[N]->field}"                    # Nth pipe stage (0-based)
+"{pipe[-1]->field}"                   # last pipe stage
+"${ENV_VAR}"                          # environment variable
+"$(command)"                          # shell substitution — stdout, newlines stripped
+"{field|regex(\"pat\",\"rep\")}"      # inline regex substitution
+"{field|regex(\"pat\")}"              # inline regex extraction (first match)
+"{a ?? \"fallback\"}"                 # null coalescing (spaces around ?? required)
+"{a ? \"yes\" : \"no\"}"              # ternary
 ```
+
+Filters are exactly these eight: `upper` `lower` `trim` `length` `default` `replace`
+`substring` `regex`. See `skills/podomation-dsl/reference/interpolation.md`.
 
 ### Shell Substitution `$(command)`
 
 Runs a shell command and inlines its stdout (trailing newlines stripped, matching bash).
 
+**`$(...)` only works inside a string literal.** `$` is not a token on its own, so a bare
+`var x = $("cmd");` is a lexer error: `unexpected character '$' (0x24)`.
+
 Inner `{var}` and `${ENV}` are expanded before the shell sees the command:
 
 ```
-var region  = $("aws configure get region");
-var db_host = $("consul kv get db/primary");
+var region  = "$(aws configure get region)";
+var db_host = "$(consul kv get db/primary)";
 
 timer->on_tick => log->write_info("kernel=$(uname -r) host=$(hostname -s)");
 timer->on_tick => log->write_info("svc=$(systemctl is-active {service_name})");
@@ -152,12 +198,12 @@ Uses GLib GRegex (PCRE). Supports inline flags: `(?i)` case-insensitive, `(?m)` 
 After a `=~` match, capture groups populate `rematch->` scope:
 
 ```
-{rematch->0}          /* full match */
-{rematch->1}          /* first capture group */
-{rematch->name}       /* named group via (?P<name>...) */
-{rematch->count}      /* number of groups */
-{rematch->matched}    /* "true" or "false" */
-{rematch[-1]->value}  /* last group (negative indexing) */
+{rematch->0}          # full match
+{rematch->1}          # first capture group
+{rematch->name}       # named group via (?P<name>...)
+{rematch->count}      # number of groups
+{rematch->matched}    # "true" or "false"
+{rematch[-1]->value}  # last group (negative indexing)
 ```
 
 The scope is cleared before every new condition evaluation — no stale leaks.
@@ -172,46 +218,56 @@ syslog->on_entry
 ### Event Name Patterns
 
 ```
-name->on_*               /* glob: matches on_tick, on_message, ... */
-name->on_t?ck            /* glob: single wildcard char */
-name->/on_(get|post)/    /* regex: enclosed in /.../ delimiters */
+name->on_*               # glob: matches on_tick, on_message, ...
+name->on_t?ck            # glob: single wildcard char
+name->/on_(get|post)/    # regex: enclosed in /.../ delimiters
 ```
+
+Keywords cannot be used as bare event names — `on_error`, `on_failure`, `default`, `case`,
+`in`, `where`, `wait`, `try`, `sync`, `parallel` and the rest of the keyword list all fail with
+`expected identifier, got '<keyword>'`. Reach them with a pattern: `name->/on_error/` or
+`name->on_err*`.
 
 ### Module Names (must match get_name() exactly)
 
-All modules live under `modules/` — no more `sources/`, `handlers/`, or `combined/`
-subdirectories. All modules are treated equally regardless of their role.
+All modules live under `modules/` — no `sources/`, `handlers/`, or `combined/` subdirectories.
+All modules are treated equally regardless of role.
 
-**Sources (event-only):** `timer`, `cron`, `inotify`, `dbus`, `journal`,
-`public_ip`, `exec_pipe`, `cert_monitor`, `dns_monitor`, `healthcheck`, `engine`,
-`astronomical`, `rss`, `notifications`, `auth`
+**Do not write a module name from memory — the set changes.** Discover it:
 
-**Handlers (action-only):** `log`, `print`, `network`, `webhook`, `metrics`, `state_store`,
-`rate_limiter`, `system`, `transform`, `regex`, `shell`, `firewall`, `acme`, `ai_classify`, `ai_digest`, `ai_vision`
+```bash
+podomation list-modules            # NAME / ROLE / DESCRIPTION for every module
+podomation help-module <name>      # constructor, events, handlers, config properties
+```
 
-**Combined (source+handler):** `http`, `chat`, `socket`, `container`,
-`process`, `aggregate`, `dlq`, `event_store`, `gotify`, `homeassistant`, `gpio`,
-`db_postgres`, `db_sqlite`, `mq_fifo`, `mq_mqtt`, `mq_mqueue`, `ai_chat`, `ai_claude_code`,
-`ai_opencode`, `email`, `slack`, `discord`, `github`, `gitlab`, `gitea`, `alertmanager`,
-`caldav`, `kubernetes`, `mastodon`, `ntfy`, `redis`, `sentry`, `serial`, `ssh`, `vault`, `git`, `power`, `wifi`, `ethernet`, `idle`, `bluetooth`, `mpris`, `display`, `audio`, `clipboard`, `camera`, `geo`, `weather`, `market`, `systemd`, `sysmon`, `registry`, `disk`, `octoprint`, `telegram`, `context`, `cmacs`
+The `NAME` column is authoritative. Note that some `help-module` EXAMPLES blocks are stale —
+`help-module timer` shows `timer_event->new(...)`, which does not exist. Trust `NAME` and the
+validator over example text.
+
+A `pod` declaration needs an `event-source` or `dual` module; the right side of `=>` needs an
+`event-handler` or `dual` module. Both are checked at validate time.
+
+As of 1.0.0 there are **110** modules — 17 `event-source`, 21 `event-handler`, 72 `dual`. The
+current inventory is listed in `skills/podomation-dsl/reference/modules.md`; regenerate it from
+`list-modules` rather than editing either list by hand.
 
 ### Regex Handler Module
 
 ```
 res m := source->event => regex->match("pattern");
-/* returns: matched, match, groups[], count */
+# returns: matched, match, groups[], count
 
 res r := source->event => regex->replace("pattern", "replacement");
-/* returns: value, count */
+# returns: value, count
 
 res s := source->event => regex->split("delimiter_pattern");
-/* returns: parts[], count */
+# returns: parts[], count
 
 res f := source->event => regex->find_all("pattern");
-/* returns: matches[], count */
+# returns: matches[], count
 
 res n := source->event => regex->extract_named("(?P<key>...)...");
-/* returns: matched, plus one field per named group */
+# returns: matched, plus one field per named group
 ```
 
 ### Log Module parse Handler
@@ -227,18 +283,33 @@ if parsed->matched == "true" {
 
 - **All identifiers are lowercase snake_case.** Never PascalCase, never dot notation.
 - **`->` for member access, `=>` for binding.** They are not interchangeable.
-- **`=` is pod declaration only** — not used for comparison.
-- **Always read `data/examples/*.yaml`** before writing DSL. The files are tested and correct.
+- **`=` is pod/var declaration only** — not used for comparison or binding.
+- **`#` is the only comment syntax.** `/* */` and `//` are lexer errors.
+- **Strings use double quotes only.** `'single'` is a lexer error.
+- **Run `podomation validate`** on everything before calling it done.
 
 ### Common Mistakes to Avoid
 
-| Wrong | Correct |
-|-------|---------|
-| `Timer.new(1000)` | `timer->new(1000)` |
-| `pod "name":` | `pod name = module->new(...);` |
-| `Log.WriteInfo(...)` | `log->write_info(...)` |
-| `name->event -> handler->func()` | `name->event => handler->func()` |
-| `result.field` | `result->field` |
+Each of these was verified against `podomation validate` 1.0.0. Full list with the exact error
+text: `skills/podomation-dsl/reference/pitfalls.md`.
+
+| Wrong | Correct | Why |
+|-------|---------|-----|
+| `/* comment */` or `// comment` | `# comment` | `#` is the only comment form |
+| `res persist r := ...` | `res r := persist ...` | `persist` follows `:=` |
+| `evt => retry(3) { ... }` | `retry(3) { ... }` as its own statement | `retry` is not a handler |
+| `t->on_error => ...` | `t->/on_error/ => ...` | `on_error` is a reserved keyword |
+| `var x = $("cmd");` | `var x = "$(cmd)";` | `$(...)` only works inside a string |
+| `t->on_tick = handler->f()` | `t->on_tick => handler->f()` | `=` never binds |
+| `pod a = aggregate;` | `pod a = aggregate->new();` | constructor is required |
+| `Timer.new(1000)` | `timer->new(1000)` | no dot notation, no PascalCase |
+| `Log.WriteInfo(...)` | `log->write_info(...)` | same |
+| `name->event -> handler->f()` | `name->event => handler->f()` | `->` is not `=>` |
+| `result.field` | `result->field` | member access is `->` |
+| `handler->f({"k": "v"})` | kwargs, or pass a JSON string | no object literals as arguments |
+| `'single quotes'` | `"double quotes"` | only `"` opens a string |
+| `if ... { };` | `if ... { }` | `if/elif/else` takes no `;` |
+| a bare `log->write_info("x");` | bind it to an event | unbound direct calls are rejected |
 
 ## Agent Skill — Keep In Sync
 
@@ -343,14 +414,33 @@ When adding a new virtual method, consume one padding slot and update this table
 |---------|---------|
 | `run` | Start the engine (default) |
 | `validate` | Check config + DSL without starting |
+| `simulate` | Dry-run: print the resolved binding topology, verbose trace |
 | `list-modules` | Show all loaded modules with role and description |
 | `help-module <name>` | Print detailed help for a specific module |
 | `admin <cmd>` | Send JSON-RPC to running engine |
 | `replay` | Replay events from event store |
 
+A `.pod` file can be passed directly (`podomation file.pod`) to run standalone with all
+modules enabled and no YAML config.
+
 ## Writing DSL Examples
 
-**CRITICAL: Always verify DSL syntax against `data/examples/*.yaml` files before writing or describing any DSL.** The example files are tested and correct. The DSL Syntax section above is the authoritative reference — do not invent syntax not listed there.
+**CRITICAL: run the parser. Do not write DSL from memory, and do not trust prose — including
+this file.**
+
+```bash
+./build/release/podomation validate FILE.pod -M ./build/release/modules
+```
+
+Order of authority when sources disagree:
+
+1. `podomation validate` — the parser itself
+2. `skills/podomation-dsl/` — machine-checked against the parser by `make verify-skill`
+3. This file — a quick reference, hand-maintained, can drift
+4. `data/examples/` — **not** authoritative; 25 of ~90 files there do not validate
+
+Remember that `validate` does not check handler function names, event names, or argument
+counts. Confirm those with `podomation help-module <name>` and `podomation simulate`.
 
 ## Git Commits
 
