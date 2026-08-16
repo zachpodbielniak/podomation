@@ -37,6 +37,7 @@ clean:
 	$(MAKE) -C $(CRISPY_DIR) clean-all DEBUG=0 2>/dev/null || true
 	$(MAKE) -C $(BACON_DIR) clean-all DEBUG=0 2>/dev/null || true
 	$(MAKE) -C $(MCP_GLIB_DIR) clean DEBUG=0 2>/dev/null || true
+	$(MAKE) -C $(AI_GLIB_DIR) clean-all DEBUG=0 2>/dev/null || true
 
 # Clean everything including deps
 .PHONY: clean-all
@@ -47,10 +48,18 @@ clean-all:
 	$(MAKE) -C $(CRISPY_DIR) clean-all DEBUG=0 2>/dev/null || true
 	$(MAKE) -C $(BACON_DIR) clean-all DEBUG=0 2>/dev/null || true
 	$(MAKE) -C $(MCP_GLIB_DIR) clean DEBUG=0 2>/dev/null || true
+	$(MAKE) -C $(AI_GLIB_DIR) clean-all DEBUG=0 2>/dev/null || true
 
-# Distclean rule
+# Remove every dependency build directory outright, rather than asking each
+# dependency to clean itself. A dep's own clean target only knows the layout it
+# currently uses, so artifacts left by a previous layout survive it and go on
+# satisfying stale rules — which hides a broken path until someone builds from
+# a fresh clone. This is the target to reach for when a build "works here" and
+# nowhere else.
 .PHONY: distclean
 distclean: clean-all
+	@echo "Removing dependency build directories..."
+	rm -rf $(DEP_BUILD_DIRS)
 
 # Help
 .PHONY: help
@@ -76,9 +85,10 @@ help:
 	@echo "  verify-skill    - Validate every DSL snippet in the skill"
 	@echo "  check-examples  - Validate every file in data/examples/"
 	@echo ""
-	@echo "  clean        - Remove current build type ($(BUILD_TYPE)) and dep builds"
-	@echo "  clean-all    - Remove all build artifacts and dep builds"
-	@echo "  distclean    - Same as clean-all"
+	@echo "  clean        - Remove current build type ($(BUILD_TYPE)); each dep cleans itself"
+	@echo "  clean-all    - Remove all build artifacts; each dep cleans itself"
+	@echo "  distclean    - clean-all, then delete deps/*/build outright (use when"
+	@echo "                 a dep's layout changed and stale artifacts linger)"
 	@echo "  help         - Show this help"
 	@echo "  vars         - Print key build variables"
 	@echo ""

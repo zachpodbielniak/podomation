@@ -56,6 +56,26 @@ AI_GLIB_OUTDIR = $(AI_GLIB_DIR)/build/release
 AI_GLIB_STATIC = $(AI_GLIB_OUTDIR)/libai-glib-1.0.a
 AI_GLIB_CFLAGS = -I$(AI_GLIB_DIR)/src -I$(AI_GLIB_OUTDIR)
 
+# Every build directory under deps/, including the copies nested inside the
+# deps themselves. `distclean` removes these outright instead of asking each
+# dependency to clean itself.
+#
+# That distinction matters: a dependency's own clean target only knows the
+# layout it currently uses, so when one is refactored — as yaml-glib was, from
+# a flat build/ to build/release/ — the artifacts from the old layout survive
+# every clean and keep satisfying stale rules. That is exactly how a broken
+# build path went unnoticed here while working fine locally.
+#
+# Listed explicitly rather than globbed so this can never wander outside deps/.
+DEP_BUILD_DIRS = $(YAML_GLIB_DIR)/build \
+                 $(CRISPY_DIR)/build \
+                 $(BACON_DIR)/build \
+                 $(MCP_GLIB_DIR)/build \
+                 $(AI_GLIB_DIR)/build \
+                 $(AI_GLIB_DIR)/deps/yaml-glib/build \
+                 $(BACON_DIR)/deps/crispy/build \
+                 $(BACON_DIR)/deps/yaml-glib/build
+
 # Build directories
 BUILDDIR := build
 OBJDIR_DEBUG := $(BUILDDIR)/debug/obj
