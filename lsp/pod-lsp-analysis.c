@@ -240,6 +240,148 @@ add_pod_name_completions(JsonArray *arr, PodDslProgram *prog)
 }
 
 /*
+ * Emit one pod-name completion, if that pod's module can handle events.
+ *
+ * Only pods whose module implements PodEventHandler qualify: binding to a
+ * source-only pod such as a timer is never valid, so offering it would be
+ * noise. Declared but unknown module names are skipped rather than guessed at.
+ */
+static void
+add_handler_pod_item(JsonArray        *arr,
+                     PodModuleManager *mgr,
+                     const gchar      *pod_name,
+                     const gchar      *module_name)
+{
+    PodModule  *mod;
+    JsonObject *item;
+    JsonNode   *node;
+    gchar      *detail;
+
+    if (pod_name == NULL || module_name == NULL)
+        return;
+
+    mod = pod_module_manager_get_module(mgr, module_name);
+    if (mod == NULL || !POD_IS_EVENT_HANDLER(mod))
+        return;
+
+    detail = g_strdup_printf("pod of %s", module_name);
+    item   = make_completion_item(pod_name, COMPLETION_KIND_CLASS, detail);
+    g_free(detail);
+
+    node = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(node, item);
+    json_object_unref(item);
+    json_array_add_element(arr, node);
+}
+
+/*
+ * Scan raw source text for "pod <name> = <module>->" and emit a completion
+ * for each handler-capable pod.
+ *
+ * This is the path that actually runs in practice. Completion after "=>" is
+ * requested on a line that does not parse yet, so doc->program is NULL and
+ * the AST has nothing to offer -- the same reason resolve_pod_module() keeps
+ * a text fallback.
+ */
+static void
+add_handler_pod_completions_from_text(JsonArray        *arr,
+                                      PodModuleManager *mgr,
+                                      const gchar      *text)
+{
+    const gchar *p;
+
+    if (text == NULL)
+        return;
+
+    p = text;
+    while ((p = strstr(p, "pod")) != NULL) {
+        const gchar *pod_start;
+        const gchar *pod_end;
+        const gchar *mod_start;
+        const gchar *mod_end;
+        gchar       *pod_name;
+        gchar       *mod_name;
+
+        /* Must be the keyword, not the tail of a longer identifier. */
+        if (p != text && (g_ascii_isalnum(p[-1]) || p[-1] == '_')) {
+            p += 3;
+            continue;
+        }
+        if (p[3] != ' ' && p[3] != '\t') {
+            p += 3;
+            continue;
+        }
+
+        p += 3;
+        while (*p == ' ' || *p == '\t')
+            p++;
+
+        pod_start = p;
+        while (g_ascii_isalnum(*p) || *p == '_')
+            p++;
+        pod_end = p;
+
+        if (pod_end == pod_start)
+            continue;
+
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p != '=')
+            continue;
+        p++;
+        while (*p == ' ' || *p == '\t')
+            p++;
+
+        mod_start = p;
+        while (g_ascii_isalnum(*p) || *p == '_')
+            p++;
+        mod_end = p;
+
+        if (mod_end == mod_start)
+            continue;
+
+        pod_name = g_strndup(pod_start, (gsize)(pod_end - pod_start));
+        mod_name = g_strndup(mod_start, (gsize)(mod_end - mod_start));
+
+        add_handler_pod_item(arr, mgr, pod_name, mod_name);
+
+        g_free(pod_name);
+        g_free(mod_name);
+    }
+}
+
+/*
+ * Add pod-name completions for pods that can appear on the right of "=>".
+ * Prefers the AST and falls back to scanning text while the document is
+ * mid-edit.
+ */
+static void
+add_handler_pod_completions(JsonArray        *arr,
+                            PodModuleManager *mgr,
+                            PodLspDocument   *doc)
+{
+    PodDslProgram *prog;
+    guint          i;
+
+    if (mgr == NULL || doc == NULL)
+        return;
+
+    prog = doc->program;
+
+    if (prog == NULL || prog->pod_decls == NULL || prog->pod_decls->len == 0) {
+        add_handler_pod_completions_from_text(arr, mgr, doc->text);
+        return;
+    }
+
+    for (i = 0; i < prog->pod_decls->len; i++) {
+        PodDslPodDecl *decl;
+
+        decl = g_ptr_array_index(prog->pod_decls, i);
+        add_handler_pod_item(arr, mgr, decl->pod_name, decl->module_name);
+    }
+}
+
+/*
  * Add module-name completions from the module manager to @arr.
  */
 static void
@@ -2778,13 +2920,28 @@ pod_lsp_complete(PodLspDocument   *doc,
         break;
 
     case CTX_AFTER_BIND:
-        /* After "=>": suggest handler module names only */
+        /*
+         * After "=>": both forms are valid targets, so offer both. Pods come
+         * first because binding through the pod name is the form that
+         * disambiguates when several pods share a module.
+         */
+        add_handler_pod_completions(arr, mgr, doc);
         add_handler_module_completions(arr, mgr);
         break;
 
     case CTX_AFTER_BIND_ARROW:
-        /* After "=> module->": suggest only that module's handler functions */
+        /*
+         * After "=> something->": suggest that module's handler functions.
+         *
+         * "something" may be either a pod name or a module name, and the
+         * engine resolves it in that order (pod name, then module-type name,
+         * then the template module). Mirror that here: binding through the
+         * pod name is the recommended form for modules whose pods each
+         * address a different target -- ssh, fs_zfs, http, receipt and the
+         * rest -- so completion has to work on exactly that path.
+         */
         {
+            gchar *ident;
             gchar *mod_name;
 
             /* Re-use extract_pod_name_before_arrow on the portion after "=>" */
@@ -2793,13 +2950,21 @@ pod_lsp_complete(PodLspDocument   *doc,
 
                 after_bind = strstr(line_prefix, "=>");
                 if (after_bind != NULL)
-                    mod_name = extract_pod_name_before_arrow(after_bind + 2);
+                    ident = extract_pod_name_before_arrow(after_bind + 2);
                 else
-                    mod_name = NULL;
+                    ident = NULL;
             }
 
+            /* A declared pod resolves to its module type; otherwise the
+             * identifier is already a module name. */
+            mod_name = resolve_pod_module(doc, ident);
+            if (mod_name == NULL)
+                mod_name = g_strdup(ident);
+
             add_handler_completions(arr, mgr, mod_name);
+
             g_free(mod_name);
+            g_free(ident);
         }
         break;
 

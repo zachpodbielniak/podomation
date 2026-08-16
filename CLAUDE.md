@@ -231,9 +231,10 @@ Keywords cannot be used as bare event names — `on_error`, `on_failure`, `defau
 
 ### Module Names (must match get_name() exactly)
 
-Handler completion in the LSP works off the **module** name (`receipt->`), not the pod name
-(`kitchen->`). Event completion works off either. This is a pre-existing LSP gap, not a
-module-specific one.
+The LSP resolves both forms on either side of `=>`: `receipt->` (module name) and `kitchen->`
+(pod name) complete the same handler set, mirroring the engine's own pod-name → module-type
+order. After a bare `=>` it offers handler-capable pods as well as module names; source-only
+pods are excluded.
 
 All modules live under `modules/` — no `sources/`, `handlers/`, or `combined/` subdirectories.
 All modules are treated equally regardless of role.
