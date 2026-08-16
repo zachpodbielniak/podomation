@@ -81,7 +81,7 @@ pod_secret_pass_get_secret(PodSecretProvider  *self,
         return NULL;
     }
 
-    if (!g_spawn_check_exit_status(exit_status, error)) {
+    if (!g_spawn_check_wait_status(exit_status, error)) {
         g_prefix_error(error,
                        "pass show '%s' failed: ",
                        key);
@@ -124,7 +124,7 @@ pod_secret_pass_has_secret(PodSecretProvider *self,
         return FALSE;
     }
 
-    return g_spawn_check_exit_status(exit_status, NULL);
+    return g_spawn_check_wait_status(exit_status, NULL);
 }
 
 static void
