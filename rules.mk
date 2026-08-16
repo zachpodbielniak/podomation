@@ -74,6 +74,7 @@ help:
 	@echo "  uninstall-skill - Remove the agent skill from detected AI tools"
 	@echo "  list-skill      - Show detected AI tools and install status"
 	@echo "  verify-skill    - Validate every DSL snippet in the skill"
+	@echo "  check-examples  - Validate every file in data/examples/"
 	@echo ""
 	@echo "  clean        - Remove current build type ($(BUILD_TYPE)) and dep builds"
 	@echo "  clean-all    - Remove all build artifacts and dep builds"

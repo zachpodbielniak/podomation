@@ -376,6 +376,13 @@ list-skill:
 verify-skill:
 	@./skills/verify-skill.sh
 
+# Validate every shipped example against the real parser. Examples are the
+# first thing anyone copies from, so a broken one is a bug. Run from
+# data/examples so that relative include paths inside the .pod files resolve.
+.PHONY: check-examples
+check-examples:
+	@./scripts/check-examples.sh
+
 # Print variables (for debugging)
 .PHONY: vars
 vars:
