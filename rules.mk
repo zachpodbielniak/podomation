@@ -6,10 +6,19 @@
 # Object subdirectories (derived from source list)
 OBJ_DIRS := $(sort $(dir $(LIB_OBJECTS)))
 
-# Generic pattern rule for object files
+# Generic pattern rule for object files.
+#
+# -MMD -MP writes a .d file beside each .o listing the headers it included;
+# the Makefile pulls those in so a header edit rebuilds everything that
+# reads it. Without them only the .c files are tracked, and editing a
+# struct in a header rebuilds nothing -- leaving objects that disagree about
+# where its fields live. That does not fail to compile or link: it produces
+# a library whose halves read different offsets, which surfaces as a wild
+# pointer somewhere unrelated. Adding a field to PodConfig.modules is enough
+# to do it.
 $(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJ_DIRS)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 # Create build directories
 $(OUTDIR):
@@ -21,9 +30,11 @@ $(OBJDIR):
 $(OBJ_DIRS): | $(OBJDIR)
 	mkdir -p $@
 
-# Test compilation rule
+# Test compilation rule. A test binary is compiled straight from its .c, so
+# it always sees the current headers -- but several tests include a module's
+# .c directly, and those are tracked the same way the library's objects are.
 $(OUTDIR)/tests/%: $(TESTDIR)/%.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS)
 
 $(OUTDIR)/tests: | $(OUTDIR)
 	mkdir -p $@

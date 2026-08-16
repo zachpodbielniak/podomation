@@ -41,7 +41,7 @@ Error: Binding in pod 't' references unknown handler module 'timer'
 
 ## Inventory as of podomation 1.0.0
 
-112 modules: 17 `event-source`, 22 `event-handler`, 73 `dual`. Re-run `list-modules` rather
+113 modules: 17 `event-source`, 22 `event-handler`, 74 `dual`. Re-run `list-modules` rather
 than trusting this list.
 
 ### event-source (17)
@@ -61,9 +61,10 @@ therefore present even with no module path at all. Everything else about it is n
 a role, a `help-module` page, and LSP completion. See [The `self` namespace](#the-self-namespace)
 below.
 
-### dual — source and handler (73)
+### dual — source and handler (74)
 
-`aggregate` `ai_chat` `ai_claude_code` `ai_opencode` `alertmanager` `audio` `bacon`
+`aggregate` `ai_chat` `ai_claude_code` `ai_grok_build` `ai_opencode` `alertmanager` `audio`
+`bacon`
 `bash` `bluetooth` `caldav` `camera` `clipboard` `cmacs` `container` `context` `crispy`
 `db_postgres` `db_sqlite` `discord` `disk` `display` `dlq` `email` `engine` `ethernet`
 `event_store` `forgejo` `fs_btrfs` `fs_mount` `fs_zfs` `geo` `git` `gitea` `github`

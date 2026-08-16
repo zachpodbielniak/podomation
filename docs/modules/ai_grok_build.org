@@ -1,0 +1,194 @@
+* AI Grok Build Module (=ai_grok_build=)
+:PROPERTIES:
+:CUSTOM_ID: ai-grok-build-module-ai_grok_build
+:END:
+*Type:* Combined (Source + Handler)
+*DSL name:* =ai_grok_build=
+*Library:* =libpod-module-ai_grok_build.so=
+
+Wraps xAI's =grok= CLI --- the "Grok Build" coding agent --- in headless mode,
+through ai-glib's =AiGrokBuildClient=. It is the agentic counterpart to the
+=grok= provider in [[file:ai_chat.org][=ai_chat=]]: where that one talks to the
+xAI Messages API and answers questions, this one runs the agent, with its own
+tools, sessions, permission modes and sandbox profiles. It reads, edits and
+runs things.
+
+The shape matches the other two CLI agents, [[file:ai_claude_code.org][=ai_claude_code=]]
+and [[file:ai_opencode.org][=ai_opencode=]]: same events, same handlers, same
+session-resume constructor.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+- The =grok= CLI, installed and authenticated (=grok login=, or a valid
+  =XAI_API_KEY=).
+- =GROK_PATH= overrides the executable location if it is not on =$PATH=.
+
+The CLI reads its own credentials. Neither podomation nor ai-glib ever sees
+them.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod fresh   = ai_grok_build->new();
+pod resume  = ai_grok_build->new("01a00812-3ebb-7fb3-87c3-a48ecf4b038a");
+pod scratch = ai_grok_build->new("", "/srv/scratch");
+#+end_example
+
+| Argument              | Type   | Default | Meaning                                                     |
+|-----------------------+--------+---------+-------------------------------------------------------------|
+| =session_id=          | string | ---     | Resume a previous session. Fresh session if omitted.        |
+| =working_directory=   | string | ---     | The agent's cwd, and the real bound on what its tools reach. |
+
+Everything the constructor does not name comes from the YAML block, so one
+=ai_grok_build:= section configures every pod and the constructor overrides
+only what differs. Pass an empty session id to set just the working
+directory.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+| Event         | Description                       | Data                                                                                     |
+|---------------+-----------------------------------+------------------------------------------------------------------------------------------|
+| =on_response= | Fires when a response is received | =text=, =model=, =stop_reason=, =input_tokens=, =output_tokens=, =session_id=, =cost_usd= |
+| =on_chunk=    | Fires for each streaming chunk    | =text=, =index=                                                                          |
+| =on_error=    | Fires on agent error              | =error=, =event_name=                                                                    |
+
+=session_id= appears even when none was configured: grok reports it on the
+first response and the module captures it. =cost_usd= is the cost of that one
+response, not a running session total.
+
+** Actions (Handler)
+:PROPERTIES:
+:CUSTOM_ID: actions-handler
+:END:
+| Action             | Arguments      | Description                        |
+|--------------------+----------------+------------------------------------|
+| =complete(prompt)= | prompt string  | One-shot prompt (no history)       |
+| =chat(message)=    | message string | Stateful agent session             |
+| =reset()=          | none           | Clear conversation history         |
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  ai_grok_build:
+    enabled: true
+    model: "grok-4.6"
+    system_prompt: ""
+    session_id: ""
+    session_persist: true
+    skip_permissions: false
+    permission_mode: ""
+    allowed_tools: ""
+    disallowed_tools: ""
+    sandbox: ""
+    max_turns: 0
+    agent: ""
+    rules: ""
+    disable_web_search: false
+    effort: ""
+    working_directory: ""
+#+end_src
+
+| Property             | Type    | Default    | Effect                                                     |
+|----------------------+---------+------------+------------------------------------------------------------|
+| =model=              | string  | =grok-4.6= | Run =grok models= for the authoritative list.              |
+| =system_prompt=      | string  | ---        | Sent only on a fresh session; a resumed one already has it. |
+| =session_id=         | string  | ---        | Resume a session.                                          |
+| =session_persist=    | boolean | =true=     | Capture the session id and resume it on later calls.       |
+| =skip_permissions=   | boolean | =false=    | Bypass approval entirely.                                  |
+| =permission_mode=    | string  | ---        | =default=, =acceptEdits=, =auto=, =dontAsk=, =bypassPermissions=, =plan=. |
+| =allowed_tools=      | string  | ---        | Comma-separated allow rules; each becomes one =--allow=.   |
+| =disallowed_tools=   | string  | ---        | Comma-separated deny rules; each becomes one =--deny=.     |
+| =sandbox=            | string  | ---        | Profile name from =~/.grok/sandbox.toml=.                  |
+| =max_turns=          | integer | =0=        | Turn budget. =0= omits the flag and lets grok decide.      |
+| =agent=              | string  | ---        | Agent profile.                                             |
+| =rules=              | string  | ---        | Extra instructions passed as =--rules=.                    |
+| =disable_web_search= | boolean | =false=    | Turn off the agent's web search tool.                      |
+| =effort=             | string  | ---        | =low=, =medium=, =high= or =xhigh=.                        |
+| =working_directory=  | string  | ---        | The child's cwd.                                           |
+
+*=skip_permissions= defaults to =false= here*, unlike =ai_claude_code= and
+=ai_opencode=. grok's bypass mode also lifts the sandbox, so opting into it
+should be a decision rather than something inherited from a default.
+
+There is deliberately no =max_tokens=: the =grok= CLI has no such flag, so a
+value would be accepted and then ignored. Bound a run with =max_turns=.
+
+--------------
+
+** DSL Usage
+:PROPERTIES:
+:CUSTOM_ID: dsl-usage
+:END:
+#+begin_example
+pod nightly = cron->new("0 3 * * *");
+pod fixer   = ai_grok_build->new("", "/srv/scratch");
+
+nightly->on_schedule => fixer->chat("tidy up the failing tests");
+fixer->on_response  => log->write_info("{text}");
+fixer->/on_error/   => log->write_error("grok failed: {error}");
+#+end_example
+
+Two agents, two directories --- bind through the *pod* name to reach a
+specific one:
+
+#+begin_example
+pod api = ai_grok_build->new("", "/srv/api");
+pod web = ai_grok_build->new("", "/srv/web");
+
+hook->on_push => api->chat("review the diff on HEAD");
+#+end_example
+
+Track what a run cost:
+
+#+begin_example
+fixer->on_response
+    => db_postgres->execute("INSERT INTO agent_costs (session, usd) VALUES ($1, $2)");
+#+end_example
+
+--------------
+
+** Notes
+:PROPERTIES:
+:CUSTOM_ID: notes
+:END:
+- *The working directory is the boundary, not the permission mode.* Every
+  mode that can write can write anywhere the process can reach. Give each
+  agent a directory it is allowed to ruin.
+- =skip_permissions= wins over =permission_mode= when both are set, and says
+  so with a warning: the two make different claims about the same session,
+  and silently getting a full bypass when you asked for =acceptEdits= is
+  exactly the failure worth surfacing.
+- An unknown sandbox profile *aborts the run* rather than degrading to no
+  sandbox. Good behaviour, confusing if unexpected.
+- =effort= accepts =low=, =medium=, =high= and =xhigh=. ai-glib folds =max=
+  onto =xhigh= and drops anything else with a warning.
+- Rule lists are comma-separated, so a permission rule containing a comma
+  cannot be expressed. Spaces and parentheses are fine.
+- Caller-defined tools are not supported: grok runs its own tools inside the
+  CLI. Use =ai_chat= if you need to define tools yourself.
+- No vision. Images in a message are not sent.
+
+** See Also
+:PROPERTIES:
+:CUSTOM_ID: see-also
+:END:
+- [[file:ai_chat.org][ai_chat]] --- HTTP providers, including the non-agentic =grok=
+- [[file:ai_claude_code.org][ai_claude_code]] --- the same wrapper for Claude Code
+- [[file:ai_opencode.org][ai_opencode]] --- the same wrapper for OpenCode

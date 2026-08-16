@@ -65,7 +65,7 @@ Read it before writing anything non-trivial:
 **RULE #3: Any change to the DSL must be mirrored into that skill, in the same commit.**
 See [Agent Skill — Keep In Sync](#agent-skill--keep-in-sync).
 
-**RULE #4: `data/examples/` validates, but only syntactically.** All 95 files there pass
+**RULE #4: `data/examples/` validates, but only syntactically.** All 96 files there pass
 `podomation validate` and `make check-examples` keeps it that way — so the *syntax* is a
 safe model. The handler names, event names and argument counts in them are **not** checked
 by the validator (see below), so confirm those against `help-module` before copying.
@@ -253,7 +253,7 @@ validator over example text.
 A `pod` declaration needs an `event-source` or `dual` module; the right side of `=>` needs an
 `event-handler` or `dual` module. Both are checked at validate time.
 
-As of 1.0.0 there are **112** modules — 17 `event-source`, 22 `event-handler`, 73 `dual`. The
+As of 1.0.0 there are **113** modules — 17 `event-source`, 22 `event-handler`, 74 `dual`. The
 current inventory is listed in `skills/podomation-dsl/reference/modules.md`; regenerate it from
 `list-modules` rather than editing either list by hand.
 
@@ -404,7 +404,7 @@ error case — that is what stops the skill from rotting.
 ### Ground rules for skill content
 
 - Verify against the parser, never from memory or from this file. `podomation validate` decides.
-- `data/examples/` is syntactically sound (all 95 validate, enforced by `make check-examples`),
+- `data/examples/` is syntactically sound (all 96 validate, enforced by `make check-examples`),
   but the validator never checks handler names or arity — do not copy those on faith.
 - Prefer teaching discovery (`podomation list-modules`, `help-module <name>`) over hardcoded lists
   that go stale.
@@ -491,7 +491,7 @@ Order of authority when sources disagree:
 1. `podomation validate` — the parser itself
 2. `skills/podomation-dsl/` — machine-checked against the parser by `make verify-skill`
 3. This file — a quick reference, hand-maintained, can drift
-4. `data/examples/` — authoritative for *syntax* (all 95 validate, gated by `make check-examples`),
+4. `data/examples/` — authoritative for *syntax* (all 96 validate, gated by `make check-examples`),
    not for handler names or argument counts
 
 Remember that `validate` does not check handler function names, event names, or argument

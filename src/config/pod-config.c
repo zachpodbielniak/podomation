@@ -181,6 +181,19 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->ai_opencode.session_id, g_free);
 	g_clear_pointer(&m->ai_opencode.working_directory, g_free);
 
+	/* ai_grok_build */
+	g_clear_pointer(&m->ai_grok_build.model, g_free);
+	g_clear_pointer(&m->ai_grok_build.system_prompt, g_free);
+	g_clear_pointer(&m->ai_grok_build.session_id, g_free);
+	g_clear_pointer(&m->ai_grok_build.permission_mode, g_free);
+	g_clear_pointer(&m->ai_grok_build.allowed_tools, g_free);
+	g_clear_pointer(&m->ai_grok_build.disallowed_tools, g_free);
+	g_clear_pointer(&m->ai_grok_build.sandbox, g_free);
+	g_clear_pointer(&m->ai_grok_build.agent, g_free);
+	g_clear_pointer(&m->ai_grok_build.rules, g_free);
+	g_clear_pointer(&m->ai_grok_build.effort, g_free);
+	g_clear_pointer(&m->ai_grok_build.working_directory, g_free);
+
 	/* dlq */
 	g_clear_pointer(&m->dlq.store_path, g_free);
 
@@ -523,6 +536,28 @@ pod_config_set_defaults(PodConfig *self)
 	m->ai_opencode.session_persist   = TRUE;
 	m->ai_opencode.skip_permissions  = TRUE;
 	m->ai_opencode.working_directory = g_strdup("");
+
+	/* ai_grok_build (disabled by default)
+	 *
+	 * skip_permissions defaults to FALSE here, unlike the other two CLI
+	 * agents: grok's bypass mode also lifts the sandbox, so opting into it
+	 * should be a decision rather than the default. */
+	m->ai_grok_build.enabled            = FALSE;
+	m->ai_grok_build.model              = g_strdup("grok-4.6");
+	m->ai_grok_build.system_prompt      = g_strdup("");
+	m->ai_grok_build.session_id         = g_strdup("");
+	m->ai_grok_build.session_persist    = TRUE;
+	m->ai_grok_build.skip_permissions   = FALSE;
+	m->ai_grok_build.permission_mode    = g_strdup("");
+	m->ai_grok_build.allowed_tools      = g_strdup("");
+	m->ai_grok_build.disallowed_tools   = g_strdup("");
+	m->ai_grok_build.sandbox            = g_strdup("");
+	m->ai_grok_build.max_turns          = 0;
+	m->ai_grok_build.agent              = g_strdup("");
+	m->ai_grok_build.rules              = g_strdup("");
+	m->ai_grok_build.disable_web_search = FALSE;
+	m->ai_grok_build.effort             = g_strdup("");
+	m->ai_grok_build.working_directory  = g_strdup("");
 
 	/* dlq (disabled by default) */
 	m->dlq.enabled    = FALSE;
@@ -2249,6 +2284,43 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->ai_opencode.skip_permissions);
 		pod_config_read_module_string(mod, "working_directory",
 		                              &m->ai_opencode.working_directory);
+	}
+
+	/* ai_grok_build */
+	mod = yaml_mapping_get_mapping_member(modules_map, "ai_grok_build");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->ai_grok_build.enabled);
+		pod_config_read_module_string(mod, "model",
+		                              &m->ai_grok_build.model);
+		pod_config_read_module_string(mod, "system_prompt",
+		                              &m->ai_grok_build.system_prompt);
+		pod_config_read_module_string(mod, "session_id",
+		                              &m->ai_grok_build.session_id);
+		pod_config_read_module_bool(mod, "session_persist",
+		                            &m->ai_grok_build.session_persist);
+		pod_config_read_module_bool(mod, "skip_permissions",
+		                            &m->ai_grok_build.skip_permissions);
+		pod_config_read_module_string(mod, "permission_mode",
+		                              &m->ai_grok_build.permission_mode);
+		pod_config_read_module_string(mod, "allowed_tools",
+		                              &m->ai_grok_build.allowed_tools);
+		pod_config_read_module_string(mod, "disallowed_tools",
+		                              &m->ai_grok_build.disallowed_tools);
+		pod_config_read_module_string(mod, "sandbox",
+		                              &m->ai_grok_build.sandbox);
+		pod_config_read_module_uint(mod, "max_turns",
+		                            &m->ai_grok_build.max_turns);
+		pod_config_read_module_string(mod, "agent",
+		                              &m->ai_grok_build.agent);
+		pod_config_read_module_string(mod, "rules",
+		                              &m->ai_grok_build.rules);
+		pod_config_read_module_bool(mod, "disable_web_search",
+		                            &m->ai_grok_build.disable_web_search);
+		pod_config_read_module_string(mod, "effort",
+		                              &m->ai_grok_build.effort);
+		pod_config_read_module_string(mod, "working_directory",
+		                              &m->ai_grok_build.working_directory);
 	}
 
 	/* dlq */

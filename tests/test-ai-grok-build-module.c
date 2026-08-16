@@ -1,0 +1,501 @@
+/*
+ * test-ai-grok-build-module.c - Unit tests for PodAiGrokBuildModule
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ *
+ * PodAiGrokBuildModule wraps xAI's `grok` CLI through ai-glib's
+ * AiGrokBuildClient. Nothing here spawns the CLI: the tests cover the
+ * introspection surface, the config plumbing, and the per-pod instancing
+ * that decides which working directory and session an agent gets.
+ *
+ * Include the module sources directly so the test is a single translation
+ * unit, matching tests/test-ai-module.c.
+ */
+
+#include <podomation.h>
+#include <string.h>
+
+#include "../modules/ai/base/pod-ai-module.c"
+#include "../modules/ai/grok_build/pod-ai-grok-build-module.c"
+
+/* ================================================================== */
+/* Helpers                                                             */
+/* ================================================================== */
+
+/*
+ * Build the one constructor-argument shape the engine produces: a
+ * GPtrArray of plain strings, positional.
+ */
+static GPtrArray *
+make_args(const gchar *first, ...)
+{
+	GPtrArray   *args;
+	va_list      ap;
+	const gchar *arg;
+
+	args = g_ptr_array_new_with_free_func(g_free);
+
+	if (first == NULL)
+		return args;
+
+	g_ptr_array_add(args, g_strdup(first));
+
+	va_start(ap, first);
+	while ((arg = va_arg(ap, const gchar *)) != NULL)
+		g_ptr_array_add(args, g_strdup(arg));
+	va_end(ap);
+
+	return args;
+}
+
+/* ================================================================== */
+/* Type registration and identity                                      */
+/* ================================================================== */
+
+static void
+test_grok_build_type_registration(void)
+{
+	GType type;
+
+	type = pod_ai_grok_build_module_get_type();
+	g_assert_true(type != G_TYPE_INVALID);
+	g_assert_cmpstr(g_type_name(type), ==, "PodAiGrokBuildModule");
+}
+
+static void
+test_grok_build_type_macro(void)
+{
+	PodAiGrokBuildModule *m;
+
+	m = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	g_assert_nonnull(m);
+
+	g_assert_true(POD_IS_AI_GROK_BUILD_MODULE(m));
+	g_assert_true(POD_IS_AI_MODULE(m));
+	g_assert_true(POD_IS_MODULE(m));
+
+	/* Like the other CLI agents it is dual: it takes prompts as a handler
+	 * and emits the reply as a source. */
+	g_assert_true(POD_IS_EVENT_SOURCE(m));
+	g_assert_true(POD_IS_EVENT_HANDLER(m));
+
+	g_object_unref(m);
+}
+
+static void
+test_grok_build_register(void)
+{
+	g_assert_true(pod_module_register() == POD_TYPE_AI_GROK_BUILD_MODULE);
+}
+
+static void
+test_grok_build_name_and_description(void)
+{
+	PodAiGrokBuildModule *m;
+
+	m = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+
+	/* The DSL name is this string; it is what `ai_grok_build->` resolves
+	 * to and what the validator checks. */
+	g_assert_cmpstr(pod_module_get_name(POD_MODULE(m)), ==, "ai_grok_build");
+	g_assert_nonnull(pod_module_get_description(POD_MODULE(m)));
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Introspection: help, config example, constructor params             */
+/* ================================================================== */
+
+static void
+test_grok_build_help_sections(void)
+{
+	PodAiGrokBuildModule *m;
+	const gchar          *help;
+
+	m    = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	help = pod_module_get_help(POD_MODULE(m));
+
+	g_assert_nonnull(help);
+	g_assert_nonnull(strstr(help, "CONFIG"));
+	g_assert_nonnull(strstr(help, "CONSTRUCTOR"));
+	g_assert_nonnull(strstr(help, "EVENTS (source"));
+	g_assert_nonnull(strstr(help, "HANDLERS"));
+	g_assert_nonnull(strstr(help, "EXAMPLES"));
+	g_assert_nonnull(strstr(help, "NOTES"));
+
+	/* max_tokens is silently ignored by grok, which is worth stating
+	 * where someone will actually read it. */
+	g_assert_nonnull(strstr(help, "max_tokens does nothing"));
+
+	g_object_unref(m);
+}
+
+static void
+test_grok_build_config_example(void)
+{
+	PodAiGrokBuildModule *m;
+	const gchar          *example;
+
+	m       = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	example = pod_module_get_config_example(POD_MODULE(m));
+
+	g_assert_nonnull(example);
+	g_assert_nonnull(strstr(example, "ai_grok_build:"));
+	g_assert_nonnull(strstr(example, "sandbox:"));
+	g_assert_nonnull(strstr(example, "max_turns:"));
+
+	g_object_unref(m);
+}
+
+static void
+test_grok_build_constructor_params(void)
+{
+	PodAiGrokBuildModule        *m;
+	const PodConstructorParamInfo *params;
+	guint                        n = 0;
+
+	m      = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	params = pod_module_get_constructor_params(POD_MODULE(m), &n);
+
+	g_assert_nonnull(params);
+	g_assert_cmpuint(n, ==, 2);
+
+	/* Order is load-bearing: create_instance reads them positionally. */
+	g_assert_cmpstr(params[0].name, ==, "session_id");
+	g_assert_cmpstr(params[1].name, ==, "working_directory");
+	g_assert_false(params[0].required);
+	g_assert_false(params[1].required);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Defaults                                                            */
+/* ================================================================== */
+
+static void
+test_grok_build_defaults(void)
+{
+	PodAiGrokBuildModule *m;
+
+	m = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+
+	/* Bypass is opt-in for this provider: grok's bypass mode also lifts
+	 * the sandbox, so it must not be the default the way it is for the
+	 * other two CLI agents. */
+	g_assert_false(m->skip_permissions);
+
+	g_assert_true(m->session_persist);
+	g_assert_cmpuint(m->max_turns, ==, 0);
+	g_assert_false(m->disable_web_search);
+
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+/* Config plumbing                                                     */
+/* ================================================================== */
+
+static void
+test_grok_build_configure(void)
+{
+	PodAiGrokBuildModule *m;
+	g_autoptr(PodConfig)  cfg = NULL;
+	PodAiGrokBuildConfig *gb;
+
+	m   = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	cfg = pod_config_new();
+	gb  = &cfg->modules.ai_grok_build;
+
+	g_free(gb->model);
+	gb->model = g_strdup("grok-4.5");
+	g_free(gb->sandbox);
+	gb->sandbox = g_strdup("workspace");
+	g_free(gb->agent);
+	gb->agent = g_strdup("reviewer");
+	g_free(gb->effort);
+	gb->effort = g_strdup("high");
+	g_free(gb->allowed_tools);
+	gb->allowed_tools = g_strdup("read_file,list_dir");
+	g_free(gb->working_directory);
+	gb->working_directory = g_strdup("/srv/scratch");
+	g_free(gb->system_prompt);
+	gb->system_prompt = g_strdup("Be terse.");
+	gb->max_turns          = 20;
+	gb->disable_web_search = TRUE;
+	gb->skip_permissions   = TRUE;
+
+	pod_module_configure(POD_MODULE(m), cfg);
+
+	g_assert_cmpstr(m->model, ==, "grok-4.5");
+	g_assert_cmpstr(m->sandbox, ==, "workspace");
+	g_assert_cmpstr(m->agent, ==, "reviewer");
+	g_assert_cmpstr(m->effort, ==, "high");
+	g_assert_cmpstr(m->allowed_tools, ==, "read_file,list_dir");
+	g_assert_cmpstr(m->working_directory, ==, "/srv/scratch");
+	g_assert_cmpuint(m->max_turns, ==, 20);
+	g_assert_true(m->disable_web_search);
+	g_assert_true(m->skip_permissions);
+
+	/* The system prompt lives on the base class, not on this struct. */
+	g_assert_cmpstr(pod_ai_module_get_system_prompt(POD_AI_MODULE(m)),
+	                ==, "Be terse.");
+
+	g_object_unref(m);
+}
+
+static void
+test_grok_build_config_defaults(void)
+{
+	g_autoptr(PodConfig)  cfg = NULL;
+	PodAiGrokBuildConfig *gb;
+
+	cfg = pod_config_new();
+	gb  = &cfg->modules.ai_grok_build;
+
+	g_assert_false(gb->enabled);
+	g_assert_cmpstr(gb->model, ==, "grok-4.6");
+	g_assert_true(gb->session_persist);
+	g_assert_false(gb->skip_permissions);
+	g_assert_cmpuint(gb->max_turns, ==, 0);
+	g_assert_false(gb->disable_web_search);
+}
+
+/* ================================================================== */
+/* Per-pod instancing                                                  */
+/* ================================================================== */
+
+static void
+test_grok_build_instance_inherits_template(void)
+{
+	PodAiGrokBuildModule *tmpl;
+	PodModule            *inst;
+	PodAiGrokBuildModule *gi;
+
+	tmpl = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	tmpl->model            = g_strdup("grok-4.5");
+	tmpl->sandbox          = g_strdup("workspace");
+	tmpl->max_turns        = 7;
+	tmpl->skip_permissions = TRUE;
+	tmpl->working_directory = g_strdup("/srv/default");
+
+	/* Everything the constructor does not name comes from the template,
+	 * so one YAML block configures every pod. */
+	inst = pod_module_create_instance(POD_MODULE(tmpl), "new", NULL);
+	g_assert_nonnull(inst);
+	gi = POD_AI_GROK_BUILD_MODULE(inst);
+
+	g_assert_true(inst != POD_MODULE(tmpl));
+	g_assert_cmpstr(gi->model, ==, "grok-4.5");
+	g_assert_cmpstr(gi->sandbox, ==, "workspace");
+	g_assert_cmpuint(gi->max_turns, ==, 7);
+	g_assert_true(gi->skip_permissions);
+	g_assert_cmpstr(gi->working_directory, ==, "/srv/default");
+
+	g_object_unref(inst);
+	g_object_unref(tmpl);
+}
+
+static void
+test_grok_build_instance_session_arg(void)
+{
+	PodAiGrokBuildModule *tmpl;
+	PodModule            *inst;
+	g_autoptr(GPtrArray)  args = NULL;
+
+	tmpl = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	tmpl->session_id = g_strdup("from-config");
+
+	args = make_args("01a00812-3ebb-7fb3-87c3-a48ecf4b038a", NULL);
+	inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+
+	g_assert_cmpstr(POD_AI_GROK_BUILD_MODULE(inst)->session_id,
+	                ==, "01a00812-3ebb-7fb3-87c3-a48ecf4b038a");
+
+	g_object_unref(inst);
+	g_object_unref(tmpl);
+}
+
+static void
+test_grok_build_instance_empty_session_falls_back(void)
+{
+	PodAiGrokBuildModule *tmpl;
+	PodModule            *inst;
+	g_autoptr(GPtrArray)  args = NULL;
+
+	tmpl = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	tmpl->session_id = g_strdup("from-config");
+
+	/* An empty first argument is how a caller reaches the second one
+	 * without also setting a session, so it must mean "unset", not "". */
+	args = make_args("", "/srv/scratch", NULL);
+	inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
+
+	g_assert_cmpstr(POD_AI_GROK_BUILD_MODULE(inst)->session_id,
+	                ==, "from-config");
+	g_assert_cmpstr(POD_AI_GROK_BUILD_MODULE(inst)->working_directory,
+	                ==, "/srv/scratch");
+
+	g_object_unref(inst);
+	g_object_unref(tmpl);
+}
+
+static void
+test_grok_build_instances_are_independent(void)
+{
+	PodAiGrokBuildModule *tmpl;
+	PodModule            *api;
+	PodModule            *web;
+	g_autoptr(GPtrArray)  api_args = NULL;
+	g_autoptr(GPtrArray)  web_args = NULL;
+
+	tmpl = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+
+	/* Two pods, two working directories. The working directory is the
+	 * real bound on what an agent can touch, so it must not be shared
+	 * between pods by accident. */
+	api_args = make_args("", "/srv/api", NULL);
+	web_args = make_args("", "/srv/web", NULL);
+
+	api = pod_module_create_instance(POD_MODULE(tmpl), "new", api_args);
+	web = pod_module_create_instance(POD_MODULE(tmpl), "new", web_args);
+
+	g_assert_cmpstr(POD_AI_GROK_BUILD_MODULE(api)->working_directory,
+	                ==, "/srv/api");
+	g_assert_cmpstr(POD_AI_GROK_BUILD_MODULE(web)->working_directory,
+	                ==, "/srv/web");
+
+	/* And the template itself is untouched. */
+	g_assert_null(tmpl->working_directory);
+
+	g_object_unref(api);
+	g_object_unref(web);
+	g_object_unref(tmpl);
+}
+
+/* ================================================================== */
+/* Provider construction                                               */
+/* ================================================================== */
+
+static void
+test_grok_build_creates_grok_provider(void)
+{
+	PodAiGrokBuildModule *m;
+	AiProvider           *provider;
+
+	m = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	m->model             = g_strdup("grok-4.5");
+	m->working_directory = g_strdup("/srv/scratch");
+	m->sandbox           = g_strdup("workspace");
+	m->max_turns         = 12;
+	m->effort            = g_strdup("high");
+
+	provider = POD_AI_MODULE_GET_CLASS(m)->create_provider(POD_AI_MODULE(m));
+	g_assert_nonnull(provider);
+	g_assert_true(AI_IS_GROK_BUILD_CLIENT(provider));
+
+	/* The settings must reach the client, not just the module. */
+	g_assert_cmpstr(ai_cli_client_get_model(AI_CLI_CLIENT(provider)),
+	                ==, "grok-4.5");
+	g_assert_cmpstr(
+	    ai_cli_client_get_working_directory(AI_CLI_CLIENT(provider)),
+	    ==, "/srv/scratch");
+	g_assert_cmpstr(
+	    ai_grok_build_client_get_sandbox(AI_GROK_BUILD_CLIENT(provider)),
+	    ==, "workspace");
+	g_assert_cmpint(
+	    ai_grok_build_client_get_max_turns(AI_GROK_BUILD_CLIENT(provider)),
+	    ==, 12);
+
+	g_object_unref(provider);
+	g_object_unref(m);
+}
+
+static void
+test_grok_build_empty_strings_are_not_forwarded(void)
+{
+	PodAiGrokBuildModule *m;
+	AiProvider           *provider;
+
+	m = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+
+	/* Every string in the config defaults to "" rather than NULL, so the
+	 * module must treat "" as absent — otherwise a default config would
+	 * emit empty --sandbox and --agent flags and grok would reject them. */
+	m->model            = g_strdup("");
+	m->sandbox          = g_strdup("");
+	m->agent            = g_strdup("");
+	m->permission_mode  = g_strdup("");
+	m->working_directory = g_strdup("");
+
+	provider = POD_AI_MODULE_GET_CLASS(m)->create_provider(POD_AI_MODULE(m));
+	g_assert_nonnull(provider);
+
+	g_assert_null(
+	    ai_grok_build_client_get_sandbox(AI_GROK_BUILD_CLIENT(provider)));
+	g_assert_null(
+	    ai_grok_build_client_get_agent(AI_GROK_BUILD_CLIENT(provider)));
+	g_assert_null(
+	    ai_grok_build_client_get_permission_mode(
+	        AI_GROK_BUILD_CLIENT(provider)));
+
+	/* The client keeps its own default model rather than being handed
+	 * an empty one. */
+	g_assert_cmpstr(ai_cli_client_get_model(AI_CLI_CLIENT(provider)),
+	                ==, AI_GROK_BUILD_DEFAULT_MODEL);
+
+	g_object_unref(provider);
+	g_object_unref(m);
+}
+
+/* ================================================================== */
+
+int
+main(int   argc,
+     char *argv[])
+{
+	g_test_init(&argc, &argv, NULL);
+
+	g_test_add_func("/ai/grok-build/type-registration",
+	                test_grok_build_type_registration);
+	g_test_add_func("/ai/grok-build/type-macro",
+	                test_grok_build_type_macro);
+	g_test_add_func("/ai/grok-build/register",
+	                test_grok_build_register);
+	g_test_add_func("/ai/grok-build/name-and-description",
+	                test_grok_build_name_and_description);
+
+	g_test_add_func("/ai/grok-build/help-sections",
+	                test_grok_build_help_sections);
+	g_test_add_func("/ai/grok-build/config-example",
+	                test_grok_build_config_example);
+	g_test_add_func("/ai/grok-build/constructor-params",
+	                test_grok_build_constructor_params);
+
+	g_test_add_func("/ai/grok-build/defaults",
+	                test_grok_build_defaults);
+	g_test_add_func("/ai/grok-build/configure",
+	                test_grok_build_configure);
+	g_test_add_func("/ai/grok-build/config-defaults",
+	                test_grok_build_config_defaults);
+
+	g_test_add_func("/ai/grok-build/instance-inherits-template",
+	                test_grok_build_instance_inherits_template);
+	g_test_add_func("/ai/grok-build/instance-session-arg",
+	                test_grok_build_instance_session_arg);
+	g_test_add_func("/ai/grok-build/instance-empty-session",
+	                test_grok_build_instance_empty_session_falls_back);
+	g_test_add_func("/ai/grok-build/instances-independent",
+	                test_grok_build_instances_are_independent);
+
+	g_test_add_func("/ai/grok-build/creates-grok-provider",
+	                test_grok_build_creates_grok_provider);
+	g_test_add_func("/ai/grok-build/empty-strings-not-forwarded",
+	                test_grok_build_empty_strings_are_not_forwarded);
+
+	return g_test_run();
+}

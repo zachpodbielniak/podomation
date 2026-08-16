@@ -3,10 +3,11 @@
 # Copyright (C) 2026
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Builds six separate .so files:
+# Builds seven separate .so files:
 #   libpod-module-ai_chat.so        - HTTP API providers (Claude, OpenAI, etc.)
 #   libpod-module-ai_claude_code.so - Claude Code CLI agent
 #   libpod-module-ai_opencode.so    - OpenCode CLI agent
+#   libpod-module-ai_grok_build.so  - Grok Build CLI agent (xAI `grok`)
 #   libpod-module-ai_classify.so    - AI text classification handler
 #   libpod-module-ai_digest.so      - AI text summarization handler
 #   libpod-module-ai_vision.so      - AI image description/detection handler
@@ -18,6 +19,7 @@ BASE_SRC = base/pod-ai-module.c
 CHAT_SO        = $(OUTDIR)/libpod-module-ai_chat.so
 CLAUDE_CODE_SO = $(OUTDIR)/libpod-module-ai_claude_code.so
 OPENCODE_SO    = $(OUTDIR)/libpod-module-ai_opencode.so
+GROK_BUILD_SO  = $(OUTDIR)/libpod-module-ai_grok_build.so
 CLASSIFY_SO    = $(OUTDIR)/libpod-module-ai_classify.so
 DIGEST_SO      = $(OUTDIR)/libpod-module-ai_digest.so
 VISION_SO      = $(OUTDIR)/libpod-module-ai_vision.so
@@ -25,6 +27,7 @@ VISION_SO      = $(OUTDIR)/libpod-module-ai_vision.so
 CHAT_SRC        = $(BASE_SRC) chat/pod-ai-chat-module.c
 CLAUDE_CODE_SRC = $(BASE_SRC) claude_code/pod-ai-claude-code-module.c
 OPENCODE_SRC    = $(BASE_SRC) opencode/pod-ai-opencode-module.c
+GROK_BUILD_SRC  = $(BASE_SRC) grok_build/pod-ai-grok-build-module.c
 CLASSIFY_SRC    = classify/pod-ai-classify-module.c
 DIGEST_SRC      = digest/pod-ai-digest-module.c
 VISION_SRC      = vision/pod-ai-vision-module.c
@@ -33,7 +36,7 @@ VISION_SRC      = vision/pod-ai-vision-module.c
 AI_LIBS = $(AI_GLIB_STATIC) $(AI_GLIB_YAML_GLIB_STATIC)
 
 .PHONY: all
-all: $(CHAT_SO) $(CLAUDE_CODE_SO) $(OPENCODE_SO) \
+all: $(CHAT_SO) $(CLAUDE_CODE_SO) $(OPENCODE_SO) $(GROK_BUILD_SO) \
      $(CLASSIFY_SO) $(DIGEST_SO) $(VISION_SO)
 
 $(CHAT_SO): $(CHAT_SRC)
@@ -46,6 +49,10 @@ $(CLAUDE_CODE_SO): $(CLAUDE_CODE_SRC)
 
 $(OPENCODE_SO): $(OPENCODE_SRC)
 	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Ibase -Iopencode \
+		-shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
+
+$(GROK_BUILD_SO): $(GROK_BUILD_SRC)
+	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Ibase -Igrok_build \
 		-shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
 
 $(CLASSIFY_SO): $(CLASSIFY_SRC)

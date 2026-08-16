@@ -491,6 +491,49 @@ typedef struct _PodAiOpenCodeConfig {
 } PodAiOpenCodeConfig;
 
 /**
+ * PodAiGrokBuildConfig:
+ * @enabled: whether the ai_grok_build module is loaded
+ * @model: Grok Build model (e.g. "grok-4.6")
+ * @system_prompt: system prompt, sent only on a fresh session
+ * @session_id: session ID to resume (empty = new session)
+ * @session_persist: capture and resume sessions across calls
+ * @skip_permissions: bypass tool approval entirely
+ * @permission_mode: narrower approval mode when not bypassing
+ * @allowed_tools: comma-separated allow rules
+ * @disallowed_tools: comma-separated deny rules
+ * @sandbox: sandbox profile name from ~/.grok/sandbox.toml
+ * @max_turns: agent turn budget (0 = let the CLI decide)
+ * @agent: agent profile name
+ * @rules: extra instructions passed as --rules
+ * @disable_web_search: turn off the agent's web search tool
+ * @effort: reasoning effort — "low", "medium", "high" or "xhigh"
+ * @working_directory: the child's cwd, and the real bound on tool reach
+ *
+ * Configuration for the Grok Build CLI agent module.
+ *
+ * There is deliberately no max_tokens: the grok CLI has no such flag, so a
+ * value here would be accepted and then ignored.
+ */
+typedef struct _PodAiGrokBuildConfig {
+	gboolean  enabled;
+	gchar    *model;
+	gchar    *system_prompt;
+	gchar    *session_id;
+	gboolean  session_persist;
+	gboolean  skip_permissions;
+	gchar    *permission_mode;
+	gchar    *allowed_tools;
+	gchar    *disallowed_tools;
+	gchar    *sandbox;
+	guint     max_turns;
+	gchar    *agent;
+	gchar    *rules;
+	gboolean  disable_web_search;
+	gchar    *effort;
+	gchar    *working_directory;
+} PodAiGrokBuildConfig;
+
+/**
  * PodDlqConfig:
  * @enabled: whether the dead letter queue module is loaded
  * @store_path: path to the JSONL file for failed events
@@ -1230,6 +1273,7 @@ typedef struct _PodModuleConfigs {
 	PodAiChatConfig       ai_chat;
 	PodAiClaudeCodeConfig ai_claude_code;
 	PodAiOpenCodeConfig   ai_opencode;
+	PodAiGrokBuildConfig  ai_grok_build;
 	PodDlqConfig          dlq;
 	PodEventStoreConfig   event_store;
 	PodHomeassistantConfig homeassistant;

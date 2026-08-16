@@ -1,0 +1,86 @@
+# ai-grok-build.yaml - Grok Build agent automation
+#
+# The ai_grok_build module wraps xAI's `grok` CLI as an agent: it reads,
+# edits and runs things, unlike the HTTP `grok` provider in ai_chat, which
+# only answers. Demonstrates:
+# - Per-pod working directories, which are the real bound on tool reach
+# - Sandbox profiles, turn budgets and permission modes
+# - Session resume via the constructor
+# - Cost tracking and error handling
+#
+# Requires the `grok` CLI, installed and authenticated (`grok login` or
+# XAI_API_KEY). Set GROK_PATH if it is not on $PATH.
+#
+# Validate:  podomation --config=data/examples/ai-grok-build.yaml -M build/debug/modules validate
+
+module_paths:
+  - /usr/lib64/podomation/modules
+  - ./build/debug/modules
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 30
+
+modules:
+  ai_grok_build:
+    enabled: true
+    model: "grok-4.6"
+    system_prompt: "You are a careful maintenance agent. Explain what you changed."
+    session_persist: true
+
+    # Bypass is opt-in: grok's bypass mode also lifts the sandbox. Prefer a
+    # narrower mode plus a sandbox profile and an explicit rule list.
+    skip_permissions: false
+    permission_mode: "acceptEdits"
+    sandbox: "workspace"
+    disallowed_tools: "run_terminal_command"
+
+    # grok has no max_tokens flag. Bound a run by turns instead.
+    max_turns: 20
+    effort: "medium"
+
+pods: |
+  # --- Two agents, two directories ---------------------------------------
+  # The working directory, not the permission mode, is what actually limits
+  # an agent: every mode that can write can write anywhere the process can
+  # reach. Give each one a tree it is allowed to ruin.
+  pod api_fixer = ai_grok_build->new("", "/srv/api");
+  pod web_fixer = ai_grok_build->new("", "/srv/web");
+
+  pod nightly = cron->new("0 3 * * *");
+
+  nightly->on_schedule => api_fixer->chat("tidy up any failing tests");
+  nightly->on_schedule => web_fixer->chat("tidy up any failing tests");
+
+  # Each pod keeps its own session, so the two never see each other's work.
+  api_fixer->on_response => log->write_info("api [{session_id}]: {text}");
+  web_fixer->on_response => log->write_info("web [{session_id}]: {text}");
+
+  api_fixer->/on_error/ => log->write_error("api agent failed: {error}");
+  web_fixer->/on_error/ => log->write_error("web agent failed: {error}");
+
+  # --- Review a change as it lands ---------------------------------------
+  pod reviewer = ai_grok_build->new("", "/srv/api");
+  pod watcher  = inotify->new("/srv/api/src");
+
+  watcher->on_modify
+      => reviewer->complete("Review {path} for bugs. Do not edit anything.");
+
+  # --- Cost, per response ------------------------------------------------
+  # cost_usd is the cost of that one response, not a session total, so
+  # accumulate it downstream if you want the running figure.
+  reviewer->on_response
+      => log->write_info("review cost {cost_usd} on session {session_id}");
+
+  # --- Session resume ----------------------------------------------------
+  # Pass a session id as the first constructor argument to pick up an
+  # earlier conversation:
+  #
+  #   pod resumed = ai_grok_build->new("01a00812-3ebb-7fb3-87c3-a48ecf4b038a");
+  #   resumed->chat("carry on from where we stopped");
+
+  # --- Tag every line of one run -----------------------------------------
+  # self is always available; event_trace_id is shared by everything one
+  # event triggers, which makes an agent run greppable after the fact.
+  nightly->on_schedule
+      => log->write_info("[{self->event_trace_id}] nightly agent run starting");
