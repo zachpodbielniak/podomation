@@ -181,6 +181,12 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->ai_opencode.session_id, g_free);
 	g_clear_pointer(&m->ai_opencode.working_directory, g_free);
 
+	/* Provider option maps (see pod_config_read_module_options) */
+	g_clear_pointer(&m->ai_chat.options, g_hash_table_unref);
+	g_clear_pointer(&m->ai_claude_code.options, g_hash_table_unref);
+	g_clear_pointer(&m->ai_opencode.options, g_hash_table_unref);
+	g_clear_pointer(&m->ai_grok_build.options, g_hash_table_unref);
+
 	/* ai_grok_build */
 	g_clear_pointer(&m->ai_grok_build.model, g_free);
 	g_clear_pointer(&m->ai_grok_build.system_prompt, g_free);
@@ -516,6 +522,13 @@ pod_config_set_defaults(PodConfig *self)
 	m->ai_chat.max_tokens    = 0;
 	m->ai_chat.stream        = FALSE;
 	m->ai_chat.base_url      = g_strdup("");
+
+	/* Option maps stay NULL until a config supplies one, so a module with
+	 * no `options:` block costs nothing. */
+	m->ai_chat.options       = NULL;
+	m->ai_claude_code.options = NULL;
+	m->ai_opencode.options   = NULL;
+	m->ai_grok_build.options = NULL;
 
 	/* ai_claude_code (disabled by default) */
 	m->ai_claude_code.enabled           = FALSE;
@@ -1889,6 +1902,67 @@ pod_config_read_module_double(YamlMapping *map,
 		*field = yaml_mapping_get_double_member(map, key);
 }
 
+/*
+ * Collect one member of an `options:` mapping. Every value is kept as a
+ * string; the consumer knows the target property's real type and converts
+ * there, which is the only place that knowledge exists.
+ */
+static void
+pod_config_collect_option(YamlMapping *mapping,
+                          const gchar *member_name,
+                          YamlNode    *member_node,
+                          gpointer     user_data)
+{
+	GHashTable  *out = user_data;
+	const gchar *scalar;
+
+	(void)mapping;
+
+	if (member_name == NULL || member_node == NULL)
+		return;
+
+	/* A nested mapping or sequence has no string form to hand a GObject
+	 * property, so say so rather than storing something meaningless. */
+	scalar = yaml_node_get_scalar(member_node);
+	if (scalar == NULL) {
+		g_warning("pod-config: options.%s is not a scalar; skipping",
+		          member_name);
+		return;
+	}
+
+	g_hash_table_insert(out,
+	                    g_strdup(member_name),
+	                    pod_config_expand_env_vars(scalar));
+}
+
+/**
+ * pod_config_read_module_options:
+ *
+ * Reads an `options:` sub-mapping into @field as string key/value pairs.
+ *
+ * This is the escape hatch for provider settings that have no named key of
+ * their own. The ai-glib clients expose every option they accept as a
+ * GObject property, so a generic pass-through reaches all of them --
+ * including the ones added after this code was written -- where a named
+ * key per option would need editing on every upstream release.
+ */
+static void
+pod_config_read_module_options(YamlMapping  *map,
+                               GHashTable  **field)
+{
+	YamlMapping *opts;
+
+	opts = yaml_mapping_get_mapping_member(map, "options");
+	if (opts == NULL)
+		return;
+
+	if (*field == NULL)
+		*field = g_hash_table_new_full(g_str_hash, g_str_equal,
+		                               g_free, g_free);
+
+	yaml_mapping_foreach_member(opts, pod_config_collect_option, *field);
+}
+
 /**
  * pod_config_read_module_bool:
  *
@@ -2242,6 +2316,7 @@ pod_config_load_module_configs(PodConfig   *self,
 		pod_config_read_module_bool(mod, "stream", &m->ai_chat.stream);
 		pod_config_read_module_string(mod, "base_url",
 		                              &m->ai_chat.base_url);
+		pod_config_read_module_options(mod, &m->ai_chat.options);
 	}
 
 	/* ai_claude_code */
@@ -2263,6 +2338,7 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->ai_claude_code.skip_permissions);
 		pod_config_read_module_string(mod, "working_directory",
 		                              &m->ai_claude_code.working_directory);
+		pod_config_read_module_options(mod, &m->ai_claude_code.options);
 	}
 
 	/* ai_opencode */
@@ -2284,6 +2360,7 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->ai_opencode.skip_permissions);
 		pod_config_read_module_string(mod, "working_directory",
 		                              &m->ai_opencode.working_directory);
+		pod_config_read_module_options(mod, &m->ai_opencode.options);
 	}
 
 	/* ai_grok_build */
@@ -2321,6 +2398,7 @@ pod_config_load_module_configs(PodConfig   *self,
 		                              &m->ai_grok_build.effort);
 		pod_config_read_module_string(mod, "working_directory",
 		                              &m->ai_grok_build.working_directory);
+		pod_config_read_module_options(mod, &m->ai_grok_build.options);
 	}
 
 	/* dlq */

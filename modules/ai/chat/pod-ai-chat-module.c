@@ -27,6 +27,7 @@ struct _PodAiChatModule
     gchar       *model;
     gboolean     stream;
     gchar       *base_url;
+    GHashTable  *options;
 };
 
 G_DEFINE_FINAL_TYPE(PodAiChatModule, pod_ai_chat_module, POD_TYPE_AI_MODULE)
@@ -115,6 +116,12 @@ pod_ai_chat_module_create_provider(PodAiModule *ai_module)
         ai_client_set_model(AI_CLIENT(provider), self->model);
     }
 
+    /* Applied last so an explicit option always wins over a named key.
+     * Each provider is a different class, so the settable set depends on
+     * which one `provider:` selected. */
+    pod_ai_module_apply_options(G_OBJECT(provider), self->options,
+                                "ai_chat");
+
     return provider;
 }
 
@@ -147,6 +154,10 @@ pod_ai_chat_module_configure(PodModule *module,
 
     g_free(self->base_url);
     self->base_url = g_strdup(chat_config->base_url);
+
+    g_clear_pointer(&self->options, g_hash_table_unref);
+    if (chat_config->options != NULL)
+        self->options = g_hash_table_ref(chat_config->options);
 
     pod_ai_module_set_system_prompt(POD_AI_MODULE(self),
                                     chat_config->system_prompt);
@@ -189,8 +200,17 @@ pod_ai_chat_module_get_config_example(PodModule *module)
 static const gchar *
 pod_ai_chat_module_get_help(PodModule *module)
 {
+    /* Static half, with the providers' real option lists appended. Built
+     * once and cached: get_help returns a borrowed string. */
+    static gchar *text = NULL;
+    const gchar  *base;
+
     (void)module;
-    return
+
+    if (text != NULL)
+        return text;
+
+    base =
         "CONFIG\n"
         "  ai_chat:\n"
         "    enabled: false\n"
@@ -246,6 +266,29 @@ pod_ai_chat_module_get_help(PodModule *module)
         "  - reset clears chat history without changing config.\n"
         "  - Ollama runs locally and does not need an API key.\n"
         "  - base_url allows routing through API proxies.\n";
+
+    {
+        g_autofree gchar *shared = NULL;
+        g_autofree gchar *claude = NULL;
+
+        /* Which class a call lands on depends on `provider:`, but the
+         * HTTP providers keep almost everything on the shared AiClient
+         * base, so one listing covers them. Claude adds one of its own. */
+        shared = pod_ai_module_describe_options(AI_TYPE_CLIENT, "    ");
+        claude = pod_ai_module_describe_options(AI_TYPE_CLAUDE_CLIENT,
+                                                "    ");
+
+        text = g_strdup_printf(
+            "%s\nOPTIONS\n"
+            "  Anything else the provider accepts, set by name under\n"
+            "  `options:`. Read from the client's own properties, so this\n"
+            "  list is what the installed ai-glib actually supports.\n"
+            "\n  Shared by every provider:\n\n%s"
+            "\n  claude also accepts:\n\n%s",
+            base, shared, claude);
+    }
+
+    return text;
 }
 
 /* --- PodModule::create_instance --- */
@@ -270,6 +313,9 @@ pod_ai_chat_module_create_instance(PodModule   *module,
     inst->stream        = tmpl->stream;
     inst->base_url      = g_strdup(tmpl->base_url);
 
+    if (tmpl->options != NULL)
+        inst->options = g_hash_table_ref(tmpl->options);
+
     /* Copy base class fields */
     pod_ai_module_set_system_prompt(
         POD_AI_MODULE(inst),
@@ -292,6 +338,7 @@ pod_ai_chat_module_finalize(GObject *object)
     g_free(self->api_key);
     g_free(self->model);
     g_free(self->base_url);
+    g_clear_pointer(&self->options, g_hash_table_unref);
 
     G_OBJECT_CLASS(pod_ai_chat_module_parent_class)->finalize(object);
 }
@@ -325,6 +372,7 @@ pod_ai_chat_module_init(PodAiChatModule *self)
     self->model         = NULL;
     self->stream        = FALSE;
     self->base_url      = NULL;
+    self->options       = NULL;
 }
 
 /* --- Module entry point --- */

@@ -453,6 +453,259 @@ test_grok_build_empty_strings_are_not_forwarded(void)
 }
 
 /* ================================================================== */
+/* Generic provider options                                            */
+/* ================================================================== */
+
+static GHashTable *
+make_options(const gchar *first_key, ...)
+{
+	GHashTable  *opts;
+	va_list      ap;
+	const gchar *key;
+	const gchar *value;
+
+	opts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+
+	if (first_key == NULL)
+		return opts;
+
+	va_start(ap, first_key);
+	key   = first_key;
+	value = va_arg(ap, const gchar *);
+
+	while (key != NULL && value != NULL) {
+		g_hash_table_insert(opts, g_strdup(key), g_strdup(value));
+
+		key = va_arg(ap, const gchar *);
+		if (key == NULL)
+			break;
+		value = va_arg(ap, const gchar *);
+	}
+	va_end(ap);
+
+	return opts;
+}
+
+static void
+test_options_convert_by_property_type(void)
+{
+	g_autoptr(AiGrokBuildClient) client = NULL;
+	g_autoptr(GHashTable)        opts = NULL;
+
+	client = ai_grok_build_client_new();
+
+	/* Everything arrives as a string; the property's declared type is
+	 * what decides how it is read. */
+	opts = make_options("sandbox",            "workspace",
+	                    "max-turns",          "42",
+	                    "disable-web-search", "true",
+	                    "verbatim",           "false",
+	                    NULL);
+
+	g_assert_cmpuint(
+	    pod_ai_module_apply_options(G_OBJECT(client), opts, "test"),
+	    ==, 4);
+
+	g_assert_cmpstr(ai_grok_build_client_get_sandbox(client), ==,
+	                "workspace");
+	g_assert_cmpint(ai_grok_build_client_get_max_turns(client), ==, 42);
+	g_assert_true(ai_grok_build_client_get_disable_web_search(client));
+	g_assert_false(ai_grok_build_client_get_verbatim(client));
+}
+
+static void
+test_options_accept_underscores(void)
+{
+	g_autoptr(AiGrokBuildClient) client = NULL;
+	g_autoptr(GHashTable)        opts = NULL;
+
+	client = ai_grok_build_client_new();
+
+	/* Config files are written with underscores, GObject uses hyphens.
+	 * Neither habit should be wrong. */
+	opts = make_options("max_turns", "7", NULL);
+
+	g_assert_cmpuint(
+	    pod_ai_module_apply_options(G_OBJECT(client), opts, "test"), ==, 1);
+	g_assert_cmpint(ai_grok_build_client_get_max_turns(client), ==, 7);
+}
+
+static void
+test_options_boolean_spellings(void)
+{
+	g_autoptr(AiGrokBuildClient) client = NULL;
+	g_autoptr(GHashTable)        yes = NULL;
+	g_autoptr(GHashTable)        no = NULL;
+
+	client = ai_grok_build_client_new();
+
+	yes = make_options("disable-web-search", "yes", NULL);
+	pod_ai_module_apply_options(G_OBJECT(client), yes, "test");
+	g_assert_true(ai_grok_build_client_get_disable_web_search(client));
+
+	no = make_options("disable-web-search", "0", NULL);
+	pod_ai_module_apply_options(G_OBJECT(client), no, "test");
+	g_assert_false(ai_grok_build_client_get_disable_web_search(client));
+}
+
+static void
+test_options_reject_bad_input(void)
+{
+	g_autoptr(AiGrokBuildClient) client = NULL;
+	g_autoptr(GHashTable)        unknown = NULL;
+	g_autoptr(GHashTable)        wrong_type = NULL;
+	g_autoptr(GHashTable)        read_only = NULL;
+
+	client = ai_grok_build_client_new();
+
+	/* An unknown name names what was available. A typo that silently did
+	 * nothing would be indistinguishable from a setting with no effect. */
+	unknown = make_options("no_such_option", "x", NULL);
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*unknown option*Settable options are*");
+	g_assert_cmpuint(
+	    pod_ai_module_apply_options(G_OBJECT(client), unknown, "test"),
+	    ==, 0);
+	g_test_assert_expected_messages();
+
+	wrong_type = make_options("max-turns", "lots", NULL);
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*expects a gint*");
+	g_assert_cmpuint(
+	    pod_ai_module_apply_options(G_OBJECT(client), wrong_type, "test"),
+	    ==, 0);
+	g_test_assert_expected_messages();
+
+	/* total-cost is reported by the provider, not set by the caller. */
+	read_only = make_options("total-cost", "1.5", NULL);
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*read-only*");
+	g_assert_cmpuint(
+	    pod_ai_module_apply_options(G_OBJECT(client), read_only, "test"),
+	    ==, 0);
+	g_test_assert_expected_messages();
+}
+
+static void
+test_options_tolerate_empty(void)
+{
+	g_autoptr(AiGrokBuildClient) client = NULL;
+	g_autoptr(GHashTable)        empty = NULL;
+
+	client = ai_grok_build_client_new();
+	empty  = make_options(NULL);
+
+	g_assert_cmpuint(
+	    pod_ai_module_apply_options(G_OBJECT(client), empty, "test"), ==, 0);
+	g_assert_cmpuint(
+	    pod_ai_module_apply_options(G_OBJECT(client), NULL, "test"), ==, 0);
+}
+
+static void
+test_options_win_over_named_settings(void)
+{
+	PodAiGrokBuildModule *m;
+	AiProvider           *provider;
+
+	m = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+
+	/* A named key and an option naming the same thing must not be a
+	 * coin flip. Options are applied last, so they win — and that is
+	 * what makes the escape hatch usable to override a default. */
+	m->sandbox   = g_strdup("from-named-key");
+	m->max_turns = 5;
+	m->options   = make_options("sandbox",   "from-options",
+	                            "max-turns", "99",
+	                            NULL);
+
+	provider = POD_AI_MODULE_GET_CLASS(m)->create_provider(POD_AI_MODULE(m));
+	g_assert_nonnull(provider);
+
+	g_assert_cmpstr(
+	    ai_grok_build_client_get_sandbox(AI_GROK_BUILD_CLIENT(provider)),
+	    ==, "from-options");
+	g_assert_cmpint(
+	    ai_grok_build_client_get_max_turns(AI_GROK_BUILD_CLIENT(provider)),
+	    ==, 99);
+
+	g_object_unref(provider);
+	g_object_unref(m);
+}
+
+static void
+test_options_reach_the_provider_from_config(void)
+{
+	PodAiGrokBuildModule *m;
+	g_autoptr(PodConfig)  cfg = NULL;
+	AiProvider           *provider;
+
+	m   = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	cfg = pod_config_new();
+
+	cfg->modules.ai_grok_build.options =
+	    make_options("agent", "reviewer", NULL);
+
+	pod_module_configure(POD_MODULE(m), cfg);
+
+	provider = POD_AI_MODULE_GET_CLASS(m)->create_provider(POD_AI_MODULE(m));
+	g_assert_nonnull(provider);
+	g_assert_cmpstr(
+	    ai_grok_build_client_get_agent(AI_GROK_BUILD_CLIENT(provider)),
+	    ==, "reviewer");
+
+	g_object_unref(provider);
+	g_object_unref(m);
+}
+
+static void
+test_options_survive_create_instance(void)
+{
+	PodAiGrokBuildModule *tmpl;
+	PodModule            *inst;
+	AiProvider           *provider;
+
+	tmpl = g_object_new(POD_TYPE_AI_GROK_BUILD_MODULE, NULL);
+	tmpl->options = make_options("agent", "reviewer", NULL);
+
+	/* Options are configured on the template but consumed by each pod's
+	 * own instance, so they have to be carried across. */
+	inst = pod_module_create_instance(POD_MODULE(tmpl), "new", NULL);
+	g_assert_nonnull(inst);
+
+	provider = POD_AI_MODULE_GET_CLASS(inst)->create_provider(
+	    POD_AI_MODULE(inst));
+	g_assert_cmpstr(
+	    ai_grok_build_client_get_agent(AI_GROK_BUILD_CLIENT(provider)),
+	    ==, "reviewer");
+
+	g_object_unref(provider);
+	g_object_unref(inst);
+	g_object_unref(tmpl);
+}
+
+static void
+test_describe_options_reads_the_provider(void)
+{
+	g_autofree gchar *text = NULL;
+
+	text = pod_ai_module_describe_options(AI_TYPE_GROK_BUILD_CLIENT, "  ");
+
+	g_assert_nonnull(text);
+
+	/* Read from the GParamSpecs, so help cannot drift from what the
+	 * installed ai-glib accepts. */
+	g_assert_nonnull(strstr(text, "sandbox"));
+	g_assert_nonnull(strstr(text, "max-turns"));
+	g_assert_nonnull(strstr(text, "boolean"));
+
+	/* Read-only and already-named settings are left out: listing them
+	 * would invite setting the same thing two ways. */
+	g_assert_null(strstr(text, "total-cost"));
+	g_assert_null(strstr(text, "working-directory"));
+	g_assert_null(strstr(text, "session-id"));
+}
+
+/* ================================================================== */
 
 int
 main(int   argc,
@@ -496,6 +749,25 @@ main(int   argc,
 	                test_grok_build_creates_grok_provider);
 	g_test_add_func("/ai/grok-build/empty-strings-not-forwarded",
 	                test_grok_build_empty_strings_are_not_forwarded);
+
+	g_test_add_func("/ai/options/convert-by-type",
+	                test_options_convert_by_property_type);
+	g_test_add_func("/ai/options/accept-underscores",
+	                test_options_accept_underscores);
+	g_test_add_func("/ai/options/boolean-spellings",
+	                test_options_boolean_spellings);
+	g_test_add_func("/ai/options/reject-bad-input",
+	                test_options_reject_bad_input);
+	g_test_add_func("/ai/options/tolerate-empty",
+	                test_options_tolerate_empty);
+	g_test_add_func("/ai/options/win-over-named-settings",
+	                test_options_win_over_named_settings);
+	g_test_add_func("/ai/options/reach-provider-from-config",
+	                test_options_reach_the_provider_from_config);
+	g_test_add_func("/ai/options/survive-create-instance",
+	                test_options_survive_create_instance);
+	g_test_add_func("/ai/options/describe-reads-provider",
+	                test_describe_options_reads_the_provider);
 
 	return g_test_run();
 }

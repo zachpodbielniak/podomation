@@ -42,6 +42,7 @@ struct _PodAiGrokBuildModule
     gboolean     disable_web_search;
     gchar       *effort;
     gchar       *working_directory;
+    GHashTable  *options;
 };
 
 G_DEFINE_FINAL_TYPE(PodAiGrokBuildModule, pod_ai_grok_build_module,
@@ -128,6 +129,10 @@ pod_ai_grok_build_module_create_provider(PodAiModule *ai_module)
      * flag, so setting it would look like a bound that is not there. The
      * base class still passes its value to chat_async, where the client
      * ignores it. Bound a run with max_turns instead. */
+
+    /* Applied last so an explicit option always wins over a named key. */
+    pod_ai_module_apply_options(G_OBJECT(client), self->options,
+                                "ai_grok_build");
 
     return AI_PROVIDER(client);
 }
@@ -226,6 +231,10 @@ pod_ai_grok_build_module_configure(PodModule *module,
     g_free(self->working_directory);
     self->working_directory = g_strdup(gb->working_directory);
 
+    g_clear_pointer(&self->options, g_hash_table_unref);
+    if (gb->options != NULL)
+        self->options = g_hash_table_ref(gb->options);
+
     pod_ai_module_set_system_prompt(POD_AI_MODULE(self), gb->system_prompt);
 }
 
@@ -272,8 +281,18 @@ pod_ai_grok_build_module_get_config_example(PodModule *module)
 static const gchar *
 pod_ai_grok_build_module_get_help(PodModule *module)
 {
+    /* The static half of the help, with the provider's real option list
+     * appended below. Built once and cached: get_help returns a borrowed
+     * string, and the property set cannot change at runtime. */
+    static gchar *text = NULL;
+    const gchar  *base;
+
     (void)module;
-    return
+
+    if (text != NULL)
+        return text;
+
+    base =
         "CONFIG\n"
         "  ai_grok_build:\n"
         "    enabled: false\n"
@@ -354,6 +373,21 @@ pod_ai_grok_build_module_get_help(PodModule *module)
         "  - An unknown sandbox profile aborts the run rather than degrading to\n"
         "    no sandbox.\n"
         "  - cost_usd is the last response's cost, not a session total.\n";
+
+    {
+        g_autofree gchar *opts = NULL;
+
+        opts = pod_ai_module_describe_options(AI_TYPE_GROK_BUILD_CLIENT, "    ");
+
+        text = g_strdup_printf("%s\nOPTIONS\n"
+            "  Anything else the provider accepts, set by name under "
+            "`options:`.\n"
+            "  Read from the client's own properties, so this list is what\n"
+            "  the installed ai-glib actually supports:\n\n%s",
+                               base, opts);
+    }
+
+    return text;
 }
 
 /* --- Constructor parameter introspection --- */
@@ -414,6 +448,9 @@ pod_ai_grok_build_module_create_instance(PodModule   *module,
     inst->effort             = g_strdup(tmpl->effort);
     inst->working_directory  = g_strdup(tmpl->working_directory);
 
+    if (tmpl->options != NULL)
+        inst->options = g_hash_table_ref(tmpl->options);
+
     /* Second arg is the working directory:
      *   ai_grok_build->new("", "/srv/scratch") */
     if (constructor_args != NULL && constructor_args->len > 1)
@@ -469,6 +506,7 @@ pod_ai_grok_build_module_finalize(GObject *object)
     g_free(self->rules);
     g_free(self->effort);
     g_free(self->working_directory);
+    g_clear_pointer(&self->options, g_hash_table_unref);
 
     G_OBJECT_CLASS(pod_ai_grok_build_module_parent_class)->finalize(object);
 }
@@ -517,6 +555,7 @@ pod_ai_grok_build_module_init(PodAiGrokBuildModule *self)
     self->disable_web_search = FALSE;
     self->effort             = NULL;
     self->working_directory  = NULL;
+    self->options            = NULL;
 }
 
 /* --- Module entry point --- */

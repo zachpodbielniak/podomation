@@ -71,6 +71,53 @@ AiProvider *pod_ai_module_get_provider (PodAiModule *self);
  */
 void pod_ai_module_clear_history (PodAiModule *self);
 
+/**
+ * pod_ai_module_apply_options:
+ * @provider: the ai-glib client to configure
+ * @options: (nullable) (element-type utf8 utf8): setting names and their
+ *   values, as strings
+ * @module_name: the DSL module name, for diagnostics
+ *
+ * Applies @options to @provider as GObject properties.
+ *
+ * Every option an ai-glib client accepts is a GObject property, so setting
+ * them by name reaches all of them — including the ones with no named
+ * config key of their own, and the ones ai-glib adds after this was
+ * written. That is the whole reason this exists rather than a hand-written
+ * key per option: there are roughly seventy of them across the providers,
+ * and the set moves every release.
+ *
+ * Keys may be written with underscores or hyphens; both resolve to the same
+ * property. Values are converted to the property's declared type, so
+ * `"true"`, `"20"` and `"0.5"` land as a boolean, an int and a double
+ * respectively.
+ *
+ * An unknown name or an unconvertible value is a warning naming what was
+ * available, never a silent no-op: a typo that quietly did nothing would be
+ * indistinguishable from a setting that had no effect.
+ *
+ * Returns: the number of options successfully applied
+ */
+guint        pod_ai_module_apply_options     (GObject     *provider,
+                                              GHashTable  *options,
+                                              const gchar *module_name);
+
+/**
+ * pod_ai_module_describe_options:
+ * @client_type: the #GType of an ai-glib client
+ * @indent: string placed before each line, e.g. `"    "`
+ *
+ * Renders @client_type's settable properties as help text: one line per
+ * property with its name, type, default and blurb.
+ *
+ * Read from the #GParamSpec at runtime rather than written out by hand, so
+ * `help-module` cannot drift from what the provider actually accepts.
+ *
+ * Returns: (transfer full): the rendered list. Free with g_free().
+ */
+gchar       *pod_ai_module_describe_options  (GType        client_type,
+                                              const gchar *indent);
+
 /* Package-private setters for use by concrete subclasses in configure() */
 void         pod_ai_module_set_system_prompt (PodAiModule *self,
                                               const gchar *prompt);

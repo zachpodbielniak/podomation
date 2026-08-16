@@ -428,6 +428,10 @@ typedef struct _PodMqueueConfig {
  * @max_tokens: maximum response tokens (0 = provider default)
  * @stream: enable streaming responses
  * @base_url: custom API base URL (empty = provider default)
+ * @options: (element-type utf8 utf8) (nullable): extra provider settings,
+ *   applied to the ai-glib client as GObject properties by name. Covers
+ *   every option the provider exposes, including ones with no named key
+ *   above and ones ai-glib adds later.
  *
  * Configuration for the AI chat (HTTP API) module.
  */
@@ -440,6 +444,7 @@ typedef struct _PodAiChatConfig {
 	guint     max_tokens;
 	gboolean  stream;
 	gchar    *base_url;
+	GHashTable *options;
 } PodAiChatConfig;
 
 /**
@@ -452,6 +457,10 @@ typedef struct _PodAiChatConfig {
  * @session_persist: persist sessions across invocations
  * @skip_permissions: skip interactive permission prompts
  * @working_directory: working directory for Claude Code
+ * @options: (element-type utf8 utf8) (nullable): extra provider settings,
+ *   applied to the ai-glib client as GObject properties by name. Covers
+ *   every option the provider exposes, including ones with no named key
+ *   above and ones ai-glib adds later.
  *
  * Configuration for the Claude Code CLI agent module.
  */
@@ -464,6 +473,7 @@ typedef struct _PodAiClaudeCodeConfig {
 	gboolean  session_persist;
 	gboolean  skip_permissions;
 	gchar    *working_directory;
+	GHashTable *options;
 } PodAiClaudeCodeConfig;
 
 /**
@@ -476,6 +486,10 @@ typedef struct _PodAiClaudeCodeConfig {
  * @session_persist: persist sessions across invocations
  * @skip_permissions: skip interactive permission prompts
  * @working_directory: working directory for OpenCode
+ * @options: (element-type utf8 utf8) (nullable): extra provider settings,
+ *   applied to the ai-glib client as GObject properties by name. Covers
+ *   every option the provider exposes, including ones with no named key
+ *   above and ones ai-glib adds later.
  *
  * Configuration for the OpenCode CLI agent module.
  */
@@ -488,6 +502,7 @@ typedef struct _PodAiOpenCodeConfig {
 	gboolean  session_persist;
 	gboolean  skip_permissions;
 	gchar    *working_directory;
+	GHashTable *options;
 } PodAiOpenCodeConfig;
 
 /**
@@ -508,6 +523,10 @@ typedef struct _PodAiOpenCodeConfig {
  * @disable_web_search: turn off the agent's web search tool
  * @effort: reasoning effort — "low", "medium", "high" or "xhigh"
  * @working_directory: the child's cwd, and the real bound on tool reach
+ * @options: (element-type utf8 utf8) (nullable): extra provider settings,
+ *   applied to the ai-glib client as GObject properties by name. Covers
+ *   every option the provider exposes, including ones with no named key
+ *   above and ones ai-glib adds later.
  *
  * Configuration for the Grok Build CLI agent module.
  *
@@ -531,6 +550,7 @@ typedef struct _PodAiGrokBuildConfig {
 	gboolean  disable_web_search;
 	gchar    *effort;
 	gchar    *working_directory;
+	GHashTable *options;
 } PodAiGrokBuildConfig;
 
 /**

@@ -29,6 +29,7 @@ struct _PodAiClaudeCodeModule
     gboolean     skip_permissions;
     gchar       *working_directory;
     gchar       *mode;          /* "print" (default) or "tmux" */
+    GHashTable  *options;
 };
 
 static gboolean
@@ -87,6 +88,13 @@ pod_ai_claude_code_module_create_provider(PodAiModule *ai_module)
         if (max_tok > 0)
             ai_cli_client_set_max_tokens(AI_CLI_CLIENT(client), (gint)max_tok);
     }
+
+    /* Applied last so an explicit option always wins over a named key.
+     * The two modes are different classes with different property sets, so
+     * an option valid in one may be rejected in the other -- the warning
+     * names what the active client actually accepts. */
+    pod_ai_module_apply_options(G_OBJECT(client), self->options,
+                                "ai_claude_code");
 
     return AI_PROVIDER(client);
 }
@@ -164,6 +172,10 @@ pod_ai_claude_code_module_configure(PodModule *module,
     g_free(self->working_directory);
     self->working_directory = g_strdup(cc_config->working_directory);
 
+    g_clear_pointer(&self->options, g_hash_table_unref);
+    if (cc_config->options != NULL)
+        self->options = g_hash_table_ref(cc_config->options);
+
     pod_ai_module_set_system_prompt(POD_AI_MODULE(self),
                                     cc_config->system_prompt);
     pod_ai_module_set_max_tokens(POD_AI_MODULE(self),
@@ -205,8 +217,18 @@ pod_ai_claude_code_module_get_config_example(PodModule *module)
 static const gchar *
 pod_ai_claude_code_module_get_help(PodModule *module)
 {
+    /* The static half of the help, with the provider's real option list
+     * appended below. Built once and cached: get_help returns a borrowed
+     * string, and the property set cannot change at runtime. */
+    static gchar *text = NULL;
+    const gchar  *base;
+
     (void)module;
-    return
+
+    if (text != NULL)
+        return text;
+
+    base =
         "CONFIG\n"
         "  ai_claude_code:\n"
         "    enabled: false\n"
@@ -273,6 +295,24 @@ pod_ai_claude_code_module_get_help(PodModule *module)
         "    ai_claude_code->new(\"session-abc123\")\n"
         "  - skip_permissions bypasses tool approval prompts.\n"
         "  - cost_usd is included in on_response data when available.\n";
+
+    {
+        g_autofree gchar *opts = NULL;
+        g_autofree gchar *tmux_opts = NULL;
+
+        opts      = pod_ai_module_describe_options(AI_TYPE_CLAUDE_CODE_CLIENT, "    ");
+        tmux_opts = pod_ai_module_describe_options(AI_TYPE_CLAUDE_TMUX_CLIENT, "    ");
+
+        text = g_strdup_printf("%s\nOPTIONS (print mode)\n"
+            "  Anything else the provider accepts, set by name under "
+            "`options:`.\n"
+            "  Read from the client's own properties, so this list is what\n"
+            "  the installed ai-glib actually supports:\n\n%s"
+            "\nOPTIONS (tmux mode)\n\n%s",
+                               base, opts, tmux_opts);
+    }
+
+    return text;
 }
 
 /* --- Constructor parameter introspection --- */
@@ -321,6 +361,9 @@ pod_ai_claude_code_module_create_instance(PodModule   *module,
     inst->skip_permissions  = tmpl->skip_permissions;
     inst->working_directory = g_strdup(tmpl->working_directory);
     inst->mode              = g_strdup(tmpl->mode);
+
+    if (tmpl->options != NULL)
+        inst->options = g_hash_table_ref(tmpl->options);
 
     /* Second constructor arg selects the billing/runtime mode:
      *   ai_claude_code->new("", "tmux")  → persistent tmux session
@@ -373,6 +416,7 @@ pod_ai_claude_code_module_finalize(GObject *object)
     g_free(self->session_id);
     g_free(self->working_directory);
     g_free(self->mode);
+    g_clear_pointer(&self->options, g_hash_table_unref);
 
     G_OBJECT_CLASS(pod_ai_claude_code_module_parent_class)->finalize(object);
 }
@@ -409,6 +453,7 @@ pod_ai_claude_code_module_init(PodAiClaudeCodeModule *self)
     self->skip_permissions  = TRUE;
     self->working_directory = NULL;
     self->mode              = g_strdup("print");
+    self->options           = NULL;
 }
 
 /* --- Module entry point --- */

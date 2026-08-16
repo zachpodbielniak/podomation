@@ -184,6 +184,34 @@ res page := t->on_tick => network->http_get("https://example.com/");
 t->on_tick => log->write_info("status {self->last[status_code]}");
 ```
 
+## AI modules: `options:` reaches everything else
+
+`ai_chat`, `ai_claude_code`, `ai_opencode` and `ai_grok_build` wrap ai-glib
+providers that expose roughly seventy settings between them. The ones in daily use
+have named YAML keys; every other one is reachable by name under `options:`:
+
+```yaml
+modules:
+  ai_claude_code:
+    enabled: true
+    model: "sonnet"
+    options:
+      fork_session: true
+      max_budget_usd: 5.0
+      allowed_tools: "Read,Grep"
+```
+
+Values are converted to each setting's declared type. Keys accept underscores or
+hyphens. An unknown name warns and lists what was available. Options are applied
+after the named keys, so an option wins where both name the same setting.
+
+The list is read from the provider's own properties at runtime, so it matches the
+installed ai-glib rather than any written-down list:
+
+```bash
+podomation help-module ai_claude_code   # see the OPTIONS section
+```
+
 ## Where modules load from
 
 Modules are `.so` plugins. The engine searches `module_paths` from the config, plus any

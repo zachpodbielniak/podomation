@@ -39,6 +39,18 @@ modules:
     max_turns: 20
     effort: "medium"
 
+    # Anything the provider accepts but that has no named key above goes
+    # here, set by name. `podomation help-module ai_grok_build` lists what
+    # the installed ai-glib supports; the list is read from the provider's
+    # own properties, so it never goes stale.
+    #
+    # Applied after the named keys, so an option wins where both name the
+    # same setting.
+    options:
+      executable_path: "/usr/local/bin/grok"
+      process_timeout_ms: 900000
+      rules: "Never touch files under vendor/."
+
 pods: |
   # --- Two agents, two directories ---------------------------------------
   # The working directory, not the permission mode, is what actually limits

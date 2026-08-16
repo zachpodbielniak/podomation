@@ -123,6 +123,36 @@ modules:
 | =effort=             | string  | ---        | =low=, =medium=, =high= or =xhigh=.                        |
 | =working_directory=  | string  | ---        | The child's cwd.                                           |
 
+*** Anything else: =options:=
+:PROPERTIES:
+:CUSTOM_ID: options
+:END:
+The table above is the settings with a named key. Everything else the
+provider accepts is reachable by name under =options:=:
+
+#+begin_src yaml
+modules:
+  ai_grok_build:
+    enabled: true
+    options:
+      executable_path: "/opt/grok/bin/grok"
+      process_timeout_ms: 600000
+      verbatim: false
+#+end_src
+
+Values are converted to each setting's declared type, so =true=, =600000=
+and =0.5= land as a boolean, an integer and a number. Keys may use
+underscores or hyphens. An unknown name is a warning that lists what was
+available, never a silent no-op.
+
+Options are applied *after* the named keys, so an option always wins where
+both name the same setting. That is what makes this usable to override a
+default rather than only to reach the gaps.
+
+Run =podomation help-module ai_grok_build= for the list --- it is read from
+the provider's own properties at runtime, so it matches whatever ai-glib is
+installed rather than whatever this page said when it was written.
+
 *=skip_permissions= defaults to =false= here*, unlike =ai_claude_code= and
 =ai_opencode=. grok's bypass mode also lifts the sandbox, so opting into it
 should be a decision rather than something inherited from a default.

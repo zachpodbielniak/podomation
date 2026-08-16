@@ -28,6 +28,7 @@ struct _PodAiOpenCodeModule
     gboolean     session_persist;
     gboolean     skip_permissions;
     gchar       *working_directory;
+    GHashTable  *options;
 };
 
 G_DEFINE_FINAL_TYPE(PodAiOpenCodeModule, pod_ai_opencode_module,
@@ -69,6 +70,10 @@ pod_ai_opencode_module_create_provider(PodAiModule *ai_module)
         if (max_tok > 0)
             ai_cli_client_set_max_tokens(AI_CLI_CLIENT(client), (gint)max_tok);
     }
+
+    /* Applied last so an explicit option always wins over a named key. */
+    pod_ai_module_apply_options(G_OBJECT(client), self->options,
+                                "ai_opencode");
 
     return AI_PROVIDER(client);
 }
@@ -134,6 +139,10 @@ pod_ai_opencode_module_configure(PodModule *module,
     g_free(self->working_directory);
     self->working_directory = g_strdup(oc_config->working_directory);
 
+    g_clear_pointer(&self->options, g_hash_table_unref);
+    if (oc_config->options != NULL)
+        self->options = g_hash_table_ref(oc_config->options);
+
     pod_ai_module_set_system_prompt(POD_AI_MODULE(self),
                                     oc_config->system_prompt);
     pod_ai_module_set_max_tokens(POD_AI_MODULE(self),
@@ -175,8 +184,18 @@ pod_ai_opencode_module_get_config_example(PodModule *module)
 static const gchar *
 pod_ai_opencode_module_get_help(PodModule *module)
 {
+    /* The static half of the help, with the provider's real option list
+     * appended below. Built once and cached: get_help returns a borrowed
+     * string, and the property set cannot change at runtime. */
+    static gchar *text = NULL;
+    const gchar  *base;
+
     (void)module;
-    return
+
+    if (text != NULL)
+        return text;
+
+    base =
         "CONFIG\n"
         "  ai_opencode:\n"
         "    enabled: false\n"
@@ -237,6 +256,21 @@ pod_ai_opencode_module_get_help(PodModule *module)
         "    ai_opencode->new(\"session-abc123\")\n"
         "  - skip_permissions bypasses tool approval prompts.\n"
         "  - session_id is included in on_response data.\n";
+
+    {
+        g_autofree gchar *opts = NULL;
+
+        opts = pod_ai_module_describe_options(AI_TYPE_OPENCODE_CLIENT, "    ");
+
+        text = g_strdup_printf("%s\nOPTIONS\n"
+            "  Anything else the provider accepts, set by name under "
+            "`options:`.\n"
+            "  Read from the client's own properties, so this list is what\n"
+            "  the installed ai-glib actually supports:\n\n%s",
+                               base, opts);
+    }
+
+    return text;
 }
 
 /* --- Constructor parameter introspection --- */
@@ -278,6 +312,9 @@ pod_ai_opencode_module_create_instance(PodModule   *module,
     inst->skip_permissions  = tmpl->skip_permissions;
     inst->working_directory = g_strdup(tmpl->working_directory);
 
+    if (tmpl->options != NULL)
+        inst->options = g_hash_table_ref(tmpl->options);
+
     /* First constructor arg is the session ID for resume:
      *   ai_opencode->new("550e8400-...")  → resume session
      *   ai_opencode->new()                → fresh session */
@@ -315,6 +352,7 @@ pod_ai_opencode_module_finalize(GObject *object)
     g_free(self->model);
     g_free(self->session_id);
     g_free(self->working_directory);
+    g_clear_pointer(&self->options, g_hash_table_unref);
 
     G_OBJECT_CLASS(pod_ai_opencode_module_parent_class)->finalize(object);
 }
@@ -350,6 +388,7 @@ pod_ai_opencode_module_init(PodAiOpenCodeModule *self)
     self->session_persist   = TRUE;
     self->skip_permissions  = TRUE;
     self->working_directory = NULL;
+    self->options           = NULL;
 }
 
 /* --- Module entry point --- */

@@ -49,6 +49,35 @@ modules:
     base_url: ""                 # custom API base URL (empty = default)
 #+end_src
 
+*** Anything else: =options:=
+:PROPERTIES:
+:CUSTOM_ID: options
+:END:
+The keys above are the settings with a name of their own. Everything else
+the ai-glib provider accepts is reachable by name under =options:=:
+
+#+begin_src yaml
+modules:
+  ai_chat:
+    enabled: true
+    options:
+      temperature: 0.2
+      timeout_seconds: 120
+#+end_src
+
+Every option an ai-glib client accepts is a GObject property, so setting
+them by name reaches all of them --- including ones added to ai-glib after
+this page was written. Values are converted to each setting's declared
+type; keys may use underscores or hyphens; an unknown name is a warning
+that lists what was available, never a silent no-op.
+
+Options are applied *after* the named keys, so an option wins where both
+name the same setting.
+
+=podomation help-module ai_chat= lists them, read from the provider's own
+properties at runtime rather than written out here, so it matches whatever
+ai-glib is installed.
+
 *** Providers
 :PROPERTIES:
 :CUSTOM_ID: providers

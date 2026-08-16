@@ -612,3 +612,296 @@ pod_ai_module_get_max_tokens(PodAiModule *self)
 
     return priv->max_tokens;
 }
+
+/* --- Provider option pass-through --- */
+
+/*
+ * Properties every ai-glib client inherits but that this module already
+ * drives through its own named config keys. Listing them in help would
+ * invite setting the same thing two ways, with the option silently winning.
+ */
+static gboolean
+option_is_shadowed(const gchar *name)
+{
+    static const gchar *const shadowed[] = {
+        "model", "system-prompt", "max-tokens", "session-id",
+        "session-persistence", "working-directory", "config",
+        NULL
+    };
+    guint i;
+
+    for (i = 0; shadowed[i] != NULL; i++)
+    {
+        if (g_strcmp0(name, shadowed[i]) == 0)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/*
+ * Convert a config string into @pspec's declared type.
+ *
+ * Everything arriving from YAML or the DSL is a string, so this is where
+ * the property's own type decides how to read it. Booleans accept the
+ * spellings a config author actually writes; numbers are parsed strictly so
+ * a typo becomes an error rather than a zero.
+ */
+static gboolean
+option_value_from_string(GParamSpec  *pspec,
+                         const gchar *text,
+                         GValue      *out_value)
+{
+    GType type = G_PARAM_SPEC_VALUE_TYPE(pspec);
+
+    g_value_init(out_value, type);
+
+    if (type == G_TYPE_STRING)
+    {
+        g_value_set_string(out_value, text);
+        return TRUE;
+    }
+
+    if (type == G_TYPE_BOOLEAN)
+    {
+        if (g_ascii_strcasecmp(text, "true") == 0 ||
+            g_ascii_strcasecmp(text, "yes") == 0 ||
+            g_strcmp0(text, "1") == 0)
+        {
+            g_value_set_boolean(out_value, TRUE);
+            return TRUE;
+        }
+        if (g_ascii_strcasecmp(text, "false") == 0 ||
+            g_ascii_strcasecmp(text, "no") == 0 ||
+            g_strcmp0(text, "0") == 0)
+        {
+            g_value_set_boolean(out_value, FALSE);
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    if (type == G_TYPE_INT || type == G_TYPE_UINT ||
+        type == G_TYPE_INT64 || type == G_TYPE_UINT64)
+    {
+        gchar  *end = NULL;
+        gint64  parsed;
+
+        parsed = g_ascii_strtoll(text, &end, 10);
+        if (end == text || *end != '\0')
+            return FALSE;
+
+        if (type == G_TYPE_INT)
+            g_value_set_int(out_value, (gint)parsed);
+        else if (type == G_TYPE_UINT)
+            g_value_set_uint(out_value, (guint)parsed);
+        else if (type == G_TYPE_INT64)
+            g_value_set_int64(out_value, parsed);
+        else
+            g_value_set_uint64(out_value, (guint64)parsed);
+
+        return TRUE;
+    }
+
+    if (type == G_TYPE_DOUBLE || type == G_TYPE_FLOAT)
+    {
+        gchar   *end = NULL;
+        gdouble  parsed;
+
+        parsed = g_ascii_strtod(text, &end);
+        if (end == text || *end != '\0')
+            return FALSE;
+
+        if (type == G_TYPE_DOUBLE)
+            g_value_set_double(out_value, parsed);
+        else
+            g_value_set_float(out_value, (gfloat)parsed);
+
+        return TRUE;
+    }
+
+    /* Enums are reachable by nick or by name, which is friendlier in a
+     * config file than the integer value. */
+    if (G_TYPE_IS_ENUM(type))
+    {
+        g_autoptr(GEnumClass) klass = g_type_class_ref(type);
+        GEnumValue           *ev;
+
+        ev = g_enum_get_value_by_nick(klass, text);
+        if (ev == NULL)
+            ev = g_enum_get_value_by_name(klass, text);
+        if (ev == NULL)
+            return FALSE;
+
+        g_value_set_enum(out_value, ev->value);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+/*
+ * Comma-separated list of every property a caller may set, for the warning
+ * on an unknown name. Mirrors what ai-glib's own `ai --set` prints.
+ */
+static gchar *
+settable_option_names(GObjectClass *klass)
+{
+    g_autofree GParamSpec **specs = NULL;
+    g_autoptr(GString)      out = NULL;
+    guint                   n = 0;
+    guint                   i;
+
+    out   = g_string_new(NULL);
+    specs = g_object_class_list_properties(klass, &n);
+
+    for (i = 0; i < n; i++)
+    {
+        if (!(specs[i]->flags & G_PARAM_WRITABLE))
+            continue;
+        if (option_is_shadowed(g_param_spec_get_name(specs[i])))
+            continue;
+
+        if (out->len > 0)
+            g_string_append(out, ", ");
+        g_string_append(out, g_param_spec_get_name(specs[i]));
+    }
+
+    return g_strdup(out->str);
+}
+
+guint
+pod_ai_module_apply_options(GObject     *provider,
+                            GHashTable  *options,
+                            const gchar *module_name)
+{
+    GObjectClass   *klass;
+    GHashTableIter  iter;
+    gpointer        key;
+    gpointer        value;
+    guint           applied = 0;
+
+    g_return_val_if_fail(G_IS_OBJECT(provider), 0);
+
+    if (options == NULL || g_hash_table_size(options) == 0)
+        return 0;
+
+    if (module_name == NULL)
+        module_name = "ai";
+
+    klass = G_OBJECT_GET_CLASS(provider);
+
+    g_hash_table_iter_init(&iter, options);
+    while (g_hash_table_iter_next(&iter, &key, &value))
+    {
+        const gchar      *name = key;
+        const gchar      *text = value;
+        g_autofree gchar *prop_name = NULL;
+        GParamSpec       *pspec;
+        GValue            gvalue = G_VALUE_INIT;
+
+        /* Config files spell things with underscores; GObject uses
+         * hyphens. Accept either so neither habit is wrong. */
+        prop_name = g_strdelimit(g_strdup(name), "_", '-');
+
+        pspec = g_object_class_find_property(klass, prop_name);
+        if (pspec == NULL)
+        {
+            g_autofree gchar *known = settable_option_names(klass);
+
+            g_warning("%s: unknown option '%s'. Settable options are: %s",
+                      module_name, name, known);
+            continue;
+        }
+
+        if (!(pspec->flags & G_PARAM_WRITABLE))
+        {
+            g_warning("%s: option '%s' is read-only", module_name, name);
+            continue;
+        }
+
+        if (!option_value_from_string(pspec, text, &gvalue))
+        {
+            g_warning("%s: option '%s' expects a %s, got \"%s\"",
+                      module_name, name,
+                      g_type_name(G_PARAM_SPEC_VALUE_TYPE(pspec)), text);
+            g_value_unset(&gvalue);
+            continue;
+        }
+
+        g_object_set_property(provider, prop_name, &gvalue);
+        g_value_unset(&gvalue);
+        applied++;
+    }
+
+    return applied;
+}
+
+/*
+ * The type name a config author would recognise. GObject's own names
+ * ("gchararray", "gboolean") describe the C type rather than what belongs
+ * in a YAML value.
+ */
+static const gchar *
+option_type_label(GParamSpec *pspec)
+{
+    GType type = G_PARAM_SPEC_VALUE_TYPE(pspec);
+
+    if (type == G_TYPE_STRING)
+        return "string";
+    if (type == G_TYPE_BOOLEAN)
+        return "boolean";
+    if (type == G_TYPE_DOUBLE || type == G_TYPE_FLOAT)
+        return "number";
+    if (type == G_TYPE_INT || type == G_TYPE_UINT ||
+        type == G_TYPE_INT64 || type == G_TYPE_UINT64)
+        return "integer";
+    if (G_TYPE_IS_ENUM(type))
+        return "enum";
+
+    return g_type_name(type);
+}
+
+gchar *
+pod_ai_module_describe_options(GType        client_type,
+                               const gchar *indent)
+{
+    g_autoptr(GString)     out = NULL;
+    g_autofree GParamSpec **specs = NULL;
+    GObjectClass          *klass;
+    guint                  n = 0;
+    guint                  i;
+
+    if (indent == NULL)
+        indent = "";
+
+    out = g_string_new(NULL);
+
+    klass = g_type_class_ref(client_type);
+    if (klass == NULL)
+        return g_strdup("");
+
+    specs = g_object_class_list_properties(klass, &n);
+
+    for (i = 0; i < n; i++)
+    {
+        GParamSpec  *pspec = specs[i];
+        const gchar *name  = g_param_spec_get_name(pspec);
+        const gchar *blurb;
+
+        if (!(pspec->flags & G_PARAM_WRITABLE))
+            continue;
+        if (option_is_shadowed(name))
+            continue;
+
+        blurb = g_param_spec_get_blurb(pspec);
+
+        g_string_append_printf(out, "%s%-30s %-8s %s\n",
+                               indent, name, option_type_label(pspec),
+                               blurb != NULL ? blurb : "");
+    }
+
+    g_type_class_unref(klass);
+
+    return g_strdup(out->str);
+}
