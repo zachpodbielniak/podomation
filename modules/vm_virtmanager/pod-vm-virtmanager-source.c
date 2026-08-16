@@ -1274,6 +1274,18 @@ pod_vm_virtmanager_module_start(PodEventSource  *source,
         VIR_DOMAIN_EVENT_CALLBACK(on_migration_iteration_cb),
         self, NULL);
 
+    /* Memory failure needs libvirt 6.9.0; every other event here is
+     * satisfied by 1.3.4, so this is the one callback worth gating rather
+     * than raising the module's minimum libvirt for. When it is not
+     * available the on_memory_failure event simply never fires. */
+#if LIBVIR_CHECK_VERSION(6, 9, 0)
+    self->memory_failure_cb_id = virConnectDomainEventRegisterAny(
+        self->conn, NULL,
+        VIR_DOMAIN_EVENT_ID_MEMORY_FAILURE,
+        VIR_DOMAIN_EVENT_CALLBACK(on_memory_failure_cb),
+        self, NULL);
+#endif
+
     self->running = TRUE;
 
     g_debug("VmVirtmanagerModule: started, connected to '%s'", self->uri);
@@ -1319,6 +1331,7 @@ pod_vm_virtmanager_module_stop(PodEventSource *source)
         deregister_callback(self->conn, &self->block_job_cb_id);
         deregister_callback(self->conn, &self->agent_lifecycle_cb_id);
         deregister_callback(self->conn, &self->migration_iteration_cb_id);
+        deregister_callback(self->conn, &self->memory_failure_cb_id);
 
         virConnectClose(self->conn);
         self->conn = NULL;

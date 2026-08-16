@@ -536,6 +536,7 @@ pod_vm_virtmanager_module_init(PodVmVirtmanagerModule *self)
     self->block_job_cb_id              = -1;
     self->agent_lifecycle_cb_id        = -1;
     self->migration_iteration_cb_id    = -1;
+    self->memory_failure_cb_id         = -1;
     self->running                      = FALSE;
 }
 

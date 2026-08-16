@@ -35,6 +35,7 @@ struct _PodVmVirtmanagerModule
     gint      block_job_cb_id;
     gint      agent_lifecycle_cb_id;
     gint      migration_iteration_cb_id;
+    gint      memory_failure_cb_id;
     gboolean  running;
 };
 
