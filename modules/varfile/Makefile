@@ -5,7 +5,7 @@ SOURCES = $(wildcard *.c)
 # yaml-glib is a bundled static library; derive its paths from SRCDIR
 YAML_GLIB_DIR    = $(SRCDIR)/../deps/yaml-glib
 YAML_GLIB_INC    = -I$(YAML_GLIB_DIR)/src
-YAML_GLIB_STATIC = $(YAML_GLIB_DIR)/build/libyaml-glib.a
+YAML_GLIB_STATIC = $(YAML_GLIB_DIR)/build/release/libyaml-glib-1.0.a
 
 .PHONY: all
 all: $(MODULE_SO)

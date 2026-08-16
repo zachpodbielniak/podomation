@@ -139,8 +139,7 @@ deps: $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(BACON_STATIC) $(MCP_GLIB_STATIC) $(
 
 $(YAML_GLIB_STATIC):
 	@echo "Building yaml-glib..."
-	@mkdir -p $(YAML_GLIB_DIR)/build
-	$(MAKE) -C $(YAML_GLIB_DIR) lib-static DEBUG=0
+	$(MAKE) -C $(YAML_GLIB_DIR) lib DEBUG=0
 
 $(CRISPY_STATIC):
 	@echo "Building crispy..."

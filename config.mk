@@ -24,8 +24,12 @@ PKG_CFLAGS := $(shell pkg-config --cflags $(PKG_DEPS))
 PKG_LIBS := $(shell pkg-config --libs $(PKG_DEPS))
 
 # yaml-glib (bundled under deps/yaml-glib, built as static lib)
+# yaml-glib's build splits output by type: build/release/ (DEBUG=0) or
+# build/debug/ (DEBUG=1). Podomation always builds it with DEBUG=0 — see the
+# Makefile target.
 YAML_GLIB_DIR = deps/yaml-glib
-YAML_GLIB_STATIC = $(YAML_GLIB_DIR)/build/libyaml-glib.a
+YAML_GLIB_OUTDIR = $(YAML_GLIB_DIR)/build/release
+YAML_GLIB_STATIC = $(YAML_GLIB_OUTDIR)/libyaml-glib-1.0.a
 YAML_GLIB_CFLAGS = -I$(YAML_GLIB_DIR)/src
 
 # crispy (bundled under deps/crispy, built as static lib)
