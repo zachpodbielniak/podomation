@@ -1,0 +1,250 @@
+* receipt --- ESC/POS Thermal Receipt Printers
+:PROPERTIES:
+:CUSTOM_ID: receipt--escpos-thermal-receipt-printers
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =receipt=
+
+Prints text, QR codes and barcodes on network thermal receipt printers, and
+reports printer and paper status as events. Communication is plain ESC/POS over
+a raw TCP socket (JetDirect, port 9100), so it works with any raw-socket
+thermal printer; it was developed against an Epson TM-T20IV-SP.
+
+*Every pod is its own printer.* Connection and layout settings come from the
+constructor rather than a global config block, so one engine can drive as many
+printers as you declare:
+
+#+begin_example
+pod kitchen = receipt->new("receipt.example.com");
+pod office  = receipt->new("10.0.1.42", 9100);
+#+end_example
+
+Bind through the *pod* name to reach a specific printer.
+
+Input is sanitised on the way through: ANSI escape sequences are stripped, tabs
+are expanded, text is transliterated to the printer's code page, and stray
+control bytes are dropped. Piping colourised --- or even binary --- output at a
+printer therefore cannot leave it in a strange state.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod p = receipt->new("printer.example.com");
+pod p = receipt->new("printer.example.com", 9100);
+pod p = receipt->new(host: "10.0.1.42", port: 9100, font: "a");
+#+end_example
+
+| Argument        | Type    | Default   | Meaning                                                  |
+|-----------------+---------+-----------+----------------------------------------------------------|
+| =host=          | string  | ---       | Printer hostname or IP. Required.                        |
+| =port=          | integer | =9100=    | Raw ESC/POS TCP port.                                    |
+| =font=          | string  | =b=       | =a= (48 col), =b= (64 col) or =auto=.                    |
+| =codepage=      | string  | =cp1252=  | =cp1252=, =cp437= or =cp858=.                            |
+| =width=         | integer | =0=       | Column width override; =0= derives it from the font.     |
+| =cut=           | boolean | =true=    | Cut the paper after each job.                            |
+| =feed=          | integer | =4=       | Blank lines fed before the cut.                          |
+| =poll_interval= | integer | =30000=   | Status poll cadence in ms. =0= disables status events.   |
+
+A pod with no host still loads and can be bound to, but every action fails with
+a clear error and no status events are produced.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+
+| Event               | Fires when                                              |
+|---------------------+---------------------------------------------------------|
+| =on_reachable=      | The printer accepted a TCP connection.                  |
+| =on_unreachable=    | The printer could not be reached.                       |
+| =on_online=         | The printer reports itself online.                      |
+| =on_offline=        | The printer reports itself offline (cover open, error). |
+| =on_paper_ok=       | The paper sensor reports a healthy roll.                |
+| =on_paper_near_end= | The roll is running low.                                |
+| =on_paper_out=      | Out of paper.                                           |
+
+All status events carry the same payload:
+
+| Field       | Type    | Meaning                                            |
+|-------------+---------+----------------------------------------------------|
+| =host=      | string  | Printer this pod targets.                          |
+| =port=      | integer | Raw ESC/POS port.                                  |
+| =reachable= | boolean | ="true"= if the printer accepted a connection.     |
+| =online=    | boolean | ="true"= if the printer reports itself online.     |
+| =paper=     | string  | =ok=, =near_end=, =out= or =unknown=.              |
+| =initial=   | boolean | ="true"= for the state emitted once at startup.    |
+
+Events are *edge-triggered*: they fire on a change, not on every poll.
+
+While the printer is unreachable, the online and paper events are suppressed
+--- their true state is unknown, and reporting a guess would be worse than
+reporting nothing. A printer that accepts a connection but does not answer the
+real-time status queries (some models do not implement them) counts as online
+with =paper= reported as =unknown=.
+
+*** Startup emit
+:PROPERTIES:
+:CUSTOM_ID: startup-emit
+:END:
+The current state is also emitted *once at startup*, marked =initial="true"=,
+so a config does not need priming logic to learn the printer's state. Opt out
+per binding:
+
+#+begin_example
+kitchen->on_paper_out
+    where event->initial != "true"
+    => ntfy->publish("alerts", "kitchen printer is out of paper");
+#+end_example
+
+Because the first poll is what produces this emit, it arrives shortly after
+startup rather than synchronously with it.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+
+| Action                     | Parameters                              | Purpose                                |
+|----------------------------+-----------------------------------------+----------------------------------------|
+| =print_text(text, ...)=    | see below                               | Print text, optionally with QR/barcode |
+| =print_qr(data, size, cut)=| data required                           | A QR code on its own receipt           |
+| =print_barcode(data, type, cut)= | data required                     | A barcode with human-readable text     |
+| =print_raw(data)=          | data required                           | Send bytes verbatim, no framing        |
+| =cut(feed)=                | ---                                     | Feed and cut without printing          |
+| =get_status()=             | ---                                     | Query printer and paper status         |
+
+=print_text= accepts these optional settings, each defaulting to the pod's own
+configuration: =title=, =timestamp=, =font=, =align=, =bold=, =double=,
+=width=, =feed=, =cut=, =reflow=, =wrap=, =codepage=, =tabs=, =qr=, =barcode=.
+
+#+begin_quote
+*A DSL argument list is either all positional or all keyword --- the two cannot
+be mixed.* Passing any option therefore means naming every argument, including
+=text:=. This is a property of the DSL, not of this module.
+#+end_quote
+
+#+begin_example
+# Positional: body only.
+t->on_tick => kitchen->print_text("hello");
+
+# Keyword: body plus options. Note text: is named too.
+t->on_tick => office->print_text(text: "$(uptime)",
+                                 title: "hourly status",
+                                 timestamp: true);
+#+end_example
+
+All actions return =sent=, =bytes=, =host= and =port=. =get_status= also
+returns =reachable=, =online= and =paper=.
+
+A printer that is switched off does not abort the binding: the action logs a
+warning and returns =sent="false"=, so a failed print cannot take the engine
+down with it.
+
+*** Text layout
+:PROPERTIES:
+:CUSTOM_ID: text-layout
+:END:
+Text runs through the same pipeline as the =receipt-print= shell script:
+
+1. ANSI escape sequences are stripped.
+2. Tabs are expanded and CR is dropped.
+3. The text is transliterated to the printer's code page, in three tiers ---
+   =//TRANSLIT=, then a dropping fallback, then plain ASCII --- so that no
+   input, including invalid UTF-8, can abort a print.
+4. Stray C0 control bytes are removed. Bytes =0x80=--=0x9f= are left alone,
+   since in CP1252 they carry printable characters.
+5. The result is reflowed and wrapped.
+
+*Reflow* rejoins lines that the source hard-wrapped for a screen back into
+logical paragraphs, then wraps each paragraph once to the printer's real
+width. Without it, a note wrapped at 70 columns prints as a ragged mix of the
+source's line breaks and the printer's.
+
+Reflow is skipped automatically for anything that looks like source code ---
+joining logical lines would turn a function into one run-on paragraph. The test
+is how often a line ends on a bracket or semicolon, which separates prose from
+code cleanly. Force the decision with =reflow: "on"= or =reflow: "off"=, or
+disable layout entirely with =wrap: false=.
+
+List items get a hanging indent so continuations align under the text rather
+than under the bullet. Fenced blocks, org =#+begin_= blocks, tables, headings
+and indented code are never joined.
+
+--------------
+
+** Column widths
+:PROPERTIES:
+:CUSTOM_ID: column-widths
+:END:
+Font A is *48* columns and font B is *64*. These assume the full 576 dot print
+area. Models that default to the narrower 512 dot area give 42 and 56 instead
+--- if output wraps short, set =width= explicitly rather than changing the
+font.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+None beyond GLib. The module speaks ESC/POS directly over a socket; there is no
+CUPS driver, printing library or helper binary involved.
+
+The printer must expose a raw ESC/POS port --- port 9100 on most network
+models.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+A complete config is in [[file:../../data/examples/receipt.yaml][=data/examples/receipt.yaml=]].
+
+#+begin_example
+pod kitchen = receipt->new("receipt.example.com");
+pod office  = receipt->new(host: "10.0.1.42", port: 9100, font: "a");
+pod hourly  = timer->new(3600000);
+pod boot    = engine->new();
+
+boot->on_startup => kitchen->print_text("podomation is up");
+
+hourly->on_tick => office->print_text(text: "$(uptime)",
+                                      title: "hourly status",
+                                      timestamp: true);
+
+boot->on_startup => kitchen->print_qr("https://example.com/dashboard");
+
+kitchen->on_paper_out
+    where event->initial != "true"
+    => log->write_error("kitchen printer is out of paper");
+
+res s := hourly->on_tick => kitchen->get_status();
+if s->paper == "near_end" {
+    hourly->on_tick => log->write_warning("swap the kitchen roll soon");
+}
+#+end_example
+
+--------------
+
+** Notes
+:PROPERTIES:
+:CUSTOM_ID: notes
+:END:
+- =print_raw= bypasses the entire pipeline. Nothing is escaped, sanitised or
+  framed --- that is the point, so hand-built ESC/POS can be sent for anything
+  this module does not model --- but a malformed sequence can leave the printer
+  in a strange state.
+- Status polling runs on a worker thread. A printer that is powered off takes
+  the full connect timeout to fail, and doing that on the main loop would stall
+  every other pod in the engine.
+- Set =poll_interval= to =0= for a printer that is usually powered off; the
+  handler actions keep working, and only the status events go away.

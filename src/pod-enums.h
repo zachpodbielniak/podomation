@@ -48,6 +48,7 @@ G_BEGIN_DECLS
  * @POD_EVENT_KIND_ETHERNET: wired network change (cable, connection, IP, connectivity)
  * @POD_EVENT_KIND_IDLE: session idle / lock / suspend change
  * @POD_EVENT_KIND_CMACS: cmacs editor D-Bus event (buffers, files, text, frames)
+ * @POD_EVENT_KIND_RECEIPT: ESC/POS receipt printer status (reachability, paper)
  *
  * Enumeration of event kinds that can trigger pod bindings.
  */
@@ -99,7 +100,8 @@ typedef enum
     POD_EVENT_KIND_OCTOPRINT,
     POD_EVENT_KIND_TELEGRAM,
     POD_EVENT_KIND_CONTEXT,
-    POD_EVENT_KIND_CMACS
+    POD_EVENT_KIND_CMACS,
+    POD_EVENT_KIND_RECEIPT
 } PodEventKind;
 
 GType pod_event_kind_get_type(void);

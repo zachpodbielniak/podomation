@@ -194,6 +194,40 @@ Arguments are strings, numbers, identifiers, or paths. Use keyword arguments
 
 ---
 
+## Mixing positional and keyword arguments
+
+```pod-bad
+pod p = receipt->new("printer.local");
+pod t = timer->new(1000);
+t->on_tick => p->print_text("body", title: "Report");
+```
+
+```
+Error: expected ')', got ':'
+```
+
+An argument list is **either all positional or all keyword** — never both. The
+parser picks a mode from the first argument and the other form is a syntax
+error from there on. This applies to constructors and handler calls alike, so
+`receipt->new("host", port: 9100)` fails for the same reason.
+
+Once you want to name *any* argument, name them all — including the first:
+
+```pod
+pod p = receipt->new("printer.local");
+pod t = timer->new(1000);
+t->on_tick => p->print_text(text: "body", title: "Report");
+```
+
+Both pure forms are fine on their own:
+
+```pod
+pod a = receipt->new("printer.local", 9100);
+pod b = receipt->new(host: "other.local", port: 9100);
+```
+
+---
+
 ## Single quotes
 
 ```pod-bad

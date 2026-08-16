@@ -41,7 +41,7 @@ Error: Binding in pod 't' references unknown handler module 'timer'
 
 ## Inventory as of podomation 1.0.0
 
-110 modules: 17 `event-source`, 21 `event-handler`, 72 `dual`. Re-run `list-modules` rather
+111 modules: 17 `event-source`, 21 `event-handler`, 73 `dual`. Re-run `list-modules` rather
 than trusting this list.
 
 ### event-source (17)
@@ -56,7 +56,7 @@ than trusting this list.
 `network` `otel` `print` `rate_limiter` `regex` `shell` `state_store` `system` `text`
 `transform` `varfile` `webhook`
 
-### dual — source and handler (72)
+### dual — source and handler (73)
 
 `aggregate` `ai_chat` `ai_claude_code` `ai_opencode` `alertmanager` `audio` `bacon`
 `bash` `bluetooth` `caldav` `camera` `clipboard` `cmacs` `container` `context` `crispy`
@@ -64,8 +64,8 @@ than trusting this list.
 `event_store` `forgejo` `fs_btrfs` `fs_mount` `fs_zfs` `geo` `git` `gitea` `github`
 `gitlab` `gotify` `gpio` `homeassistant` `http` `idle` `kubernetes` `market` `mastodon`
 `matrix` `mpris` `mq_fifo` `mq_mqtt` `mq_mqueue` `nats` `ntfy` `octoprint` `power`
-`process` `qbittorrent` `redis` `registry` `rss` `sentry` `serial` `slack` `socket`
-`ssh` `sysmon` `systemd` `telegram` `udev` `unifi` `vault` `vm_proxmox` `vm_virtmanager`
+`process` `qbittorrent` `receipt` `redis` `registry` `rss` `sentry` `serial` `slack`
+`socket` `ssh` `sysmon` `systemd` `telegram` `udev` `unifi` `vault` `vm_proxmox` `vm_virtmanager`
 `weather` `wifi`
 
 ## The handful you will use constantly

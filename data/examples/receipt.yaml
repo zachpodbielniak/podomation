@@ -1,0 +1,94 @@
+# receipt.yaml - ESC/POS thermal receipt printers
+#
+# Drives two printers from one engine. Each pod is its own printer, so the
+# host and port live in the constructor rather than in a global config block:
+# kitchen and office below are genuinely different machines.
+#
+# Validate:  podomation --config=data/examples/receipt.yaml -M build/debug/modules validate
+# Topology:  podomation --config=data/examples/receipt.yaml -M build/debug/modules simulate
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 5
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # --- printers -----------------------------------------------------------
+  # host only; everything else takes the module defaults (port 9100, font b,
+  # cp1252, cut after each job).
+  pod kitchen = receipt->new("receipt.example.com");
+
+  # A second printer on a different host and port, with font A (48 columns)
+  # and a slower status poll.
+  pod office = receipt->new(host: "10.0.1.42",
+                            port: 9100,
+                            font: "a",
+                            poll_interval: 60000);
+
+  pod hourly = timer->new(3600000);
+  pod boot   = engine->new();
+
+  # --- printing -----------------------------------------------------------
+  # Plain text. Reflow rejoins source-hard-wrapped prose into paragraphs and
+  # then wraps once to the printer's real column width.
+  boot->on_startup => kitchen->print_text("podomation is up");
+
+  # A titled, timestamped report. $() runs at bind time, so each print gets
+  # fresh output.
+  #
+  # NOTE: an argument list is either all positional or all keyword -- the two
+  # cannot be mixed. Once any option is named, name the body too (text: ...).
+  hourly->on_tick => office->print_text(text: "$(uptime)",
+                                        title: "hourly status",
+                                        timestamp: true);
+
+  # Source code should not be reflowed. "auto" detects that on its own, but
+  # it can be forced.
+  hourly->on_tick => office->print_text(text: "$(systemctl --failed --no-legend)",
+                                        title: "failed units",
+                                        reflow: "off",
+                                        font: "b");
+
+  # A QR code on its own receipt.
+  boot->on_startup => kitchen->print_qr("https://example.com/dashboard");
+
+  # Body text plus a barcode on one receipt.
+  hourly->on_tick => kitchen->print_text(text: "inventory tag",
+                                         barcode: "ABC-12345",
+                                         cut: true);
+
+  # --- status -------------------------------------------------------------
+  # Status events are edge-triggered. The current state is also emitted once
+  # at startup with initial="true", so no priming logic is needed here; the
+  # `where` clause below opts out of that startup emit.
+  kitchen->on_paper_out
+      where event->initial != "true"
+      => log->write_error("kitchen printer is out of paper ({event->host})");
+
+  kitchen->on_paper_near_end => log->write_warning("kitchen roll is low");
+
+  office->on_unreachable
+      where event->initial != "true"
+      => log->write_error("office printer went offline ({event->host}:{event->port})");
+
+  # Without the guard, this also reports the state found at startup.
+  office->on_reachable => log->write_info("office printer reachable");
+
+  # Polling on demand instead of reacting to events.
+  res s := hourly->on_tick => kitchen->get_status();
+  if s->paper == "near_end" {
+      hourly->on_tick => log->write_warning("swap the kitchen roll soon");
+  }
+
+modules:
+  receipt:
+    enabled: true
+  timer:
+    enabled: true
+  engine:
+    enabled: true
+  log:
+    enabled: true

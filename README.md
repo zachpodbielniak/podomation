@@ -431,9 +431,9 @@ timer, cron, inotify, D-Bus, journal, DNS monitor, certificate monitor, health c
 
 print, log, email, network (HTTP client), webhook, system, transform, metrics, state store, rate limiter, nftables firewall, ACME certificates, AI classify, AI digest, AI vision
 
-### Combined (Source + Handler) (38)
+### Combined (Source + Handler) (39)
 
-HTTP server, GPIO, power, WiFi, Ethernet, idle/lock/suspend, Bluetooth, MPRIS, display, audio, clipboard, camera, geo, weather, market, systemd, sysmon, registry, disk, OctoPrint, Telegram, context, cmacs (Emacs/cmacs editor bridge), process, MQTT, container, socket, PostgreSQL, SQLite, FIFO event bus, POSIX message queue, aggregate, AI chat, AI Claude Code, AI OpenCode, chat, dead letter queue, event store
+HTTP server, GPIO, power, WiFi, Ethernet, idle/lock/suspend, Bluetooth, MPRIS, display, audio, clipboard, camera, geo, weather, market, systemd, sysmon, registry, disk, OctoPrint, Telegram, context, cmacs (Emacs/cmacs editor bridge), receipt (ESC/POS thermal printers), process, MQTT, container, socket, PostgreSQL, SQLite, FIFO event bus, POSIX message queue, aggregate, AI chat, AI Claude Code, AI OpenCode, chat, dead letter queue, event store
 
 See [docs/modules/](docs/modules/) for per-module documentation.
 

@@ -96,6 +96,7 @@ Each module implements one or more roles:
 | [[file:modules/telegram.org][Telegram]]             | =telegram=       | =on_message=, =on_command(/CMD)=, =on_callback=                                    | =send=, =reply=, =send_photo=                                                                            |
 | [[file:modules/context.org][Context]]               | =context=        | =on_context=, =on_enter_context(NAME)=, =on_leave_context(NAME)=                   | =set_context=, =get_context=                                                                            |
 | [[file:modules/cmacs.org][cmacs]]                   | =cmacs=          | =on_file_opened=, =on_buffer_switched=, =on_text_changed=, =on_editor_startup=, =on_event= | =eval=, =message=, =insert=, =edit_exact=, =goto_line=, =execute_command=, =call=                       |
+| [[file:modules/receipt.org][Receipt]]               | =receipt=        | =on_reachable=, =on_unreachable=, =on_online=, =on_offline=, =on_paper_ok=, =on_paper_near_end=, =on_paper_out= | =print_text=, =print_qr=, =print_barcode=, =print_raw=, =cut=, =get_status=                              |
 
 --------------
 
