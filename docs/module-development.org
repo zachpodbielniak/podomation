@@ -680,6 +680,70 @@ G_DEFINE_FINAL_TYPE_WITH_CODE(PodHttpModule,
 
 The module manager assigns such modules the =POD_MODULE_ROLE_DUAL= role.
 
+** Per-Pod Instances
+:PROPERTIES:
+:CUSTOM_ID: per-pod-instances
+:END:
+If your module has a *target* -- a host, port, path, device, pool, URL, feed --
+it must come from the pod's constructor, not only from the =modules:= YAML
+block. Otherwise one engine can address exactly one of whatever your module
+talks to, no matter how many pods are declared.
+
+*Override =create_instance()=.* The base class default discards
+=constructor_args= entirely and returns a bare instance, so a module that does
+not override it silently ignores everything the DSL passed:
+
+#+begin_example
+pod backup = ssh->new("nas-backup");   # host dropped; used the config host
+pod jobs   = inotify->new("/var/spool");  # path dropped; pod failed to start
+pod api    = http->new(8081);          # port dropped; every pod fought over 8080
+#+end_example
+
+Those all validated cleanly. The DSL cannot catch it -- only a runtime test can.
+
+Declare the parameters and apply them:
+
+#+begin_src C
+static const PodConstructorParamInfo my_constructor_params[] = {
+    { "host", "string",  "Server THIS pod talks to", FALSE },
+    { "port", "integer", "Port on that server",      FALSE }
+};
+
+static PodModule *
+my_module_create_instance(PodModule   *self,
+                          const gchar *constructor_name,
+                          GPtrArray   *constructor_args)
+{
+    MyModule *instance = my_module_new();
+
+    /* YAML config first, constructor arguments on top. */
+    pod_module_inherit_config(POD_MODULE(instance), self);
+
+    /* ... apply constructor_args ... */
+    return POD_MODULE(instance);
+}
+#+end_src
+
+Three rules:
+
+1. *Make the parameters optional and inherit the config.* configure() writes the
+   =modules:= block into the registered template module, so a create_instance()
+   that builds a bare instance throws that configuration away.
+   =pod_module_inherit_config()= copies every readable, writable,
+   non-construct-only property from the template. Existing deployments that
+   configure everything in YAML and write =my_module->new()= keep working.
+2. *Also declare =get_constructor_params()=.* Without it the engine cannot map
+   keyword arguments onto positional order, and the LSP cannot offer a
+   signature. Declaring it without overriding create_instance() is worse than
+   neither: the arguments map correctly and are then discarded.
+3. *Treat an empty string as absent.* Unset optional arguments arrive as "" when
+   the engine pads a keyword call.
+
+Bind through the *pod* name to reach a specific instance. Handler resolution
+tries the pod name first, then the first pod whose module carries that name, so
+=ssh->run_command(...)= is unambiguous with one ssh pod and silently wrong with
+three.
+
 ** Shelling Out to External Tools
 :PROPERTIES:
 :CUSTOM_ID: shelling-out
@@ -771,6 +835,63 @@ Three rules for the async form:
 3. Check =monitoring= in the completion callback -- it can fire after the source stopped.
 
 The clipboard and camera modules follow this pattern end to end; copy from them.
+
+** Reading Handler Parameters
+:PROPERTIES:
+:CUSTOM_ID: reading-handler-parameters
+:END:
+*Never read =params= with =g_variant_lookup()= alone.*
+
+The engine builds handler arguments as a GVariant *tuple*, ordered by the list
+your module declares in =get_handler_params()=. A keyword call is mapped onto
+that same order first. =g_variant_lookup()= only works on an =a{sv}= dict, so a
+module that looks parameters up by name alone finds nothing for a positional
+binding:
+
+#+begin_example
+gotify->send_message("hi")            # silently failed: "requires 'message'"
+gotify->send_message(message: "hi")   # worked
+#+end_example
+
+26 modules had this bug. It is invisible in review, because the name-based code
+looks correct and the keyword form works.
+
+Use the helpers in =core/pod-params.h=. Pass both the parameter's *name* and
+its *index* in your declared list -- the name is used for a dict, the index for
+a tuple:
+
+#+begin_src C
+static const PodHandlerParamInfo send_params[] = {
+    { "channel", "string",  "Target channel", TRUE  },
+    { "text",    "string",  "Message body",   TRUE  },
+    { "silent",  "boolean", "Suppress alert", FALSE }
+};
+
+/* Indexes match the declaration above. */
+channel = pod_params_get_string(params, "channel", 0);
+text    = pod_params_get_string(params, "text",    1);
+silent  = pod_params_get_boolean(params, "silent", 2, FALSE);
+#+end_src
+
+| Helper                       | Use                                             |
+|------------------------------+-------------------------------------------------|
+| =pod_params_get_string=      | string, %NULL when absent                       |
+| =pod_params_get_string_or=   | string, keeps the caller's current value        |
+| =pod_params_get_int64=       | integer; accepts a decimal string               |
+| =pod_params_get_boolean=     | boolean; accepts "true"/"yes"/"1" and negatives |
+| =pod_params_has=             | was the parameter supplied at all                |
+
+Positional arguments arrive as *strings*, so the integer and boolean helpers
+parse text as well as native types. The =_or= and default-taking forms leave
+your variable untouched when the parameter is absent, matching what
+=g_variant_lookup()= did -- keep passing the variable's current value:
+
+#+begin_src C
+mode = pod_params_get_int64(params, "mode", 2, mode);   /* default preserved */
+#+end_src
+
+Keep the indexes and the declared array in sync. If you add a parameter in the
+middle of a list, every later index shifts.
 
 ** Testing Modules
 :PROPERTIES:

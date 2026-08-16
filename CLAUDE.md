@@ -65,9 +65,10 @@ Read it before writing anything non-trivial:
 **RULE #3: Any change to the DSL must be mirrored into that skill, in the same commit.**
 See [Agent Skill — Keep In Sync](#agent-skill--keep-in-sync).
 
-**RULE #4: `data/examples/` is NOT a trustworthy reference.** As of 1.0.0, 25 of the ~90 files
-there fail to validate. Validate an example before copying from it. Known-good starting points:
-`hello.pod`, `sequential-elif.pod`, `new-constructs.pod`, `heartbeat.yaml`, `http-api.yaml`.
+**RULE #4: `data/examples/` validates, but only syntactically.** All 91 files there pass
+`podomation validate` and `make check-examples` keeps it that way — so the *syntax* is a
+safe model. The handler names, event names and argument counts in them are **not** checked
+by the validator (see below), so confirm those against `help-module` before copying.
 
 ### What `validate` does and does not catch
 
@@ -352,7 +353,8 @@ error case — that is what stops the skill from rotting.
 ### Ground rules for skill content
 
 - Verify against the parser, never from memory or from this file. `podomation validate` decides.
-- `data/examples/` is **not** a trustworthy reference — a number of those files do not validate.
+- `data/examples/` is syntactically sound (all 91 validate, enforced by `make check-examples`),
+  but the validator never checks handler names or arity — do not copy those on faith.
 - Prefer teaching discovery (`podomation list-modules`, `help-module <name>`) over hardcoded lists
   that go stale.
 - Keep `SKILL.md` to the load-bearing rules; depth belongs in `reference/`.
@@ -437,7 +439,8 @@ Order of authority when sources disagree:
 1. `podomation validate` — the parser itself
 2. `skills/podomation-dsl/` — machine-checked against the parser by `make verify-skill`
 3. This file — a quick reference, hand-maintained, can drift
-4. `data/examples/` — **not** authoritative; 25 of ~90 files there do not validate
+4. `data/examples/` — authoritative for *syntax* (all 91 validate, gated by `make check-examples`),
+   not for handler names or argument counts
 
 Remember that `validate` does not check handler function names, event names, or argument
 counts. Confirm those with `podomation help-module <name>` and `podomation simulate`.

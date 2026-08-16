@@ -201,17 +201,20 @@ Module inventory and discovery workflow: [reference/modules.md](reference/module
 
 ## Working examples
 
-`data/examples/` in the podomation repo holds ~90 configs. **They are not uniformly
-correct** — as of this writing 25 of them fail to validate, several because they use the
-pre-1.0 forms in the table above. Validate any example before copying from it:
+`data/examples/` in the podomation repo holds ~90 configs. All of them validate, and
+`make check-examples` keeps it that way, so their **syntax** is a safe model to copy.
+
+Their **handler names and argument counts are not** — `validate` never checks those (see
+below), so an example can pass while calling a function that does not exist. Check any
+call you copy against `help-module`:
 
 ```bash
-podomation validate data/examples/hello.pod
+podomation help-module ntfy
 ```
 
-Known-good starting points: `hello.pod`, `sequential-elif.pod`, `new-constructs.pod`,
-`heartbeat.yaml`, `http-api.yaml`. Verified end-to-end patterns you can copy directly are
-in [reference/recipes.md](reference/recipes.md).
+Good starting points: `hello.pod`, `sequential-elif.pod`, `new-constructs.pod`,
+`heartbeat.yaml`, `http-api.yaml`. Patterns verified end-to-end — syntax *and* handler
+signatures — are in [reference/recipes.md](reference/recipes.md); prefer those.
 
 ## Checklist before you hand DSL over
 

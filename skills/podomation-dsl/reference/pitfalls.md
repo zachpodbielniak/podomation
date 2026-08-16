@@ -312,19 +312,26 @@ podomation run file.pod --trace --trace-level scope-dump
 
 ---
 
-## Stale examples in the repository
+## What passing examples do and do not prove
 
-As of podomation 1.0.0, 25 of the ~90 files in `data/examples/` fail to validate.
-Recurring causes: `res persist` ordering, `=> retry(...)`, `on_error` as an event name,
-`=` instead of `=>`, object-literal arguments, and pre-1.0 `retry 3 backoff` syntax. The
-`.pod` files under `data/examples/` that reference `crispy`/`bash` includes fail because
-the referenced script files are not present.
+Every file in `data/examples/` validates, enforced by `make check-examples`. That makes
+their **syntax** trustworthy to copy.
 
-Validate before copying from any example:
+It does not make their **handler calls** trustworthy. `validate` never checks handler
+function names, event names, or argument counts, so a syntactically perfect example can
+call a function that does not exist or pass the wrong number of arguments. Both of those
+have shipped in this repo — examples called `ntfy->publish("message")` without the
+required topic, and `homeassistant->turn_on()` with an argument it does not take. They
+validated clean and failed at runtime.
+
+So: copy the shape from an example, confirm the call against the module.
 
 ```bash
-podomation validate data/examples/hello.pod
+podomation help-module ntfy
 ```
+
+Some `.pod` examples use relative include paths (`crispy include "crispy-handler.c"`) and
+must be run from `data/examples/`; each file's header comment says so.
 
 ---
 
