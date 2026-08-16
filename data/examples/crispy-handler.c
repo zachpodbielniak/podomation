@@ -17,13 +17,16 @@
 #include <string.h>
 
 /*
- * POD_CRISPY_HANDLER(name) expands to:
- *   void pod_crispy_entry(PodCrispyContext *__ctx)
+ * `crispy include` and crispy->run_file() call the default entry point,
+ * which is named pod_crispy_entry and returns gint.
  *
- * This is the default entry point called by crispy->run_file()
- * and inline crispy {} blocks.
+ * POD_CRISPY_HANDLER(name) is for the OTHER form: it declares
+ * pod_crispy_fn_<name>, which crispy->run_fn(function: "<name>") looks
+ * up by name. A file included with `crispy include` needs the entry
+ * point below, so define it directly.
  */
-POD_CRISPY_HANDLER(tick_handler)
+G_MODULE_EXPORT gint
+pod_crispy_entry(PodCrispyContext *__ctx)
 {
     const gchar *count;
 
@@ -41,4 +44,6 @@ POD_CRISPY_HANDLER(tick_handler)
     /* Return a result that can be captured with res := */
     pod_crispy_set_result(pod_crispy_ctx(), "status", "ok");
     pod_crispy_set_result(pod_crispy_ctx(), "message", "processed");
+
+    return 0;
 }

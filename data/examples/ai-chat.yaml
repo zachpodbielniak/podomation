@@ -17,24 +17,23 @@ pods: |
   # Create an AI chat instance
   pod ai = ai_chat->new();
 
-  # HTTP API endpoint for one-shot completions
-  pod api = http->new("/api/complete", "POST");
-  api->on_post => ai_chat->complete("{body}");
+  # One HTTP listener; the route lives in the event pattern, not the
+  # constructor, which takes the port to bind.
+  pod api = http->new(8080);
+  api->on_post("/api/complete") => ai_chat->complete("{body}");
 
   # Log all AI responses
   ai->on_response => log->write_info("AI [{model}]: {text}");
-  ai->on_error => log->write_error("AI error: {error}");
+  ai->/on_error/ => log->write_error("AI error: {error}");
 
-  # Stateful conversation via a second endpoint
-  pod chat_api = http->new("/api/chat", "POST");
-  chat_api->on_post => ai_chat->chat("{body}");
+  # Stateful conversation on the same listener
+  api->on_post("/api/chat") => ai_chat->chat("{body}");
 
   # Reset endpoint
-  pod reset_api = http->new("/api/reset", "POST");
-  reset_api->on_post => ai_chat->reset();
+  api->on_post("/api/reset") => ai_chat->reset();
 
   # Forward AI responses to a Matrix room
-  ai->on_response => chat->send_message("AI response: {text}");
+  ai->on_response => matrix->send_message("AI response: {text}");
 
 modules:
   ai_chat:
@@ -50,7 +49,7 @@ modules:
     enabled: true
     default_port: 8080
     bind_address: "127.0.0.1"
-  chat:
+  matrix:
     enabled: true
     homeserver: "https://matrix.example.com"
     access_token: "${MATRIX_ACCESS_TOKEN}"

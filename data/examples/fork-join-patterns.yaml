@@ -35,21 +35,26 @@ pods: |
 
   pod resilient = timer->new(60000);
 
-  resilient->on_tick => parallel {
+  # Only the direct children of an inline `=> parallel { }` inherit the
+  # outer pod and event; anything nested inside a try must name them.
+  parallel {
       try {
-          res primary := network->http_get("https://primary.example.com/data");
+          res primary := resilient->on_tick
+              => network->http_get("https://primary.example.com/data");
       } on_error {
-          log->write_warning("primary failed: {error}");
+          resilient->on_tick => log->write_warning("primary failed: {error}");
       };
       try {
-          res secondary := network->http_get("https://secondary.example.com/data");
+          res secondary := resilient->on_tick
+              => network->http_get("https://secondary.example.com/data");
       } on_error {
-          log->write_warning("secondary failed: {error}");
+          resilient->on_tick => log->write_warning("secondary failed: {error}");
       };
       try {
-          res tertiary := network->http_get("https://tertiary.example.com/data");
+          res tertiary := resilient->on_tick
+              => network->http_get("https://tertiary.example.com/data");
       } on_error {
-          log->write_warning("tertiary failed: {error}");
+          resilient->on_tick => log->write_warning("tertiary failed: {error}");
       };
   };
 
@@ -63,12 +68,14 @@ pods: |
 
   pod fetcher = timer->new(120000);
 
-  fetcher->on_tick => parallel {
-      fetcher->on_tick => retry(3, backoff: "exponential") {
-          res fast := network->http_get("https://fast.example.com/data");
+  parallel {
+      retry(3, backoff: "exponential") {
+          res fast := fetcher->on_tick
+              => network->http_get("https://fast.example.com/data");
       };
-      fetcher->on_tick => retry(3, backoff: "exponential") {
-          res slow := network->http_get("https://slow.example.com/data");
+      retry(3, backoff: "exponential") {
+          res slow := fetcher->on_tick
+              => network->http_get("https://slow.example.com/data");
       };
   };
 

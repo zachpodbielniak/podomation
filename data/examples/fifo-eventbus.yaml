@@ -28,7 +28,7 @@ pods: |
 
   # Heartbeat — publish a keepalive every 30 seconds
   pod ticker = timer->new(30000);
-  ticker->on_tick => cmdbus->publish({"topic": "heartbeat", "payload": "alive"});
+  ticker->on_tick => cmdbus->publish("heartbeat", "alive");
 
 modules:
   mq_fifo:

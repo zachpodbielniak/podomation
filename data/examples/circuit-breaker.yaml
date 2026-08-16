@@ -13,6 +13,7 @@ pods: |
 
   # Circuit breaker with retry for extra resilience
   pod fetcher = timer->new(60000);
-  fetcher->on_tick => retry(2, backoff: "exponential") {
-      network->http_get("https://unreliable.example.com/data") circuit_breaker(threshold: 3, reset: "1m");
+  retry(2, backoff: "exponential") {
+      fetcher->on_tick => network->http_get("https://unreliable.example.com/data")
+          circuit_breaker(threshold: 3, reset: "1m");
   } on_failure => log->write_error("service unavailable: {error}");

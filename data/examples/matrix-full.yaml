@@ -33,7 +33,7 @@ pods: |
   # ---------------------------------------------------------------
   # Core: Monitor a Matrix room
   # ---------------------------------------------------------------
-  pod room = chat->new("!ops-room:matrix.example.com");
+  pod room = matrix->new("!ops-room:matrix.example.com");
 
   # ---------------------------------------------------------------
   # on_message: Log all incoming messages
@@ -43,8 +43,8 @@ pods: |
   # ---------------------------------------------------------------
   # on_mention: Respond to mentions with formatted HTML + reaction
   # ---------------------------------------------------------------
-  room->on_mention => chat->send_reaction("{event_id}", "👀");
-  room->on_mention => chat->send_formatted(
+  room->on_mention => matrix->send_reaction("{event_id}", "👀");
+  room->on_mention => matrix->send_formatted(
     "{room_id}",
     "Hello <b>{sender}</b>! I'm here to help. Try <code>!help</code> for commands.",
     "{sender}"
@@ -54,7 +54,7 @@ pods: |
   # on_image: Log image messages and acknowledge receipt
   # ---------------------------------------------------------------
   room->on_image => log->write_info("Image from {sender}: {body} (type: {msgtype})");
-  room->on_image => chat->send_reaction("{event_id}", "📷");
+  room->on_image => matrix->send_reaction("{event_id}", "📷");
 
   # ---------------------------------------------------------------
   # on_reaction: Track reactions for analytics
@@ -78,7 +78,7 @@ pods: |
   # !help command
   res is_help := room->on_message => transform->filter("body", "starts_with", "!help");
   if is_help->passed == "true" {
-    room->on_message => chat->send_formatted(
+    room->on_message => matrix->send_formatted(
       "{room_id}",
       "<h4>Available Commands</h4><ul><li><code>!help</code> - Show this help</li><li><code>!status</code> - Check service health</li><li><code>!members</code> - List room members</li><li><code>!history</code> - Show recent messages</li></ul>",
       ""
@@ -88,13 +88,13 @@ pods: |
   # !members command
   res is_members := room->on_message => transform->filter("body", "starts_with", "!members");
   if is_members->passed == "true" {
-    room->on_message => chat->get_members("{room_id}");
+    room->on_message => matrix->get_members("{room_id}");
   }
 
   # !history command
   res is_history := room->on_message => transform->filter("body", "starts_with", "!history");
   if is_history->passed == "true" {
-    room->on_message => chat->read_history("{room_id}", "20");
+    room->on_message => matrix->read_history("{room_id}", "20");
   }
 
   # ---------------------------------------------------------------
@@ -102,17 +102,15 @@ pods: |
   # ---------------------------------------------------------------
   pod api = healthcheck->new("https://api.example.com/health", 60);
 
-  retry 3 backoff exponential {
-    api->on_unhealthy => chat->send_formatted(
+  retry(3, backoff: "exponential") {
+    api->on_unhealthy => matrix->send_formatted(
       "!ops-room:matrix.example.com",
       "🚨 <b>Alert:</b> API is <font color=\"red\">DOWN</font> ({consecutive_failures} consecutive failures)",
       "@oncall:matrix.example.com"
     );
-  } on_failure {
-    api->on_unhealthy => dlq->store("on_unhealthy", "send_formatted", "{error}", "");
-  }
+  } on_failure => dlq->store("on_unhealthy", "send_formatted", "{error}", "");
 
-  api->on_recovered => chat->send_formatted(
+  api->on_recovered => matrix->send_formatted(
     "!ops-room:matrix.example.com",
     "✅ <b>Resolved:</b> API has <font color=\"green\">recovered</font>",
     "@oncall:matrix.example.com"
@@ -123,12 +121,12 @@ pods: |
   # ---------------------------------------------------------------
   res is_spam := room->on_message => transform->filter("body", "contains", "buy now click here");
   if is_spam->passed == "true" {
-    room->on_message => chat->redact("{room_id}", "{event_id}", "Automated spam removal");
+    room->on_message => matrix->redact("{room_id}", "{event_id}", "Automated spam removal");
     room->on_message => log->write_warning("Auto-redacted spam from {sender}: {body}");
   }
 
 modules:
-  chat:
+  matrix:
     enabled: true
     homeserver: "https://matrix.example.com"
     access_token: "syt_bot_token_here"

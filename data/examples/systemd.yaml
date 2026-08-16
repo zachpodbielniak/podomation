@@ -29,7 +29,7 @@ pods: |
   # Auto-restart with retry/circuit-breaker:
   #   sd->on_unit_failed("nginx.service")
   #       => retry(3) { sd->restart("nginx.service"); }
-  #           on_failure => ntfy->publish("nginx will not stay up");
+  #           on_failure => ntfy->publish("alerts", "nginx will not stay up");
 
   # --- sudo mode (when polkit is not configured) ---
   # Add to /etc/sudoers:

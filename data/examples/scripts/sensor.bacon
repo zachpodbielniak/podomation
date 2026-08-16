@@ -1,0 +1,23 @@
+# sensor.bacon - Example bacon event source for podomation
+#
+# Loaded with:  bacon source "scripts/sensor.bacon" as name;
+#
+# A source script runs continuously and emits one event per line on
+# stdout:
+#
+#     EVENT <event_name> <key>=<value> [<key>=<value> ...]
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+interval="${POD_INTERVAL:-10}"
+
+while true
+do
+    temp="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0)"
+
+    # Convert millidegrees to degrees in C, then emit the event.
+    <- printf("EVENT on_reading temperature=%.1f unit=C\n",
+              atof(getenv("temp")) / 1000.0);
+
+    sleep "$interval"
+done

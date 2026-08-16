@@ -1,0 +1,24 @@
+# helpers.bacon - Example bacon handler library for podomation
+#
+# Loaded with:  bacon include "scripts/helpers.bacon";
+#
+# Bacon is a shell/C hybrid: lines are shell, and a line beginning with
+# the <- operator is C evaluated in the same process. That makes it
+# useful where a shell one-liner is clearest but one step needs real
+# arithmetic or a libc call.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Log host facts, mixing shell capture with a C printf.
+report_host () {
+    host="$(hostname -s)"
+    echo "host=$host"
+    <- printf("pid=%d\n", getpid());
+}
+
+# Read the 1-minute load average and classify it in C.
+report_load () {
+    load="$(cut -d ' ' -f1 /proc/loadavg)"
+    echo "load=$load"
+    <- printf("load is %s\n", atof(getenv("load")) > 2.0 ? "high" : "normal");
+}

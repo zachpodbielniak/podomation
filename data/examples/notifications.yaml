@@ -24,7 +24,7 @@ pods: |
 
   # Forward Slack notifications to your phone
   notes->on_notification where event->app == "Slack"
-      => ntfy->publish("{event->summary}: {event->body}");
+      => ntfy->publish("desktop", "{event->summary}: {event->body}");
 
   # Escalate critical notifications
   notes->on_notification where event->urgency == "critical"

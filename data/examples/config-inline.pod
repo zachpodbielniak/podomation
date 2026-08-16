@@ -27,7 +27,7 @@ pod health = healthcheck->new(url: "https://example.com", interval_seconds: 30);
 
 # ---- Bindings ----
 ticker->on_tick => print->string_line("tick");
-health->on_failure => email->send(to: "admin@example.com",
+health->on_unhealthy => email->send(to: "admin@example.com",
                                   from: "bot@example.com",
                                   subject: "Health check failed",
                                   body: "{event->url} is down!");

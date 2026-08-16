@@ -8,9 +8,10 @@
 # Three modes:
 #   1. Inline bacon blocks:     pod->event => bacon { bacon code };
 #   2. External bacon files:    bacon include "handlers.bacon";
-#   3. Source-mode scripts:     bacon source "sensor.bacon" as name { config };
+#   3. Source-mode scripts:     bacon source "sensor.bacon" as name;
 #
-# Run: podomation -M ./build/release/modules bacon.pod
+# Run (from this directory, so the include paths resolve):
+#   cd data/examples && podomation -M ./build/release/modules bacon.pod
 
 # --- Mode 1: Inline bacon blocks ---
 #
@@ -60,10 +61,7 @@ fast_ticker->on_tick => bacon->run_fn(
 # A source-mode bacon script can use both shell and C features
 # to create powerful event sources.
 
-bacon source "scripts/sensor.bacon" as temp_sensor {
-    device = "/dev/ttyUSB0";
-    baud = "115200";
-};
+bacon source "scripts/sensor.bacon" as temp_sensor;
 
 # Bind to events from the bacon source:
 temp_sensor->on_reading => print->string_line(

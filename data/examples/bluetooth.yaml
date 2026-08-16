@@ -24,7 +24,7 @@ pods: |
 
   # Discovery + battery + pairing
   bt->on_device_found => log->write_info("found {event->name} ({event->address})");
-  bt->on_battery_low  => ntfy->publish("{event->name} battery {event->battery}%");
+  bt->on_battery_low  => ntfy->publish("bluetooth", "{event->name} battery {event->battery}%");
   bt->on_paired       => log->write_info("paired {event->name}");
 
   # Control handlers are available too, e.g.:

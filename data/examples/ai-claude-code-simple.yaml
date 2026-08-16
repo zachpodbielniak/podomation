@@ -24,7 +24,7 @@ pods: |
   agent->on_response => log->write_info("Claude: {event->text}");
   agent->on_response => log->write_info("Session: {event->session_id}");
   agent->on_response => log->write_info("Cost: {event->cost_usd}");
-  agent->on_error => log->write_error("Error: {event->error}");
+  agent->/on_error/ => log->write_error("Error: {event->error}");
 
 modules:
   ai_claude_code:

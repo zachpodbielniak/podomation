@@ -31,9 +31,9 @@ pods: |
   # These run ONCE when the config loads. Handy for bootstrapping values
   # from the environment without a separate templating step.
 
-  global var hostname    = $(hostname -s);
-  global var kernel      = $(uname -r);
-  global var git_branch  = $(git -C /opt/myapp rev-parse --abbrev-ref HEAD 2>/dev/null);
+  global var hostname    = "$(hostname -s)";
+  global var kernel      = "$(uname -r)";
+  global var git_branch  = "$(git -C /opt/myapp rev-parse --abbrev-ref HEAD 2>/dev/null)";
 
   # --- Bind-time shell substitution in handler arguments ------------------
   #
@@ -72,10 +72,15 @@ pods: |
   }
 
   # With retry on transient failure
-  pod sync = cron->new("*/15 * * * *");
-  sync->on_schedule => retry(3, backoff: "exponential") {
-    res s := shell->exec("rsync -az /data/ backup@offsite:/data/");
-    sync->on_schedule where s->exit_code != "0" => log->write_warning("rsync attempt failed: {s->stderr}");
+  # "sync" is a reserved DSL keyword, so the pod needs another name.
+  pod sync_job = cron->new("*/15 * * * *");
+
+  # retry is a statement in its own right; it cannot follow "=>".
+  retry(3, backoff: "exponential") {
+    res s := sync_job->on_schedule
+        => shell->exec("rsync -az /data/ backup@offsite:/data/");
+    sync_job->on_schedule where s->exit_code != "0"
+        => log->write_warning("rsync attempt failed: {s->stderr}");
   } on_failure => log->write_error("rsync gave up after 3 attempts on {hostname}");
 
 modules:

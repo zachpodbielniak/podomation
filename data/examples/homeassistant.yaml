@@ -26,7 +26,7 @@ pods: |
     => homeassistant->get_state("binary_sensor.hallway_motion");
   if state->state == "on" {
     motion_light->on_state_changed
-      => homeassistant->turn_on("light.hallway", "brightness: 255");
+      => homeassistant->call_service("light", "turn_on", "light.hallway");
     motion_light->on_state_changed
       => log->write_info("Motion detected — hallway light on");
   }

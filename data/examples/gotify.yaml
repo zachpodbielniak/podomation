@@ -31,7 +31,7 @@ pods: |
     => log->write_info("Checking priority for: {event->title}");
   if msg->priority >= "8" {
     alerts->on_message
-      => exec->run("notify-send", "URGENT: {event->title}", "{event->message}");
+      => shell->exec("notify-send 'URGENT: {event->title}' '{event->message}'");
   }
 
   # --- Send daily status notification ---
@@ -74,7 +74,7 @@ pods: |
     => log->write_warning("Gotify WebSocket disconnected — will reconnect");
 
   # --- Send notification on file change ---
-  pod watcher = file_event->new("/var/log/app/errors.log");
+  pod watcher = inotify->new("/var/log/app/errors.log");
   watcher->on_modified
     => gotify->send_message("Error log updated — check /var/log/app/errors.log",
                             "title: Log Alert", "priority: 6");
@@ -96,7 +96,7 @@ modules:
     enabled: true
   exec:
     enabled: true
-  file_event:
+  inotify:
     enabled: true
   log:
     enabled: true

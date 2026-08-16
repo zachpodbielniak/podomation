@@ -25,7 +25,7 @@ pods: |
   claude->on_response => log->write_info(
       "Claude [{session_id}] (${cost_usd}): {text}"
   );
-  claude->on_error => log->write_error("Claude error: {error}");
+  claude->/on_error/ => log->write_error("Claude error: {error}");
 
   # Nightly code review with OpenCode
   pod opencode_agent = ai_opencode->new();
@@ -39,8 +39,8 @@ pods: |
   );
 
   # Send critical AI errors to chat
-  claude->on_error => chat->send_message("Agent error: {error}");
-  opencode_agent->on_error => chat->send_message("OpenCode error: {error}");
+  claude->/on_error/ => matrix->send_message("Agent error: {error}");
+  opencode_agent->/on_error/ => matrix->send_message("OpenCode error: {error}");
 
 modules:
   ai_claude_code:
@@ -59,7 +59,7 @@ modules:
     enabled: true
   cron:
     enabled: true
-  chat:
+  matrix:
     enabled: true
     homeserver: "https://matrix.example.com"
     access_token: "syt_..."

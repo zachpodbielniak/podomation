@@ -23,12 +23,12 @@ pods: |
   web_cert->on_expiring => log->write_warn("CERT EXPIRING: {event->hostname} expires in {event->days_remaining} days ({event->expiry_date})");
   web_cert->on_expiring => webhook->post("https://hooks.example.com/cert-alerts");
   web_cert->on_valid => log->write_info("cert ok: {event->hostname} - {event->days_remaining} days remaining");
-  web_cert->on_error => log->write_error("cert check failed: {event->hostname}:{event->port} - {event->error}");
+  web_cert->/on_error/ => log->write_error("cert check failed: {event->hostname}:{event->port} - {event->error}");
 
   # Monitor mail server certificate (SMTPS on port 465)
   pod mail_cert = cert_monitor->new("mail.example.com", 465);
   mail_cert->on_expiring => webhook->post("https://hooks.example.com/cert-alerts");
-  mail_cert->on_error => log->write_error("mail cert unreachable: {event->error}");
+  mail_cert->/on_error/ => log->write_error("mail cert unreachable: {event->error}");
 
 modules:
   cert_monitor:

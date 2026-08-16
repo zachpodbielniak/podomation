@@ -41,7 +41,7 @@ pods: |
   # Audit log: deletions and moves from sensitive directories
   pod audit = inotify->new("/var/data/sensitive");
   audit->on_delete => log->write_warning("file deleted from sensitive directory");
-  audit->on_move   = log->write_warning("file moved in sensitive directory");
+  audit->on_move   => log->write_warning("file moved in sensitive directory");
 
 modules:
   inotify:

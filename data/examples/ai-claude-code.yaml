@@ -23,18 +23,19 @@ pods: |
 
   # Track responses and costs
   reviewer->on_response => log->write_info("[{session_id}] ${cost_usd}: {text}");
-  reviewer->on_error => log->write_error("Review failed: {error}");
+  reviewer->/on_error/ => log->write_error("Review failed: {error}");
 
   # --- Stateful: multi-turn conversation via HTTP API ---
   pod agent = ai_claude_code->new();
-  pod chat_ep = http->new("/api/agent/chat", "POST");
-  pod reset_ep = http->new("/api/agent/reset", "POST");
+  # One HTTP listener; routes are event patterns, and the constructor
+  # takes the port to bind.
+  pod api = http->new(8080);
 
-  chat_ep->on_post => ai_claude_code->chat("{body}");
-  reset_ep->on_post => ai_claude_code->reset();
+  api->on_post("/api/agent/chat") => ai_claude_code->chat("{body}");
+  api->on_post("/api/agent/reset") => ai_claude_code->reset();
 
   agent->on_response => http->serve_text("{text}");
-  agent->on_error => http->serve_text("Error: {error}");
+  agent->/on_error/ => http->serve_text("Error: {error}");
 
   # --- Session resume: pick up where you left off ---
   # Pass a session ID as the constructor argument to resume

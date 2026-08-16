@@ -30,7 +30,7 @@ pods: |
   file_watch->on_modify => aggregate->buffer("file_changes");
 
   # When the buffer flushes, send a single webhook with the batch
-  pod agg = aggregate;
+  pod agg = aggregate->new();
   agg->on_flush => log->write_info("batch ready: {count} events for key={key}");
   agg->on_flush => webhook->post("https://hooks.example.com/batch-deploy");
 

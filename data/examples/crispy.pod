@@ -7,9 +7,10 @@
 # Three modes:
 #   1. Inline C blocks:     pod->event => crispy { C code };
 #   2. External C files:    crispy include "file.c";
-#   3. Source-mode scripts: crispy source "file.c" as name { config };
+#   3. Source-mode scripts: crispy source "file.c" as name;
 #
-# Run: podomation -M ./build/release/modules crispy.pod
+# Run (from this directory, so the include paths resolve):
+#   cd data/examples && podomation -M ./build/release/modules crispy.pod
 
 # --- Mode 1: Inline crispy blocks ---
 #
@@ -45,9 +46,7 @@ res handler_result := fast_ticker->on_tick => crispy->run_fn(
 # A source-mode script runs in its own thread and fires events
 # back to the engine. Great for custom polling, hardware I/O, etc.
 
-crispy source "crispy-source.c" as sensor {
-    interval = "5000";
-};
+crispy source "crispy-source.c" as sensor;
 
 # Bind to events from the crispy source:
 sensor->on_reading => print->string_line(

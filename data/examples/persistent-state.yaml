@@ -9,7 +9,7 @@ pods: |
   pod startup = timer->new(0);
 
   # Capture session info that persists across all subsequent events
-  res persist session := startup->on_tick => ai_claude_code->complete("hello, start a session");
+  res session := persist startup->on_tick => ai_claude_code->complete("hello, start a session");
 
   # Later timer uses the persistent session result
   pod heartbeat = timer->new(10000);

@@ -50,7 +50,7 @@ pods: |
   # 3. Pipeline failure alerts via email
   # ──────────────────────────────────────────────────────────────
 
-  gl->on_pipeline where event->status == "failed" => email->send("devops@example.com", "Pipeline Failed", "Pipeline {event->pipeline_id} failed for ref {event->ref} in {event->project_path}. SHA: {event->sha}");
+  gl->on_pipeline where event->status == "failed" => email->send("devops@example.com", "ci@example.com", "Pipeline Failed", "Pipeline {event->pipeline_id} failed for ref {event->ref} in {event->project_path}. SHA: {event->sha}");
 
   # Log pipeline successes too
   gl->on_pipeline where event->status == "success" => log->write_info("pipeline {event->pipeline_id} succeeded for {event->ref} ({event->duration}s)");

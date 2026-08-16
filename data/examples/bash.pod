@@ -7,9 +7,10 @@
 # Three modes:
 #   1. Inline bash blocks:     pod->event => bash { shell commands };
 #   2. External bash files:    bash include "script.sh";
-#   3. Source-mode scripts:    bash source "monitor.sh" as name { config };
+#   3. Source-mode scripts:    bash source "monitor.sh" as name;
 #
-# Run: podomation -M ./build/release/modules bash.pod
+# Run (from this directory, so the include paths resolve):
+#   cd data/examples && podomation -M ./build/release/modules bash.pod
 
 # --- Mode 1: Inline bash blocks ---
 #
@@ -47,10 +48,7 @@ fast_ticker->on_tick => bash->run_file("scripts/on-tick.sh");
 # It writes events to stdout which are parsed and forwarded
 # to the engine as events.
 
-bash source "scripts/monitor.sh" as sys_monitor {
-    interval = "10";
-    target = "localhost";
-};
+bash source "scripts/monitor.sh" as sys_monitor;
 
 # Bind to events from the bash source:
 sys_monitor->on_output => print->string_line(

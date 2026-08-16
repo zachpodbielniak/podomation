@@ -8,7 +8,8 @@
 # Each language is a first-class citizen with identical DSL syntax.
 # You can mix and match them freely within a single .pod file.
 #
-# Run: podomation -M ./build/release/modules multi-language.pod
+# Run (from this directory, so the include paths resolve):
+#   cd data/examples && podomation -M ./build/release/modules multi-language.pod
 
 # --- Include files from all three languages ---
 
@@ -18,17 +19,11 @@ bacon include "scripts/helpers.bacon";
 
 # --- Source-mode: each language can produce events ---
 
-crispy source "crispy-source.c" as c_sensor {
-    interval = "5000";
-};
+crispy source "crispy-source.c" as c_sensor;
 
-bash source "scripts/monitor.sh" as sh_monitor {
-    interval = "10";
-};
+bash source "scripts/monitor.sh" as sh_monitor;
 
-bacon source "scripts/sensor.bacon" as bacon_sensor {
-    device = "/dev/ttyUSB0";
-};
+bacon source "scripts/sensor.bacon" as bacon_sensor;
 
 # --- Pods with mixed-language handlers ---
 
