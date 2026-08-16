@@ -199,6 +199,34 @@ side of `=>` requires an `event-handler` or `dual` module.
 
 Module inventory and discovery workflow: [reference/modules.md](reference/modules.md).
 
+### `self` — always there
+
+One module is built into the engine rather than loaded from a `.so`, so it is available with
+no module path and cannot be declared as a pod. It carries state between steps, which is the
+thing the DSL otherwise has no answer for.
+
+```pod
+pod t = timer->new(1000);
+
+# facts about the event being dispatched
+t->on_tick => log->write_info("[{self->event_trace_id}] tick on {self->pod_name}");
+
+# chain store: one event chain — later bindings, pipe stages and blocks all see it
+t->on_tick => self->set(key: "stage", value: "fetched");
+t->on_tick where self_chain->stage == "fetched" => log->write_info("{self->chain[stage]}");
+
+# pod store: survives to the next event, and each pod has its own
+t->on_tick => self->incr(key: "ticks", scope: "pod");
+t->on_tick => log->write_info("tick {self->pod[ticks]}");
+
+# the previous handler's output, without naming its result
+t->on_tick => log->write_debug("prev {self->last_handler} -> {self->last[value]}");
+```
+
+Guards need the flat `self_chain` / `self_pod` aliases: a `where` clause compares one
+`name->property` pair and has no index operator. Full reference:
+[reference/modules.md](reference/modules.md#the-self-namespace).
+
 ## Working examples
 
 `data/examples/` in the podomation repo holds ~90 configs. All of them validate, and

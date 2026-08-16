@@ -65,7 +65,7 @@ Read it before writing anything non-trivial:
 **RULE #3: Any change to the DSL must be mirrored into that skill, in the same commit.**
 See [Agent Skill — Keep In Sync](#agent-skill--keep-in-sync).
 
-**RULE #4: `data/examples/` validates, but only syntactically.** All 94 files there pass
+**RULE #4: `data/examples/` validates, but only syntactically.** All 95 files there pass
 `podomation validate` and `make check-examples` keeps it that way — so the *syntax* is a
 safe model. The handler names, event names and argument counts in them are **not** checked
 by the validator (see below), so confirm those against `help-module` before copying.
@@ -253,9 +253,54 @@ validator over example text.
 A `pod` declaration needs an `event-source` or `dual` module; the right side of `=>` needs an
 `event-handler` or `dual` module. Both are checked at validate time.
 
-As of 1.0.0 there are **111** modules — 17 `event-source`, 21 `event-handler`, 73 `dual`. The
+As of 1.0.0 there are **112** modules — 17 `event-source`, 22 `event-handler`, 73 `dual`. The
 current inventory is listed in `skills/podomation-dsl/reference/modules.md`; regenerate it from
 `list-modules` rather than editing either list by hand.
+
+One of them, `self`, is **not** a `.so`: it is compiled into libpodomation and registered by
+`pod_module_manager_new()`, so it is present with or without `-M`. It behaves like any other
+handler module everywhere else — `list-modules`, `help-module`, LSP completion, validation.
+
+### The `self` Namespace
+
+`self` is always available — no `pod` declaration, no module path. It exposes read-only facts
+about the event being dispatched, plus two key/value stores that differ only in lifespan.
+
+```
+# named entities, read by interpolation
+"{self->event_trace_id}"   # UUID unique to this event chain
+"{self->event_name}"       # "{self->event_source}"  "{self->event_seq}"
+"{self->pod_name}"         # "{self->pod_id}"
+"{self->elapsed_ms}"       # "{self->step_count}"    "{self->started_at}"
+"{self->last_handler}"     # "{self->last_ok}"       "{self->last[field]}"
+"{self->pid}"              # "{self->hostname}"
+
+# the two stores
+"{self->chain[key]}"       # lifespan: one event chain
+"{self->pod[key]}"         # lifespan: the pod, across events; per pod
+
+# handler actions — scope is "chain" (default) or "pod"
+name->event => self->set(key: "k", value: "v");
+name->event => self->set(key: "k", value: "v", scope: "pod");
+res g := name->event => self->get(key: "k");            # -> value, found
+name->event => self->incr(key: "n", scope: "pod");      # -> value, previous
+name->event => self->unset(key: "k");
+res h := name->event => self->history();                # -> json, count
+res s := name->event => self->step(index: "-1");        # negative = from newest
+res i := name->event => self->info();                   # every named entity
+```
+
+A `where` guard compares one `name->property` pair and has no index operator, so
+`where self->chain[k] == "v"` does not parse. Each store is also injected flat for that:
+
+```
+name->event where self_chain->stage == "done" => log->write_info("ok");
+name->event where self_pod->mode != "paused"  => shell->exec("./work.sh");
+```
+
+The chain store is shared by every binding, pipe stage and block the event triggers, and is
+destroyed when the chain ends. The pod store survives to the next event and is per pod.
+Full reference: `docs/modules/self.org`.
 
 ### Regex Handler Module
 
@@ -359,7 +404,7 @@ error case — that is what stops the skill from rotting.
 ### Ground rules for skill content
 
 - Verify against the parser, never from memory or from this file. `podomation validate` decides.
-- `data/examples/` is syntactically sound (all 94 validate, enforced by `make check-examples`),
+- `data/examples/` is syntactically sound (all 95 validate, enforced by `make check-examples`),
   but the validator never checks handler names or arity — do not copy those on faith.
 - Prefer teaching discovery (`podomation list-modules`, `help-module <name>`) over hardcoded lists
   that go stale.
@@ -382,6 +427,7 @@ make test                           # Run all
 | `src/dsl/pod-dsl-parser.c` | Recursive descent parser |
 | `src/dsl/pod-dsl-lexer.c` | Tokenizer |
 | `src/core/pod-interpolation.c` | `{result->prop}` and `{pipe->field}` resolution |
+| `src/core/pod-self.c` | The built-in `self` module: chain/pod stores, step history, scope sync |
 | `src/core/pod-binding.c` | Runtime binding object |
 | `src/core/pod-pod.c` | Pod instance object |
 | `src/core/pod-scope.c` | Variable/result scope |
@@ -445,7 +491,7 @@ Order of authority when sources disagree:
 1. `podomation validate` — the parser itself
 2. `skills/podomation-dsl/` — machine-checked against the parser by `make verify-skill`
 3. This file — a quick reference, hand-maintained, can drift
-4. `data/examples/` — authoritative for *syntax* (all 94 validate, gated by `make check-examples`),
+4. `data/examples/` — authoritative for *syntax* (all 95 validate, gated by `make check-examples`),
    not for handler names or argument counts
 
 Remember that `validate` does not check handler function names, event names, or argument

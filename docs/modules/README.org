@@ -9,6 +9,11 @@ Each module implements one or more roles:
 - *Handler* --- executes actions in response to events (e.g. send an email, call a webhook)
 - *Combined* --- acts as both source and handler
 
+One module is not a plugin: [[file:modules/self.org][=self=]] is built into
+libpodomation, is always available with or without a module path, and cannot be
+declared as a pod. It exposes the engine's own view of the event being
+dispatched, plus two scoped key/value stores.
+
 --------------
 
 ** Event Sources
@@ -53,6 +58,7 @@ Each module implements one or more roles:
 | [[file:modules/ai_classify.org][AI Classify]]    | =ai_classify=  | =classify=                                                                    |
 | [[file:modules/ai_digest.org][AI Digest]]        | =ai_digest=    | =summarize=                                                                   |
 | [[file:modules/ai_vision.org][AI Vision]]        | =ai_vision=    | =describe=, =detect=                                                          |
+| [[file:modules/self.org][Self]]                  | =self=         | =set=, =get=, =unset=, =incr=, =keys=, =clear=, =dump=, =info=, =history=, =step= |
 
 ** Combined (Source + Handler)
 :PROPERTIES:

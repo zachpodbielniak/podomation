@@ -217,6 +217,45 @@ res session := persist t->on_tick => network->http_post("https://api.example.com
 t->on_tick => log->write_info("session still: {session->status_code}");
 ```
 
+## Carry a value between bindings on the same event
+
+The chain store lives exactly as long as one event, so nothing leaks into the next one.
+
+```pod
+pod t = timer->new(1000);
+
+res host := t->on_tick => shell->exec("hostname -s");
+t->on_tick => self->set(key: "host", value: "{host->stdout}");
+
+t->on_tick where self_chain->host != ""
+    => log->write_info("[{self->event_trace_id}] host is {self->chain[host]}");
+```
+
+## Count events for the life of a pod
+
+Each pod has its own pod store, so two pods running the same binding keep separate counters.
+
+```pod
+pod a = timer->new(1000);
+pod b = timer->new(5000);
+
+a->on_tick => self->incr(key: "runs", scope: "pod");
+b->on_tick => self->incr(key: "runs", scope: "pod");
+
+a->on_tick => log->write_info("a run #{self->pod[runs]}");
+b->on_tick => log->write_info("b run #{self->pod[runs]}");
+```
+
+## Tag every line of one event chain with a trace id
+
+```pod
+pod t = timer->new(1000);
+
+t->on_tick => log->write_info("[{self->event_trace_id}] start");
+res page := t->on_tick => network->http_get("https://example.com/");
+t->on_tick => log->write_info("[{self->event_trace_id}] status {self->last[status_code]} after {self->elapsed_ms}ms");
+```
+
 ## Match events by pattern
 
 ```pod

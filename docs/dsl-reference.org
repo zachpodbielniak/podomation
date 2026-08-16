@@ -880,6 +880,79 @@ res persist session := startup->on_startup => ai_claude_code->complete("initiali
 ticker->on_tick => ai_claude_code->chat("{session->session_id}: new tick");
 #+end_example
 
+** The =self= Namespace
+:PROPERTIES:
+:CUSTOM_ID: the-self-namespace
+:END:
+=self= is always in scope. It is a module in every sense the tooling cares about ---
+=list-modules= lists it, =help-module self= documents it, the language server completes it ---
+but it is compiled into libpodomation rather than loaded from a =.so=, so it needs no module
+path and cannot be declared as a pod.
+
+It exposes read-only facts about the event being dispatched, plus two key/value stores.
+
+*** Named entities
+:PROPERTIES:
+:CUSTOM_ID: self-named-entities
+:END:
+Read through interpolation; no handler call is needed. They are refreshed before every
+binding, pipe stage and statement.
+
+#+begin_example
+ticker->on_tick => log->write_info("[{self->event_trace_id}] {self->event_name} on {self->pod_name}");
+ticker->on_tick => log->write_debug("seq {self->event_seq}, {self->step_count} steps, {self->elapsed_ms}ms");
+#+end_example
+
+=event_trace_id= =event_name= =event_source= =event_seq= =pod_name= =pod_id= =started_at=
+=started_unix= =elapsed_ms= =step_count= =last_handler= =last_pod= =last_event= =last_ok=
+=last_duration_us= =pid= =hostname=, plus the nested dictionaries =chain=, =pod= and =last=.
+
+*** The two stores
+:PROPERTIES:
+:CUSTOM_ID: self-stores
+:END:
+| Store   | Lifespan                                                              | Read as               |
+|---------+-----------------------------------------------------------------------+-----------------------|
+| =chain= | One event chain --- every binding, pipe stage and block it triggers    | ~{self->chain[key]}~  |
+| =pod=   | The life of the pod; carries across events, and each pod has its own  | ~{self->pod[key]}~    |
+
+#+begin_example
+# chain: hand a value to a later binding on the same event
+ticker->on_tick => self->set(key: "stage", value: "fetched");
+ticker->on_tick => log->write_info("stage is {self->chain[stage]}");
+
+# pod: survives to the next event
+ticker->on_tick => self->incr(key: "ticks", scope: "pod");
+ticker->on_tick => log->write_info("tick {self->pod[ticks]}");
+#+end_example
+
+A =where= guard compares one =name->property= pair and has no index operator, so
+~where self->chain[stage] == "x"~ does not parse. Each store is also injected flat for that:
+
+#+begin_example
+ticker->on_tick where self_chain->stage == "fetched" => log->write_info("ready");
+ticker->on_tick where self_pod->mode != "paused" => shell->run("./work.sh");
+#+end_example
+
+*** Previous outputs
+:PROPERTIES:
+:CUSTOM_ID: self-previous-outputs
+:END:
+Every completed handler call in a chain is recorded, so a later step can reach an earlier
+one's output without a result variable being threaded through by hand.
+
+#+begin_example
+res page := ticker->on_tick => network->http_get("https://example.com/");
+
+ticker->on_tick => log->write_info("status {self->last[status_code]}");
+
+res first := ticker->on_tick => self->step(index: 0);
+res hist  := ticker->on_tick => self->history();
+#+end_example
+
+Full reference, including every handler action and its return fields:
+[[file:modules/self.org][docs/modules/self.org]].
+
 ** Circuit Breaker
 :PROPERTIES:
 :CUSTOM_ID: circuit-breaker
@@ -1985,6 +2058,16 @@ Modules that implement =PodEventHandler= and can be used in event bindings:
 | =ai_opencode=    | =complete(prompt)=                  | One-shot prompt to OpenCode agent        |
 | =ai_opencode=    | =chat(message)=                     | Stateful chat with OpenCode agent        |
 | =ai_opencode=    | =reset()=                           | Clear conversation history               |
+| =self=           | =set(key, value, scope)=            | Store a value; scope ="chain"= or ="pod"= |
+| =self=           | =get(key, fallback, scope)=         | Read a value                             |
+| =self=           | =unset(key, scope)=                 | Remove a key                             |
+| =self=           | =incr(key, by, scope)=              | Add to a counter                         |
+| =self=           | =keys(scope)=                       | Sorted key names                         |
+| =self=           | =clear(scope)=                      | Empty a store                            |
+| =self=           | =dump(scope)=                       | Store as JSON                            |
+| =self=           | =info()=                            | (no args) Every named entity             |
+| =self=           | =history()=                         | (no args) Chain step history as JSON     |
+| =self=           | =step(index)=                       | One step; negative counts from newest    |
 
 ** Environment Variables in Config
 :PROPERTIES:

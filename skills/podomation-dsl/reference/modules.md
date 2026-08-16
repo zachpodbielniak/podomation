@@ -41,7 +41,7 @@ Error: Binding in pod 't' references unknown handler module 'timer'
 
 ## Inventory as of podomation 1.0.0
 
-111 modules: 17 `event-source`, 21 `event-handler`, 73 `dual`. Re-run `list-modules` rather
+112 modules: 17 `event-source`, 22 `event-handler`, 73 `dual`. Re-run `list-modules` rather
 than trusting this list.
 
 ### event-source (17)
@@ -50,11 +50,16 @@ than trusting this list.
 `forgejo_poll` `gitea_poll` `github_poll` `gitlab_poll` `healthcheck` `inotify`
 `journal` `notifications` `public_ip` `timer`
 
-### event-handler (21)
+### event-handler (22)
 
 `acme` `ai_classify` `ai_digest` `ai_vision` `fileio` `firewall` `json` `log` `metrics`
-`network` `otel` `print` `rate_limiter` `regex` `shell` `state_store` `system` `text`
+`network` `otel` `print` `rate_limiter` `regex` `self` `shell` `state_store` `system` `text`
 `transform` `varfile` `webhook`
+
+`self` is the one module that is **not** a `.so`. It is built into libpodomation and is
+therefore present even with no module path at all. Everything else about it is normal: it has
+a role, a `help-module` page, and LSP completion. See [The `self` namespace](#the-self-namespace)
+below.
 
 ### dual — source and handler (73)
 
@@ -85,6 +90,98 @@ than trusting this list.
 
 Confirm the exact function names with `help-module` before using them — the validator
 does not check them.
+
+## The `self` namespace
+
+`self` is always available — no `pod` declaration, no `-M`. It answers two recurring
+questions: *what event am I in*, and *how do I carry a value from one step to the next*.
+
+### Named entities
+
+Read by interpolation; no handler call needed.
+
+```pod
+pod t = timer->new(1000);
+t->on_tick => log->write_info("[{self->event_trace_id}] {self->event_name} on {self->pod_name}");
+t->on_tick => log->write_debug("seq={self->event_seq} elapsed={self->elapsed_ms}ms steps={self->step_count}");
+t->on_tick => log->write_debug("prev={self->last_handler} ok={self->last_ok} host={self->hostname} pid={self->pid}");
+```
+
+The full list is `event_trace_id` `event_name` `event_source` `event_seq` `pod_name` `pod_id`
+`started_at` `started_unix` `elapsed_ms` `step_count` `last_handler` `last_pod` `last_event`
+`last_ok` `last_duration_us` `pid` `hostname`, plus three nested dictionaries: `chain`, `pod`
+and `last`. Confirm it with `podomation help-module self`.
+
+### The two stores
+
+| Store | Lifespan | Read as |
+|---|---|---|
+| `chain` | one event chain — every binding, pipe stage and block that event triggers | `{self->chain[key]}` |
+| `pod` | the life of the pod; carries across events, one per pod | `{self->pod[key]}` |
+
+```pod
+pod t = timer->new(1000);
+
+# chain: hand a value to a later binding on the same event
+t->on_tick => self->set(key: "stage", value: "fetched");
+t->on_tick => log->write_info("stage is {self->chain[stage]}");
+
+# pod: survives to the next event, and each pod has its own
+t->on_tick => self->incr(key: "ticks", scope: "pod");
+t->on_tick => log->write_info("tick {self->pod[ticks]}");
+```
+
+### Guards need the flat alias
+
+A `where` guard compares one `name->property` pair. The grammar has no index operator, so the
+nested form cannot appear in a guard. Each store is injected flat as well:
+
+```pod
+pod t = timer->new(1000);
+t->on_tick => self->set(key: "stage", value: "fetched");
+t->on_tick where self_chain->stage == "fetched" => log->write_info("ready");
+t->on_tick where self_pod->mode != "paused" => log->write_info("working");
+```
+
+```pod-bad
+pod t = timer->new(1000);
+t->on_tick where self->chain[stage] == "fetched" => log->write_info("ready");
+```
+
+### Handler actions
+
+`scope` is `"chain"` (the default) or `"pod"`; anything else fails the call.
+
+```pod
+pod t = timer->new(1000);
+
+t->on_tick => self->set(key: "k", value: "v");
+t->on_tick => self->set(key: "k", value: "v", scope: "pod");
+t->on_tick => self->unset(key: "k");
+t->on_tick => self->incr(key: "n", by: 2, scope: "pod");
+
+res g := t->on_tick => self->get(key: "k", fallback: "none");
+res k := t->on_tick => self->keys(scope: "pod");
+res d := t->on_tick => self->dump();
+res i := t->on_tick => self->info();
+res h := t->on_tick => self->history();
+res s := t->on_tick => self->step(index: "-1");
+
+t->on_tick => log->write_info("{g->value} found={g->found} keys={k->keys} steps={h->count}");
+t->on_tick => log->write_info("step {s->module}->{s->handler} returned {s->result[value]}");
+```
+
+### Previous outputs
+
+`{self->last[field]}` reads the previous handler's result without naming its result variable —
+the n8n "output of the previous node" pattern. `self->step(index)` reaches further back; a
+negative index counts from the newest.
+
+```pod
+pod t = timer->new(1000);
+res page := t->on_tick => network->http_get("https://example.com/");
+t->on_tick => log->write_info("status {self->last[status_code]}");
+```
 
 ## Where modules load from
 

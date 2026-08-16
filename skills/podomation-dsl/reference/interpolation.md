@@ -52,6 +52,12 @@ shell:
 {pipe[-1]->field}       last pipe stage (negative indexing)
 {rematch->1}            capture group from the last =~ match
 {rematch->name}         named group from (?P<name>...)
+{self->entity}          engine introspection, e.g. {self->event_trace_id}
+{self->chain[key]}      the event-chain key/value store
+{self->pod[key]}        the pod-lifespan key/value store
+{self->last[field]}     the previous handler's result
+{self_chain->key}       flat alias for the chain store — usable in a guard
+{self_pod->key}         flat alias for the pod store — usable in a guard
 ```
 
 ```pod
@@ -78,6 +84,35 @@ t->on_tick
 
 Also available: `{rematch->0}` (full match), `{rematch->count}`,
 `{rematch->matched}` (`"true"`/`"false"`), `{rematch[-1]->value}`.
+
+### self
+
+`self` is always in scope — it needs no pod, no result capture, and no module path. It is
+refreshed before every binding, pipe stage and statement, so a value stored earlier in the
+chain is visible to everything that follows.
+
+```pod
+pod t = timer->new(1000);
+
+t->on_tick => log->write_info("[{self->event_trace_id}] {self->event_name} on pod {self->pod_name}");
+t->on_tick => self->set(key: "stage", value: "fetched");
+t->on_tick => log->write_info("stage={self->chain[stage]} after {self->elapsed_ms}ms");
+```
+
+Named entities: `event_trace_id` `event_name` `event_source` `event_seq` `pod_name` `pod_id`
+`started_at` `started_unix` `elapsed_ms` `step_count` `last_handler` `last_pod` `last_event`
+`last_ok` `last_duration_us` `pid` `hostname`. Nested dictionaries: `chain`, `pod`, `last`.
+
+A `where` guard compares one `name->property` pair and has no index operator, so the nested
+form cannot appear in one. Use the flat aliases there:
+
+```pod
+pod t = timer->new(1000);
+t->on_tick => self->set(key: "stage", value: "fetched");
+t->on_tick where self_chain->stage == "fetched" => log->write_info("ready");
+```
+
+Full detail in [modules.md](modules.md#the-self-namespace).
 
 ## Filters
 

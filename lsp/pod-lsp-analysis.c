@@ -1574,6 +1574,7 @@ typedef enum {
     INTERP_EVENT,     /* {event->  — event data fields */
     INTERP_PIPE,      /* {pipe->   — previous pipe stage return fields */
     INTERP_MATCH,     /* {match->  — regex capture groups */
+    INTERP_SELF,      /* {self->   — engine introspection namespace */
     INTERP_RESULT     /* {name->   — result variable fields */
 } InterpKind;
 
@@ -1677,6 +1678,8 @@ detect_interpolation(const gchar *line_prefix, gchar **out_prefix)
         return INTERP_PIPE;
     if (g_strcmp0(*out_prefix, "match") == 0)
         return INTERP_MATCH;
+    if (g_strcmp0(*out_prefix, "self") == 0)
+        return INTERP_SELF;
 
     return INTERP_RESULT;
 }
@@ -2474,6 +2477,13 @@ add_interpolation_completions(JsonArray        *arr,
         g_ptr_array_add(fields, g_strdup("5"));
         break;
 
+    case INTERP_SELF:
+        /* The self namespace. Its named entities are exactly the return
+         * fields of self->info(), so read them from the module's own
+         * introspection rather than duplicating the list here. */
+        fields = get_handler_return_fields_for_module(mgr, "self", "info");
+        break;
+
     case INTERP_RESULT:
         /* Result variable — look up the handler that produced it */
         {
@@ -2512,6 +2522,9 @@ add_interpolation_completions(JsonArray        *arr,
                 break;
             case INTERP_MATCH:
                 detail = g_strdup("regex capture group");
+                break;
+            case INTERP_SELF:
+                detail = g_strdup("self namespace entity");
                 break;
             case INTERP_RESULT:
                 detail = g_strdup_printf("{%s->} result field", prefix);

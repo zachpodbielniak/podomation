@@ -30,6 +30,7 @@
 #include "pod-interpolation.h"
 #include "pod-circuit-breaker.h"
 #include "pod-tracer.h"
+#include "pod-self.h"
 
 /**
  * SECTION:pod-engine
@@ -100,6 +101,13 @@ struct _PodEngine
 
     /* Function declarations (name -> PodDslFuncDecl*) */
     GHashTable       *func_decls;
+
+    /* The `self` namespace. pod_states holds each pod's identity and its
+     * pod-lifespan store; self_ctx is the chain currently being
+     * dispatched, borrowed from the stack frame in on_event_fired_cb. */
+    PodSelfPodStates *self_pod_states;
+    PodSelfContext   *self_ctx;
+    guint64           event_seq;
 };
 
 G_DEFINE_FINAL_TYPE(PodEngine, pod_engine, G_TYPE_OBJECT)
@@ -416,6 +424,102 @@ pod_engine_call_lifecycle_hooks_stop(PodEngine *self)
 }
 
 /* --- Condition evaluation --- */
+
+/* --- The `self` namespace --- */
+
+/**
+ * engine_self_module:
+ * @self: the engine
+ *
+ * Looks up the built-in `self` module. It is registered by
+ * pod_module_manager_new(), so it is always present unless a caller has
+ * replaced the manager wholesale.
+ *
+ * Returns: (transfer none) (nullable): the module, or %NULL
+ */
+static PodSelfModule *
+engine_self_module(PodEngine *self)
+{
+    PodModule *module;
+
+    module = pod_module_manager_get_module(self->module_manager, "self");
+    if (module == NULL || !POD_IS_SELF_MODULE(module))
+        return NULL;
+
+    return POD_SELF_MODULE(module);
+}
+
+/**
+ * engine_self_sync:
+ * @self: the engine
+ * @pod_name: (nullable): the pod whose work is about to run, or %NULL to
+ *   leave the context pointing at whichever pod it already had
+ * @result_scope: the scope to refresh
+ *
+ * Points the current chain context at @pod_name and rewrites the `self`,
+ * `self_chain` and `self_pod` entries of @result_scope.
+ *
+ * This runs before anything that reads the scope — every statement, every
+ * binding, every pipe stage. A #GVariant is immutable, so a single
+ * injection at dispatch time would freeze the stores at their startup
+ * values and a handler that stored something earlier in the chain would
+ * be invisible to the interpolation that follows it.
+ *
+ * Statement-level syncs pass %NULL: a bare `if` or `foreach` is not tied
+ * to a pod, and clearing the pod there would silently switch `self->pod`
+ * to the unbound store in the middle of a chain.
+ */
+static void
+engine_self_sync(PodEngine   *self,
+                 const gchar *pod_name,
+                 GHashTable  *result_scope)
+{
+    if (self->self_ctx == NULL || result_scope == NULL)
+        return;
+
+    if (pod_name != NULL)
+        pod_self_context_set_pod(self->self_ctx, pod_name);
+
+    pod_self_context_sync_scope(self->self_ctx, result_scope);
+}
+
+/**
+ * engine_self_record:
+ * @self: the engine
+ * @pod_name: (nullable): the pod the handler ran for
+ * @event_name: the event that triggered it
+ * @handler: the handler module
+ * @func_name: the handler function
+ * @ok: whether it reported success
+ * @duration_us: how long it took
+ * @result: (nullable): the handler's result
+ *
+ * Appends one completed handler call to the chain history, which is what
+ * `self->history()`, `self->step()` and `{self->last[field]}` read.
+ */
+static void
+engine_self_record(PodEngine   *self,
+                   const gchar *pod_name,
+                   const gchar *event_name,
+                   PodModule   *handler,
+                   const gchar *func_name,
+                   gboolean     ok,
+                   gint64       duration_us,
+                   GVariant    *result)
+{
+    if (self->self_ctx == NULL)
+        return;
+
+    pod_self_context_record_step(
+        self->self_ctx,
+        pod_name,
+        event_name,
+        handler != NULL ? pod_module_get_name(handler) : NULL,
+        func_name,
+        ok,
+        duration_us,
+        result);
+}
 
 /**
  * evaluate_condition:
@@ -891,6 +995,35 @@ dispatch_binding_with_timeout(PodEngine       *self,
     guint timeout_seconds;
     GVariant *result = NULL;
 
+    /*
+     * `self` never takes the async path. With a handler timeout
+     * configured the generic path runs the handler on a GTask worker
+     * thread while this thread spins a nested main loop — which happily
+     * dispatches the next timer tick, pushing a second chain context. The
+     * worker would then operate on whichever chain happened to be
+     * innermost rather than its own. Every self action is an in-memory
+     * table operation, so dispatch it here, on this thread, against the
+     * chain it actually belongs to.
+     */
+    if (POD_IS_SELF_MODULE(handler))
+    {
+        gboolean ok;
+
+        ok = pod_self_module_invoke(POD_SELF_MODULE(handler),
+                                    self->self_ctx,
+                                    func_name, params,
+                                    result_name != NULL ? &result : NULL);
+
+        if (result_name != NULL && result != NULL)
+        {
+            g_hash_table_insert(result_scope,
+                                g_strdup(result_name),
+                                g_variant_take_ref(result));
+        }
+
+        return ok;
+    }
+
     timeout_seconds = self->config->handler_timeout_seconds;
 
     if (timeout_seconds == 0)
@@ -1332,6 +1465,11 @@ dispatch_binding(PodEngine   *self,
     if (!event_name_matches(pod_binding_get_event_name(binding), event_name))
         return TRUE;
 
+    /* Refresh `self` before the guard, so a guard can read what an
+     * earlier binding in this chain stored, and before argument
+     * interpolation, which happens further down with the same scope. */
+    engine_self_sync(self, pod_name, result_scope);
+
     /* Determine whether to trace this binding.
      * Trace if: global tracer is active at NORMAL+ level, OR the
      * per-binding trace flag is set (even when global level is NONE). */
@@ -1530,6 +1668,16 @@ dispatch_binding(PodEngine   *self,
 
         exec_duration_us = g_get_monotonic_time() - exec_start_us;
 
+        /* Record the step for self->history() / self->step() /
+         * {self->last[field]}. */
+        engine_self_record(
+            self, pod_name, event_name, handler,
+            pod_binding_get_handler_func_name(binding),
+            ok, exec_duration_us,
+            result_name != NULL
+                ? g_hash_table_lookup(result_scope, result_name)
+                : NULL);
+
         /* Emit DONE trace after handler call */
         if (should_trace)
         {
@@ -1644,6 +1792,11 @@ dispatch_binding(PodEngine   *self,
 
                     self->stats->handlers_called++;
 
+                    /* Refresh `self` between stages: a stage that stored
+                     * something must be visible to the next stage's
+                     * interpolation. */
+                    engine_self_sync(self, pod_name, result_scope);
+
                     /* Interpolate stage handler args (can use {pipe->x}) */
                     {
                         GPtrArray *stage_args;
@@ -1721,15 +1874,31 @@ dispatch_binding(PodEngine   *self,
                     stage_result_name =
                         pod_binding_get_result_name(stage_binding);
 
-                    stage_ok = dispatch_binding_with_timeout(
-                        self,
-                        POD_EVENT_HANDLER(stage_handler),
-                        pod_binding_get_handler_func_name(stage_binding),
-                        event_name,
-                        event_data,
-                        stage_params,
-                        stage_result_name,
-                        result_scope);
+                    {
+                        gint64 stage_start_us;
+
+                        stage_start_us = g_get_monotonic_time();
+
+                        stage_ok = dispatch_binding_with_timeout(
+                            self,
+                            POD_EVENT_HANDLER(stage_handler),
+                            pod_binding_get_handler_func_name(stage_binding),
+                            event_name,
+                            event_data,
+                            stage_params,
+                            stage_result_name,
+                            result_scope);
+
+                        engine_self_record(
+                            self, pod_name, event_name, stage_handler,
+                            pod_binding_get_handler_func_name(stage_binding),
+                            stage_ok,
+                            g_get_monotonic_time() - stage_start_us,
+                            stage_result_name != NULL
+                                ? g_hash_table_lookup(result_scope,
+                                                      stage_result_name)
+                                : NULL);
+                    }
 
                     if (stage_params != NULL)
                         g_variant_unref(stage_params);
@@ -1879,6 +2048,11 @@ dispatch_statements(PodEngine      *self,
 
         stmt = g_ptr_array_index(statements, i);
 
+        /* Refresh `self` per statement so an `if`, `switch` or `foreach`
+         * sees what the statements before it stored. dispatch_binding
+         * syncs again with the right pod name once it knows one. */
+        engine_self_sync(self, NULL, result_scope);
+
         switch (stmt->kind)
         {
         case POD_DSL_STMT_BINDING:
@@ -1942,10 +2116,25 @@ dispatch_statements(PodEngine      *self,
                     }
 
                     self->stats->handlers_called++;
-                    ok = pod_event_handler_handle_event(
-                        ev_handler, dsl_b->handler_name,
-                        event_data, params,
-                        dsl_b->result_name != NULL ? &result : NULL);
+
+                    /* Route self through the explicit-context entry point
+                     * here too, so a direct call inside an inline block
+                     * and a normal binding behave identically. */
+                    if (POD_IS_SELF_MODULE(handler_mod))
+                    {
+                        ok = pod_self_module_invoke(
+                            POD_SELF_MODULE(handler_mod),
+                            self->self_ctx,
+                            dsl_b->handler_name, params,
+                            dsl_b->result_name != NULL ? &result : NULL);
+                    }
+                    else
+                    {
+                        ok = pod_event_handler_handle_event(
+                            ev_handler, dsl_b->handler_name,
+                            event_data, params,
+                            dsl_b->result_name != NULL ? &result : NULL);
+                    }
 
                     if (ok && dsl_b->result_name != NULL && result != NULL)
                     {
@@ -3516,8 +3705,11 @@ on_event_fired_cb(PodEventSource *source,
                   GVariant       *event_data,
                   gpointer        user_data)
 {
-    PodEngine *self = POD_ENGINE(user_data);
-    guint      i;
+    PodEngine      *self = POD_ENGINE(user_data);
+    guint           i;
+    PodSelfContext *chain_ctx;
+    PodSelfContext *saved_ctx;
+    PodSelfModule  *self_mod;
 
     self->stats->events_dispatched++;
 
@@ -3552,6 +3744,29 @@ on_event_fired_cb(PodEventSource *source,
         g_free(ts);
         g_date_time_unref(now);
     }
+
+    /*
+     * Open the `self` chain context. Everything this event triggers —
+     * every binding, pipe stage, block and nested branch — shares it, and
+     * it is torn down at the bottom of this function, which is what makes
+     * the chain store's lifespan exactly one event.
+     *
+     * The module keeps a stack rather than a single slot because a
+     * handler may emit an event that dispatches a nested chain; the inner
+     * chain must not clobber the outer one. self_ctx is saved and
+     * restored here for the same reason.
+     */
+    chain_ctx = pod_self_context_new(event_name,
+                                     pod_module_get_name(POD_MODULE(source)),
+                                     ++self->event_seq,
+                                     self->self_pod_states);
+
+    self_mod = engine_self_module(self);
+    if (self_mod != NULL)
+        pod_self_module_push_context(self_mod, chain_ctx);
+
+    saved_ctx      = self->self_ctx;
+    self->self_ctx = chain_ctx;
 
     /*
      * If the program has statements (conditionals are present), use the
@@ -3596,11 +3811,13 @@ on_event_fired_cb(PodEventSource *source,
             g_hash_table_insert(result_scope, g_strdup("event"),
                                 g_variant_ref(event_data));
 
+        engine_self_sync(self, NULL, result_scope);
+
         dispatch_statements(self, self->program_stmts, event_name,
                             event_data, source, result_scope);
 
         g_hash_table_unref(result_scope);
-        return;
+        goto out;
     }
 
     /* Fall back: per-pod flat binding dispatch (no conditionals) */
@@ -3672,6 +3889,8 @@ on_event_fired_cb(PodEventSource *source,
             g_hash_table_insert(result_scope, g_strdup("event"),
                                 g_variant_ref(event_data));
 
+        engine_self_sync(self, pod_name, result_scope);
+
         {
             GPtrArray *bindings = pod_pod_get_bindings(pod);
             guint      j;
@@ -3738,6 +3957,16 @@ on_event_fired_cb(PodEventSource *source,
 
         g_hash_table_unref(result_scope);
     }
+
+out:
+    /* Close the chain: the chain store and step history die here, which
+     * is what bounds their lifespan to a single event. */
+    self->self_ctx = saved_ctx;
+
+    if (self_mod != NULL)
+        pod_self_module_pop_context(self_mod);
+
+    pod_self_context_unref(chain_ctx);
 }
 
 /**
@@ -3868,6 +4097,8 @@ pod_engine_dispose(GObject *object)
     g_clear_object(&self->config);
     g_clear_object(&self->module_manager);
     g_clear_object(&self->dsl_parser);
+
+    g_clear_pointer(&self->self_pod_states, pod_self_pod_states_free);
 
     if (self->main_loop != NULL)
     {
@@ -4232,6 +4463,9 @@ pod_engine_init(PodEngine *self)
                                                   g_direct_equal);
     self->tracer              = NULL;
     self->func_decls          = NULL;
+    self->self_pod_states     = pod_self_pod_states_new();
+    self->self_ctx            = NULL;
+    self->event_seq           = 0;
 }
 
 /* --- Public API --- */

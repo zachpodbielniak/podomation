@@ -13,6 +13,7 @@
 #include "pod-module-manager.h"
 #include "pod-module.h"
 #include "pod-error.h"
+#include "core/pod-self.h"
 #include "interfaces/pod-event-source.h"
 #include "interfaces/pod-event-handler.h"
 #include "interfaces/pod-lifecycle-hook.h"
@@ -140,7 +141,26 @@ pod_module_manager_init(PodModuleManager *self)
 PodModuleManager *
 pod_module_manager_new(void)
 {
-    return g_object_new(POD_TYPE_MODULE_MANAGER, NULL);
+    PodModuleManager *self;
+
+    self = g_object_new(POD_TYPE_MODULE_MANAGER, NULL);
+
+    /*
+     * self is built into the library rather than loaded from a .so, and
+     * is registered here rather than by the engine so that every consumer
+     * of a manager sees it: the CLI's list-modules and help-module, the
+     * language server, the REPL completer and the validator all build one
+     * of these, and self must be present in all of them even when no
+     * module path was given.
+     */
+    {
+        PodSelfModule *self_module = pod_self_module_new();
+
+        if (!pod_module_manager_register(self, POD_MODULE(self_module)))
+            g_object_unref(self_module);
+    }
+
+    return self;
 }
 
 PodModule *

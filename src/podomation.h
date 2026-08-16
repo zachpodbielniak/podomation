@@ -50,6 +50,7 @@
 #include "core/pod-pod.h"
 #include "core/pod-binding.h"
 #include "core/pod-interpolation.h"
+#include "core/pod-self.h"
 #include "core/pod-circuit-breaker.h"
 #include "core/pod-structured-log.h"
 #include "core/pod-metrics-server.h"

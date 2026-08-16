@@ -28,7 +28,7 @@ test_module_manager_new_empty(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: list_modules returns empty list initially                     */
+/* Test: a fresh manager holds only the built-in self module           */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -39,9 +39,15 @@ test_module_manager_list_empty(void)
 
     mgr = pod_module_manager_new();
 
+    /* self is built into the library and registered by the constructor,
+     * so a manager is never truly empty — that is what makes `self`
+     * available without a module path. */
     list = pod_module_manager_list_modules(mgr);
-    g_assert_null(list);
+    g_assert_nonnull(list);
+    g_assert_cmpuint(g_list_length(list), ==, 1);
+    g_assert_cmpstr(pod_module_get_name(POD_MODULE(list->data)), ==, "self");
 
+    g_list_free(list);
     g_object_unref(mgr);
 }
 
@@ -89,7 +95,7 @@ test_module_manager_empty_event_sources(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: get_event_handlers returns empty array initially              */
+/* Test: get_event_handlers holds only the built-in self module        */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -100,9 +106,14 @@ test_module_manager_empty_event_handlers(void)
 
     mgr = pod_module_manager_new();
 
+    /* self implements PodEventHandler, so it is auto-detected into this
+     * list by the same registration path every other module uses. */
     handlers = pod_module_manager_get_event_handlers(mgr);
     g_assert_nonnull(handlers);
-    g_assert_cmpuint(handlers->len, ==, 0);
+    g_assert_cmpuint(handlers->len, ==, 1);
+    g_assert_cmpstr(
+        pod_module_get_name(POD_MODULE(g_ptr_array_index(handlers, 0))),
+        ==, "self");
 
     g_object_unref(mgr);
 }

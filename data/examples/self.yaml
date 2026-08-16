@@ -1,0 +1,76 @@
+# self.yaml - the always-present engine introspection namespace
+#
+# `self` is built into the engine rather than loaded from a .so. It needs no
+# module path, cannot be declared as a pod, and is always available.
+#
+# It provides two things: read-only facts about the event being dispatched
+# ({self->event_trace_id}, {self->pod_name}, ...), and two key/value stores
+# that differ only in how long they live.
+#
+# Validate:  podomation --config=data/examples/self.yaml -M build/debug/modules validate
+# Topology:  podomation --config=data/examples/self.yaml -M build/debug/modules simulate
+
+engine:
+  log_level: info
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+
+modules:
+  self:
+    max_history: 512
+    record_steps: true
+
+pods: |
+  pod work  = timer->new(5000);
+  pod other = timer->new(5000);
+
+  # --- named entities -----------------------------------------------------
+  # Every log line from one event carries the same event_trace_id, which is
+  # what makes a chain greppable after the fact.
+  work->on_tick => log->write_info("[{self->event_trace_id}] tick #{self->event_seq} on pod {self->pod_name}");
+
+  # --- the chain store: one event ----------------------------------------
+  # Everything this event triggers shares it -- later bindings, pipe stages
+  # and blocks. It is destroyed when the event finishes.
+  work->on_tick => self->set(key: "stage", value: "collecting");
+
+  res host := work->on_tick => shell->exec("hostname -s");
+
+  work->on_tick => self->set(key: "host", value: "{host->stdout}");
+
+  # A `where` guard compares one name->property pair and has no index
+  # operator, so guards read the flat alias rather than {self->chain[...]}.
+  work->on_tick where self_chain->stage == "collecting"
+      => log->write_info("stage={self->chain[stage]} host={self->chain[host]}");
+
+  # --- the pod store: the life of the pod --------------------------------
+  # Survives from one event to the next, and each pod has its own. Both pods
+  # below count their own ticks and never see each other's.
+  work->on_tick  => self->incr(key: "ticks", scope: "pod");
+  other->on_tick => self->incr(key: "ticks", scope: "pod");
+
+  work->on_tick  => log->write_info("work  has ticked {self->pod[ticks]} times (pod_id {self->pod_id})");
+  other->on_tick => log->write_info("other has ticked {self->pod[ticks]} times (pod_id {self->pod_id})");
+
+  # Fire once, on the tenth tick and no others.
+  res n := work->on_tick => self->get(key: "ticks", scope: "pod");
+  work->on_tick where n->value == "10"
+      => log->write_warning("work reached ten ticks");
+
+  # --- previous outputs, n8n style ---------------------------------------
+  # {self->last[field]} reads the previous handler's result without naming
+  # its result variable.
+  work->on_tick => log->write_info("previous step was {self->last_handler} -> {self->last[value]}");
+
+  # The full chain history, and one specific step by index. A negative index
+  # counts back from the newest.
+  res hist := work->on_tick => self->history();
+  work->on_tick => log->write_debug("{hist->count} steps: {hist->json}");
+
+  res first := work->on_tick => self->step(index: 0);
+  work->on_tick => log->write_debug("step 0 was {first->module}->{first->handler} ok={first->ok}");
+
+  # --- timing -------------------------------------------------------------
+  work->on_tick => log->write_info("chain took {self->elapsed_ms}ms so far, {self->step_count} steps");

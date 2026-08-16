@@ -289,6 +289,121 @@ if proc->exit_code == "0" {
 
 --------------
 
+** self
+:PROPERTIES:
+:CUSTOM_ID: self
+:END:
+The built-in engine namespace. Full documentation:
+[[file:modules/self.org][docs/modules/self.org]].
+
+*** =set=
+:PROPERTIES:
+:CUSTOM_ID: self-set
+:END:
+Stores a value in the chain store (default) or the pod store.
+
+| Property   | Type    | Description                                       |
+|------------+---------+---------------------------------------------------|
+| =key=      | string  | The key that was written                          |
+| =value=    | string  | The value now stored                              |
+| =previous= | string  | The value that was replaced, or empty             |
+| =replaced= | boolean | ="true"= if a previous value existed              |
+| =scope=    | string  | ="chain"= or ="pod"=                              |
+
+*** =get=
+:PROPERTIES:
+:CUSTOM_ID: self-get
+:END:
+
+| Property | Type    | Description                                    |
+|----------+---------+------------------------------------------------|
+| =key=    | string  | The key that was read                          |
+| =value=  | string  | The stored value, or the =fallback= argument   |
+| =found=  | boolean | ="true"= if the key was present                |
+| =scope=  | string  | ="chain"= or ="pod"=                           |
+
+*** =unset=
+:PROPERTIES:
+:CUSTOM_ID: self-unset
+:END:
+
+| Property  | Type    | Description                        |
+|-----------+---------+------------------------------------|
+| =key=     | string  | The key that was removed           |
+| =removed= | boolean | ="true"= if the key was present    |
+| =scope=   | string  | ="chain"= or ="pod"=               |
+
+*** =incr=
+:PROPERTIES:
+:CUSTOM_ID: self-incr
+:END:
+A missing or non-numeric value counts as zero, so a counter needs no priming step.
+
+| Property   | Type   | Description                          |
+|------------+--------+--------------------------------------|
+| =key=      | string | The counter key                      |
+| =value=    | string | The new value                        |
+| =previous= | string | The value before the increment       |
+| =scope=    | string | ="chain"= or ="pod"=                 |
+
+*** =keys= / =clear= / =dump=
+:PROPERTIES:
+:CUSTOM_ID: self-keys-clear-dump
+:END:
+
+| Handler  | Properties                                                  |
+|----------+-------------------------------------------------------------|
+| =keys=   | =keys= (comma-separated, sorted), =count=, =scope=          |
+| =clear=  | =count= (entries removed), =scope=                          |
+| =dump=   | =json= (the store as a JSON object), =count=, =scope=       |
+
+*** =history=
+:PROPERTIES:
+:CUSTOM_ID: self-history
+:END:
+
+| Property | Type   | Description                                           |
+|----------+--------+-------------------------------------------------------|
+| =json=   | string | Retained step history as a JSON array                 |
+| =count=  | string | Steps completed in this chain, including dropped ones |
+
+*** =step=
+:PROPERTIES:
+:CUSTOM_ID: self-step
+:END:
+=index= may be negative, counting back from the newest step.
+
+| Property      | Type    | Description                                    |
+|---------------+---------+------------------------------------------------|
+| =found=       | boolean | ="false"= if the index is out of range         |
+| =index=       | string  | The resolved, non-negative index               |
+| =pod=         | string  | Pod the handler ran for                        |
+| =event=       | string  | Event that triggered it                        |
+| =module=      | string  | The handler's module                           |
+| =handler=     | string  | The handler function name                      |
+| =ok=          | boolean | ="true"= if the handler succeeded              |
+| =duration_us= | string  | How long it took, in microseconds              |
+| =result=      | dict    | The step's result --- ~{s->result[field]}~     |
+
+*** =info=
+:PROPERTIES:
+:CUSTOM_ID: self-info
+:END:
+Returns every named entity as a result, so the same values available as
+={self->...}= can also be captured into a =res= variable.
+
+*Example:*
+
+#+begin_example
+res s := pod->on_tick => self->set(key: "stage", value: "fetched");
+pod->on_tick => log->write_info("replaced={s->replaced} previous={s->previous}");
+
+res prev := pod->on_tick => self->step(index: "-1");
+pod->on_tick => log->write_info("{prev->module}->{prev->handler} ok={prev->ok}");
+#+end_example
+
+--------------
+
 ** system
 :PROPERTIES:
 :CUSTOM_ID: system

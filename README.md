@@ -427,9 +427,9 @@ Options:
 
 timer, cron, inotify, D-Bus, journal, DNS monitor, certificate monitor, health check, public IP monitor, exec pipe, engine event, desktop notifications, SSH/sudo auth
 
-### Event Handlers (15)
+### Event Handlers (16)
 
-print, log, email, network (HTTP client), webhook, system, transform, metrics, state store, rate limiter, nftables firewall, ACME certificates, AI classify, AI digest, AI vision
+print, log, email, network (HTTP client), webhook, system, transform, metrics, state store, rate limiter, nftables firewall, ACME certificates, AI classify, AI digest, AI vision, self (built in — engine introspection and scoped key/value stores)
 
 ### Combined (Source + Handler) (39)
 

@@ -1,0 +1,332 @@
+* self --- Engine Introspection and Scoped Key/Value Stores
+:PROPERTIES:
+:CUSTOM_ID: self--engine-introspection-and-scoped-keyvalue-stores
+:END:
+*Role:* Handler
+*DSL name:* =self=
+
+=self= is the engine talking about itself. It answers two questions that come
+up constantly when a config grows past a handful of bindings: /what event am I
+in right now/, and /how do I carry a value from one step to the next/.
+
+*It is not a shared object.* Every other module is a =.so= discovered under a
+module path; =self= is compiled into libpodomation and registered by
+=pod_module_manager_new()=. That means it appears in =list-modules=, answers
+=help-module=, and is completed by the language server exactly like a real
+module --- but it is always present, with or without =-M=, and it cannot be
+declared as a pod.
+
+#+begin_example
+pod t = timer->new(1000);
+t->on_tick => log->write_info("[{self->event_trace_id}] tick on {self->pod_name}");
+#+end_example
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+There is none. =self= is a singleton --- a per-pod copy would have its own
+empty stores, which is the opposite of what it is for. Call it directly on the
+right of ~=>~:
+
+#+begin_example
+t->on_tick => self->set(key: "stage", value: "fetched");
+#+end_example
+
+Writing ~pod s = self->new();~ is rejected with a warning at startup.
+
+--------------
+
+** Named Entities
+:PROPERTIES:
+:CUSTOM_ID: named-entities
+:END:
+Read-only facts about the event being dispatched, reached through
+interpolation. No handler call is needed --- they are injected into the scope
+before every binding, pipe stage and statement.
+
+| Entity                  | Meaning                                                       |
+|-------------------------+---------------------------------------------------------------|
+| =event_trace_id=        | A UUID unique to this event chain. Same value everywhere in it. |
+| =event_name=            | The event that started the chain, e.g. =on_tick=.              |
+| =event_source=          | Module name of the source that fired it.                       |
+| =event_seq=             | Engine-wide event counter, starting at 1.                      |
+| =pod_name=              | The pod whose binding is currently running.                    |
+| =pod_id=                | Stable UUID for that pod, assigned on first use.               |
+| =started_at=            | Chain start as ISO 8601 UTC.                                   |
+| =started_unix=          | Chain start as epoch seconds.                                  |
+| =elapsed_ms=            | Milliseconds since the chain began. Advances as it runs.       |
+| =step_count=            | Handler steps completed so far in this chain.                  |
+| =last_handler=          | Previous step as =module->function=.                           |
+| =last_pod=              | Pod of the previous step.                                      |
+| =last_event=            | Event of the previous step.                                    |
+| =last_ok=               | ="true"= if the previous step succeeded.                       |
+| =last_duration_us=      | Previous step duration in microseconds.                        |
+| =pid=                   | Process id of the engine.                                      |
+| =hostname=              | Host the engine runs on.                                       |
+
+Three of them are nested dictionaries rather than scalars, indexed with
+~[key]~:
+
+| Entity   | Meaning                                            |
+|----------+----------------------------------------------------|
+| =chain=  | The chain store --- ~{self->chain[key]}~           |
+| =pod=    | The pod store --- ~{self->pod[key]}~               |
+| =last=   | The previous handler's result --- ~{self->last[field]}~ |
+
+=elapsed_ms= is genuinely live: the scope is refreshed before every step, so
+it reports the time at the point it is read, not at dispatch.
+
+--------------
+
+** The Two Stores
+:PROPERTIES:
+:CUSTOM_ID: the-two-stores
+:END:
+Both hold plain strings. Everything reaching a handler from the DSL is already
+a string, so nothing richer would survive the round trip.
+
+They differ only in lifespan.
+
+*** =chain= --- one event chain
+:PROPERTIES:
+:CUSTOM_ID: chain-store
+:END:
+Created when an event fires, destroyed when everything that event triggered has
+finished. Shared by:
+
+- every binding on that event, in order --- a second binding sees what the
+  first stored;
+- every stage of a pipe;
+- =sync=, =parallel=, bare ={ }=, =retry=, =foreach= and =switch= blocks;
+- both branches of an =if=.
+
+#+begin_example
+t->on_tick => self->set(key: "stage", value: "fetched");
+t->on_tick => log->write_info("stage is {self->chain[stage]}");   # "fetched"
+#+end_example
+
+On the *next* tick the store is empty again. That is the point: a chain store
+cannot leak state between unrelated events.
+
+*** =pod= --- the life of the pod
+:PROPERTIES:
+:CUSTOM_ID: pod-store
+:END:
+Carries values from one event to the next, for the remainder of the engine run.
+Each pod gets its own; pod A cannot read pod B's.
+
+#+begin_example
+pod a = timer->new(1000);
+pod b = timer->new(1000);
+
+a->on_tick => self->incr(key: "ticks", scope: "pod");
+b->on_tick => self->incr(key: "ticks", scope: "pod");
+
+# two independent counters
+a->on_tick => log->write_info("a: {self->pod[ticks]}");
+b->on_tick => log->write_info("b: {self->pod[ticks]}");
+#+end_example
+
+Direct handler calls inside an inline ~=> parallel { }~ block inherit the pod
+of the enclosing binding. If a call somehow reaches =self= before any pod has
+been established, it lands in a shared unbound bucket.
+
+--------------
+
+** Reading a Store in a Guard
+:PROPERTIES:
+:CUSTOM_ID: reading-a-store-in-a-guard
+:END:
+A =where= guard compares exactly one =name->property= pair. The grammar has no
+index operator, so ~where self->chain[stage] == "x"~ does not parse.
+
+Each store is therefore also injected under a flat alias, where the key /is/
+the property:
+
+| Nested form            | Flat alias             |
+|------------------------+------------------------|
+| ~{self->chain[key]}~   | ~{self_chain->key}~    |
+| ~{self->pod[key]}~     | ~{self_pod->key}~      |
+
+#+begin_example
+t->on_tick where self_chain->stage == "fetched"
+    => log->write_info("ready");
+
+t->on_tick where self_pod->mode != "paused"
+    => shell->exec("./do-work.sh");
+#+end_example
+
+Both forms read the same store; use whichever fits. The alternative, if you
+prefer an explicit result variable, is =self->get()=:
+
+#+begin_example
+res stage := t->on_tick => self->get(key: "stage");
+if stage->found == "true" {
+    t->on_tick => log->write_info("stage is {stage->value}");
+}
+#+end_example
+
+--------------
+
+** Previous Outputs
+:PROPERTIES:
+:CUSTOM_ID: previous-outputs
+:END:
+Every completed handler call in a chain is recorded: which pod and event it ran
+for, which module and function, whether it succeeded, how long it took, and
+what it returned. This is what makes the n8n-style question --- /what did the
+previous node output/ --- answerable without threading result variables
+through by hand.
+
+#+begin_example
+res page := t->on_tick => network->http_get("https://example.com/");
+
+# by result variable, as always
+t->on_tick => log->write_info("status {page->status_code}");
+
+# or without naming it
+t->on_tick => log->write_info("status {self->last[status_code]}");
+#+end_example
+
+For anything older than the previous step, ask for it by index:
+
+#+begin_example
+res first := t->on_tick => self->step(index: 0);
+res prev  := t->on_tick => self->step(index: "-2");
+
+t->on_tick => log->write_info("{first->module}->{first->handler} returned {first->result[value]}");
+#+end_example
+
+Or take the whole chain at once:
+
+#+begin_example
+res hist := t->on_tick => self->history();
+t->on_tick => log->write_debug("{hist->count} steps: {hist->json}");
+#+end_example
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+
+| Action                        | Parameters                 | Purpose                                |
+|-------------------------------+----------------------------+----------------------------------------|
+| =set(key, value, scope)=      | key, value required        | Store a value                          |
+| =get(key, fallback, scope)=   | key required               | Read a value                           |
+| =unset(key, scope)=           | key required               | Remove a key                           |
+| =incr(key, by, scope)=        | key required               | Add to a counter                       |
+| =keys(scope)=                 | ---                        | List key names, sorted                 |
+| =clear(scope)=                | ---                        | Empty a store                          |
+| =dump(scope)=                 | ---                        | Serialise a store as JSON              |
+| =info()=                      | ---                        | Every named entity as a result         |
+| =history()=                   | ---                        | The chain's step history as JSON       |
+| =step(index)=                 | index required             | One recorded step                      |
+
+=scope= is ="chain"= (the default) or ="pod"=. Anything else fails the call
+rather than guessing --- a typo would otherwise write to the wrong lifespan and
+go unnoticed.
+
+Returned fields:
+
+| Action      | Returns                                                            |
+|-------------+--------------------------------------------------------------------|
+| =set=       | =key=, =value=, =previous=, =replaced=, =scope=                    |
+| =get=       | =key=, =value=, =found=, =scope=                                   |
+| =unset=     | =key=, =removed=, =scope=                                          |
+| =incr=      | =key=, =value=, =previous=, =scope=                                |
+| =keys=      | =keys= (comma-separated), =count=, =scope=                         |
+| =clear=     | =count=, =scope=                                                   |
+| =dump=      | =json=, =count=, =scope=                                           |
+| =info=      | every named entity, including the nested =chain=, =pod= and =last= |
+| =history=   | =json=, =count=                                                    |
+| =step=      | =found=, =index=, =pod=, =event=, =module=, =handler=, =ok=, =duration_us=, =result= |
+
+=incr= treats a missing or non-numeric value as zero, so a counter needs no
+priming step. =by= may be negative.
+
+=step= accepts a negative index, counting back from the newest: =-1= is the
+most recent step, =-2= the one before it. An index outside the retained history
+returns =found="false"= rather than failing.
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+
+#+begin_src yaml
+modules:
+  self:
+    max_history: 512      # steps retained per event chain
+    record_steps: true    # record handler steps at all
+#+end_src
+
+Or from the DSL:
+
+#+begin_example
+self->config(max_history: 512, record_steps: true);
+#+end_example
+
+| Property        | Type    | Default | Meaning                                         |
+|-----------------+---------+---------+-------------------------------------------------|
+| =max_history=   | integer | =512=   | Steps retained per chain. =0= retains none.     |
+| =record_steps=  | boolean | =true=  | Record completed handler steps at all.          |
+
+Past =max_history= a step is counted but not kept, so =step_count= and
+=history()='s =count= stay honest while memory stays bounded. Setting
+=record_steps= to =false= turns off =history()=, =step()= and
+~{self->last[...]}~; the named entities and both stores are unaffected.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+
+#+begin_example
+pod work = timer->new(5000);
+
+# Tag every line of one chain with the same id.
+work->on_tick => log->write_info("[{self->event_trace_id}] starting");
+
+# Hand a value from one binding to the next within this event.
+res host := work->on_tick => shell->exec("hostname -s");
+work->on_tick => self->set(key: "host", value: "{host->stdout}");
+
+work->on_tick where self_chain->host != ""
+    => log->write_info("[{self->event_trace_id}] host is {self->chain[host]}");
+
+# Count events for the life of the pod, not just this one.
+work->on_tick => self->incr(key: "runs", scope: "pod");
+work->on_tick => log->write_info("run #{self->pod[runs]} took {self->elapsed_ms}ms");
+
+# Reach the previous handler's output without naming its result.
+work->on_tick => log->write_debug("previous: {self->last_handler} ok={self->last_ok}");
+#+end_example
+
+--------------
+
+** Notes
+:PROPERTIES:
+:CUSTOM_ID: notes
+:END:
+- The chain store is destroyed when the chain ends. Use ~scope: "pod"~ for
+  anything that must outlive a single event, and the =state_store= module for
+  anything that must outlive the process.
+- Values are strings throughout. =incr= parses and re-serialises on each call.
+- Reading a key that was never set produces an interpolation warning and an
+  empty string. Use ~{self->chain[k] ?? "default"}~ to make the fallback
+  explicit, or =self->get()= with a =fallback=.
+- If a handler emits an event of its own, the resulting chain gets its own
+  =event_trace_id= and its own chain store. Contexts nest; the inner chain
+  never clobbers the outer.
+- =self= is dispatched synchronously by the engine and never on a worker
+  thread. Its actions are in-memory table operations, and a worker thread
+  would race with the dispatch loop that owns the chain context.
