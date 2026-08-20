@@ -1,9 +1,9 @@
-* cron_event --- Cron Scheduler
+* cron --- Cron Scheduler
 :PROPERTIES:
-:CUSTOM_ID: cron_event--cron-scheduler
+:CUSTOM_ID: cron--cron-scheduler
 :END:
 *Role:* Event Source
-*DSL name:* =cron_event=
+*DSL name:* =cron=
 
 Fires =on_schedule= at times defined by a standard cron expression.
 
@@ -14,7 +14,7 @@ Fires =on_schedule= at times defined by a standard cron expression.
 :CUSTOM_ID: declaration
 :END:
 #+begin_example
-scheduler = cron_event->new("*/5 * * * *");
+scheduler = cron->new("*/5 * * * *");
 #+end_example
 
 The constructor takes a single argument: the cron expression string.
@@ -66,6 +66,6 @@ No global config fields. The schedule is set entirely via the constructor argume
 :END:
 #+begin_example
 # Run a health check every minute
-checker = cron_event->new("* * * * *");
+checker = cron->new("* * * * *");
 checker->on_schedule => network->http_get("http://localhost:8080/health");
 #+end_example

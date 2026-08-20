@@ -115,6 +115,6 @@ modules:
 :END:
 #+begin_example
 engine_event->on_startup => state_store->set("boot_count", "0");
-cron_event->on_schedule => state_store->increment("request_count");
+cron->on_schedule => state_store->increment("request_count");
 timer_event->on_tick => state_store->get("request_count");
 #+end_example

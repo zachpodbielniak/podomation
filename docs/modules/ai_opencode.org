@@ -111,7 +111,7 @@ agent->chat("Add error handling to the pool manager");
 pod agent = ai_opencode->new();
 
 # Trigger on schedule
-pod nightly = cron_event->new("0 2 * * *");
+pod nightly = cron->new("0 2 * * *");
 nightly->on_schedule => ai_opencode->complete("Run the nightly code review on /path/to/project");
 
 # Track responses

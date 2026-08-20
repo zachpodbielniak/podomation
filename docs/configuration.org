@@ -105,7 +105,7 @@ modules:
 
   # --- Cron ---
   cron:
-    enabled: true       # Load the cron_event module
+    enabled: true       # Load the cron module
 
   # --- HTTP server ---
   http:

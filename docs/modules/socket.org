@@ -120,5 +120,5 @@ srv = socket_event->new("0.0.0.0", 9000);
 srv->on_connect => log->write_info("Client connected: {remote_address}");
 srv->on_message => log->write_info("Received: {message}");
 srv->on_disconnect => log->write_info("Client disconnected: {remote_address}");
-cron_event->on_schedule => srv->send("heartbeat");
+cron->on_schedule => srv->send("heartbeat");
 #+end_example

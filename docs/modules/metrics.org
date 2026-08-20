@@ -121,5 +121,5 @@ modules:
 http_event->on_get => metrics->counter("http_requests_total");
 healthcheck->on_healthy => metrics->gauge("health_status", 1.0);
 healthcheck->on_unhealthy => metrics->gauge("health_status", 0.0);
-cron_event->on_schedule => metrics->push();
+cron->on_schedule => metrics->push();
 #+end_example

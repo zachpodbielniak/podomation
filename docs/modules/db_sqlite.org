@@ -249,11 +249,11 @@ web = http_event->new(8080);
 web->on_post("/events") => db->execute({"sql": "INSERT INTO events (payload) VALUES ('{body}')"});
 
 # Query and log on a schedule
-cron = cron_event->new("*/5 * * * *");
+cron = cron->new("*/5 * * * *");
 res rows := cron->on_schedule => db->query({"sql": "SELECT COUNT(*) AS total FROM events"});
 cron->on_schedule => log->write_info("event count: {rows->rows}");
 
 # Nightly backup
-backup_cron = cron_event->new("0 2 * * *");
+backup_cron = cron->new("0 2 * * *");
 backup_cron->on_schedule => db->backup({"path": "/var/backups/app.db"});
 #+end_example
