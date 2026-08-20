@@ -247,10 +247,21 @@ $(MODULE_HEADER_STAMP): $(PUBLIC_HEADERS) | $(OUTDIR)
 	@touch $@
 
 # Modules (build loadable .so modules from modules/*)
+#
+# MODULES names which ones to build, defaulting to all of them. A consumer
+# embedding podomation usually wants a handful -- cron, timer, log, http --
+# and not the whole set, because the set's dependencies are the union of
+# every module's: libssh2, bluez, libvirt and the rest. Those are reasonable
+# for a podomation install and unreasonable for an application that embeds
+# the engine to schedule its own work.
+#
+#   make MODULES="cron timer log http" modules
+MODULES ?= $(notdir $(patsubst %/,%,$(wildcard modules/*/)))
+
 .PHONY: modules
 modules: $(LIB_STATIC) $(MODULE_HEADER_STAMP)
 	@mkdir -p $(OUTDIR)/modules
-	@for dir in modules/*/; do \
+	@for dir in $(addprefix modules/,$(addsuffix /,$(MODULES))); do \
 		if [ -f "$$dir/Makefile" ]; then \
 			name=$$(basename $$dir); \
 			echo "Building module: $$name..."; \
