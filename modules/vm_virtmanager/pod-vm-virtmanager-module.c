@@ -239,6 +239,8 @@ pod_vm_virtmanager_module_get_help(PodModule *module)
         "    Returns: success (boolean), error (string)\n"
         "\n"
         "  attach_device               Hot-attach a device via XML\n"
+        "  attach_filesystem           Share a host directory (virtiofs/9p)\n"
+        "  detach_filesystem           Remove a shared host directory\n"
         "    Params: domain (string, required), xml (string, required)\n"
         "    Returns: success (boolean), error (string)\n"
         "\n"

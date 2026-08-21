@@ -27,6 +27,7 @@ static const gchar *handler_events[] = {
     "migrate", "get_info", "get_xml",
     "set_vcpus", "set_memory",
     "attach_device", "detach_device",
+    "attach_filesystem", "detach_filesystem",
     "list_domains", "define_xml",
     NULL
 };
@@ -131,6 +132,24 @@ static const PodHandlerParamInfo attach_device_params[] = {
 static const PodHandlerParamInfo detach_device_params[] = {
     { "domain", "string", "Domain name or UUID",                           TRUE },
     { "xml",    "string", "Device XML to detach",                          TRUE }
+};
+
+static const PodHandlerParamInfo attach_filesystem_params[] = {
+    { "domain",    "string",  "Domain name or UUID",                        TRUE  },
+    { "source",    "string",  "Host directory to share",                    TRUE  },
+    { "target",    "string",  "Mount tag the guest mounts by",              TRUE  },
+    { "driver",    "string",  "\"virtiofs\" (default) or \"9p\"",             FALSE },
+    { "read_only", "boolean", "Share read-only (default false)",            FALSE },
+    { "live",      "boolean", "Apply to the running domain (default true)", FALSE },
+    { "config",    "boolean", "Persist in the domain config (default true)",FALSE }
+};
+
+static const PodHandlerParamInfo detach_filesystem_params[] = {
+    { "domain", "string",  "Domain name or UUID",                           TRUE  },
+    { "target", "string",  "Mount tag to remove",                           TRUE  },
+    { "driver", "string",  "\"virtiofs\" (default) or \"9p\"",                FALSE },
+    { "live",   "boolean", "Apply to the running domain (default true)",    FALSE },
+    { "config", "boolean", "Persist in the domain config (default true)",   FALSE }
 };
 
 static const PodHandlerParamInfo list_domains_params[] = {
@@ -1230,6 +1249,170 @@ handle_attach_device(PodVmVirtmanagerModule *self,
     return TRUE;
 }
 
+/*
+ * Composes the <filesystem> device XML for a shared host directory.
+ *
+ * attach_device already accepts raw device XML, so this is not about
+ * capability -- it is about who writes the XML.  Leaving it to callers
+ * means every consumer hand-rolls the same element, gets the accessmode
+ * wrong, and finds out at runtime when the guest cannot see the share.
+ *
+ * virtiofs needs shared memory configured on the domain (a <memoryBacking>
+ * with access mode shared) or the attach is rejected; 9p does not, which is
+ * why it stays available as a fallback.
+ */
+static gchar *
+build_filesystem_xml(const gchar *source,
+                     const gchar *target,
+                     const gchar *driver,
+                     gboolean     read_only)
+{
+    const gchar *driver_type = (g_strcmp0(driver, "9p") == 0)
+                               ? "path" : "virtiofs";
+    g_autofree gchar *escaped_source = g_markup_escape_text(source, -1);
+    g_autofree gchar *escaped_target = g_markup_escape_text(target, -1);
+
+    return g_strdup_printf(
+        "<filesystem type='mount' accessmode='passthrough'>\n"
+        "  <driver type='%s'/>\n"
+        "  <source dir='%s'/>\n"
+        "  <target dir='%s'/>\n"
+        "%s"
+        "</filesystem>",
+        driver_type, escaped_source, escaped_target,
+        read_only ? "  <readonly/>\n" : "");
+}
+
+/*
+ * Which libvirt flags to use for a device change.
+ *
+ * The default is live AND config.  attach_device passes VIR_DOMAIN_AFFECT_LIVE
+ * alone, which means the change evaporates on the next boot -- fine for a
+ * one-off hot-plug, wrong for a mount somebody put in a configuration file
+ * and expects to still be there tomorrow.
+ *
+ * An inactive domain cannot take a live change at all, so asking for one
+ * would fail; config-only is the only thing that can work there.
+ */
+static unsigned int
+device_change_flags(virDomainPtr dom,
+                    GVariant    *params)
+{
+    gboolean want_live   = get_bool_param(params, "live", TRUE);
+    gboolean want_config = get_bool_param(params, "config", TRUE);
+    unsigned int flags = 0;
+
+    if (virDomainIsActive(dom) != 1)
+        want_live = FALSE;
+
+    if (want_live)
+        flags |= VIR_DOMAIN_AFFECT_LIVE;
+    if (want_config)
+        flags |= VIR_DOMAIN_AFFECT_CONFIG;
+
+    /* Neither would be a no-op that still reports success. */
+    if (flags == 0)
+        flags = VIR_DOMAIN_AFFECT_CONFIG;
+
+    return flags;
+}
+
+static gboolean
+handle_attach_filesystem(PodVmVirtmanagerModule *self,
+                         GVariant               *params,
+                         GVariant              **result)
+{
+    const gchar  *domain_id;
+    const gchar  *source;
+    const gchar  *target;
+    const gchar  *driver;
+    g_autofree gchar *xml = NULL;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    source    = get_string_param(params, "source");
+    target    = get_string_param(params, "target");
+    driver    = get_string_param(params, "driver");
+
+    if (domain_id == NULL || source == NULL || target == NULL)
+    {
+        build_error_result(result,
+            "missing required parameter: domain, source and target");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    xml = build_filesystem_xml(source, target, driver,
+                               get_bool_param(params, "read_only", FALSE));
+
+    if (virDomainAttachDeviceFlags(dom, xml,
+                                   device_change_flags(dom, params)) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
+static gboolean
+handle_detach_filesystem(PodVmVirtmanagerModule *self,
+                         GVariant               *params,
+                         GVariant              **result)
+{
+    const gchar  *domain_id;
+    const gchar  *target;
+    const gchar  *driver;
+    g_autofree gchar *xml = NULL;
+    virDomainPtr  dom;
+
+    domain_id = get_string_param(params, "domain");
+    target    = get_string_param(params, "target");
+    driver    = get_string_param(params, "driver");
+
+    if (domain_id == NULL || target == NULL)
+    {
+        build_error_result(result,
+            "missing required parameter: domain and target");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    /*
+     * libvirt matches the device to detach on its <target dir=...>, so the
+     * source it is given is irrelevant -- but the element still has to
+     * parse, hence a placeholder rather than an empty one.
+     */
+    xml = build_filesystem_xml("/", target, driver, FALSE);
+
+    if (virDomainDetachDeviceFlags(dom, xml,
+                                   device_change_flags(dom, params)) < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
 static gboolean
 handle_detach_device(PodVmVirtmanagerModule *self,
                      GVariant               *params,
@@ -1471,6 +1654,8 @@ pod_vm_virtmanager_module_handle_event(PodEventHandler  *handler,
             { "set_memory",      "domain" },
             { "attach_device",   "domain" },
             { "detach_device",   "domain" },
+            { "attach_filesystem", "domain" },
+            { "detach_filesystem", "domain" },
             { "define_xml",      "xml"    },
             { NULL, NULL }
         };
@@ -1537,6 +1722,10 @@ pod_vm_virtmanager_module_handle_event(PodEventHandler  *handler,
         return handle_set_memory(self, params, result);
     if (g_strcmp0(event_name, "attach_device") == 0)
         return handle_attach_device(self, params, result);
+    if (g_strcmp0(event_name, "attach_filesystem") == 0)
+        return handle_attach_filesystem(self, params, result);
+    if (g_strcmp0(event_name, "detach_filesystem") == 0)
+        return handle_detach_filesystem(self, params, result);
     if (g_strcmp0(event_name, "detach_device") == 0)
         return handle_detach_device(self, params, result);
     if (g_strcmp0(event_name, "list_domains") == 0)
@@ -1668,6 +1857,18 @@ pod_vm_virtmanager_module_get_handler_params(PodEventHandler *self,
         *n_params = G_N_ELEMENTS(list_domains_params);
         return list_domains_params;
     }
+    if (g_strcmp0(handler_name, "attach_filesystem") == 0)
+    {
+        *n_params = G_N_ELEMENTS(attach_filesystem_params);
+        return attach_filesystem_params;
+    }
+
+    if (g_strcmp0(handler_name, "detach_filesystem") == 0)
+    {
+        *n_params = G_N_ELEMENTS(detach_filesystem_params);
+        return detach_filesystem_params;
+    }
+
     if (g_strcmp0(handler_name, "define_xml") == 0)
     {
         *n_params = G_N_ELEMENTS(define_xml_params);
