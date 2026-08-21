@@ -1730,6 +1730,190 @@ handle_exec(PodContainerModule *self,
     return ok;
 }
 
+/*
+ * Builds the libpod SpecGenerator JSON for a container create.
+ *
+ * The env, ports and mounts parameters used to be declared and then thrown
+ * away -- handle_create() read them into locals and cast them to void.  The
+ * introspection metadata advertised them, so anything generating tool
+ * schemas from this module (an MCP server, an AI tool definition) offered
+ * three parameters that silently did nothing.
+ *
+ * @env, @ports and @mounts are JSON, because that is what the declared
+ * parameter type says and because a container can want an arbitrary number
+ * of each:
+ *
+ *   env:    {"KEY": "value", ...}
+ *   ports:  [{"container_port": 8080, "host_port": 18080,
+ *             "protocol": "tcp", "host_ip": "127.0.0.1"}, ...]
+ *   mounts: [{"source": "/host/path", "destination": "/in/container",
+ *             "type": "bind", "read_only": false, "relabel": "shared"},
+ *            {"type": "tmpfs", "destination": "/scratch", "size": "512M"},
+ *            {"type": "volume", "source": "myvol", "destination": "/data"}]
+ *
+ * relabel is "shared" or "private", becoming the SELinux mount options z
+ * and Z.  It matters on Fedora Silverblue and friends, where an unlabelled
+ * bind mount is visible inside the container but every access is denied --
+ * which reads like a permissions bug rather than a labelling one.
+ */
+static void
+spec_add_mount(JsonBuilder *builder, JsonObject *mount)
+{
+    const gchar *type = json_object_has_member(mount, "type")
+                        ? json_object_get_string_member(mount, "type")
+                        : "bind";
+    const gchar *source = json_object_has_member(mount, "source")
+                          ? json_object_get_string_member(mount, "source")
+                          : NULL;
+    const gchar *destination = json_object_has_member(mount, "destination")
+                               ? json_object_get_string_member(mount, "destination")
+                               : NULL;
+    gboolean read_only = json_object_has_member(mount, "read_only")
+                         ? json_object_get_boolean_member(mount, "read_only")
+                         : FALSE;
+    const gchar *relabel = json_object_has_member(mount, "relabel")
+                           ? json_object_get_string_member(mount, "relabel")
+                           : NULL;
+
+    if (destination == NULL)
+        return;
+
+    json_builder_begin_object(builder);
+
+    json_builder_set_member_name(builder, "destination");
+    json_builder_add_string_value(builder, destination);
+
+    json_builder_set_member_name(builder, "type");
+    json_builder_add_string_value(builder, type);
+
+    if (source != NULL)
+    {
+        json_builder_set_member_name(builder, "source");
+        json_builder_add_string_value(builder, source);
+    }
+
+    json_builder_set_member_name(builder, "options");
+    json_builder_begin_array(builder);
+
+    json_builder_add_string_value(builder, read_only ? "ro" : "rw");
+
+    if (g_strcmp0(relabel, "shared") == 0)
+        json_builder_add_string_value(builder, "z");
+    else if (g_strcmp0(relabel, "private") == 0)
+        json_builder_add_string_value(builder, "Z");
+
+    if (g_strcmp0(type, "tmpfs") == 0 &&
+        json_object_has_member(mount, "size"))
+    {
+        g_autofree gchar *size_opt =
+            g_strdup_printf("size=%s",
+                            json_object_get_string_member(mount, "size"));
+        json_builder_add_string_value(builder, size_opt);
+    }
+
+    json_builder_end_array(builder);
+    json_builder_end_object(builder);
+}
+
+static gchar *
+container_build_create_spec(const gchar  *image,
+                            const gchar  *name,
+                            const gchar  *env_json,
+                            const gchar  *ports_json,
+                            const gchar  *mounts_json,
+                            GError      **error)
+{
+    g_autoptr(JsonBuilder) builder = json_builder_new();
+    g_autoptr(JsonGenerator) generator = NULL;
+    g_autoptr(JsonNode) root = NULL;
+
+    json_builder_begin_object(builder);
+
+    json_builder_set_member_name(builder, "image");
+    json_builder_add_string_value(builder, image != NULL ? image : "");
+
+    if (name != NULL && name[0] != '\0')
+    {
+        json_builder_set_member_name(builder, "name");
+        json_builder_add_string_value(builder, name);
+    }
+
+    if (env_json != NULL && env_json[0] != '\0')
+    {
+        g_autoptr(JsonParser) parser = json_parser_new();
+
+        if (!json_parser_load_from_data(parser, env_json, -1, error))
+        {
+            g_prefix_error(error, "container create: env is not valid JSON: ");
+            return NULL;
+        }
+
+        json_builder_set_member_name(builder, "env");
+        json_builder_add_value(builder,
+                               json_node_copy(json_parser_get_root(parser)));
+    }
+
+    if (ports_json != NULL && ports_json[0] != '\0')
+    {
+        g_autoptr(JsonParser) parser = json_parser_new();
+
+        if (!json_parser_load_from_data(parser, ports_json, -1, error))
+        {
+            g_prefix_error(error, "container create: ports is not valid JSON: ");
+            return NULL;
+        }
+
+        json_builder_set_member_name(builder, "portmappings");
+        json_builder_add_value(builder,
+                               json_node_copy(json_parser_get_root(parser)));
+    }
+
+    if (mounts_json != NULL && mounts_json[0] != '\0')
+    {
+        g_autoptr(JsonParser) parser = json_parser_new();
+        JsonNode *node;
+        JsonArray *array;
+        guint i;
+
+        if (!json_parser_load_from_data(parser, mounts_json, -1, error))
+        {
+            g_prefix_error(error, "container create: mounts is not valid JSON: ");
+            return NULL;
+        }
+
+        node = json_parser_get_root(parser);
+        if (node == NULL || !JSON_NODE_HOLDS_ARRAY(node))
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                        "container create: mounts must be a JSON array");
+            return NULL;
+        }
+
+        array = json_node_get_array(node);
+
+        json_builder_set_member_name(builder, "mounts");
+        json_builder_begin_array(builder);
+
+        for (i = 0; i < json_array_get_length(array); i++)
+        {
+            JsonObject *mount = json_array_get_object_element(array, i);
+
+            if (mount != NULL)
+                spec_add_mount(builder, mount);
+        }
+
+        json_builder_end_array(builder);
+    }
+
+    json_builder_end_object(builder);
+
+    root = json_builder_get_root(builder);
+    generator = json_generator_new();
+    json_generator_set_root(generator, root);
+
+    return json_generator_to_data(generator, NULL);
+}
+
 static gboolean
 handle_create(PodContainerModule *self,
                const gchar        *image,
@@ -1738,34 +1922,25 @@ handle_create(PodContainerModule *self,
                GError            **error)
 {
     GVariant  *resp;
-    gchar     *body;
-    const gchar *name  = handler_get_param_string(params, "name",    2);
-    const gchar *env   = handler_get_param_string(params, "env",     3);
-    const gchar *ports = handler_get_param_string(params, "ports",   4);
+    g_autofree gchar *body = NULL;
+    const gchar *name   = handler_get_param_string(params, "name",    2);
+    const gchar *env    = handler_get_param_string(params, "env",     3);
+    const gchar *ports  = handler_get_param_string(params, "ports",   4);
+    const gchar *mounts = handler_get_param_string(params, "mounts",  5);
     gboolean    ok;
     const gchar *id_str = NULL;
 
-    (void)env;
-    (void)ports;
-
-    body = g_strdup_printf("{\"image\":\"%s\"%s%s}",
-                           image != NULL ? image : "",
-                           name != NULL ? ",\"name\":\"" : "",
-                           name != NULL ? name : "");
-
-    /* Append closing quote if name was given */
-    if (name != NULL)
+    body = container_build_create_spec(image, name, env, ports, mounts, error);
+    if (body == NULL)
     {
-        gchar *tmp = g_strdup_printf("{\"image\":\"%s\",\"name\":\"%s\"}",
-                                     image != NULL ? image : "", name);
-        g_free(body);
-        body = tmp;
+        if (result != NULL)
+            *result = build_simple_result("created", FALSE, "");
+        return FALSE;
     }
 
     resp = container_http_post(self,
                                 "/v4.0.0/libpod/containers/create",
                                 body, error);
-    g_free(body);
 
     ok = (resp != NULL);
 
@@ -2072,7 +2247,10 @@ pod_container_module_get_handler_params(PodEventHandler *self,
         { "name",    "string", "Container name",               FALSE },
         { "env",     "string", "Environment variables (JSON)", FALSE },
         { "ports",   "string", "Port mappings (JSON)",         FALSE },
-        { "volumes", "string", "Volume mounts (JSON)",         FALSE }
+        { "volumes", "string", "Named volume mounts (JSON)",   FALSE },
+        { "mounts",  "string", "Mounts (JSON array of "
+                               "{source,destination,type,read_only,relabel,size})",
+                                                                FALSE }
     };
     static const PodHandlerParamInfo kill_params[] = {
         { "target", "string", "Container name or ID",          TRUE  },
