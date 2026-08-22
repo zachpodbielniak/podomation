@@ -578,7 +578,13 @@ test_handler_supported_handlers(void)
     m = pod_vm_virtmanager_module_new("qemu:///system");
     handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
     g_assert_nonnull(handlers);
-    g_assert_cmpuint(strv_count(handlers), ==, 22);
+    /*
+     * 24 since attach_filesystem/detach_filesystem landed.  The count is
+     * asserted as well as the names because these feed the MCP tool
+     * schemas downstream: an action nobody counted is an action nobody
+     * can discover.
+     */
+    g_assert_cmpuint(strv_count(handlers), ==, 24);
 
     g_assert_true(strv_contains(handlers, "start"));
     g_assert_true(strv_contains(handlers, "shutdown"));
@@ -602,6 +608,8 @@ test_handler_supported_handlers(void)
     g_assert_true(strv_contains(handlers, "detach_device"));
     g_assert_true(strv_contains(handlers, "list_domains"));
     g_assert_true(strv_contains(handlers, "define_xml"));
+    g_assert_true(strv_contains(handlers, "attach_filesystem"));
+    g_assert_true(strv_contains(handlers, "detach_filesystem"));
 
     g_object_unref(m);
 }

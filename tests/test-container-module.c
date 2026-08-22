@@ -987,7 +987,7 @@ test_container_handler_params_exec(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: handler params — create has 5 params                          */
+/* Test: handler params — create has 6 params                          */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -1000,10 +1000,18 @@ test_container_handler_params_create(void)
     m      = pod_container_module_new();
     params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m), "create", &n);
     g_assert_nonnull(params);
-    g_assert_cmpuint(n, ==, 5);
+    /*
+     * Six since mounts landed.  The count is asserted rather than just
+     * the names because the metadata is what generates MCP tool schemas
+     * downstream: a parameter that exists and is not described is a
+     * parameter no caller can discover.
+     */
+    g_assert_cmpuint(n, ==, 6);
     g_assert_cmpstr(params[0].name, ==, "image");
     g_assert_true(params[0].required);
     g_assert_false(params[1].required); /* name is optional */
+    g_assert_cmpstr(params[5].name, ==, "mounts");
+    g_assert_false(params[5].required);
     g_object_unref(m);
 }
 
@@ -1123,6 +1131,77 @@ test_container_handler_unknown(void)
     g_variant_unref(params);
     if (result != NULL)
         g_variant_unref(result);
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: a failure says why                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * handle_event() filled a GError in and then cleared it, so every
+ * failure reached the caller as a bare FALSE with nothing in the result.
+ * Downstream that surfaced as "container create failed: no reason
+ * given", which is worse than useless -- it looks like a bug in the
+ * caller.  Every path out now carries a message.
+ */
+static const gchar *
+result_error(GVariant *result)
+{
+    GVariant    *value;
+    const gchar *text = NULL;
+
+    if (result == NULL)
+    {
+        return NULL;
+    }
+
+    value = g_variant_lookup_value(result, "error", G_VARIANT_TYPE_STRING);
+
+    if (value != NULL)
+    {
+        text = g_variant_get_string(value, NULL);
+        g_variant_unref(value);
+    }
+
+    return text;
+}
+
+static void
+test_container_failure_says_why(void)
+{
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GVariant           *params;
+
+    m = pod_container_module_new();
+
+    /* No target at all. */
+    g_assert_false(pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "start", NULL, NULL, &result));
+    g_assert_nonnull(result_error(result));
+    g_clear_pointer(&result, g_variant_unref);
+
+    /* create without an image. */
+    g_assert_false(pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "create", NULL, NULL, &result));
+    g_assert_nonnull(result_error(result));
+    g_clear_pointer(&result, g_variant_unref);
+
+    /* pull without an image. */
+    g_assert_false(pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "pull", NULL, NULL, &result));
+    g_assert_nonnull(result_error(result));
+    g_clear_pointer(&result, g_variant_unref);
+
+    /* An action the module does not have. */
+    params = g_variant_new_parsed("(\"mycontainer\",)");
+    g_assert_false(pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "nonexistent", NULL, params, &result));
+    g_assert_nonnull(result_error(result));
+    g_variant_unref(params);
+    g_clear_pointer(&result, g_variant_unref);
 
     g_object_unref(m);
 }
@@ -1390,6 +1469,8 @@ main(int   argc,
                     test_container_handler_params_all_handlers);
 
     /* Config and internal */
+    g_test_add_func("/container/failure-says-why",
+                    test_container_failure_says_why);
     g_test_add_func("/container/config-defaults",
                     test_container_config_defaults);
     g_test_add_func("/container/new-with-connection-uri",

@@ -2097,6 +2097,81 @@ handle_remove(PodContainerModule *self,
 /* PodEventHandler interface                                          */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Folds a failure's reason into the result the caller reads.
+ *
+ * Every handler here takes a GError and fills it in, and handle_event()
+ * used to end with g_clear_error() -- so a caller could tell that a
+ * create had failed but never why, which is the only part worth knowing.
+ * "container create failed: no reason given" was a real message a real
+ * user saw.
+ *
+ * The result dictionary is rebuilt rather than appended to because a
+ * GVariant is immutable; any keys the handler already set are kept.
+ */
+static void
+result_add_error(
+    GVariant     **result,
+    const gchar   *message
+){
+    GVariantBuilder rb;
+
+    if (result == NULL || message == NULL)
+    {
+        return;
+    }
+
+    g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+
+    if (*result != NULL)
+    {
+        GVariantIter  iter;
+        const gchar  *key;
+        GVariant     *value;
+
+        g_variant_iter_init(&iter, *result);
+
+        while (g_variant_iter_next(&iter, "{&sv}", &key, &value))
+        {
+            if (g_strcmp0(key, "error") != 0)
+            {
+                g_variant_builder_add(&rb, "{sv}", key, value);
+            }
+
+            g_variant_unref(value);
+        }
+
+        g_variant_unref(*result);
+    }
+
+    g_variant_builder_add(&rb, "{sv}", "error",
+                          g_variant_new_string(message));
+
+    *result = g_variant_builder_end(&rb);
+}
+
+/*
+ * The single exit for handle_event: report the reason, then release it.
+ */
+static gboolean
+handler_finish(
+    gboolean    ok,
+    GError    **error,
+    GVariant  **result
+){
+    if (!ok)
+    {
+        result_add_error(result,
+                         (error != NULL && *error != NULL)
+                         ? (*error)->message
+                         : "the container backend gave no reason");
+    }
+
+    g_clear_error(error);
+
+    return ok;
+}
+
 static gboolean
 pod_container_module_handle_event(PodEventHandler  *handler,
                                    const gchar      *event_name,
@@ -2116,9 +2191,8 @@ pod_container_module_handle_event(PodEventHandler  *handler,
     /* "list" and "pull" and "create" don't need a target */
     if (g_strcmp0(event_name, "list") == 0)
     {
-        ok = handle_list(self, result, &error);
-        g_clear_error(&error);
-        return ok;
+        return handler_finish(handle_list(self, result, &error),
+                              &error, result);
     }
 
     if (g_strcmp0(event_name, "pull") == 0)
@@ -2128,11 +2202,11 @@ pod_container_module_handle_event(PodEventHandler  *handler,
         {
             if (result != NULL)
                 *result = NULL;
+            result_add_error(result, "pull needs an image to pull");
             return FALSE;
         }
-        ok = handle_pull(self, image, result, &error);
-        g_clear_error(&error);
-        return ok;
+        return handler_finish(handle_pull(self, image, result, &error),
+                              &error, result);
     }
 
     if (g_strcmp0(event_name, "create") == 0)
@@ -2142,11 +2216,12 @@ pod_container_module_handle_event(PodEventHandler  *handler,
         {
             if (result != NULL)
                 *result = NULL;
+            result_add_error(result, "create needs an image to create from");
             return FALSE;
         }
-        ok = handle_create(self, image, params, result, &error);
-        g_clear_error(&error);
-        return ok;
+        return handler_finish(
+            handle_create(self, image, params, result, &error),
+            &error, result);
     }
 
     /* All other handlers require a target */
@@ -2199,10 +2274,11 @@ pod_container_module_handle_event(PodEventHandler  *handler,
         g_info("ContainerModule: unsupported handler '%s'", event_name);
         if (result != NULL)
             *result = NULL;
+        g_set_error(&error, POD_ERROR, POD_ERROR_DSL_UNKNOWN_EVENT,
+                    "the container module has no '%s' action", event_name);
     }
 
-    g_clear_error(&error);
-    return ok;
+    return handler_finish(ok, &error, result);
 }
 
 static const gchar *const *
