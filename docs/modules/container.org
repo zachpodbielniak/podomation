@@ -106,6 +106,43 @@ Restart a container.
 
 --------------
 
+*** =create=
+:PROPERTIES:
+:CUSTOM_ID: create
+:END:
+Create a container from an image, without starting it.
+
+*Parameters:* =(image, name, env, ports, mounts, command)= -- the first is
+required, the rest optional strings.
+
+| Parameter  | Type   | Description                                                             |
+|------------+--------+-------------------------------------------------------------------------|
+| =image=    | string | Image to create from; must already be present, this does not pull       |
+| =name=     | string | Container name; podman generates one when omitted                       |
+| =env=      | string | JSON object of environment variables                                    |
+| =ports=    | string | JSON port mappings                                                      |
+| =mounts=   | string | JSON array of ={source,destination,type,read_only,relabel,size}=        |
+| =command=  | string | JSON array of strings to run                                            |
+
+*Result:* =a{sv}=
+
+| Key            | Type   | Description                          |
+|----------------+--------+--------------------------------------|
+| =container_id= | string | The new container's ID               |
+| =created=      | string | ="true"= or ="false"=                |
+
+Without =command= the image's own entrypoint runs.  For a plain base
+image that means the container exits the moment it starts, which is fine
+for a batch job and useless for anything that means to exec into it
+later -- pass something long-lived such as
+=["sleep", "infinity"]=.
+
+A failure carries an =error= key describing it, and an HTTP error from
+the runtime (an image that is not pulled answers 404) is a failure, not
+a success with an empty id.
+
+--------------
+
 ** Configuration
 :PROPERTIES:
 :CUSTOM_ID: configuration

@@ -428,6 +428,47 @@ container_http_request(PodContainerModule *self,
         return NULL;
     }
 
+    /*
+     * The status code was read and thrown away, so every 4xx and 5xx from
+     * podman came back as a successful call with whatever body the error
+     * happened to carry.  A create against an image that is not pulled
+     * answered 404, and the caller was told the container had been made.
+     *
+     * podman's error bodies are {"cause":…,"message":…,"response":…}, so
+     * the message is lifted out where there is one.
+     */
+    if (status >= 400)
+    {
+        const gchar *detail = NULL;
+        JsonParser  *err_parser = json_parser_new();
+
+        if (resp_body != NULL &&
+            json_parser_load_from_data(err_parser, resp_body, -1, NULL))
+        {
+            JsonNode *root = json_parser_get_root(err_parser);
+
+            if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
+            {
+                JsonObject *obj = json_node_get_object(root);
+
+                if (json_object_has_member(obj, "message"))
+                    detail = json_object_get_string_member(obj, "message");
+                else if (json_object_has_member(obj, "cause"))
+                    detail = json_object_get_string_member(obj, "cause");
+            }
+        }
+
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                    "container: %s %s returned HTTP %d%s%s",
+                    method, path, status,
+                    detail != NULL ? ": " : "",
+                    detail != NULL ? detail : "");
+
+        g_object_unref(err_parser);
+        g_free(resp_body);
+        return NULL;
+    }
+
     if (resp_body == NULL || resp_body[0] == '\0')
     {
         /* Empty body — return empty dict */
@@ -990,6 +1031,19 @@ container_resolve_named_connection(PodContainerModule *self,
     {
         ok = container_start_ssh_tunnel(self, resolved_uri, error);
     }
+    else if (g_str_has_prefix(resolved_uri, "unix://"))
+    {
+        /*
+         * What `podman system connection list` prints for a local
+         * connection.  Rejecting it meant a rootless machine -- where
+         * that is the only connection there is -- could not use a named
+         * connection at all.
+         */
+        g_free(self->socket_path);
+        self->socket_path = g_strdup(resolved_uri + strlen("unix://"));
+        self->conn_type   = CONTAINER_CONN_UNIX;
+        ok = TRUE;
+    }
     else if (g_str_has_prefix(resolved_uri, "/"))
     {
         g_free(self->socket_path);
@@ -1030,6 +1084,21 @@ container_apply_connection_uri(PodContainerModule *self,
         /* Unix socket path */
         g_free(self->socket_path);
         self->socket_path = g_strdup(uri);
+        self->conn_type   = CONTAINER_CONN_UNIX;
+        return;
+    }
+
+    if (g_str_has_prefix(uri, "unix://"))
+    {
+        /*
+         * Documented in three places in this file and implemented in
+         * none of them: a unix:// URI fell through to the named-connection
+         * branch below, which then looked for a podman connection whose
+         * name was a socket path and reported "No such file or
+         * directory" about something else entirely.
+         */
+        g_free(self->socket_path);
+        self->socket_path = g_strdup(uri + strlen("unix://"));
         self->conn_type   = CONTAINER_CONN_UNIX;
         return;
     }
@@ -1821,6 +1890,7 @@ container_build_create_spec(const gchar  *image,
                             const gchar  *env_json,
                             const gchar  *ports_json,
                             const gchar  *mounts_json,
+                            const gchar  *command_json,
                             GError      **error)
 {
     g_autoptr(JsonBuilder) builder = json_builder_new();
@@ -1836,6 +1906,30 @@ container_build_create_spec(const gchar  *image,
     {
         json_builder_set_member_name(builder, "name");
         json_builder_add_string_value(builder, name);
+    }
+
+    /*
+     * The command the container runs.
+     *
+     * Without one the image's own entrypoint runs, and for a plain base
+     * image that means the container exits the moment it starts -- which
+     * is fine for a batch job and useless for anything that wants to exec
+     * into it later.
+     */
+    if (command_json != NULL && command_json[0] != '\0')
+    {
+        g_autoptr(JsonParser) parser = json_parser_new();
+
+        if (!json_parser_load_from_data(parser, command_json, -1, error))
+        {
+            g_prefix_error(error,
+                           "container create: command is not valid JSON: ");
+            return NULL;
+        }
+
+        json_builder_set_member_name(builder, "command");
+        json_builder_add_value(builder,
+                               json_node_copy(json_parser_get_root(parser)));
     }
 
     if (env_json != NULL && env_json[0] != '\0')
@@ -1927,10 +2021,12 @@ handle_create(PodContainerModule *self,
     const gchar *env    = handler_get_param_string(params, "env",     3);
     const gchar *ports  = handler_get_param_string(params, "ports",   4);
     const gchar *mounts = handler_get_param_string(params, "mounts",  5);
+    const gchar *command = handler_get_param_string(params, "command", 6);
     gboolean    ok;
     const gchar *id_str = NULL;
 
-    body = container_build_create_spec(image, name, env, ports, mounts, error);
+    body = container_build_create_spec(image, name, env, ports, mounts,
+                                       command, error);
     if (body == NULL)
     {
         if (result != NULL)
@@ -2326,6 +2422,9 @@ pod_container_module_get_handler_params(PodEventHandler *self,
         { "volumes", "string", "Named volume mounts (JSON)",   FALSE },
         { "mounts",  "string", "Mounts (JSON array of "
                                "{source,destination,type,read_only,relabel,size})",
+                                                                FALSE },
+        { "command", "string", "Command to run (JSON array of strings); "
+                               "the image entrypoint runs when omitted",
                                                                 FALSE }
     };
     static const PodHandlerParamInfo kill_params[] = {

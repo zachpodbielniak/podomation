@@ -987,7 +987,7 @@ test_container_handler_params_exec(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: handler params — create has 6 params                          */
+/* Test: handler params — create has 7 params                          */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -1001,17 +1001,19 @@ test_container_handler_params_create(void)
     params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m), "create", &n);
     g_assert_nonnull(params);
     /*
-     * Six since mounts landed.  The count is asserted rather than just
+     * Seven since mounts and command landed.  The count is asserted rather than just
      * the names because the metadata is what generates MCP tool schemas
      * downstream: a parameter that exists and is not described is a
      * parameter no caller can discover.
      */
-    g_assert_cmpuint(n, ==, 6);
+    g_assert_cmpuint(n, ==, 7);
     g_assert_cmpstr(params[0].name, ==, "image");
     g_assert_true(params[0].required);
     g_assert_false(params[1].required); /* name is optional */
     g_assert_cmpstr(params[5].name, ==, "mounts");
     g_assert_false(params[5].required);
+    g_assert_cmpstr(params[6].name, ==, "command");
+    g_assert_false(params[6].required);
     g_object_unref(m);
 }
 
@@ -1234,6 +1236,19 @@ test_container_new_with_connection_uri(void)
     m = pod_container_module_new_with_connection("/run/podman/podman.sock");
     g_assert_cmpstr(m->connection_uri, ==, "/run/podman/podman.sock");
     g_assert_cmpstr(m->socket_path, ==, "/run/podman/podman.sock");
+    g_object_unref(m);
+
+    /*
+     * unix:// was documented as a supported scheme in three places here
+     * and implemented in none of them: it fell through to the
+     * named-connection branch, which looked for a podman connection
+     * whose name was a socket path.  On a rootless machine that is the
+     * only form the socket comes in.
+     */
+    m = pod_container_module_new_with_connection(
+        "unix:///run/user/1000/podman/podman.sock");
+    g_assert_cmpstr(m->socket_path, ==, "/run/user/1000/podman/podman.sock");
+    g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_UNIX);
     g_object_unref(m);
 }
 
