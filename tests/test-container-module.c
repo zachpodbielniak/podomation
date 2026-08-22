@@ -1209,6 +1209,72 @@ test_container_failure_says_why(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: exec output demultiplexing                                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * exec used to report an exit code and nothing else: the output stream
+ * was handed to a JSON parser, which produced an empty dictionary and
+ * dropped every byte.  A container you can run commands in but never see
+ * the output of is not much of a container.
+ */
+static void
+frame(GByteArray *buf, guchar kind, const gchar *payload)
+{
+    gsize  len = strlen(payload);
+    guchar header[8];
+
+    header[0] = kind;
+    header[1] = 0;
+    header[2] = 0;
+    header[3] = 0;
+    header[4] = (guchar)((len >> 24) & 0xff);
+    header[5] = (guchar)((len >> 16) & 0xff);
+    header[6] = (guchar)((len >> 8) & 0xff);
+    header[7] = (guchar)(len & 0xff);
+
+    g_byte_array_append(buf, header, 8);
+    g_byte_array_append(buf, (const guchar *)payload, (guint)len);
+}
+
+static void
+test_container_demux_stream(void)
+{
+    GByteArray *buf = g_byte_array_new();
+    GString    *out = g_string_new(NULL);
+    GString    *err = g_string_new(NULL);
+
+    frame(buf, 1, "hello ");
+    frame(buf, 2, "a warning");
+    frame(buf, 1, "world");
+
+    pod_container_module_demux_stream((const gchar *)buf->data, buf->len,
+                                       out, err);
+
+    g_assert_cmpstr(out->str, ==, "hello world");
+    g_assert_cmpstr(err->str, ==, "a warning");
+
+    /* An unframed stream -- a TTY exec -- is kept rather than discarded. */
+    g_string_truncate(out, 0);
+    g_string_truncate(err, 0);
+    pod_container_module_demux_stream("plain output", 12, out, err);
+    g_assert_cmpstr(out->str, ==, "plain output");
+    g_assert_cmpstr(err->str, ==, "");
+
+    /* A truncated frame does not read past the end. */
+    g_string_truncate(out, 0);
+    g_string_truncate(err, 0);
+    g_byte_array_set_size(buf, buf->len - 3);
+    pod_container_module_demux_stream((const gchar *)buf->data, buf->len,
+                                       out, err);
+    g_assert_cmpstr(out->str, ==, "hello ");
+
+    g_byte_array_unref(buf);
+    g_string_free(out, TRUE);
+    g_string_free(err, TRUE);
+}
+
+/* ------------------------------------------------------------------ */
 /* Test: config defaults                                               */
 /* ------------------------------------------------------------------ */
 
@@ -1486,6 +1552,7 @@ main(int   argc,
     /* Config and internal */
     g_test_add_func("/container/failure-says-why",
                     test_container_failure_says_why);
+    g_test_add_func("/container/demux-stream", test_container_demux_stream);
     g_test_add_func("/container/config-defaults",
                     test_container_config_defaults);
     g_test_add_func("/container/new-with-connection-uri",

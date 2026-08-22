@@ -235,9 +235,10 @@ container_open_stream(PodContainerModule *self,
  * *body_out is set to a newly-allocated string with the response body.
  */
 static gint
-container_read_http_response(GDataInputStream  *din,
-                              gchar            **body_out,
-                              GError           **error)
+container_read_http_response_full(GDataInputStream  *din,
+                                   gchar            **body_out,
+                                   gsize             *length_out,
+                                   GError           **error)
 {
     gchar  *line    = NULL;
     gsize   len     = 0;
@@ -356,6 +357,9 @@ container_read_http_response(GDataInputStream  *din,
         }
     }
 
+    if (length_out != NULL)
+        *length_out = body->len;
+
     if (body_out != NULL)
         *body_out = g_string_free(body, FALSE);
     else
@@ -371,6 +375,84 @@ container_read_http_response(GDataInputStream  *din,
  * body: (nullable) JSON body for POST requests
  * Returns (transfer full) GVariant or NULL on error.
  */
+/*
+ * One request, one raw body.
+ *
+ * Split out of container_http_request() because an exec's output is not
+ * JSON: podman hijacks the connection and streams Docker frames down it,
+ * and feeding those to a JSON parser threw the output away -- which is
+ * why exec reported an exit code and never any output at all.
+ *
+ * Returns the HTTP status, or -1 on a transport failure.
+ */
+static gint
+container_http_exchange(PodContainerModule *self,
+                         const gchar        *method,
+                         const gchar        *path,
+                         const gchar        *body,
+                         gchar             **body_out,
+                         gsize              *length_out,
+                         GError            **error)
+{
+    GIOStream        *stream;
+    GOutputStream    *out;
+    GInputStream     *in;
+    GDataInputStream *din;
+    gchar            *req_str;
+    const gchar      *host;
+    gsize             written;
+    gint              status;
+
+    if (body_out != NULL)
+    {
+        *body_out = NULL;
+    }
+
+    if (length_out != NULL)
+    {
+        *length_out = 0;
+    }
+
+    stream = container_open_stream(self, error);
+    if (stream == NULL)
+    {
+        return -1;
+    }
+
+    out = g_io_stream_get_output_stream(stream);
+    in  = g_io_stream_get_input_stream(stream);
+
+    host = (self->conn_type == CONTAINER_CONN_TCP && self->tcp_host != NULL)
+           ? self->tcp_host
+           : "localhost";
+
+    req_str = container_build_request(method, path, host, body);
+
+    if (!g_output_stream_write_all(out, req_str, strlen(req_str),
+                                   &written, NULL, error))
+    {
+        g_free(req_str);
+        g_io_stream_close(stream, NULL, NULL);
+        g_object_unref(stream);
+        return -1;
+    }
+    g_free(req_str);
+
+    din = g_data_input_stream_new(in);
+    g_data_input_stream_set_newline_type(din, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+    g_filter_input_stream_set_close_base_stream(G_FILTER_INPUT_STREAM(din),
+                                                FALSE);
+
+    status = container_read_http_response_full(din, body_out, length_out,
+                                                error);
+
+    g_object_unref(din);
+    g_io_stream_close(stream, NULL, NULL);
+    g_object_unref(stream);
+
+    return status;
+}
+
 static GVariant *
 container_http_request(PodContainerModule *self,
                         const gchar        *method,
@@ -417,7 +499,7 @@ container_http_request(PodContainerModule *self,
     g_data_input_stream_set_newline_type(din, G_DATA_STREAM_NEWLINE_TYPE_ANY);
     g_filter_input_stream_set_close_base_stream(G_FILTER_INPUT_STREAM(din), FALSE);
 
-    status = container_read_http_response(din, &resp_body, error);
+    status = container_read_http_response_full(din, &resp_body, NULL, error);
     g_object_unref(din);
     g_io_stream_close(stream, NULL, NULL);
     g_object_unref(stream);
@@ -1736,6 +1818,107 @@ handle_stats(PodContainerModule *self,
     return ok;
 }
 
+/*
+ * Splits a Docker multiplexed stream into stdout and stderr.
+ *
+ * An exec created without a TTY -- which is every exec here -- has its
+ * output framed: one byte of stream id, three of padding, four of
+ * big-endian length, then the payload.  Handing those bytes to a JSON
+ * parser, as this used to, produced nothing at all.
+ *
+ * A stream that does not look framed is treated as raw and appended to
+ * stdout, because an exec against a TTY container is not framed and
+ * losing the output again would be the worse failure.
+ */
+void
+pod_container_module_demux_stream(const gchar *data,
+                                   gsize        length,
+                                   GString     *out,
+                                   GString     *err)
+{
+    gsize offset = 0;
+
+    while (offset + 8 <= length)
+    {
+        guchar  kind = (guchar)data[offset];
+        gsize   size;
+
+        if (kind > 2)
+        {
+            break;
+        }
+
+        size = ((gsize)(guchar)data[offset + 4] << 24) |
+               ((gsize)(guchar)data[offset + 5] << 16) |
+               ((gsize)(guchar)data[offset + 6] << 8)  |
+               ((gsize)(guchar)data[offset + 7]);
+
+        if (offset + 8 + size > length)
+        {
+            break;
+        }
+
+        g_string_append_len(kind == 2 ? err : out, data + offset + 8,
+                            (gssize)size);
+        offset += 8 + size;
+    }
+
+    /* Not framed, or a trailing partial frame: keep whatever is left. */
+    if (offset == 0 && length > 0)
+    {
+        g_string_append_len(out, data, (gssize)length);
+    }
+}
+
+/*
+ * Asks podman what an exec actually exited with.
+ *
+ * The exit code used to be "0" whenever the HTTP call succeeded, which
+ * made every failing command look successful -- the one thing a caller
+ * runs a command to find out.
+ */
+static gint
+container_exec_exit_code(PodContainerModule *self,
+                          const gchar        *exec_id)
+{
+    gchar        path[512];
+    g_autofree gchar *body = NULL;
+    JsonParser  *parser;
+    gint         code = -1;
+    gint         status;
+
+    g_snprintf(path, sizeof(path), "/v4.0.0/libpod/exec/%s/json", exec_id);
+
+    status = container_http_exchange(self, "GET", path, NULL, &body, NULL,
+                                     NULL);
+
+    if (status < 200 || status >= 300 || body == NULL)
+    {
+        return -1;
+    }
+
+    parser = json_parser_new();
+
+    if (json_parser_load_from_data(parser, body, -1, NULL))
+    {
+        JsonNode *root = json_parser_get_root(parser);
+
+        if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
+        {
+            JsonObject *obj = json_node_get_object(root);
+
+            if (json_object_has_member(obj, "ExitCode"))
+            {
+                code = (gint)json_object_get_int_member(obj, "ExitCode");
+            }
+        }
+    }
+
+    g_object_unref(parser);
+
+    return code;
+}
+
 static gboolean
 handle_exec(PodContainerModule *self,
              const gchar        *target,
@@ -1743,60 +1926,139 @@ handle_exec(PodContainerModule *self,
              GVariant          **result,
              GError            **error)
 {
-    GVariant  *resp;
-    gchar      create_path[512];
-    gchar      start_path[512];
-    gchar     *body;
-    gboolean   ok = FALSE;
-    const gchar *exec_id = NULL;
+    GVariant   *resp;
+    gchar       create_path[512];
+    gchar       start_path[512];
+    g_autofree gchar *body = NULL;
+    g_autofree gchar *stream_body = NULL;
+    g_autoptr(JsonBuilder) builder = json_builder_new();
+    g_autoptr(JsonGenerator) generator = json_generator_new();
+    g_autoptr(JsonNode) root = NULL;
+    GString    *out;
+    GString    *err;
+    gsize       stream_length = 0;
+    g_autofree gchar *exec_id = NULL;
+    const gchar *exec_id_ref = NULL;
+    gint        status;
+    gint        code;
 
-    /* Step 1: create exec instance */
+    /* Step 1: create the exec instance. */
     g_snprintf(create_path, sizeof(create_path),
                "/v4.0.0/libpod/containers/%s/exec", target);
 
-    body = g_strdup_printf(
-        "{\"Cmd\":[\"/bin/sh\",\"-c\",\"%s\"],"
-        "\"AttachStdout\":true,\"AttachStderr\":true}",
-        command != NULL ? command : "");
+    /*
+     * Built with json-glib rather than printf.  The command was
+     * interpolated straight into a JSON string literal, so a quote or a
+     * backslash anywhere in it produced a malformed request that podman
+     * rejected with a parse error naming a line nobody wrote.
+     */
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "Cmd");
+    json_builder_begin_array(builder);
+    json_builder_add_string_value(builder, "/bin/sh");
+    json_builder_add_string_value(builder, "-c");
+    json_builder_add_string_value(builder, command != NULL ? command : "");
+    json_builder_end_array(builder);
+    json_builder_set_member_name(builder, "AttachStdout");
+    json_builder_add_boolean_value(builder, TRUE);
+    json_builder_set_member_name(builder, "AttachStderr");
+    json_builder_add_boolean_value(builder, TRUE);
+    json_builder_end_object(builder);
+
+    root = json_builder_get_root(builder);
+    json_generator_set_root(generator, root);
+    body = json_generator_to_data(generator, NULL);
 
     resp = container_http_post(self, create_path, body, error);
-    g_free(body);
 
     if (resp != NULL && g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
-        g_variant_lookup(resp, "Id", "&s", &exec_id);
+    {
+        /*
+         * Copied, not borrowed.  "&s" points into the variant, and the
+         * variant is released before the exit code is fetched -- reading
+         * it there produced a garbage path and a 400 from podman, which
+         * looked like the API had changed.
+         */
+        g_variant_lookup(resp, "Id", "&s", &exec_id_ref);
+        exec_id = g_strdup(exec_id_ref);
+    }
 
     if (exec_id == NULL || exec_id[0] == '\0')
     {
         if (resp != NULL)
+        {
             g_variant_unref(resp);
+        }
+
         if (result != NULL)
+        {
             *result = build_simple_result("exit_code", FALSE, target);
+        }
+
         return FALSE;
     }
 
     g_snprintf(start_path, sizeof(start_path),
                "/v4.0.0/libpod/exec/%s/start", exec_id);
 
-    if (resp != NULL)
-        g_variant_unref(resp);
+    /*
+     * Read raw.  podman hijacks the connection for a non-detached exec
+     * and streams the output down it; the JSON path would parse it into
+     * an empty dictionary and drop every byte.
+     */
+    status = container_http_exchange(self, "POST", start_path,
+                                     "{\"Detach\":false}",
+                                     &stream_body, &stream_length, error);
 
-    resp = container_http_post(self, start_path, "{\"Detach\":false}", error);
-    ok   = (resp != NULL);
+    g_variant_unref(resp);
+
+    if (status < 0)
+    {
+        if (result != NULL)
+        {
+            *result = build_simple_result("exit_code", FALSE, target);
+        }
+
+        return FALSE;
+    }
+
+    out = g_string_new(NULL);
+    err = g_string_new(NULL);
+
+    if (stream_body != NULL)
+    {
+        pod_container_module_demux_stream(stream_body, stream_length,
+                                          out, err);
+    }
+
+    code = container_exec_exit_code(self, exec_id);
 
     if (result != NULL)
     {
         GVariantBuilder rb;
+        g_autofree gchar *code_str = g_strdup_printf("%d", code);
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "container_id",
+                              g_variant_new_string(target));
         g_variant_builder_add(&rb, "{sv}", "exit_code",
-                              g_variant_new_string(ok ? "0" : "1"));
+                              g_variant_new_string(code_str));
+        g_variant_builder_add(&rb, "{sv}", "stdout",
+                              g_variant_new_string(out->str));
+        g_variant_builder_add(&rb, "{sv}", "stderr",
+                              g_variant_new_string(err->str));
         *result = g_variant_builder_end(&rb);
     }
 
-    if (resp != NULL)
-        g_variant_unref(resp);
+    g_string_free(out, TRUE);
+    g_string_free(err, TRUE);
 
-    return ok;
+    /*
+     * The call succeeded; whether the command did is the exit code's job
+     * to say.  Reporting a non-zero exit as a handler failure would make
+     * `grep` finding nothing indistinguishable from podman being down.
+     */
+    return status >= 200 && status < 300;
 }
 
 /*

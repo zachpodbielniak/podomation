@@ -57,4 +57,28 @@ PodContainerModule *pod_container_module_new_with_connection(const gchar *connec
  */
 G_MODULE_EXPORT GType pod_module_register(void);
 
+/**
+ * pod_container_module_demux_stream:
+ * @data: the raw bytes read from an exec start
+ * @length: how many
+ * @out: (inout): stdout is appended here
+ * @err: (inout): stderr is appended here
+ *
+ * Splits a Docker multiplexed stream into its two channels.
+ *
+ * An exec created without a TTY has its output framed: one byte of
+ * stream id, three of padding, four of big-endian length, then the
+ * payload. A stream that does not look framed is appended to @out
+ * whole, because an exec against a TTY container is not framed and
+ * dropping the output would be the worse failure.
+ *
+ * Exported so the framing can be tested without a container runtime; it
+ * is not part of the module's handler surface.
+ */
+void
+pod_container_module_demux_stream(const gchar *data,
+                                   gsize        length,
+                                   GString     *out,
+                                   GString     *err);
+
 G_END_DECLS
