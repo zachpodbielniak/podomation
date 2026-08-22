@@ -2429,6 +2429,7 @@ handle_pull(PodContainerModule *self,
 static gboolean
 handle_remove(PodContainerModule *self,
                const gchar        *target,
+               gboolean            force,
                GVariant          **result,
                GError            **error)
 {
@@ -2436,8 +2437,15 @@ handle_remove(PodContainerModule *self,
     gchar     path[512];
     gboolean  ok;
 
+    /*
+     * force is passed on rather than dropped.  podman refuses to remove
+     * a running container without it, so remove was usable only on one
+     * that had already been stopped -- and a caller that wanted the
+     * container gone had no way to say so.
+     */
     g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s", target);
+               "/v4.0.0/libpod/containers/%s%s", target,
+               force ? "?force=true" : "");
 
     resp = container_http_delete(self, path, error);
     ok   = (resp != NULL);
@@ -2626,7 +2634,15 @@ pod_container_module_handle_event(PodEventHandler  *handler,
     else if (g_strcmp0(event_name, "unpause") == 0)
         ok = handle_unpause(self, target, result, &error);
     else if (g_strcmp0(event_name, "remove") == 0)
-        ok = handle_remove(self, target, result, &error);
+    {
+        const gchar *force = handler_get_param_string(params, "force", 1);
+
+        ok = handle_remove(self, target,
+                            force != NULL &&
+                            (g_ascii_strcasecmp(force, "true") == 0 ||
+                             g_strcmp0(force, "1") == 0),
+                            result, &error);
+    }
     else
     {
         g_info("ContainerModule: unsupported handler '%s'", event_name);
@@ -2703,7 +2719,9 @@ pod_container_module_get_handler_params(PodEventHandler *self,
         { "image", "string", "Image reference to pull", TRUE }
     };
     static const PodHandlerParamInfo remove_params[] = {
-        { "target", "string", "Container name or ID to remove", TRUE }
+        { "target", "string", "Container name or ID to remove", TRUE },
+        { "force",  "string", "\"true\" to remove a running container; "
+                              "podman refuses without it", FALSE }
     };
 
     (void)self;
