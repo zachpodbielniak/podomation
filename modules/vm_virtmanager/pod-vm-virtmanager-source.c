@@ -242,6 +242,56 @@ handle_watch_cb(GIOChannel   *source,
     return G_SOURCE_CONTINUE;
 }
 
+/*
+ * libvirt's free callback, run later rather than now.
+ *
+ * virEventRemoveHandleFunc and virEventRemoveTimeoutFunc are called by
+ * libvirt while it holds the lock for the thing being removed, and its
+ * contract is that the "ff" callback is invoked *afterwards*, from the
+ * event loop -- libvirt's own implementations schedule it. Calling it
+ * inline deadlocks: virNetSocketEventFree takes the very lock the caller
+ * is holding.
+ *
+ * It was reached two ways, both routine: the remote closing the
+ * connection (virNetClientIncomingEvent) and the application closing it
+ * (virConnectDispose). Either hung the whole process, including its
+ * main loop, so an application that merely dropped a connection stopped
+ * answering anything at all.
+ */
+typedef struct
+{
+    virFreeCallback ff;
+    void           *opaque;
+} VirtGlibPendingFree;
+
+static gboolean
+pending_free_dispatch(gpointer data)
+{
+    VirtGlibPendingFree *pending;
+
+    pending = data;
+    if (pending->ff != NULL)
+        pending->ff(pending->opaque);
+    g_free(pending);
+
+    return G_SOURCE_REMOVE;
+}
+
+static void
+defer_free_callback(virFreeCallback ff, void *opaque)
+{
+    VirtGlibPendingFree *pending;
+
+    if (ff == NULL)
+        return;
+
+    pending         = g_new0(VirtGlibPendingFree, 1);
+    pending->ff     = ff;
+    pending->opaque = opaque;
+
+    g_idle_add(pending_free_dispatch, pending);
+}
+
 static void
 handle_free(gpointer data)
 {
@@ -255,8 +305,7 @@ handle_free(gpointer data)
         g_io_channel_unref(h->channel);
         h->channel = NULL;
     }
-    if (h->free_func != NULL)
-        h->free_func(h->opaque);
+    defer_free_callback(h->free_func, h->opaque);
     g_free(h);
 }
 
@@ -382,8 +431,7 @@ timeout_free(gpointer data)
     t = data;
     if (t->source_id != 0)
         g_source_remove(t->source_id);
-    if (t->free_func != NULL)
-        t->free_func(t->opaque);
+    defer_free_callback(t->free_func, t->opaque);
     g_free(t);
 }
 
