@@ -28,7 +28,7 @@ static const gchar *handler_events[] = {
     "set_vcpus", "set_memory",
     "attach_device", "detach_device",
     "attach_filesystem", "detach_filesystem",
-    "list_domains", "define_xml",
+    "list_domains", "define_xml", "undefine",
     NULL
 };
 
@@ -158,6 +158,12 @@ static const PodHandlerParamInfo list_domains_params[] = {
 
 static const PodHandlerParamInfo define_xml_params[] = {
     { "xml", "string", "Domain XML to define", TRUE }
+};
+
+static const PodHandlerParamInfo undefine_params[] = {
+    { "domain",   "string",  "Domain name or UUID to undefine", TRUE },
+    { "storage",  "boolean", "Also delete managed save state and snapshot "
+                             "metadata (default: TRUE)", FALSE }
 };
 
 /* --- Return field info arrays --- */
@@ -1598,6 +1604,84 @@ handle_define_xml(PodVmVirtmanagerModule *self,
     return TRUE;
 }
 
+/*
+ * Removes a domain's definition.
+ *
+ * The counterpart to define_xml, and its absence is why a caller that
+ * created a domain had no way to un-create one: the definition outlives
+ * the process that made it, so "clean up after yourself" was not
+ * expressible through this module at all.
+ *
+ * A running domain is refused rather than destroyed.  Undefining one is
+ * legal in libvirt -- it becomes transient and disappears at shutdown --
+ * which is a surprising thing to happen behind the back of a caller who
+ * asked to remove a definition, not to end a session. Destroy it first
+ * and the intent is explicit.
+ */
+static gboolean
+handle_undefine(PodVmVirtmanagerModule *self,
+                GVariant               *params,
+                GVariant              **result)
+{
+    const gchar  *domain_id;
+    virDomainPtr  dom;
+    gboolean      storage;
+    guint         flags = 0;
+    int           rc;
+
+    domain_id = get_string_param(params, "domain");
+    if (domain_id == NULL)
+    {
+        build_error_result(result, "missing required parameter: domain");
+        return FALSE;
+    }
+
+    dom = lookup_domain(self->conn, domain_id);
+    if (dom == NULL)
+    {
+        build_error_result(result, last_vir_error());
+        return FALSE;
+    }
+
+    if (virDomainIsActive(dom) == 1)
+    {
+        build_error_result(result,
+                           "domain is running; destroy or shutdown it "
+                           "before undefining, so that ending the session "
+                           "is something the caller asked for");
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    /*
+     * Managed save state and snapshot metadata block an undefine and are
+     * removed with it by default.  libvirt refuses outright when they are
+     * present and the flags are absent, which reads as "the domain is
+     * busy" rather than "there is a saved image beside it".
+     */
+    storage = get_bool_param(params, "storage", TRUE);
+
+    if (storage)
+        flags = VIR_DOMAIN_UNDEFINE_MANAGED_SAVE |
+                VIR_DOMAIN_UNDEFINE_SNAPSHOTS_METADATA |
+                VIR_DOMAIN_UNDEFINE_CHECKPOINTS_METADATA |
+                VIR_DOMAIN_UNDEFINE_NVRAM;
+
+    rc = (flags != 0) ? virDomainUndefineFlags(dom, flags)
+                      : virDomainUndefine(dom);
+
+    if (rc < 0)
+    {
+        build_error_result(result, last_vir_error());
+        virDomainFree(dom);
+        return FALSE;
+    }
+
+    build_success_result(result);
+    virDomainFree(dom);
+    return TRUE;
+}
+
 /* ================================================================
  * PodEventHandler interface implementation
  * ================================================================ */
@@ -1732,6 +1816,8 @@ pod_vm_virtmanager_module_handle_event(PodEventHandler  *handler,
         return handle_list_domains(self, params, result);
     if (g_strcmp0(event_name, "define_xml") == 0)
         return handle_define_xml(self, params, result);
+    if (g_strcmp0(event_name, "undefine") == 0)
+        return handle_undefine(self, params, result);
 
     /* Should be unreachable — all known handlers are dispatched above and
      * unknown names are rejected before the connection check. */
@@ -1873,6 +1959,11 @@ pod_vm_virtmanager_module_get_handler_params(PodEventHandler *self,
     {
         *n_params = G_N_ELEMENTS(define_xml_params);
         return define_xml_params;
+    }
+    if (g_strcmp0(handler_name, "undefine") == 0)
+    {
+        *n_params = G_N_ELEMENTS(undefine_params);
+        return undefine_params;
     }
 
     *n_params = 0;

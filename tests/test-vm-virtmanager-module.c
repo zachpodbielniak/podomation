@@ -190,6 +190,7 @@ test_module_help_sections(void)
     g_assert_nonnull(strstr(help, "create_snapshot"));
     g_assert_nonnull(strstr(help, "list_domains"));
     g_assert_nonnull(strstr(help, "define_xml"));
+    g_assert_nonnull(strstr(help, "undefine"));
 
     g_object_unref(m);
 }
@@ -608,6 +609,13 @@ test_handler_supported_handlers(void)
     g_assert_true(strv_contains(handlers, "detach_device"));
     g_assert_true(strv_contains(handlers, "list_domains"));
     g_assert_true(strv_contains(handlers, "define_xml"));
+
+    /*
+     * The counterpart to define_xml, and it was missing for a long time.
+     * A caller could create a domain and had no way to un-create one, so
+     * anything that defined domains leaked a definition per call.
+     */
+    g_assert_true(strv_contains(handlers, "undefine"));
     g_assert_true(strv_contains(handlers, "attach_filesystem"));
     g_assert_true(strv_contains(handlers, "detach_filesystem"));
 
@@ -929,6 +937,36 @@ test_handler_params_define_xml(void)
     g_assert_cmpuint(n_params, ==, 1);
     g_assert_cmpstr(params[0].name, ==, "xml");
     g_assert_true(params[0].required);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 41b. Handler params: undefine (domain required, storage optional)   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_handler_params_undefine(void)
+{
+    PodVmVirtmanagerModule *m;
+    const PodHandlerParamInfo *params;
+    guint n_params;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    params = pod_event_handler_get_handler_params(
+                 POD_EVENT_HANDLER(m), "undefine", &n_params);
+    g_assert_nonnull(params);
+    g_assert_cmpuint(n_params, ==, 2);
+    g_assert_cmpstr(params[0].name, ==, "domain");
+    g_assert_true(params[0].required);
+
+    /*
+     * Optional, and defaulting to TRUE.  Managed save state and snapshot
+     * metadata block an undefine, and libvirt refuses outright rather
+     * than saying what is in the way -- so a caller that never heard of
+     * either would read it as "the domain is busy".
+     */
+    g_assert_cmpstr(params[1].name, ==, "storage");
+    g_assert_false(params[1].required);
     g_object_unref(m);
 }
 
@@ -1513,6 +1551,8 @@ main(int   argc,
                     test_handler_params_list_domains);
     g_test_add_func("/vm_virtmanager/handler/params-define-xml",
                     test_handler_params_define_xml);
+    g_test_add_func("/vm_virtmanager/handler/params-undefine",
+                    test_handler_params_undefine);
     g_test_add_func("/vm_virtmanager/handler/params-get-xml",
                     test_handler_params_get_xml);
     g_test_add_func("/vm_virtmanager/handler/params-unknown",
