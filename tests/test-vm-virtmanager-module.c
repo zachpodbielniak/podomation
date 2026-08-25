@@ -580,12 +580,14 @@ test_handler_supported_handlers(void)
     handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
     g_assert_nonnull(handlers);
     /*
-     * 24 since attach_filesystem/detach_filesystem landed.  The count is
-     * asserted as well as the names because these feed the MCP tool
-     * schemas downstream: an action nobody counted is an action nobody
-     * can discover.
+     * 25 since `undefine` landed -- which is the whole reason the count
+     * is asserted as well as the names: the commit that added it added
+     * its strv_contains() line below and left this number alone, so the
+     * suite failed on a handler that was working perfectly.  These feed
+     * the MCP tool schemas downstream, and an action nobody counted is
+     * an action nobody can discover.
      */
-    g_assert_cmpuint(strv_count(handlers), ==, 24);
+    g_assert_cmpuint(strv_count(handlers), ==, 25);
 
     g_assert_true(strv_contains(handlers, "start"));
     g_assert_true(strv_contains(handlers, "shutdown"));

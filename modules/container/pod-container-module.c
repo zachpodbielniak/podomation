@@ -3211,19 +3211,25 @@ pod_container_module_dispose(GObject *object)
 {
     PodContainerModule *self = POD_CONTAINER_MODULE(object);
 
-    /* Stop event streaming */
-    if (self->streaming)
+    /*
+     * Stop event streaming.
+     *
+     * Keyed on the thread, not on `streaming`.  The stream thread clears
+     * that flag itself when it gives up reconnecting, so a module whose
+     * thread had already stopped skipped the join entirely and leaked
+     * the GThread -- the same mistake as the hang this whole path was
+     * fixed for, one flag along: acting on a remembered state instead of
+     * on the thing itself.
+     */
+    self->streaming = FALSE;
+
+    if (self->stream_cancel != NULL)
+        g_cancellable_cancel(self->stream_cancel);
+
+    if (self->stream_thread != NULL)
     {
-        self->streaming = FALSE;
-
-        if (self->stream_cancel != NULL)
-            g_cancellable_cancel(self->stream_cancel);
-
-        if (self->stream_thread != NULL)
-        {
-            g_thread_join(self->stream_thread);
-            self->stream_thread = NULL;
-        }
+        g_thread_join(self->stream_thread);
+        self->stream_thread = NULL;
     }
 
     g_clear_object(&self->stream_cancel);
