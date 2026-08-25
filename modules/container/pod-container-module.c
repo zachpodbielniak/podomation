@@ -66,6 +66,17 @@ struct _PodContainerModule
     GMainContext   *stream_context;
     GMainLoop      *stream_loop;
     gboolean        streaming;
+
+    /*
+     * What wakes the streaming thread.
+     *
+     * `streaming` alone cannot: the thread spends almost all of its life
+     * parked inside g_data_input_stream_read_line() on the podman event
+     * socket, and the flag is only looked at between reads. On an idle
+     * host no event ever arrives to return that read, so clearing the
+     * flag and joining waited on a thread nothing could wake.
+     */
+    GCancellable   *stream_cancel;
     guint           reconnect_count;
 
     /* State */
@@ -182,6 +193,7 @@ container_build_request(const gchar *method,
  */
 static GIOStream *
 container_open_stream(PodContainerModule *self,
+                      GCancellable       *cancellable,
                       GError            **error)
 {
     GSocketClient *client;
@@ -194,7 +206,7 @@ container_open_stream(PodContainerModule *self,
         conn = g_socket_client_connect_to_host(client,
                                                self->tcp_host,
                                                self->tcp_port,
-                                               NULL, error);
+                                               cancellable, error);
     }
     else
     {
@@ -216,7 +228,7 @@ container_open_stream(PodContainerModule *self,
 
         addr = g_unix_socket_address_new(sock_path);
         conn = g_socket_client_connect(client, G_SOCKET_CONNECTABLE(addr),
-                                       NULL, error);
+                                       cancellable, error);
         g_object_unref(addr);
     }
 
@@ -413,7 +425,7 @@ container_http_exchange(PodContainerModule *self,
         *length_out = 0;
     }
 
-    stream = container_open_stream(self, error);
+    stream = container_open_stream(self, NULL, error);
     if (stream == NULL)
     {
         return -1;
@@ -472,7 +484,7 @@ container_http_request(PodContainerModule *self,
     GVariant         *result    = NULL;
     JsonParser       *parser;
 
-    stream = container_open_stream(self, error);
+    stream = container_open_stream(self, NULL, error);
     if (stream == NULL)
         return NULL;
 
@@ -627,7 +639,7 @@ container_http_stream(PodContainerModule *self,
     gchar         *line;
     gsize          len;
 
-    stream = container_open_stream(self, error);
+    stream = container_open_stream(self, self->stream_cancel, error);
     if (stream == NULL)
         return NULL;
 
@@ -656,7 +668,8 @@ container_http_stream(PodContainerModule *self,
 
     for (;;)
     {
-        line = g_data_input_stream_read_line(din, &len, NULL, error);
+        line = g_data_input_stream_read_line(din, &len,
+                                             self->stream_cancel, error);
         if (line == NULL)
         {
             g_object_unref(din);
@@ -1287,7 +1300,8 @@ container_stream_thread_func(gpointer user_data)
             if (!self->streaming)
                 break;
 
-            line = g_data_input_stream_read_line(din, &len, NULL, &error);
+            line = g_data_input_stream_read_line(din, &len,
+                                                 self->stream_cancel, &error);
             if (line == NULL)
                 break;
 
@@ -1344,6 +1358,14 @@ pod_container_module_start(PodEventSource  *source,
     self->streaming      = TRUE;
     self->reconnect_count = 0;
 
+    /*
+     * Fresh each time. A GCancellable stays cancelled once it has been,
+     * so reusing the one that stopped the last run would abort the first
+     * read of this one.
+     */
+    g_clear_object(&self->stream_cancel);
+    self->stream_cancel = g_cancellable_new();
+
     self->stream_thread = g_thread_new("container-events",
                                         container_stream_thread_func,
                                         self);
@@ -1360,11 +1382,21 @@ pod_container_module_stop(PodEventSource *source)
 
     self->streaming = FALSE;
 
+    /*
+     * Cancel first, then join. The other order is the bug: the thread is
+     * parked in a read nothing else can interrupt, so joining before
+     * cancelling waits for a wake-up that has not been asked for yet.
+     */
+    if (self->stream_cancel != NULL)
+        g_cancellable_cancel(self->stream_cancel);
+
     if (self->stream_thread != NULL)
     {
         g_thread_join(self->stream_thread);
         self->stream_thread = NULL;
     }
+
+    g_clear_object(&self->stream_cancel);
 }
 
 static PodEventKind
@@ -3183,12 +3215,18 @@ pod_container_module_dispose(GObject *object)
     if (self->streaming)
     {
         self->streaming = FALSE;
+
+        if (self->stream_cancel != NULL)
+            g_cancellable_cancel(self->stream_cancel);
+
         if (self->stream_thread != NULL)
         {
             g_thread_join(self->stream_thread);
             self->stream_thread = NULL;
         }
     }
+
+    g_clear_object(&self->stream_cancel);
 
     /* Terminate SSH tunnel if running */
     if (self->ssh_proc != NULL)
@@ -3303,6 +3341,7 @@ pod_container_module_init(PodContainerModule *self)
     self->stream_context     = NULL;
     self->stream_loop        = NULL;
     self->streaming          = FALSE;
+    self->stream_cancel      = NULL;
     self->reconnect_count    = 0;
     self->connected          = FALSE;
 }

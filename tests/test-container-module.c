@@ -1427,6 +1427,121 @@ test_container_module_register(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Test: stopping while the podman event socket is silent              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Accepts one connection, sends the response headers, then says nothing
+ * and holds the connection open.
+ *
+ * That is a podman event socket with no events on it, which is the
+ * ordinary state of a quiet host -- and the state the module has to be
+ * able to be stopped in.
+ */
+static gpointer
+silent_event_server(gpointer data)
+{
+    GSocketListener *listener = data;
+    GSocketConnection *conn;
+    static const gchar headers[] =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+
+    conn = g_socket_listener_accept(listener, NULL, NULL, NULL);
+
+    if (conn != NULL)
+    {
+        GOutputStream *out = g_io_stream_get_output_stream(G_IO_STREAM(conn));
+
+        g_output_stream_write_all(out, headers, sizeof(headers) - 1,
+                                  NULL, NULL, NULL);
+        g_output_stream_flush(out, NULL, NULL);
+
+        /*
+         * Held, not closed.  Closing would wake the reader and hide the
+         * very thing this test exists to catch.
+         */
+        while (TRUE)
+            g_usleep(100 * 1000);
+    }
+
+    return NULL;
+}
+
+/*
+ * Stopping must not wait forever on a thread nothing can wake.
+ *
+ * container_stream_thread_func() parks in g_data_input_stream_read_line()
+ * on the event socket. Both teardown paths clear self->streaming and then
+ * g_thread_join(), which has no timeout -- and the flag is only checked
+ * *between* reads, so clearing it cannot wake a thread already inside
+ * one. With no events arriving there is nothing to return from the read,
+ * so the join never returns either.
+ *
+ * The reason it is intermittent rather than constant: any event at all
+ * makes read_line() return, the loop re-checks the flag and exits
+ * cleanly. It hangs only while the socket is quiet -- which is the
+ * common case at shutdown, and why this survives testing on a busy host.
+ *
+ * Run in a subprocess with a timeout because the failure mode is a hang:
+ * an in-process assertion would take the whole suite down with it.
+ */
+static void
+test_container_stop_does_not_hang_on_a_silent_socket(void)
+{
+    PodContainerModule *m;
+    GSocketListener    *listener;
+    GSocketAddress     *addr;
+    GThread            *server;
+    g_autofree gchar   *dir = NULL;
+    g_autofree gchar   *sock = NULL;
+    guint               waited;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 20 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    dir  = g_dir_make_tmp("podomation-container-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    sock = g_build_filename(dir, "podman.sock", NULL);
+
+    listener = g_socket_listener_new();
+    addr     = g_unix_socket_address_new(sock);
+
+    g_assert_true(g_socket_listener_add_address(listener, addr,
+                                                G_SOCKET_TYPE_STREAM,
+                                                G_SOCKET_PROTOCOL_DEFAULT,
+                                                NULL, NULL, NULL));
+
+    server = g_thread_new("silent-events", silent_event_server, listener);
+
+    m = pod_container_module_new();
+    g_free(m->socket_path);
+    m->socket_path = g_strdup(sock);
+    m->conn_type   = CONTAINER_CONN_UNIX;
+
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, NULL));
+
+    /* Until it is actually parked in the read, there is nothing to hang
+     * on and the test would pass without proving anything. */
+    for (waited = 0; waited < 100 && !m->connected; waited++)
+        g_usleep(50 * 1000);
+
+    g_assert_true(m->connected);
+
+    /* The whole test: this returns, or the subprocess times out. */
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+
+    g_object_unref(m);
+    g_object_unref(addr);
+    g_object_unref(listener);
+    g_thread_unref(server);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1559,6 +1674,8 @@ main(int   argc,
                     test_container_new_with_connection_uri);
     g_test_add_func("/container/build-event-data",
                     test_container_build_event_data);
+    g_test_add_func("/container/stop-does-not-hang-on-a-silent-socket",
+                    test_container_stop_does_not_hang_on_a_silent_socket);
     g_test_add_func("/container/map-event-to-signals",
                     test_container_map_event_to_signals);
 
