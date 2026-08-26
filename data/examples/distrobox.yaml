@@ -1,0 +1,44 @@
+# distrobox.yaml - Keeping a build box alive and using it
+#
+# distrobox containers are podman containers with the host wired in:
+# the same uid, the host's sockets, and distrobox-host-exec to reach
+# back out. That makes them a good place to build things and a poor
+# place to run something untrusted -- see the note about `home` below.
+#
+# This example creates a box if it is missing, then runs a nightly
+# build in it and reports what the build said.
+
+engine:
+  log_level: info
+  graceful_shutdown_timeout: 3
+
+module_paths:
+  - build/debug/modules
+  - /usr/lib64/podomation/modules
+
+pods: |
+  # Make the box once, if it is not already there.
+  #
+  # A home of its own, deliberately. Left unset, distrobox mounts the
+  # invoking user's real home, so the box could read and write their
+  # ssh keys and shell configuration -- which is the tool working as
+  # designed and almost never what an automation wants.
+  pod boot = timer->new(60000);
+  res have := boot->on_tick => distrobox->exists("builder");
+  boot->on_tick where have->exists == "false" =>
+      distrobox->create("builder",
+                        "registry.fedoraproject.org/fedora-toolbox:latest",
+                        "/var/lib/podomation/boxes/builder",
+                        "gcc make git");
+
+  # Build in it every night, and say what happened.
+  pod nightly = cron->new("0 3 * * *");
+  res built := nightly->on_tick => distrobox->exec("builder", "cd /src && make");
+  nightly->on_tick => log->write_info("build exit {built->exit_code}: {built->stdout}");
+
+  # Stop it again afterwards so it is not sitting idle.
+  nightly->on_tick => distrobox->stop("builder");
+
+modules:
+  distrobox:
+    enabled: true

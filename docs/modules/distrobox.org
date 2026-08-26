@@ -1,0 +1,154 @@
+* distrobox --- distrobox Container Management
+:PROPERTIES:
+:CUSTOM_ID: distrobox--container-management
+:END:
+*Role:* Handler
+*DSL name:* =distrobox=
+
+Creates, starts, stops, removes and runs commands in [[https://distrobox.it/][distrobox]] containers by
+driving the =distrobox= CLI.
+
+A distrobox container /is/ an ordinary podman container, so the
+[[file:container.org][container]] module can already watch one and start or stop it.  What it
+cannot do is *make* one: distrobox's whole value is the host
+integration --- the matching uid, the shared sockets, the host's
+binaries reachable through =distrobox-host-exec= --- and every bit of
+that is decided by flags at creation time, which the Podman REST API has
+no way to express.  So this module drives the CLI, the way the =shell=
+and =process= modules already do.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+None.  =distrobox= is handler-only and is called directly:
+
+#+begin_example
+some_pod->on_event => distrobox->exec("builder", "make -C /src");
+#+end_example
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Action    | Params                                                                                 | Description                                |
+|-----------+----------------------------------------------------------------------------------------+--------------------------------------------|
+| =create=  | =name= (required), =image=, =home=, =packages=, =volumes=, =flags=, =init=             | create a box                               |
+| =start=   | =name= (required)                                                                      | bring a box up                             |
+| =stop=    | =name= (required)                                                                      | stop a box                                 |
+| =remove=  | =name= (required)                                                                      | delete a box                               |
+| =exec=    | =name= (required), =command= (required)                                                | run a command line inside a box            |
+| =list=    | ---                                                                                    | every box on this machine                  |
+| =exists=  | =name= (required)                                                                      | whether a named box is there               |
+
+=packages=, =volumes= and =flags= are each a whitespace-separated list
+and become one flag per item, so quoting survives --- a volume path with
+a space in it stays one mount rather than becoming two that both fail.
+
+*Return values:*
+- every action → =a{sv}= with =stdout=, =stderr=, =exit_code=
+- =list= additionally → =names= (string list)
+- =exists= additionally → =names=, and =exists= (=​"true"= / =​"false"=)
+
+=exists= answers a question rather than reporting a failure, so a box
+that is not there is =TRUE= with =exists= =​"false"=, never an error.
+
+--------------
+
+** The home directory is the whole confinement question
+:PROPERTIES:
+:CUSTOM_ID: the-home-directory
+:END:
+*Left unset, =home= gives the box the invoking user's real home
+directory.*  That is distrobox working exactly as designed --- it is
+what makes a distrobox a comfortable place to build things --- and it
+is also a very large blast radius: a box at the default can read and
+write everything that user can, including their ssh keys and their
+shell configuration.
+
+So =home= is a named parameter of =create= rather than something to be
+remembered as an entry in =flags=.  Anything that does not specifically
+need the operator's home should be given one of its own:
+
+#+begin_example
+distrobox->create("builder",
+                  "registry.fedoraproject.org/fedora-toolbox:latest",
+                  "/var/lib/podomation/boxes/builder");
+#+end_example
+
+cloud-init-style first-boot semantics do not apply here: a box's home is
+fixed when it is created, so changing it means removing the box and
+making it again.
+
+--------------
+
+** Notes
+:PROPERTIES:
+:CUSTOM_ID: notes
+:END:
+- =exec= runs its command through the *guest's* shell, so pipes,
+  redirection and =&&= work.  A caller wanting argv semantics should
+  quote each argument before joining them --- which is what clawtilla's
+  computer backends do, so that a =>= typed by an agent stays literal
+  text on every backend rather than redirecting on one of them.
+- =start= has no distrobox verb behind it.  distrobox brings a box up by
+  entering it, so =start= enters and runs =true=.  Going to podman
+  directly would work and would be a second answer to "which container
+  manager is this box in", which the box itself already knows.
+- A missing =distrobox= binary is reported as such, naming the package.
+  It is deliberately *not* the same condition as a missing box: reading
+  it that way sends whoever is looking to inspect podman rather than to
+  install anything.
+- This module emits no events.  Watch a box's lifecycle with the
+  [[file:container.org][container]] module, which sees it as the podman container it is.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+- =distrobox= on =PATH= (Fedora: the =distrobox= package)
+- =podman= (or =docker=), which distrobox drives
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_example
+modules:
+  distrobox:
+    enabled: true
+#+end_example
+
+Nothing else is required; the module finds =distrobox= on =PATH=.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+Full example: [[file:../../data/examples/distrobox.yaml][data/examples/distrobox.yaml]]
+
+#+begin_example
+# Make the box once, if it is not already there.
+pod boot = timer->new(60000);
+res have := boot->on_tick => distrobox->exists("builder");
+boot->on_tick where have->exists == "false" =>
+    distrobox->create("builder",
+                      "registry.fedoraproject.org/fedora-toolbox:latest",
+                      "/var/lib/podomation/boxes/builder",
+                      "gcc make git");
+
+# Build in it every night, and say what happened.
+pod nightly = cron->new("0 3 * * *");
+res built := nightly->on_tick => distrobox->exec("builder", "cd /src && make");
+nightly->on_tick => log->write_info("build exit {built->exit_code}: {built->stdout}");
+#+end_example
