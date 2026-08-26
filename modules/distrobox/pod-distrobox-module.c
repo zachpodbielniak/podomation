@@ -266,51 +266,40 @@ append_split(GPtrArray *argv, const gchar *flag, const gchar *value)
 /* PodEventHandler interface                                          */
 /* ------------------------------------------------------------------ */
 
-static gboolean
-pod_distrobox_module_handle_event(PodEventHandler  *handler,
-                                  const gchar      *event_name,
-                                  GVariant         *event_data,
-                                  GVariant         *params,
-                                  GVariant        **result)
+/*
+ * The command line an action becomes, built without running anything.
+ *
+ * Separate from handle_event() so it can be asserted on with no
+ * distrobox installed, which is the only way the interesting parts get
+ * covered: whether --home is passed at all decides between a box with a
+ * home of its own and one holding the operator's entire home directory,
+ * and the two are indistinguishable afterwards from anything except the
+ * argv. clawtilla's own VM backend factored its ssh argv out for the
+ * same reason.
+ *
+ * @program is passed in rather than looked up here so a test does not
+ * need distrobox on PATH to check what would be run.
+ *
+ * Returns: (transfer full) (nullable): the argv, not NULL-terminated,
+ *   or %NULL when the parameters do not make an action
+ */
+static GPtrArray *
+pod_distrobox_build_argv(const gchar *program,
+                         const gchar *event_name,
+                         GVariant    *params)
 {
     GPtrArray   *argv;
-    GError      *err = NULL;
-    gchar       *program;
     const gchar *name;
-    gboolean     ok;
-
-    (void)handler;
-    (void)event_data;
-
-    g_return_val_if_fail(event_name != NULL, FALSE);
-
-    if (!g_strv_contains(supported_handlers, event_name))
-    {
-        g_warning("Distrobox: unsupported event '%s'", event_name);
-        if (result != NULL)
-            *result = NULL;
-        return FALSE;
-    }
-
-    program = find_distrobox(&err);
-
-    if (program == NULL)
-    {
-        g_warning("Distrobox: %s", err->message);
-        g_clear_error(&err);
-        if (result != NULL)
-            *result = NULL;
-        return FALSE;
-    }
 
     argv = g_ptr_array_new_with_free_func(g_free);
-    g_ptr_array_add(argv, program);
+    g_ptr_array_add(argv, g_strdup(program));
 
     /*
-     * Every action but list() names a box, and getting that wrong is the
-     * difference between managing the caller's box and managing whatever
-     * distrobox picks by default -- which is a real box called
-     * "my-distrobox".  So it is checked before anything is spawned.
+     * Every action but list() names a box, and the check happens before
+     * anything is spawned.  Getting this wrong is not a no-op: distrobox
+     * with no --name operates on a box actually called "my-distrobox",
+     * so a missing name would quietly manage somebody else's container
+     * rather than fail.
      */
     name = param_string(params, 0);
 
@@ -318,9 +307,7 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
     {
         g_warning("Distrobox: %s needs the name of a box", event_name);
         g_ptr_array_unref(argv);
-        if (result != NULL)
-            *result = NULL;
-        return FALSE;
+        return NULL;
     }
 
     if (g_strcmp0(event_name, "create") == 0)
@@ -361,8 +348,11 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
 
         if (g_strcmp0(init, "true") == 0)
             g_ptr_array_add(argv, g_strdup("--init"));
+
+        return argv;
     }
-    else if (g_strcmp0(event_name, "start") == 0)
+
+    if (g_strcmp0(event_name, "start") == 0)
     {
         /*
          * distrobox has no `start`: entering a box brings it up, and
@@ -376,20 +366,26 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
         g_ptr_array_add(argv, g_strdup(name));
         g_ptr_array_add(argv, g_strdup("--"));
         g_ptr_array_add(argv, g_strdup("true"));
+        return argv;
     }
-    else if (g_strcmp0(event_name, "stop") == 0)
+
+    if (g_strcmp0(event_name, "stop") == 0)
     {
         g_ptr_array_add(argv, g_strdup("stop"));
         g_ptr_array_add(argv, g_strdup("--yes"));
         g_ptr_array_add(argv, g_strdup(name));
+        return argv;
     }
-    else if (g_strcmp0(event_name, "remove") == 0)
+
+    if (g_strcmp0(event_name, "remove") == 0)
     {
         g_ptr_array_add(argv, g_strdup("rm"));
         g_ptr_array_add(argv, g_strdup("--force"));
         g_ptr_array_add(argv, g_strdup(name));
+        return argv;
     }
-    else if (g_strcmp0(event_name, "exec") == 0)
+
+    if (g_strcmp0(event_name, "exec") == 0)
     {
         const gchar *command = param_string(params, 1);
 
@@ -397,9 +393,7 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
         {
             g_warning("Distrobox: exec needs a command");
             g_ptr_array_unref(argv);
-            if (result != NULL)
-                *result = NULL;
-            return FALSE;
+            return NULL;
         }
 
         /*
@@ -417,13 +411,63 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
         g_ptr_array_add(argv, g_strdup("sh"));
         g_ptr_array_add(argv, g_strdup("-c"));
         g_ptr_array_add(argv, g_strdup(command));
-    }
-    else /* list, exists */
-    {
-        g_ptr_array_add(argv, g_strdup("list"));
-        g_ptr_array_add(argv, g_strdup("--no-color"));
+        return argv;
     }
 
+    /* list, exists */
+    g_ptr_array_add(argv, g_strdup("list"));
+    g_ptr_array_add(argv, g_strdup("--no-color"));
+
+    return argv;
+}
+
+static gboolean
+pod_distrobox_module_handle_event(PodEventHandler  *handler,
+                                  const gchar      *event_name,
+                                  GVariant         *event_data,
+                                  GVariant         *params,
+                                  GVariant        **result)
+{
+    GPtrArray   *argv;
+    GError      *err = NULL;
+    g_autofree gchar *program = NULL;
+    const gchar *name;
+    gboolean     ok;
+
+    (void)handler;
+    (void)event_data;
+
+    g_return_val_if_fail(event_name != NULL, FALSE);
+
+    if (!g_strv_contains(supported_handlers, event_name))
+    {
+        g_warning("Distrobox: unsupported event '%s'", event_name);
+        if (result != NULL)
+            *result = NULL;
+        return FALSE;
+    }
+
+    program = find_distrobox(&err);
+
+    if (program == NULL)
+    {
+        g_warning("Distrobox: %s", err->message);
+        g_clear_error(&err);
+        if (result != NULL)
+            *result = NULL;
+        return FALSE;
+    }
+
+    argv = pod_distrobox_build_argv(program, event_name, params);
+
+    if (argv == NULL)
+    {
+        if (result != NULL)
+            *result = NULL;
+        return FALSE;
+    }
+
+    name = param_string(params, 0);
     ok = run_distrobox(argv, result, &err);
 
     if (err != NULL)

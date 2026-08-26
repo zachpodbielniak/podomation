@@ -422,6 +422,207 @@ test_a_list_parameter_becomes_one_flag_each(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* The command line each action becomes                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Joins an argv for assertion, so a test reads as the command line it
+ * is checking rather than as a dozen index comparisons.
+ */
+static gchar *
+argv_line(const gchar *action, GVariant *params)
+{
+    GPtrArray *argv = pod_distrobox_build_argv("distrobox", action, params);
+    GString   *out;
+    guint      i;
+
+    if (argv == NULL)
+        return NULL;
+
+    out = g_string_new(NULL);
+
+    for (i = 0; i < argv->len; i++)
+    {
+        if (i > 0)
+            g_string_append_c(out, ' ');
+
+        g_string_append(out, g_ptr_array_index(argv, i));
+    }
+
+    g_ptr_array_unref(argv);
+
+    return g_string_free(out, FALSE);
+}
+
+/*
+ * The one flag that decides what a box can reach.
+ *
+ * Without --home distrobox mounts the invoking user's real home, so
+ * whether this argument is present is the difference between a box with
+ * a home of its own and one holding somebody's ssh keys. Nothing after
+ * creation can tell the two apart except this command line, which is
+ * why it is asserted rather than inferred from a successful run.
+ */
+static void
+test_create_passes_home_only_when_it_is_given(void)
+{
+    g_autoptr(GVariant) with_home =
+        tuple_of("builder", "", "/var/lib/boxes/builder", "", "", "", "",
+                 NULL);
+    g_autoptr(GVariant) without =
+        tuple_of("builder", "", "", "", "", "", "", NULL);
+    g_autofree gchar *given = argv_line("create", with_home);
+    g_autofree gchar *omitted = argv_line("create", without);
+
+    g_assert_nonnull(strstr(given, "--home /var/lib/boxes/builder"));
+
+    /*
+     * And absent entirely when omitted -- not "--home" with an empty
+     * value, which distrobox would take as a home directory called "".
+     */
+    g_assert_null(strstr(omitted, "--home"));
+}
+
+/*
+ * create's whole command line, in the shape distrobox expects.
+ *
+ * --yes because there is nobody to answer a prompt, and each list-valued
+ * parameter as one flag per item: three packages are three
+ * --additional-packages, not one flag holding a sentence.
+ */
+static void
+test_create_builds_the_command_line(void)
+{
+    g_autoptr(GVariant) params =
+        tuple_of("builder", "quay.io/fedora:44", "/var/boxes/builder",
+                 "gcc make", "/src:/src:ro", "--network host", "true",
+                 NULL);
+    g_autofree gchar *line = argv_line("create", params);
+
+    g_assert_nonnull(strstr(line, "distrobox create --yes --name builder"));
+    g_assert_nonnull(strstr(line, "--image quay.io/fedora:44"));
+    g_assert_nonnull(strstr(line, "--home /var/boxes/builder"));
+    g_assert_nonnull(strstr(line,
+        "--additional-packages gcc --additional-packages make"));
+    g_assert_nonnull(strstr(line, "--volume /src:/src:ro"));
+    g_assert_nonnull(strstr(line,
+        "--additional-flags --network --additional-flags host"));
+    g_assert_nonnull(strstr(line, "--init"));
+}
+
+/*
+ * init is opt-in, and only the exact string "true" turns it on.
+ *
+ * The parameter arrives as text from the DSL, so anything else is a
+ * caller who meant something else -- and a box that quietly ran systemd
+ * because somebody wrote "yes" would be slower to start for a reason
+ * they never asked for.
+ */
+static void
+test_init_is_off_unless_asked_for_exactly(void)
+{
+    static const gchar *const values[] = { "", "false", "yes", "1", NULL };
+    guint i;
+
+    for (i = 0; values[i] != NULL; i++)
+    {
+        g_autoptr(GVariant) params =
+            tuple_of("builder", "", "", "", "", "", values[i], NULL);
+        g_autofree gchar *line = argv_line("create", params);
+
+        g_assert_null(strstr(line, "--init"));
+    }
+
+    {
+        g_autoptr(GVariant) params =
+            tuple_of("builder", "", "", "", "", "", "true", NULL);
+        g_autofree gchar *line = argv_line("create", params);
+
+        g_assert_nonnull(strstr(line, "--init"));
+    }
+}
+
+/*
+ * exec goes through the guest's shell, and start has no verb of its own.
+ *
+ * The shell is deliberate: a caller wanting argv semantics quotes each
+ * argument before joining, which is what clawtilla's backends do, and a
+ * caller wanting `cd x && make` gets one. --no-tty because there is no
+ * terminal on the other end of an automation.
+ */
+static void
+test_exec_and_start_enter_the_box(void)
+{
+    g_autoptr(GVariant) exec_params =
+        tuple_of("builder", "cd /src && make", NULL);
+    g_autoptr(GVariant) name_only = tuple_of("builder", NULL);
+    g_autofree gchar *exec_line = argv_line("exec", exec_params);
+    g_autofree gchar *start_line = argv_line("start", name_only);
+    g_autofree gchar *stop_line = argv_line("stop", name_only);
+    g_autofree gchar *remove_line = argv_line("remove", name_only);
+
+    g_assert_cmpstr(exec_line, ==,
+        "distrobox enter --no-tty builder -- sh -c cd /src && make");
+
+    /* distrobox brings a box up by entering it; there is no `start`. */
+    g_assert_cmpstr(start_line, ==,
+        "distrobox enter --no-tty builder -- true");
+
+    /* --yes and --force, because nobody is there to confirm. */
+    g_assert_cmpstr(stop_line, ==, "distrobox stop --yes builder");
+    g_assert_cmpstr(remove_line, ==, "distrobox rm --force builder");
+}
+
+/*
+ * list takes no box, and exists asks the same question of the same
+ * command -- the difference is entirely in reading the answer.
+ */
+static void
+test_list_and_exists_run_the_same_command(void)
+{
+    g_autoptr(GVariant) name_only = tuple_of("builder", NULL);
+    g_autofree gchar *list_line = argv_line("list", NULL);
+    g_autofree gchar *exists_line = argv_line("exists", name_only);
+
+    g_assert_cmpstr(list_line, ==, "distrobox list --no-color");
+    g_assert_cmpstr(exists_line, ==, "distrobox list --no-color");
+}
+
+/*
+ * An action with no box builds no command line at all.
+ *
+ * Checked here rather than only through handle_event, because this is
+ * the point at which nothing has been spawned yet -- and distrobox with
+ * no --name operates on a box actually called "my-distrobox", so
+ * building the argv anyway would manage somebody else's container.
+ */
+static void
+test_an_action_without_a_name_builds_nothing(void)
+{
+    static const gchar *const actions[] = {
+        "create", "start", "stop", "remove", "exec", "exists", NULL
+    };
+    guint i;
+
+    for (i = 0; actions[i] != NULL; i++)
+    {
+        g_autoptr(GVariant) params = tuple_of("", "", NULL);
+
+        g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                              "*needs the name of a box*");
+        g_assert_null(argv_line(actions[i], params));
+        g_test_assert_expected_messages();
+    }
+
+    /* list is the exception: it names no box by design. */
+    {
+        g_autofree gchar *line = argv_line("list", NULL);
+
+        g_assert_nonnull(line);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Against the real thing                                             */
 /* ------------------------------------------------------------------ */
 
@@ -535,6 +736,18 @@ main(int argc, char *argv[])
                     test_an_empty_listing_yields_nothing);
     g_test_add_func("/distrobox/list-parameter-becomes-one-flag-each",
                     test_a_list_parameter_becomes_one_flag_each);
+    g_test_add_func("/distrobox/create-passes-home-only-when-given",
+                    test_create_passes_home_only_when_it_is_given);
+    g_test_add_func("/distrobox/create-builds-the-command-line",
+                    test_create_builds_the_command_line);
+    g_test_add_func("/distrobox/init-is-off-unless-asked-exactly",
+                    test_init_is_off_unless_asked_for_exactly);
+    g_test_add_func("/distrobox/exec-and-start-enter-the-box",
+                    test_exec_and_start_enter_the_box);
+    g_test_add_func("/distrobox/list-and-exists-run-the-same-command",
+                    test_list_and_exists_run_the_same_command);
+    g_test_add_func("/distrobox/no-name-builds-nothing",
+                    test_an_action_without_a_name_builds_nothing);
     g_test_add_func("/distrobox/list-and-exists-agree",
                     test_list_and_exists_agree_on_this_machine);
 
