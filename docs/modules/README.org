@@ -9,7 +9,7 @@ Each module implements one or more roles:
 - *Handler* --- executes actions in response to events (e.g. send an email, call a webhook)
 - *Combined* --- acts as both source and handler
 
-One module is not a plugin: [[file:modules/self.org][=self=]] is built into
+One module is not a plugin: [[file:self.org][=self=]] is built into
 libpodomation, is always available with or without a module path, and cannot be
 declared as a pod. It exposes the engine's own view of the event being
 dispatched, plus two scoped key/value stores.
@@ -22,20 +22,20 @@ dispatched, plus two scoped key/value stores.
 :END:
 | Module                                         | DSL name       | Emits                                                                |
 |------------------------------------------------+----------------+----------------------------------------------------------------------|
-| [[file:modules/cron.org][Cron]]                 | =cron=         | =on_schedule=                                                        |
-| [[file:modules/timer.org][Timer]]               | =timer=        | =on_tick=                                                            |
-| [[file:modules/inotify.org][Inotify]]           | =inotify=      | =on_modify=, =on_create=, =on_delete=, =on_move=                     |
-| [[file:modules/public-ip.org][Public IP]]       | =public_ip=    | =on_same=, =on_different=                                            |
-| [[file:modules/engine.org][Engine]]             | =engine=       | =on_startup=, =on_shutdown=, =on_sigusr1=, =on_sigusr2=, =on_sighup= |
-| [[file:modules/dbus.org][D-Bus]]                | =dbus=         | =on_signal=                                                          |
-| [[file:modules/journal.org][Journal]]           | =journal=      | =on_entry=                                                           |
-| [[file:modules/exec-pipe.org][Exec Pipe]]       | =exec_pipe=    | =on_line=, =on_exit=                                                 |
-| [[file:modules/cert-monitor.org][Cert Monitor]] | =cert_monitor= | =on_expiring=, =on_valid=, =on_error=                                |
-| [[file:modules/dns-monitor.org][DNS Monitor]]   | =dns_monitor=  | =on_changed=, =on_same=                                              |
-| [[file:modules/healthcheck.org][Healthcheck]]   | =healthcheck=  | =on_healthy=, =on_degraded=, =on_unhealthy=, =on_recovered=          |
-| [[file:modules/notifications.org][Notifications]] | =notifications= | =on_notification=                                                    |
-| [[file:modules/astronomical.org][Astronomical]]  | =astronomical= | =on_sunrise=, =on_sunset=, =on_moon_phase=, =on_full_moon=, =on_aurora=, =on_iss_pass=, ... |
-| [[file:modules/auth.org][Auth]]                 | =auth=         | =on_login=, =on_failed_login=, =on_sudo=, =on_session_open=, =on_session_close=        |
+| [[file:cron.org][Cron]]                 | =cron=         | =on_schedule=                                                        |
+| [[file:timer.org][Timer]]               | =timer=        | =on_tick=                                                            |
+| [[file:inotify.org][Inotify]]           | =inotify=      | =on_modify=, =on_create=, =on_delete=, =on_move=                     |
+| [[file:public-ip.org][Public IP]]       | =public_ip=    | =on_same=, =on_different=                                            |
+| [[file:engine.org][Engine]]             | =engine=       | =on_startup=, =on_shutdown=, =on_sigusr1=, =on_sigusr2=, =on_sighup= |
+| [[file:dbus.org][D-Bus]]                | =dbus=         | =on_signal=                                                          |
+| [[file:journal.org][Journal]]           | =journal=      | =on_entry=                                                           |
+| [[file:exec-pipe.org][Exec Pipe]]       | =exec_pipe=    | =on_line=, =on_exit=                                                 |
+| [[file:cert-monitor.org][Cert Monitor]] | =cert_monitor= | =on_expiring=, =on_valid=, =on_error=                                |
+| [[file:dns-monitor.org][DNS Monitor]]   | =dns_monitor=  | =on_changed=, =on_same=                                              |
+| [[file:healthcheck.org][Healthcheck]]   | =healthcheck=  | =on_healthy=, =on_degraded=, =on_unhealthy=, =on_recovered=          |
+| [[file:notifications.org][Notifications]] | =notifications= | =on_notification=                                                    |
+| [[file:astronomical.org][Astronomical]]  | =astronomical= | =on_sunrise=, =on_sunset=, =on_moon_phase=, =on_full_moon=, =on_aurora=, =on_iss_pass=, ... |
+| [[file:auth.org][Auth]]                 | =auth=         | =on_login=, =on_failed_login=, =on_sudo=, =on_session_open=, =on_session_close=        |
 
 ** Event Handlers
 :PROPERTIES:
@@ -43,22 +43,23 @@ dispatched, plus two scoped key/value stores.
 :END:
 | Module                                         | DSL name       | Actions                                                                       |
 |------------------------------------------------+----------------+-------------------------------------------------------------------------------|
-| [[file:modules/email.org][Email]]               | =email=        | =send=                                                                        |
-| [[file:modules/log.org][Log]]                   | =log=          | =write_info=, =write_warning=, =write_error=, =write_debug=                   |
-| [[file:modules/network.org][Network]]           | =network=      | =http_get=, =http_post=                                                       |
-| [[file:modules/print.org][Print]]               | =print=        | =string_line=, =string=                                                       |
-| [[file:modules/system.org][System]]             | =system=       | =hostname=, =uptime=, =execute=                                               |
-| [[file:modules/webhook.org][Webhook]]           | =webhook=      | =post=                                                                        |
-| [[file:modules/state-store.org][State Store]]   | =state_store=  | =set=, =get=, =delete=, =increment=, =has=                                    |
-| [[file:modules/rate-limiter.org][Rate Limiter]] | =rate_limiter= | =check=, =reset=                                                              |
-| [[file:modules/transform.org][Transform]]       | =transform=    | =json_extract=, =regex_extract=, =to_upper=, =to_lower=, =template=, =filter= |
-| [[file:modules/metrics.org][Metrics]]           | =metrics=      | =counter=, =gauge=, =histogram=, =push=                                       |
-| [[file:modules/firewall.org][Firewall]]         | =firewall=     | =ban=, =unban=, =block_port=, =allow_port=, =list=, =flush=                    |
-| [[file:modules/acme.org][ACME]]                 | =acme=         | =issue=, =renew=, =revoke=, =get_expiry=                                       |
-| [[file:modules/ai_classify.org][AI Classify]]    | =ai_classify=  | =classify=                                                                    |
-| [[file:modules/ai_digest.org][AI Digest]]        | =ai_digest=    | =summarize=                                                                   |
-| [[file:modules/ai_vision.org][AI Vision]]        | =ai_vision=    | =describe=, =detect=                                                          |
-| [[file:modules/self.org][Self]]                  | =self=         | =set=, =get=, =unset=, =incr=, =keys=, =clear=, =dump=, =info=, =history=, =step= |
+| [[file:email.org][Email]]               | =email=        | =send=                                                                        |
+| [[file:log.org][Log]]                   | =log=          | =write_info=, =write_warning=, =write_error=, =write_debug=                   |
+| [[file:network.org][Network]]           | =network=      | =http_get=, =http_post=                                                       |
+| [[file:print.org][Print]]               | =print=        | =string_line=, =string=                                                       |
+| [[file:system.org][System]]             | =system=       | =hostname=, =uptime=, =execute=                                               |
+| [[file:webhook.org][Webhook]]           | =webhook=      | =post=                                                                        |
+| [[file:state-store.org][State Store]]   | =state_store=  | =set=, =get=, =delete=, =increment=, =has=                                    |
+| [[file:rate-limiter.org][Rate Limiter]] | =rate_limiter= | =check=, =reset=                                                              |
+| [[file:transform.org][Transform]]       | =transform=    | =json_extract=, =regex_extract=, =to_upper=, =to_lower=, =template=, =filter= |
+| [[file:metrics.org][Metrics]]           | =metrics=      | =counter=, =gauge=, =histogram=, =push=                                       |
+| [[file:firewall.org][Firewall]]         | =firewall=     | =ban=, =unban=, =block_port=, =allow_port=, =list=, =flush=                    |
+| [[file:acme.org][ACME]]                 | =acme=         | =issue=, =renew=, =revoke=, =get_expiry=                                       |
+| [[file:ai_classify.org][AI Classify]]    | =ai_classify=  | =classify=                                                                    |
+| [[file:ai_digest.org][AI Digest]]        | =ai_digest=    | =summarize=                                                                   |
+| [[file:ai_vision.org][AI Vision]]        | =ai_vision=    | =describe=, =detect=                                                          |
+| [[file:self.org][Self]]                  | =self=         | =set=, =get=, =unset=, =incr=, =keys=, =clear=, =dump=, =info=, =history=, =step= |
+| [[file:distrobox.org][Distrobox]]        | =distrobox=    | =create=, =start=, =stop=, =remove=, =exec=, =list=, =exists=                 |
 
 ** Combined (Source + Handler)
 :PROPERTIES:
@@ -66,44 +67,44 @@ dispatched, plus two scoped key/value stores.
 :END:
 | Module                                             | DSL name         | Source events                                                                    | Handler actions                                                                                          |
 |----------------------------------------------------+------------------+----------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------|
-| [[file:modules/gpio.org][GPIO]]                     | =gpio=           | =on_high=, =on_low=, =on_change=                                                 | =set_high=, =set_low=, =toggle=                                                                          |
-| [[file:modules/http.org][HTTP Server]]              | =http=           | =on_get=, =on_post=, =on_put=, ...                                               | =serve_text=, =serve_file=, =serve_directory=                                                            |
-| [[file:modules/process.org][Process]]               | =process=        | =on_success=, =on_error=                                                         | =execute=, =execute_and_capture=                                                                         |
-| [[file:modules/mq_mqtt.org][MQTT]]                  | =mq_mqtt=        | =on_message=                                                                     | =publish=                                                                                                |
-| [[file:modules/mq_fifo.org][FIFO]]                  | =mq_fifo=        | =on_message=                                                                     | =publish=                                                                                                |
-| [[file:modules/mq_mqueue.org][POSIX Mqueue]]        | =mq_mqueue=      | =on_message=                                                                     | =publish=                                                                                                |
-| [[file:modules/socket.org][Socket]]                 | =socket=         | =on_connect=, =on_message=, =on_disconnect=                                      | =send=                                                                                                   |
-| [[file:modules/aggregate.org][Aggregate]]           | =aggregate=      | =on_flush=                                                                       | =buffer=, =flush=, =debounce=                                                                            |
-| [[file:modules/container.org][Container]]           | =container=      | =on_start=, =on_stop=, =on_die=, =on_health=                                     | =start=, =stop=, =restart=                                                                               |
-| [[file:modules/chat.org][Chat]]                     | =chat=           | =on_message=, =on_mention=, =on_image=, =on_reaction=, =on_redaction=, =on_edit= | =send_message=, =send_formatted=, =send_image=, =send_reaction=, =redact=, =read_history=, =get_members= |
-| [[file:modules/dlq.org][DLQ]]                       | =dlq=            | =on_failed_event=                                                                | =store=, =replay=, =list=, =clear=                                                                       |
-| [[file:modules/event_store.org][Event Store]]       | =event_store=    | =on_replay=                                                                      | =record=, =start_recording=, =stop_recording=, =replay=, =count=, =clear=                                |
-| [[file:modules/ai_chat.org][AI Chat]]               | =ai_chat=        | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
-| [[file:modules/ai_claude_code.org][AI Claude Code]] | =ai_claude_code= | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
-| [[file:modules/ai_opencode.org][AI OpenCode]]       | =ai_opencode=    | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
-| [[file:modules/ai_grok_build.org][AI Grok Build]]   | =ai_grok_build=  | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
-| [[file:modules/power.org][Power]]                   | =power=          | =on_ac=, =on_battery=, =on_battery_left(N)=, =on_ups_battery=, =on_power_source_changed=, =on_profile_changed= | =change_power_profile=, =set_performance=, =set_balanced=, =set_power_saver=, =get_status=               |
-| [[file:modules/wifi.org][WiFi]]                     | =wifi=           | =on_connected=, =on_disconnected=, =on_connected_to(SSID)=, =on_signal_below(N)=, =on_network_available(SSID)=, =on_captive_portal= | =scan=, =connect=, =disconnect=, =set_radio=, =get_status=, =list_networks=                              |
-| [[file:modules/ethernet.org][Ethernet]]             | =ethernet=       | =on_cable_plugged(IF)=, =on_cable_unplugged(IF)=, =on_connected(IF)=, =on_ip_change(IF)=, =on_device_added(IF)=, =on_captive_portal= | =connect=, =disconnect=, =get_status=, =list_devices=, =check_connectivity=                              |
-| [[file:modules/idle.org][Idle]]                     | =idle=           | =on_idle(N)=, =on_active=, =on_lock=, =on_unlock=, =on_suspend=, =on_resume= | =lock=, =suspend=, =inhibit=, =uninhibit=, =get_status=                                                  |
-| [[file:modules/bluetooth.org][Bluetooth]]           | =bluetooth=      | =on_device_connected(NAME)=, =on_device_disconnected=, =on_device_found=, =on_paired=, =on_battery_low=, =on_rssi_change= | =scan=, =connect=, =disconnect=, =pair=, =set_power=, =get_devices=                                      |
-| [[file:modules/mpris.org][MPRIS]]                   | =mpris=          | =on_play=, =on_pause=, =on_stop=, =on_track_change=, =on_player_appear=, =on_player_vanish= | =play=, =pause=, =playpause=, =next=, =previous=, =stop=, =set_volume=, =get_now_playing=                |
-| [[file:modules/display.org][Display]]               | =display=        | =on_monitor_connected=, =on_monitor_disconnected=, =on_resolution_change=, =on_lid_close=, =on_lid_open= | =set_brightness=, =brightness_up=, =brightness_down=, =set_night_light=, =get_monitors=                  |
-| [[file:modules/audio.org][Audio]]                   | =audio=          | =on_default_sink_change=, =on_volume_change=, =on_mute=, =on_sink_added=, =on_sink_removed= | =set_volume=, =volume_up=, =volume_down=, =mute=, =unmute=, =set_default_sink=, =play_sound=, =get_status= |
-| [[file:modules/clipboard.org][Clipboard]]           | =clipboard=      | =on_copy=                                                                         | =set=, =clear=, =clear_after=, =get=                                                                     |
-| [[file:modules/camera.org][Camera]]                 | =camera=         | =on_in_use=, =on_released=, =on_mic_active=, =on_mic_released=                     | =get_status=                                                                                            |
-| [[file:modules/geo.org][Geo]]                       | =geo=            | =on_location_change=, =on_enter_geofence(NAME)=, =on_leave_geofence(NAME)=         | =get_location=, =add_geofence=, =remove_geofence=, =refresh=                                            |
-| [[file:modules/weather.org][Weather]]               | =weather=        | =on_forecast=, =on_rain_soon=, =on_temp_above(N)=, =on_temp_below(N)=, =on_condition_change= | =get_weather=, =refresh=                                                                                |
-| [[file:modules/market.org][Market]]                 | =market=         | =on_price=, =on_change=, =on_alert(SYMBOL)=                                        | =get_price=, =watch=                                                                                    |
-| [[file:modules/systemd.org][systemd]]               | =systemd=        | =on_unit_active(NAME)=, =on_unit_inactive(NAME)=, =on_unit_failed(NAME)=, =on_job_done= | =start=, =stop=, =restart=, =reload=, =enable=, =disable=, =get_status=                                  |
-| [[file:modules/sysmon.org][Sysmon]]                 | =sysmon=         | =on_metrics=, =on_cpu_above(N)=, =on_memory_below(N)=, =on_load_above(N)=, =on_temp_above(N)=, =on_swap_above(N)= | =get_metrics=                                                                                           |
-| [[file:modules/registry.org][Registry]]             | =registry=       | =on_new_tag(TAG)=                                                                  | =get_tags=, =refresh=                                                                                   |
-| [[file:modules/disk.org][Disk]]                     | =disk=           | =on_disk_above(N)=, =on_added=, =on_removed=                                       | =get_usage=                                                                                             |
-| [[file:modules/octoprint.org][OctoPrint]]           | =octoprint=      | =on_print_started=, =on_print_done=, =on_print_failed=, =on_print_progress=, =on_print_paused= | =pause=, =resume=, =cancel=, =get_status=, =set_temp=                                                    |
-| [[file:modules/telegram.org][Telegram]]             | =telegram=       | =on_message=, =on_command(/CMD)=, =on_callback=                                    | =send=, =reply=, =send_photo=                                                                            |
-| [[file:modules/context.org][Context]]               | =context=        | =on_context=, =on_enter_context(NAME)=, =on_leave_context(NAME)=                   | =set_context=, =get_context=                                                                            |
-| [[file:modules/cmacs.org][cmacs]]                   | =cmacs=          | =on_file_opened=, =on_buffer_switched=, =on_text_changed=, =on_editor_startup=, =on_event= | =eval=, =message=, =insert=, =edit_exact=, =goto_line=, =execute_command=, =call=                       |
-| [[file:modules/receipt.org][Receipt]]               | =receipt=        | =on_reachable=, =on_unreachable=, =on_online=, =on_offline=, =on_paper_ok=, =on_paper_near_end=, =on_paper_out= | =print_text=, =print_qr=, =print_barcode=, =print_raw=, =cut=, =get_status=                              |
+| [[file:gpio.org][GPIO]]                     | =gpio=           | =on_high=, =on_low=, =on_change=                                                 | =set_high=, =set_low=, =toggle=                                                                          |
+| [[file:http.org][HTTP Server]]              | =http=           | =on_get=, =on_post=, =on_put=, ...                                               | =serve_text=, =serve_file=, =serve_directory=                                                            |
+| [[file:process.org][Process]]               | =process=        | =on_success=, =on_error=                                                         | =execute=, =execute_and_capture=                                                                         |
+| [[file:mq_mqtt.org][MQTT]]                  | =mq_mqtt=        | =on_message=                                                                     | =publish=                                                                                                |
+| [[file:mq_fifo.org][FIFO]]                  | =mq_fifo=        | =on_message=                                                                     | =publish=                                                                                                |
+| [[file:mq_mqueue.org][POSIX Mqueue]]        | =mq_mqueue=      | =on_message=                                                                     | =publish=                                                                                                |
+| [[file:socket.org][Socket]]                 | =socket=         | =on_connect=, =on_message=, =on_disconnect=                                      | =send=                                                                                                   |
+| [[file:aggregate.org][Aggregate]]           | =aggregate=      | =on_flush=                                                                       | =buffer=, =flush=, =debounce=                                                                            |
+| [[file:container.org][Container]]           | =container=      | =on_start=, =on_stop=, =on_die=, =on_health=                                     | =start=, =stop=, =restart=                                                                               |
+| [[file:chat.org][Chat]]                     | =chat=           | =on_message=, =on_mention=, =on_image=, =on_reaction=, =on_redaction=, =on_edit= | =send_message=, =send_formatted=, =send_image=, =send_reaction=, =redact=, =read_history=, =get_members= |
+| [[file:dlq.org][DLQ]]                       | =dlq=            | =on_failed_event=                                                                | =store=, =replay=, =list=, =clear=                                                                       |
+| [[file:event_store.org][Event Store]]       | =event_store=    | =on_replay=                                                                      | =record=, =start_recording=, =stop_recording=, =replay=, =count=, =clear=                                |
+| [[file:ai_chat.org][AI Chat]]               | =ai_chat=        | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
+| [[file:ai_claude_code.org][AI Claude Code]] | =ai_claude_code= | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
+| [[file:ai_opencode.org][AI OpenCode]]       | =ai_opencode=    | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
+| [[file:ai_grok_build.org][AI Grok Build]]   | =ai_grok_build=  | =on_response=, =on_chunk=, =on_error=                                            | =complete=, =chat=, =reset=                                                                              |
+| [[file:power.org][Power]]                   | =power=          | =on_ac=, =on_battery=, =on_battery_left(N)=, =on_ups_battery=, =on_power_source_changed=, =on_profile_changed= | =change_power_profile=, =set_performance=, =set_balanced=, =set_power_saver=, =get_status=               |
+| [[file:wifi.org][WiFi]]                     | =wifi=           | =on_connected=, =on_disconnected=, =on_connected_to(SSID)=, =on_signal_below(N)=, =on_network_available(SSID)=, =on_captive_portal= | =scan=, =connect=, =disconnect=, =set_radio=, =get_status=, =list_networks=                              |
+| [[file:ethernet.org][Ethernet]]             | =ethernet=       | =on_cable_plugged(IF)=, =on_cable_unplugged(IF)=, =on_connected(IF)=, =on_ip_change(IF)=, =on_device_added(IF)=, =on_captive_portal= | =connect=, =disconnect=, =get_status=, =list_devices=, =check_connectivity=                              |
+| [[file:idle.org][Idle]]                     | =idle=           | =on_idle(N)=, =on_active=, =on_lock=, =on_unlock=, =on_suspend=, =on_resume= | =lock=, =suspend=, =inhibit=, =uninhibit=, =get_status=                                                  |
+| [[file:bluetooth.org][Bluetooth]]           | =bluetooth=      | =on_device_connected(NAME)=, =on_device_disconnected=, =on_device_found=, =on_paired=, =on_battery_low=, =on_rssi_change= | =scan=, =connect=, =disconnect=, =pair=, =set_power=, =get_devices=                                      |
+| [[file:mpris.org][MPRIS]]                   | =mpris=          | =on_play=, =on_pause=, =on_stop=, =on_track_change=, =on_player_appear=, =on_player_vanish= | =play=, =pause=, =playpause=, =next=, =previous=, =stop=, =set_volume=, =get_now_playing=                |
+| [[file:display.org][Display]]               | =display=        | =on_monitor_connected=, =on_monitor_disconnected=, =on_resolution_change=, =on_lid_close=, =on_lid_open= | =set_brightness=, =brightness_up=, =brightness_down=, =set_night_light=, =get_monitors=                  |
+| [[file:audio.org][Audio]]                   | =audio=          | =on_default_sink_change=, =on_volume_change=, =on_mute=, =on_sink_added=, =on_sink_removed= | =set_volume=, =volume_up=, =volume_down=, =mute=, =unmute=, =set_default_sink=, =play_sound=, =get_status= |
+| [[file:clipboard.org][Clipboard]]           | =clipboard=      | =on_copy=                                                                         | =set=, =clear=, =clear_after=, =get=                                                                     |
+| [[file:camera.org][Camera]]                 | =camera=         | =on_in_use=, =on_released=, =on_mic_active=, =on_mic_released=                     | =get_status=                                                                                            |
+| [[file:geo.org][Geo]]                       | =geo=            | =on_location_change=, =on_enter_geofence(NAME)=, =on_leave_geofence(NAME)=         | =get_location=, =add_geofence=, =remove_geofence=, =refresh=                                            |
+| [[file:weather.org][Weather]]               | =weather=        | =on_forecast=, =on_rain_soon=, =on_temp_above(N)=, =on_temp_below(N)=, =on_condition_change= | =get_weather=, =refresh=                                                                                |
+| [[file:market.org][Market]]                 | =market=         | =on_price=, =on_change=, =on_alert(SYMBOL)=                                        | =get_price=, =watch=                                                                                    |
+| [[file:systemd.org][systemd]]               | =systemd=        | =on_unit_active(NAME)=, =on_unit_inactive(NAME)=, =on_unit_failed(NAME)=, =on_job_done= | =start=, =stop=, =restart=, =reload=, =enable=, =disable=, =get_status=                                  |
+| [[file:sysmon.org][Sysmon]]                 | =sysmon=         | =on_metrics=, =on_cpu_above(N)=, =on_memory_below(N)=, =on_load_above(N)=, =on_temp_above(N)=, =on_swap_above(N)= | =get_metrics=                                                                                           |
+| [[file:registry.org][Registry]]             | =registry=       | =on_new_tag(TAG)=                                                                  | =get_tags=, =refresh=                                                                                   |
+| [[file:disk.org][Disk]]                     | =disk=           | =on_disk_above(N)=, =on_added=, =on_removed=                                       | =get_usage=                                                                                             |
+| [[file:octoprint.org][OctoPrint]]           | =octoprint=      | =on_print_started=, =on_print_done=, =on_print_failed=, =on_print_progress=, =on_print_paused= | =pause=, =resume=, =cancel=, =get_status=, =set_temp=                                                    |
+| [[file:telegram.org][Telegram]]             | =telegram=       | =on_message=, =on_command(/CMD)=, =on_callback=                                    | =send=, =reply=, =send_photo=                                                                            |
+| [[file:context.org][Context]]               | =context=        | =on_context=, =on_enter_context(NAME)=, =on_leave_context(NAME)=                   | =set_context=, =get_context=                                                                            |
+| [[file:cmacs.org][cmacs]]                   | =cmacs=          | =on_file_opened=, =on_buffer_switched=, =on_text_changed=, =on_editor_startup=, =on_event= | =eval=, =message=, =insert=, =edit_exact=, =goto_line=, =execute_command=, =call=                       |
+| [[file:receipt.org][Receipt]]               | =receipt=        | =on_reachable=, =on_unreachable=, =on_online=, =on_offline=, =on_paper_ok=, =on_paper_near_end=, =on_paper_out= | =print_text=, =print_qr=, =print_barcode=, =print_raw=, =cut=, =get_status=                              |
 
 --------------
 
