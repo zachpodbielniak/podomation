@@ -33,11 +33,11 @@ pods: |
 
   # Build in it every night, and say what happened.
   pod nightly = cron->new("0 3 * * *");
-  res built := nightly->on_tick => distrobox->exec("builder", "cd /src && make");
-  nightly->on_tick => log->write_info("build exit {built->exit_code}: {built->stdout}");
+  res built := nightly->on_schedule => distrobox->exec("builder", "cd /src && make");
+  nightly->on_schedule => log->write_info("build exit {built->exit_code}: {built->stdout}");
 
   # Stop it again afterwards so it is not sitting idle.
-  nightly->on_tick => distrobox->stop("builder");
+  nightly->on_schedule => distrobox->stop("builder");
 
 modules:
   distrobox:

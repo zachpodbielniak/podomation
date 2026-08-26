@@ -36,7 +36,7 @@ pods: |
 
   # --- Send daily status notification ---
   pod daily = cron->new("0 9 * * *");
-  daily->on_tick => gotify->send_message(
+  daily->on_schedule => gotify->send_message(
     "Systems operational", "title: Daily Status", "priority: 3");
 
   # --- Forward webhook payloads to Gotify ---
@@ -75,7 +75,7 @@ pods: |
 
   # --- Send notification on file change ---
   pod watcher = inotify->new("/var/log/app/errors.log");
-  watcher->on_modified
+  watcher->on_modify
     => gotify->send_message("Error log updated — check /var/log/app/errors.log",
                             "title: Log Alert", "priority: 6");
 

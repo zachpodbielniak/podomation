@@ -414,10 +414,27 @@ struct _PodEventSourceInterface
 
 | Method                 | Required | Description                                                                                                        |
 |------------------------+----------+--------------------------------------------------------------------------------------------------------------------|
-| =start=                | Yes      | Begin producing events. Attach GSource objects to the given GMainContext. Return TRUE on success.                  |
-| =stop=                 | Yes      | Stop producing events. Remove all GSource objects.                                                                 |
+| =start=                | Yes      | Begin producing events. Attach GSource objects to the =context= argument. Return TRUE on success.                  |
+| =stop=                 | Yes      | Stop producing events. Destroy all GSource objects.                                                                |
 | =get_event_kind=       | Yes      | Return a =PodEventKind= enum value identifying the type of events. Use =POD_EVENT_KIND_CUSTOM= for custom modules. |
 | =get_supported_events= | Yes      | Return a NULL-terminated array of event name strings (e.g. ={"OnTick", NULL}=).                                    |
+
+*Use the =context= you are handed.* It is the engine's context, which for an
+embedded engine is not the default one --- so =g_timeout_add_seconds()=,
+=g_idle_add()= and =g_unix_signal_add()= are all wrong here, whatever they look
+like: every one of them attaches to the *default* context and your source will
+never be dispatched. Build the source and attach it yourself:
+
+#+begin_src C
+source = g_timeout_source_new_seconds(interval);
+g_source_set_callback(source, on_tick, self, NULL);
+g_source_attach(source, context);      /* not NULL, not the default */
+#+end_src
+
+Keep the =GSource *=, not the =guint= id: =g_source_remove()= searches only the
+default context, so on any other one it finds nothing, warns, and may match an
+unrelated source that happens to hold that id. =stop()= calls
+=g_source_destroy()= on what it kept.
 
 *Emitting events:*
 

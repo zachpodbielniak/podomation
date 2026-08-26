@@ -25,16 +25,16 @@ pods: |
 
   # Poll an RSS feed every 5 minutes and summarize each new item
   pod feed = rss->new("https://feeds.example.com/news.rss", 300);
-  res d := feed->on_item
+  res d := feed->on_new_item
     => ai_digest->summarize("{event->description}");
-  feed->on_item => log->write_info("Summary: {d->summary}");
+  feed->on_new_item => log->write_info("Summary: {d->summary}");
 
   # Nightly bullet-point digest of a command's output
   pod night  = cron->new("0 6 * * *");
   pod reader = exec_pipe->new("journalctl --since yesterday --no-pager -q");
-  res s := reader->on_output
+  res s := reader->on_line
     => ai_digest->summarize("{event->text}", "bullet");
-  reader->on_output
+  reader->on_line
     => log->write_info("Daily digest: {s->summary}");
 
 modules:

@@ -1,0 +1,557 @@
+* vm_virtmanager --- libvirt VM Lifecycle & Management
+:PROPERTIES:
+:CUSTOM_ID: vm_virtmanager--libvirt-vm-lifecycle-management
+:END:
+*Role:* Combined (Source + Handler)
+*DSL name:* =vm_virtmanager=
+
+Watches and drives virtual machines through the libvirt C API. As a source it
+emits 14 push-based domain events --- lifecycle transitions, reboots, I/O errors,
+watchdog firings, VNC/SPICE sessions, device hotplug, disk and tray changes,
+block jobs, guest-agent state, memory failures and migration progress. As a
+handler it offers 25 operations covering the whole life of a domain, from
+=define_xml= through to =undefine=.
+
+Events are *push-based*: the module registers a GLib-backed event loop
+implementation with libvirt (=virEventRegisterImpl=) and libvirt calls back into
+podomation's own main loop. Nothing polls.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod virt = vm_virtmanager->new("qemu:///system");
+#+end_example
+
+| Argument | Type | Required | Description |
+|----------+------+----------+-------------|
+| =uri= | =string= | yes | Libvirt connection URI |
+
+Common URIs:
+
+| URI | Reaches |
+|-----+---------|
+| =qemu:///system= | the local system QEMU/KVM instance |
+| =qemu:///session= | this user's own QEMU instance |
+| =qemu+ssh://host/system= | a remote QEMU over SSH |
+| =xen:///= | a local Xen host |
+| =lxc:///= | local LXC containers |
+
+An unprivileged user cannot normally reach =qemu:///system=; that needs root or
+membership of the =libvirt= group. The connection is opened with libvirt's
+default authentication (=virConnectAuthPtrDefault=), so custom credentials belong
+in libvirt's own =auth.conf= or in an SSH-based URI.
+
+One pod per connection. Two pods on two URIs watch two hosts.
+
+--------------
+
+** Events (Source)
+:PROPERTIES:
+:CUSTOM_ID: events-source
+:END:
+*Event data:* =a{sv}=
+
+Every event carries =domain_name= and =domain_uuid= --- the name and UUID of the
+domain it happened to --- so a binding can always say which VM it is about. The
+table lists what each event adds on top of those two.
+
+| Event | Payload beyond the two common fields |
+|-------+--------------------------------------|
+| =on_lifecycle= | =event_type= (Lifecycle event type (defined, undefined, started, etc.)), =detail= (Event detail string) |
+| =on_reboot= | nothing else |
+| =on_io_error= | =src_path= (Source path of the disk), =dev_alias= (Device alias), =action= (Action taken (none, pause, report)) |
+| =on_watchdog= | =action= (Watchdog action (none, pause, reset, poweroff, shutdown, debug, inject-nmi)) |
+| =on_graphics= | =phase= (Connection phase (connect, initialize, disconnect)), =local_address= (Local address and port), =remote_address= (Remote address and port), =auth_scheme= (Authentication scheme) |
+| =on_device_added= | =device_alias= (Alias of the added device) |
+| =on_device_removed= | =device_alias= (Alias of the removed device) |
+| =on_device_removal_failed= | =device_alias= (Alias of the device that failed to be removed) |
+| =on_disk_change= | =old_src_path= (Previous disk source path), =new_src_path= (New disk source path), =dev_alias= (Device alias), =reason= (Reason for the change) |
+| =on_tray_change= | =dev_alias= (Device alias), =reason= (Tray state (open or close)) |
+| =on_block_job= | =disk_path= (Disk path), =job_type= (Block job type (copy, commit, pull, unknown)), =status= (Job status (completed, failed, canceled, ready)) |
+| =on_agent_lifecycle= | =state= (Agent state (connected, disconnected)), =reason= (Reason for state change) |
+| =on_memory_failure= | =recipient= (Memory failure recipient), =action= (Action taken), =flags= (Flags describing the failure) |
+| =on_migration_iteration= | =iteration= (Migration iteration number) |
+
+Every value is a string, including the ones that read as numbers, so they compare
+cleanly in a =where= guard:
+
+#+begin_example
+pod virt = vm_virtmanager->new("qemu:///system");
+
+virt->on_lifecycle where event->event_type == "crashed"
+    => vm_virtmanager->start(domain: "{event->domain_name}");
+#+end_example
+
+=on_lifecycle= is the one that carries the state machine. Its =event_type= is one
+of =defined=, =undefined=, =started=, =suspended=, =resumed=, =stopped=,
+=shutdown=, =pmsuspended= or =crashed=, and =detail= says why.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+Parameters are named, so they are passed as kwargs:
+
+#+begin_example
+pod virt = vm_virtmanager->new("qemu:///system");
+virt->on_lifecycle => vm_virtmanager->set_memory(domain: "builder",
+                                                 memory_kb: "4194304",
+                                                 config: "true");
+#+end_example
+
+Every action that changes something returns =success= and =error=; the ones that
+report something return the report. A domain is looked up by *either* its name or
+its UUID string, so =domain:= takes whichever the caller has.
+
+
+*** Lifecycle
+:PROPERTIES:
+:CUSTOM_ID: handler-lifecycle
+:END:
+**** =start=
+:PROPERTIES:
+:CUSTOM_ID: start
+:END:
+Start a defined (shutoff) domain.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID to start |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =shutdown=
+:PROPERTIES:
+:CUSTOM_ID: shutdown
+:END:
+Graceful shutdown.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID to shut down |
+| =mode= | =string= | no | Shutdown mode: "acpi" or "agent" (default: acpi) |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =destroy=
+:PROPERTIES:
+:CUSTOM_ID: destroy
+:END:
+Force stop (like pulling the plug).
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID to force stop |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =reboot=
+:PROPERTIES:
+:CUSTOM_ID: reboot
+:END:
+Reboot the domain.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID to reboot |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =reset=
+:PROPERTIES:
+:CUSTOM_ID: reset
+:END:
+Hard reset (no clean shutdown).
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID to hard reset |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =suspend=
+:PROPERTIES:
+:CUSTOM_ID: suspend
+:END:
+Pause the domain.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID to suspend |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =resume=
+:PROPERTIES:
+:CUSTOM_ID: resume
+:END:
+Resume a paused domain.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID to resume |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =save=
+:PROPERTIES:
+:CUSTOM_ID: save
+:END:
+Save domain state to file.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID to save |
+| =path= | =string= | yes | File path to save the domain state to |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =restore=
+:PROPERTIES:
+:CUSTOM_ID: restore
+:END:
+Restore domain state from file.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =path= | =string= | yes | File path to restore the domain state from |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+*** Snapshots
+:PROPERTIES:
+:CUSTOM_ID: handler-snapshots
+:END:
+**** =create_snapshot=
+:PROPERTIES:
+:CUSTOM_ID: create_snapshot
+:END:
+Create a domain snapshot.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+| =name= | =string= | yes | Snapshot name |
+| =description= | =string= | no | Snapshot description |
+| =include_memory= | =boolean= | no | Include memory state in snapshot |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =delete_snapshot=
+:PROPERTIES:
+:CUSTOM_ID: delete_snapshot
+:END:
+Delete a domain snapshot.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+| =name= | =string= | yes | Snapshot name to delete |
+| =delete_children= | =boolean= | no | Also delete child snapshots |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =revert_snapshot=
+:PROPERTIES:
+:CUSTOM_ID: revert_snapshot
+:END:
+Revert to a snapshot.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+| =name= | =string= | yes | Snapshot name to revert to |
+| =force= | =boolean= | no | Force revert even if domain is running |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =list_snapshots=
+:PROPERTIES:
+:CUSTOM_ID: list_snapshots
+:END:
+List snapshots for a domain.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+
+*Returns:* =snapshots= (=string=) --- JSON array of snapshot names, =count= (=uint32=) --- Number of snapshots
+
+*** Migration
+:PROPERTIES:
+:CUSTOM_ID: handler-migration
+:END:
+**** =migrate=
+:PROPERTIES:
+:CUSTOM_ID: migrate
+:END:
+Live migrate domain to another host.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID to migrate |
+| =dest_uri= | =string= | yes | Destination libvirt URI |
+| =bandwidth_mbps= | =uint32= | no | Migration bandwidth limit in Mbps |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+*** Inspection
+:PROPERTIES:
+:CUSTOM_ID: handler-inspection
+:END:
+**** =get_info=
+:PROPERTIES:
+:CUSTOM_ID: get_info
+:END:
+Get domain information.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+
+*Returns:* =state= (=string=) --- Domain state (running, paused, shutoff, etc.), =max_memory_kb= (=string=) --- Maximum memory in kilobytes, =memory_kb= (=string=) --- Current memory in kilobytes, =nr_virt_cpus= (=uint32=) --- Number of virtual CPUs, =cpu_time_ns= (=string=) --- CPU time used in nanoseconds, =autostart= (=boolean=) --- Whether the domain is set to autostart, =persistent= (=boolean=) --- Whether the domain is persistent
+
+**** =get_xml=
+:PROPERTIES:
+:CUSTOM_ID: get_xml
+:END:
+Get domain XML description.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+| =inactive= | =boolean= | no | Get inactive (persistent) XML definition |
+
+*Returns:* =xml= (=string=) --- Domain XML description
+
+**** =list_domains=
+:PROPERTIES:
+:CUSTOM_ID: list_domains
+:END:
+List all domains.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =state= | =string= | no | Filter: "running", "inactive", or "all" (default: all) |
+
+*Returns:* =domains= (=string=) --- JSON array of domain info objects, =count= (=uint32=) --- Number of domains
+
+*** Resources
+:PROPERTIES:
+:CUSTOM_ID: handler-resources
+:END:
+**** =set_vcpus=
+:PROPERTIES:
+:CUSTOM_ID: set_vcpus
+:END:
+Set number of virtual CPUs.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+| =count= | =uint32= | yes | Number of virtual CPUs |
+| =live= | =boolean= | no | Apply to running domain |
+| =config= | =boolean= | no | Apply to persistent configuration |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =set_memory=
+:PROPERTIES:
+:CUSTOM_ID: set_memory
+:END:
+Set memory allocation.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+| =memory_kb= | =uint32= | yes | Memory size in kilobytes |
+| =live= | =boolean= | no | Apply to running domain |
+| =config= | =boolean= | no | Apply to persistent configuration |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+*** Devices and shared directories
+:PROPERTIES:
+:CUSTOM_ID: handler-devices
+:END:
+**** =attach_device=
+:PROPERTIES:
+:CUSTOM_ID: attach_device
+:END:
+Hot-attach a device via XML.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+| =xml= | =string= | yes | Device XML to attach |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =detach_device=
+:PROPERTIES:
+:CUSTOM_ID: detach_device
+:END:
+Hot-detach a device via XML.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+| =xml= | =string= | yes | Device XML to detach |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =attach_filesystem=
+:PROPERTIES:
+:CUSTOM_ID: attach_filesystem
+:END:
+Share a host directory (virtiofs/9p).
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+| =source= | =string= | yes | Host directory to share |
+| =target= | =string= | yes | Mount tag the guest mounts by |
+| =driver= | =string= | no | "virtiofs" (default) or "9p" |
+| =read_only= | =boolean= | no | Share read-only (default false) |
+| =live= | =boolean= | no | Apply to the running domain (default true) |
+| =config= | =boolean= | no | Persist in the domain config (default true) |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+**** =detach_filesystem=
+:PROPERTIES:
+:CUSTOM_ID: detach_filesystem
+:END:
+Remove a shared host directory.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID |
+| =target= | =string= | yes | Mount tag to remove |
+| =driver= | =string= | no | "virtiofs" (default) or "9p" |
+| =live= | =boolean= | no | Apply to the running domain (default true) |
+| =config= | =boolean= | no | Persist in the domain config (default true) |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+*** Definition
+:PROPERTIES:
+:CUSTOM_ID: handler-definition
+:END:
+**** =define_xml=
+:PROPERTIES:
+:CUSTOM_ID: define_xml
+:END:
+Define a domain from XML.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =xml= | =string= | yes | Domain XML to define |
+
+*Returns:* =success= (=boolean=) --- Whether the domain was defined, =domain_name= (=string=) --- Name of the defined domain, =error= (=string=) --- Error message on failure
+
+**** =undefine=
+:PROPERTIES:
+:CUSTOM_ID: undefine
+:END:
+Remove a shutoff domain's definition.
+
+| Parameter | Type | Required | Description |
+|-----------+------+----------+-------------|
+| =domain= | =string= | yes | Domain name or UUID to undefine |
+| =storage= | =boolean= | no | Also delete managed save state and snapshot metadata (default: TRUE) |
+
+*Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
+
+--------------
+
+** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
+#+begin_src yaml
+modules:
+  vm_virtmanager:
+    enabled: true
+    uri: "qemu:///system"   # libvirt connection URI
+#+end_src
+
+Or from the DSL:
+
+#+begin_example
+vm_virtmanager->config(uri: "qemu:///system");
+vm_virtmanager->config_from_file("/etc/podomation/vm.yaml");
+#+end_example
+
+The URI a *pod* uses comes from its constructor; the module-level key is the
+fallback for a pod that names none.
+
+--------------
+
+** Requirements
+:PROPERTIES:
+:CUSTOM_ID: requirements
+:END:
+| Need | Fedora package | For |
+|------+----------------+-----|
+| =libvirt= (pkg-config) | =libvirt-devel= | building the module |
+| =libvirtd= / =virtqemud= | =libvirt-daemon-kvm= | a running hypervisor to connect to |
+| =virsh= | =libvirt-client= | inspecting by hand |
+
+The libvirt event-loop registration is *global and once per process*, so several
+=vm_virtmanager= pods in one engine share it. That is deliberate --- libvirt only
+allows one implementation to be registered.
+
+--------------
+
+** Notes
+:PROPERTIES:
+:CUSTOM_ID: notes
+:END:
+- Snapshots are disk-only unless =include_memory= is set. A memory snapshot of a
+  running domain is much larger and much slower.
+- =migrate= uses =VIR_MIGRATE_LIVE= with =VIR_MIGRATE_PEER2PEER=.
+- =set_vcpus= and =set_memory= apply to the running domain by default. Pass
+  =config: "true"= to persist the change as well, or it is lost at the next boot.
+- =undefine= refuses a *running* domain, and says so. Ending somebody's session is
+  something the caller has to ask for: =destroy= or =shutdown= first.
+- =list_domains= returns its answer as a JSON array in =domains=, each entry
+  carrying =name=, =uuid=, =id=, =state=, =memory_kb= and =vcpus=.
+- Looking up a domain that is not there logs two libvirt errors --- it tries the
+  string as a name and then as a UUID. Ask =list_domains= first when the domain
+  may legitimately be absent.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+pod virt = vm_virtmanager->new("qemu:///system");
+
+# Bring back a VM that crashed, and say that it happened.
+virt->on_lifecycle where event->event_type == "crashed"
+    => vm_virtmanager->start(domain: "{event->domain_name}");
+virt->on_lifecycle where event->event_type == "crashed"
+    => log->write_error("VM {event->domain_name} crashed: {event->detail}");
+
+# A disk that is erroring is worth knowing about before it stops.
+virt->on_io_error
+    => log->write_error("VM {event->domain_name} I/O error on {event->dev_alias}: {event->action}");
+
+# Snapshot on the hour, and count what is running every five minutes.
+pod hourly = cron->new("0 * * * *");
+hourly->on_schedule
+    => vm_virtmanager->create_snapshot(domain: "builder", name: "auto-{self->event_seq}");
+
+pod check = timer->new(300000);
+res running := check->on_tick => vm_virtmanager->list_domains(state: "running");
+check->on_tick => log->write_info("{running->count} domains running");
+#+end_example

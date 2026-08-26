@@ -71,6 +71,26 @@ struct _PodEngine
     PodConfig        *config;
     PodModuleManager *module_manager;
     PodDslParser     *dsl_parser;
+
+    /*
+     * The context every source, timer and nested loop of this engine
+     * belongs to.  Captured as the thread-default at construction, so a
+     * standalone `podomation` gets the default context and an embedded
+     * one that built the engine under its own pushed context gets that.
+     *
+     * It is not optional and it is not `g_main_context_default()`.  The
+     * engine used to name the default context outright in five places
+     * and reach it implicitly through g_timeout_add_seconds() in two
+     * more -- and dispatch_binding_with_timeout() then ran a nested
+     * GMainLoop on it.  An embedding application running its own
+     * context iterates that context and nothing else, so the loop was
+     * never dispatched, the handler timeout that would have broken the
+     * wait lived on the same unattended context, and the emitting
+     * thread stopped for good: measured at 90 seconds and still wedged,
+     * inside the bus emit that started the daemon.
+     */
+    GMainContext     *context;
+
     GMainLoop        *main_loop;
     PodEngineState    state;
     GPtrArray        *pods;          /* GPtrArray of PodPod* */
@@ -85,7 +105,7 @@ struct _PodEngine
 
     /* Hot reload */
     GFileMonitor     *config_monitor;    /* GFileMonitor for config file watching */
-    guint             sighup_source_id;  /* SIGHUP handler source ID */
+    GSource          *sighup_source;     /* SIGHUP handler source (owned) */
 
     /* Event store (recording) */
     FILE             *event_store_fp;    /* JSONL file for event recording */
@@ -94,7 +114,14 @@ struct _PodEngine
     GVariant         *app_context;       /* application context dict (nullable) */
 
     /* Error recovery */
-    GHashTable       *recovery_timers;   /* PodPod* -> guint (GSource ID) */
+    /*
+     * PodPod* -> GSource* (owned).  A GSource rather than the id
+     * g_timeout_add_seconds() hands back, because g_source_remove()
+     * only ever searches the *default* context: on any other one it
+     * finds nothing, warns, and -- worse -- could match an unrelated
+     * source that happens to hold that id on the default context.
+     */
+    GHashTable       *recovery_timers;
 
     /* Pipeline tracer (nullable — owned reference) */
     PodTracer        *tracer;
@@ -865,6 +892,67 @@ evaluate_cond_node(PodDslCondNode *node,
 
 /* --- Async dispatch with timeout --- */
 
+/*
+ * Cancel a source and drop our reference to it.
+ *
+ * Every timer this engine owns goes through here, because
+ * g_source_remove() takes an id and searches the default context for
+ * it -- which for an engine on any other context finds nothing.
+ */
+static void
+pod_engine_destroy_source(GSource *source)
+{
+    if (source == NULL)
+        return;
+
+    g_source_destroy(source);
+    g_source_unref(source);
+}
+
+/*
+ * A timeout on this engine's context.
+ *
+ * g_timeout_add_seconds() attaches to the *default* context whatever
+ * the caller's thread-default is, so an embedded engine's timers never
+ * fire.  The returned source is a full reference; release it with
+ * pod_engine_destroy_source().
+ */
+static GSource *
+pod_engine_timeout_add_seconds(PodEngine   *self,
+                               guint        interval,
+                               GSourceFunc  callback,
+                               gpointer     user_data)
+{
+    GSource *source;
+
+    source = g_timeout_source_new_seconds(interval);
+    g_source_set_callback(source, callback, user_data, NULL);
+    g_source_attach(source, self->context);
+
+    return source;
+}
+
+/*
+ * A unix-signal source on this engine's context.
+ *
+ * Like the timeout above, the returned source is a full reference. A
+ * caller that never means to cancel it still has to drop that
+ * reference -- the context keeps its own.
+ */
+static GSource *
+pod_engine_unix_signal_add(PodEngine   *self,
+                           gint         signum,
+                           GSourceFunc  callback)
+{
+    GSource *source;
+
+    source = g_unix_signal_source_new(signum);
+    g_source_set_callback(source, callback, self, NULL);
+    g_source_attach(source, self->context);
+
+    return source;
+}
+
 /**
  * PodAsyncDispatchCtx:
  *
@@ -879,8 +967,8 @@ typedef struct _PodAsyncDispatchCtx {
     const gchar  *event_name;
     GVariant     *event_data;
     GCancellable *cancellable;
-    guint         timeout_id;    /* g_timeout_add source ID, 0 if none */
-    GMainLoop    *loop;          /* for blocking wait (sync bridge) */
+    GSource      *timeout_source; /* owned; NULL if no timeout */
+    GMainLoop    *loop;           /* for blocking wait (sync bridge) */
     gboolean      success;       /* result */
     GVariant     *result;        /* handler result */
     GError       *error;         /* handler error */
@@ -896,8 +984,6 @@ static gboolean
 on_handler_timeout_cb(gpointer user_data)
 {
     PodAsyncDispatchCtx *ctx = user_data;
-
-    ctx->timeout_id = 0;
 
     g_cancellable_cancel(ctx->cancellable);
 
@@ -922,12 +1008,8 @@ on_async_dispatch_ready_cb(GObject      *source,
     GError              *error = NULL;
     gboolean             ok;
 
-    /* Remove the timeout source if it hasn't fired yet */
-    if (ctx->timeout_id != 0)
-    {
-        g_source_remove(ctx->timeout_id);
-        ctx->timeout_id = 0;
-    }
+    /* Cancel the timeout if it has not fired yet. */
+    g_clear_pointer(&ctx->timeout_source, pod_engine_destroy_source);
 
     ok = pod_event_handler_handle_event_finish(handler, res,
                                                &out_result, &error);
@@ -1052,16 +1134,24 @@ dispatch_binding_with_timeout(PodEngine       *self,
         ctx.event_name   = event_name;
         ctx.event_data   = event_data;
         ctx.cancellable  = g_cancellable_new();
-        ctx.timeout_id   = 0;
-        ctx.loop         = g_main_loop_new(NULL, FALSE);
+        ctx.timeout_source = NULL;
+
+        /*
+         * Both the loop and the timeout below belong to the engine's
+         * context, not the default one.  On the default context the two
+         * spellings are the same object and this looks like a
+         * formality; on any other, naming the default context means
+         * blocking in a loop nobody iterates, with the timeout that was
+         * meant to rescue it queued on the same unattended context.
+         */
+        ctx.loop         = g_main_loop_new(self->context, FALSE);
         ctx.success      = FALSE;
         ctx.result       = NULL;
         ctx.error        = NULL;
 
         /* Install the timeout */
-        ctx.timeout_id = g_timeout_add_seconds(timeout_seconds,
-                                                on_handler_timeout_cb,
-                                                &ctx);
+        ctx.timeout_source = pod_engine_timeout_add_seconds(
+            self, timeout_seconds, on_handler_timeout_cb, &ctx);
 
         /* Fire the async handler */
         pod_event_handler_handle_event_async(
@@ -1095,6 +1185,14 @@ dispatch_binding_with_timeout(PodEngine       *self,
                 g_error_free(ctx.error);
             }
         }
+
+        /*
+         * Normally the ready callback has already taken this, but a
+         * loop that ended any other way would otherwise leave a timer
+         * attached to the engine's context pointing at a stack frame
+         * that is about to go.
+         */
+        g_clear_pointer(&ctx.timeout_source, pod_engine_destroy_source);
 
         g_main_loop_unref(ctx.loop);
         g_object_unref(ctx.cancellable);
@@ -3263,7 +3361,7 @@ dispatch_statements(PodEngine      *self,
 
                     g_atomic_int_set(&remaining,
                                      (gint)par->body_stmts->len);
-                    par_ctx = g_main_context_default();
+                    par_ctx = self->context;
                     par_loop = g_main_loop_new(par_ctx, FALSE);
 
                     for (b = 0; b < par->body_stmts->len; b++)
@@ -3631,23 +3729,15 @@ on_pod_health_changed(PodPod       *pod,
         interval = self->config->pod_recovery_interval_seconds;
         if (interval > 0)
         {
-            guint timer_id;
+            GSource *timer;
 
-            /* Remove any existing recovery timer for this pod */
-            if (g_hash_table_contains(self->recovery_timers, pod))
-            {
-                guint old_id;
-
-                old_id = GPOINTER_TO_UINT(
-                    g_hash_table_lookup(self->recovery_timers, pod));
-                g_source_remove(old_id);
-            }
-
-            timer_id = g_timeout_add_seconds(interval,
-                                              on_pod_recovery_timeout,
-                                              pod);
-            g_hash_table_insert(self->recovery_timers, pod,
-                                GUINT_TO_POINTER(timer_id));
+            /*
+             * Replacing the entry destroys the old source, so a pod
+             * that fails twice does not leave the first timer armed.
+             */
+            timer = pod_engine_timeout_add_seconds(
+                self, interval, on_pod_recovery_timeout, pod);
+            g_hash_table_insert(self->recovery_timers, pod, timer);
 
             g_message("pod-engine: pod '%s' FAILED — recovery in %us",
                       pod_pod_get_name(pod), interval);
@@ -3656,15 +3746,7 @@ on_pod_health_changed(PodPod       *pod,
     else if (new_health == POD_POD_HEALTH_HEALTHY)
     {
         /* Remove recovery timer if pod recovered */
-        if (g_hash_table_contains(self->recovery_timers, pod))
-        {
-            guint old_id;
-
-            old_id = GPOINTER_TO_UINT(
-                g_hash_table_lookup(self->recovery_timers, pod));
-            g_source_remove(old_id);
-            g_hash_table_remove(self->recovery_timers, pod);
-        }
+        g_hash_table_remove(self->recovery_timers, pod);
     }
 }
 
@@ -4088,11 +4170,7 @@ pod_engine_dispose(GObject *object)
         g_file_monitor_cancel(self->config_monitor);
         g_clear_object(&self->config_monitor);
     }
-    if (self->sighup_source_id != 0)
-    {
-        g_source_remove(self->sighup_source_id);
-        self->sighup_source_id = 0;
-    }
+    g_clear_pointer(&self->sighup_source, pod_engine_destroy_source);
 
     g_clear_object(&self->config);
     g_clear_object(&self->module_manager);
@@ -4237,21 +4315,15 @@ pod_engine_dispose(GObject *object)
     /* Clear application context */
     g_clear_pointer(&self->app_context, g_variant_unref);
 
-    /* Cancel and clear recovery timers — must remove GSource IDs
-     * before unreffing the table to prevent timer callbacks from
-     * firing on already-disposed pods/engine. */
-    {
-        GHashTableIter timer_iter;
-        gpointer       timer_key;
-        gpointer       timer_val;
-
-        g_hash_table_iter_init(&timer_iter, self->recovery_timers);
-        while (g_hash_table_iter_next(&timer_iter, &timer_key, &timer_val))
-            g_source_remove(GPOINTER_TO_UINT(timer_val));
-    }
+    /*
+     * The table owns its sources and destroys each on removal, so
+     * dropping it cancels every pending recovery -- which has to happen
+     * before the engine goes, or a timer fires on a disposed pod.
+     */
     g_clear_pointer(&self->recovery_timers, g_hash_table_unref);
 
     g_clear_object(&self->tracer);
+    g_clear_pointer(&self->context, g_main_context_unref);
 
     G_OBJECT_CLASS(pod_engine_parent_class)->dispose(object);
 }
@@ -4437,6 +4509,16 @@ pod_engine_init(PodEngine *self)
     self->config         = pod_config_new();
     self->module_manager = pod_module_manager_new();
     self->dsl_parser     = pod_dsl_parser_new();
+    /*
+     * Captured here rather than read at use time: an engine is
+     * constructed by the embedder, under its own context, but a handler
+     * dispatch can run from a source callback -- and GLib does not push
+     * a source's context on the way into its dispatch, so asking for
+     * the thread-default there answers the process default and is a bug
+     * that only shows up once somebody embeds.
+     */
+    self->context        = g_main_context_ref_thread_default();
+
     self->main_loop      = NULL;
     self->state          = POD_ENGINE_STATE_IDLE;
     self->pods           = g_ptr_array_new_with_free_func(g_object_unref);
@@ -4456,11 +4538,12 @@ pod_engine_init(PodEngine *self)
                                                        (GDestroyNotify)pod_circuit_breaker_ctx_free);
     self->stats               = pod_engine_stats_new();
     self->config_monitor      = NULL;
-    self->sighup_source_id    = 0;
+    self->sighup_source       = NULL;
     self->event_store_fp      = NULL;
     self->app_context         = NULL;
-    self->recovery_timers     = g_hash_table_new(g_direct_hash,
-                                                  g_direct_equal);
+    self->recovery_timers     = g_hash_table_new_full(
+        g_direct_hash, g_direct_equal, NULL,
+        (GDestroyNotify)pod_engine_destroy_source);
     self->tracer              = NULL;
     self->func_decls          = NULL;
     self->self_pod_states     = pod_self_pod_states_new();
@@ -4469,6 +4552,43 @@ pod_engine_init(PodEngine *self)
 }
 
 /* --- Public API --- */
+
+void
+pod_engine_set_main_context(PodEngine    *self,
+                            GMainContext *context)
+{
+    g_return_if_fail(POD_IS_ENGINE(self));
+
+    if (context == NULL)
+        context = g_main_context_default();
+
+    if (self->context == context)
+        return;
+
+    /*
+     * Refusing after start would be the tidier contract and a worse
+     * one: an embedder that got the order wrong would be left with an
+     * engine that silently kept the old context, which is the failure
+     * this whole property exists to make impossible.  Say so instead.
+     */
+    if (self->state != POD_ENGINE_STATE_IDLE)
+    {
+        g_warning("pod-engine: the main context was changed after the "
+                  "engine started; sources already attached to the old "
+                  "one stay there");
+    }
+
+    g_clear_pointer(&self->context, g_main_context_unref);
+    self->context = g_main_context_ref(context);
+}
+
+GMainContext *
+pod_engine_get_main_context(PodEngine *self)
+{
+    g_return_val_if_fail(POD_IS_ENGINE(self), NULL);
+
+    return self->context;
+}
 
 PodEngine *
 pod_engine_new(void)
@@ -6066,7 +6186,7 @@ pod_engine_parse_dsl(PodEngine   *self,
     if (self->state == POD_ENGINE_STATE_RUNNING &&
         self->pods->len > pods_before)
     {
-        GMainContext *context = g_main_context_default();
+        GMainContext *context = self->context;
 
         for (i = pods_before; i < self->pods->len; i++)
         {
@@ -6256,8 +6376,15 @@ pod_engine_setup(PodEngine  *self,
         }
     }
 
-    /* Start all event sources and connect event dispatch */
-    context = g_main_context_default();
+    /*
+     * Start all event sources and connect event dispatch.
+     *
+     * On the engine's own context, not the default one: an embedded
+     * engine's caller iterates the context it pushed, and a source
+     * attached anywhere else is never dispatched -- which reads as a
+     * pod that loads, appears in `simulate`, and never fires.
+     */
+    context = self->context;
 
     for (i = 0; i < self->pods->len; i++)
     {
@@ -6360,20 +6487,39 @@ pod_engine_start(PodEngine  *self,
     if (!pod_engine_setup(self, error))
         return FALSE;
 
-    /* Install SIGINT and SIGTERM handlers */
-    g_unix_signal_add(SIGINT, on_unix_signal_cb, self);
-    g_unix_signal_add(SIGTERM, on_unix_signal_cb, self);
+    /*
+     * g_unix_signal_add() attaches to the default context like every
+     * other _add_ convenience, so these go on the engine's context by
+     * hand.  For the standalone runner the two are the same object;
+     * spelling it out is what stops this path from being the next one
+     * that only works when nobody has embedded us.
+     */
+    {
+        GSource *sigint;
+        GSource *sigterm;
+
+        sigint  = pod_engine_unix_signal_add(self, SIGINT,
+                                              on_unix_signal_cb);
+        sigterm = pod_engine_unix_signal_add(self, SIGTERM,
+                                              on_unix_signal_cb);
+
+        /*
+         * These two live as long as the process, so the context's own
+         * reference is the only one that matters and ours goes now.
+         */
+        g_source_unref(sigint);
+        g_source_unref(sigterm);
+    }
 
     /* Install SIGHUP handler for hot reload if enabled */
     if (pod_config_get_hot_reload_sighup(self->config))
     {
-        self->sighup_source_id = g_unix_signal_add(SIGHUP,
-                                                    on_sighup_cb,
-                                                    self);
+        self->sighup_source = pod_engine_unix_signal_add(self, SIGHUP,
+                                                          on_sighup_cb);
     }
 
     /* Create and run the main loop */
-    self->main_loop = g_main_loop_new(g_main_context_default(), FALSE);
+    self->main_loop = g_main_loop_new(self->context, FALSE);
     g_main_loop_run(self->main_loop);
 
     return TRUE;
@@ -6422,17 +6568,9 @@ pod_engine_stop(PodEngine *self)
     pod_engine_call_lifecycle_hooks_stop(self);
 
     /* Cancel recovery timers before stopping sources — prevents timer
-     * callbacks from firing during or after shutdown. */
-    {
-        GHashTableIter timer_iter;
-        gpointer       timer_key;
-        gpointer       timer_val;
-
-        g_hash_table_iter_init(&timer_iter, self->recovery_timers);
-        while (g_hash_table_iter_next(&timer_iter, &timer_key, &timer_val))
-            g_source_remove(GPOINTER_TO_UINT(timer_val));
-        g_hash_table_remove_all(self->recovery_timers);
-    }
+     * callbacks from firing during or after shutdown. Removal destroys
+     * each source, so emptying the table is the cancellation. */
+    g_hash_table_remove_all(self->recovery_timers);
 
     /* Stop all event sources and disconnect signals */
     for (i = 0; i < self->pods->len; i++)
@@ -6559,19 +6697,7 @@ pod_engine_reload_config(PodEngine  *self,
 
         /* Cancel all recovery timers before clearing pods —
          * prevents timer callbacks from accessing freed PodPod objects */
-        {
-            GHashTableIter timer_iter;
-            gpointer       timer_key;
-            gpointer       timer_val;
-
-            g_hash_table_iter_init(&timer_iter, self->recovery_timers);
-            while (g_hash_table_iter_next(&timer_iter, &timer_key,
-                                           &timer_val))
-            {
-                g_source_remove(GPOINTER_TO_UINT(timer_val));
-            }
-            g_hash_table_remove_all(self->recovery_timers);
-        }
+        g_hash_table_remove_all(self->recovery_timers);
 
         /* 2. Clear old pods and instances */
         g_ptr_array_set_size(self->pods, 0);
@@ -6638,7 +6764,7 @@ pod_engine_reload_config(PodEngine  *self,
         {
             GMainContext *ctx;
 
-            ctx = g_main_context_default();
+            ctx = self->context;
 
             for (j = 0; j < self->pod_instances->len; j++)
             {

@@ -91,7 +91,10 @@ gboolean   pod_engine_load_config(engine, yaml_path, c_config_path, &error);
 gboolean   pod_engine_load_modules(engine, &error);
 gboolean   pod_engine_parse_dsl(engine, dsl_text, &error);
 gboolean   pod_engine_start(engine, &error);
+gboolean   pod_engine_start_embedded(engine, &error);
 void       pod_engine_stop(engine);
+void       pod_engine_set_main_context(engine, gmaincontext);
+GMainContext *pod_engine_get_main_context(engine);
 gboolean   pod_engine_reload_config(engine, &error);
 void       pod_engine_set_context(engine, gvariant_dict);
 GVariant  *pod_engine_get_context(engine);
@@ -108,6 +111,36 @@ IDLE --> RUNNING --> SHUTTING_DOWN --> STOPPED
 *Signals:* =engine-started=, =engine-stopped=, =pod-created=, =event-dispatched=, =handler-completed=, =handler-failed=, =trace=
 
 *Properties:* =state= (PodEngineState), =pod-count= (guint)
+
+**** The main context
+:PROPERTIES:
+:CUSTOM_ID: podengine-main-context
+:END:
+An engine captures the *thread-default* =GMainContext= when it is constructed, and
+attaches everything it owns to that one: every event source, the pod recovery
+timers, the signal handlers, the parallel block's nested loop, and the nested loop
+that =handler_timeout_seconds= makes a handler dispatch block in.
+
+For a standalone =podomation= that is the default context and nothing about it is
+visible. For an application embedding libpodomation it is the context the
+application pushed --- and getting it wrong does not degrade, it *stops*: a
+handler dispatched with a timeout configured blocks in a nested =GMainLoop=, and
+if nothing iterates the context that loop belongs to, the emitting thread never
+comes back. The timeout that exists to break exactly that wait lives on the same
+context, so it cannot rescue it either.
+
+Construct the engine under the context you will drive it from, or name it with
+=pod_engine_set_main_context()= before starting. Both must happen before
+=pod_engine_start()= / =pod_engine_start_embedded()=; afterwards there are
+already sources attached to the old one, and the setter says so rather than
+silently keeping it.
+
+The general rule this follows, for anything added to the engine later:
+=g_timeout_add()=, =g_idle_add()= and =g_unix_signal_add()= attach to the
+*default* context, not the thread-default one. Use
+=g_timeout_source_new_seconds()= and friends plus =g_source_attach(source,
+context)=. The same applies to =g_source_remove()=, which only ever searches the
+default context for the id it is given --- hold the =GSource= instead.
 
 See [[file:engine-features.org][Engine Production Features]] for detailed documentation on error recovery, context injection, state persistence, hot reload, and execution tracing.
 

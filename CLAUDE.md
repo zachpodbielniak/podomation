@@ -436,6 +436,18 @@ make test                           # Run all
 
 ## Conventions
 
+- **Never reach for the default `GMainContext`.** `g_timeout_add()`,
+  `g_idle_add()`, `g_unix_signal_add()` and `g_source_remove()` all
+  operate on the *default* context regardless of the thread-default, so
+  every one of them is a bug in an embedded engine. Use
+  `g_timeout_source_new_seconds()` + `g_source_attach(source, context)`,
+  and hold the `GSource *` rather than the id. The engine's context is
+  `self->context` (`pod_engine_get_main_context()`); a source module is
+  handed one as `start()`'s `context` argument. This cost a hard
+  deadlock: `dispatch_binding_with_timeout()` ran a nested `GMainLoop`
+  on the default context, so an application driving its own context
+  never returned from the emit -- and no test caught it, because they
+  all run on the default context where the two are the same object.
 - Modules are `.so` shared objects loaded at runtime from `module_paths`
 - Each module exports a `pod_module_register` symbol returning a GType
 - Module DSL names (e.g., `timer`) match the string returned by `get_name()`

@@ -20,17 +20,74 @@
 
 #include "pod-vm-virtmanager-private.h"
 
-static const gchar *handler_events[] = {
-    "start", "shutdown", "destroy", "reboot", "reset",
-    "suspend", "resume", "save", "restore",
-    "create_snapshot", "delete_snapshot", "revert_snapshot", "list_snapshots",
-    "migrate", "get_info", "get_xml",
-    "set_vcpus", "set_memory",
-    "attach_device", "detach_device",
-    "attach_filesystem", "detach_filesystem",
-    "list_domains", "define_xml", "undefine",
-    NULL
+/*
+ * The one list of what this module can do.
+ *
+ * It carries the one-line summary as well as the name, because the help
+ * text is built from it -- `help-module vm_virtmanager` used to state a
+ * count and a list written out by hand beside this table, and the two
+ * had drifted apart: it said "22 VM management operations" over a list
+ * of 24, with `undefine` missing from both. `undefine` is what lets a
+ * caller clean up a domain it defined, so somebody looking for it read
+ * the help and concluded the module could not.
+ */
+typedef struct
+{
+    const gchar *name;
+    const gchar *summary;
+} VmHandlerInfo;
+
+static const VmHandlerInfo vm_handlers[] = {
+    { "start",             "Start a defined (shutoff) domain"            },
+    { "shutdown",          "Graceful shutdown"                           },
+    { "destroy",           "Force stop (like pulling the plug)"          },
+    { "reboot",            "Reboot the domain"                           },
+    { "reset",             "Hard reset (no clean shutdown)"              },
+    { "suspend",           "Pause the domain"                            },
+    { "resume",            "Resume a paused domain"                      },
+    { "save",              "Save domain state to file"                   },
+    { "restore",           "Restore domain state from file"              },
+    { "create_snapshot",   "Create a domain snapshot"                    },
+    { "delete_snapshot",   "Delete a domain snapshot"                    },
+    { "revert_snapshot",   "Revert to a snapshot"                        },
+    { "list_snapshots",    "List snapshots for a domain"                 },
+    { "migrate",           "Live migrate domain to another host"         },
+    { "get_info",          "Get domain information"                      },
+    { "get_xml",           "Get domain XML description"                  },
+    { "set_vcpus",         "Set number of virtual CPUs"                  },
+    { "set_memory",        "Set memory allocation"                       },
+    { "attach_device",     "Hot-attach a device via XML"                 },
+    { "detach_device",     "Hot-detach a device via XML"                 },
+    { "attach_filesystem", "Share a host directory (virtiofs/9p)"        },
+    { "detach_filesystem", "Remove a shared host directory"              },
+    { "list_domains",      "List all domains"                            },
+    { "define_xml",        "Define a domain from XML"                    },
+    { "undefine",          "Remove a shutoff domain's definition"        }
 };
+
+/*
+ * The same table as a NULL-terminated name array, which is the shape
+ * PodEventHandler asks for.
+ */
+static const gchar *const *
+vm_handler_names(void)
+{
+    static const gchar *names[G_N_ELEMENTS(vm_handlers) + 1];
+    static gsize built = 0;
+
+    if (g_once_init_enter(&built))
+    {
+        gsize i;
+
+        for (i = 0; i < G_N_ELEMENTS(vm_handlers); i++)
+            names[i] = vm_handlers[i].name;
+
+        names[G_N_ELEMENTS(vm_handlers)] = NULL;
+        g_once_init_leave(&built, 1);
+    }
+
+    return (const gchar *const *)names;
+}
 
 /* --- Parameter info arrays for each handler --- */
 
@@ -1704,7 +1761,7 @@ pod_vm_virtmanager_module_handle_event(PodEventHandler  *handler,
 
     /* Reject unknown handler names before checking the connection so that
      * callers always get the warning regardless of connection state. */
-    if (!g_strv_contains(handler_events, event_name))
+    if (!g_strv_contains(vm_handler_names(), event_name))
     {
         g_warning("VmVirtmanagerModule: unknown handler '%s'", event_name);
         return FALSE;
@@ -1828,7 +1885,7 @@ static const gchar *const *
 pod_vm_virtmanager_module_get_supported_handlers(PodEventHandler *handler)
 {
     (void)handler;
-    return handler_events;
+    return vm_handler_names();
 }
 
 static const PodHandlerParamInfo *
@@ -1994,7 +2051,16 @@ pod_vm_virtmanager_module_get_handler_return_fields(PodEventHandler *handler,
         g_strcmp0(handler_name, "set_vcpus") == 0 ||
         g_strcmp0(handler_name, "set_memory") == 0 ||
         g_strcmp0(handler_name, "attach_device") == 0 ||
-        g_strcmp0(handler_name, "detach_device") == 0)
+        g_strcmp0(handler_name, "detach_device") == 0 ||
+        /*
+         * These three answered with no return fields at all while their
+         * bodies call build_success_result()/build_error_result() like
+         * every other one above -- so the LSP and the help had nothing
+         * to say about what they give back.
+         */
+        g_strcmp0(handler_name, "attach_filesystem") == 0 ||
+        g_strcmp0(handler_name, "detach_filesystem") == 0 ||
+        g_strcmp0(handler_name, "undefine") == 0)
     {
         *n_fields = G_N_ELEMENTS(success_error_return);
         return success_error_return;
@@ -2028,6 +2094,62 @@ pod_vm_virtmanager_module_get_handler_return_fields(PodEventHandler *handler,
 
     *n_fields = 0;
     return NULL;
+}
+
+/*
+ * The HANDLERS section of `help-module vm_virtmanager`, built from the
+ * table above and from the same param/return introspection the language
+ * server reads.  Writing it out a second time by hand is what produced
+ * a count of 22 over a list of 24 with `undefine` in neither.
+ */
+gchar *
+pod_vm_virtmanager_handlers_help(void)
+{
+    GString *text;
+    gsize    i;
+
+    text = g_string_new(NULL);
+    g_string_append_printf(text,
+                           "HANDLERS - %u VM management operations\n\n",
+                           (guint)G_N_ELEMENTS(vm_handlers));
+
+    for (i = 0; i < G_N_ELEMENTS(vm_handlers); i++)
+    {
+        const PodHandlerParamInfo  *params;
+        const PodHandlerReturnInfo *returns;
+        guint                       n = 0;
+        guint                       p;
+
+        g_string_append_printf(text, "  %-26s %s\n",
+                               vm_handlers[i].name, vm_handlers[i].summary);
+
+        params = pod_vm_virtmanager_module_get_handler_params(
+            NULL, vm_handlers[i].name, &n);
+
+        for (p = 0; p < n; p++)
+            g_string_append_printf(text, "    %s (%s, %s): %s\n",
+                                   params[p].name,
+                                   params[p].type_name,
+                                   params[p].required ? "required" : "optional",
+                                   params[p].description);
+
+        if (n == 0)
+            g_string_append(text, "    Params: none\n");
+
+        n = 0;
+        returns = pod_vm_virtmanager_module_get_handler_return_fields(
+            NULL, vm_handlers[i].name, &n);
+
+        for (p = 0; p < n; p++)
+            g_string_append_printf(text, "    -> %s (%s): %s\n",
+                                   returns[p].name,
+                                   returns[p].type_name,
+                                   returns[p].description);
+
+        g_string_append_c(text, '\n');
+    }
+
+    return g_string_free(text, FALSE);
 }
 
 void

@@ -1451,6 +1451,233 @@ test_event_fields_common_prefix(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* 64. The help is the handler table, not a second copy of it          */
+/*                                                                     */
+/* `help-module vm_virtmanager` announced "HANDLERS - 22 VM management */
+/* operations" over a hand-written list of 24, while the module has    */
+/* 25 -- and `undefine`, the one that lets a caller clean up a domain  */
+/* it defined, was in neither the count nor the list. Somebody looking */
+/* for it read the help and concluded the module could not do it.      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_the_help_lists_every_handler(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *const     *handlers;
+    const gchar            *help;
+    guint                   i;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    help = pod_module_get_help(POD_MODULE(m));
+    handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
+
+    for (i = 0; handlers[i] != NULL; i++)
+    {
+        gchar *needle = g_strdup_printf("\n  %s ", handlers[i]);
+
+        if (strstr(help, needle) == NULL)
+            g_error("the help does not list the '%s' handler", handlers[i]);
+
+        g_free(needle);
+    }
+
+    g_object_unref(m);
+}
+
+/*
+ * The number in the heading is the number of entries under it. It was
+ * three short, which is the whole reason the count is now rendered
+ * rather than typed.
+ */
+static void
+test_the_help_counts_what_it_lists(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *const     *handlers;
+    const gchar            *help;
+    const gchar            *heading;
+    guint                   declared = 0;
+    guint                   n = 0;
+    gchar                  *expected;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    help = pod_module_get_help(POD_MODULE(m));
+    handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
+
+    while (handlers[n] != NULL)
+        n++;
+
+    heading = strstr(help, "HANDLERS - ");
+    g_assert_nonnull(heading);
+
+    declared = (guint)g_ascii_strtoull(heading + strlen("HANDLERS - "),
+                                       NULL, 10);
+    g_assert_cmpuint(declared, ==, n);
+
+    /* And it is spelled the way the section header always was. */
+    expected = g_strdup_printf("HANDLERS - %u VM management operations", n);
+    g_assert_nonnull(strstr(help, expected));
+    g_free(expected);
+
+    g_object_unref(m);
+}
+
+static void
+test_the_help_names_undefine(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar            *help;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    help = pod_module_get_help(POD_MODULE(m));
+
+    g_assert_nonnull(strstr(help, "\n  undefine "));
+
+    g_object_unref(m);
+}
+
+/*
+ * attach_filesystem, detach_filesystem and undefine all build a
+ * success/error result and all three reported no return fields at all,
+ * so the LSP and the help had nothing to say about what they give back.
+ */
+static void
+test_every_handler_states_its_returns(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *const     *handlers;
+    guint                   i;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
+
+    for (i = 0; handlers[i] != NULL; i++)
+    {
+        const PodHandlerReturnInfo *returns;
+        guint                       n = 0;
+
+        returns = pod_event_handler_get_handler_return_fields(
+            POD_EVENT_HANDLER(m), handlers[i], &n);
+
+        if (returns == NULL || n == 0)
+            g_error("the '%s' handler declares no return fields",
+                    handlers[i]);
+    }
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 65. The EXAMPLES block is DSL, so it is parsed rather than read     */
+/*                                                                     */
+/* What was there before used `[guard]` brackets the parser has never  */
+/* had, declared pods from `cron_event` and `timer_event` -- neither   */
+/* of which is a module -- bound on_tick on the cron one, and passed   */
+/* kwargs as positional "key: value" strings. Somebody copying it got  */
+/* a syntax error at best and a binding that never fires at worst.     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The event each source module used below emits, checked against
+ * `podomation help-module <name>`.
+ */
+static const struct
+{
+    const gchar *module;
+    const gchar *event;
+} example_source_events[] = {
+    { "cron",  "on_schedule" },
+    { "timer", "on_tick" }
+};
+
+static void
+test_the_examples_parse_and_bind_events_that_exist(void)
+{
+    PodVmVirtmanagerModule *m;
+    PodDslParser           *parser;
+    PodDslProgram          *program;
+    GError                 *error = NULL;
+    GHashTable             *pod_modules;
+    const gchar            *help;
+    const gchar            *start;
+    const gchar            *end;
+    gchar                  *examples;
+    guint                   i;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    help = pod_module_get_help(POD_MODULE(m));
+
+    start = strstr(help, "EXAMPLES\n");
+    g_assert_nonnull(start);
+    start += strlen("EXAMPLES\n");
+    end = strstr(start, "\nNOTES\n");
+    g_assert_nonnull(end);
+    examples = g_strndup(start, (gsize)(end - start));
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, examples, &error);
+
+    if (program == NULL)
+        g_error("the EXAMPLES block does not parse: %s",
+                error != NULL ? error->message : "(no message)");
+
+    pod_modules = g_hash_table_new(g_str_hash, g_str_equal);
+
+    for (i = 0; i < program->pod_decls->len; i++)
+    {
+        PodDslPodDecl *decl = g_ptr_array_index(program->pod_decls, i);
+
+        g_hash_table_insert(pod_modules, decl->pod_name, decl->module_name);
+    }
+
+    for (i = 0; i < program->bindings->len; i++)
+    {
+        PodDslBinding *binding = g_ptr_array_index(program->bindings, i);
+        const gchar   *mod;
+        guint          k;
+
+        mod = g_hash_table_lookup(pod_modules, binding->pod_name);
+        g_assert_nonnull(mod);
+
+        /* A pod of our own may only be bound to an event we emit. */
+        if (g_strcmp0(mod, "vm_virtmanager") == 0 &&
+            !g_strv_contains(
+                pod_event_source_get_supported_events(POD_EVENT_SOURCE(m)),
+                binding->event_name))
+            g_error("the EXAMPLES block binds '%s', which this module does "
+                    "not emit", binding->event_name);
+
+        /* And an action it names has to be one we have. */
+        if (g_strcmp0(binding->module_name, "vm_virtmanager") == 0 &&
+            !g_strv_contains(
+                pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m)),
+                binding->handler_name))
+            g_error("the EXAMPLES block calls vm_virtmanager->%s(), which is "
+                    "not a handler this module has", binding->handler_name);
+
+        for (k = 0; k < G_N_ELEMENTS(example_source_events); k++)
+        {
+            if (g_strcmp0(mod, example_source_events[k].module) != 0)
+                continue;
+
+            if (g_strcmp0(binding->event_name,
+                          example_source_events[k].event) != 0)
+                g_error("the EXAMPLES block binds '%s' on a %s pod; %s emits "
+                        "'%s' and nothing else, so that binding would never "
+                        "fire", binding->event_name, mod, mod,
+                        example_source_events[k].event);
+        }
+    }
+
+    g_hash_table_unref(pod_modules);
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+    g_free(examples);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1601,6 +1828,18 @@ main(int   argc,
                     test_lifecycle_multiple_instantiation);
     g_test_add_func("/vm_virtmanager/lifecycle/dispose-finalize",
                     test_lifecycle_dispose_finalize);
+
+    /* The help is built from the handler table, not written beside it */
+    g_test_add_func("/vm_virtmanager/help/lists-every-handler",
+                    test_the_help_lists_every_handler);
+    g_test_add_func("/vm_virtmanager/help/counts-what-it-lists",
+                    test_the_help_counts_what_it_lists);
+    g_test_add_func("/vm_virtmanager/help/names-undefine",
+                    test_the_help_names_undefine);
+    g_test_add_func("/vm_virtmanager/help/every-handler-states-its-returns",
+                    test_every_handler_states_its_returns);
+    g_test_add_func("/vm_virtmanager/help/examples-parse-and-bind-real-events",
+                    test_the_examples_parse_and_bind_events_that_exist);
 
     /* Cross-cutting */
     g_test_add_func("/vm_virtmanager/handler/single-domain-handlers",

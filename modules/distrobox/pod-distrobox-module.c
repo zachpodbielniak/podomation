@@ -740,18 +740,27 @@ pod_distrobox_module_get_help(PodModule *module)
         "  All of them return stdout, stderr and exit_code. list and exists\n"
         "  add names (a string list); exists adds exists (\"true\"/\"false\").\n"
         "\n"
+        /*
+         * Every line below comes back "Configuration is valid." from
+         * podomation's own validator, and every event and handler name
+         * in it was checked against help-module.  What was here before
+         * named a module that does not exist (timer_event), used an
+         * `as r` capture the parser has never had, and bound on_tick on
+         * a cron pod -- which emits on_schedule only, so it validated
+         * clean and would never once have fired.
+         */
         "EXAMPLES\n"
-        "  # Make a box the first time a machine comes up\n"
-        "  pod boot = timer_event->new(0);\n"
-        "  boot->on_tick => distrobox->exists(\"builder\") as b;\n"
-        "  boot->on_tick where b->exists == \"false\" =>\n"
+        "  # Make a box the first time the engine comes up\n"
+        "  pod boot = engine->new();\n"
+        "  res have := boot->on_startup => distrobox->exists(\"builder\");\n"
+        "  boot->on_startup where have->exists == \"false\" =>\n"
         "    distrobox->create(\"builder\", \"registry.fedoraproject.org/fedora-toolbox:latest\",\n"
         "                      \"/var/lib/boxes/builder\", \"gcc make git\");\n"
         "\n"
         "  # Run something in it and read the output back\n"
         "  pod nightly = cron->new(\"0 3 * * *\");\n"
-        "  nightly->on_tick => distrobox->exec(\"builder\", \"cd /src && make\") as r;\n"
-        "  nightly->on_tick => print->string_line(\"build said: {r->stdout}\");\n"
+        "  res built := nightly->on_schedule => distrobox->exec(\"builder\", \"cd /src && make\");\n"
+        "  nightly->on_schedule => print->string_line(\"build said: {built->stdout}\");\n"
         "\n"
         "NOTES\n"
         "  - distrobox mounts the invoking user's home directory unless\n"

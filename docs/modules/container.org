@@ -1,11 +1,36 @@
-* container_event --- Container Lifecycle & Management
+* container --- Container Lifecycle & Management
 :PROPERTIES:
-:CUSTOM_ID: container_event--container-lifecycle--management
+:CUSTOM_ID: container--container-lifecycle--management
 :END:
 *Role:* Combined (Source + Handler)
-*DSL name:* =container_event=
+*DSL name:* =container=
 
-Watches container runtime events (Podman or Docker) via =<runtime> events --format json= and emits source events for container lifecycle changes. Also provides handler actions to start, stop, and restart containers.
+Watches container runtime events (Podman or Docker) over the runtime's
+*REST API* and emits source events for container lifecycle changes.  Also
+provides handler actions covering the container lifecycle, from =create=
+and =pull= through to =remove=.
+
+It is the REST API rather than a subprocess, which is what lets one pod
+address a socket, a TCP endpoint, an SSH tunnel or a named Podman
+connection without any of the callers knowing the difference.
+
+--------------
+
+** Declaration
+:PROPERTIES:
+:CUSTOM_ID: declaration
+:END:
+#+begin_example
+pod local  = container->new();
+pod remote = container->new("ssh://admin@server:22/run/podman/podman.sock");
+pod tcp    = container->new("tcp://host:2375");
+pod named  = container->new("myconn");
+#+end_example
+
+=new([connection_uri])= --- the URI is optional and falls back to the
+module-level =socket_path=.  The schemes are =unix://= (or a bare socket
+path), =ssh://user@host:port/socket=, =tcp://host:port=, and a Podman
+named connection.  An =ssh://= URI spawns its own tunnel.
 
 --------------
 
@@ -13,45 +38,34 @@ Watches container runtime events (Podman or Docker) via =<runtime> events --form
 :PROPERTIES:
 :CUSTOM_ID: events-source
 :END:
-*** =on_start=
-:PROPERTIES:
-:CUSTOM_ID: on_start
-:END:
-Fires when a container starts.
+| Event                    | Fires when                       |
+|--------------------------+----------------------------------|
+| =on_start=               | A container started              |
+| =on_stop=                | A container was stopped          |
+| =on_die=                 | A container process exited       |
+| =on_create=              | A container was created          |
+| =on_destroy=             | A container was removed          |
+| =on_health=              | Health status changed            |
+| =on_health_healthy=      | Health became healthy            |
+| =on_health_unhealthy=    | Health became unhealthy          |
+| =on_oom=                 | A container was OOM killed       |
+| =on_image_pull=          | An image was pulled              |
+| =on_image_delete=        | An image was deleted             |
+| =on_network_connect=     | A network was connected          |
+| =on_network_disconnect=  | A network was disconnected       |
 
-*Event data:* =a{sv}=
+*Event data:* =a{sv}=, the same shape for every event above.
 
-| Key              | Type   | Description                    |
-|------------------+--------+--------------------------------|
-| =container_id=   | string | Container ID                   |
-| =container_name= | string | Container name                 |
-| =image=          | string | Container image                |
-| =action=         | string | The runtime action (="start"=) |
-| =status=         | string | Status string                  |
+| Key              | Type   | Description                            |
+|------------------+--------+----------------------------------------|
+| =container_id=   | string | Container ID                           |
+| =container_name= | string | Container name                         |
+| =image=          | string | Container image                        |
+| =action=         | string | The runtime action (="start"=, ...)    |
+| =status=         | string | Status string                          |
+| =message=        | string | Anything the runtime said about it     |
 
-*** =on_stop=
-:PROPERTIES:
-:CUSTOM_ID: on_stop
-:END:
-Fires when a container is stopped or killed.
-
-*Event data:* same as =on_start=
-
-*** =on_die=
-:PROPERTIES:
-:CUSTOM_ID: on_die
-:END:
-Fires when a container process dies.
-
-*Event data:* same as =on_start=
-
-*** =on_health=
-:PROPERTIES:
-:CUSTOM_ID: on_health
-:END:
-Fires on container health status changes.
-
-*Event data:* same as =on_start=
+Read a field with =​{event->container_name}=.
 
 --------------
 
@@ -59,52 +73,48 @@ Fires on container health status changes.
 :PROPERTIES:
 :CUSTOM_ID: handler-actions
 :END:
-*** =start=
+| Action     | Params                                       | Returns                                                |
+|------------+----------------------------------------------+--------------------------------------------------------|
+| =start=    | =target=                                     | =container_id=, =started=                              |
+| =stop=     | =target=                                     | =container_id=, =stopped=                              |
+| =restart=  | =target=                                     | =container_id=, =restarted=                            |
+| =kill=     | =target=, =signal=                           | =container_id=, =killed=                               |
+| =pause=    | =target=                                     | =container_id=, =paused=                               |
+| =unpause=  | =target=                                     | =container_id=, =unpaused=                             |
+| =remove=   | =target=, =force=                            | =container_id=, =removed=                              |
+| =create=   | =image=, =name=, =env=, =ports=, =volumes=, =mounts=, =command= | =container_id=, =created=           |
+| =pull=     | =image=                                      | =image=, =pulled=                                      |
+| =exec=     | =target=, =command=                          | =exit_code=, =stdout=, =stderr=                        |
+| =logs=     | =target=                                     | =stdout=, =stderr=                                     |
+| =inspect=  | =target=                                     | =container_id=, =name=, =image=, =state=, =status=, =pid=, =created= |
+| =stats=    | =target=                                     | =cpu_percent=, =memory_percent=, =memory_usage=, =memory_limit=, =net_input=, =net_output=, =block_input=, =block_output=, =pids= |
+| =list=     | =filters=                                    | =count=, =names=, =ids=                                |
+
+Only the first parameter of each is required, except =exec=, which needs
+both.  =target= is a container name or ID; =start= starts an *existing*
+container rather than creating one, which is what =create= and =pull= are
+for.
+
+*** The success flags are strings
 :PROPERTIES:
-:CUSTOM_ID: start
+:CUSTOM_ID: success-flags-are-strings
 :END:
-Start a new container from an image (runs =<runtime> run -d <target>=).
 
-*Parameters:* =(image_name)= -- string
+=started=, =stopped=, =restarted=, =killed=, =paused=, =unpaused=,
+=removed=, =created= and =pulled= are declared as =boolean= in the
+handler metadata and arrive as the *string* ="true"= or ="false"=.  A
+guard has to compare against the string:
 
-*Result:* =a{sv}=
+#+begin_example
+pod containers = container->new();
 
-| Key            | Type    | Description                                |
-|----------------+---------+--------------------------------------------|
-| =container_id= | string  | ID of the newly started container          |
-| =started=      | boolean | Whether the container started successfully |
+res gone := containers->on_die => container->stop("{event->container_id}");
+containers->on_die where gone->stopped == "false" =>
+    log->write_error("could not stop {event->container_name}");
+#+end_example
 
-*** =stop=
-:PROPERTIES:
-:CUSTOM_ID: stop
-:END:
-Stop a running container.
-
-*Parameters:* =(container_id_or_name)= -- string
-
-*Result:* =a{sv}=
-
-| Key            | Type    | Description                |
-|----------------+---------+----------------------------|
-| =container_id= | string  | Container ID or name       |
-| =stopped=      | boolean | Whether the stop succeeded |
-
-*** =restart=
-:PROPERTIES:
-:CUSTOM_ID: restart
-:END:
-Restart a container.
-
-*Parameters:* =(container_id_or_name)= -- string
-
-*Result:* =a{sv}=
-
-| Key            | Type    | Description                   |
-|----------------+---------+-------------------------------|
-| =container_id= | string  | Container ID or name          |
-| =restarted=    | boolean | Whether the restart succeeded |
-
---------------
+=inspect= is the one to watch: its =created= is a *timestamp*, not a
+success flag, because it reports the container's creation time.
 
 *** =create=
 :PROPERTIES:
@@ -112,24 +122,15 @@ Restart a container.
 :END:
 Create a container from an image, without starting it.
 
-*Parameters:* =(image, name, env, ports, mounts, command)= -- the first is
-required, the rest optional strings.
-
 | Parameter  | Type   | Description                                                             |
 |------------+--------+-------------------------------------------------------------------------|
 | =image=    | string | Image to create from; must already be present, this does not pull       |
 | =name=     | string | Container name; podman generates one when omitted                       |
 | =env=      | string | JSON object of environment variables                                    |
 | =ports=    | string | JSON port mappings                                                      |
+| =volumes=  | string | JSON named volume mounts                                                |
 | =mounts=   | string | JSON array of ={source,destination,type,read_only,relabel,size}=        |
 | =command=  | string | JSON array of strings to run                                            |
-
-*Result:* =a{sv}=
-
-| Key            | Type   | Description                          |
-|----------------+--------+--------------------------------------|
-| =container_id= | string | The new container's ID               |
-| =created=      | string | ="true"= or ="false"=                |
 
 Without =command= the image's own entrypoint runs.  For a plain base
 image that means the container exits the moment it starts, which is fine
@@ -150,16 +151,27 @@ a success with an empty id.
 #+begin_src yaml
 modules:
   container:
-    runtime: "podman"
-    socket_path: null
+    enabled: true
+    socket_path: "/run/podman/podman.sock"
+    default_connection: ""
+    reconnect_delay_ms: 5000
+    max_reconnects: 0
     request_timeout_seconds: 60
 #+end_src
 
-| Field                       | Type   | Default    | Description                                            |
-|-----------------------------+--------+------------+--------------------------------------------------------|
-| =runtime=                   | string | ="podman"= | Container runtime: ="podman"= or ="docker"=            |
-| =socket_path=               | string | =null=     | Optional custom socket path for the runtime            |
-| =request_timeout_seconds=   | int    | =60=       | Silence on the API socket before a read fails; 0 waits |
+| Field                       | Type   | Default                        | Description                                            |
+|-----------------------------+--------+--------------------------------+--------------------------------------------------------|
+| =enabled=                   | bool   | =true=                         | Whether the module runs at all                         |
+| =socket_path=               | string | =/run/podman/podman.sock=      | Default unix socket for pods that name no URI          |
+| =default_connection=        | string | =""=                           | Podman named connection; overrides =socket_path=       |
+| =reconnect_delay_ms=        | int    | =5000=                         | Delay between event-stream reconnects                  |
+| =max_reconnects=            | int    | =0=                            | Reconnect attempts before giving up; =0= is unlimited  |
+| =request_timeout_seconds=   | int    | =60=                           | Silence on the API socket before a read fails; 0 waits |
+
+A =runtime= key is also parsed and is *not read by anything*: it dates
+from the subprocess implementation this module no longer has.  Setting it
+to ="docker"= does nothing --- point =socket_path= at Docker's socket
+instead.
 
 *** The timeout bounds silence, not work
 :PROPERTIES:
@@ -195,8 +207,18 @@ it stops on its =GCancellable= instead.
 :CUSTOM_ID: example
 :END:
 #+begin_example
-container_event->on_die => log->write_error("Container died: {container_name} ({image})");
-container_event->on_die => container_event->restart("{container_id}");
-healthcheck->on_unhealthy => container_event->restart("my-web-app");
-engine_event->on_startup => container_event->start("nginx:latest");
+pod containers = container->new();
+pod boot       = engine->new();
+
+containers->on_die =>
+    log->write_error("container died: {event->container_name} ({event->image})");
+containers->on_die => container->restart("{event->container_id}");
+containers->on_health_unhealthy => container->restart("{event->container_name}");
+
+boot->on_startup => container->start("my-web-app");
 #+end_example
+
+Note that both sides of =>= may be written as either the pod name
+(=containers=) or the module name (=container=); the engine resolves
+both.  A *source* has to be a declared pod, though, so the left-hand side
+of every binding names one.

@@ -705,11 +705,142 @@ test_list_and_exists_agree_on_this_machine(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* The EXAMPLES block is DSL, so it is parsed rather than proofread    */
+/*                                                                     */
+/* What was there before was wrong three ways and every one of them    */
+/* was invisible: it declared a pod from `timer_event`, which is not a */
+/* module; it captured a result with `... as b`, which the parser has  */
+/* never had; and it bound `on_tick` on a `cron` pod, which emits      */
+/* on_schedule only -- so the third one validates clean and would      */
+/* never once have fired.                                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The events each module used in the examples emits, checked against
+ * `podomation help-module <name>`. A cross-module expectation has to be
+ * written down somewhere; here it is one table rather than scattered
+ * through prose that nobody re-reads.
+ */
+static const struct
+{
+    const gchar *module;
+    const gchar *event;
+} known_source_events[] = {
+    { "engine", "on_startup" },
+    { "cron",   "on_schedule" },
+    { "timer",  "on_tick" }
+};
+
+static gchar *
+extract_examples(const gchar *help)
+{
+    const gchar *start;
+    const gchar *end;
+
+    start = strstr(help, "EXAMPLES\n");
+    g_assert_nonnull(start);
+    start += strlen("EXAMPLES\n");
+
+    end = strstr(start, "\nNOTES\n");
+    g_assert_nonnull(end);
+
+    return g_strndup(start, (gsize)(end - start));
+}
+
+static void
+test_the_examples_parse_and_bind_events_that_exist(void)
+{
+    PodDistroboxModule *module;
+    PodDslParser       *parser;
+    PodDslProgram      *program = NULL;
+    GError             *error = NULL;
+    GHashTable         *pod_modules;
+    gchar              *examples;
+    guint               i;
+
+    module = g_object_new(POD_TYPE_DISTROBOX_MODULE, NULL);
+    examples = extract_examples(pod_module_get_help(POD_MODULE(module)));
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, examples, &error);
+
+    if (program == NULL)
+        g_error("the EXAMPLES block does not parse: %s",
+                error != NULL ? error->message : "(no message)");
+
+    pod_modules = g_hash_table_new(g_str_hash, g_str_equal);
+
+    for (i = 0; i < program->pod_decls->len; i++)
+    {
+        PodDslPodDecl *decl = g_ptr_array_index(program->pod_decls, i);
+        gboolean       known = FALSE;
+        guint          k;
+
+        for (k = 0; k < G_N_ELEMENTS(known_source_events); k++)
+        {
+            if (g_strcmp0(decl->module_name, known_source_events[k].module) == 0)
+                known = TRUE;
+        }
+
+        if (!known)
+            g_error("the EXAMPLES block declares a pod from '%s', which is "
+                    "not one of the source modules this help uses",
+                    decl->module_name);
+
+        g_hash_table_insert(pod_modules, decl->pod_name, decl->module_name);
+    }
+
+    for (i = 0; i < program->bindings->len; i++)
+    {
+        PodDslBinding *binding = g_ptr_array_index(program->bindings, i);
+        const gchar   *mod;
+        guint          k;
+
+        mod = g_hash_table_lookup(pod_modules, binding->pod_name);
+        g_assert_nonnull(mod);
+
+        for (k = 0; k < G_N_ELEMENTS(known_source_events); k++)
+        {
+            if (g_strcmp0(mod, known_source_events[k].module) != 0)
+                continue;
+
+            if (g_strcmp0(binding->event_name,
+                          known_source_events[k].event) != 0)
+                g_error("the EXAMPLES block binds '%s' on a %s pod; %s emits "
+                        "'%s' and nothing else, so that binding would never "
+                        "fire", binding->event_name, mod, mod,
+                        known_source_events[k].event);
+        }
+
+        /* Every distrobox action it names has to be one we have. */
+        if (g_strcmp0(binding->module_name, "distrobox") == 0)
+        {
+            const gchar *const *handlers =
+                pod_event_handler_get_supported_handlers(
+                    POD_EVENT_HANDLER(module));
+
+            if (!g_strv_contains(handlers, binding->handler_name))
+                g_error("the EXAMPLES block calls distrobox->%s(), which is "
+                        "not a handler this module has",
+                        binding->handler_name);
+        }
+    }
+
+    g_hash_table_unref(pod_modules);
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+    g_free(examples);
+    g_object_unref(module);
+}
+
 int
 main(int argc, char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
 
+    g_test_add_func("/distrobox/examples-parse-and-bind-real-events",
+                    test_the_examples_parse_and_bind_events_that_exist);
     g_test_add_func("/distrobox/module-registers", test_module_registers);
     g_test_add_func("/distrobox/is-a-handler-not-a-source",
                     test_the_module_is_a_handler_and_not_a_source);

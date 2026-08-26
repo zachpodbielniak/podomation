@@ -36,8 +36,8 @@ pods: |
 
   # Push metrics to StatsD every time a cron event fires
   pod flush_timer = cron->new("*/1 * * * *");
-  res push_result := flush_timer->on_tick => metrics->push();
-  flush_timer->on_tick => log->write_info("metrics pushed: {push_result->metric_count} metrics");
+  res push_result := flush_timer->on_schedule => metrics->push();
+  flush_timer->on_schedule => log->write_info("metrics pushed: {push_result->metric_count} metrics");
 
 modules:
   metrics:
