@@ -499,6 +499,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->container.default_connection = NULL;
 	m->container.reconnect_delay_ms = 5000;
 	m->container.max_reconnects     = 0;
+	m->container.request_timeout_seconds = 60;
 
 	/* fifo (disabled by default) */
 	m->mq_fifo.enabled             = FALSE;
@@ -2239,6 +2240,8 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            (guint *)&m->container.reconnect_delay_ms);
 		pod_config_read_module_uint(mod, "max_reconnects",
 		                            (guint *)&m->container.max_reconnects);
+		pod_config_read_module_uint(mod, "request_timeout_seconds",
+		                            (guint *)&m->container.request_timeout_seconds);
 	}
 
 	/* matrix */

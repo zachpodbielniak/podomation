@@ -319,6 +319,7 @@ typedef struct _PodContainerConfig {
 	gchar    *default_connection;   /* default Podman named connection (overrides socket_path) */
 	gint      reconnect_delay_ms;   /* delay between event stream reconnects (ms) */
 	gint      max_reconnects;       /* 0 = unlimited */
+	gint      request_timeout_seconds; /* silence on the API socket before a read fails; 0 = wait for ever */
 } PodContainerConfig;
 
 typedef struct _PodMatrixConfig {

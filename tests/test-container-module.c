@@ -1542,6 +1542,185 @@ test_container_stop_does_not_hang_on_a_silent_socket(void)
     g_thread_unref(server);
 }
 
+/*
+ * Accepts, and then says nothing at all.
+ *
+ * Distinct from silent_event_server(), which sends headers first: this
+ * is the case the daemon actually met -- a socket that completes the
+ * connect and never writes a byte -- so the read that hangs is the
+ * status line, which is the very first one.
+ */
+static gpointer
+mute_server(gpointer data)
+{
+    GSocketListener   *listener = data;
+    GSocketConnection *conn;
+
+    conn = g_socket_listener_accept(listener, NULL, NULL, NULL);
+
+    if (conn != NULL)
+    {
+        /* Held open, because closing it would answer the question. */
+        while (TRUE)
+            g_usleep(100 * 1000);
+    }
+
+    return NULL;
+}
+
+/*
+ * A request to a socket that never answers fails, and says so.
+ *
+ * Without a timeout this read blocks for the life of the process, and
+ * the caller is whoever asked -- which for clawtilla was the daemon's
+ * own start, before its main loop was running.  The result there was a
+ * daemon that answered no IPC, ignored SIGTERM, and had to be killed by
+ * systemd with SIGABRT.  A read that fails is recoverable; one that
+ * never returns is not, and the difference is this one property.
+ *
+ * A subprocess with a timeout, because the failure mode is a hang: an
+ * in-process assertion would take the whole suite with it.
+ */
+static void
+test_container_a_request_to_a_mute_socket_times_out(void)
+{
+    PodContainerModule *m;
+    GSocketListener    *listener;
+    GSocketAddress     *addr;
+    GThread            *server;
+    GError             *error = NULL;
+    GVariant           *result;
+    g_autofree gchar   *dir = NULL;
+    g_autofree gchar   *sock = NULL;
+    gint64              began;
+    gint64              took;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    dir  = g_dir_make_tmp("podomation-mute-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    sock = g_build_filename(dir, "podman.sock", NULL);
+
+    listener = g_socket_listener_new();
+    addr     = g_unix_socket_address_new(sock);
+
+    g_assert_true(g_socket_listener_add_address(listener, addr,
+                                                G_SOCKET_TYPE_STREAM,
+                                                G_SOCKET_PROTOCOL_DEFAULT,
+                                                NULL, NULL, NULL));
+
+    server = g_thread_new("mute", mute_server, listener);
+
+    m = pod_container_module_new();
+    g_free(m->socket_path);
+    m->socket_path     = g_strdup(sock);
+    m->conn_type       = CONTAINER_CONN_UNIX;
+    m->request_timeout = 1;
+
+    began  = g_get_monotonic_time();
+    result = container_http_request(m, "GET", "/v1.0.0/libpod/containers/json",
+                                    NULL, &error);
+    took   = g_get_monotonic_time() - began;
+
+    g_assert_null(result);
+    g_assert_nonnull(error);
+    g_assert_true(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT));
+
+    /*
+     * Asserted on both sides.  Too fast would mean it failed for some
+     * other reason and the timeout was never reached, which passes while
+     * proving nothing.
+     */
+    g_assert_cmpint(took, >=, 900 * 1000);
+    g_assert_cmpint(took, <,  15 * G_USEC_PER_SEC);
+
+    g_clear_error(&error);
+    g_object_unref(m);
+    g_object_unref(addr);
+    g_object_unref(listener);
+    g_thread_unref(server);
+}
+
+/*
+ * And the event stream keeps none of that.
+ *
+ * The obvious way to add a timeout is to put it on the socket every
+ * caller opens, and that quietly breaks the one caller whose socket is
+ * *meant* to be quiet: an event stream on an idle host receives nothing
+ * for hours by design.  With a shared timeout it would be torn down and
+ * reconnected every @request_timeout seconds for ever, on a host where
+ * nothing was wrong.
+ *
+ * So this waits past several multiples of the timeout and asserts the
+ * stream neither dropped nor reconnected.  It fails if somebody applies
+ * the timeout to container_open_stream()'s third caller.
+ */
+static void
+test_container_the_event_stream_has_no_read_timeout(void)
+{
+    PodContainerModule *m;
+    GSocketListener    *listener;
+    GSocketAddress     *addr;
+    GThread            *server;
+    g_autofree gchar   *dir = NULL;
+    g_autofree gchar   *sock = NULL;
+    guint               waited;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    dir  = g_dir_make_tmp("podomation-quiet-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    sock = g_build_filename(dir, "podman.sock", NULL);
+
+    listener = g_socket_listener_new();
+    addr     = g_unix_socket_address_new(sock);
+
+    g_assert_true(g_socket_listener_add_address(listener, addr,
+                                                G_SOCKET_TYPE_STREAM,
+                                                G_SOCKET_PROTOCOL_DEFAULT,
+                                                NULL, NULL, NULL));
+
+    server = g_thread_new("quiet-events", silent_event_server, listener);
+
+    m = pod_container_module_new();
+    g_free(m->socket_path);
+    m->socket_path     = g_strdup(sock);
+    m->conn_type       = CONTAINER_CONN_UNIX;
+    m->request_timeout = 1;
+
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, NULL));
+
+    for (waited = 0; waited < 100 && !m->connected; waited++)
+        g_usleep(50 * 1000);
+
+    g_assert_true(m->connected);
+
+    /* Three times the timeout, on a socket that says nothing. */
+    g_usleep(3 * G_USEC_PER_SEC);
+
+    g_assert_true(m->connected);
+    g_assert_cmpuint(m->reconnect_count, ==, 0);
+
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+
+    g_object_unref(m);
+    g_object_unref(addr);
+    g_object_unref(listener);
+    g_thread_unref(server);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1676,6 +1855,10 @@ main(int   argc,
                     test_container_build_event_data);
     g_test_add_func("/container/stop-does-not-hang-on-a-silent-socket",
                     test_container_stop_does_not_hang_on_a_silent_socket);
+    g_test_add_func("/container/request-to-a-mute-socket-times-out",
+                    test_container_a_request_to_a_mute_socket_times_out);
+    g_test_add_func("/container/event-stream-has-no-read-timeout",
+                    test_container_the_event_stream_has_no_read_timeout);
     g_test_add_func("/container/map-event-to-signals",
                     test_container_map_event_to_signals);
 

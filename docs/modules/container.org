@@ -152,12 +152,41 @@ modules:
   container:
     runtime: "podman"
     socket_path: null
+    request_timeout_seconds: 60
 #+end_src
 
-| Field         | Type   | Default    | Description                                 |
-|---------------+--------+------------+---------------------------------------------|
-| =runtime=     | string | ="podman"= | Container runtime: ="podman"= or ="docker"= |
-| =socket_path= | string | =null=     | Optional custom socket path for the runtime |
+| Field                       | Type   | Default    | Description                                            |
+|-----------------------------+--------+------------+--------------------------------------------------------|
+| =runtime=                   | string | ="podman"= | Container runtime: ="podman"= or ="docker"=            |
+| =socket_path=               | string | =null=     | Optional custom socket path for the runtime            |
+| =request_timeout_seconds=   | int    | =60=       | Silence on the API socket before a read fails; 0 waits |
+
+*** The timeout bounds silence, not work
+:PROPERTIES:
+:CUSTOM_ID: the-timeout-bounds-silence
+:END:
+
+=request_timeout_seconds= is applied per read, and the clock restarts
+every time bytes arrive.  So an image pull that streams progress for ten
+minutes is never cut off, while a socket that accepted the connection
+and then stopped talking is an error after a minute.  That distinction
+is why one number can serve a =create= and a =pull= alike --- a timeout
+on the whole request would have to be either useless or wrong.
+
+It matters because the caller is somebody else's main thread.  A read
+with no bound is not a slow operation, it is an unrecoverable one:
+clawtilla's daemon provisioned container agents from inside its own
+startup, and a podman socket that never answered left a process that
+served no requests, ignored =SIGTERM=, and had to be killed with
+=SIGABRT=.
+
+Set it to =0= to wait for ever, which is what every version before this
+one did.
+
+The *event stream* deliberately has no read timeout however this is set.
+It is idle by design between events, so a timeout there would tear it
+down and reconnect it every interval on a host where nothing was wrong;
+it stops on its =GCancellable= instead.
 
 --------------
 

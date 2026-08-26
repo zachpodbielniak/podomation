@@ -38,6 +38,20 @@ typedef enum {
     CONTAINER_CONN_NAMED
 } ContainerConnType;
 
+/*
+ * Sixty seconds with nothing arriving on the API socket.
+ *
+ * Long enough that no working podman trips it: the clock restarts on
+ * every byte, so an image pull streams progress and stays alive however
+ * long it takes.  Short enough that a socket which accepted the
+ * connection and then went silent is an error somebody can act on rather
+ * than a process that has to be killed.
+ *
+ * The value is a bound on *silence*, not on work, which is why one
+ * number can serve a create and a pull alike.
+ */
+#define CONTAINER_DEFAULT_REQUEST_TIMEOUT (60)
+
 /* ------------------------------------------------------------------ */
 /* PodContainerModule instance                                        */
 /* ------------------------------------------------------------------ */
@@ -60,6 +74,19 @@ struct _PodContainerModule
     /* Reconnect config */
     guint           reconnect_delay_ms;
     guint           max_reconnects;
+
+    /*
+     * How long a single read from the API socket may take before it is
+     * an error rather than a wait.
+     *
+     * Per read, not per request: GSocket restarts the clock every time
+     * bytes arrive, so a pull that streams progress for ten minutes is
+     * never cut off while a socket that has gone quiet is.  Which is the
+     * distinction that matters -- the timeout exists for a peer that
+     * accepted the connection and then said nothing, and that peer is
+     * indistinguishable from a slow one until you stop waiting.
+     */
+    guint           request_timeout;
 
     /* Event stream state */
     GThread        *stream_thread;
@@ -194,12 +221,23 @@ container_build_request(const gchar *method,
 static GIOStream *
 container_open_stream(PodContainerModule *self,
                       GCancellable       *cancellable,
+                      guint               io_timeout,
                       GError            **error)
 {
     GSocketClient *client;
     GSocketConnection *conn = NULL;
 
     client = g_socket_client_new();
+
+    /*
+     * The connect is bounded for every caller, the event stream
+     * included: a socket nobody is accepting on must not park a thread
+     * for the life of the process.
+     */
+    if (self->request_timeout > 0)
+    {
+        g_socket_client_set_timeout(client, self->request_timeout);
+    }
 
     if (self->conn_type == CONTAINER_CONN_TCP)
     {
@@ -237,6 +275,16 @@ container_open_stream(PodContainerModule *self,
     if (conn == NULL)
         return NULL;
 
+    /*
+     * Said again on the socket itself, because the two kinds of caller
+     * want opposite things and GSocketClient has one knob for both.  A
+     * request/response wants reads bounded; the event stream is idle by
+     * design between events and would be torn down every @io_timeout
+     * seconds on a quiet host, so it asks for 0 and stops instead on its
+     * GCancellable.
+     */
+    g_socket_set_timeout(g_socket_connection_get_socket(conn), io_timeout);
+
     return G_IO_STREAM(conn);
 }
 
@@ -262,7 +310,23 @@ container_read_http_response_full(GDataInputStream  *din,
     /* Status line */
     line = g_data_input_stream_read_line(din, &len, NULL, error);
     if (line == NULL)
+    {
+        /*
+         * A clean close reads as end-of-stream, which returns NULL with
+         * no GError -- so the caller reported a failure it could not
+         * describe, and whoever saw it went looking for a bug in their
+         * own error handling.  A peer that hung up before answering is a
+         * fact worth stating.
+         */
+        if (error != NULL && *error == NULL)
+        {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED,
+                                "container: the API socket closed before "
+                                "answering");
+        }
+
         return -1;
+    }
 
     /* HTTP/1.x STATUS_CODE REASON */
     {
@@ -425,7 +489,7 @@ container_http_exchange(PodContainerModule *self,
         *length_out = 0;
     }
 
-    stream = container_open_stream(self, NULL, error);
+    stream = container_open_stream(self, NULL, self->request_timeout, error);
     if (stream == NULL)
     {
         return -1;
@@ -484,7 +548,7 @@ container_http_request(PodContainerModule *self,
     GVariant         *result    = NULL;
     JsonParser       *parser;
 
-    stream = container_open_stream(self, NULL, error);
+    stream = container_open_stream(self, NULL, self->request_timeout, error);
     if (stream == NULL)
         return NULL;
 
@@ -639,7 +703,7 @@ container_http_stream(PodContainerModule *self,
     gchar         *line;
     gsize          len;
 
-    stream = container_open_stream(self, self->stream_cancel, error);
+    stream = container_open_stream(self, self->stream_cancel, 0, error);
     if (stream == NULL)
         return NULL;
 
@@ -3123,6 +3187,9 @@ pod_container_module_configure_impl(PodModule *module,
 
     self->max_reconnects = (guint)cc->max_reconnects;
 
+    if (cc->request_timeout_seconds >= 0)
+        self->request_timeout = (guint)cc->request_timeout_seconds;
+
     /* If a named connection is configured at module level, apply it */
     if (cc->default_connection != NULL && cc->default_connection[0] != '\0')
     {
@@ -3343,6 +3410,7 @@ pod_container_module_init(PodContainerModule *self)
     self->ssh_tunnel_socket  = NULL;
     self->reconnect_delay_ms = 5000;
     self->max_reconnects     = 0;
+    self->request_timeout    = CONTAINER_DEFAULT_REQUEST_TIMEOUT;
     self->stream_thread      = NULL;
     self->stream_context     = NULL;
     self->stream_loop        = NULL;

@@ -125,6 +125,10 @@ modules:
     enabled: false
     runtime: "podman"
     socket_path: ""
+    # Seconds of silence on the API socket before a read fails. Per read,
+    # so a pull that keeps streaming progress is never cut off. 0 waits
+    # for ever, which is what every version before this one did.
+    request_timeout_seconds: 60
   matrix:
     enabled: false
     homeserver: ""
