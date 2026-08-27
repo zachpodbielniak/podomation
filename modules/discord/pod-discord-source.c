@@ -26,6 +26,21 @@ static const gchar *source_events[] = {
 
 /* --- Hex decode helper --- */
 
+/*
+ * Only the GnuTLS build has a caller.  Both uses are inside the
+ * #ifdef HAVE_GNUTLS in discord_verify_signature() below, so without
+ * GnuTLS this is a static function nothing references and -Wunused-
+ * function is right about it.  Guarding the definition rather than
+ * deleting it: it is live code in the configuration that ships wherever
+ * GnuTLS is installed, and deleting it would take Discord's signature
+ * verification with it.
+ *
+ * It surfaced in tests/test-discord-module.c, which #includes this file
+ * and is built by the generic test rule -- so the test TU never gets
+ * the -DHAVE_GNUTLS the module's own Makefile adds.
+ */
+#ifdef HAVE_GNUTLS
+
 static gboolean
 hex_decode(const gchar *hex,
            guchar      *out,
@@ -56,6 +71,8 @@ hex_decode(const gchar *hex,
 
     return TRUE;
 }
+
+#endif /* HAVE_GNUTLS */
 
 /* --- Ed25519 signature verification --- */
 
