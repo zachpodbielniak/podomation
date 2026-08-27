@@ -222,11 +222,14 @@ make
 # Debug build (symbols, -O0 -g3)
 make DEBUG=1
 
-# Run tests
+# Run tests -- hermetic: no network, and nothing that can wait on a person
 make test
 
 # Verbose test output
 make test-verbose
+
+# Also run the cases needing real infrastructure (currently a live sshd)
+make test-integration
 
 # Install to /usr/local (or set PREFIX)
 sudo make install

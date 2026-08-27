@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 /*
@@ -444,6 +445,19 @@ test_container_conn_type_tcp(void)
 
 /* ------------------------------------------------------------------ */
 /* Test: connection URI type detection — "ssh://" → SSH               */
+/*                                                                     */
+/* This test used to call container_apply_connection_uri(), whose      */
+/* comment claimed "We don't actually start the tunnel in tests".      */
+/* It did: apply spawned a real `ssh` at 127.0.0.1 on every run, and   */
+/* OpenSSH answers a host key it does not know by running SSH_ASKPASS  */
+/* -- gnome-ssh-askpass -- and waiting for a person for ever.  The     */
+/* dialog outlived the SIGKILL dispose() sends the ssh and kept the    */
+/* stdout it inherited from `make test` open, so the suite stopped     */
+/* here with no output and no failure until somebody clicked it.       */
+/*                                                                     */
+/* Classification is now separable from spawning, so this asserts the  */
+/* classification and nothing starts.  The live tunnel is covered by   */
+/* /container/ssh-tunnel-live, behind POD_TEST_INTEGRATION.            */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -451,13 +465,107 @@ test_container_conn_type_ssh(void)
 {
     PodContainerModule *m;
 
-    /* We don't actually start the tunnel in tests — just verify the type
-     * is classified as SSH before the tunnel attempt. We construct with
-     * an obviously unreachable host and verify the conn_type field. */
     m = pod_container_module_new();
-    container_apply_connection_uri(m, "ssh://admin@127.0.0.1:22/run/podman/podman.sock");
-    g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_UNIX); /* after tunnel attempt falls back to unix */
+    g_assert_cmpint(container_classify_connection_uri(
+                        m, "ssh://admin@myhost:22/run/podman/podman.sock"),
+                    ==, CONTAINER_CONN_SSH);
+    /* Classifying must not have started anything. */
+    g_assert_null(m->ssh_proc);
+    g_assert_null(m->ssh_tunnel_socket);
     g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: the tunnel command line, without running it                   */
+/*                                                                     */
+/* BatchMode=yes is the assertion that matters: it is the one option   */
+/* that turns an unknown host key from a dialog nobody is there to     */
+/* answer into an immediate refusal.  Measured against a real sshd     */
+/* with 127.0.0.1 absent from known_hosts: without it the askpass      */
+/* helper runs and ssh never returns; with it ssh exits in 30ms with   */
+/* "Host key verification failed".                                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_ssh_tunnel_argv(void)
+{
+    gchar **argv;
+
+    argv = container_build_ssh_tunnel_argv(
+        "ssh://admin@myhost:2222/run/podman/podman.sock",
+        "/tmp/podman-deadbeef.sock");
+
+    g_assert_nonnull(argv);
+    g_assert_cmpstr(argv[0],  ==, "ssh");
+    g_assert_cmpstr(argv[1],  ==, "-N");
+    g_assert_cmpstr(argv[2],  ==, "-o");
+    g_assert_cmpstr(argv[3],  ==, "BatchMode=yes");
+    g_assert_cmpstr(argv[4],  ==, "-o");
+    g_assert_cmpstr(argv[5],  ==, "ConnectTimeout=10");
+    g_assert_cmpstr(argv[6],  ==, "-L");
+    g_assert_cmpstr(argv[7],  ==,
+                    "/tmp/podman-deadbeef.sock:/run/podman/podman.sock");
+    g_assert_cmpstr(argv[8],  ==, "admin@myhost");
+    g_assert_cmpstr(argv[9],  ==, "-p");
+    g_assert_cmpstr(argv[10], ==, "2222");
+    g_assert_null(argv[11]);
+
+    g_strfreev(argv);
+}
+
+/* No user in the URI means ssh picks one; the host must stand alone. */
+static void
+test_container_ssh_tunnel_argv_no_user(void)
+{
+    gchar **argv;
+
+    argv = container_build_ssh_tunnel_argv("ssh://myhost",
+                                           "/tmp/podman-1.sock");
+
+    g_assert_nonnull(argv);
+    /* No path in the URI: podman's own default socket is used. */
+    g_assert_true(strv_contains((const gchar *const *)argv,
+                                "/tmp/podman-1.sock:/run/podman/podman.sock"));
+    g_assert_true(strv_contains((const gchar *const *)argv, "myhost"));
+    g_assert_false(strv_contains((const gchar *const *)argv, "@myhost"));
+    /* Default port, since the URI named none. */
+    g_assert_true(strv_contains((const gchar *const *)argv, "22"));
+    /* The prompt guard is not conditional on the URI shape. */
+    g_assert_true(strv_contains((const gchar *const *)argv, "BatchMode=yes"));
+
+    g_strfreev(argv);
+}
+
+/* A URI naming no host at all yields no argv, rather than `ssh -p 22`. */
+static void
+test_container_ssh_tunnel_argv_no_host(void)
+{
+    g_assert_null(container_build_ssh_tunnel_argv("ssh://", "/tmp/x.sock"));
+}
+
+/*
+ * Two connections must not share one local socket, or the second host's
+ * requests are answered by the first host's tunnel.
+ */
+static void
+test_container_ssh_tunnel_socket_distinct(void)
+{
+    gchar *a;
+    gchar *b;
+    gchar *a2;
+
+    a  = container_ssh_tunnel_socket_path("ssh://root@alpha/s.sock");
+    b  = container_ssh_tunnel_socket_path("ssh://root@beta/s.sock");
+    a2 = container_ssh_tunnel_socket_path("ssh://root@alpha/s.sock");
+
+    g_assert_cmpstr(a, !=, b);
+    g_assert_cmpstr(a, ==, a2);   /* and stable, so a restart finds it */
+    g_assert_true(g_str_has_prefix(a, "/tmp/podman-"));
+    g_assert_true(g_str_has_suffix(a, ".sock"));
+
+    g_free(a);
+    g_free(b);
+    g_free(a2);
 }
 
 /* ------------------------------------------------------------------ */
@@ -529,6 +637,135 @@ test_container_ssh_uri_no_user(void)
     g_free(user);
     g_free(host);
     g_free(remote_sock);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: a live tunnel attempt cannot prompt   [POD_TEST_INTEGRATION]  */
+/*                                                                     */
+/* The only test here that spawns an ssh, and the only one that can    */
+/* prove the fix rather than describe it.  It arranges the exact case  */
+/* that used to wedge the suite -- an sshd that answers, a host key    */
+/* nothing has accepted, and an askpass helper available -- and        */
+/* asserts the helper was never run.                                   */
+/*                                                                     */
+/* HOME is pointed at an empty directory for the duration, so the      */
+/* host key is unknown even on a machine that accepted 127.0.0.1 long  */
+/* ago.  Without that, this passes on the developer's machine for the  */
+/* one reason that hides the bug.                                      */
+/*                                                                     */
+/* SSH_ASKPASS_REQUIRE=never is deliberately NOT set: it suppresses    */
+/* the helper by itself, which would make the assertion vacuous and    */
+/* leave the test green after a revert.  The braces are elsewhere --   */
+/* the helper exits at once instead of waiting, so even a regression   */
+/* that reaches it cannot hang, and the elapsed time is bounded.       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_container_ssh_tunnel_live(void)
+{
+    PodContainerModule *m;
+    GSocketClient      *probe;
+    GSocketConnection  *conn;
+    GError             *error   = NULL;
+    gchar              *tmpdir;
+    gchar              *askpass;
+    gchar              *marker;
+    gchar              *script;
+    gchar              *old_home;
+    gchar              *old_display;
+    gchar              *old_askpass;
+    gchar              *old_require;
+    gint64              started;
+    gint64              elapsed_ms;
+    gboolean            prompted;
+
+    if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+    {
+        g_test_skip("needs a live sshd; set POD_TEST_INTEGRATION=1");
+        return;
+    }
+
+    /*
+     * An sshd that refuses the connection never reaches host key
+     * verification, so the test would pass without proving anything.
+     * Say so rather than report a pass for the wrong reason.
+     */
+    probe = g_socket_client_new();
+    g_socket_client_set_timeout(probe, 2);
+    conn = g_socket_client_connect_to_host(probe, "127.0.0.1", 22, NULL, NULL);
+    if (conn == NULL)
+    {
+        g_object_unref(probe);
+        g_test_skip("nothing listening on 127.0.0.1:22");
+        return;
+    }
+    g_object_unref(conn);
+    g_object_unref(probe);
+
+    tmpdir = g_dir_make_tmp("podomation-ssh-XXXXXX", &error);
+    g_assert_no_error(error);
+
+    askpass = g_build_filename(tmpdir, "askpass.sh", NULL);
+    marker  = g_build_filename(tmpdir, "prompted", NULL);
+
+    /* Records that it ran and gets out of the way; it must never wait. */
+    script = g_strdup_printf("#!/bin/sh\n: > \"%s\"\nexit 1\n", marker);
+    g_assert_true(g_file_set_contents(askpass, script, -1, &error));
+    g_assert_no_error(error);
+    g_assert_cmpint(g_chmod(askpass, 0700), ==, 0);
+    g_free(script);
+
+    old_home    = g_strdup(g_getenv("HOME"));
+    old_display = g_strdup(g_getenv("DISPLAY"));
+    old_askpass = g_strdup(g_getenv("SSH_ASKPASS"));
+    old_require = g_strdup(g_getenv("SSH_ASKPASS_REQUIRE"));
+
+    g_setenv("HOME", tmpdir, TRUE);
+    g_setenv("DISPLAY", ":0", TRUE);
+    g_setenv("SSH_ASKPASS", askpass, TRUE);
+    g_unsetenv("SSH_ASKPASS_REQUIRE");
+
+    m       = pod_container_module_new();
+    started = g_get_monotonic_time();
+    container_apply_connection_uri(
+        m, "ssh://podomation-test@127.0.0.1:22/run/podman/podman.sock");
+    elapsed_ms = (g_get_monotonic_time() - started) / 1000;
+
+    prompted = g_file_test(marker, G_FILE_TEST_EXISTS);
+
+    if (old_home != NULL)
+        g_setenv("HOME", old_home, TRUE);
+
+    if (old_display != NULL)
+        g_setenv("DISPLAY", old_display, TRUE);
+    else
+        g_unsetenv("DISPLAY");
+
+    if (old_askpass != NULL)
+        g_setenv("SSH_ASKPASS", old_askpass, TRUE);
+    else
+        g_unsetenv("SSH_ASKPASS");
+
+    if (old_require != NULL)
+        g_setenv("SSH_ASKPASS_REQUIRE", old_require, TRUE);
+
+    g_object_unref(m);
+
+    g_assert_false(prompted);
+    /* apply() sleeps 500ms by design; anything near a minute is a hang. */
+    g_assert_cmpint(elapsed_ms, <, 10000);
+
+    g_remove(marker);
+    g_remove(askpass);
+    g_rmdir(tmpdir);
+
+    g_free(old_home);
+    g_free(old_display);
+    g_free(old_askpass);
+    g_free(old_require);
+    g_free(marker);
+    g_free(askpass);
+    g_free(tmpdir);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1794,6 +2031,17 @@ main(int   argc,
                     test_container_ssh_uri_parse);
     g_test_add_func("/container/ssh-uri-no-user",
                     test_container_ssh_uri_no_user);
+    g_test_add_func("/container/ssh-tunnel-argv",
+                    test_container_ssh_tunnel_argv);
+    g_test_add_func("/container/ssh-tunnel-argv-no-user",
+                    test_container_ssh_tunnel_argv_no_user);
+    g_test_add_func("/container/ssh-tunnel-argv-no-host",
+                    test_container_ssh_tunnel_argv_no_host);
+    g_test_add_func("/container/ssh-tunnel-socket-distinct",
+                    test_container_ssh_tunnel_socket_distinct);
+    /* Spawns a real ssh; skips unless POD_TEST_INTEGRATION is set. */
+    g_test_add_func("/container/ssh-tunnel-live",
+                    test_container_ssh_tunnel_live);
 
     /* HTTP request building */
     g_test_add_func("/container/http-request-build-get",

@@ -9,12 +9,30 @@ Podomation is a modular, event-driven automation engine. C codebase on GLib/GObj
 ```bash
 make DEBUG=1          # Debug build -> build/debug/
 make                  # Release build -> build/release/
-make test             # Run all tests
+make test             # Run all tests (`make tests` is an alias)
 make test-verbose     # Verbose test output
 make DEBUG=1 test     # Debug tests
+make test-integration # ...plus the cases needing real infrastructure
 ```
 
 Output: `build/release/` or `build/debug/` (with `DEBUG=1`).
+
+### Tests stay hermetic
+
+`make test` must pass with no network, no podman, no libvirt and nothing
+listening anywhere. A test needing real infrastructure skips unless
+`POD_TEST_INTEGRATION` is set, and runs under `make test-integration`.
+
+**A test that can hang is worse than one that fails.** The container
+module's `ssh://` test used to spawn a real `ssh` at `127.0.0.1`; on a
+machine that has not accepted that host key, OpenSSH runs `SSH_ASKPASS`
+and waits for a person for ever, taking every test after it with it. A
+failure names itself; a hang looks exactly like a slow build.
+
+Anything shelling out to `ssh` passes `-o BatchMode=yes` **in the module**,
+not just in the test — nobody is watching a connection the engine opens.
+An empty `DISPLAY` or `SSH_ASKPASS` does not reliably suppress the helper.
+See `docs/module-development.org#hermetic-tests`.
 
 ## Code Style
 

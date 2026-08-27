@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>   /* g_unlink() -- implicitly declared without it */
 #include <string.h>
 
 /*

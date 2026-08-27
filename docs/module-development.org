@@ -953,3 +953,52 @@ int main(int argc, char *argv[])
     return g_test_run();
 }
 #+end_src
+
+*** Tests stay hermetic
+:PROPERTIES:
+:CUSTOM_ID: hermetic-tests
+:END:
+=make test= must pass with no network, no podman, no libvirt and nothing
+listening anywhere. Anything needing real infrastructure is skipped unless
+=POD_TEST_INTEGRATION= is set, and runs under =make test-integration=:
+
+#+begin_src C
+if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+{
+    g_test_skip("needs a live sshd; set POD_TEST_INTEGRATION=1");
+    return;
+}
+#+end_src
+
+The rule exists because of a specific failure rather than on principle. The
+container module's =ssh://= test spawned a real =ssh= at =127.0.0.1= on every
+run. On a machine that has not already accepted that host key, OpenSSH answers
+by running =SSH_ASKPASS= -- =gnome-ssh-askpass= on a desktop -- and waits for a
+person indefinitely. The dialog outlives the =SIGKILL= the module sends the
+=ssh= at teardown and holds the stdout it inherited from =make=, so the whole
+suite stops with no output and no failure until somebody clicks it.
+
+*A test that can hang is worse than one that fails.* A failure names itself and
+CI reports it; a hang is indistinguishable from a slow build or a wedged
+machine, and it stops every test after it, so a green-looking partial run
+cannot be told from a complete one.
+
+Two rules follow for a module that shells out to =ssh=:
+
+- Pass =-o BatchMode=yes= in the module itself, not only in the test. Nobody is
+  watching a connection an automation engine opens, so a prompt there can only
+  wedge the engine. Measured against a real =sshd= with the host key unknown:
+  without it the askpass helper runs and =ssh= never returns; with it =ssh=
+  exits in 30ms with /Host key verification failed/. Bound the connect with
+  =ConnectTimeout= as well -- that is the other way the same call hangs.
+- An empty =DISPLAY= or an empty =SSH_ASKPASS= does *not* reliably suppress the
+  helper; current OpenSSH runs it with =DISPLAY= unset. =SSH_ASKPASS_REQUIRE=never=
+  does work, but do not reach for it in the test that exists to prove the
+  prompt is gone -- it suppresses the helper by itself and leaves the test
+  green after a revert.
+
+Keep the parts that need no connection testable without one. Splitting
+=container_build_ssh_tunnel_argv()= out of the function that spawns it is what
+lets the command line -- =BatchMode= included -- be asserted on with no =ssh=
+anywhere. A function that classifies input *and* starts a process can only be
+tested by starting the process.

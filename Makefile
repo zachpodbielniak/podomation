@@ -330,12 +330,36 @@ test: $(TEST_BINARIES)
 	done
 	@echo "All tests passed!"
 
+# `make tests` answered "Nothing to be done for 'tests'" and exited 0 for as
+# long as this Makefile has existed -- there is a tests/ directory, so make
+# found a target that was already up to date. A documented-looking command
+# that runs nothing and reports success is the trap worth closing, whichever
+# spelling somebody types.
+.PHONY: tests
+tests: test
+
 .PHONY: test-verbose
 test-verbose: $(TEST_BINARIES)
 	@echo "Running tests (verbose)..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
 		G_TEST_VERBOSE=1 $$test || exit 1; \
+	done
+	@echo "All tests passed!"
+
+# Tests that need infrastructure this machine may not have -- currently a
+# live sshd for the container module's SSH tunnel. They are skipped by
+# `make test` and run only here, because the failure mode of the one that
+# used to run unconditionally was not a failure: an ssh at a host key
+# nobody has accepted opens an askpass dialog, waits for a person for
+# ever, and stops every test after it. A hang is worse than a failure --
+# it names nothing, and it looks exactly like a slow build.
+.PHONY: test-integration
+test-integration: $(TEST_BINARIES)
+	@echo "Running tests (with integration)..."
+	@for test in $(TEST_BINARIES); do \
+		echo "Running $$test..."; \
+		POD_TEST_INTEGRATION=1 $$test || exit 1; \
 	done
 	@echo "All tests passed!"
 

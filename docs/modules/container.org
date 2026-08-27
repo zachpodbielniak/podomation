@@ -30,7 +30,23 @@ pod named  = container->new("myconn");
 =new([connection_uri])= --- the URI is optional and falls back to the
 module-level =socket_path=.  The schemes are =unix://= (or a bare socket
 path), =ssh://user@host:port/socket=, =tcp://host:port=, and a Podman
-named connection.  An =ssh://= URI spawns its own tunnel.
+named connection.  An =ssh://= URI spawns its own tunnel:
+
+#+begin_example
+ssh -N -o BatchMode=yes -o ConnectTimeout=10 \
+    -L /tmp/podman-HASH.sock:/run/podman/podman.sock [user@]host -p port
+#+end_example
+
+=BatchMode= is not optional: nothing is watching a tunnel the engine opens,
+so an unknown host key or a passphrase-protected key must refuse rather than
+prompt -- OpenSSH would otherwise run =SSH_ASKPASS= and wait for a person for
+ever, holding the engine's stdio open with it.  The host must therefore
+already be in =known_hosts= and its key already usable by =ssh-agent= or an
+unencrypted key file.  Host key policy itself is left to the operator's
+=ssh_config=.
+
+The local socket is named from a hash of the whole URI, so two connections
+never share one tunnel.
 
 --------------
 

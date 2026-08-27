@@ -1041,7 +1041,104 @@ parse_ssh_uri(const gchar *uri,
 }
 
 /*
- * Spawn an SSH tunnel: ssh -N -L /tmp/podman-HASH.sock:remote_sock user@host -p port
+ * The local socket the tunnel listens on, derived from the whole URI so
+ * that two connections cannot share one: a second machine reusing the
+ * first machine's tunnel answers every request with the wrong host's
+ * containers, which looks like podman lying rather than like a name
+ * collision.
+ *
+ * Returns: (transfer full) the socket path.
+ */
+static gchar *
+container_ssh_tunnel_socket_path(const gchar *ssh_uri)
+{
+    return g_strdup_printf("/tmp/podman-%08x.sock", g_str_hash(ssh_uri));
+}
+
+/*
+ * Build the tunnel's command line:
+ *
+ *   ssh -N -o BatchMode=yes -o ConnectTimeout=10
+ *       -L /tmp/podman-HASH.sock:remote_sock [user@]host -p port
+ *
+ * Split out of container_start_ssh_tunnel() and kept pure so the command
+ * line can be asserted on with no ssh anywhere.  The test that covered
+ * this path used to spawn a real one at 127.0.0.1, and OpenSSH answers a
+ * host whose key it does not know by running SSH_ASKPASS -- here
+ * gnome-ssh-askpass -- and waiting for a person for ever.  The dialog
+ * outlives the SIGKILL dispose() sends the ssh and keeps the stdout it
+ * inherited from `make test` open, so the whole suite stops with no
+ * output and no failure until somebody clicks it.
+ *
+ * BatchMode=yes is what makes that impossible rather than merely
+ * unlikely, and it belongs in production as much as in a test: nobody is
+ * watching a tunnel an automation engine starts, so a prompt there can
+ * only ever wedge the engine.  Measured against this machine's own sshd,
+ * with 127.0.0.1 absent from known_hosts: without it the askpass helper
+ * is invoked and ssh never returns; with it ssh exits in 30ms saying
+ * "Host key verification failed".  Host key checking itself is left at
+ * whatever the operator has configured -- refusing an unknown host is
+ * the safe half of this, and trusting one is not ours to decide.
+ *
+ * ConnectTimeout bounds the other way this hangs: a host that accepts
+ * nothing, where ssh would otherwise sit out the kernel's TCP timeout.
+ *
+ * Returns: (transfer full) (nullable) a NULL-terminated argv, or NULL
+ * when the URI names no host.
+ */
+static gchar **
+container_build_ssh_tunnel_argv(const gchar *ssh_uri,
+                                const gchar *tunnel_socket)
+{
+    gchar     *user        = NULL;
+    gchar     *host        = NULL;
+    guint16    port        = 22;
+    gchar     *remote_sock = NULL;
+    GPtrArray *argv;
+
+    if (!parse_ssh_uri(ssh_uri, &user, &host, &port, &remote_sock))
+    {
+        g_free(user);
+        g_free(host);
+        g_free(remote_sock);
+        return NULL;
+    }
+
+    /* No path in the URI means podman's own default socket. */
+    if (remote_sock == NULL || remote_sock[0] == '\0')
+    {
+        g_free(remote_sock);
+        remote_sock = g_strdup("/run/podman/podman.sock");
+    }
+
+    argv = g_ptr_array_new();
+    g_ptr_array_add(argv, g_strdup("ssh"));
+    g_ptr_array_add(argv, g_strdup("-N"));
+    g_ptr_array_add(argv, g_strdup("-o"));
+    g_ptr_array_add(argv, g_strdup("BatchMode=yes"));
+    g_ptr_array_add(argv, g_strdup("-o"));
+    g_ptr_array_add(argv, g_strdup("ConnectTimeout=10"));
+    g_ptr_array_add(argv, g_strdup("-L"));
+    g_ptr_array_add(argv, g_strdup_printf("%s:%s", tunnel_socket, remote_sock));
+
+    if (user != NULL && user[0] != '\0')
+        g_ptr_array_add(argv, g_strdup_printf("%s@%s", user, host));
+    else
+        g_ptr_array_add(argv, g_strdup(host));
+
+    g_ptr_array_add(argv, g_strdup("-p"));
+    g_ptr_array_add(argv, g_strdup_printf("%u", (guint)port));
+    g_ptr_array_add(argv, NULL);
+
+    g_free(user);
+    g_free(host);
+    g_free(remote_sock);
+
+    return (gchar **)g_ptr_array_free(argv, FALSE);
+}
+
+/*
+ * Spawn the SSH tunnel built above.
  * Sets self->ssh_proc and self->ssh_tunnel_socket.
  * Returns TRUE on success.
  */
@@ -1050,66 +1147,24 @@ container_start_ssh_tunnel(PodContainerModule *self,
                              const gchar        *ssh_uri,
                              GError            **error)
 {
-    gchar    *user         = NULL;
-    gchar    *host         = NULL;
-    guint16   port         = 22;
-    gchar    *remote_sock  = NULL;
-    gchar    *port_str     = NULL;
-    gchar    *tunnel_sock  = NULL;
-    gchar    *tunnel_arg   = NULL;
-    gchar    *hash_str     = NULL;
-    guint32   hash_val;
+    gchar       *tunnel_sock;
+    gchar      **argv;
     GSubprocess *proc;
 
-    if (!parse_ssh_uri(ssh_uri, &user, &host, &port, &remote_sock))
+    tunnel_sock = container_ssh_tunnel_socket_path(ssh_uri);
+
+    argv = container_build_ssh_tunnel_argv(ssh_uri, tunnel_sock);
+    if (argv == NULL)
     {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                     "container: cannot parse SSH URI: %s", ssh_uri);
-        g_free(user);
-        g_free(host);
-        g_free(remote_sock);
+        g_free(tunnel_sock);
         return FALSE;
     }
 
-    hash_val  = g_str_hash(ssh_uri);
-    hash_str  = g_strdup_printf("%08x", hash_val);
-    tunnel_sock = g_strdup_printf("/tmp/podman-%s.sock", hash_str);
-    g_free(hash_str);
-
-    /* Build: /remote/sock (default if none given) */
-    if (remote_sock == NULL || remote_sock[0] == '\0')
-    {
-        g_free(remote_sock);
-        remote_sock = g_strdup("/run/podman/podman.sock");
-    }
-
-    tunnel_arg = g_strdup_printf("%s:%s", tunnel_sock, remote_sock);
-    port_str   = g_strdup_printf("%u", (guint)port);
-
-    if (user != NULL && user[0] != '\0')
-    {
-        gchar *user_host = g_strdup_printf("%s@%s", user, host);
-        proc = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
-                                error,
-                                "ssh", "-N", "-L", tunnel_arg,
-                                user_host, "-p", port_str,
-                                NULL);
-        g_free(user_host);
-    }
-    else
-    {
-        proc = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
-                                error,
-                                "ssh", "-N", "-L", tunnel_arg,
-                                host, "-p", port_str,
-                                NULL);
-    }
-
-    g_free(user);
-    g_free(host);
-    g_free(remote_sock);
-    g_free(tunnel_arg);
-    g_free(port_str);
+    proc = g_subprocess_newv((const gchar *const *)argv,
+                             G_SUBPROCESS_FLAGS_NONE, error);
+    g_strfreev(argv);
 
     if (proc == NULL)
     {
@@ -1224,18 +1279,27 @@ container_resolve_named_connection(PodContainerModule *self,
 }
 
 /*
- * Apply a connection_uri to self, setting up socket_path / tcp_host / ssh_proc.
- * NULL or "" → use current socket_path (already set from config).
+ * Classify a connection URI and apply everything about it that is only a
+ * matter of parsing -- the socket path, the TCP host and port, the name
+ * of a podman connection.
+ *
+ * Starting the SSH tunnel is deliberately not here.  It was, and because
+ * it was there was no way to check that "ssh://..." is even recognised
+ * without spawning an ssh: the test for that classification spawned one
+ * at 127.0.0.1 on every `make test`, with the results described above
+ * container_build_ssh_tunnel_argv().  A function that classifies and
+ * also starts a process can only be tested by starting the process.
+ *
+ * Returns: the connection type the URI names.
  */
-static void
-container_apply_connection_uri(PodContainerModule *self,
-                                 const gchar        *uri)
+static ContainerConnType
+container_classify_connection_uri(PodContainerModule *self,
+                                  const gchar        *uri)
 {
     if (uri == NULL || uri[0] == '\0')
     {
         /* Use the default — conn_type stays UNIX, socket_path already set */
-        self->conn_type = CONTAINER_CONN_UNIX;
-        return;
+        return CONTAINER_CONN_UNIX;
     }
 
     if (uri[0] == '/')
@@ -1243,8 +1307,7 @@ container_apply_connection_uri(PodContainerModule *self,
         /* Unix socket path */
         g_free(self->socket_path);
         self->socket_path = g_strdup(uri);
-        self->conn_type   = CONTAINER_CONN_UNIX;
-        return;
+        return CONTAINER_CONN_UNIX;
     }
 
     if (g_str_has_prefix(uri, "unix://"))
@@ -1258,8 +1321,7 @@ container_apply_connection_uri(PodContainerModule *self,
          */
         g_free(self->socket_path);
         self->socket_path = g_strdup(uri + strlen("unix://"));
-        self->conn_type   = CONTAINER_CONN_UNIX;
-        return;
+        return CONTAINER_CONN_UNIX;
     }
 
     if (g_str_has_prefix(uri, "tcp://"))
@@ -1279,29 +1341,39 @@ container_apply_connection_uri(PodContainerModule *self,
             self->tcp_host = g_strdup(p);
             self->tcp_port = 2375;
         }
-        self->conn_type = CONTAINER_CONN_TCP;
-        return;
+        return CONTAINER_CONN_TCP;
     }
 
     if (g_str_has_prefix(uri, "ssh://"))
+        return CONTAINER_CONN_SSH;
+
+    /* Anything else: Podman named connection — store it for deferred resolve */
+    g_free(self->socket_path);
+    self->socket_path = g_strdup(uri);
+    return CONTAINER_CONN_NAMED;
+}
+
+/*
+ * Apply a connection_uri to self, setting up socket_path / tcp_host / ssh_proc.
+ * NULL or "" → use current socket_path (already set from config).
+ */
+static void
+container_apply_connection_uri(PodContainerModule *self,
+                                 const gchar        *uri)
+{
+    self->conn_type = container_classify_connection_uri(self, uri);
+
+    if (self->conn_type == CONTAINER_CONN_SSH)
     {
         GError *ssh_error = NULL;
 
-        self->conn_type = CONTAINER_CONN_SSH;
+        /* A successful tunnel leaves conn_type UNIX: it is a local socket now. */
         if (!container_start_ssh_tunnel(self, uri, &ssh_error))
         {
             g_info("ContainerModule: SSH tunnel failed: %s", ssh_error->message);
             g_error_free(ssh_error);
         }
-        return;
     }
-
-    /* Anything else: Podman named connection */
-    self->conn_type = CONTAINER_CONN_NAMED;
-
-    /* Store the name for deferred resolve */
-    g_free(self->socket_path);
-    self->socket_path = g_strdup(uri);
 }
 
 /* ------------------------------------------------------------------ */

@@ -271,6 +271,21 @@ test_an_action_without_a_name_is_refused_before_spawning(void)
     };
     guint i;
 
+    /*
+     * `distrobox list` runs podman, so this needs infrastructure and
+     * belongs behind the gate.  Finding the binary on PATH is not the
+     * same question: distrobox is a shell script, so it is present on
+     * plenty of machines where podman cannot reach a container store --
+     * the suite then failed here with no hint that a container runtime
+     * was the missing piece.  Checked before the PATH lookup, so an
+     * ungated run skips for the reason that is actually true.
+     */
+    if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+    {
+        g_test_skip("needs podman; set POD_TEST_INTEGRATION=1");
+        return;
+    }
+
     {
         /* transfer full, so it has to be held to be freed. */
         g_autofree gchar *found = g_find_program_in_path("distrobox");
@@ -305,6 +320,21 @@ test_exec_without_a_command_is_refused(void)
         g_object_new(POD_TYPE_DISTROBOX_MODULE, NULL);
     g_autoptr(GVariant) params = tuple_of("builder", "", NULL);
     GVariant *result = (GVariant *)0x1;
+
+    /*
+     * `distrobox list` runs podman, so this needs infrastructure and
+     * belongs behind the gate.  Finding the binary on PATH is not the
+     * same question: distrobox is a shell script, so it is present on
+     * plenty of machines where podman cannot reach a container store --
+     * the suite then failed here with no hint that a container runtime
+     * was the missing piece.  Checked before the PATH lookup, so an
+     * ungated run skips for the reason that is actually true.
+     */
+    if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+    {
+        g_test_skip("needs podman; set POD_TEST_INTEGRATION=1");
+        return;
+    }
 
     {
         /* transfer full, so it has to be held to be freed. */
@@ -646,6 +676,21 @@ test_list_and_exists_agree_on_this_machine(void)
     g_autoptr(GVariant) names = NULL;
     g_autofree const gchar **got = NULL;
     gsize n_names = 0;
+
+    /*
+     * `distrobox list` runs podman, so this needs infrastructure and
+     * belongs behind the gate.  Finding the binary on PATH is not the
+     * same question: distrobox is a shell script, so it is present on
+     * plenty of machines where podman cannot reach a container store --
+     * the suite then failed here with no hint that a container runtime
+     * was the missing piece.  Checked before the PATH lookup, so an
+     * ungated run skips for the reason that is actually true.
+     */
+    if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+    {
+        g_test_skip("needs podman; set POD_TEST_INTEGRATION=1");
+        return;
+    }
 
     {
         /* transfer full, so it has to be held to be freed. */
