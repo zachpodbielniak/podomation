@@ -372,13 +372,61 @@ test_an_omitted_parameter_is_not_an_empty_value(void)
 {
     g_autoptr(GVariant) params = tuple_of("builder", "", "/var/boxes", NULL);
 
-    g_assert_cmpstr(param_string(params, 0), ==, "builder");
-    g_assert_null(param_string(params, 1));
-    g_assert_cmpstr(param_string(params, 2), ==, "/var/boxes");
+    g_assert_cmpstr(param_string(params, 0, "name"), ==, "builder");
+    g_assert_null(param_string(params, 1, "image"));
+    g_assert_cmpstr(param_string(params, 2, "home"), ==, "/var/boxes");
 
     /* Past the end, and a tuple that is not there at all. */
-    g_assert_null(param_string(params, 3));
-    g_assert_null(param_string(NULL, 0));
+    g_assert_null(param_string(params, 3, "packages"));
+    g_assert_null(param_string(NULL, 0, "name"));
+}
+
+/*
+ * The other shape the same arguments arrive in.
+ *
+ * A C caller passes an a{sv} keyed by the declared parameter names, and
+ * this module read only the positional tuple -- so every argument from
+ * such a caller was dropped and each action refused for a missing
+ * required parameter.  Nothing about that refusal mentions marshalling,
+ * so it reads as a caller that forgot an argument rather than as a
+ * module that never looked, and clawtilla's whole distrobox computer
+ * backend was unreachable behind it.
+ *
+ * Asserted for both shapes in one test, because the bug was the two
+ * disagreeing and either alone would pass while the other was broken.
+ */
+static void
+test_arguments_arrive_as_a_dictionary_too(void)
+{
+    GVariantBuilder b;
+    g_autoptr(GVariant) dict = NULL;
+    g_autoptr(GVariant) tuple = tuple_of("builder", "fedora:44", NULL);
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "name",
+                          g_variant_new_string("builder"));
+    g_variant_builder_add(&b, "{sv}", "image",
+                          g_variant_new_string("fedora:44"));
+    g_variant_builder_add(&b, "{sv}", "home", g_variant_new_string(""));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    g_assert_cmpstr(param_string(dict, 0, "name"), ==, "builder");
+    g_assert_cmpstr(param_string(dict, 1, "image"), ==, "fedora:44");
+
+    /* Empty still means absent, exactly as in a tuple. */
+    g_assert_null(param_string(dict, 2, "home"));
+
+    /* And a key nobody supplied. */
+    g_assert_null(param_string(dict, 3, "packages"));
+
+    /*
+     * The positional form in the same run.  Without it this test would
+     * pass in a build that had swapped one marshalling for the other
+     * rather than accepting both -- which is the bug over again, facing
+     * the DSL instead of C.
+     */
+    g_assert_cmpstr(param_string(tuple, 0, "name"), ==, "builder");
+    g_assert_cmpstr(param_string(tuple, 1, "image"), ==, "fedora:44");
 }
 
 /*
@@ -482,6 +530,38 @@ argv_line(const gchar *action, GVariant *params)
     g_ptr_array_unref(argv);
 
     return g_string_free(out, FALSE);
+}
+
+/*
+ * And it reaches the command line, not merely the accessor.
+ *
+ * param_string() is white-box; build_argv() is what the handler
+ * actually runs.  A fix to the first that never reached the second
+ * would leave the backend just as broken and this file just as green.
+ */
+static void
+test_a_dictionary_builds_the_same_command_line(void)
+{
+    GVariantBuilder b;
+    g_autoptr(GVariant) dict = NULL;
+    g_autoptr(GVariant) tuple = tuple_of("builder", "uname -a", NULL);
+    g_autofree gchar *from_dict = NULL;
+    g_autofree gchar *from_tuple = NULL;
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "name",
+                          g_variant_new_string("builder"));
+    g_variant_builder_add(&b, "{sv}", "command",
+                          g_variant_new_string("uname -a"));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    from_dict = argv_line("exec", dict);
+    from_tuple = argv_line("exec", tuple);
+
+    g_assert_nonnull(from_dict);
+    g_assert_cmpstr(from_dict, ==, from_tuple);
+    g_assert_nonnull(strstr(from_dict, "builder"));
+    g_assert_nonnull(strstr(from_dict, "uname -a"));
 }
 
 /*
@@ -914,6 +994,10 @@ main(int argc, char *argv[])
                     test_a_list_parameter_becomes_one_flag_each);
     g_test_add_func("/distrobox/create-passes-home-only-when-given",
                     test_create_passes_home_only_when_it_is_given);
+    g_test_add_func("/distrobox/arguments-arrive-as-a-dictionary-too",
+                    test_arguments_arrive_as_a_dictionary_too);
+    g_test_add_func("/distrobox/a-dictionary-builds-the-same-command-line",
+                    test_a_dictionary_builds_the_same_command_line);
     g_test_add_func("/distrobox/create-builds-the-command-line",
                     test_create_builds_the_command_line);
     g_test_add_func("/distrobox/init-is-off-unless-asked-exactly",

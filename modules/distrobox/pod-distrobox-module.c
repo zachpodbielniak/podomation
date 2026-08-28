@@ -55,19 +55,43 @@ static const gchar *const supported_handlers[] = {
 /* ------------------------------------------------------------------ */
 
 /*
- * A handler's arguments arrive as a positional tuple, padded with empty
- * strings to the width the module declared.  So an omitted optional
- * parameter is "" rather than absent, and storing that as a value would
- * hand distrobox an empty --image or an empty --home -- neither of which
- * means "use the default".
+ * A handler's arguments arrive one of two ways, and a module that reads
+ * only one of them silently receives nothing.
+ *
+ * From the DSL they are a positional tuple, padded with empty strings to
+ * the width the module declared -- so an omitted optional parameter is
+ * "" rather than absent, and storing that would hand distrobox an empty
+ * --image or an empty --home, neither of which means "use the default".
+ *
+ * From a C caller they are an a{sv} keyed by the same names.  This module
+ * read only the tuple, so every argument from such a caller was dropped
+ * and each action refused for a missing required parameter -- a refusal
+ * that names the argument rather than the marshalling, which sends
+ * whoever reads it to look at the wrong thing entirely.  The container
+ * module has accepted both since it was written; there was never a
+ * reason for the two to disagree.
+ *
+ * Both forms, so the index and the key are given together at every call
+ * site and a new parameter cannot be added to one and not the other.
  */
 static const gchar *
-param_string(GVariant *params, gsize index)
+param_string(GVariant *params, gsize index, const gchar *key)
 {
     GVariant    *child;
     const gchar *value = NULL;
 
-    if (params == NULL || !g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
+    if (params == NULL)
+        return NULL;
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        if (key == NULL || !g_variant_lookup(params, key, "&s", &value))
+            return NULL;
+
+        return (value != NULL && *value == '\0') ? NULL : value;
+    }
+
+    if (!g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
         return NULL;
 
     if (index >= g_variant_n_children(params))
@@ -301,7 +325,7 @@ pod_distrobox_build_argv(const gchar *program,
      * so a missing name would quietly manage somebody else's container
      * rather than fail.
      */
-    name = param_string(params, 0);
+    name = param_string(params, 0, "name");
 
     if (name == NULL && g_strcmp0(event_name, "list") != 0)
     {
@@ -312,12 +336,12 @@ pod_distrobox_build_argv(const gchar *program,
 
     if (g_strcmp0(event_name, "create") == 0)
     {
-        const gchar *image    = param_string(params, 1);
-        const gchar *home     = param_string(params, 2);
-        const gchar *packages = param_string(params, 3);
-        const gchar *volumes  = param_string(params, 4);
-        const gchar *flags    = param_string(params, 5);
-        const gchar *init     = param_string(params, 6);
+        const gchar *image    = param_string(params, 1, "image");
+        const gchar *home     = param_string(params, 2, "home");
+        const gchar *packages = param_string(params, 3, "packages");
+        const gchar *volumes  = param_string(params, 4, "volumes");
+        const gchar *flags    = param_string(params, 5, "flags");
+        const gchar *init     = param_string(params, 6, "init");
 
         g_ptr_array_add(argv, g_strdup("create"));
         g_ptr_array_add(argv, g_strdup("--yes"));
@@ -387,7 +411,7 @@ pod_distrobox_build_argv(const gchar *program,
 
     if (g_strcmp0(event_name, "exec") == 0)
     {
-        const gchar *command = param_string(params, 1);
+        const gchar *command = param_string(params, 1, "command");
 
         if (command == NULL)
         {
@@ -467,7 +491,7 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
         return FALSE;
     }
 
-    name = param_string(params, 0);
+    name = param_string(params, 0, "name");
     ok = run_distrobox(argv, result, &err);
 
     if (err != NULL)
