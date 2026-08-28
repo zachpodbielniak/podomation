@@ -189,6 +189,26 @@ from the subprocess implementation this module no longer has.  Setting it
 to ="docker"= does nothing --- point =socket_path= at Docker's socket
 instead.
 
+*** The reconnect delay does not delay a stop
+:PROPERTIES:
+:CUSTOM_ID: the-reconnect-delay-does-not-delay-a-stop
+:END:
+
+=reconnect_delay_ms= is waited on the event-stream thread between one
+connection closing and the next being tried, and the wait is
+interruptible: stopping the event source returns at once rather than
+after the remaining delay.
+
+That is worth stating because it used to be the other way round.  The
+backoff was a plain sleep, which no cancellable can interrupt, so
+stopping the module waited it out --- five seconds by default, per
+connection, paid by whoever was shutting down.  It was reached by the
+most ordinary path there is, since any podman that closes the event
+stream sends the thread straight into the backoff.
+
+Raising =reconnect_delay_ms= is therefore safe: it costs nothing at
+shutdown, only patience while a podman that is down comes back.
+
 *** The timeout bounds silence, not work
 :PROPERTIES:
 :CUSTOM_ID: the-timeout-bounds-silence

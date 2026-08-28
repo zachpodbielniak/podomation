@@ -1665,6 +1665,125 @@ test_container_module_register(void)
 /* ------------------------------------------------------------------ */
 
 /* ------------------------------------------------------------------ */
+/* Test: stopping while the module is between reconnects               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Accepts, answers, hangs up, and accepts again.
+ *
+ * The exact complement of silent_event_server() above, whose comment says
+ * it holds the connection open because "closing would wake the reader and
+ * hide the very thing this test exists to catch".  True -- and it means
+ * the path a close leads to had no test at all, which is where the defect
+ * was.
+ */
+static gpointer
+hanging_up_event_server(gpointer data)
+{
+    GSocketListener *listener = data;
+    GSocketConnection *conn;
+    static const gchar headers[] =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+
+    while ((conn = g_socket_listener_accept(listener, NULL, NULL,
+                                            NULL)) != NULL)
+    {
+        GOutputStream *out = g_io_stream_get_output_stream(G_IO_STREAM(conn));
+
+        g_output_stream_write_all(out, headers, sizeof(headers) - 1,
+                                  NULL, NULL, NULL);
+        g_output_stream_flush(out, NULL, NULL);
+        g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
+        g_object_unref(conn);
+    }
+
+    return NULL;
+}
+
+/*
+ * Stopping must not wait out the reconnect backoff.
+ *
+ * A podman that closes the event stream sends the thread to the
+ * `reconnect:` label, where it waited with g_usleep() -- which no
+ * cancellable can interrupt.  stop() cancels and then joins, so a cancel
+ * arriving during the backoff was not noticed until it had run out, and
+ * disposing the module cost the whole reconnect_delay_ms.  Five seconds
+ * by default, per connection, paid by whoever is shutting down.
+ *
+ * stop()'s own comment already recorded this hazard for the *read* --
+ * "the thread is parked in a read nothing else can interrupt" -- and the
+ * sleep two functions away was the same hazard, unnoticed because a
+ * close was the one thing the existing test deliberately never did.
+ *
+ * The delay is set far above the assertion so this cannot pass by being
+ * fast: 30 seconds configured, and stop() must return within two.
+ */
+static void
+test_container_stop_does_not_wait_out_the_reconnect_backoff(void)
+{
+    PodContainerModule *m;
+    GSocketListener    *listener;
+    GSocketAddress     *addr;
+    GThread            *server;
+    g_autofree gchar   *dir = NULL;
+    g_autofree gchar   *sock = NULL;
+    gint64              started;
+    gint64              took;
+    guint               waited;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    dir  = g_dir_make_tmp("podomation-container-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    sock = g_build_filename(dir, "podman.sock", NULL);
+
+    listener = g_socket_listener_new();
+    addr     = g_unix_socket_address_new(sock);
+
+    g_assert_true(g_socket_listener_add_address(listener, addr,
+                                                G_SOCKET_TYPE_STREAM,
+                                                G_SOCKET_PROTOCOL_DEFAULT,
+                                                NULL, NULL, NULL));
+
+    server = g_thread_new("hanging-up-events", hanging_up_event_server,
+                          listener);
+
+    m = pod_container_module_new();
+    g_free(m->socket_path);
+    m->socket_path        = g_strdup(sock);
+    m->conn_type          = CONTAINER_CONN_UNIX;
+    m->reconnect_delay_ms = 30000;
+
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, NULL));
+
+    /*
+     * Until it has actually been hung up on at least once it is not in
+     * the backoff, and stopping it would prove nothing.
+     */
+    for (waited = 0; waited < 200 && m->reconnect_count == 0; waited++)
+        g_usleep(50 * 1000);
+
+    g_assert_cmpuint(m->reconnect_count, >, 0);
+
+    started = g_get_monotonic_time();
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    took = g_get_monotonic_time() - started;
+
+    g_assert_cmpint(took, <, 2 * G_USEC_PER_SEC);
+
+    g_object_unref(m);
+    g_object_unref(addr);
+    g_object_unref(listener);
+    g_thread_unref(server);
+}
+
+/* ------------------------------------------------------------------ */
 /* Test: stopping while the podman event socket is silent              */
 /* ------------------------------------------------------------------ */
 
@@ -2103,6 +2222,8 @@ main(int   argc,
                     test_container_build_event_data);
     g_test_add_func("/container/stop-does-not-hang-on-a-silent-socket",
                     test_container_stop_does_not_hang_on_a_silent_socket);
+    g_test_add_func("/container/stop-does-not-wait-out-the-reconnect-backoff",
+                    test_container_stop_does_not_wait_out_the_reconnect_backoff);
     g_test_add_func("/container/request-to-a-mute-socket-times-out",
                     test_container_a_request_to_a_mute_socket_times_out);
     g_test_add_func("/container/event-stream-has-no-read-timeout",

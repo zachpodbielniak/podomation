@@ -1468,7 +1468,40 @@ reconnect:
             break;
         }
 
-        g_usleep((gulong)self->reconnect_delay_ms * 1000);
+        /*
+         * Interruptible, which g_usleep() is not.
+         *
+         * stop() cancels and then joins -- the comment there already
+         * records that the thread parks in a read nothing else can
+         * interrupt -- but the backoff between reconnects was a plain
+         * sleep, so a cancel arriving during it was not noticed until it
+         * had run out.  Stopping the module therefore cost the full
+         * reconnect_delay_ms (5 seconds by default), every time, and it
+         * is reached by the most ordinary path there is: any podman that
+         * closes the event stream sends this thread straight here.
+         *
+         * Measured against a socket that answers once and hangs up:
+         * 5.00s to dispose the module before, and it is the daemon's own
+         * shutdown that pays it, per container connection.
+         */
+        {
+            GPollFD cancel_fd;
+
+            if (g_cancellable_make_pollfd(self->stream_cancel, &cancel_fd))
+            {
+                g_poll(&cancel_fd, 1, (gint)self->reconnect_delay_ms);
+                g_cancellable_release_fd(self->stream_cancel);
+            }
+            else
+            {
+                /*
+                 * Out of file descriptors, which is the only way that
+                 * fails.  Sleeping is worse than not waiting at all --
+                 * a reconnect storm against a podman that is down.
+                 */
+                g_usleep((gulong)self->reconnect_delay_ms * 1000);
+            }
+        }
     }
 
     return NULL;
