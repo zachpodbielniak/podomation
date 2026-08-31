@@ -616,11 +616,21 @@ container_http_request(PodContainerModule *self,
             }
         }
 
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    "container: %s %s returned HTTP %d%s%s",
-                    method, path, status,
-                    detail != NULL ? ": " : "",
-                    detail != NULL ? detail : "");
+        /*
+         * The reason leads and the transport follows.  These messages
+         * end up in one-line surfaces -- a toast, a status row -- that
+         * clip the tail, and with the URL first the clipped part was
+         * exactly the reason: a start refused over an unrelabelable
+         * mount reached the operator as a container id and an ellipsis.
+         */
+        if (detail != NULL)
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                        "container: %s (%s %s answered HTTP %d)",
+                        detail, method, path, status);
+        else
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                        "container: %s %s returned HTTP %d",
+                        method, path, status);
 
         g_object_unref(err_parser);
         g_free(resp_body);
