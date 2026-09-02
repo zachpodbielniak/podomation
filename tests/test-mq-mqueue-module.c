@@ -62,9 +62,10 @@ test_mqueue_watch_reads_the_thread_default(void)
     context = g_main_context_new();
 
     /*
-     * The uri is the queue-name prefix, and it has to start with '/':
-     * queue_name_for_topic() builds "<prefix>_<topic>" and mq_open()
-     * refuses any name that does not begin with a slash.
+     * The uri is the queue-name prefix.  It no longer has to begin with
+     * '/' -- queue_name_for_topic() puts the slash there whatever it is
+     * handed -- but this one keeps its, because the name unlinked at the
+     * end of the test is the one a `queue_prefix: "/podtest"` produces.
      */
     g_assert_true(pod_message_broker_connect(POD_MESSAGE_BROKER(broker),
                                              "/podtest", &error));
@@ -114,12 +115,112 @@ test_mqueue_watch_reads_the_thread_default(void)
     g_free(topic);
 }
 
+/* ------------------------------------------------------------------ */
+/* The queue name is one mq_open() will take, whatever the prefix is    */
+/*                                                                      */
+/* queue_name_for_topic() built "<prefix>_<topic>" and left the rest of */
+/* the rule to whoever supplied the prefix -- which is `queue_prefix:`  */
+/* from the config, or the module's first constructor argument ahead of */
+/* it, and free text either way. A prefix that did not itself begin     */
+/* with '/' gave mq_open() a name it refuses with EINVAL, so no queue   */
+/* could be opened at all: the broker was unusable unless the prefix    */
+/* happened to be spelled the way the kernel needed.                    */
+/*                                                                      */
+/* mq_overview(7): an initial slash, one or more characters after it,   */
+/* no other slashes, at most NAME_MAX. This asserts on the name rather  */
+/* than on an open, so it answers the same on a kernel built without    */
+/* CONFIG_POSIX_MQUEUE.                                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+assert_valid_mq_name(const gchar *name)
+{
+    gsize len;
+    gsize i;
+
+    g_assert_nonnull(name);
+
+    len = strlen(name);
+    g_assert_cmpint(name[0], ==, '/');
+    g_assert_cmpuint(len, >, 1);
+    g_assert_cmpuint(len, <=, MQ_NAME_MAX_LEN);
+
+    for (i = 1; i < len; i++)
+        g_assert_cmpint(name[i], !=, '/');
+}
+
+static void
+test_mqueue_queue_name_is_openable(void)
+{
+    PodMqueueBroker *broker;
+    gchar           *long_topic;
+    gchar           *name;
+
+    broker = g_object_new(POD_TYPE_MQUEUE_BROKER, NULL);
+
+    /* no connect yet, so the prefix is the NULL the instance starts with */
+    name = queue_name_for_topic(broker, "events");
+    assert_valid_mq_name(name);
+    g_assert_cmpstr(name, ==, "/events");
+    g_free(name);
+
+    /* an empty prefix, which is what `queue_prefix: ""` hands over */
+    g_free(broker->prefix);
+    broker->prefix = g_strdup("");
+    name = queue_name_for_topic(broker, "events");
+    assert_valid_mq_name(name);
+    g_assert_cmpstr(name, ==, "/events");
+    g_free(name);
+
+    /* the shape somebody writes into a constructor argument */
+    g_free(broker->prefix);
+    broker->prefix = g_strdup("app");
+    name = queue_name_for_topic(broker, "events");
+    assert_valid_mq_name(name);
+    g_assert_cmpstr(name, ==, "/app_events");
+    g_free(name);
+
+    /* the configured default still names the queue it always named */
+    g_free(broker->prefix);
+    broker->prefix = g_strdup("/podomation");
+    name = queue_name_for_topic(broker, "events");
+    assert_valid_mq_name(name);
+    g_assert_cmpstr(name, ==, "/podomation_events");
+    g_free(name);
+
+    /* a slash in either half is not a subdirectory to mq_open() */
+    g_free(broker->prefix);
+    broker->prefix = g_strdup("/a/b");
+    name = queue_name_for_topic(broker, "c/d");
+    assert_valid_mq_name(name);
+    g_assert_cmpstr(name, ==, "/a_b_c_d");
+    g_free(name);
+
+    /* the length is bounded here rather than discovered at mq_open() */
+    long_topic = g_strnfill(400, 'x');
+    name = queue_name_for_topic(broker, long_topic);
+    assert_valid_mq_name(name);
+    g_free(name);
+    g_free(long_topic);
+
+    /* nothing on either side still has to name something */
+    g_free(broker->prefix);
+    broker->prefix = g_strdup("");
+    name = queue_name_for_topic(broker, "");
+    assert_valid_mq_name(name);
+    g_free(name);
+
+    g_object_unref(broker);
+}
+
 int
 main(int   argc,
      char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
 
+    g_test_add_func("/mq/mqueue/queue-name-is-openable",
+                    test_mqueue_queue_name_is_openable);
     g_test_add_func("/mq/mqueue/watch-reads-the-thread-default",
                     test_mqueue_watch_reads_the_thread_default);
 

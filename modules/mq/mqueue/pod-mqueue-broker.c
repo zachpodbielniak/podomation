@@ -7,7 +7,9 @@
  * This file is part of podomation.
  *
  * Implements #PodMessageBroker using POSIX message queues (mqueue.h).
- * Each "topic" maps to a queue named "/{prefix}_{topic}". On Linux,
+ * Each "topic" maps to a queue named "/{prefix}_{topic}"; the exact rule
+ * mq_open() imposes on that name, and what is done to a prefix or topic
+ * that breaks it, is in queue_name_for_topic(). On Linux,
  * mqd_t is a file descriptor, so we use g_unix_fd_add() for async
  * notification when messages arrive.
  */
@@ -25,6 +27,18 @@
 
 #define MQ_DEFAULT_MAX_MSG_SIZE 4096
 #define MQ_DEFAULT_MAX_MSGS     10
+
+/*
+ * mq_overview(7): a queue name is "a null-terminated string of up to
+ * NAME_MAX (i.e., 255) characters consisting of an initial slash,
+ * followed by one or more characters, none of which are slashes".
+ *
+ * Linux is a character looser than that sentence -- measured on 6.x,
+ * mq_open() took NAME_MAX characters *after* the slash and returned
+ * ENAMETOOLONG only at 256 -- so this bound is the documented one, one
+ * inside what the kernel here would have allowed.
+ */
+#define MQ_NAME_MAX_LEN         255
 
 /* --- Per-topic subscription --- */
 
@@ -72,10 +86,78 @@ G_DEFINE_FINAL_TYPE(PodMqueueBroker, pod_mqueue_broker, POD_TYPE_MESSAGE_BROKER)
 
 /* --- Build queue name from topic --- */
 
+/*
+ * Build the name mq_open() is handed for @topic.
+ *
+ * This was g_strdup_printf("%s_%s", prefix, topic), which left every
+ * part of the rule above to whoever supplied the prefix -- and the
+ * prefix is `queue_prefix:` from the config or, ahead of it, the
+ * module's first constructor argument, which is free text.  A prefix
+ * that did not itself begin with '/' produced a name mq_open() refuses
+ * with EINVAL, so every publish and every subscribe failed and the
+ * broker was unusable; an empty prefix is that same case.  A slash
+ * anywhere but the front is refused too, and a topic is free text as
+ * well, so it can carry one.
+ *
+ * The name is therefore built rather than formatted: exactly one leading
+ * slash, every other slash folded to '_', and the result cut to the
+ * bound.  Folding rather than refusing keeps the mapping total and
+ * deterministic, which is what lets a publisher and a subscriber land on
+ * the same queue without consulting each other.
+ *
+ * Returns: (transfer full): a name that satisfies mq_overview(7)
+ */
 static gchar *
 queue_name_for_topic(PodMqueueBroker *self, const gchar *topic)
 {
-    return g_strdup_printf("%s_%s", self->prefix, topic);
+    const gchar *prefix;
+    GString     *name;
+    gsize        i;
+
+    prefix = (self->prefix != NULL) ? self->prefix : "";
+
+    /*
+     * Leading slashes are dropped rather than folded, so a prefix that
+     * was already spelled correctly -- "/podomation", the configured
+     * default -- still names the queue it has always named.
+     */
+    while (*prefix == '/')
+        prefix++;
+
+    name = g_string_new("/");
+    g_string_append(name, prefix);
+
+    /*
+     * The separator belongs between two non-empty parts only.  With no
+     * prefix, "/_topic" and "/topic" are two different queues, and the
+     * one nobody meant is the one carrying a separator with nothing on
+     * its left.
+     */
+    if (name->len > 1 && topic != NULL && topic[0] != '\0')
+        g_string_append_c(name, '_');
+
+    if (topic != NULL)
+        g_string_append(name, topic);
+
+    /* only the first character may be a slash */
+    for (i = 1; i < name->len; i++)
+    {
+        if (name->str[i] == '/')
+            name->str[i] = '_';
+    }
+
+    /*
+     * "followed by one or more characters" -- a bare "/" is not a queue
+     * name, and it is exactly what an empty prefix and an empty topic
+     * produce between them.
+     */
+    if (name->len == 1)
+        g_string_append(name, "pod");
+
+    if (name->len > MQ_NAME_MAX_LEN)
+        g_string_truncate(name, MQ_NAME_MAX_LEN);
+
+    return g_string_free(name, FALSE);
 }
 
 /* --- fd watch callback (Linux: mqd_t is an fd) --- */

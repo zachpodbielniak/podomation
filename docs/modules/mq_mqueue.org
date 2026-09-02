@@ -172,3 +172,26 @@ The first constructor argument overrides =queue_prefix=:
 #+begin_example
 mq = mq_mqueue->new("/myapp");
 #+end_example
+
+*** Queue names
+:PROPERTIES:
+:CUSTOM_ID: queue-names
+:END:
+=mq_open(3)= accepts only a name of the shape described in
+=mq_overview(7)=: one leading slash, at least one character after it, no
+other slashes, and no more than 255 characters in total. Neither the
+prefix nor the topic is constrained to that -- the prefix is
+=queue_prefix:= or a constructor argument, and both are free text -- so
+the module builds a conforming name rather than formatting one:
+
+- a leading slash is added when the prefix has none, and a prefix that
+  already begins with one keeps naming the queue it always named;
+- every slash after the first is folded to =_=, so =/a/b= with topic
+  =c/d= becomes =/a_b_c_d=;
+- an empty prefix contributes no separator, so the queue for topic
+  =events= is =/events= and not =/_events=;
+- the result is truncated to 255 characters.
+
+Before this the name was simply ={prefix}_{topic}=, so a prefix without a
+leading slash -- including the empty string -- produced a name =mq_open()=
+refuses with =EINVAL=, and neither publishing nor subscribing could work.
