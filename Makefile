@@ -327,9 +327,63 @@ $(PROJECT_NAME)-1.0.pc: $(PROJECT_NAME)-1.0.pc.in
 	     -e 's|@VERSION@|$(VERSION)|g' \
 	     $< > $@
 
+# Fixture modules for the ABI guard.
+#
+# The guard reads a symbol out of a shared object, so nothing short of a
+# real shared object exercises it. One source, built three ways: stamped
+# with the ABI this engine speaks, stamped with one it does not, and not
+# stamped at all -- which is what every module built before the guard
+# existed looks like. The type names differ because GType names are
+# global and the test loads them into one process.
+ABI_FIXTURE_SRC = $(TESTDIR)/fixtures/abi-fixture-module.c
+ABI_FIXTURE_DIR = $(OUTDIR)/tests/fixtures
+ABI_FIXTURES = \
+	$(ABI_FIXTURE_DIR)/libpod-module-abi-good.so \
+	$(ABI_FIXTURE_DIR)/libpod-module-abi-mismatch.so \
+	$(ABI_FIXTURE_DIR)/libpod-module-abi-silent.so
+
+$(ABI_FIXTURE_DIR):
+	mkdir -p $@
+
+# POD_MODULE_ABI_VERSION comes from the header, so "good" cannot drift
+# out of agreement with the engine when the version is bumped, and
+# "mismatch" cannot accidentally agree with it.
+$(ABI_FIXTURE_DIR)/libpod-module-abi-good.so: $(ABI_FIXTURE_SRC) | $(ABI_FIXTURE_DIR)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -shared -fPIC \
+		-DFIXTURE_TYPE_NAME=\"PodAbiFixtureGood\" \
+		-DFIXTURE_MODULE_NAME=\"abi_fixture_good\" \
+		-DFIXTURE_ABI=POD_MODULE_ABI_VERSION \
+		$< -o $@ $(PKG_LIBS)
+
+$(ABI_FIXTURE_DIR)/libpod-module-abi-mismatch.so: $(ABI_FIXTURE_SRC) | $(ABI_FIXTURE_DIR)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -shared -fPIC \
+		-DFIXTURE_TYPE_NAME=\"PodAbiFixtureMismatch\" \
+		-DFIXTURE_MODULE_NAME=\"abi_fixture_mismatch\" \
+		-DFIXTURE_ABI='(POD_MODULE_ABI_VERSION + 1)' \
+		$< -o $@ $(PKG_LIBS)
+
+$(ABI_FIXTURE_DIR)/libpod-module-abi-silent.so: $(ABI_FIXTURE_SRC) | $(ABI_FIXTURE_DIR)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -shared -fPIC \
+		-DFIXTURE_TYPE_NAME=\"PodAbiFixtureSilent\" \
+		-DFIXTURE_MODULE_NAME=\"abi_fixture_silent\" \
+		$< -o $@ $(PKG_LIBS)
+
+$(OUTDIR)/tests/test-module-abi: $(TESTDIR)/test-module-abi.c $(LIB_STATIC) $(ABI_FIXTURES) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d \
+		-DPOD_TEST_ABI_FIXTURE_DIR=\"$(CURDIR)/$(ABI_FIXTURE_DIR)\" \
+		$< -o $@ $(LIB_STATIC) $(LDFLAGS)
+
+# A source-level rule no unit test can see: nothing in src/ or modules/
+# may attach a GSource to the global default context, and nothing may
+# remove one by id.  A call site that drifts back compiles, links, passes
+# every test and then silently does nothing under an embedded engine.
+.PHONY: check-source-helpers
+check-source-helpers:
+	@tools/check-source-helpers.sh
+
 # Tests
 .PHONY: test
-test: $(TEST_BINARIES)
+test: check-source-helpers $(TEST_BINARIES)
 	@echo "Running tests..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
@@ -346,7 +400,7 @@ test: $(TEST_BINARIES)
 tests: test
 
 .PHONY: test-verbose
-test-verbose: $(TEST_BINARIES)
+test-verbose: check-source-helpers $(TEST_BINARIES)
 	@echo "Running tests (verbose)..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
@@ -362,7 +416,7 @@ test-verbose: $(TEST_BINARIES)
 # ever, and stops every test after it. A hang is worse than a failure --
 # it names nothing, and it looks exactly like a slow build.
 .PHONY: test-integration
-test-integration: $(TEST_BINARIES)
+test-integration: check-source-helpers $(TEST_BINARIES)
 	@echo "Running tests (with integration)..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \

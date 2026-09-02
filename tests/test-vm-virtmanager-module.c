@@ -13,6 +13,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * Include the module sources directly so the test compiles as a single
@@ -20,6 +21,8 @@
  * Order matters: source and handler first (they reference private.h
  * types), then module (which defines the GObject).
  */
+#include "pod-test-context.h"
+
 #include "../modules/vm_virtmanager/pod-vm-virtmanager-source.c"
 #include "../modules/vm_virtmanager/pod-vm-virtmanager-handler.c"
 #include "../modules/vm_virtmanager/pod-vm-virtmanager-module.c"
@@ -1761,6 +1764,137 @@ test_vm_bool_accessor_reads_both_shapes(void)
     g_object_unref(m);
 }
 
+/* ------------------------------------------------------------------ */
+/* libvirt's event-loop shims land on the context start() was handed   */
+/*                                                                     */
+/* virEventRegisterImpl() takes raw function pointers, so the shims    */
+/* have no self to read a context from and used g_io_add_watch(),      */
+/* g_timeout_add() and g_idle_add() -- all three of which attach to    */
+/* the *global default* context however the thread-default is set.     */
+/* Under an embedded engine that is a loop nobody runs, so libvirt's   */
+/* socket was never polled and its timers never fired: not a degraded  */
+/* event stream but no event stream at all, behind a connection that   */
+/* reports itself as open. The context is a static now, pinned by      */
+/* ensure_event_loop_registered().                                     */
+/*                                                                     */
+/* The deferred free is the third one and the most delicate: libvirt   */
+/* calls virEventRemoveHandleFunc while holding the lock the "ff"      */
+/* callback needs, so it must run later, from the event loop. This     */
+/* asserts it still runs later -- and now on the right loop. On the    */
+/* global default it ran never, which leaks a virNetSocket per closed  */
+/* connection.                                                         */
+/*                                                                     */
+/* No libvirt daemon is involved: virEventRegisterImpl() only stores   */
+/* function pointers, and the shims are called here directly.          */
+/* ------------------------------------------------------------------ */
+
+static guint vm_ctx_test_timer_fired;
+static guint vm_ctx_test_free_ran;
+
+static void
+vm_ctx_test_timeout_cb(int timer, void *opaque)
+{
+    (void)timer;
+    (void)opaque;
+
+    vm_ctx_test_timer_fired++;
+}
+
+static void
+vm_ctx_test_free_cb(void *opaque)
+{
+    (void)opaque;
+
+    vm_ctx_test_free_ran++;
+}
+
+static void
+test_vm_event_loop_shims_honour_their_context(void)
+{
+    GMainContext    *context;
+    GMainContext    *saved_context;
+    gboolean         saved_registered;
+    VirtGlibTimeout *t;
+    VirtGlibHandle  *h;
+    GSource         *held;
+    gint             timer_id;
+    gint             watch_id;
+    gint             pipe_fds[2];
+
+    vm_ctx_test_timer_fired = 0;
+    vm_ctx_test_free_ran    = 0;
+
+    /*
+     * virEventRegisterImpl() is process-global and cannot be taken back,
+     * so the statics are saved and put back rather than left pointing at
+     * a context this test is about to free.
+     */
+    saved_context    = event_loop_context;
+    saved_registered = event_loop_registered;
+    event_loop_context    = NULL;
+    event_loop_registered = FALSE;
+
+    context = g_main_context_new();
+    ensure_event_loop_registered(context);
+    g_assert_true(event_loop_context == context);
+
+    /* --- the timeout shim --- */
+
+    timer_id = glib_add_timeout(3600000, vm_ctx_test_timeout_cb,
+                                NULL, vm_ctx_test_free_cb);
+    t = g_hash_table_lookup(timeout_table, GINT_TO_POINTER(timer_id));
+    g_assert_nonnull(t);
+    pod_test_assert_source_on(t->source, context);
+
+    /* update_timeout re-attaches, and must not fall back to the default */
+    glib_update_timeout(timer_id, 3600000);
+    t = g_hash_table_lookup(timeout_table, GINT_TO_POINTER(timer_id));
+    g_assert_nonnull(t);
+    pod_test_assert_source_on(t->source, context);
+
+    /* --- the fd-watch shim --- */
+
+    g_assert_cmpint(pipe(pipe_fds), ==, 0);
+    watch_id = glib_add_handle(pipe_fds[0], VIR_EVENT_HANDLE_READABLE,
+                               NULL, NULL, NULL);
+    h = g_hash_table_lookup(handle_table, GINT_TO_POINTER(watch_id));
+    g_assert_nonnull(h);
+    pod_test_assert_source_on(h->source, context);
+
+    glib_update_handle(watch_id, VIR_EVENT_HANDLE_WRITABLE);
+    h = g_hash_table_lookup(handle_table, GINT_TO_POINTER(watch_id));
+    g_assert_nonnull(h);
+    pod_test_assert_source_on(h->source, context);
+
+    g_assert_cmpint(glib_remove_handle(watch_id), ==, 0);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+
+    /* --- removal really destroys, and defers the free to this context --- */
+
+    held = g_source_ref(t->source);
+    g_assert_cmpint(glib_remove_timeout(timer_id), ==, 0);
+    pod_test_assert_source_destroyed(held);
+    g_source_unref(held);
+
+    /* Deferred, not inline: that is the deadlock this shape exists for. */
+    g_assert_cmpuint(vm_ctx_test_free_ran, ==, 0);
+
+    pod_test_drain(g_main_context_default(), 20);
+    g_assert_cmpuint(vm_ctx_test_free_ran, ==, 0);
+
+    pod_test_drain(context, 20);
+    g_assert_cmpuint(vm_ctx_test_free_ran, ==, 1);
+
+    /* Nothing fired: the timers were an hour out and never on this loop. */
+    g_assert_cmpuint(vm_ctx_test_timer_fired, ==, 0);
+
+    g_main_context_unref(context);
+
+    event_loop_context    = saved_context;
+    event_loop_registered = saved_registered;
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1932,6 +2066,10 @@ main(int   argc,
                     test_handler_return_success_error_pattern);
     g_test_add_func("/vm_virtmanager/source/event-fields-common-prefix",
                     test_event_fields_common_prefix);
+
+    /* The libvirt event-loop shims go on the engine's context */
+    g_test_add_func("/vm_virtmanager/source/event-loop-shims-honour-context",
+                    test_vm_event_loop_shims_honour_their_context);
 
     return g_test_run();
 }

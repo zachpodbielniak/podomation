@@ -146,25 +146,56 @@ test_clear_does_not_touch_the_default_context(void)
 }
 
 /*
- * A NULL context means the thread-default, matching every GLib
- * convenience function -- so a module handed no context still works.
+ * A NULL context is the GLOBAL DEFAULT, not the thread-default.
+ *
+ * This test used to be called null-context-uses-thread-default and
+ * asserted only that a NULL-attached source runs on the default
+ * context -- which is true of both readings, so it could not tell them
+ * apart and the wrong one got written into two module comments and into
+ * this header's own documentation. With a context pushed the two
+ * readings disagree, and GLib picks the global default: passing NULL
+ * is g_timeout_add()'s behaviour exactly.
+ *
+ * So NULL is never the fix on its own. A caller with no context of its
+ * own has to ask for g_main_context_get_thread_default() by name; the
+ * otel module and the MQTT broker are the two that do.
  */
 static void
-test_null_context_uses_thread_default(void)
+test_null_context_is_the_global_default(void)
 {
-    GSource   *source;
-    TickCount  count;
+    GMainContext *pushed;
+    GSource      *source;
+    TickCount     count;
 
     count.ticks = 0;
 
+    pushed = g_main_context_new();
+    g_main_context_push_thread_default(pushed);
+
     source = pod_timeout_source_attach(NULL, 0, on_tick, &count);
     g_assert_nonnull(source);
+    g_assert_true(g_source_get_context(source) == g_main_context_default());
+    g_assert_true(g_source_get_context(source) != pushed);
+
+    /* And naming the thread-default gets the pushed one. */
+    {
+        GSource *named;
+
+        named = pod_timeout_source_attach(g_main_context_get_thread_default(),
+                                          0, on_tick, &count);
+        g_assert_true(g_source_get_context(named) == pushed);
+        pod_source_clear(&named);
+    }
+
+    g_main_context_pop_thread_default(pushed);
 
     drain(g_main_context_default(), 20);
     g_assert_cmpuint(count.ticks, >, 0);
 
     pod_source_clear(&source);
     g_assert_null(source);
+
+    g_main_context_unref(pushed);
 }
 
 /*
@@ -230,8 +261,8 @@ main(int argc, char *argv[])
                     test_clear_stops_a_timer_on_a_private_context);
     g_test_add_func("/source/clear-does-not-touch-the-default-context",
                     test_clear_does_not_touch_the_default_context);
-    g_test_add_func("/source/null-context-uses-thread-default",
-                    test_null_context_uses_thread_default);
+    g_test_add_func("/source/null-context-is-the-global-default",
+                    test_null_context_is_the_global_default);
     g_test_add_func("/source/clear-is-idempotent",
                     test_clear_is_idempotent);
     g_test_add_func("/source/idle-source-lands-on-its-context",

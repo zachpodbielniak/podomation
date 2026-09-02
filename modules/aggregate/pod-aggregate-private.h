@@ -17,7 +17,6 @@ typedef struct
 {
     GPtrArray    *events;        /* GVariant* refs (event data)         */
     GSource      *flush_timer;   /* pending flush GSource, or NULL      */
-    guint         flush_id;      /* GSource attach ID, or 0             */
     guint         window_ms;     /* window size for this buffer         */
     guint         max_events;    /* max events before forced flush      */
     gchar        *key;           /* owned copy of the buffer key        */

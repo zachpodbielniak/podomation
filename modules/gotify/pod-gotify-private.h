@@ -28,7 +28,16 @@ struct _PodGotifyModule
     SoupSession              *session;
     SoupWebsocketConnection  *ws;
     gboolean                  listening;
-    guint                     reconnect_timer;
+
+    /*
+     * The context start() was handed, kept because the reconnect is
+     * scheduled from a WebSocket callback that is given no context of
+     * its own. Not owned: the engine outlives its modules, and reffing
+     * it here would keep the application's context alive past the loop
+     * that runs it.
+     */
+    GMainContext             *context;
+    GSource                  *reconnect_source;
 
     /* Message tracking for backfill after reconnect */
     gint64                    last_message_id;

@@ -15,6 +15,9 @@
  * translation unit without requiring a separate Makefile rule.
  * Order matters: source/handler first, then module.
  */
+#include "pod-test-context.h"
+#include "pod-test-quiet.h"
+
 #include "../modules/homeassistant/pod-homeassistant-source.c"
 #include "../modules/homeassistant/pod-homeassistant-handler.c"
 #include "../modules/homeassistant/pod-homeassistant-module.c"
@@ -864,6 +867,92 @@ test_instance_inherits_module_config(void)
     g_object_unref(tmpl);
 }
 
+/* ------------------------------------------------------------------ */
+/* Both reconnects land on the context start() was handed              */
+/*                                                                     */
+/* on_ws_closed() and the failure branch of on_ws_connected() are      */
+/* handed no context, and each used to call g_timeout_add_seconds()    */
+/* -- which attaches to the *global default* context however the       */
+/* thread-default is set. Under an embedded engine that is a loop      */
+/* nobody runs, so a Home Assistant connection that dropped, or one    */
+/* that never came up, was never retried while the module went on      */
+/* reporting itself as listening. They are one attach site now, so     */
+/* driving on_ws_closed() covers both.                                 */
+/*                                                                     */
+/* The url is deliberately unparseable: soup_message_new() answers     */
+/* NULL for it, so ha_connect() refuses and says so instead of dialing */
+/* anything. That refusal is also how this test observes a dispatch.   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_homeassistant_reconnect_honours_its_context(void)
+{
+	PodHomeassistantModule *m;
+	GMainContext           *context;
+	PodTestQuiet            quiet;
+	gchar                  *logged;
+
+	m = pod_homeassistant_module_new();
+	g_object_set(m,
+	             "url",                "%%not a url%%",
+	             "access-token",       "test-token",
+	             "auto-reconnect",     TRUE,
+	             "reconnect-interval", (guint)3600,
+	             NULL);
+
+	context = g_main_context_new();
+
+	pod_test_quiet_begin(&quiet);
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), context, NULL));
+	logged = pod_test_quiet_end(&quiet);
+	g_assert_nonnull(g_strstr_len(logged, -1, "invalid URL"));
+	g_free(logged);
+
+	/* The WebSocket closing is what schedules a reconnect. */
+	pod_test_quiet_begin(&quiet);
+	on_ws_closed(NULL, m);
+	g_free(pod_test_quiet_end(&quiet));
+
+	pod_test_assert_source_on(m->reconnect_source, context);
+
+	/* Due now, and the default context still must not run it. */
+	pod_test_make_due(m->reconnect_source);
+	pod_test_drain(g_main_context_default(), 20);
+	g_assert_nonnull(m->reconnect_source);
+
+	/* The context it was given does run it -- and it clears itself. */
+	pod_test_quiet_begin(&quiet);
+	pod_test_drain(context, 20);
+	logged = pod_test_quiet_end(&quiet);
+	g_assert_nonnull(g_strstr_len(logged, -1, "invalid URL"));
+	g_free(logged);
+	g_assert_null(m->reconnect_source);
+
+	/*
+	 * And stop() reaches a pending one on the context it is on. The
+	 * evidence is that it does not fire afterwards, not that the field
+	 * went NULL: dropping the id without removing anything leaves a
+	 * live timer and a tidy-looking struct.
+	 */
+	pod_test_quiet_begin(&quiet);
+	on_ws_closed(NULL, m);
+	g_free(pod_test_quiet_end(&quiet));
+	g_assert_nonnull(m->reconnect_source);
+	pod_test_make_due(m->reconnect_source);
+
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	g_assert_null(m->reconnect_source);
+
+	pod_test_quiet_begin(&quiet);
+	pod_test_drain(context, 20);
+	logged = pod_test_quiet_end(&quiet);
+	g_assert_null(g_strstr_len(logged, -1, "invalid URL"));
+	g_free(logged);
+
+	g_main_context_unref(context);
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -958,6 +1047,9 @@ main(int   argc,
 	                test_instances_target_different_servers);
 	g_test_add_func("/homeassistant/instance/inherits-config",
 	                test_instance_inherits_module_config);
+
+	g_test_add_func("/homeassistant-module/reconnect-honours-its-context",
+	                test_homeassistant_reconnect_honours_its_context);
 
 	return g_test_run();
 }

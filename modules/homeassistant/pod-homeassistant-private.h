@@ -39,7 +39,16 @@ struct _PodHomeassistantModule
     guint              msg_id;       /* auto-incrementing message ID */
     gboolean           authenticated;
     gboolean           listening;
-    guint              reconnect_timer;
+
+    /*
+     * The context start() was handed, kept because both reconnects are
+     * scheduled from WebSocket callbacks that are given no context of
+     * their own. Not owned: the engine outlives its modules, and reffing
+     * it here would keep the application's context alive past the loop
+     * that runs it.
+     */
+    GMainContext      *context;
+    GSource           *reconnect_source;
 
     /* Event subscription tracking */
     gchar            **event_filters; /* NULL-terminated list of HA event types to subscribe */

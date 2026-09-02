@@ -8,12 +8,14 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 /*
  * Include the module sources directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-context.h"
 #include "pod-test-quiet.h"
 
 #include "../modules/mq/base/pod-mq-module.c"
@@ -575,6 +577,77 @@ test_mq_fifo_missing_topic_still_refused(void)
 /* main                                                                */
 /* ================================================================== */
 
+/* ------------------------------------------------------------------ */
+/* The FIFO subscription's watch reads the thread-default context      */
+/*                                                                     */
+/* A PodMessageBroker is handed no context -- the interface has no     */
+/* place for one -- and this used g_io_add_watch(), which attaches to  */
+/* the *global default* however the thread-default is set. Under an    */
+/* embedded engine the FIFO was read by a loop nobody runs, so no      */
+/* message ever arrived from a subscription that reported success.     */
+/* Passing NULL would be the same bug spelled differently, which is    */
+/* why the push below is the whole point of the test.                  */
+/*                                                                     */
+/* The g_source_remove() that paired with it searched the same default */
+/* context, so unsubscribing could not have cancelled the watch -- and */
+/* that is asked of a reference taken beforehand, because a handle     */
+/* dropped without a destroy leaves a live watch and a tidy struct.    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_mq_fifo_watch_reads_the_thread_default(void)
+{
+	PodFifoBroker    *broker;
+	GMainContext     *context;
+	FifoSubscription *sub;
+	GSource          *held;
+	gchar            *dir;
+	gchar            *fifo;
+	GError           *error = NULL;
+
+	dir = g_dir_make_tmp("pod-fifo-ctx-XXXXXX", &error);
+	g_assert_no_error(error);
+
+	broker  = pod_fifo_broker_new();
+	context = g_main_context_new();
+
+	g_assert_true(pod_message_broker_connect(POD_MESSAGE_BROKER(broker),
+	                                         dir, &error));
+	g_assert_no_error(error);
+
+	g_main_context_push_thread_default(context);
+	g_assert_true(pod_message_broker_subscribe(POD_MESSAGE_BROKER(broker),
+	                                           "t", &error));
+	g_main_context_pop_thread_default(context);
+	g_assert_no_error(error);
+
+	sub = g_hash_table_lookup(broker->subscriptions, "t");
+	g_assert_nonnull(sub);
+	pod_test_assert_source_on(sub->watch_source, context);
+
+	held = g_source_ref(sub->watch_source);
+	g_assert_true(pod_message_broker_unsubscribe(POD_MESSAGE_BROKER(broker),
+	                                             "t", &error));
+	g_assert_no_error(error);
+	pod_test_assert_source_destroyed(held);
+	g_source_unref(held);
+
+	g_object_unref(broker);
+	g_main_context_unref(context);
+
+	/*
+	 * Asserted, not attempted: a green run that leaves a directory
+	 * behind still looks green, and g_rmdir() does nothing at all to a
+	 * non-empty one -- so unlinking the FIFO and removing the directory
+	 * have to be checked separately or the tidy-looking pair is a lie.
+	 */
+	fifo = g_build_filename(dir, "t", NULL);
+	g_assert_cmpint(g_unlink(fifo), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+	g_free(fifo);
+	g_free(dir);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -643,5 +716,7 @@ main(int   argc,
 	g_test_add_func("/mq/fifo/handler-params/unknown",
 	                test_mq_fifo_handler_params_unknown);
 
+	g_test_add_func("/mq/fifo/watch-reads-the-thread-default",
+	                test_mq_fifo_watch_reads_the_thread_default);
 	return g_test_run();
 }

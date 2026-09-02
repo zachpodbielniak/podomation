@@ -67,7 +67,16 @@ struct _PodGitModule
     GFileMonitor *index_monitor;        /* watches .git/index */
     GFileMonitor *packed_refs_monitor;  /* watches .git/packed-refs */
     GFileMonitor *reftable_monitor;     /* watches .git/reftable/ (reftable backend) */
-    guint         debounce_timer;  /* coalesce rapid changes */
+
+    /*
+     * The context start() was handed, kept because the debounce is
+     * scheduled from GFileMonitor::changed, which is given no context of
+     * its own. Not owned: the engine outlives its modules, and reffing
+     * it here would keep the application's context alive past the loop
+     * that runs it.
+     */
+    GMainContext *context;
+    GSource      *debounce_source;  /* coalesce rapid changes */
     gchar        *last_head;       /* last known HEAD ref */
     gchar        *last_commit;     /* last known commit hash */
     gboolean      started;
@@ -420,7 +429,14 @@ debounce_timer_cb(gpointer user_data)
     gchar *current_branch;
     gchar *current_commit;
 
-    self->debounce_timer = 0;
+    /*
+     * The one-shot destroys itself by returning G_SOURCE_REMOVE; this
+     * only drops the reference pod_timeout_source_attach() left us, and
+     * it is what lets schedule_debounce() see that no debounce is
+     * pending. Safe from inside the source's own callback -- the context
+     * holds its own reference for the dispatch.
+     */
+    pod_source_clear(&self->debounce_source);
     pending = self->pending_changes;
     self->pending_changes = 0;
 
@@ -509,11 +525,25 @@ schedule_debounce(PodGitModule *self,
 {
     self->pending_changes |= change_flag;
 
-    if (self->debounce_timer != 0)
+    if (self->debounce_source != NULL)
         return;
 
-    self->debounce_timer = g_timeout_add(self->poll_interval,
-                                          debounce_timer_cb, self);
+    /*
+     * The context start() stored, not the global default one
+     * g_timeout_add() would have picked.
+     *
+     * Every caller is a GFileMonitor::changed handler with no context of
+     * its own, so a stored field is the only thing there is to read.
+     * Under an embedded engine -- where start() is given the context the
+     * application pushed -- the debounce went onto a loop nobody runs,
+     * so the monitors fired, the pending flags accumulated and not one
+     * on_head_change, on_ref_update or on_index_change was ever emitted:
+     * a watcher that watched and reported nothing. The paired
+     * g_source_remove() searched that same default context, so stop()
+     * could not have cancelled it either.
+     */
+    self->debounce_source = pod_timeout_source_attach(
+        self->context, self->poll_interval, debounce_timer_cb, self);
 }
 
 /* ------------------------------------------------------------------ */
@@ -729,8 +759,6 @@ pod_git_module_start(PodEventSource  *source,
     gchar *path;
     GError *local_error = NULL;
 
-    (void)context;
-
     if (self->started)
         return TRUE;
 
@@ -740,6 +768,8 @@ pod_git_module_start(PodEventSource  *source,
                     "GitModule: no repo path specified");
         return FALSE;
     }
+
+    self->context = context;
 
     git_dir = g_build_filename(self->repo_path, ".git", NULL);
     if (!g_file_test(git_dir, G_FILE_TEST_IS_DIR))
@@ -933,11 +963,7 @@ pod_git_module_stop(PodEventSource *source)
     if (!self->started)
         return;
 
-    if (self->debounce_timer != 0)
-    {
-        g_source_remove(self->debounce_timer);
-        self->debounce_timer = 0;
-    }
+    pod_source_clear(&self->debounce_source);
 
     if (self->head_monitor != NULL)
     {
@@ -2864,7 +2890,8 @@ pod_git_module_init(PodGitModule *self)
     self->head_monitor   = NULL;
     self->refs_monitor   = NULL;
     self->index_monitor  = NULL;
-    self->debounce_timer = 0;
+    self->context        = NULL;
+    self->debounce_source = NULL;
     self->last_head      = NULL;
     self->last_commit    = NULL;
     self->started        = FALSE;
@@ -2882,6 +2909,13 @@ pod_git_module_new(const gchar *repo_path)
                         "repo-path", repo_path,
                         NULL);
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

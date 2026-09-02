@@ -528,7 +528,15 @@ mqtt_start_read_source(PodMqttBroker *self)
 
     source = g_socket_create_source(socket, G_IO_IN, self->read_cancellable);
     g_source_set_callback(source, G_SOURCE_FUNC(on_socket_readable), self, NULL);
-    g_source_attach(source, NULL);
+
+    /*
+     * The thread-default, asked for by name. g_source_attach(src, NULL)
+     * is the *global default* -- checked against GLib 2.88.3 with a
+     * context pushed, after a comment here asserted the opposite -- so
+     * NULL would put the broker's socket on a loop an embedded host does
+     * not run and no MQTT message would ever be read.
+     */
+    g_source_attach(source, g_main_context_get_thread_default());
     g_source_unref(source);
 }
 
@@ -666,15 +674,17 @@ pod_mqtt_broker_connect_impl(PodMessageBroker  *broker,
      * thread-default. Two sources of one broker on two contexts, with a
      * removal that could only ever find one of them.
      *
-     * A NULL context means the thread-default, matching the read
-     * source. This broker is handed no context of its own -- the
-     * PodMessageBroker interface has no place for one -- so it cannot
-     * do better than that; see mqtt_start_read_source().
+     * The thread-default, matching the read source. This broker is
+     * handed no context of its own -- the PodMessageBroker interface
+     * has no place for one -- so it cannot do better than that, and it
+     * has to say so by name: NULL is the *global default*, which is the
+     * bug this pair exists to avoid. See mqtt_start_read_source().
      */
     if (self->keepalive > 0)
     {
         self->keepalive_source = pod_timeout_source_attach_seconds(
-            NULL, self->keepalive, keepalive_tick, self);
+            g_main_context_get_thread_default(),
+            self->keepalive, keepalive_tick, self);
     }
 
     /* Start async read source */

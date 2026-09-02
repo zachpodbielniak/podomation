@@ -14,6 +14,7 @@
 
 #include "pod-mqueue-broker.h"
 #include "pod-error.h"
+#include "core/pod-source.h"
 
 #include <gio/gio.h>
 #include <glib-unix.h>
@@ -34,7 +35,7 @@ struct _MqueueSubscription
     gchar            *topic;
     gchar            *queue_name;
     mqd_t             mqd;
-    guint             watch_id;
+    GSource          *watch_source;
     guint             max_msg_size;
     PodMqueueBroker  *broker;   /* back-pointer (unowned) */
 };
@@ -42,8 +43,7 @@ struct _MqueueSubscription
 static void
 mqueue_subscription_free(MqueueSubscription *sub)
 {
-    if (sub->watch_id != 0)
-        g_source_remove(sub->watch_id);
+    pod_source_clear(&sub->watch_source);
 
     if (sub->mqd != (mqd_t)-1)
         mq_close(sub->mqd);
@@ -269,11 +269,32 @@ pod_mqueue_broker_subscribe_impl(PodMessageBroker  *broker,
     sub->broker       = self;
 
     /*
-     * On Linux, mqd_t is a file descriptor. Use g_unix_fd_add()
-     * to watch it for readability in the GLib main loop.
+     * On Linux, mqd_t is a file descriptor, so it is watched for
+     * readability in the GLib main loop.
+     *
+     * Built and attached by hand rather than with g_unix_fd_add(), which
+     * attaches to the *global default* context however the thread-default
+     * is set: under an embedded engine this queue was polled by a loop
+     * nobody runs and no message ever arrived. The thread-default is
+     * asked for by name because passing NULL is the same bug spelled
+     * differently -- g_source_attach(src, NULL) is the global default
+     * too. A broker is handed no context of its own; the
+     * PodMessageBroker interface has no place for one, so this is as
+     * close as it can get.
+     *
+     * The GSource is held rather than its id for the other half:
+     * g_source_remove() searches the global default, so unsubscribing
+     * could not have cancelled the watch.
      */
-    sub->watch_id = g_unix_fd_add((gint)mqd, G_IO_IN,
-                                   on_mqueue_readable, sub);
+    {
+        GSource *watch;
+
+        watch = g_unix_fd_source_new((gint)mqd, G_IO_IN);
+        g_source_set_callback(watch, G_SOURCE_FUNC(on_mqueue_readable),
+                              sub, NULL);
+        sub->watch_source = pod_source_attach(
+            watch, g_main_context_get_thread_default());
+    }
 
     g_hash_table_insert(self->subscriptions, g_strdup(topic), sub);
 

@@ -474,7 +474,7 @@ pod_fs_mount_module_init(PodFsMountModule *self)
     self->watch_mountpoint  = NULL;
     self->mountinfo_fd      = -1;
     self->mountinfo_channel = NULL;
-    self->watch_id          = 0;
+    self->watch_source      = NULL;
     self->known_mounts      = NULL;
     self->running           = FALSE;
 }
@@ -488,6 +488,13 @@ pod_fs_mount_module_new(const gchar *mountpoint)
                         "watch-mountpoint", mountpoint != NULL ? mountpoint : "*",
                         NULL);
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

@@ -480,11 +480,7 @@ pod_mastodon_module_dispose(GObject *object)
 {
     PodMastodonModule *self = POD_MASTODON_MODULE(object);
 
-    if (self->reconnect_timer > 0)
-    {
-        g_source_remove(self->reconnect_timer);
-        self->reconnect_timer = 0;
-    }
+    pod_source_clear(&self->reconnect_source);
 
     g_clear_object(&self->stream);
     g_clear_object(&self->stream_msg);
@@ -650,7 +646,8 @@ pod_mastodon_module_init(PodMastodonModule *self)
     self->stream_msg          = NULL;
     self->stream              = NULL;
     self->listening           = FALSE;
-    self->reconnect_timer     = 0;
+    self->context             = NULL;
+    self->reconnect_source    = NULL;
     self->sse_buffer          = NULL;
     self->current_event_type  = NULL;
     self->current_data        = NULL;
@@ -665,6 +662,13 @@ pod_mastodon_module_new(void)
 }
 
 /* --- Module entry point --- */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

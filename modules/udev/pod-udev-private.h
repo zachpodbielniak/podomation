@@ -23,7 +23,7 @@ struct _PodUdevModule
     struct udev         *udev;
     struct udev_monitor *monitor;
     GIOChannel          *channel;
-    guint                watch_id;
+    GSource             *watch_source;
     gboolean             running;
 };
 

@@ -141,14 +141,33 @@ static const PodEventDataFieldInfo migration_iteration_fields[] = {
  * GLib-based libvirt event loop integration
  *
  * libvirt requires a custom event loop via virEventRegisterImpl().
- * We map libvirt's file-handle and timeout callbacks to GLib's
- * GIOChannel/g_io_add_watch and g_timeout_add.
+ * We map libvirt's file-handle and timeout callbacks onto GLib sources.
  *
  * Since virEventRegisterImpl() takes raw function pointers (not
- * closures), we must use static state.
+ * closures), we must use static state -- and that includes the
+ * GMainContext. g_io_add_watch() and g_timeout_add() attach to the
+ * *global default* context however the thread-default is set, so under
+ * an embedded engine every one of these landed on a loop nobody runs:
+ * libvirt's socket was never polled and its timers never fired, which
+ * is not a degraded event stream but no event stream at all, with a
+ * connection that reports itself as open. The context start() is handed
+ * is stashed here instead, and every source below is attached to it and
+ * held as a GSource rather than as an id -- g_source_remove() searches
+ * that same default context, so the removals could not have worked
+ * either.
  * ================================================================ */
 
 static gboolean event_loop_registered = FALSE;
+
+/*
+ * The context the sources go on. Not owned, and written once by
+ * ensure_event_loop_registered() before libvirt has any of the callbacks
+ * below, so the shims read it without the mutexes. virEventRegisterImpl
+ * is process-global: the first module to start decides, and a second one
+ * on another context is refused a change rather than moving libvirt's
+ * live sources out from under it.
+ */
+static GMainContext *event_loop_context = NULL;
 
 /* --- Handle (fd watch) tracking --- */
 
@@ -156,7 +175,7 @@ typedef struct {
     gint              watch_id;
     gint              fd;
     GIOChannel       *channel;
-    guint             source_id;
+    GSource          *source;
     virEventHandleCallback cb;
     void             *opaque;
     virFreeCallback   free_func;
@@ -171,7 +190,7 @@ static gint        next_handle_id = 1;
 
 typedef struct {
     gint              timer_id;
-    guint             source_id;
+    GSource          *source;
     gint              interval_ms;
     virEventTimeoutCallback cb;
     void             *opaque;
@@ -243,6 +262,21 @@ handle_watch_cb(GIOChannel   *source,
 }
 
 /*
+ * g_io_add_watch() with the context spelled out. The helper keeps the
+ * reference, which is what lets handle_free() destroy the source against
+ * the context it is actually on.
+ */
+static GSource *
+handle_watch_attach(GIOChannel   *channel,
+                    GIOCondition  condition,
+                    gint          watch_id)
+{
+    return pod_io_watch_source_attach(event_loop_context, channel, condition,
+                                      handle_watch_cb,
+                                      GINT_TO_POINTER(watch_id));
+}
+
+/*
  * libvirt's free callback, run later rather than now.
  *
  * virEventRemoveHandleFunc and virEventRemoveTimeoutFunc are called by
@@ -289,7 +323,18 @@ defer_free_callback(virFreeCallback ff, void *opaque)
     pending->ff     = ff;
     pending->opaque = opaque;
 
-    g_idle_add(pending_free_dispatch, pending);
+    /*
+     * Deferred exactly as before -- an idle, not this stack. Only the
+     * context changes: g_idle_add() put it on the global default, so
+     * under an embedded engine the free that must happen "afterwards,
+     * from the event loop" happened never, and libvirt's socket
+     * structures leaked on every connection close.
+     *
+     * The reference is handed to the context the way g_idle_add() does:
+     * a one-shot with no cancel path and nothing left to hold it.
+     */
+    g_source_unref(pod_idle_source_attach(event_loop_context,
+                                          pending_free_dispatch, pending));
 }
 
 static void
@@ -298,8 +343,7 @@ handle_free(gpointer data)
     VirtGlibHandle *h;
 
     h = data;
-    if (h->source_id != 0)
-        g_source_remove(h->source_id);
+    pod_source_clear(&h->source);
     if (h->channel != NULL)
     {
         g_io_channel_unref(h->channel);
@@ -331,10 +375,9 @@ glib_add_handle(int fd, int events,
     h->free_func  = ff;
     h->removed    = FALSE;
     h->channel    = g_io_channel_unix_new(fd);
-    h->source_id  = g_io_add_watch(h->channel,
-                                    vir_events_to_gio(events),
-                                    handle_watch_cb,
-                                    GINT_TO_POINTER(id));
+    h->source     = handle_watch_attach(h->channel,
+                                        vir_events_to_gio(events),
+                                        id);
 
     g_mutex_lock(&handle_mutex);
     if (handle_table == NULL)
@@ -361,18 +404,13 @@ glib_update_handle(int watch, int events)
         return;
 
     /* Remove old watch, add new one with updated events */
-    if (h->source_id != 0)
-    {
-        g_source_remove(h->source_id);
-        h->source_id = 0;
-    }
+    pod_source_clear(&h->source);
 
     if (events != 0)
     {
-        h->source_id = g_io_add_watch(h->channel,
-                                       vir_events_to_gio(events),
-                                       handle_watch_cb,
-                                       GINT_TO_POINTER(watch));
+        h->source = handle_watch_attach(h->channel,
+                                        vir_events_to_gio(events),
+                                        watch);
     }
 }
 
@@ -429,8 +467,7 @@ timeout_free(gpointer data)
     VirtGlibTimeout *t;
 
     t = data;
-    if (t->source_id != 0)
-        g_source_remove(t->source_id);
+    pod_source_clear(&t->source);
     defer_free_callback(t->free_func, t->opaque);
     g_free(t);
 }
@@ -459,13 +496,14 @@ glib_add_timeout(int interval,
 
     if (interval >= 0)
     {
-        t->source_id = g_timeout_add((guint)interval,
-                                      timeout_fire_cb,
-                                      GINT_TO_POINTER(id));
+        t->source = pod_timeout_source_attach(event_loop_context,
+                                              (guint)interval,
+                                              timeout_fire_cb,
+                                              GINT_TO_POINTER(id));
     }
     else
     {
-        t->source_id = 0;
+        t->source = NULL;
     }
 
     g_mutex_lock(&timeout_mutex);
@@ -493,20 +531,17 @@ glib_update_timeout(int timer, int interval)
         return;
 
     /* Remove old source */
-    if (t->source_id != 0)
-    {
-        g_source_remove(t->source_id);
-        t->source_id = 0;
-    }
+    pod_source_clear(&t->source);
 
     t->interval_ms = interval;
 
     /* Add new source if interval >= 0 */
     if (interval >= 0)
     {
-        t->source_id = g_timeout_add((guint)interval,
-                                      timeout_fire_cb,
-                                      GINT_TO_POINTER(timer));
+        t->source = pod_timeout_source_attach(event_loop_context,
+                                              (guint)interval,
+                                              timeout_fire_cb,
+                                              GINT_TO_POINTER(timer));
     }
 }
 
@@ -534,11 +569,30 @@ glib_remove_timeout(int timer)
     return found ? 0 : -1;
 }
 
+/*
+ * Registers the shims and pins the context they attach to.
+ *
+ * virEventRegisterImpl() is process-global and libvirt has no way to
+ * take it back, so the first source module to start decides. A second
+ * one on a different context is warned about rather than obeyed: moving
+ * the context under sources libvirt already holds ids for would leave
+ * the live connection watching nothing.
+ */
 static void
-ensure_event_loop_registered(void)
+ensure_event_loop_registered(GMainContext *context)
 {
     if (event_loop_registered)
+    {
+        if (context != event_loop_context)
+        {
+            g_warning("VmVirtmanagerModule: libvirt's event loop is already "
+                      "registered on another GMainContext; this source will "
+                      "be polled on the first one");
+        }
         return;
+    }
+
+    event_loop_context = context;
 
     virEventRegisterImpl(glib_add_handle,
                           glib_update_handle,
@@ -1215,8 +1269,6 @@ pod_vm_virtmanager_module_start(PodEventSource  *source,
 {
     PodVmVirtmanagerModule *self;
 
-    (void)context;
-
     self = POD_VM_VIRTMANAGER_MODULE(source);
 
     if (self->running)
@@ -1230,7 +1282,7 @@ pod_vm_virtmanager_module_start(PodEventSource  *source,
     }
 
     /* Step 1: Register GLib event loop integration with libvirt */
-    ensure_event_loop_registered();
+    ensure_event_loop_registered(context);
 
     /* Step 2: Open libvirt connection */
     self->conn = virConnectOpenAuth(self->uri,

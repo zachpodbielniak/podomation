@@ -14,6 +14,7 @@
 #endif
 
 #include <glib-object.h>
+#include <gmodule.h>
 
 G_BEGIN_DECLS
 
@@ -148,6 +149,63 @@ struct _PodModuleClass
     /* ABI stability padding */
     gpointer padding[3];
 };
+
+/**
+ * POD_MODULE_ABI_VERSION:
+ *
+ * The version of the module ABI described by this header.
+ *
+ * A module is a `.so` that hands the engine a #GType whose class struct
+ * is laid out by the #PodModuleClass *it* was compiled against, and the
+ * engine then calls every vfunc through the layout *it* was compiled
+ * against. While the two agree that is invisible; when they do not, a
+ * vfunc call reads past the end of the class the module allocated, and
+ * the failure surfaces as a jump to whatever was next in memory --- a
+ * crash with no diagnostic, in a module that loaded cleanly and reported
+ * its name correctly. Nothing checked this before: an installed
+ * /usr/lib64 module built against an older header loaded silently.
+ *
+ * Bump it whenever #PodModuleClass changes shape --- a new vfunc taking
+ * a padding slot counts, because a module built after the bump will set
+ * a pointer an older engine reads as padding.
+ */
+#define POD_MODULE_ABI_VERSION (1)
+
+/**
+ * PodModuleAbiVersionFunc:
+ *
+ * Function pointer type for the `pod_module_abi_version` symbol a module
+ * exports through %POD_MODULE_DECLARE_ABI.
+ *
+ * Returns: the %POD_MODULE_ABI_VERSION the module was built against
+ */
+typedef guint (*PodModuleAbiVersionFunc)(void);
+
+/**
+ * POD_MODULE_DECLARE_ABI:
+ *
+ * Emits the exported `pod_module_abi_version` symbol, stamping the
+ * module with the %POD_MODULE_ABI_VERSION of the headers it was compiled
+ * against. Put it beside the module's `pod_module_register`.
+ *
+ * It is deliberately a separate symbol rather than a return value from
+ * `pod_module_register`: the engine has to be able to ask *before* it
+ * registers anything, because registering is the act that hands over the
+ * mismatched class.
+ *
+ * A module that does not use this is loaded with a warning rather than
+ * refused. Refusing would break every module built before the check
+ * existed, including third-party ones, on an engine that cannot tell
+ * whether they are actually incompatible --- an absent symbol is "it did
+ * not say", not "it said no".
+ */
+#define POD_MODULE_DECLARE_ABI()                            \
+    G_MODULE_EXPORT guint pod_module_abi_version(void);     \
+    G_MODULE_EXPORT guint                                   \
+    pod_module_abi_version(void)                            \
+    {                                                       \
+        return POD_MODULE_ABI_VERSION;                      \
+    }
 
 /* Public API */
 

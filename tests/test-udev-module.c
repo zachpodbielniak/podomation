@@ -14,6 +14,8 @@
  * Include the module sources directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-context.h"
+
 #include "../modules/udev/pod-udev-source.c"
 #include "../modules/udev/pod-udev-handler.c"
 #include "../modules/udev/pod-udev-module.c"
@@ -933,6 +935,59 @@ test_udev_uint_accessor_reads_both_shapes(void)
     g_object_unref(m);
 }
 
+/* ------------------------------------------------------------------ */
+/* The udev netlink watch lands on the context start() was handed      */
+/*                                                                     */
+/* g_io_add_watch() attaches to the *global default* context however   */
+/* the thread-default is set, so under an embedded engine the udev     */
+/* monitor's fd was polled by a loop nobody runs: not one device event */
+/* ever arrived, behind a module that reported itself as running. The  */
+/* g_source_remove() that paired with it searched the same default     */
+/* context, so stop() could not have cancelled the watch either --     */
+/* asked here of a reference taken beforehand, because a handle        */
+/* dropped without a destroy leaves a live watch and a struct that     */
+/* reads NULL.                                                         */
+/*                                                                     */
+/* Only the netlink socket is opened; nothing waits for a device.      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_udev_watch_honours_its_context(void)
+{
+    PodUdevModule *m;
+    GMainContext  *context;
+    GSource       *held;
+    GError        *error = NULL;
+
+    m = g_object_new(POD_TYPE_UDEV_MODULE, NULL);
+    context = g_main_context_new();
+
+    if (!pod_event_source_start(POD_EVENT_SOURCE(m), context, &error))
+    {
+        /*
+         * A machine with no udev netlink socket is a real answer, not a
+         * skip-probe that went looking for infrastructure: start() has
+         * already been called and this is what it said.
+         */
+        g_test_skip(error->message);
+        g_clear_error(&error);
+        g_main_context_unref(context);
+        g_object_unref(m);
+        return;
+    }
+
+    pod_test_assert_source_on(m->watch_source, context);
+
+    held = g_source_ref(m->watch_source);
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_assert_null(m->watch_source);
+    pod_test_assert_source_destroyed(held);
+    g_source_unref(held);
+
+    g_main_context_unref(context);
+    g_object_unref(m);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1014,5 +1069,7 @@ main(int argc, char *argv[])
     g_test_add_func("/udev/instance/independent",
                     test_instances_are_independent);
 
+    g_test_add_func("/udev/watch-honours-its-context",
+                    test_udev_watch_honours_its_context);
     return g_test_run();
 }

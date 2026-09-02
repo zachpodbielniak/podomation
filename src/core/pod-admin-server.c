@@ -16,6 +16,7 @@
 
 #include "pod-admin-server.h"
 #include "pod-engine.h"
+#include "pod-source.h"
 #include "pod-engine-stats.h"
 #include "pod-pod.h"
 #include "pod-enums.h"
@@ -340,16 +341,49 @@ handle_engine_reload(PodAdminServer *self, const gchar *id_raw)
     return jsonrpc_success(id_raw, "{\"status\":\"ok\"}");
 }
 
+/*
+ * Stops the engine from an idle rather than from inside the request
+ * handler, so the "stopping" reply is written before the loop it is
+ * being written on goes away.
+ *
+ * A GSourceFunc rather than the (GSourceOnceFunc)pod_engine_stop cast
+ * this used to be: the cast is a function-pointer type mismatch and the
+ * one-shot form has no context-taking twin.
+ */
+static gboolean
+admin_stop_engine_cb(gpointer user_data)
+{
+    pod_engine_stop(POD_ENGINE(user_data));
+
+    return G_SOURCE_REMOVE;
+}
+
 static gchar *
 handle_engine_stop(PodAdminServer *self, const gchar *id_raw)
 {
-    gchar *response;
+    gchar   *response;
+    GSource *stop_idle;
 
     /* Send the response before stopping */
     response = jsonrpc_success(id_raw, "{\"status\":\"stopping\"}");
 
-    /* Schedule stop on the next main loop iteration */
-    g_idle_add_once((GSourceOnceFunc)pod_engine_stop, self->engine);
+    /*
+     * Schedule stop on the engine's own context. g_idle_add_once()
+     * attaches to the *global default* one however the thread-default is
+     * set, so under an embedded engine `engine.stop` answered
+     * "stopping" and stopped nothing: the idle sat on a loop nobody
+     * runs. The engine knows its context, and this is the one call site
+     * here that can ask -- so it does, rather than settling for the
+     * thread-default.
+     *
+     * Nothing holds the source afterwards: it is a one-shot that must
+     * outlive this function and has no cancel path, so the reference is
+     * handed to the context the way g_idle_add() does.
+     */
+    stop_idle = pod_idle_source_attach(
+        pod_engine_get_main_context(self->engine),
+        admin_stop_engine_cb, self->engine);
+    g_source_unref(stop_idle);
 
     return response;
 }

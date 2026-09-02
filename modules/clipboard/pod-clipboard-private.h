@@ -23,7 +23,7 @@ struct _PodClipboardModule
     gboolean      monitoring;
     GMainContext *context;           /* not owned */
     GSource      *poll_source;
-    guint         clear_timer;       /* clear_after timeout id */
+    GSource      *clear_source;      /* clear_after one-shot */
 
     /*
      * Set while an async wl-paste read is outstanding. The poll tick skips

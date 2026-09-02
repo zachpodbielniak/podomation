@@ -69,7 +69,6 @@ pod_aggregate_flush_buffer(PodAggregateModule *self,
         g_source_destroy(buf->flush_timer);
         g_source_unref(buf->flush_timer);
         buf->flush_timer = NULL;
-        buf->flush_id    = 0;
     }
 }
 

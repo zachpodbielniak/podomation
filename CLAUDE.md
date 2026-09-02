@@ -455,12 +455,13 @@ make test                           # Run all
 ## Conventions
 
 - **Never reach for the default `GMainContext`.** `g_timeout_add()`,
-  `g_idle_add()`, `g_unix_signal_add()` and `g_source_remove()` all
-  operate on the *default* context regardless of the thread-default, so
-  every one of them is a bug in an embedded engine. Use
-  `core/pod-source.h`: `pod_timeout_source_attach()` /
-  `_attach_seconds()` / `pod_idle_source_attach()` to start one and
-  `pod_source_clear(&self->source)` to stop it, and hold the
+  `g_idle_add()`, `g_io_add_watch()`, `g_unix_fd_add()`,
+  `g_unix_signal_add()` and `g_source_remove()` all operate on the
+  *default* context regardless of the thread-default, so every one of
+  them is a bug in an embedded engine. Use `core/pod-source.h`:
+  `pod_timeout_source_attach()` / `_attach_seconds()` /
+  `pod_idle_source_attach()` / `pod_io_watch_source_attach()` to start
+  one and `pod_source_clear(&self->source)` to stop it, and hold the
   `GSource *` rather than the id. The engine's context is
   `self->context` (`pod_engine_get_main_context()`); a source module is
   handed one as `start()`'s `context` argument. This cost a hard
@@ -471,6 +472,41 @@ make test                           # Run all
   A test that means to catch it runs on a `g_main_context_new()`, which
   is what `tests/test-source-helpers.c` does; on the default context the
   wrong spelling and the right one behave identically.
+  `tools/check-source-helpers.sh` fails `make test` on any of those
+  spellings in `src/` or `modules/`, comments stripped first, because no
+  unit test can see a call site that drifted back. Every site is
+  converted; the list that used to sit here is empty.
+- **`NULL` is the *global default* context, not the thread-default.**
+  `g_source_attach(src, NULL)` goes exactly where `g_timeout_add()` does,
+  so passing NULL to the helpers above fixes the removal half and nothing
+  else. This was asserted the other way round in `pod-source.h`'s own doc
+  comment, in `pod-mqtt-broker.c`, and in a test named
+  `null-context-uses-thread-default` that asserted something true of both
+  readings -- three copies of a claim nobody had run. Checked against GLib
+  2.88.3 with a context pushed. A caller genuinely handed no context -- a
+  *handler*, or `PodModuleClass.activate`, which takes none -- asks for
+  `g_main_context_get_thread_default()` by name; `otel`, `aggregate`,
+  `mq_fifo`, `mq_mqueue` and the MQTT broker all do.
+- **An fd watch on the wrong context is worse than a timer on it.** A
+  timer that does not fire is a feature that does not happen; a
+  `g_io_add_watch()` on a loop nobody runs is a device, a FIFO, a
+  mountinfo poll or a libvirt socket that is *never read at all*, with a
+  module reporting itself as running throughout. The check script found
+  seven modules nobody had written down -- `udev`, `fs_mount`, `mq_fifo`,
+  `mq_mqueue`, `aggregate`, `dlq` and `ntfy` -- and four of them were of
+  that kind. The hand-written list was of the calls somebody had noticed,
+  which is what a hand-written list always is.
+- **A `g_source_remove()` against a field nothing ever assigns is a
+  feature that does not exist.** `ntfy` had `auto_reconnect` and
+  `reconnect_interval_s` in its config, its help text and its properties,
+  a `reconnect_timer` field, and two removals of it -- in `stop()` and in
+  `dispose()` -- against a value that could only ever be 0. Nothing
+  attached one, so a dropped ntfy stream has never been re-subscribed.
+  `dlq` had the same shape with `poll_source_id` and a "periodic DLQ file
+  scan" that does not exist. Both dead fields are gone and both gaps are
+  named in a comment where the field was, because deleting the removals
+  is what makes the gap visible: the code read as though the feature was
+  there. ntfy's auto-reconnect is still unimplemented.
 - **Read a handler's arguments with `core/pod-params.h`, never
   `g_variant_lookup()` alone.** They arrive as a positional tuple from
   the DSL -- *both* call forms build one, because
@@ -508,7 +544,20 @@ make test                           # Run all
 | `get_help` | Full help text for `help-module` subcommand | added |
 | padding[4] | Reserved for future ABI-compatible additions | remaining |
 
-When adding a new virtual method, consume one padding slot and update this table.
+When adding a new virtual method, consume one padding slot, update this table,
+**and bump `POD_MODULE_ABI_VERSION` in `src/module/pod-module.h`**. Taking a
+padding slot changes the shape of `PodModuleClass`: a module built after the
+change sets a pointer an older engine reads as padding, and an older module
+leaves one the newer engine calls through. The loader refuses a module whose
+`pod_module_abi_version` stamp disagrees -- *before* calling
+`pod_module_register()`, because registering is what hands over the mismatched
+class and a GType registration cannot be undone. A module exporting no stamp is
+loaded with a warning: absent is "it did not say", not "it said no", and
+refusing on it would break every module built before the check existed.
+`POD_MODULE_DECLARE_ABI()` emits the symbol and every shipped module has it;
+`tests/test-module-abi.c` fails if one loses it, and it checks the built `.so`
+files rather than grepping the sources -- a macro in a file the module's
+Makefile does not compile would pass a grep.
 
 ## CLI Subcommands
 

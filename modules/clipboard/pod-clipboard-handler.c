@@ -60,7 +60,14 @@ clip_clear_timer_cb(gpointer user_data)
     PodClipboardModule *self = POD_CLIPBOARD_MODULE(user_data);
     static const gchar *const argv[] = { "wl-copy", "--clear", NULL };
     clip_run(argv, NULL);
-    self->clear_timer = 0;
+
+    /*
+     * The one-shot destroys itself by returning G_SOURCE_REMOVE; this
+     * only drops the reference pod_timeout_source_attach_seconds() left
+     * us. Safe from inside the source's own callback -- the context
+     * holds its own reference for the dispatch.
+     */
+    pod_source_clear(&self->clear_source);
     return G_SOURCE_REMOVE;
 }
 
@@ -131,10 +138,24 @@ pod_clipboard_module_handle_event(PodEventHandler  *handler,
             g_warning("Clipboard: clear_after: invalid seconds");
             return FALSE;
         }
-        if (self->clear_timer != 0)
-            g_source_remove(self->clear_timer);
-        self->clear_timer = g_timeout_add_seconds(secs, clip_clear_timer_cb,
-                                                  self);
+        /*
+         * The context start() stored, not the global default one
+         * g_timeout_add_seconds() would have picked. A handler is given
+         * no context, so a stored field is the only thing there is to
+         * read; it is NULL -- meaning the thread-default -- when
+         * clear_after is called on a module whose event source was never
+         * started, which is the closest a handler-only use can get.
+         *
+         * Under an embedded engine this timer went onto a loop nobody
+         * runs, so a clipboard promised to be wiped in N seconds was
+         * never wiped -- a secret left on the clipboard by a feature
+         * whose whole job is to take it off. And g_source_remove()
+         * searched that same default context, so replacing a pending
+         * clear_after neither cancelled the old one nor said so.
+         */
+        pod_source_clear(&self->clear_source);
+        self->clear_source = pod_timeout_source_attach_seconds(
+            self->context, secs, clip_clear_timer_cb, self);
         if (result != NULL) *result = clip_ok();
         return TRUE;
     }

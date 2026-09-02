@@ -14,6 +14,8 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-context.h"
+
 #include "../modules/aggregate/pod-aggregate-module.c"
 #include "../modules/aggregate/pod-aggregate-source.c"
 #include "../modules/aggregate/pod-aggregate-handler.c"
@@ -346,6 +348,60 @@ test_aggregate_unref(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Both aggregate timers read the thread-default context               */
+/*                                                                     */
+/* These are handler paths, so nothing hands them a context: they used */
+/* g_source_attach(source, NULL), which is the *global default* -- the */
+/* same place g_timeout_add() goes, and not the thread-default, which  */
+/* is easy to assume and was assumed here. Under an embedded engine    */
+/* the window never expired: a buffer short of max_events was never    */
+/* flushed, and a debounced event was buffered and never emitted.      */
+/*                                                                     */
+/* Hence the push. It is exactly what the old spelling ignored.        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_aggregate_timers_read_the_thread_default(void)
+{
+	PodAggregateModule *m;
+	GMainContext       *context;
+	AggregateBuffer    *buf;
+	GSource            *debounce;
+	GVariant           *params;
+
+	m = g_object_new(POD_TYPE_AGGREGATE_MODULE, NULL);
+	context = g_main_context_new();
+
+	g_main_context_push_thread_default(context);
+
+	/* buffer: one event, well under max_events, so a flush timer arms */
+	params = g_variant_ref_sink(g_variant_new("(su)", "k", (guint32)3600000));
+	g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+	                                             "buffer", NULL, params,
+	                                             NULL));
+	g_variant_unref(params);
+
+	buf = g_hash_table_lookup(m->buffers, "k");
+	g_assert_nonnull(buf);
+	pod_test_assert_source_on(buf->flush_timer, context);
+
+	/* debounce: its own timer, kept in the module's table */
+	params = g_variant_ref_sink(g_variant_new("(su)", "d", (guint32)3600000));
+	g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+	                                             "debounce", NULL, params,
+	                                             NULL));
+	g_variant_unref(params);
+
+	debounce = g_hash_table_lookup(m->debounce_timers, "d");
+	pod_test_assert_source_on(debounce, context);
+
+	g_main_context_pop_thread_default(context);
+
+	g_object_unref(m);
+	g_main_context_unref(context);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -383,5 +439,7 @@ main(int   argc,
 	g_test_add_func("/aggregate/unref",
 	                test_aggregate_unref);
 
+	g_test_add_func("/aggregate/timers-read-the-thread-default",
+	                test_aggregate_timers_read_the_thread_default);
 	return g_test_run();
 }

@@ -138,11 +138,19 @@ already sources attached to the old one, and the setter says so rather than
 silently keeping it.
 
 The general rule this follows, for anything added to the engine later:
-=g_timeout_add()=, =g_idle_add()= and =g_unix_signal_add()= attach to the
-*default* context, not the thread-default one. Use
-=g_timeout_source_new_seconds()= and friends plus =g_source_attach(source,
-context)=. The same applies to =g_source_remove()=, which only ever searches the
-default context for the id it is given --- hold the =GSource= instead.
+=g_timeout_add()=, =g_idle_add()=, =g_io_add_watch()=, =g_unix_fd_add()= and
+=g_unix_signal_add()= attach to the *default* context, not the thread-default
+one --- and neither does =g_source_attach(source, NULL)=, which is the same
+place, so passing =NULL= is not a way of saying "whatever is current". Use
+=core/pod-source.h=: =pod_timeout_source_attach()= / =_attach_seconds()=,
+=pod_idle_source_attach()=, =pod_io_watch_source_attach()= and
+=pod_source_attach()= all take the context. The same applies to
+=g_source_remove()=, which only ever searches the default context for the id it
+is given --- hold the =GSource= and clear it with =pod_source_clear()= instead.
+
+=tools/check-source-helpers.sh= fails =make test= on any of those spellings in
+=src/= or =modules/=, because a call site that drifts back compiles, links and
+passes every test that happens to run on the default context.
 
 See [[file:engine-features.org][Engine Production Features]] for detailed documentation on error recovery, context injection, state persistence, hot reload, and execution tracing.
 
@@ -198,7 +206,8 @@ Loads =.so= module files, instantiates modules, auto-detects interfaces, and man
 *Responsibilities:*
 
 - Scan directories for =*.so= files
-- Load each =.so= and resolve =pod_module_register= symbol
+- Load each =.so=, check its =pod_module_abi_version= stamp, and resolve
+  the =pod_module_register= symbol
 - Instantiate the module from the returned GType
 - Inspect the instance for =PodEventSource=, =PodEventHandler=, =PodLifecycleHook= interfaces
 - Maintain lists of sources, handlers, and all modules
@@ -474,9 +483,11 @@ The event dispatch path from source to handler:
        v
 5. For each .so file:
    a. g_module_open(path)
-   b. g_module_symbol("pod_module_register") -> GType
-   c. g_object_new(type) -> PodModule instance
-   d. pod_module_manager_register(module)
+   b. g_module_symbol("pod_module_abi_version") -> refuse a mismatch,
+      warn when absent (before (c): registering cannot be undone)
+   c. g_module_symbol("pod_module_register") -> GType
+   d. g_object_new(type) -> PodModule instance
+   e. pod_module_manager_register(module)
       - Check name uniqueness
       - Detect PodEventSource interface -> add to sources list
       - Detect PodEventHandler interface -> add to handlers list

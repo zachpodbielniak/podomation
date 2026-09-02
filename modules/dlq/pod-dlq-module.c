@@ -28,7 +28,13 @@ struct _PodDlqModule
     PodModule parent_instance;
 
     gchar    *store_path;       /* JSONL file path for failed events */
-    guint     poll_source_id;   /* for periodic DLQ file scan */
+    /*
+     * There is no periodic scan. The DLQ source emits reactively, from
+     * store, so nothing ever attached a poll timer -- and the field that
+     * used to be here was removed twice, from stop() and from dispose(),
+     * against a value that could only ever be 0. Two g_source_remove()
+     * calls describing a feature that does not exist.
+     */
 };
 
 /* Forward declarations for interface inits */
@@ -484,13 +490,7 @@ pod_dlq_module_start(PodEventSource  *source,
 static void
 pod_dlq_module_stop(PodEventSource *source)
 {
-    PodDlqModule *self = POD_DLQ_MODULE(source);
-
-    if (self->poll_source_id != 0)
-    {
-        g_source_remove(self->poll_source_id);
-        self->poll_source_id = 0;
-    }
+    (void)source;
 }
 
 static PodEventKind
@@ -733,20 +733,6 @@ pod_dlq_module_create_instance(PodModule   *self,
 /* ------------------------------------------------------------------ */
 
 static void
-pod_dlq_module_dispose(GObject *object)
-{
-    PodDlqModule *self = POD_DLQ_MODULE(object);
-
-    if (self->poll_source_id != 0)
-    {
-        g_source_remove(self->poll_source_id);
-        self->poll_source_id = 0;
-    }
-
-    G_OBJECT_CLASS(pod_dlq_module_parent_class)->dispose(object);
-}
-
-static void
 pod_dlq_module_finalize(GObject *object)
 {
     PodDlqModule *self = POD_DLQ_MODULE(object);
@@ -766,7 +752,6 @@ pod_dlq_module_class_init(PodDlqModuleClass *klass)
     GObjectClass   *object_class = G_OBJECT_CLASS(klass);
     PodModuleClass *module_class = POD_MODULE_CLASS(klass);
 
-    object_class->dispose  = pod_dlq_module_dispose;
     object_class->finalize = pod_dlq_module_finalize;
 
     module_class->get_name        = pod_dlq_module_get_name;
@@ -783,7 +768,6 @@ static void
 pod_dlq_module_init(PodDlqModule *self)
 {
     self->store_path     = NULL;
-    self->poll_source_id = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -795,6 +779,13 @@ pod_dlq_module_new(void)
 {
     return g_object_new(POD_TYPE_DLQ_MODULE, NULL);
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

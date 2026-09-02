@@ -99,7 +99,7 @@ struct _PodOtelModule
 	JsonArray      *pending_metrics;
 	JsonArray      *pending_logs;
 	guint           flush_interval_ms;
-	guint           timer_id;
+	GSource        *flush_source;
 	guint64         spans_exported;
 	guint64         metrics_exported;
 	guint64         logs_exported;
@@ -2045,10 +2045,37 @@ pod_otel_module_activate(PodModule *module)
 	PodOtelModule *self = POD_OTEL_MODULE(module);
 
 	/* Start auto-flush timer if interval > 0 */
-	if (self->flush_interval_ms > 0 && self->timer_id == 0)
+	if (self->flush_interval_ms > 0 && self->flush_source == NULL)
 	{
-		self->timer_id = g_timeout_add(self->flush_interval_ms,
-		                               flush_timer_cb, self);
+		/*
+		 * The thread-default, asked for by name.
+		 *
+		 * g_timeout_add() attaches to the *global default*
+		 * context however the thread-default is set, so under an
+		 * embedded engine the auto-flush never ran: spans,
+		 * metrics and logs accumulated in memory until something
+		 * called otel->flush() by hand. Passing NULL here would
+		 * be the identical bug with a new spelling --
+		 * g_source_attach(src, NULL) is the global default too,
+		 * checked against GLib 2.88.3 rather than assumed.
+		 *
+		 * PodModuleClass.activate is handed no context -- otel is
+		 * a handler, so it has no start(GMainContext *) to be
+		 * given one in -- and the engine does not push its own
+		 * around the call, so the thread-default is as close as
+		 * this module can get and is right whenever an embedded
+		 * host pushed its context before driving the engine. If a
+		 * context ever reaches a module through the base class,
+		 * this is one of the two call sites that wants it; the
+		 * other is PodMqttBroker.
+		 *
+		 * The GSource is held rather than its id for the same
+		 * reason: g_source_remove() searches the global default,
+		 * which is now not necessarily where this landed.
+		 */
+		self->flush_source = pod_timeout_source_attach(
+			g_main_context_get_thread_default(),
+			self->flush_interval_ms, flush_timer_cb, self);
 	}
 
 	return TRUE;
@@ -2060,11 +2087,7 @@ pod_otel_module_deactivate(PodModule *module)
 	PodOtelModule *self = POD_OTEL_MODULE(module);
 
 	/* Stop auto-flush timer */
-	if (self->timer_id != 0)
-	{
-		g_source_remove(self->timer_id);
-		self->timer_id = 0;
-	}
+	pod_source_clear(&self->flush_source);
 
 	/* Final flush */
 	flush_pending(self, NULL, NULL, NULL);
@@ -2079,11 +2102,7 @@ pod_otel_module_finalize(GObject *object)
 {
 	PodOtelModule *self = POD_OTEL_MODULE(object);
 
-	if (self->timer_id != 0)
-	{
-		g_source_remove(self->timer_id);
-		self->timer_id = 0;
-	}
+	pod_source_clear(&self->flush_source);
 
 	g_free(self->endpoint);
 	g_free(self->service_name);
@@ -2130,7 +2149,7 @@ pod_otel_module_init(PodOtelModule *self)
 	self->pending_metrics  = json_array_new();
 	self->pending_logs     = json_array_new();
 	self->flush_interval_ms = OTEL_DEFAULT_FLUSH_MS;
-	self->timer_id         = 0;
+	self->flush_source     = NULL;
 	self->spans_exported   = 0;
 	self->metrics_exported = 0;
 	self->logs_exported    = 0;
@@ -2139,6 +2158,13 @@ pod_otel_module_init(PodOtelModule *self)
 /* ------------------------------------------------------------------ */
 /* Module entry point                                                 */
 /* ------------------------------------------------------------------ */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)
