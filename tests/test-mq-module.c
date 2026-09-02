@@ -14,6 +14,8 @@
  * Include the module sources directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-quiet.h"
+
 #include "../modules/mq/base/pod-mq-module.c"
 #include "../modules/mq/fifo/pod-fifo-broker.c"
 #include "../modules/mq/fifo/pod-fifo-module.c"
@@ -473,6 +475,103 @@ test_mq_fifo_handler_params_unknown(void)
 }
 
 /* ================================================================== */
+/* Both marshallings reach the handler                                 */
+/*                                                                     */
+/* The DSL sends a positional tuple for both call forms; a C caller     */
+/* sends an a{sv}. This module read only the a{sv}, so every publish    */
+/* written in DSL was refused for a topic that had been supplied --     */
+/* and the refusal names the argument rather than the marshalling.      */
+/* ================================================================== */
+
+static gchar *
+mq_publish_and_capture(GVariant *params)
+{
+	PodFifoModule *m;
+	GVariant      *result = NULL;
+	PodTestQuiet   quiet;
+	gchar         *log;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+
+	pod_test_quiet_begin(&quiet);
+	pod_event_handler_handle_event(POD_EVENT_HANDLER(m), "publish",
+	                               NULL, params, &result);
+	log = pod_test_quiet_end(&quiet);
+
+	if (result != NULL)
+		g_variant_unref(result);
+	g_variant_unref(params);
+	g_object_unref(m);
+
+	return log;
+}
+
+static void
+test_mq_fifo_positional_publish_is_read(void)
+{
+	gchar *log;
+
+	/*
+	 * The tuple the DSL builds: declared order, padded to the
+	 * handler's width. No broker is connected, so the publish must
+	 * fail -- on the broker, not on the topic.
+	 */
+	log = mq_publish_and_capture(
+		g_variant_ref_sink(g_variant_new("(ss)", "alerts", "hello")));
+
+	g_assert_null(strstr(log, "missing"));
+	g_assert_nonnull(strstr(log, "broker"));
+
+	g_free(log);
+}
+
+static void
+test_mq_fifo_kwargs_publish_is_read(void)
+{
+	GVariantBuilder b;
+	gchar          *log;
+
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "topic",
+	                      g_variant_new_string("alerts"));
+	g_variant_builder_add(&b, "{sv}", "payload",
+	                      g_variant_new_string("hello"));
+
+	log = mq_publish_and_capture(
+		g_variant_ref_sink(g_variant_builder_end(&b)));
+
+	g_assert_null(strstr(log, "missing"));
+	g_assert_nonnull(strstr(log, "broker"));
+
+	g_free(log);
+}
+
+/*
+ * And a publish that really is missing its topic must still say so, in
+ * both shapes -- otherwise the test above would pass against a module
+ * that stopped checking.
+ */
+static void
+test_mq_fifo_missing_topic_still_refused(void)
+{
+	GVariantBuilder b;
+	gchar          *log;
+
+	log = mq_publish_and_capture(
+		g_variant_ref_sink(g_variant_new("(ss)", "", "hello")));
+	g_assert_nonnull(strstr(log, "missing"));
+	g_free(log);
+
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "payload",
+	                      g_variant_new_string("hello"));
+	log = mq_publish_and_capture(
+		g_variant_ref_sink(g_variant_builder_end(&b)));
+	g_assert_nonnull(strstr(log, "missing"));
+	g_free(log);
+}
+
+/* ================================================================== */
 /* main                                                                */
 /* ================================================================== */
 
@@ -535,6 +634,12 @@ main(int   argc,
 	/* Handler params */
 	g_test_add_func("/mq/fifo/handler-params/publish",
 	                test_mq_fifo_handler_params_publish);
+	g_test_add_func("/mq/fifo/positional-publish-is-read",
+	                test_mq_fifo_positional_publish_is_read);
+	g_test_add_func("/mq/fifo/kwargs-publish-is-read",
+	                test_mq_fifo_kwargs_publish_is_read);
+	g_test_add_func("/mq/fifo/missing-topic-still-refused",
+	                test_mq_fifo_missing_topic_still_refused);
 	g_test_add_func("/mq/fifo/handler-params/unknown",
 	                test_mq_fifo_handler_params_unknown);
 

@@ -14,6 +14,8 @@
 #include "pod-mqtt-broker.h"
 #include "pod-error.h"
 
+#include "core/pod-source.h"
+
 #include <gio/gio.h>
 #include <string.h>
 
@@ -50,7 +52,7 @@ struct _PodMqttBroker
 
     GHashTable         *subscriptions;  /* topic (gchar*) -> gboolean */
 
-    guint               keepalive_source_id;
+    GSource            *keepalive_source;
     GCancellable       *read_cancellable;
     guint16             next_packet_id;
 };
@@ -654,11 +656,25 @@ pod_mqtt_broker_connect_impl(PodMessageBroker  *broker,
     self->connected = TRUE;
     g_signal_emit_by_name(self, "connection-changed", TRUE);
 
-    /* Start keepalive timer */
+    /*
+     * Start keepalive timer.
+     *
+     * The GSource is held, not its id: g_source_remove() searches the
+     * default context, and this used to be paired with a
+     * g_timeout_add_seconds() that put the timer on the *global*
+     * default while the socket read source next to it goes on the
+     * thread-default. Two sources of one broker on two contexts, with a
+     * removal that could only ever find one of them.
+     *
+     * A NULL context means the thread-default, matching the read
+     * source. This broker is handed no context of its own -- the
+     * PodMessageBroker interface has no place for one -- so it cannot
+     * do better than that; see mqtt_start_read_source().
+     */
     if (self->keepalive > 0)
     {
-        self->keepalive_source_id =
-            g_timeout_add_seconds(self->keepalive, keepalive_tick, self);
+        self->keepalive_source = pod_timeout_source_attach_seconds(
+            NULL, self->keepalive, keepalive_tick, self);
     }
 
     /* Start async read source */
@@ -684,11 +700,7 @@ pod_mqtt_broker_disconnect_impl(PodMessageBroker *broker)
     g_clear_error(&error);
 
     /* Stop keepalive */
-    if (self->keepalive_source_id != 0)
-    {
-        g_source_remove(self->keepalive_source_id);
-        self->keepalive_source_id = 0;
-    }
+    pod_source_clear(&self->keepalive_source);
 
     /* Cancel read */
     if (self->read_cancellable != NULL)
@@ -841,7 +853,7 @@ pod_mqtt_broker_init(PodMqttBroker *self)
     self->connected          = FALSE;
     self->subscriptions      = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                      g_free, NULL);
-    self->keepalive_source_id = 0;
+    self->keepalive_source    = NULL;
     self->read_cancellable   = NULL;
     self->next_packet_id     = 0;
 }

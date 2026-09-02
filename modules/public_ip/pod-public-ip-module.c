@@ -35,7 +35,7 @@ struct _PodPublicIpModule
     gchar       *expected_ip;
     gchar       *check_url;
     guint        interval_seconds;
-    guint        source_id;
+    GSource *source;
     SoupSession *session;
 };
 
@@ -146,11 +146,10 @@ pod_public_ip_module_start(PodEventSource  *source,
                            GError         **error)
 {
     PodPublicIpModule *self = POD_PUBLIC_IP_MODULE(source);
-    GSource *gsource;
 
     (void)error;
 
-    if (self->source_id != 0)
+    if (self->source != NULL)
         return TRUE;
 
     if (self->session == NULL)
@@ -160,14 +159,19 @@ pod_public_ip_module_start(PodEventSource  *source,
     pod_public_ip_module_check(self);
 
     /* Then schedule periodic checks */
-    gsource = g_timeout_source_new_seconds(self->interval_seconds > 0
+    /*
+     * The GSource is held, not its id. g_source_attach() returns an id
+     * scoped to the context it attached to, and g_source_remove()
+     * searches the default one -- so under an embedded engine the stop
+     * path found nothing, the timer kept firing into a stopped module,
+     * and whatever held the same small integer in the default context
+     * was destroyed instead.
+     */
+    self->source = pod_timeout_source_attach_seconds(
+        context, self->interval_seconds > 0
                                            ? self->interval_seconds
-                                           : DEFAULT_INTERVAL_SECS);
-    g_source_set_callback(gsource, pod_public_ip_module_check, self, NULL);
-    self->source_id = g_source_attach(gsource,
-                                      context != NULL ? context
-                                                      : g_main_context_default());
-    g_source_unref(gsource);
+                                           : DEFAULT_INTERVAL_SECS,
+        pod_public_ip_module_check, self);
 
     return TRUE;
 }
@@ -177,11 +181,7 @@ pod_public_ip_module_stop(PodEventSource *source)
 {
     PodPublicIpModule *self = POD_PUBLIC_IP_MODULE(source);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 }
 
 static PodEventKind
@@ -361,11 +361,7 @@ pod_public_ip_module_dispose(GObject *object)
 {
     PodPublicIpModule *self = POD_PUBLIC_IP_MODULE(object);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 
     g_clear_object(&self->session);
 
@@ -428,7 +424,7 @@ pod_public_ip_module_init(PodPublicIpModule *self)
     self->expected_ip      = NULL;
     self->check_url        = g_strdup(DEFAULT_CHECK_URL);
     self->interval_seconds = DEFAULT_INTERVAL_SECS;
-    self->source_id        = 0;
+    self->source        = NULL;
     self->session          = NULL;
 }
 

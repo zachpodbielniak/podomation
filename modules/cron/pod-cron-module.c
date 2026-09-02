@@ -66,7 +66,7 @@ struct _PodCronModule
     CronFields  fields;
     gboolean    fields_valid;
     gchar      *parse_error;        /* why the schedule was refused, or NULL */
-    guint        source_id;
+    GSource *source;
     gint         last_fired_minute; /* prevent double-fire within same minute */
 };
 
@@ -479,7 +479,6 @@ pod_cron_module_start(PodEventSource  *source,
                       GError         **error)
 {
     PodCronModule *self = POD_CRON_MODULE(source);
-    GSource *gsource;
 
     /*
      * A schedule that did not parse is refused here rather than polled.
@@ -498,15 +497,20 @@ pod_cron_module_start(PodEventSource  *source,
         return FALSE;
     }
 
-    if (self->source_id != 0)
+    if (self->source != NULL)
         return TRUE;
 
-    gsource = g_timeout_source_new_seconds(1);
-    g_source_set_callback(gsource, pod_cron_module_check, self, NULL);
-    self->source_id = g_source_attach(gsource,
-                                      context != NULL ? context
-                                                      : g_main_context_default());
-    g_source_unref(gsource);
+    /*
+     * The GSource is held, not its id. g_source_attach() returns an id
+     * scoped to the context it attached to, and g_source_remove()
+     * searches the default one -- so under an embedded engine the stop
+     * path found nothing, the timer kept firing into a stopped module,
+     * and whatever held the same small integer in the default context
+     * was destroyed instead.
+     */
+    self->source = pod_timeout_source_attach_seconds(
+        context, 1,
+        pod_cron_module_check, self);
 
     return TRUE;
 }
@@ -516,11 +520,7 @@ pod_cron_module_stop(PodEventSource *source)
 {
     PodCronModule *self = POD_CRON_MODULE(source);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 }
 
 static PodEventKind
@@ -756,11 +756,7 @@ pod_cron_module_dispose(GObject *object)
 {
     PodCronModule *self = POD_CRON_MODULE(object);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 
     G_OBJECT_CLASS(pod_cron_module_parent_class)->dispose(object);
 }
@@ -863,7 +859,7 @@ pod_cron_module_init(PodCronModule *self)
     self->cron_expression    = NULL;
     self->parse_error        = NULL;
     self->fields_valid       = FALSE;
-    self->source_id          = 0;
+    self->source          = NULL;
     self->last_fired_minute  = -1;
 
     /*

@@ -356,6 +356,86 @@ test_config_load_minimal_yaml(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* module_paths from YAML replaces the built-in system paths           */
+/*                                                                     */
+/* It used to append, so /usr/lib64/podomation/modules and             */
+/* /usr/lib/podomation/modules were searched first -- and              */
+/* pod_module_manager_register() refuses the second module of a given  */
+/* name, so an installed copy shadowed the configured or tree-built    */
+/* one every time. The shadowed module is skipped with a line saying   */
+/* the name is "already registered", which reads like a duplicate in   */
+/* the configuration rather than like the wrong build being loaded.    */
+/*                                                                     */
+/* docs/configuration.org has documented the replacing behaviour       */
+/* throughout, and --module-path has always replaced.                  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_config_yaml_module_paths_replace(void)
+{
+    PodConfig          *cfg;
+    GError             *error = NULL;
+    const gchar *const *paths;
+    guint               i;
+
+    cfg = pod_config_new();
+
+    /* The built-in defaults are there before anything is loaded. */
+    paths = pod_config_get_module_paths(cfg);
+    g_assert_nonnull(paths);
+    g_assert_nonnull(paths[0]);
+
+    g_assert_true(pod_config_load_from_string(
+        cfg,
+        "module_paths:\n"
+        "  - /opt/mine/modules\n"
+        "  - ./build/release/modules\n",
+        &error));
+    g_assert_no_error(error);
+
+    paths = pod_config_get_module_paths(cfg);
+    g_assert_nonnull(paths);
+
+    g_assert_cmpstr(paths[0], ==, "/opt/mine/modules");
+    g_assert_cmpstr(paths[1], ==, "./build/release/modules");
+    g_assert_null(paths[2]);
+
+    /* Nothing from the built-in list survives, in any position. */
+    for (i = 0; paths[i] != NULL; i++)
+    {
+        g_assert_null(strstr(paths[i], "/usr/lib64/podomation"));
+        g_assert_null(strstr(paths[i], "/usr/lib/podomation"));
+    }
+
+    g_object_unref(cfg);
+}
+
+/*
+ * A config that says nothing about module_paths keeps the defaults --
+ * replacing must not mean clearing.
+ */
+static void
+test_config_yaml_without_module_paths_keeps_defaults(void)
+{
+    PodConfig          *cfg;
+    GError             *error = NULL;
+    const gchar *const *paths;
+
+    cfg = pod_config_new();
+
+    g_assert_true(pod_config_load_from_string(
+        cfg, "engine:\n  log_level: warning\n", &error));
+    g_assert_no_error(error);
+
+    paths = pod_config_get_module_paths(cfg);
+    g_assert_nonnull(paths);
+    g_assert_nonnull(paths[0]);
+    g_assert_nonnull(strstr(paths[0], "podomation/modules"));
+
+    g_object_unref(cfg);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -387,6 +467,10 @@ main(int   argc,
     g_test_add_func("/config/get-modules", test_config_get_modules);
     g_test_add_func("/config/load-minimal-yaml",
                     test_config_load_minimal_yaml);
+    g_test_add_func("/config/yaml-module-paths-replace",
+                    test_config_yaml_module_paths_replace);
+    g_test_add_func("/config/yaml-without-module-paths-keeps-defaults",
+                    test_config_yaml_without_module_paths_keeps_defaults);
 
     return g_test_run();
 }

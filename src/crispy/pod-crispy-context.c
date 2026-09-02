@@ -526,3 +526,67 @@ pod_crispy_source_get_config(PodCrispyContext *ctx,
 
     return (const gchar *)g_hash_table_lookup(ctx->source_config, key);
 }
+
+/* ------------------------------------------------------------------ */
+/*  Compiler flags for user C scripts                                  */
+/* ------------------------------------------------------------------ */
+
+gchar *
+pod_crispy_default_cc_flags(const gchar *include_path)
+{
+    /*
+     * An argv, not a command line. g_spawn_command_line_sync() lexes its
+     * argument with g_shell_parse_argv() and spawns the result directly
+     * -- there is no shell, so a "2>/dev/null" on the end is a package
+     * name, not a redirection. pkg-config then exits 1 for a package it
+     * cannot find and every library flag is dropped.
+     *
+     * stderr is captured below anyway, which is what the redirection was
+     * reaching for.
+     */
+    static const gchar *argv[] = {
+        "pkg-config", "--cflags", "--libs",
+        "glib-2.0", "gobject-2.0", "gio-2.0", "gio-unix-2.0",
+        "gmodule-2.0", "libsoup-3.0", "json-glib-1.0",
+        NULL
+    };
+    g_autofree gchar *out = NULL;
+    g_autofree gchar *err = NULL;
+    GString          *flags;
+    gint              wait_status = 0;
+
+    flags = g_string_new(NULL);
+
+    /* The include path for pod-crispy-context.h */
+    if (include_path != NULL)
+        g_string_append_printf(flags, "-I%s ", include_path);
+
+    /* So a user .so can resolve host symbols */
+    g_string_append(flags, "-Wl,--export-dynamic ");
+
+    if (g_spawn_sync(NULL, (gchar **)argv, NULL,
+                     G_SPAWN_SEARCH_PATH, NULL, NULL,
+                     &out, &err, &wait_status, NULL) &&
+        g_spawn_check_wait_status(wait_status, NULL) &&
+        out != NULL)
+    {
+        g_strstrip(out);
+        g_string_append(flags, out);
+    }
+    else
+    {
+        /*
+         * Naming the failure here rather than letting the compiler
+         * report a missing glib.h from inside a generated file the
+         * person never wrote.
+         */
+        g_warning("crispy: pkg-config gave no library flags%s%s; a C "
+                  "script will not find glib's headers",
+                  (err != NULL && *err != '\0') ? ": " : "",
+                  (err != NULL && *err != '\0') ? g_strstrip(err) : "");
+    }
+
+    g_string_append(flags, " -lm");
+
+    return g_string_free(flags, FALSE);
+}

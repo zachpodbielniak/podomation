@@ -137,51 +137,6 @@ static void pod_bacon_module_event_source_init (PodEventSourceInterface  *iface)
 static void pod_bacon_module_event_handler_init(PodEventHandlerInterface *iface);
 
 /* ------------------------------------------------------------------ */
-/*  Default flags computation                                          */
-/* ------------------------------------------------------------------ */
-
-/*
- * Computes the default extra flags by querying pkg-config for all
- * libraries that podomation links against.  This makes the full
- * ecosystem available to bacon C blocks.
- */
-static gchar *
-compute_default_flags(const gchar *include_path)
-{
-    g_autofree gchar *out = NULL;
-    g_autofree gchar *err = NULL;
-    gint              exit_status = 0;
-    GString          *flags;
-    const gchar      *cmd =
-        "pkg-config --cflags --libs "
-        "glib-2.0 gobject-2.0 gio-2.0 gio-unix-2.0 "
-        "gmodule-2.0 libsoup-3.0 json-glib-1.0 "
-        "2>/dev/null";
-
-    flags = g_string_new(NULL);
-
-    /* Add the include path for pod-crispy-context.h */
-    if (include_path != NULL)
-        g_string_append_printf(flags, "-I%s ", include_path);
-
-    /* Add -Wl,--export-dynamic so user .so can resolve host symbols */
-    g_string_append(flags, "-Wl,--export-dynamic ");
-
-    /* Query pkg-config for library flags */
-    if (g_spawn_command_line_sync(cmd, &out, &err,
-                                  &exit_status, NULL) &&
-        exit_status == 0 && out != NULL)
-    {
-        g_strstrip(out);
-        g_string_append(flags, out);
-    }
-
-    g_string_append(flags, " -lm");
-
-    return g_string_free(flags, FALSE);
-}
-
-/* ------------------------------------------------------------------ */
 /*  Compilation and execution helpers                                  */
 /* ------------------------------------------------------------------ */
 
@@ -194,7 +149,8 @@ static const gchar *
 get_extra_flags(PodBaconModule *self)
 {
     if (self->default_flags == NULL)
-        self->default_flags = compute_default_flags(self->include_path);
+        self->default_flags =
+            pod_crispy_default_cc_flags(self->include_path);
     return self->default_flags;
 }
 

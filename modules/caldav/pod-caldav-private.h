@@ -27,7 +27,7 @@ struct _PodCaldavModule
     SoupSession *session;
 
     /* Poll timer */
-    guint        poll_timer_id;
+    GSource       *poll_source;
     gboolean     running;
 
     /* uid+dtstart -> last_fired_unix to avoid re-fire */

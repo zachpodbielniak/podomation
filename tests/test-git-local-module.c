@@ -500,6 +500,93 @@ test_git_module_handler_params(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* The repository path is one argv word, whatever is in it            */
+/*                                                                     */
+/* It used to be interpolated into a command line as `git -C '%s' %s`  */
+/* and lexed by g_spawn_command_line_sync(), so a quote in the path    */
+/* closed the quoting and everything after it became git's own         */
+/* options -- `-c core.sshCommand=...` among them. repo_path is a      */
+/* handler parameter, so it can carry an interpolated event field.     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_git_argv_path_is_one_word(void)
+{
+	g_auto(GStrv)     argv = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar      *nasty =
+		"/tmp/repo' -c core.sshCommand=touch\\ /tmp/pwned '";
+
+	argv = git_build_argv(nasty, "status --porcelain", &error);
+
+	g_assert_no_error(error);
+	g_assert_nonnull(argv);
+
+	g_assert_cmpstr(argv[0], ==, "git");
+	g_assert_cmpstr(argv[1], ==, "-C");
+
+	/* The whole thing, quotes and all, as a single argument. */
+	g_assert_cmpstr(argv[2], ==, nasty);
+
+	/* And nothing of it leaked into a position of its own. */
+	g_assert_cmpstr(argv[3], ==, "status");
+	g_assert_cmpstr(argv[4], ==, "--porcelain");
+	g_assert_null(argv[5]);
+}
+
+/*
+ * A plain path and plain arguments must still come out the documented
+ * way -- `git->run("log --oneline -n 5")` means five words.
+ */
+static void
+test_git_argv_splits_args(void)
+{
+	g_auto(GStrv)     argv = NULL;
+	g_autoptr(GError) error = NULL;
+
+	argv = git_build_argv("/srv/repo", "log --oneline -n 5", &error);
+
+	g_assert_no_error(error);
+	g_assert_cmpstr(argv[2], ==, "/srv/repo");
+	g_assert_cmpstr(argv[3], ==, "log");
+	g_assert_cmpstr(argv[4], ==, "--oneline");
+	g_assert_cmpstr(argv[5], ==, "-n");
+	g_assert_cmpstr(argv[6], ==, "5");
+	g_assert_null(argv[7]);
+}
+
+/*
+ * A quoted argument stays one word, which is what a commit message
+ * needs.
+ */
+static void
+test_git_argv_keeps_quoted_argument(void)
+{
+	g_auto(GStrv)     argv = NULL;
+	g_autoptr(GError) error = NULL;
+
+	argv = git_build_argv("/srv/repo", "commit -m \"two words\"", &error);
+
+	g_assert_no_error(error);
+	g_assert_cmpstr(argv[3], ==, "commit");
+	g_assert_cmpstr(argv[4], ==, "-m");
+	g_assert_cmpstr(argv[5], ==, "two words");
+	g_assert_null(argv[6]);
+}
+
+static void
+test_git_argv_rejects_unbalanced_quote(void)
+{
+	gchar            **argv;
+	g_autoptr(GError)  error = NULL;
+
+	argv = git_build_argv("/srv/repo", "commit -m \"unterminated", &error);
+
+	g_assert_null(argv);
+	g_assert_nonnull(error);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -552,6 +639,14 @@ main(int   argc,
 	                test_git_module_supported_handlers);
 	g_test_add_func("/git-module/handler-params",
 	                test_git_module_handler_params);
+	g_test_add_func("/git-module/argv-path-is-one-word",
+	                test_git_argv_path_is_one_word);
+	g_test_add_func("/git-module/argv-splits-args",
+	                test_git_argv_splits_args);
+	g_test_add_func("/git-module/argv-keeps-quoted-argument",
+	                test_git_argv_keeps_quoted_argument);
+	g_test_add_func("/git-module/argv-rejects-unbalanced-quote",
+	                test_git_argv_rejects_unbalanced_quote);
 
 	return g_test_run();
 }

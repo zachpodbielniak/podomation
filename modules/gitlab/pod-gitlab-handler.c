@@ -174,27 +174,53 @@ require_access_token(PodGitlabModule *self, const gchar *handler_name)
 
 /* --- Lookup helpers --- */
 
+/*
+ * A handler's arguments arrive as a positional tuple from the DSL --
+ * both call forms build one -- and as an a{sv} from a C caller. These
+ * read @params with g_variant_lookup() alone, which asserts its
+ * argument is a dictionary: so a DSL binding took a GLib CRITICAL and
+ * then refused for a project that had been supplied.
+ *
+ * pod_params_lookup_* reads both, and takes the position from this
+ * module's own get_handler_params(). @event_data keeps its dict lookup
+ * -- it is a webhook payload, always a{sv} -- but is type-checked now,
+ * because the same assertion fires there for anything that is not.
+ */
 static const gchar *
-lookup_string(GVariant *params, GVariant *event_data, const gchar *key)
+lookup_string(PodGitlabModule *self,
+              const gchar     *event_name,
+              GVariant        *params,
+              GVariant        *event_data,
+              const gchar     *key)
 {
-    const gchar *val = NULL;
+    const gchar *val;
 
-    if (params != NULL)
-        g_variant_lookup(params, key, "&s", &val);
-    if (val == NULL && event_data != NULL)
+    val = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                   params, key);
+
+    if (val == NULL && event_data != NULL &&
+        g_variant_is_of_type(event_data, G_VARIANT_TYPE("a{sv}")))
         g_variant_lookup(event_data, key, "&s", &val);
+
     return val;
 }
 
 static gint64
-lookup_int64(GVariant *params, GVariant *event_data, const gchar *key)
+lookup_int64(PodGitlabModule *self,
+             const gchar     *event_name,
+             GVariant        *params,
+             GVariant        *event_data,
+             const gchar     *key)
 {
-    gint64 val = 0;
+    gint64 val;
 
-    if (params != NULL)
-        g_variant_lookup(params, key, "x", &val);
-    if (val == 0 && event_data != NULL)
+    val = pod_params_lookup_int64(POD_EVENT_HANDLER(self), event_name,
+                                  params, key, 0);
+
+    if (val == 0 && event_data != NULL &&
+        g_variant_is_of_type(event_data, G_VARIANT_TYPE("a{sv}")))
         g_variant_lookup(event_data, key, "x", &val);
+
     return val;
 }
 
@@ -202,6 +228,7 @@ lookup_int64(GVariant *params, GVariant *event_data, const gchar *key)
 
 static gboolean
 handle_create_issue(PodGitlabModule *self,
+                    const gchar     *event_name,
                     GVariant        *event_data,
                     GVariant        *params,
                     GVariant       **result)
@@ -221,9 +248,11 @@ handle_create_issue(PodGitlabModule *self,
     if (!require_access_token(self, "create_issue"))
         return FALSE;
 
-    project     = lookup_string(params, event_data, "project");
-    title       = lookup_string(params, event_data, "title");
-    description = lookup_string(params, event_data, "description");
+    project     = lookup_string(self, event_name, params, event_data,
+                                "project");
+    title       = lookup_string(self, event_name, params, event_data, "title");
+    description = lookup_string(self, event_name, params, event_data,
+                                "description");
 
     if (project == NULL || title == NULL)
     {
@@ -290,6 +319,7 @@ handle_create_issue(PodGitlabModule *self,
 
 static gboolean
 handle_comment_issue(PodGitlabModule *self,
+                     const gchar     *event_name,
                      GVariant        *event_data,
                      GVariant        *params,
                      GVariant       **result)
@@ -308,9 +338,9 @@ handle_comment_issue(PodGitlabModule *self,
     if (!require_access_token(self, "comment_issue"))
         return FALSE;
 
-    project   = lookup_string(params, event_data, "project");
-    body_text = lookup_string(params, event_data, "body");
-    iid       = lookup_int64(params, event_data, "iid");
+    project   = lookup_string(self, event_name, params, event_data, "project");
+    body_text = lookup_string(self, event_name, params, event_data, "body");
+    iid       = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0 || body_text == NULL)
     {
@@ -363,6 +393,7 @@ handle_comment_issue(PodGitlabModule *self,
 
 static gboolean
 handle_close_issue(PodGitlabModule *self,
+                   const gchar     *event_name,
                    GVariant        *event_data,
                    GVariant        *params,
                    GVariant       **result)
@@ -377,8 +408,8 @@ handle_close_issue(PodGitlabModule *self,
     if (!require_access_token(self, "close_issue"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    iid     = lookup_int64(params, event_data, "iid");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    iid     = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0)
     {
@@ -412,6 +443,7 @@ handle_close_issue(PodGitlabModule *self,
 
 static gboolean
 handle_create_mr(PodGitlabModule *self,
+                 const gchar     *event_name,
                  GVariant        *event_data,
                  GVariant        *params,
                  GVariant       **result)
@@ -433,11 +465,16 @@ handle_create_mr(PodGitlabModule *self,
     if (!require_access_token(self, "create_mr"))
         return FALSE;
 
-    project       = lookup_string(params, event_data, "project");
-    title         = lookup_string(params, event_data, "title");
-    source_branch = lookup_string(params, event_data, "source_branch");
-    target_branch = lookup_string(params, event_data, "target_branch");
-    description   = lookup_string(params, event_data, "description");
+    project       = lookup_string(self, event_name, params, event_data,
+                                  "project");
+    title         = lookup_string(self, event_name, params, event_data,
+                                  "title");
+    source_branch = lookup_string(self, event_name, params, event_data,
+                                  "source_branch");
+    target_branch = lookup_string(self, event_name, params, event_data,
+                                  "target_branch");
+    description   = lookup_string(self, event_name, params, event_data,
+                                  "description");
 
     if (project == NULL || title == NULL ||
         source_branch == NULL || target_branch == NULL)
@@ -510,6 +547,7 @@ handle_create_mr(PodGitlabModule *self,
 
 static gboolean
 handle_comment_mr(PodGitlabModule *self,
+                  const gchar     *event_name,
                   GVariant        *event_data,
                   GVariant        *params,
                   GVariant       **result)
@@ -528,9 +566,9 @@ handle_comment_mr(PodGitlabModule *self,
     if (!require_access_token(self, "comment_mr"))
         return FALSE;
 
-    project   = lookup_string(params, event_data, "project");
-    body_text = lookup_string(params, event_data, "body");
-    iid       = lookup_int64(params, event_data, "iid");
+    project   = lookup_string(self, event_name, params, event_data, "project");
+    body_text = lookup_string(self, event_name, params, event_data, "body");
+    iid       = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0 || body_text == NULL)
     {
@@ -583,6 +621,7 @@ handle_comment_mr(PodGitlabModule *self,
 
 static gboolean
 handle_merge_mr(PodGitlabModule *self,
+                const gchar     *event_name,
                 GVariant        *event_data,
                 GVariant        *params,
                 GVariant       **result)
@@ -597,8 +636,8 @@ handle_merge_mr(PodGitlabModule *self,
     if (!require_access_token(self, "merge_mr"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    iid     = lookup_int64(params, event_data, "iid");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    iid     = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0)
     {
@@ -631,6 +670,7 @@ handle_merge_mr(PodGitlabModule *self,
 
 static gboolean
 handle_close_mr(PodGitlabModule *self,
+                const gchar     *event_name,
                 GVariant        *event_data,
                 GVariant        *params,
                 GVariant       **result)
@@ -645,8 +685,8 @@ handle_close_mr(PodGitlabModule *self,
     if (!require_access_token(self, "close_mr"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    iid     = lookup_int64(params, event_data, "iid");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    iid     = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0)
     {
@@ -680,6 +720,7 @@ handle_close_mr(PodGitlabModule *self,
 
 static gboolean
 handle_update_commit_status(PodGitlabModule *self,
+                             const gchar     *event_name,
                              GVariant        *event_data,
                              GVariant        *params,
                              GVariant       **result)
@@ -698,9 +739,9 @@ handle_update_commit_status(PodGitlabModule *self,
     if (!require_access_token(self, "update_commit_status"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    sha     = lookup_string(params, event_data, "sha");
-    state   = lookup_string(params, event_data, "state");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    sha     = lookup_string(self, event_name, params, event_data, "sha");
+    state   = lookup_string(self, event_name, params, event_data, "state");
 
     if (project == NULL || sha == NULL || state == NULL)
     {
@@ -754,6 +795,7 @@ handle_update_commit_status(PodGitlabModule *self,
 
 static gboolean
 handle_create_release(PodGitlabModule *self,
+                      const gchar     *event_name,
                       GVariant        *event_data,
                       GVariant        *params,
                       GVariant       **result)
@@ -774,10 +816,13 @@ handle_create_release(PodGitlabModule *self,
     if (!require_access_token(self, "create_release"))
         return FALSE;
 
-    project     = lookup_string(params, event_data, "project");
-    tag_name    = lookup_string(params, event_data, "tag_name");
-    name        = lookup_string(params, event_data, "name");
-    description = lookup_string(params, event_data, "description");
+    project     = lookup_string(self, event_name, params, event_data,
+                                "project");
+    tag_name    = lookup_string(self, event_name, params, event_data,
+                                "tag_name");
+    name        = lookup_string(self, event_name, params, event_data, "name");
+    description = lookup_string(self, event_name, params, event_data,
+                                "description");
 
     if (project == NULL || tag_name == NULL)
     {
@@ -849,6 +894,7 @@ handle_create_release(PodGitlabModule *self,
 
 static gboolean
 handle_add_label(PodGitlabModule *self,
+                 const gchar     *event_name,
                  GVariant        *event_data,
                  GVariant        *params,
                  GVariant       **result)
@@ -865,9 +911,9 @@ handle_add_label(PodGitlabModule *self,
     if (!require_access_token(self, "add_label"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    label   = lookup_string(params, event_data, "label");
-    iid     = lookup_int64(params, event_data, "iid");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    label   = lookup_string(self, event_name, params, event_data, "label");
+    iid     = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0 || label == NULL)
     {
@@ -903,6 +949,7 @@ handle_add_label(PodGitlabModule *self,
 
 static gboolean
 handle_remove_label(PodGitlabModule *self,
+                    const gchar     *event_name,
                     GVariant        *event_data,
                     GVariant        *params,
                     GVariant       **result)
@@ -919,9 +966,9 @@ handle_remove_label(PodGitlabModule *self,
     if (!require_access_token(self, "remove_label"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    label   = lookup_string(params, event_data, "label");
-    iid     = lookup_int64(params, event_data, "iid");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    label   = lookup_string(self, event_name, params, event_data, "label");
+    iid     = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0 || label == NULL)
     {
@@ -957,6 +1004,7 @@ handle_remove_label(PodGitlabModule *self,
 
 static gboolean
 handle_api_call(PodGitlabModule *self,
+                const gchar     *event_name,
                 GVariant        *event_data,
                 GVariant        *params,
                 GVariant       **result)
@@ -971,9 +1019,9 @@ handle_api_call(PodGitlabModule *self,
     if (!require_access_token(self, "api_call"))
         return FALSE;
 
-    method   = lookup_string(params, event_data, "method");
-    endpoint = lookup_string(params, event_data, "endpoint");
-    body_text = lookup_string(params, event_data, "body");
+    method   = lookup_string(self, event_name, params, event_data, "method");
+    endpoint = lookup_string(self, event_name, params, event_data, "endpoint");
+    body_text = lookup_string(self, event_name, params, event_data, "body");
 
     if (method == NULL || endpoint == NULL)
     {
@@ -1010,6 +1058,7 @@ handle_api_call(PodGitlabModule *self,
 
 static gboolean
 handle_create_project(PodGitlabModule *self,
+                      const gchar     *event_name,
                       GVariant        *event_data,
                       GVariant        *params,
                       GVariant       **result)
@@ -1028,10 +1077,13 @@ handle_create_project(PodGitlabModule *self,
     if (!require_access_token(self, "create_project"))
         return FALSE;
 
-    name         = lookup_string(params, event_data, "name");
-    visibility   = lookup_string(params, event_data, "visibility");
-    description  = lookup_string(params, event_data, "description");
-    namespace_id = lookup_int64(params, event_data, "namespace_id");
+    name         = lookup_string(self, event_name, params, event_data, "name");
+    visibility   = lookup_string(self, event_name, params, event_data,
+                                 "visibility");
+    description  = lookup_string(self, event_name, params, event_data,
+                                 "description");
+    namespace_id = lookup_int64(self, event_name, params, event_data,
+                                "namespace_id");
 
     if (name == NULL)
     {
@@ -1103,6 +1155,7 @@ handle_create_project(PodGitlabModule *self,
 
 static gboolean
 handle_get_project(PodGitlabModule *self,
+                   const gchar     *event_name,
                    GVariant        *event_data,
                    GVariant        *params,
                    GVariant       **result)
@@ -1117,7 +1170,7 @@ handle_get_project(PodGitlabModule *self,
     if (!require_access_token(self, "get_project"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
+    project = lookup_string(self, event_name, params, event_data, "project");
 
     if (project == NULL)
     {
@@ -1159,6 +1212,7 @@ handle_get_project(PodGitlabModule *self,
 
 static gboolean
 handle_list_projects(PodGitlabModule *self,
+                     const gchar     *event_name,
                      GVariant        *event_data,
                      GVariant        *params,
                      GVariant       **result)
@@ -1178,10 +1232,10 @@ handle_list_projects(PodGitlabModule *self,
     if (!require_access_token(self, "list_projects"))
         return FALSE;
 
-    search   = lookup_string(params, event_data, "search");
-    page     = lookup_string(params, event_data, "page");
-    per_page = lookup_string(params, event_data, "per_page");
-    owned_str = lookup_string(params, event_data, "owned");
+    search   = lookup_string(self, event_name, params, event_data, "search");
+    page     = lookup_string(self, event_name, params, event_data, "page");
+    per_page = lookup_string(self, event_name, params, event_data, "per_page");
+    owned_str = lookup_string(self, event_name, params, event_data, "owned");
 
     /* Default owned=true; caller can pass "false" to override */
     if (owned_str != NULL && g_strcmp0(owned_str, "false") == 0)
@@ -1231,6 +1285,7 @@ handle_list_projects(PodGitlabModule *self,
 
 static gboolean
 handle_fork_project(PodGitlabModule *self,
+                    const gchar     *event_name,
                     GVariant        *event_data,
                     GVariant        *params,
                     GVariant       **result)
@@ -1249,8 +1304,9 @@ handle_fork_project(PodGitlabModule *self,
     if (!require_access_token(self, "fork_project"))
         return FALSE;
 
-    project   = lookup_string(params, event_data, "project");
-    namespace = lookup_string(params, event_data, "namespace");
+    project   = lookup_string(self, event_name, params, event_data, "project");
+    namespace = lookup_string(self, event_name, params, event_data,
+                              "namespace");
 
     if (project == NULL)
     {
@@ -1315,6 +1371,7 @@ handle_fork_project(PodGitlabModule *self,
 
 static gboolean
 handle_delete_project(PodGitlabModule *self,
+                      const gchar     *event_name,
                       GVariant        *event_data,
                       GVariant        *params,
                       GVariant       **result)
@@ -1328,7 +1385,7 @@ handle_delete_project(PodGitlabModule *self,
     if (!require_access_token(self, "delete_project"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
+    project = lookup_string(self, event_name, params, event_data, "project");
 
     if (project == NULL)
     {
@@ -1360,6 +1417,7 @@ handle_delete_project(PodGitlabModule *self,
 
 static gboolean
 handle_list_issues(PodGitlabModule *self,
+                   const gchar     *event_name,
                    GVariant        *event_data,
                    GVariant        *params,
                    GVariant       **result)
@@ -1379,10 +1437,10 @@ handle_list_issues(PodGitlabModule *self,
     if (!require_access_token(self, "list_issues"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    state   = lookup_string(params, event_data, "state");
-    labels  = lookup_string(params, event_data, "labels");
-    page    = lookup_string(params, event_data, "page");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    state   = lookup_string(self, event_name, params, event_data, "state");
+    labels  = lookup_string(self, event_name, params, event_data, "labels");
+    page    = lookup_string(self, event_name, params, event_data, "page");
 
     if (project == NULL)
     {
@@ -1435,6 +1493,7 @@ handle_list_issues(PodGitlabModule *self,
 
 static gboolean
 handle_get_issue(PodGitlabModule *self,
+                 const gchar     *event_name,
                  GVariant        *event_data,
                  GVariant        *params,
                  GVariant       **result)
@@ -1450,8 +1509,8 @@ handle_get_issue(PodGitlabModule *self,
     if (!require_access_token(self, "get_issue"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    iid     = lookup_int64(params, event_data, "iid");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    iid     = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0)
     {
@@ -1494,6 +1553,7 @@ handle_get_issue(PodGitlabModule *self,
 
 static gboolean
 handle_reopen_issue(PodGitlabModule *self,
+                    const gchar     *event_name,
                     GVariant        *event_data,
                     GVariant        *params,
                     GVariant       **result)
@@ -1508,8 +1568,8 @@ handle_reopen_issue(PodGitlabModule *self,
     if (!require_access_token(self, "reopen_issue"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    iid     = lookup_int64(params, event_data, "iid");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    iid     = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0)
     {
@@ -1543,6 +1603,7 @@ handle_reopen_issue(PodGitlabModule *self,
 
 static gboolean
 handle_list_mrs(PodGitlabModule *self,
+                const gchar     *event_name,
                 GVariant        *event_data,
                 GVariant        *params,
                 GVariant       **result)
@@ -1561,9 +1622,9 @@ handle_list_mrs(PodGitlabModule *self,
     if (!require_access_token(self, "list_mrs"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    state   = lookup_string(params, event_data, "state");
-    page    = lookup_string(params, event_data, "page");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    state   = lookup_string(self, event_name, params, event_data, "state");
+    page    = lookup_string(self, event_name, params, event_data, "page");
 
     if (project == NULL)
     {
@@ -1615,6 +1676,7 @@ handle_list_mrs(PodGitlabModule *self,
 
 static gboolean
 handle_get_mr(PodGitlabModule *self,
+              const gchar     *event_name,
               GVariant        *event_data,
               GVariant        *params,
               GVariant       **result)
@@ -1630,8 +1692,8 @@ handle_get_mr(PodGitlabModule *self,
     if (!require_access_token(self, "get_mr"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    iid     = lookup_int64(params, event_data, "iid");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    iid     = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0)
     {
@@ -1674,6 +1736,7 @@ handle_get_mr(PodGitlabModule *self,
 
 static gboolean
 handle_reopen_mr(PodGitlabModule *self,
+                 const gchar     *event_name,
                  GVariant        *event_data,
                  GVariant        *params,
                  GVariant       **result)
@@ -1688,8 +1751,8 @@ handle_reopen_mr(PodGitlabModule *self,
     if (!require_access_token(self, "reopen_mr"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    iid     = lookup_int64(params, event_data, "iid");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    iid     = lookup_int64(self, event_name, params, event_data, "iid");
 
     if (project == NULL || iid <= 0)
     {
@@ -1723,6 +1786,7 @@ handle_reopen_mr(PodGitlabModule *self,
 
 static gboolean
 handle_list_branches(PodGitlabModule *self,
+                     const gchar     *event_name,
                      GVariant        *event_data,
                      GVariant        *params,
                      GVariant       **result)
@@ -1740,8 +1804,8 @@ handle_list_branches(PodGitlabModule *self,
     if (!require_access_token(self, "list_branches"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    page    = lookup_string(params, event_data, "page");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    page    = lookup_string(self, event_name, params, event_data, "page");
 
     if (project == NULL)
     {
@@ -1791,6 +1855,7 @@ handle_list_branches(PodGitlabModule *self,
 
 static gboolean
 handle_create_branch(PodGitlabModule *self,
+                     const gchar     *event_name,
                      GVariant        *event_data,
                      GVariant        *params,
                      GVariant       **result)
@@ -1810,9 +1875,9 @@ handle_create_branch(PodGitlabModule *self,
     if (!require_access_token(self, "create_branch"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    branch  = lookup_string(params, event_data, "branch");
-    ref     = lookup_string(params, event_data, "ref");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    branch  = lookup_string(self, event_name, params, event_data, "branch");
+    ref     = lookup_string(self, event_name, params, event_data, "ref");
 
     if (project == NULL || branch == NULL || ref == NULL)
     {
@@ -1876,6 +1941,7 @@ handle_create_branch(PodGitlabModule *self,
 
 static gboolean
 handle_delete_branch(PodGitlabModule *self,
+                     const gchar     *event_name,
                      GVariant        *event_data,
                      GVariant        *params,
                      GVariant       **result)
@@ -1891,8 +1957,8 @@ handle_delete_branch(PodGitlabModule *self,
     if (!require_access_token(self, "delete_branch"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    branch  = lookup_string(params, event_data, "branch");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    branch  = lookup_string(self, event_name, params, event_data, "branch");
 
     if (project == NULL || branch == NULL)
     {
@@ -1927,6 +1993,7 @@ handle_delete_branch(PodGitlabModule *self,
 
 static gboolean
 handle_list_releases(PodGitlabModule *self,
+                     const gchar     *event_name,
                      GVariant        *event_data,
                      GVariant        *params,
                      GVariant       **result)
@@ -1944,8 +2011,8 @@ handle_list_releases(PodGitlabModule *self,
     if (!require_access_token(self, "list_releases"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    page    = lookup_string(params, event_data, "page");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    page    = lookup_string(self, event_name, params, event_data, "page");
 
     if (project == NULL)
     {
@@ -1994,6 +2061,7 @@ handle_list_releases(PodGitlabModule *self,
 
 static gboolean
 handle_create_tag(PodGitlabModule *self,
+                  const gchar     *event_name,
                   GVariant        *event_data,
                   GVariant        *params,
                   GVariant       **result)
@@ -2014,10 +2082,10 @@ handle_create_tag(PodGitlabModule *self,
     if (!require_access_token(self, "create_tag"))
         return FALSE;
 
-    project  = lookup_string(params, event_data, "project");
-    tag_name = lookup_string(params, event_data, "tag_name");
-    ref      = lookup_string(params, event_data, "ref");
-    message  = lookup_string(params, event_data, "message");
+    project  = lookup_string(self, event_name, params, event_data, "project");
+    tag_name = lookup_string(self, event_name, params, event_data, "tag_name");
+    ref      = lookup_string(self, event_name, params, event_data, "ref");
+    message  = lookup_string(self, event_name, params, event_data, "message");
 
     if (project == NULL || tag_name == NULL || ref == NULL)
     {
@@ -2086,6 +2154,7 @@ handle_create_tag(PodGitlabModule *self,
 
 static gboolean
 handle_list_tags(PodGitlabModule *self,
+                 const gchar     *event_name,
                  GVariant        *event_data,
                  GVariant        *params,
                  GVariant       **result)
@@ -2103,8 +2172,8 @@ handle_list_tags(PodGitlabModule *self,
     if (!require_access_token(self, "list_tags"))
         return FALSE;
 
-    project = lookup_string(params, event_data, "project");
-    page    = lookup_string(params, event_data, "page");
+    project = lookup_string(self, event_name, params, event_data, "project");
+    page    = lookup_string(self, event_name, params, event_data, "page");
 
     if (project == NULL)
     {
@@ -2162,91 +2231,105 @@ pod_gitlab_module_handle_event(PodEventHandler *handler,
     PodGitlabModule *self = POD_GITLAB_MODULE(handler);
 
     if (g_strcmp0(event_name, "create_issue") == 0)
-        return handle_create_issue(self, event_data, params, result);
+        return handle_create_issue(self, event_name, event_data,
+                                   params, result);
 
     if (g_strcmp0(event_name, "comment_issue") == 0)
-        return handle_comment_issue(self, event_data, params, result);
+        return handle_comment_issue(self, event_name, event_data,
+                                    params, result);
 
     if (g_strcmp0(event_name, "close_issue") == 0)
-        return handle_close_issue(self, event_data, params, result);
+        return handle_close_issue(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "create_mr") == 0)
-        return handle_create_mr(self, event_data, params, result);
+        return handle_create_mr(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "comment_mr") == 0)
-        return handle_comment_mr(self, event_data, params, result);
+        return handle_comment_mr(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "merge_mr") == 0)
-        return handle_merge_mr(self, event_data, params, result);
+        return handle_merge_mr(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "close_mr") == 0)
-        return handle_close_mr(self, event_data, params, result);
+        return handle_close_mr(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "update_commit_status") == 0)
-        return handle_update_commit_status(self, event_data, params, result);
+        return handle_update_commit_status(self, event_name, event_data,
+                                           params, result);
 
     if (g_strcmp0(event_name, "create_release") == 0)
-        return handle_create_release(self, event_data, params, result);
+        return handle_create_release(self, event_name, event_data,
+                                     params, result);
 
     if (g_strcmp0(event_name, "add_label") == 0)
-        return handle_add_label(self, event_data, params, result);
+        return handle_add_label(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "remove_label") == 0)
-        return handle_remove_label(self, event_data, params, result);
+        return handle_remove_label(self, event_name, event_data,
+                                   params, result);
 
     if (g_strcmp0(event_name, "api_call") == 0)
-        return handle_api_call(self, event_data, params, result);
+        return handle_api_call(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "create_project") == 0)
-        return handle_create_project(self, event_data, params, result);
+        return handle_create_project(self, event_name, event_data,
+                                     params, result);
 
     if (g_strcmp0(event_name, "get_project") == 0)
-        return handle_get_project(self, event_data, params, result);
+        return handle_get_project(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "list_projects") == 0)
-        return handle_list_projects(self, event_data, params, result);
+        return handle_list_projects(self, event_name, event_data,
+                                    params, result);
 
     if (g_strcmp0(event_name, "fork_project") == 0)
-        return handle_fork_project(self, event_data, params, result);
+        return handle_fork_project(self, event_name, event_data,
+                                   params, result);
 
     if (g_strcmp0(event_name, "delete_project") == 0)
-        return handle_delete_project(self, event_data, params, result);
+        return handle_delete_project(self, event_name, event_data,
+                                     params, result);
 
     if (g_strcmp0(event_name, "list_issues") == 0)
-        return handle_list_issues(self, event_data, params, result);
+        return handle_list_issues(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "get_issue") == 0)
-        return handle_get_issue(self, event_data, params, result);
+        return handle_get_issue(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "reopen_issue") == 0)
-        return handle_reopen_issue(self, event_data, params, result);
+        return handle_reopen_issue(self, event_name, event_data,
+                                   params, result);
 
     if (g_strcmp0(event_name, "list_mrs") == 0)
-        return handle_list_mrs(self, event_data, params, result);
+        return handle_list_mrs(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "get_mr") == 0)
-        return handle_get_mr(self, event_data, params, result);
+        return handle_get_mr(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "reopen_mr") == 0)
-        return handle_reopen_mr(self, event_data, params, result);
+        return handle_reopen_mr(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "list_branches") == 0)
-        return handle_list_branches(self, event_data, params, result);
+        return handle_list_branches(self, event_name, event_data,
+                                    params, result);
 
     if (g_strcmp0(event_name, "create_branch") == 0)
-        return handle_create_branch(self, event_data, params, result);
+        return handle_create_branch(self, event_name, event_data,
+                                    params, result);
 
     if (g_strcmp0(event_name, "delete_branch") == 0)
-        return handle_delete_branch(self, event_data, params, result);
+        return handle_delete_branch(self, event_name, event_data,
+                                    params, result);
 
     if (g_strcmp0(event_name, "list_releases") == 0)
-        return handle_list_releases(self, event_data, params, result);
+        return handle_list_releases(self, event_name, event_data,
+                                    params, result);
 
     if (g_strcmp0(event_name, "create_tag") == 0)
-        return handle_create_tag(self, event_data, params, result);
+        return handle_create_tag(self, event_name, event_data, params, result);
 
     if (g_strcmp0(event_name, "list_tags") == 0)
-        return handle_list_tags(self, event_data, params, result);
+        return handle_list_tags(self, event_name, event_data, params, result);
 
     g_warning("gitlab: unknown handler '%s'", event_name);
     return FALSE;

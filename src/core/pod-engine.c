@@ -16,6 +16,7 @@
 
 #include "pod-engine.h"
 #include "pod-engine-stats.h"
+#include "pod-source.h"
 #include "pod-pod.h"
 #include "pod-binding.h"
 #include "pod-enums.h"
@@ -902,11 +903,14 @@ evaluate_cond_node(PodDslCondNode *node,
 static void
 pod_engine_destroy_source(GSource *source)
 {
-    if (source == NULL)
-        return;
-
-    g_source_destroy(source);
-    g_source_unref(source);
+    /*
+     * Through the shared helper, so the engine and the modules cannot
+     * disagree about what "remove a source" means -- and so that
+     * pod-source.o is always linked into anything holding
+     * libpodomation, which the .so modules resolve their copies of
+     * these symbols from at dlopen time.
+     */
+    pod_source_clear(&source);
 }
 
 /*
@@ -923,13 +927,8 @@ pod_engine_timeout_add_seconds(PodEngine   *self,
                                GSourceFunc  callback,
                                gpointer     user_data)
 {
-    GSource *source;
-
-    source = g_timeout_source_new_seconds(interval);
-    g_source_set_callback(source, callback, user_data, NULL);
-    g_source_attach(source, self->context);
-
-    return source;
+    return pod_timeout_source_attach_seconds(self->context, interval,
+                                             callback, user_data);
 }
 
 /*
@@ -948,9 +947,8 @@ pod_engine_unix_signal_add(PodEngine   *self,
 
     source = g_unix_signal_source_new(signum);
     g_source_set_callback(source, callback, self, NULL);
-    g_source_attach(source, self->context);
 
-    return source;
+    return pod_source_attach(source, self->context);
 }
 
 /**
@@ -1110,11 +1108,33 @@ dispatch_binding_with_timeout(PodEngine       *self,
 
     if (timeout_seconds == 0)
     {
+        gboolean ok;
+
         /* No timeout — use the synchronous path directly */
-        pod_event_handler_handle_event(
+        ok = pod_event_handler_handle_event(
             handler, func_name, event_data, params,
             result_name != NULL ? &result : NULL);
 
+        /*
+         * The handler's answer is the only thing that tells the circuit
+         * breaker, retry, try/on_error, the handlers_failed counter, the
+         * ::handler-failed signal and "stop the remaining bindings" that
+         * anything went wrong. This branch used to discard it and return
+         * a constant TRUE, so all six were fed success for a handler that
+         * had just refused -- and this is the branch
+         * `handler_timeout_seconds: 0` selects, which is what the shipped
+         * example config asked for.
+         *
+         * A result the handler produced on the way to failing is still
+         * captured: a refusal that reports why (build_error_result() and
+         * friends) is exactly what a try/on_error branch wants to read.
+         * The async path cannot do the same -- the default wrapper in
+         * pod-event-handler.c turns a FALSE into a GError, and a GTask
+         * carries either a pointer or an error, never both -- so the two
+         * paths agree on the outcome and differ on whether a failed
+         * handler's result survives. Said here rather than quietly
+         * matched by throwing the result away.
+         */
         if (result_name != NULL && result != NULL)
         {
             g_hash_table_insert(result_scope,
@@ -1122,7 +1142,11 @@ dispatch_binding_with_timeout(PodEngine       *self,
                                 g_variant_take_ref(result));
         }
 
-        return TRUE;
+        if (!ok)
+            g_warning("pod-engine: handler '%s' failed for event '%s'",
+                      func_name, event_name);
+
+        return ok;
     }
 
     /* Async path with timeout */
@@ -1527,6 +1551,95 @@ build_params_from_kwargs(PodEngine       *self,
     }
 }
 
+/*
+ * engine_activate_handler_module:
+ *
+ * Activates @module unless it is already active, naming it when the
+ * activation fails. A module that answers FALSE here is not fatal: the
+ * binding may still be dispatchable, and the handler will report its
+ * own failure with a message about its own subject.
+ */
+static void
+engine_activate_handler_module(PodModule *module)
+{
+    if (module == NULL || pod_module_is_active(module))
+        return;
+
+    if (!pod_module_activate(module))
+        g_warning("pod-engine: failed to activate handler module '%s'",
+                  pod_module_get_name(module) != NULL
+                      ? pod_module_get_name(module) : "(unnamed)");
+}
+
+/*
+ * engine_activate_binding_handlers:
+ *
+ * Activates every module a binding resolved to, if it is not active
+ * already.
+ *
+ * A handler-only module -- log, print, shell, crispy, bacon -- never
+ * appears in @self->pod_instances, because nothing declared a `pod` for
+ * it: the binding resolver's third case hands back the *template* held
+ * by the module manager. That template was activated by nobody.
+ * pod_module_manager_activate_all() exists and is called from the REPL
+ * and from one test, which is exactly why `crispy->run_file` worked in
+ * `podomation-repl` and emitted five criticals per event when a binding
+ * reached the same module: in the REPL the template had been activated,
+ * on the dispatch path it had not.
+ *
+ * The engine had grown three inline patches for this, one per inline
+ * code block (crispy, bash, bacon), each activating its own module at
+ * the moment it was about to use it. Those cover the three blocks and
+ * nothing else. This covers the resolver, which is where the module is
+ * chosen.
+ *
+ * Pipe stages carry their own bindings and their own handlers, so they
+ * are walked too -- a stage resolving to a template has the same
+ * problem and no inline patch at all.
+ */
+static void
+engine_activate_binding_handlers(PodEngine *self)
+{
+    guint i;
+
+    for (i = 0; i < self->pods->len; i++)
+    {
+        PodPod    *pod;
+        GPtrArray *bindings;
+        guint      j;
+
+        pod = g_ptr_array_index(self->pods, i);
+        bindings = pod_pod_get_bindings(pod);
+
+        if (bindings == NULL)
+            continue;
+
+        for (j = 0; j < bindings->len; j++)
+        {
+            PodBinding *binding;
+            GPtrArray  *stages;
+
+            binding = g_ptr_array_index(bindings, j);
+            engine_activate_handler_module(
+                pod_binding_get_handler(binding));
+
+            stages = pod_binding_get_pipe_stages(binding);
+            if (stages != NULL)
+            {
+                guint k;
+
+                for (k = 0; k < stages->len; k++)
+                {
+                    PodBinding *stage = g_ptr_array_index(stages, k);
+
+                    engine_activate_handler_module(
+                        pod_binding_get_handler(stage));
+                }
+            }
+        }
+    }
+}
+
 /* --- Binding dispatch helper --- */
 
 /**
@@ -1740,12 +1853,18 @@ dispatch_binding(PodEngine   *self,
         if (pod_tracer_get_level(self->tracer) >= POD_TRACE_LEVEL_SCOPE_DUMP)
             pod_tracer_trace_scope(self->tracer, pod_name, result_scope);
 
+        /*
+         * The handler goes with the params: a tuple has no keys, so its
+         * declared parameter list is the only thing that can tell the
+         * tracer which of these words is a passphrase.
+         */
         pod_tracer_trace_exec(
             self->tracer,
             pod_name,
             pod_module_get_name(handler),
             pod_binding_get_handler_func_name(binding),
-            params);
+            params,
+            POD_EVENT_HANDLER(handler));
     }
 
     {
@@ -3346,24 +3465,39 @@ dispatch_statements(PodEngine      *self,
                 self->stats->parallel_blocks_executed++;
 
                 /*
-                 * Execute body statements in GTask threads.
-                 * Each branch gets a cloned result_scope for isolation.
-                 * Use an atomic counter and nested GMainLoop to wait for
-                 * all branches.
+                 * Branches run one after another, in declaration order.
+                 *
+                 * The comment that used to be here described GTask
+                 * threads, an atomic counter and a nested GMainLoop to
+                 * join them, and the code below described none of it:
+                 * `remaining` was set and never read, `par_loop` was
+                 * created and never run, and three one-second branches
+                 * took three seconds. Neither dead variable trips
+                 * -Wunused, so the paragraph was the only thing saying
+                 * what this did, and it was wrong.
+                 *
+                 * It stays sequential deliberately. dispatch_statements()
+                 * reaches the engine's stats, its circuit-breaker table,
+                 * the chain context that self->chain[] lives in, the
+                 * tracer and every module's handle_event -- none of which
+                 * is thread-safe, and none of which claims to be. Worse,
+                 * dispatch_binding_with_timeout() spins a nested
+                 * GMainLoop on self->context, so a branch on a worker
+                 * thread would be iterating the main thread's context
+                 * from under it. Making this concurrent is a change to
+                 * the whole dispatch path, not to this block.
+                 *
+                 * What the block does provide is the scope isolation and
+                 * the join: each branch runs against a copy of the
+                 * result scope, and the copies merge back afterwards
+                 * (last write wins), so no branch can see a partial
+                 * result of another. docs/dsl-reference.org says this in
+                 * the same words.
                  */
                 if (par->body_stmts->len == 0)
                     break;
 
                 {
-                    volatile gint  remaining;
-                    GMainLoop     *par_loop;
-                    GMainContext  *par_ctx;
-
-                    g_atomic_int_set(&remaining,
-                                     (gint)par->body_stmts->len);
-                    par_ctx = self->context;
-                    par_loop = g_main_loop_new(par_ctx, FALSE);
-
                     for (b = 0; b < par->body_stmts->len; b++)
                     {
                         PodDslStatement *branch_stmt;
@@ -3393,7 +3527,6 @@ dispatch_statements(PodEngine      *self,
                         single_stmt_arr = g_ptr_array_new();
                         g_ptr_array_add(single_stmt_arr, branch_stmt);
 
-                        /* Execute synchronously in thread via GTask */
                         dispatch_statements(self, single_stmt_arr,
                                             event_name, event_data,
                                             firing_source, branch_scope);
@@ -3412,8 +3545,6 @@ dispatch_statements(PodEngine      *self,
                         g_hash_table_unref(branch_scope);
                         g_ptr_array_unref(single_stmt_arr);
                     }
-
-                    g_main_loop_unref(par_loop);
                 }
             }
             break;
@@ -6188,6 +6319,9 @@ pod_engine_parse_dsl(PodEngine   *self,
     {
         GMainContext *context = self->context;
 
+        /* The same for handlers the new bindings resolved to. */
+        engine_activate_binding_handlers(self);
+
         for (i = pods_before; i < self->pods->len; i++)
         {
             PodPod    *pod;
@@ -6375,6 +6509,13 @@ pod_engine_setup(PodEngine  *self,
                       pod_module_get_name(instance));
         }
     }
+
+    /*
+     * ...and every handler-only module a binding resolved to, which is
+     * not in that array: nothing declared a `pod` for it, so the
+     * resolver handed back the module manager's template.
+     */
+    engine_activate_binding_handlers(self);
 
     /*
      * Start all event sources and connect event dispatch.

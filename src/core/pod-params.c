@@ -43,6 +43,53 @@ params_child(GVariant *params, guint index)
     return NULL;
 }
 
+/*
+ * An empty string is how an omitted optional parameter arrives.
+ *
+ * build_params_from_kwargs() pads a keyword call out to the width the
+ * handler declared, and it pads with "" because every DSL argument is a
+ * string. So "the caller left this out" and "the caller passed an empty
+ * string" are the same bytes on the wire -- there is no marshalling in
+ * which they differ. Reading "" as a value made
+ * pod_params_get_string_or() return it in place of its fallback on
+ * every call, which replaced a module's configured default with nothing
+ * and reported no error. The distrobox module reached the same
+ * conclusion on its own; this is that decision, in the one place.
+ */
+static const gchar *
+params_present(const gchar *value)
+{
+    if (value == NULL || value[0] == '\0')
+        return NULL;
+
+    return value;
+}
+
+/*
+ * The value a parameter has in whichever shape @params is, or NULL.
+ *
+ * One function rather than a branch per accessor: the dict branch and
+ * the tuple branch used to convert numbers separately, and they had
+ * already drifted -- the tuple branch accepted an int32 or a uint32 and
+ * the dict branch accepted only an int64, so a C caller passing
+ * g_variant_new_uint32() got the default back and nothing said so.
+ *
+ * Returns: (transfer full) (nullable)
+ */
+static GVariant *
+params_value(GVariant    *params,
+             const gchar *name,
+             guint        index)
+{
+    if (params == NULL)
+        return NULL;
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+        return g_variant_lookup_value(params, name, NULL);
+
+    return params_child(params, index);
+}
+
 const gchar *
 pod_params_get_string(GVariant    *params,
                       const gchar *name,
@@ -51,16 +98,7 @@ pod_params_get_string(GVariant    *params,
     const gchar *value = NULL;
     GVariant    *child;
 
-    if (params == NULL)
-        return NULL;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        g_variant_lookup(params, name, "&s", &value);
-        return value;
-    }
-
-    child = params_child(params, index);
+    child = params_value(params, name, index);
     if (child == NULL)
         return NULL;
 
@@ -73,7 +111,7 @@ pod_params_get_string(GVariant    *params,
      */
     g_variant_unref(child);
 
-    return value;
+    return params_present(value);
 }
 
 const gchar *
@@ -96,26 +134,7 @@ pod_params_get_int64(GVariant    *params,
     GVariant *child;
     gint64    result = default_value;
 
-    if (params == NULL)
-        return default_value;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        gint64       value = default_value;
-        const gchar *text  = NULL;
-
-        if (g_variant_lookup(params, name, "x", &value))
-            return value;
-
-        /* A numeric kwarg may still arrive as a string. */
-        if (g_variant_lookup(params, name, "&s", &text) &&
-            text != NULL && text[0] != '\0')
-            return g_ascii_strtoll(text, NULL, 10);
-
-        return default_value;
-    }
-
-    child = params_child(params, index);
+    child = params_value(params, name, index);
     if (child == NULL)
         return default_value;
 
@@ -125,11 +144,16 @@ pod_params_get_int64(GVariant    *params,
         result = g_variant_get_int32(child);
     else if (g_variant_is_of_type(child, G_VARIANT_TYPE_UINT32))
         result = (gint64)g_variant_get_uint32(child);
+    else if (g_variant_is_of_type(child, G_VARIANT_TYPE_UINT64))
+        result = (gint64)g_variant_get_uint64(child);
+    else if (g_variant_is_of_type(child, G_VARIANT_TYPE_DOUBLE))
+        result = (gint64)g_variant_get_double(child);
     else if (g_variant_is_of_type(child, G_VARIANT_TYPE_STRING))
     {
-        const gchar *text = g_variant_get_string(child, NULL);
+        /* Every DSL argument is a string, including the numbers. */
+        const gchar *text = params_present(g_variant_get_string(child, NULL));
 
-        if (text != NULL && text[0] != '\0')
+        if (text != NULL)
             result = g_ascii_strtoll(text, NULL, 10);
     }
 
@@ -147,33 +171,7 @@ pod_params_get_boolean(GVariant    *params,
     GVariant *child;
     gboolean  result = default_value;
 
-    if (params == NULL)
-        return default_value;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        gboolean     value = default_value;
-        const gchar *text  = NULL;
-
-        if (g_variant_lookup(params, name, "b", &value))
-            return value;
-
-        if (g_variant_lookup(params, name, "&s", &text) && text != NULL)
-        {
-            if (g_ascii_strcasecmp(text, "true") == 0 ||
-                g_ascii_strcasecmp(text, "yes") == 0 ||
-                g_strcmp0(text, "1") == 0)
-                return TRUE;
-            if (g_ascii_strcasecmp(text, "false") == 0 ||
-                g_ascii_strcasecmp(text, "no") == 0 ||
-                g_strcmp0(text, "0") == 0)
-                return FALSE;
-        }
-
-        return default_value;
-    }
-
-    child = params_child(params, index);
+    child = params_value(params, name, index);
     if (child == NULL)
         return default_value;
 
@@ -209,25 +207,141 @@ pod_params_has(GVariant    *params,
                guint        index)
 {
     GVariant *child;
+    gboolean  present;
 
-    if (params == NULL)
-        return FALSE;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        GVariant *value = g_variant_lookup_value(params, name, NULL);
-
-        if (value == NULL)
-            return FALSE;
-
-        g_variant_unref(value);
-        return TRUE;
-    }
-
-    child = params_child(params, index);
+    child = params_value(params, name, index);
     if (child == NULL)
         return FALSE;
 
+    /*
+     * Same rule as pod_params_get_string(): the padding is not a value,
+     * so a helper that says "supplied" about it would send a caller
+     * straight into the empty string it just refused to return.
+     */
+    present = !g_variant_is_of_type(child, G_VARIANT_TYPE_STRING) ||
+              params_present(g_variant_get_string(child, NULL)) != NULL;
+
     g_variant_unref(child);
-    return TRUE;
+    return present;
+}
+
+/*
+ * Where @name sits in the handler's declared parameter list, or -1.
+ *
+ * The engine builds a tuple in exactly this order -- positionally by
+ * construction, and for a keyword call because build_params_from_kwargs()
+ * maps the names onto the same declaration first. So asking the handler
+ * is the same answer as writing the number out at the call site, minus
+ * the copy that goes stale when a parameter is inserted.
+ */
+static gint
+params_declared_index(PodEventHandler *handler,
+                      const gchar     *handler_name,
+                      const gchar     *name)
+{
+    const PodHandlerParamInfo *info;
+    guint                      n_params = 0;
+    guint                      i;
+
+    if (handler == NULL || handler_name == NULL || name == NULL)
+        return -1;
+
+    info = pod_event_handler_get_handler_params(handler, handler_name,
+                                                &n_params);
+    if (info == NULL)
+        return -1;
+
+    for (i = 0; i < n_params; i++)
+    {
+        if (g_strcmp0(info[i].name, name) == 0)
+            return (gint)i;
+    }
+
+    return -1;
+}
+
+const gchar *
+pod_params_lookup_string(PodEventHandler *handler,
+                         const gchar     *handler_name,
+                         GVariant        *params,
+                         const gchar     *name)
+{
+    gint index = params_declared_index(handler, handler_name, name);
+
+    /*
+     * A dict is keyed by name, so an unresolved index costs nothing
+     * there; the guard below is what keeps a tuple from being read at a
+     * position nothing established.
+     */
+    if (index < 0 && params != NULL &&
+        !g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+        return NULL;
+
+    return pod_params_get_string(params, name,
+                                 index < 0 ? 0 : (guint)index);
+}
+
+const gchar *
+pod_params_lookup_string_or(PodEventHandler *handler,
+                            const gchar     *handler_name,
+                            GVariant        *params,
+                            const gchar     *name,
+                            const gchar     *fallback)
+{
+    const gchar *value;
+
+    value = pod_params_lookup_string(handler, handler_name, params, name);
+
+    return (value != NULL) ? value : fallback;
+}
+
+gint64
+pod_params_lookup_int64(PodEventHandler *handler,
+                        const gchar     *handler_name,
+                        GVariant        *params,
+                        const gchar     *name,
+                        gint64           default_value)
+{
+    gint index = params_declared_index(handler, handler_name, name);
+
+    if (index < 0 && params != NULL &&
+        !g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+        return default_value;
+
+    return pod_params_get_int64(params, name,
+                                index < 0 ? 0 : (guint)index,
+                                default_value);
+}
+
+gboolean
+pod_params_lookup_boolean(PodEventHandler *handler,
+                          const gchar     *handler_name,
+                          GVariant        *params,
+                          const gchar     *name,
+                          gboolean         default_value)
+{
+    gint index = params_declared_index(handler, handler_name, name);
+
+    if (index < 0 && params != NULL &&
+        !g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+        return default_value;
+
+    return pod_params_get_boolean(params, name,
+                                  index < 0 ? 0 : (guint)index,
+                                  default_value);
+}
+
+gboolean
+pod_params_lookup_has(PodEventHandler *handler,
+                      const gchar     *handler_name,
+                      GVariant        *params,
+                      const gchar     *name)
+{
+    gint index = params_declared_index(handler, handler_name, name);
+
+    if (index < 0 && params != NULL &&
+        !g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+        return FALSE;
+
+    return pod_params_has(params, name, index < 0 ? 0 : (guint)index);
 }

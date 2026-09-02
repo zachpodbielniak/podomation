@@ -458,14 +458,32 @@ make test                           # Run all
   `g_idle_add()`, `g_unix_signal_add()` and `g_source_remove()` all
   operate on the *default* context regardless of the thread-default, so
   every one of them is a bug in an embedded engine. Use
-  `g_timeout_source_new_seconds()` + `g_source_attach(source, context)`,
-  and hold the `GSource *` rather than the id. The engine's context is
+  `core/pod-source.h`: `pod_timeout_source_attach()` /
+  `_attach_seconds()` / `pod_idle_source_attach()` to start one and
+  `pod_source_clear(&self->source)` to stop it, and hold the
+  `GSource *` rather than the id. The engine's context is
   `self->context` (`pod_engine_get_main_context()`); a source module is
   handed one as `start()`'s `context` argument. This cost a hard
   deadlock: `dispatch_binding_with_timeout()` ran a nested `GMainLoop`
   on the default context, so an application driving its own context
   never returned from the emit -- and no test caught it, because they
   all run on the default context where the two are the same object.
+  A test that means to catch it runs on a `g_main_context_new()`, which
+  is what `tests/test-source-helpers.c` does; on the default context the
+  wrong spelling and the right one behave identically.
+- **Read a handler's arguments with `core/pod-params.h`, never
+  `g_variant_lookup()` alone.** They arrive as a positional tuple from
+  the DSL -- *both* call forms build one, because
+  `build_params_from_kwargs()` maps the keyword names onto the declared
+  order first -- and as an `a{sv}` from a C caller. `g_variant_lookup()`
+  asserts its argument is a dictionary, so a module reading only that
+  shape takes a GLib CRITICAL and then refuses for an argument that was
+  supplied. Prefer `pod_params_lookup_string(handler, event_name,
+  params, "name")`, which takes the position from the module's own
+  `get_handler_params()` rather than from a number written out at the
+  call site. An empty string reads as absent in both shapes: the engine
+  pads a keyword call out to the handler's declared width with `""`, so
+  a deliberate empty string and an omitted optional are the same bytes.
 - Modules are `.so` shared objects loaded at runtime from `module_paths`
 - Each module exports a `pod_module_register` symbol returning a GType
 - Module DSL names (e.g., `timer`) match the string returned by `get_name()`

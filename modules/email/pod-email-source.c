@@ -447,7 +447,6 @@ pod_email_module_start(PodEventSource  *source,
 {
     PodEmailModule *self = POD_EMAIL_MODULE(source);
 
-    (void)context;
     (void)error;
 
     if (self->listening)
@@ -467,9 +466,22 @@ pod_email_module_start(PodEventSource  *source,
     /* Run an immediate first poll, then schedule repeating timer */
     email_imap_poll(self);
 
-    self->poll_timer_id = g_timeout_add(self->imap_poll_interval_ms,
-                                        email_poll_timer_cb,
-                                        self);
+    /*
+     * The context this source was handed, and the GSource rather than
+     * its id.
+     *
+     * g_timeout_add() attaches to the *global default* context
+     * however the thread-default is set, so under an embedded engine --
+     * where start() is given the context the application pushed -- this
+     * timer was attached to a loop nobody runs and the poll never
+     * happened at all -- and the start function said so itself, by
+     * discarding the context it was handed. g_source_remove() searches
+     * that same default context, so the stop path could not have
+     * removed it either.
+     */
+    self->poll_source = pod_timeout_source_attach(
+        context, self->imap_poll_interval_ms, email_poll_timer_cb, self);
+
     return TRUE;
 }
 
@@ -480,11 +492,7 @@ pod_email_module_stop(PodEventSource *source)
 
     self->listening = FALSE;
 
-    if (self->poll_timer_id > 0)
-    {
-        g_source_remove(self->poll_timer_id);
-        self->poll_timer_id = 0;
-    }
+    pod_source_clear(&self->poll_source);
 
     g_message("email: IMAP event source stopped");
 }

@@ -30,7 +30,7 @@ struct _PodRssModule
     guint        max_items_per_feed;
     GList       *feed_urls;    /* list of gchar* */
     GHashTable  *seen_guids;   /* gchar* -> gpointer (used as a set) */
-    guint        timer_id;
+    GSource       *timer_source;
     SoupSession *session;
     gboolean     running;
 };
@@ -658,11 +658,7 @@ pod_rss_module_dispose(GObject *object)
 {
     PodRssModule *self = POD_RSS_MODULE(object);
 
-    if (self->timer_id > 0)
-    {
-        g_source_remove(self->timer_id);
-        self->timer_id = 0;
-    }
+    pod_source_clear(&self->timer_source);
 
     g_clear_object(&self->session);
 
@@ -816,7 +812,7 @@ pod_rss_module_init(PodRssModule *self)
     self->feed_urls             = NULL;
     self->seen_guids            = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                          g_free, NULL);
-    self->timer_id              = 0;
+    self->timer_source              = NULL;
     self->session               = NULL;
     self->running               = FALSE;
 }
@@ -830,7 +826,6 @@ pod_rss_module_start(PodEventSource  *source,
 {
     PodRssModule *self = POD_RSS_MODULE(source);
 
-    (void)context;
     (void)error;
 
     if (self->running)
@@ -842,9 +837,21 @@ pod_rss_module_start(PodEventSource  *source,
     rss_poll_all(self);
 
     /* Schedule repeating poll */
-    self->timer_id = g_timeout_add_seconds(self->poll_interval_seconds,
-                                            rss_timer_cb,
-                                            self);
+    /*
+     * The context this source was handed, and the GSource rather than
+     * its id.
+     *
+     * g_timeout_add_seconds() attaches to the *global default* context
+     * however the thread-default is set, so under an embedded engine --
+     * where start() is given the context the application pushed -- this
+     * timer was attached to a loop nobody runs and the poll never
+     * happened at all -- and the start function said so itself, by
+     * discarding the context it was handed. g_source_remove() searches
+     * that same default context, so the stop path could not have
+     * removed it either.
+     */
+    self->timer_source = pod_timeout_source_attach_seconds(
+        context, self->poll_interval_seconds, rss_timer_cb, self);
 
     g_message("rss: event source started (interval=%us)", self->poll_interval_seconds);
     return TRUE;
@@ -857,11 +864,7 @@ pod_rss_module_stop(PodEventSource *source)
 
     self->running = FALSE;
 
-    if (self->timer_id > 0)
-    {
-        g_source_remove(self->timer_id);
-        self->timer_id = 0;
-    }
+    pod_source_clear(&self->timer_source);
 
     g_message("rss: event source stopped");
 }

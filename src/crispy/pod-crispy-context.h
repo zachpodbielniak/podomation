@@ -401,4 +401,27 @@ void pod_crispy_context_set_dispatch_context(PodCrispyContext *ctx,
 
 #endif /* POD_COMPILATION */
 
+/**
+ * pod_crispy_default_cc_flags:
+ * @include_path: (nullable): directory holding pod-crispy-context.h,
+ *   added as -I when non-%NULL
+ *
+ * Builds the compiler flags a user C script is compiled with: the
+ * podomation include path, `-Wl,--export-dynamic` so the script can
+ * resolve host symbols, everything pkg-config reports for the libraries
+ * podomation links, and `-lm`.
+ *
+ * The crispy and bacon modules had a byte-identical copy of this, each
+ * of which asked pkg-config through g_spawn_command_line_sync() with
+ * "2>/dev/null" on the end of the command. That function does not run a
+ * shell: the redirection arrived as a package name, pkg-config exited 1
+ * for a package it could not find, and the caller -- which only appends
+ * on exit 0 -- silently produced flags with no library in them at all.
+ * Nothing logged, and a user script then failed at the compiler with a
+ * missing glib.h.
+ *
+ * Returns: (transfer full): the flag string
+ */
+gchar *pod_crispy_default_cc_flags(const gchar *include_path);
+
 G_END_DECLS

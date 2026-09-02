@@ -34,7 +34,7 @@ struct _PodDnsMonitorModule
     gchar  *record_type;
     gchar  *last_result;
     guint   check_interval_seconds;
-    guint   source_id;
+    GSource *source;
 };
 
 static void pod_dns_monitor_module_event_source_init(PodEventSourceInterface *iface);
@@ -288,25 +288,29 @@ pod_dns_monitor_module_start(PodEventSource  *source,
                               GError         **error)
 {
     PodDnsMonitorModule *self = POD_DNS_MONITOR_MODULE(source);
-    GSource *gsource;
 
     (void)error;
 
-    if (self->source_id != 0)
+    if (self->source != NULL)
         return TRUE;
 
     /* Do an immediate check */
     pod_dns_monitor_module_check(self);
 
     /* Then schedule periodic checks */
-    gsource = g_timeout_source_new_seconds(self->check_interval_seconds > 0
+    /*
+     * The GSource is held, not its id. g_source_attach() returns an id
+     * scoped to the context it attached to, and g_source_remove()
+     * searches the default one -- so under an embedded engine the stop
+     * path found nothing, the timer kept firing into a stopped module,
+     * and whatever held the same small integer in the default context
+     * was destroyed instead.
+     */
+    self->source = pod_timeout_source_attach_seconds(
+        context, self->check_interval_seconds > 0
                                            ? self->check_interval_seconds
-                                           : DEFAULT_CHECK_INTERVAL_SECS);
-    g_source_set_callback(gsource, pod_dns_monitor_module_check, self, NULL);
-    self->source_id = g_source_attach(gsource,
-                                      context != NULL ? context
-                                                      : g_main_context_default());
-    g_source_unref(gsource);
+                                           : DEFAULT_CHECK_INTERVAL_SECS,
+        pod_dns_monitor_module_check, self);
 
     return TRUE;
 }
@@ -316,11 +320,7 @@ pod_dns_monitor_module_stop(PodEventSource *source)
 {
     PodDnsMonitorModule *self = POD_DNS_MONITOR_MODULE(source);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 }
 
 static PodEventKind
@@ -559,11 +559,7 @@ pod_dns_monitor_module_dispose(GObject *object)
 {
     PodDnsMonitorModule *self = POD_DNS_MONITOR_MODULE(object);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 
     G_OBJECT_CLASS(pod_dns_monitor_module_parent_class)->dispose(object);
 }
@@ -642,7 +638,7 @@ pod_dns_monitor_module_init(PodDnsMonitorModule *self)
     self->record_type            = g_strdup("A");
     self->last_result            = NULL;
     self->check_interval_seconds = DEFAULT_CHECK_INTERVAL_SECS;
-    self->source_id              = 0;
+    self->source              = NULL;
 }
 
 /* --- Public API --- */

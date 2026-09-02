@@ -554,7 +554,7 @@ pod_vm_proxmox_module_init(PodVmProxmoxModule *self)
     self->resource_threshold_cpu    = 90;
     self->resource_threshold_memory = 85;
     self->session                   = NULL;
-    self->poll_source_id            = 0;
+    self->poll_source               = NULL;
     self->last_vm_states            = g_hash_table_new_full(
                                           g_str_hash, g_str_equal,
                                           g_free, g_free);

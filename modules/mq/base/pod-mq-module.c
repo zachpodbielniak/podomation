@@ -10,6 +10,8 @@
 #include "pod-mq-module.h"
 #include "pod-enums.h"
 
+#include "core/pod-params.h"
+
 /**
  * SECTION:pod-mq-module
  * @title: PodMqModule
@@ -150,19 +152,32 @@ pod_mq_module_handler_handle_event(PodEventHandler  *handler,
     if (g_strcmp0(event_name, "publish") != 0)
         return FALSE;
 
-    if (priv->broker == NULL || !pod_message_broker_is_connected(priv->broker))
-        return FALSE;
-
-    /* Extract topic and payload from params */
-    if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        g_variant_lookup(params, "topic", "&s", &topic);
-        g_variant_lookup(params, "payload", "&s", &payload);
-    }
+    /*
+     * Arguments first, broker second. Reading them needs no connection,
+     * and doing it in this order is what lets the two marshallings be
+     * compared without one -- the a{sv}-only read this replaced could
+     * only be reached on a connected broker, so nothing hermetic could
+     * see that the DSL's tuple was being dropped.
+     */
+    topic   = pod_params_lookup_string(handler, event_name, params, "topic");
+    payload = pod_params_lookup_string(handler, event_name, params,
+                                       "payload");
 
     if (topic == NULL)
     {
         g_warning("PodMqModule: publish event missing 'topic' parameter");
+        return FALSE;
+    }
+
+    if (priv->broker == NULL || !pod_message_broker_is_connected(priv->broker))
+    {
+        /*
+         * This used to be a bare `return FALSE`. A publish that goes
+         * nowhere and says nothing is indistinguishable from one that
+         * worked, from anywhere but the broker.
+         */
+        g_warning("PodMqModule: publish to '%s' with no connected broker",
+                  topic);
         return FALSE;
     }
 

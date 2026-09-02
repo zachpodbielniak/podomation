@@ -40,51 +40,38 @@ static const gchar *handler_events[] = {
 /* Helper: extract string param from GVariant a{sv}                    */
 /* ------------------------------------------------------------------ */
 
+/*
+ * A handler's arguments arrive as a positional tuple from the DSL --
+ * both call forms build one -- and as an a{sv} from a C caller. These
+ * read only the a{sv}, with g_variant_lookup_value(), which asserts its
+ * argument is a dictionary: so every UniFi handler called from the DSL
+ * took a GLib CRITICAL and then refused for a MAC address that had been
+ * supplied. The refusal names the argument rather than the marshalling,
+ * which sends whoever reads it to the wrong layer entirely.
+ *
+ * pod_params_lookup_* reads both, and takes the position from this
+ * module's own get_handler_params() rather than from a number written
+ * out here, so a parameter cannot be added to one and not the other.
+ */
 static const gchar *
-get_string_param(GVariant    *params,
-                 const gchar *key)
+get_string_param(PodUnifiModule *self,
+                 const gchar    *event_name,
+                 GVariant       *params,
+                 const gchar    *key)
 {
-    GVariant    *v;
-    const gchar *str;
-
-    if (params == NULL)
-        return NULL;
-
-    v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_STRING);
-    if (v == NULL)
-        return NULL;
-
-    str = g_variant_get_string(v, NULL);
-    g_variant_unref(v);
-    return str;
+    return pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                    params, key);
 }
 
 static gint64
-get_int_param(GVariant    *params,
-              const gchar *key,
-              gint64       fallback)
+get_int_param(PodUnifiModule *self,
+              const gchar    *event_name,
+              GVariant       *params,
+              const gchar    *key,
+              gint64          fallback)
 {
-    GVariant *v;
-    gint64    val;
-
-    if (params == NULL)
-        return fallback;
-
-    v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_INT64);
-    if (v == NULL)
-    {
-        /* Also try int32 */
-        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_INT32);
-        if (v == NULL)
-            return fallback;
-        val = (gint64)g_variant_get_int32(v);
-        g_variant_unref(v);
-        return val;
-    }
-
-    val = g_variant_get_int64(v);
-    g_variant_unref(v);
-    return val;
+    return pod_params_lookup_int64(POD_EVENT_HANDLER(self), event_name,
+                                   params, key, fallback);
 }
 
 /* ------------------------------------------------------------------ */
@@ -161,6 +148,7 @@ stamgr_command(PodUnifiModule  *self,
 
 static gboolean
 handle_list_clients(PodUnifiModule  *self,
+                    const gchar     *event_name,
                     GVariant        *params,
                     GVariant       **result)
 {
@@ -193,6 +181,7 @@ handle_list_clients(PodUnifiModule  *self,
 
 static gboolean
 handle_list_devices(PodUnifiModule  *self,
+                    const gchar     *event_name,
                     GVariant        *params,
                     GVariant       **result)
 {
@@ -225,6 +214,7 @@ handle_list_devices(PodUnifiModule  *self,
 
 static gboolean
 handle_get_health(PodUnifiModule  *self,
+                  const gchar     *event_name,
                   GVariant        *params,
                   GVariant       **result)
 {
@@ -257,12 +247,13 @@ handle_get_health(PodUnifiModule  *self,
 
 static gboolean
 handle_block_client(PodUnifiModule  *self,
+                    const gchar     *event_name,
                     GVariant        *params,
                     GVariant       **result)
 {
     const gchar *mac;
 
-    mac = get_string_param(params, "mac");
+    mac = get_string_param(self, event_name, params, "mac");
     if (mac == NULL)
     {
         g_warning("UniFi: block_client requires 'mac' parameter");
@@ -278,12 +269,13 @@ handle_block_client(PodUnifiModule  *self,
 
 static gboolean
 handle_unblock_client(PodUnifiModule  *self,
+                      const gchar     *event_name,
                       GVariant        *params,
                       GVariant       **result)
 {
     const gchar *mac;
 
-    mac = get_string_param(params, "mac");
+    mac = get_string_param(self, event_name, params, "mac");
     if (mac == NULL)
     {
         g_warning("UniFi: unblock_client requires 'mac' parameter");
@@ -299,12 +291,13 @@ handle_unblock_client(PodUnifiModule  *self,
 
 static gboolean
 handle_kick_client(PodUnifiModule  *self,
+                   const gchar     *event_name,
                    GVariant        *params,
                    GVariant       **result)
 {
     const gchar *mac;
 
-    mac = get_string_param(params, "mac");
+    mac = get_string_param(self, event_name, params, "mac");
     if (mac == NULL)
     {
         g_warning("UniFi: kick_client requires 'mac' parameter");
@@ -320,6 +313,7 @@ handle_kick_client(PodUnifiModule  *self,
 
 static gboolean
 handle_restart_device(PodUnifiModule  *self,
+                      const gchar     *event_name,
                       GVariant        *params,
                       GVariant       **result)
 {
@@ -330,7 +324,7 @@ handle_restart_device(PodUnifiModule  *self,
     JsonObject  *body_obj;
     JsonNode    *resp;
 
-    mac = get_string_param(params, "mac");
+    mac = get_string_param(self, event_name, params, "mac");
     if (mac == NULL)
     {
         g_warning("UniFi: restart_device requires 'mac' parameter");
@@ -370,6 +364,7 @@ handle_restart_device(PodUnifiModule  *self,
 
 static gboolean
 handle_create_voucher(PodUnifiModule  *self,
+                      const gchar     *event_name,
                       GVariant        *params,
                       GVariant       **result)
 {
@@ -387,12 +382,12 @@ handle_create_voucher(PodUnifiModule  *self,
 
     url = pod_unifi_build_url(self, "cmd/hotspot");
 
-    expire = get_int_param(params, "expire_minutes", 1440);
-    count  = get_int_param(params, "count", 1);
-    quota  = get_int_param(params, "quota", 1);
-    up     = get_int_param(params, "up_kbps", 0);
-    down   = get_int_param(params, "down_kbps", 0);
-    bytes  = get_int_param(params, "bytes_quota", 0);
+    expire = get_int_param(self, event_name, params, "expire_minutes", 1440);
+    count  = get_int_param(self, event_name, params, "count", 1);
+    quota  = get_int_param(self, event_name, params, "quota", 1);
+    up     = get_int_param(self, event_name, params, "up_kbps", 0);
+    down   = get_int_param(self, event_name, params, "down_kbps", 0);
+    bytes  = get_int_param(self, event_name, params, "bytes_quota", 0);
 
     body_obj = json_object_new();
     json_object_set_string_member(body_obj, "cmd", "create-voucher");
@@ -434,6 +429,7 @@ handle_create_voucher(PodUnifiModule  *self,
 
 static gboolean
 handle_run_speedtest(PodUnifiModule  *self,
+                     const gchar     *event_name,
                      GVariant        *params,
                      GVariant       **result)
 {
@@ -477,6 +473,7 @@ handle_run_speedtest(PodUnifiModule  *self,
 
 static gboolean
 handle_get_events(PodUnifiModule  *self,
+                  const gchar     *event_name,
                   GVariant        *params,
                   GVariant       **result)
 {
@@ -486,7 +483,7 @@ handle_get_events(PodUnifiModule  *self,
     JsonNode *resp;
     gint64    limit;
 
-    limit = get_int_param(params, "limit", 50);
+    limit = get_int_param(self, event_name, params, "limit", 50);
     path = g_strdup_printf("stat/event?_limit=%ld", (long)limit);
 
     url = pod_unifi_build_url(self, path);
@@ -512,6 +509,7 @@ handle_get_events(PodUnifiModule  *self,
 
 static gboolean
 handle_list_cameras(PodUnifiModule  *self,
+                    const gchar     *event_name,
                     GVariant        *params,
                     GVariant       **result)
 {
@@ -544,6 +542,7 @@ handle_list_cameras(PodUnifiModule  *self,
 
 static gboolean
 handle_get_snapshot(PodUnifiModule  *self,
+                    const gchar     *event_name,
                     GVariant        *params,
                     GVariant       **result)
 {
@@ -555,15 +554,15 @@ handle_get_snapshot(PodUnifiModule  *self,
     gint64       height;
     JsonNode    *resp;
 
-    camera_id = get_string_param(params, "camera_id");
+    camera_id = get_string_param(self, event_name, params, "camera_id");
     if (camera_id == NULL)
     {
         g_warning("UniFi: get_snapshot requires 'camera_id' parameter");
         return FALSE;
     }
 
-    width  = get_int_param(params, "width", 0);
-    height = get_int_param(params, "height", 0);
+    width  = get_int_param(self, event_name, params, "width", 0);
+    height = get_int_param(self, event_name, params, "height", 0);
 
     if (width > 0 && height > 0)
         path = g_strdup_printf("cameras/%s/snapshot?w=%ld&h=%ld",
@@ -594,6 +593,7 @@ handle_get_snapshot(PodUnifiModule  *self,
 
 static gboolean
 handle_list_protect_events(PodUnifiModule  *self,
+                           const gchar     *event_name,
                            GVariant        *params,
                            GVariant       **result)
 {
@@ -605,9 +605,9 @@ handle_list_protect_events(PodUnifiModule  *self,
     const gchar *smart;
     JsonNode    *resp;
 
-    limit = get_int_param(params, "limit", 25);
-    types = get_string_param(params, "types");
-    smart = get_string_param(params, "smart_detect_types");
+    limit = get_int_param(self, event_name, params, "limit", 25);
+    types = get_string_param(self, event_name, params, "types");
+    smart = get_string_param(self, event_name, params, "smart_detect_types");
 
     path = g_string_new(NULL);
     g_string_printf(path, "events?limit=%ld", (long)limit);
@@ -642,6 +642,7 @@ handle_list_protect_events(PodUnifiModule  *self,
 
 static gboolean
 handle_set_recording_mode(PodUnifiModule  *self,
+                          const gchar     *event_name,
                           GVariant        *params,
                           GVariant       **result)
 {
@@ -656,8 +657,8 @@ handle_set_recording_mode(PodUnifiModule  *self,
     JsonArray   *channels_arr;
     JsonNode    *resp;
 
-    camera_id = get_string_param(params, "camera_id");
-    mode      = get_string_param(params, "mode");
+    camera_id = get_string_param(self, event_name, params, "camera_id");
+    mode      = get_string_param(self, event_name, params, "mode");
 
     if (camera_id == NULL || mode == NULL)
     {
@@ -736,35 +737,35 @@ pod_unifi_module_handle_event(PodEventHandler  *handler,
 
     /* Network handlers */
     if (g_strcmp0(event_name, "list_clients") == 0)
-        return handle_list_clients(self, params, result);
+        return handle_list_clients(self, event_name, params, result);
     if (g_strcmp0(event_name, "list_devices") == 0)
-        return handle_list_devices(self, params, result);
+        return handle_list_devices(self, event_name, params, result);
     if (g_strcmp0(event_name, "get_health") == 0)
-        return handle_get_health(self, params, result);
+        return handle_get_health(self, event_name, params, result);
     if (g_strcmp0(event_name, "block_client") == 0)
-        return handle_block_client(self, params, result);
+        return handle_block_client(self, event_name, params, result);
     if (g_strcmp0(event_name, "unblock_client") == 0)
-        return handle_unblock_client(self, params, result);
+        return handle_unblock_client(self, event_name, params, result);
     if (g_strcmp0(event_name, "kick_client") == 0)
-        return handle_kick_client(self, params, result);
+        return handle_kick_client(self, event_name, params, result);
     if (g_strcmp0(event_name, "restart_device") == 0)
-        return handle_restart_device(self, params, result);
+        return handle_restart_device(self, event_name, params, result);
     if (g_strcmp0(event_name, "create_voucher") == 0)
-        return handle_create_voucher(self, params, result);
+        return handle_create_voucher(self, event_name, params, result);
     if (g_strcmp0(event_name, "run_speedtest") == 0)
-        return handle_run_speedtest(self, params, result);
+        return handle_run_speedtest(self, event_name, params, result);
     if (g_strcmp0(event_name, "get_events") == 0)
-        return handle_get_events(self, params, result);
+        return handle_get_events(self, event_name, params, result);
 
     /* Protect handlers */
     if (g_strcmp0(event_name, "list_cameras") == 0)
-        return handle_list_cameras(self, params, result);
+        return handle_list_cameras(self, event_name, params, result);
     if (g_strcmp0(event_name, "get_snapshot") == 0)
-        return handle_get_snapshot(self, params, result);
+        return handle_get_snapshot(self, event_name, params, result);
     if (g_strcmp0(event_name, "list_protect_events") == 0)
-        return handle_list_protect_events(self, params, result);
+        return handle_list_protect_events(self, event_name, params, result);
     if (g_strcmp0(event_name, "set_recording_mode") == 0)
-        return handle_set_recording_mode(self, params, result);
+        return handle_set_recording_mode(self, event_name, params, result);
 
     return FALSE;
 }

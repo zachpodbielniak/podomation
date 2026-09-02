@@ -26,7 +26,7 @@ struct _PodTimerModule
     PodModule parent_instance;
 
     guint interval_ms;
-    guint source_id;
+    GSource *source;
 };
 
 static void pod_timer_module_event_source_init(PodEventSourceInterface *iface);
@@ -65,19 +65,21 @@ pod_timer_module_start(PodEventSource  *source,
                        GError         **error)
 {
     PodTimerModule *self = POD_TIMER_MODULE(source);
-    GSource *gsource;
 
     (void)error;
 
-    if (self->source_id != 0)
+    if (self->source != NULL)
         return TRUE;
 
-    gsource = g_timeout_source_new(self->interval_ms);
-    g_source_set_callback(gsource, pod_timer_module_tick, self, NULL);
-    self->source_id = g_source_attach(gsource,
-                                      context != NULL ? context
-                                                      : g_main_context_default());
-    g_source_unref(gsource);
+    /*
+     * The GSource is held, not its id. g_source_attach() returns an id
+     * scoped to @context, and g_source_remove() searches the default
+     * one -- so under an embedded engine the stop below found nothing,
+     * the timer kept firing, and whatever held the same small integer
+     * in the default context was destroyed instead.
+     */
+    self->source = pod_timeout_source_attach(context, self->interval_ms,
+                                             pod_timer_module_tick, self);
 
     return TRUE;
 }
@@ -87,11 +89,7 @@ pod_timer_module_stop(PodEventSource *source)
 {
     PodTimerModule *self = POD_TIMER_MODULE(source);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 }
 
 static PodEventKind
@@ -301,11 +299,7 @@ pod_timer_module_dispose(GObject *object)
 {
     PodTimerModule *self = POD_TIMER_MODULE(object);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 
     G_OBJECT_CLASS(pod_timer_module_parent_class)->dispose(object);
 }
@@ -354,7 +348,7 @@ static void
 pod_timer_module_init(PodTimerModule *self)
 {
     self->interval_ms = 1000;
-    self->source_id   = 0;
+    self->source      = NULL;
 }
 
 /* --- Public API --- */

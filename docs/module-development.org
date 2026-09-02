@@ -102,7 +102,7 @@ struct _PodWeatherModule
 
     gchar *city;
     guint  interval_seconds;
-    guint  source_id;       /* GSource ID for the timer */
+    GSource *source;        /* the poll timer, held, not its id */
 };
 
 /* Forward declarations for interface init functions */
@@ -161,19 +161,15 @@ weather_start(PodEventSource  *source,
               GError         **error)
 {
     PodWeatherModule *self = POD_WEATHER_MODULE(source);
-    GSource *gsource;
 
     (void)error;
 
-    if (self->source_id != 0)
+    if (self->source != NULL)
         return TRUE;    /* already running */
 
-    gsource = g_timeout_source_new_seconds(self->interval_seconds);
-    g_source_set_callback(gsource, weather_poll_callback, self, NULL);
-    self->source_id = g_source_attach(
-        gsource,
-        context != NULL ? context : g_main_context_default());
-    g_source_unref(gsource);
+    /* The context you were handed, and the GSource -- not its id. */
+    self->source = pod_timeout_source_attach_seconds(
+        context, self->interval_seconds, weather_poll_callback, self);
 
     return TRUE;
 }
@@ -183,11 +179,7 @@ weather_stop(PodEventSource *source)
 {
     PodWeatherModule *self = POD_WEATHER_MODULE(source);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 }
 
 static PodEventKind
@@ -261,11 +253,7 @@ pod_weather_module_dispose(GObject *object)
 {
     PodWeatherModule *self = POD_WEATHER_MODULE(object);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 
     G_OBJECT_CLASS(pod_weather_module_parent_class)->dispose(object);
 }
@@ -305,7 +293,7 @@ pod_weather_module_init(PodWeatherModule *self)
 {
     self->city              = NULL;
     self->interval_seconds  = 300;
-    self->source_id         = 0;
+    self->source            = NULL;
 }
 
 /* ------------------------------------------------------------- */
@@ -423,18 +411,29 @@ struct _PodEventSourceInterface
 embedded engine is not the default one --- so =g_timeout_add_seconds()=,
 =g_idle_add()= and =g_unix_signal_add()= are all wrong here, whatever they look
 like: every one of them attaches to the *default* context and your source will
-never be dispatched. Build the source and attach it yourself:
+never be dispatched.
+
+=core/pod-source.h= is the short spelling, and it is what every shipped module
+uses:
 
 #+begin_src C
-source = g_timeout_source_new_seconds(interval);
-g_source_set_callback(source, on_tick, self, NULL);
-g_source_attach(source, context);      /* not NULL, not the default */
+self->source = pod_timeout_source_attach_seconds(
+    context, interval, on_tick, self);      /* start() */
+
+pod_source_clear(&self->source);            /* stop() and dispose() */
 #+end_src
 
-Keep the =GSource *=, not the =guint= id: =g_source_remove()= searches only the
-default context, so on any other one it finds nothing, warns, and may match an
-unrelated source that happens to hold that id. =stop()= calls
-=g_source_destroy()= on what it kept.
+There is also =pod_timeout_source_attach()= (milliseconds),
+=pod_idle_source_attach()= and =pod_source_attach()= for a source you built
+yourself --- a =g_unix_signal_source_new()=, say, which is the only way to get
+a signal handler onto a context that is not the default one.
+
+Keep the =GSource *=, not the =guint= id --- which is what those helpers give
+you. =g_source_remove()= searches only the default context, so on any other one
+it finds nothing, warns, and may match an unrelated source that happens to hold
+that id. =pod_source_clear()= destroys the source against whatever context it
+is actually on, and is safe to call twice, which is what lets =stop()= and
+=dispose()= both call it.
 
 *Emitting events:*
 
@@ -645,15 +644,21 @@ For =->config_from_file()=, the engine loads the YAML via =pod_config_load_from_
 :END:
 Modules are loaded from directories listed in the =module_paths= YAML config. The module manager scans each directory for files matching =*.so=.
 
-Default search paths:
+Default search paths, used when nothing else says otherwise:
 
 - =/usr/lib64/podomation/modules=
 - =/usr/lib/podomation/modules=
 
-Additional paths can be added via:
+Both of the ways to name paths *replace* that list rather than extending it:
 
 - YAML =module_paths= array
-- =--module-path= CLI flag (can be repeated)
+- =--module-path= CLI flag (repeat it for several paths)
+
+That is deliberate, and it is what makes a tree-built module usable. Paths are
+scanned in order and =pod_module_manager_register()= refuses the second module
+of a given name, so *first found wins* --- if the system paths came first, an
+installed =libpod-module-foo.so= would shadow the one you just built, and the
+only sign of it is a debug line saying the name is already registered.
 
 *** Discovery Process
 :PROPERTIES:
@@ -666,7 +671,9 @@ Additional paths can be added via:
 5. It calls =pod_module_manager_register()= which:
    - Inspects the instance for =PodEventSource=, =PodEventHandler=, =PodLifecycleHook= interfaces
    - Adds the module to the appropriate internal lists
-   - Checks for name conflicts
+   - Refuses a name that is already registered --- so the *first* path
+     holding a given module name is the one that is used, and any later
+     copy is skipped
 
 *** Naming Convention
 :PROPERTIES:

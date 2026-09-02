@@ -1681,6 +1681,86 @@ test_the_examples_parse_and_bind_events_that_exist(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Both marshallings reach the accessor                                */
+/*                                                                     */
+/* The DSL sends a positional tuple for both call forms; a C caller     */
+/* sends an a{sv}. This module read only the a{sv}, so a DSL binding    */
+/* was refused for a domain that had been supplied.                     */
+/*                                                                     */
+/* The accessors are the subject rather than handle_event(), because    */
+/* every handler here needs a libvirt connection and `make test` runs   */
+/* without one.                                                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_vm_accessor_reads_both_shapes(void)
+{
+    PodVmVirtmanagerModule *m;
+    GVariant               *tuple;
+    GVariant               *dict;
+    GVariantBuilder         b;
+
+    m = g_object_new(POD_TYPE_VM_VIRTMANAGER_MODULE, NULL);
+
+    tuple = g_variant_ref_sink(g_variant_new("(s)", "builder-vm"));
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "domain",
+                          g_variant_new_string("builder-vm"));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    g_assert_cmpstr(get_string_param(m, "start", tuple, "domain"),
+                    ==, "builder-vm");
+    g_assert_cmpstr(get_string_param(m, "start", dict, "domain"),
+                    ==, "builder-vm");
+
+    g_variant_unref(tuple);
+    g_variant_unref(dict);
+    g_object_unref(m);
+}
+
+/*
+ * create_snapshot declares domain, name, description and a boolean.
+ * From the DSL the boolean is the string "true", and an omitted one is
+ * "" -- which must leave the default alone rather than reading FALSE.
+ */
+static void
+test_vm_bool_accessor_reads_both_shapes(void)
+{
+    PodVmVirtmanagerModule *m;
+    GVariant               *tuple;
+    GVariant               *dict;
+    GVariantBuilder         b;
+
+    m = g_object_new(POD_TYPE_VM_VIRTMANAGER_MODULE, NULL);
+
+    tuple = g_variant_ref_sink(
+        g_variant_new("(ssss)", "builder-vm", "snap1", "", "true"));
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "domain",
+                          g_variant_new_string("builder-vm"));
+    g_variant_builder_add(&b, "{sv}", "name",
+                          g_variant_new_string("snap1"));
+    g_variant_builder_add(&b, "{sv}", "include_memory",
+                          g_variant_new_boolean(TRUE));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    g_assert_true(get_bool_param(m, "create_snapshot", tuple,
+                                 "include_memory", FALSE));
+    g_assert_true(get_bool_param(m, "create_snapshot", dict,
+                                 "include_memory", FALSE));
+
+    /* The padding must not read as "no description". */
+    g_assert_null(get_string_param(m, "create_snapshot", tuple,
+                                   "description"));
+
+    g_variant_unref(tuple);
+    g_variant_unref(dict);
+    g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1838,6 +1918,10 @@ main(int   argc,
                     test_the_help_names_undefine);
     g_test_add_func("/vm_virtmanager/help/every-handler-states-its-returns",
                     test_every_handler_states_its_returns);
+    g_test_add_func("/vm_virtmanager/params/accessor-reads-both-shapes",
+                    test_vm_accessor_reads_both_shapes);
+    g_test_add_func("/vm_virtmanager/params/bool-accessor-reads-both-shapes",
+                    test_vm_bool_accessor_reads_both_shapes);
     g_test_add_func("/vm_virtmanager/help/examples-parse-and-bind-real-events",
                     test_the_examples_parse_and_bind_events_that_exist);
 

@@ -262,91 +262,48 @@ static const PodHandlerReturnInfo define_xml_return[] = {
 
 /* --- Helper: extract string param from variant --- */
 
+/*
+ * A handler's arguments arrive as a positional tuple from the DSL --
+ * both call forms build one -- and as an a{sv} from a C caller. These
+ * read only the a{sv}, so every virt-manager handler written in DSL was
+ * refused for a domain that had been supplied, and the refusal names
+ * the argument rather than the marshalling.
+ *
+ * pod_params_lookup_* reads both and takes the position from this
+ * module's own get_handler_params(), so a parameter cannot be added to
+ * one marshalling and not the other.
+ */
 static const gchar *
-get_string_param(GVariant    *params,
-                 const gchar *key)
+get_string_param(PodVmVirtmanagerModule *self,
+                 const gchar            *event_name,
+                 GVariant               *params,
+                 const gchar            *key)
 {
-    GVariant    *v;
-    const gchar *val;
-
-    val = NULL;
-
-    if (params == NULL)
-        return NULL;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_STRING);
-        if (v != NULL)
-        {
-            val = g_variant_get_string(v, NULL);
-            g_variant_unref(v);
-        }
-    }
-
-    return val;
+    return pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                    params, key);
 }
 
 static gboolean
-get_bool_param(GVariant    *params,
-               const gchar *key,
-               gboolean     default_val)
+get_bool_param(PodVmVirtmanagerModule *self,
+               const gchar            *event_name,
+               GVariant               *params,
+               const gchar            *key,
+               gboolean                default_val)
 {
-    GVariant *v;
-    gboolean  val;
-
-    val = default_val;
-
-    if (params == NULL)
-        return val;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_BOOLEAN);
-        if (v != NULL)
-        {
-            val = g_variant_get_boolean(v);
-            g_variant_unref(v);
-        }
-    }
-
-    return val;
+    return pod_params_lookup_boolean(POD_EVENT_HANDLER(self), event_name,
+                                     params, key, default_val);
 }
 
 static guint32
-get_uint32_param(GVariant    *params,
-                 const gchar *key,
-                 guint32      default_val)
+get_uint32_param(PodVmVirtmanagerModule *self,
+                 const gchar            *event_name,
+                 GVariant               *params,
+                 const gchar            *key,
+                 guint32                 default_val)
 {
-    GVariant *v;
-    guint32   val;
-
-    val = default_val;
-
-    if (params == NULL)
-        return val;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_UINT32);
-        if (v != NULL)
-        {
-            val = g_variant_get_uint32(v);
-            g_variant_unref(v);
-        }
-        else
-        {
-            /* Try string representation and convert */
-            v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_STRING);
-            if (v != NULL)
-            {
-                val = (guint32)strtoul(g_variant_get_string(v, NULL), NULL, 10);
-                g_variant_unref(v);
-            }
-        }
-    }
-
-    return val;
+    return (guint32)pod_params_lookup_int64(POD_EVENT_HANDLER(self),
+                                            event_name, params, key,
+                                            (gint64)default_val);
 }
 
 /* --- Helper: look up domain by name or UUID --- */
@@ -435,13 +392,14 @@ domain_state_str(int state)
 
 static gboolean
 handle_start(PodVmVirtmanagerModule *self,
+             const gchar            *event_name,
              GVariant               *params,
              GVariant              **result)
 {
     const gchar  *domain_id;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -469,6 +427,7 @@ handle_start(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_shutdown(PodVmVirtmanagerModule *self,
+                const gchar            *event_name,
                 GVariant               *params,
                 GVariant              **result)
 {
@@ -478,7 +437,7 @@ handle_shutdown(PodVmVirtmanagerModule *self,
     guint         flags;
     gint          ret;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -492,7 +451,7 @@ handle_shutdown(PodVmVirtmanagerModule *self,
         return FALSE;
     }
 
-    mode = get_string_param(params, "mode");
+    mode = get_string_param(self, event_name, params, "mode");
     flags = 0;
     if (mode != NULL)
     {
@@ -517,13 +476,14 @@ handle_shutdown(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_destroy(PodVmVirtmanagerModule *self,
+               const gchar            *event_name,
                GVariant               *params,
                GVariant              **result)
 {
     const gchar  *domain_id;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -551,13 +511,14 @@ handle_destroy(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_reboot(PodVmVirtmanagerModule *self,
+              const gchar            *event_name,
               GVariant               *params,
               GVariant              **result)
 {
     const gchar  *domain_id;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -585,13 +546,14 @@ handle_reboot(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_reset(PodVmVirtmanagerModule *self,
+             const gchar            *event_name,
              GVariant               *params,
              GVariant              **result)
 {
     const gchar  *domain_id;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -619,13 +581,14 @@ handle_reset(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_suspend(PodVmVirtmanagerModule *self,
+               const gchar            *event_name,
                GVariant               *params,
                GVariant              **result)
 {
     const gchar  *domain_id;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -653,13 +616,14 @@ handle_suspend(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_resume(PodVmVirtmanagerModule *self,
+              const gchar            *event_name,
               GVariant               *params,
               GVariant              **result)
 {
     const gchar  *domain_id;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -687,6 +651,7 @@ handle_resume(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_save(PodVmVirtmanagerModule *self,
+            const gchar            *event_name,
             GVariant               *params,
             GVariant              **result)
 {
@@ -694,8 +659,8 @@ handle_save(PodVmVirtmanagerModule *self,
     const gchar  *path;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
-    path      = get_string_param(params, "path");
+    domain_id = get_string_param(self, event_name, params, "domain");
+    path      = get_string_param(self, event_name, params, "path");
     if (domain_id == NULL || path == NULL)
     {
         build_error_result(result,
@@ -724,12 +689,13 @@ handle_save(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_restore(PodVmVirtmanagerModule *self,
+               const gchar            *event_name,
                GVariant               *params,
                GVariant              **result)
 {
     const gchar *path;
 
-    path = get_string_param(params, "path");
+    path = get_string_param(self, event_name, params, "path");
     if (path == NULL)
     {
         build_error_result(result, "missing required parameter: path");
@@ -748,6 +714,7 @@ handle_restore(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_create_snapshot(PodVmVirtmanagerModule *self,
+                       const gchar            *event_name,
                        GVariant               *params,
                        GVariant              **result)
 {
@@ -760,8 +727,8 @@ handle_create_snapshot(PodVmVirtmanagerModule *self,
     gchar                  *xml;
     guint                   flags;
 
-    domain_id = get_string_param(params, "domain");
-    name      = get_string_param(params, "name");
+    domain_id = get_string_param(self, event_name, params, "domain");
+    name      = get_string_param(self, event_name, params, "name");
     if (domain_id == NULL || name == NULL)
     {
         build_error_result(result,
@@ -776,8 +743,9 @@ handle_create_snapshot(PodVmVirtmanagerModule *self,
         return FALSE;
     }
 
-    description    = get_string_param(params, "description");
-    include_memory = get_bool_param(params, "include_memory", FALSE);
+    description    = get_string_param(self, event_name, params, "description");
+    include_memory = get_bool_param(self, event_name, params,
+                                    "include_memory", FALSE);
 
     if (description != NULL)
     {
@@ -815,6 +783,7 @@ handle_create_snapshot(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_delete_snapshot(PodVmVirtmanagerModule *self,
+                       const gchar            *event_name,
                        GVariant               *params,
                        GVariant              **result)
 {
@@ -825,8 +794,8 @@ handle_delete_snapshot(PodVmVirtmanagerModule *self,
     virDomainSnapshotPtr    snap;
     guint                   flags;
 
-    domain_id = get_string_param(params, "domain");
-    name      = get_string_param(params, "name");
+    domain_id = get_string_param(self, event_name, params, "domain");
+    name      = get_string_param(self, event_name, params, "name");
     if (domain_id == NULL || name == NULL)
     {
         build_error_result(result,
@@ -849,7 +818,8 @@ handle_delete_snapshot(PodVmVirtmanagerModule *self,
         return FALSE;
     }
 
-    delete_children = get_bool_param(params, "delete_children", FALSE);
+    delete_children = get_bool_param(self, event_name, params,
+                                     "delete_children", FALSE);
     flags = 0;
     if (delete_children)
         flags |= VIR_DOMAIN_SNAPSHOT_DELETE_CHILDREN;
@@ -870,6 +840,7 @@ handle_delete_snapshot(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_revert_snapshot(PodVmVirtmanagerModule *self,
+                       const gchar            *event_name,
                        GVariant               *params,
                        GVariant              **result)
 {
@@ -880,8 +851,8 @@ handle_revert_snapshot(PodVmVirtmanagerModule *self,
     virDomainSnapshotPtr    snap;
     guint                   flags;
 
-    domain_id = get_string_param(params, "domain");
-    name      = get_string_param(params, "name");
+    domain_id = get_string_param(self, event_name, params, "domain");
+    name      = get_string_param(self, event_name, params, "name");
     if (domain_id == NULL || name == NULL)
     {
         build_error_result(result,
@@ -904,7 +875,7 @@ handle_revert_snapshot(PodVmVirtmanagerModule *self,
         return FALSE;
     }
 
-    force = get_bool_param(params, "force", FALSE);
+    force = get_bool_param(self, event_name, params, "force", FALSE);
     flags = 0;
     if (force)
         flags |= VIR_DOMAIN_SNAPSHOT_REVERT_FORCE;
@@ -925,6 +896,7 @@ handle_revert_snapshot(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_list_snapshots(PodVmVirtmanagerModule *self,
+                      const gchar            *event_name,
                       GVariant               *params,
                       GVariant              **result)
 {
@@ -936,7 +908,7 @@ handle_list_snapshots(PodVmVirtmanagerModule *self,
     GVariantBuilder         rb;
     GString                *json;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -997,6 +969,7 @@ handle_list_snapshots(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_migrate(PodVmVirtmanagerModule *self,
+               const gchar            *event_name,
                GVariant               *params,
                GVariant              **result)
 {
@@ -1006,8 +979,8 @@ handle_migrate(PodVmVirtmanagerModule *self,
     virDomainPtr  dom;
     gulong        flags;
 
-    domain_id = get_string_param(params, "domain");
-    dest_uri  = get_string_param(params, "dest_uri");
+    domain_id = get_string_param(self, event_name, params, "domain");
+    dest_uri  = get_string_param(self, event_name, params, "dest_uri");
     if (domain_id == NULL || dest_uri == NULL)
     {
         build_error_result(result,
@@ -1022,7 +995,7 @@ handle_migrate(PodVmVirtmanagerModule *self,
         return FALSE;
     }
 
-    bandwidth = get_uint32_param(params, "bandwidth_mbps", 0);
+    bandwidth = get_uint32_param(self, event_name, params, "bandwidth_mbps", 0);
 
     flags = VIR_MIGRATE_LIVE | VIR_MIGRATE_PEER2PEER;
 
@@ -1041,6 +1014,7 @@ handle_migrate(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_get_info(PodVmVirtmanagerModule *self,
+                const gchar            *event_name,
                 GVariant               *params,
                 GVariant              **result)
 {
@@ -1054,7 +1028,7 @@ handle_get_info(PodVmVirtmanagerModule *self,
     gchar        *mem_str;
     gchar        *cpu_time_str;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -1114,6 +1088,7 @@ handle_get_info(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_get_xml(PodVmVirtmanagerModule *self,
+               const gchar            *event_name,
                GVariant               *params,
                GVariant              **result)
 {
@@ -1124,7 +1099,7 @@ handle_get_xml(PodVmVirtmanagerModule *self,
     guint         flags;
     GVariantBuilder rb;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -1138,7 +1113,7 @@ handle_get_xml(PodVmVirtmanagerModule *self,
         return FALSE;
     }
 
-    inactive = get_bool_param(params, "inactive", FALSE);
+    inactive = get_bool_param(self, event_name, params, "inactive", FALSE);
     flags = inactive ? VIR_DOMAIN_XML_INACTIVE : 0;
 
     xml = virDomainGetXMLDesc(dom, flags);
@@ -1164,6 +1139,7 @@ handle_get_xml(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_set_vcpus(PodVmVirtmanagerModule *self,
+                 const gchar            *event_name,
                  GVariant               *params,
                  GVariant              **result)
 {
@@ -1174,14 +1150,14 @@ handle_set_vcpus(PodVmVirtmanagerModule *self,
     virDomainPtr  dom;
     guint         flags;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
         return FALSE;
     }
 
-    count = get_uint32_param(params, "count", 0);
+    count = get_uint32_param(self, event_name, params, "count", 0);
     if (count == 0)
     {
         build_error_result(result, "missing or invalid required parameter: count");
@@ -1195,8 +1171,8 @@ handle_set_vcpus(PodVmVirtmanagerModule *self,
         return FALSE;
     }
 
-    live   = get_bool_param(params, "live", TRUE);
-    config = get_bool_param(params, "config", FALSE);
+    live   = get_bool_param(self, event_name, params, "live", TRUE);
+    config = get_bool_param(self, event_name, params, "config", FALSE);
 
     flags = 0;
     if (live)
@@ -1220,6 +1196,7 @@ handle_set_vcpus(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_set_memory(PodVmVirtmanagerModule *self,
+                  const gchar            *event_name,
                   GVariant               *params,
                   GVariant              **result)
 {
@@ -1230,14 +1207,14 @@ handle_set_memory(PodVmVirtmanagerModule *self,
     virDomainPtr  dom;
     guint         flags;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
         return FALSE;
     }
 
-    memory_kb = get_uint32_param(params, "memory_kb", 0);
+    memory_kb = get_uint32_param(self, event_name, params, "memory_kb", 0);
     if (memory_kb == 0)
     {
         build_error_result(result, "missing or invalid required parameter: memory_kb");
@@ -1251,8 +1228,8 @@ handle_set_memory(PodVmVirtmanagerModule *self,
         return FALSE;
     }
 
-    live   = get_bool_param(params, "live", TRUE);
-    config = get_bool_param(params, "config", FALSE);
+    live   = get_bool_param(self, event_name, params, "live", TRUE);
+    config = get_bool_param(self, event_name, params, "config", FALSE);
 
     flags = 0;
     if (live)
@@ -1276,6 +1253,7 @@ handle_set_memory(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_attach_device(PodVmVirtmanagerModule *self,
+                     const gchar            *event_name,
                      GVariant               *params,
                      GVariant              **result)
 {
@@ -1283,8 +1261,8 @@ handle_attach_device(PodVmVirtmanagerModule *self,
     const gchar  *xml;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
-    xml       = get_string_param(params, "xml");
+    domain_id = get_string_param(self, event_name, params, "domain");
+    xml       = get_string_param(self, event_name, params, "xml");
     if (domain_id == NULL || xml == NULL)
     {
         build_error_result(result,
@@ -1358,11 +1336,15 @@ build_filesystem_xml(const gchar *source,
  * would fail; config-only is the only thing that can work there.
  */
 static unsigned int
-device_change_flags(virDomainPtr dom,
-                    GVariant    *params)
+device_change_flags(PodVmVirtmanagerModule *self,
+                    const gchar            *event_name,
+                    virDomainPtr            dom,
+                    GVariant               *params)
 {
-    gboolean want_live   = get_bool_param(params, "live", TRUE);
-    gboolean want_config = get_bool_param(params, "config", TRUE);
+    gboolean want_live   = get_bool_param(self, event_name, params,
+                                          "live", TRUE);
+    gboolean want_config = get_bool_param(self, event_name, params,
+                                          "config", TRUE);
     unsigned int flags = 0;
 
     if (virDomainIsActive(dom) != 1)
@@ -1382,6 +1364,7 @@ device_change_flags(virDomainPtr dom,
 
 static gboolean
 handle_attach_filesystem(PodVmVirtmanagerModule *self,
+                         const gchar            *event_name,
                          GVariant               *params,
                          GVariant              **result)
 {
@@ -1392,10 +1375,10 @@ handle_attach_filesystem(PodVmVirtmanagerModule *self,
     g_autofree gchar *xml = NULL;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
-    source    = get_string_param(params, "source");
-    target    = get_string_param(params, "target");
-    driver    = get_string_param(params, "driver");
+    domain_id = get_string_param(self, event_name, params, "domain");
+    source    = get_string_param(self, event_name, params, "source");
+    target    = get_string_param(self, event_name, params, "target");
+    driver    = get_string_param(self, event_name, params, "driver");
 
     if (domain_id == NULL || source == NULL || target == NULL)
     {
@@ -1412,10 +1395,11 @@ handle_attach_filesystem(PodVmVirtmanagerModule *self,
     }
 
     xml = build_filesystem_xml(source, target, driver,
-                               get_bool_param(params, "read_only", FALSE));
+                               get_bool_param(self, event_name, params,
+                                              "read_only", FALSE));
 
     if (virDomainAttachDeviceFlags(dom, xml,
-                                   device_change_flags(dom, params)) < 0)
+                                   device_change_flags(self, event_name, dom, params)) < 0)
     {
         build_error_result(result, last_vir_error());
         virDomainFree(dom);
@@ -1429,6 +1413,7 @@ handle_attach_filesystem(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_detach_filesystem(PodVmVirtmanagerModule *self,
+                         const gchar            *event_name,
                          GVariant               *params,
                          GVariant              **result)
 {
@@ -1438,9 +1423,9 @@ handle_detach_filesystem(PodVmVirtmanagerModule *self,
     g_autofree gchar *xml = NULL;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
-    target    = get_string_param(params, "target");
-    driver    = get_string_param(params, "driver");
+    domain_id = get_string_param(self, event_name, params, "domain");
+    target    = get_string_param(self, event_name, params, "target");
+    driver    = get_string_param(self, event_name, params, "driver");
 
     if (domain_id == NULL || target == NULL)
     {
@@ -1464,7 +1449,7 @@ handle_detach_filesystem(PodVmVirtmanagerModule *self,
     xml = build_filesystem_xml("/", target, driver, FALSE);
 
     if (virDomainDetachDeviceFlags(dom, xml,
-                                   device_change_flags(dom, params)) < 0)
+                                   device_change_flags(self, event_name, dom, params)) < 0)
     {
         build_error_result(result, last_vir_error());
         virDomainFree(dom);
@@ -1478,6 +1463,7 @@ handle_detach_filesystem(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_detach_device(PodVmVirtmanagerModule *self,
+                     const gchar            *event_name,
                      GVariant               *params,
                      GVariant              **result)
 {
@@ -1485,8 +1471,8 @@ handle_detach_device(PodVmVirtmanagerModule *self,
     const gchar  *xml;
     virDomainPtr  dom;
 
-    domain_id = get_string_param(params, "domain");
-    xml       = get_string_param(params, "xml");
+    domain_id = get_string_param(self, event_name, params, "domain");
+    xml       = get_string_param(self, event_name, params, "xml");
     if (domain_id == NULL || xml == NULL)
     {
         build_error_result(result,
@@ -1516,6 +1502,7 @@ handle_detach_device(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_list_domains(PodVmVirtmanagerModule *self,
+                    const gchar            *event_name,
                     GVariant               *params,
                     GVariant              **result)
 {
@@ -1527,7 +1514,7 @@ handle_list_domains(PodVmVirtmanagerModule *self,
     GVariantBuilder rb;
     GString        *json;
 
-    state_filter = get_string_param(params, "state");
+    state_filter = get_string_param(self, event_name, params, "state");
 
     flags = 0;
     if (state_filter == NULL || g_strcmp0(state_filter, "all") == 0)
@@ -1620,6 +1607,7 @@ handle_list_domains(PodVmVirtmanagerModule *self,
 
 static gboolean
 handle_define_xml(PodVmVirtmanagerModule *self,
+                  const gchar            *event_name,
                   GVariant               *params,
                   GVariant              **result)
 {
@@ -1627,7 +1615,7 @@ handle_define_xml(PodVmVirtmanagerModule *self,
     virDomainPtr  dom;
     GVariantBuilder rb;
 
-    xml = get_string_param(params, "xml");
+    xml = get_string_param(self, event_name, params, "xml");
     if (xml == NULL)
     {
         build_error_result(result, "missing required parameter: xml");
@@ -1677,6 +1665,7 @@ handle_define_xml(PodVmVirtmanagerModule *self,
  */
 static gboolean
 handle_undefine(PodVmVirtmanagerModule *self,
+                const gchar            *event_name,
                 GVariant               *params,
                 GVariant              **result)
 {
@@ -1686,7 +1675,7 @@ handle_undefine(PodVmVirtmanagerModule *self,
     guint         flags = 0;
     int           rc;
 
-    domain_id = get_string_param(params, "domain");
+    domain_id = get_string_param(self, event_name, params, "domain");
     if (domain_id == NULL)
     {
         build_error_result(result, "missing required parameter: domain");
@@ -1716,7 +1705,7 @@ handle_undefine(PodVmVirtmanagerModule *self,
      * present and the flags are absent, which reads as "the domain is
      * busy" rather than "there is a saved image beside it".
      */
-    storage = get_bool_param(params, "storage", TRUE);
+    storage = get_bool_param(self, event_name, params, "storage", TRUE);
 
     if (storage)
         flags = VIR_DOMAIN_UNDEFINE_MANAGED_SAVE |
@@ -1806,7 +1795,8 @@ pod_vm_virtmanager_module_handle_event(PodEventHandler  *handler,
         {
             if (g_strcmp0(event_name, req[k].handler) == 0)
             {
-                if (get_string_param(params, req[k].param) == NULL)
+                if (get_string_param(self, event_name, params,
+                                     req[k].param) == NULL)
                 {
                     g_warning("VmVirtmanagerModule: %s: %s parameter is "
                               "required", event_name, req[k].param);
@@ -1826,55 +1816,55 @@ pod_vm_virtmanager_module_handle_event(PodEventHandler  *handler,
     }
 
     if (g_strcmp0(event_name, "start") == 0)
-        return handle_start(self, params, result);
+        return handle_start(self, event_name, params, result);
     if (g_strcmp0(event_name, "shutdown") == 0)
-        return handle_shutdown(self, params, result);
+        return handle_shutdown(self, event_name, params, result);
     if (g_strcmp0(event_name, "destroy") == 0)
-        return handle_destroy(self, params, result);
+        return handle_destroy(self, event_name, params, result);
     if (g_strcmp0(event_name, "reboot") == 0)
-        return handle_reboot(self, params, result);
+        return handle_reboot(self, event_name, params, result);
     if (g_strcmp0(event_name, "reset") == 0)
-        return handle_reset(self, params, result);
+        return handle_reset(self, event_name, params, result);
     if (g_strcmp0(event_name, "suspend") == 0)
-        return handle_suspend(self, params, result);
+        return handle_suspend(self, event_name, params, result);
     if (g_strcmp0(event_name, "resume") == 0)
-        return handle_resume(self, params, result);
+        return handle_resume(self, event_name, params, result);
     if (g_strcmp0(event_name, "save") == 0)
-        return handle_save(self, params, result);
+        return handle_save(self, event_name, params, result);
     if (g_strcmp0(event_name, "restore") == 0)
-        return handle_restore(self, params, result);
+        return handle_restore(self, event_name, params, result);
     if (g_strcmp0(event_name, "create_snapshot") == 0)
-        return handle_create_snapshot(self, params, result);
+        return handle_create_snapshot(self, event_name, params, result);
     if (g_strcmp0(event_name, "delete_snapshot") == 0)
-        return handle_delete_snapshot(self, params, result);
+        return handle_delete_snapshot(self, event_name, params, result);
     if (g_strcmp0(event_name, "revert_snapshot") == 0)
-        return handle_revert_snapshot(self, params, result);
+        return handle_revert_snapshot(self, event_name, params, result);
     if (g_strcmp0(event_name, "list_snapshots") == 0)
-        return handle_list_snapshots(self, params, result);
+        return handle_list_snapshots(self, event_name, params, result);
     if (g_strcmp0(event_name, "migrate") == 0)
-        return handle_migrate(self, params, result);
+        return handle_migrate(self, event_name, params, result);
     if (g_strcmp0(event_name, "get_info") == 0)
-        return handle_get_info(self, params, result);
+        return handle_get_info(self, event_name, params, result);
     if (g_strcmp0(event_name, "get_xml") == 0)
-        return handle_get_xml(self, params, result);
+        return handle_get_xml(self, event_name, params, result);
     if (g_strcmp0(event_name, "set_vcpus") == 0)
-        return handle_set_vcpus(self, params, result);
+        return handle_set_vcpus(self, event_name, params, result);
     if (g_strcmp0(event_name, "set_memory") == 0)
-        return handle_set_memory(self, params, result);
+        return handle_set_memory(self, event_name, params, result);
     if (g_strcmp0(event_name, "attach_device") == 0)
-        return handle_attach_device(self, params, result);
+        return handle_attach_device(self, event_name, params, result);
     if (g_strcmp0(event_name, "attach_filesystem") == 0)
-        return handle_attach_filesystem(self, params, result);
+        return handle_attach_filesystem(self, event_name, params, result);
     if (g_strcmp0(event_name, "detach_filesystem") == 0)
-        return handle_detach_filesystem(self, params, result);
+        return handle_detach_filesystem(self, event_name, params, result);
     if (g_strcmp0(event_name, "detach_device") == 0)
-        return handle_detach_device(self, params, result);
+        return handle_detach_device(self, event_name, params, result);
     if (g_strcmp0(event_name, "list_domains") == 0)
-        return handle_list_domains(self, params, result);
+        return handle_list_domains(self, event_name, params, result);
     if (g_strcmp0(event_name, "define_xml") == 0)
-        return handle_define_xml(self, params, result);
+        return handle_define_xml(self, event_name, params, result);
     if (g_strcmp0(event_name, "undefine") == 0)
-        return handle_undefine(self, params, result);
+        return handle_undefine(self, event_name, params, result);
 
     /* Should be unreachable — all known handlers are dispatched above and
      * unknown names are rejected before the connection check. */

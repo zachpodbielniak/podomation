@@ -355,11 +355,7 @@ pod_email_module_dispose(GObject *object)
 {
     PodEmailModule *self = POD_EMAIL_MODULE(object);
 
-    if (self->poll_timer_id > 0)
-    {
-        g_source_remove(self->poll_timer_id);
-        self->poll_timer_id = 0;
-    }
+    pod_source_clear(&self->poll_source);
 
     G_OBJECT_CLASS(pod_email_module_parent_class)->dispose(object);
 }
@@ -496,7 +492,7 @@ pod_email_module_init(PodEmailModule *self)
     self->imap_mailbox           = g_strdup("INBOX");
     self->imap_poll_interval_ms  = 30000;
     self->listening              = FALSE;
-    self->poll_timer_id          = 0;
+    self->poll_source          = NULL;
     self->last_uid               = 0;
 }
 

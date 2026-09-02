@@ -33,10 +33,10 @@ struct _PodEngineEventModule
 {
     PodModule parent_instance;
 
-    guint      startup_idle_id;
-    guint      sigusr1_id;
-    guint      sigusr2_id;
-    guint      sighup_id;
+    GSource   *startup_idle_source;
+    GSource   *sigusr1_source;
+    GSource   *sigusr2_source;
+    GSource   *sighup_source;
 
     /* Handler state */
     GLogLevelFlags log_threshold;
@@ -111,6 +111,28 @@ log_level_to_string(GLogLevelFlags flags)
     return "info";
 }
 
+/*
+ * A signal source on the context the module was handed.
+ *
+ * g_unix_signal_add() is one more of GLib's convenience functions that
+ * attaches to the global default whatever the thread-default is, so it
+ * cannot be used by a module that may be running inside an embedded
+ * engine.
+ */
+static GSource *
+engine_signal_source(GMainContext *context,
+                     gint          signum,
+                     GSourceFunc   func,
+                     gpointer      data)
+{
+    GSource *source;
+
+    source = g_unix_signal_source_new(signum);
+    g_source_set_callback(source, func, data, NULL);
+
+    return pod_source_attach(source, context);
+}
+
 /* ------------------------------------------------------------------ */
 /* Event source callbacks                                              */
 /* ------------------------------------------------------------------ */
@@ -122,7 +144,13 @@ fire_startup_cb(gpointer user_data)
 
     g_signal_emit_by_name(self, "event-fired", "on_startup", NULL);
 
-    self->startup_idle_id = 0;
+    /*
+     * The one-shot destroys itself by returning G_SOURCE_REMOVE; this
+     * only drops the reference pod_idle_source_attach() left us. Safe
+     * from inside the source's own callback -- the context holds its
+     * own reference for the dispatch.
+     */
+    pod_source_clear(&self->startup_idle_source);
     return G_SOURCE_REMOVE;
 }
 
@@ -196,40 +224,39 @@ engine_event_start(PodEventSource  *source,
                    GError         **error)
 {
     PodEngineEventModule *self = POD_ENGINE_EVENT_MODULE(source);
-    GSource *gsource;
 
     (void)error;
 
-    if (context == NULL)
-        context = g_main_context_default();
+    /*
+     * Every source here is held as a GSource rather than as an id.
+     * g_source_attach() returns an id scoped to the context it attached
+     * to and g_source_remove() searches the default one, so under an
+     * embedded engine the stop below found nothing.
+     *
+     * The three signal handlers were worse than that: g_unix_signal_add()
+     * attaches to the *global default* context whatever @context says,
+     * so an embedded engine's SIGUSR1 never reached this module at all
+     * -- and the g_source_remove() that paired with it was then correct
+     * by accident, which is why nothing complained.
+     */
 
     /* Schedule on_startup as one-shot idle after main loop enters */
-    if (self->startup_idle_id == 0)
-    {
-        gsource = g_idle_source_new();
-        g_source_set_callback(gsource, fire_startup_cb, self, NULL);
-        self->startup_idle_id = g_source_attach(gsource, context);
-        g_source_unref(gsource);
-    }
+    if (self->startup_idle_source == NULL)
+        self->startup_idle_source =
+            pod_idle_source_attach(context, fire_startup_cb, self);
 
-    /* Register Unix signal handlers */
-    if (self->sigusr1_id == 0)
-    {
-        self->sigusr1_id = g_unix_signal_add(SIGUSR1,
-                                              fire_sigusr1_cb, self);
-    }
+    /* Register Unix signal handlers on the engine's context */
+    if (self->sigusr1_source == NULL)
+        self->sigusr1_source = engine_signal_source(context, SIGUSR1,
+                                                    fire_sigusr1_cb, self);
 
-    if (self->sigusr2_id == 0)
-    {
-        self->sigusr2_id = g_unix_signal_add(SIGUSR2,
-                                              fire_sigusr2_cb, self);
-    }
+    if (self->sigusr2_source == NULL)
+        self->sigusr2_source = engine_signal_source(context, SIGUSR2,
+                                                    fire_sigusr2_cb, self);
 
-    if (self->sighup_id == 0)
-    {
-        self->sighup_id = g_unix_signal_add(SIGHUP,
-                                              fire_sighup_cb, self);
-    }
+    if (self->sighup_source == NULL)
+        self->sighup_source = engine_signal_source(context, SIGHUP,
+                                                   fire_sighup_cb, self);
 
     return TRUE;
 }
@@ -239,29 +266,10 @@ engine_event_stop(PodEventSource *source)
 {
     PodEngineEventModule *self = POD_ENGINE_EVENT_MODULE(source);
 
-    if (self->startup_idle_id != 0)
-    {
-        g_source_remove(self->startup_idle_id);
-        self->startup_idle_id = 0;
-    }
-
-    if (self->sigusr1_id != 0)
-    {
-        g_source_remove(self->sigusr1_id);
-        self->sigusr1_id = 0;
-    }
-
-    if (self->sigusr2_id != 0)
-    {
-        g_source_remove(self->sigusr2_id);
-        self->sigusr2_id = 0;
-    }
-
-    if (self->sighup_id != 0)
-    {
-        g_source_remove(self->sighup_id);
-        self->sighup_id = 0;
-    }
+    pod_source_clear(&self->startup_idle_source);
+    pod_source_clear(&self->sigusr1_source);
+    pod_source_clear(&self->sigusr2_source);
+    pod_source_clear(&self->sighup_source);
 }
 
 static PodEventKind
@@ -831,10 +839,10 @@ pod_engine_event_module_class_init(PodEngineEventModuleClass *klass)
 static void
 pod_engine_event_module_init(PodEngineEventModule *self)
 {
-    self->startup_idle_id = 0;
-    self->sigusr1_id      = 0;
-    self->sigusr2_id      = 0;
-    self->sighup_id       = 0;
+    self->startup_idle_source = NULL;
+    self->sigusr1_source      = NULL;
+    self->sigusr2_source      = NULL;
+    self->sighup_source       = NULL;
     self->log_threshold   = G_LOG_LEVEL_INFO;
     self->log_handler_id  = 0;
     self->log_file        = NULL;

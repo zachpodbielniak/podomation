@@ -43,8 +43,8 @@ engine:
 
   # Per-handler timeout in seconds. 0 = disabled (no timeout).
   # If a handler blocks longer than this, it is cancelled with an error.
-  # Default: 0 (disabled)
-  handler_timeout_seconds: 0
+  # Default: 30
+  handler_timeout_seconds: 30
 
   # Hot reload settings
   hot_reload:
@@ -78,7 +78,9 @@ engine:
 # Module search paths
 # ------------------------------------------------------------------
 # Directories scanned for *.so module files.
-# Listed in order; all paths are scanned.
+# Setting this REPLACES the built-in defaults (/usr/lib64/podomation/modules
+# and /usr/lib/podomation/modules); it does not add to them. Paths are
+# scanned in order and the first copy of a given module name wins.
 module_paths:
   - /usr/lib64/podomation/modules
   - /usr/lib/podomation/modules
@@ -404,7 +406,7 @@ This catches misconfiguration at startup rather than at 3 AM when a cron job fir
 | =engine.log_level=                   | =info=                       |
 | =engine.graceful_shutdown_timeout=   | =5=                          |
 | =engine.interpolation_strict=        | =false=                      |
-| =engine.handler_timeout_seconds=     | =0= (disabled)               |
+| =engine.handler_timeout_seconds=     | =30=                         |
 | =engine.hot_reload.sighup=           | =true=                       |
 | =engine.hot_reload.watch_config=     | =false=                      |
 | =engine.structured_logging.enabled=  | =false=                      |

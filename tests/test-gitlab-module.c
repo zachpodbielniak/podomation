@@ -551,6 +551,120 @@ test_gitlab_module_type_stable(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Both marshallings reach the accessor                                */
+/*                                                                     */
+/* The DSL sends a positional tuple for both call forms; a C caller     */
+/* sends an a{sv}. lookup_string()/lookup_int64() read @params with     */
+/* g_variant_lookup(), which asserts its argument is a dictionary --    */
+/* so a DSL binding took a GLib CRITICAL and then refused for a         */
+/* project that had been supplied.                                      */
+/*                                                                     */
+/* The accessors are the subject rather than handle_event(), because    */
+/* every handler here calls the GitLab API and `make test` must open    */
+/* no socket.                                                           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_gitlab_accessor_reads_both_shapes(void)
+{
+	PodGitlabModule *m;
+	GVariant        *tuple;
+	GVariant        *dict;
+	GVariantBuilder  b;
+
+	m = g_object_new(POD_TYPE_GITLAB_MODULE, NULL);
+
+	/* project, title, description -- declared order, padded. */
+	tuple = g_variant_ref_sink(
+		g_variant_new("(sss)", "group/repo", "Broken build", ""));
+
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "project",
+	                      g_variant_new_string("group/repo"));
+	g_variant_builder_add(&b, "{sv}", "title",
+	                      g_variant_new_string("Broken build"));
+	dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+	g_assert_cmpstr(lookup_string(m, "create_issue", tuple, NULL,
+	                              "project"), ==, "group/repo");
+	g_assert_cmpstr(lookup_string(m, "create_issue", dict, NULL,
+	                              "project"), ==, "group/repo");
+
+	g_assert_cmpstr(lookup_string(m, "create_issue", tuple, NULL,
+	                              "title"), ==, "Broken build");
+	g_assert_cmpstr(lookup_string(m, "create_issue", dict, NULL,
+	                              "title"), ==, "Broken build");
+
+	/* The padding is not a description. */
+	g_assert_null(lookup_string(m, "create_issue", tuple, NULL,
+	                            "description"));
+	g_assert_null(lookup_string(m, "create_issue", dict, NULL,
+	                            "description"));
+
+	g_variant_unref(tuple);
+	g_variant_unref(dict);
+	g_object_unref(m);
+}
+
+static void
+test_gitlab_int_accessor_reads_both_shapes(void)
+{
+	PodGitlabModule *m;
+	GVariant        *tuple;
+	GVariant        *dict;
+	GVariantBuilder  b;
+
+	m = g_object_new(POD_TYPE_GITLAB_MODULE, NULL);
+
+	/* project, iid, body -- declared order; iid is a string in DSL. */
+	tuple = g_variant_ref_sink(
+		g_variant_new("(sss)", "group/repo", "42", "looks fixed"));
+
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "project",
+	                      g_variant_new_string("group/repo"));
+	g_variant_builder_add(&b, "{sv}", "iid", g_variant_new_int64(42));
+	g_variant_builder_add(&b, "{sv}", "body",
+	                      g_variant_new_string("looks fixed"));
+	dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+	g_assert_cmpint(lookup_int64(m, "comment_issue", tuple, NULL, "iid"),
+	                ==, 42);
+	g_assert_cmpint(lookup_int64(m, "comment_issue", dict, NULL, "iid"),
+	                ==, 42);
+
+	g_variant_unref(tuple);
+	g_variant_unref(dict);
+	g_object_unref(m);
+}
+
+/*
+ * A webhook payload still reaches the same accessor when the handler
+ * was given no arguments of its own -- that fallback is what makes a
+ * binding on an incoming event useful, and it must survive the fix.
+ */
+static void
+test_gitlab_event_data_fallback_survives(void)
+{
+	PodGitlabModule *m;
+	GVariant        *event_data;
+	GVariantBuilder  b;
+
+	m = g_object_new(POD_TYPE_GITLAB_MODULE, NULL);
+
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "project",
+	                      g_variant_new_string("from/webhook"));
+	event_data = g_variant_ref_sink(g_variant_builder_end(&b));
+
+	g_assert_cmpstr(lookup_string(m, "create_issue", NULL, event_data,
+	                              "project"), ==, "from/webhook");
+
+	g_variant_unref(event_data);
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -605,6 +719,12 @@ main(int   argc,
 	                test_gitlab_module_multiple_instances);
 	g_test_add_func("/gitlab-module/parent-type",
 	                test_gitlab_module_parent_type);
+	g_test_add_func("/gitlab-module/accessor-reads-both-shapes",
+	                test_gitlab_accessor_reads_both_shapes);
+	g_test_add_func("/gitlab-module/int-accessor-reads-both-shapes",
+	                test_gitlab_int_accessor_reads_both_shapes);
+	g_test_add_func("/gitlab-module/event-data-fallback-survives",
+	                test_gitlab_event_data_fallback_survives);
 	g_test_add_func("/gitlab-module/type-stable",
 	                test_gitlab_module_type_stable);
 

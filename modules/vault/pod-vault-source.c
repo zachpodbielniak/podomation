@@ -496,7 +496,6 @@ pod_vault_module_start(PodEventSource  *source,
 {
     PodVaultModule *self = POD_VAULT_MODULE(source);
 
-    (void)context;
     (void)error;
 
     if (self->running)
@@ -511,10 +510,21 @@ pod_vault_module_start(PodEventSource  *source,
         vault_approle_login(self);
     }
 
-    self->watch_timer_id = g_timeout_add_seconds(
-        self->lease_watch_interval_s,
-        vault_watch_tick,
-        self);
+    /*
+     * The context this source was handed, and the GSource rather than
+     * its id.
+     *
+     * g_timeout_add_seconds() attaches to the *global default* context
+     * however the thread-default is set, so under an embedded engine --
+     * where start() is given the context the application pushed -- this
+     * timer was attached to a loop nobody runs and the poll never
+     * happened at all -- and the start function said so itself, by
+     * discarding the context it was handed. g_source_remove() searches
+     * that same default context, so the stop path could not have
+     * removed it either.
+     */
+    self->watch_source = pod_timeout_source_attach_seconds(
+        context, self->lease_watch_interval_s, vault_watch_tick, self);
 
     g_message("vault: event source started, watch interval %us",
               self->lease_watch_interval_s);
@@ -528,11 +538,7 @@ pod_vault_module_stop(PodEventSource *source)
 
     self->running = FALSE;
 
-    if (self->watch_timer_id > 0)
-    {
-        g_source_remove(self->watch_timer_id);
-        self->watch_timer_id = 0;
-    }
+    pod_source_clear(&self->watch_source);
 
     g_message("vault: event source stopped");
 }

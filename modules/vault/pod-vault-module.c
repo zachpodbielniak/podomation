@@ -325,11 +325,7 @@ pod_vault_module_dispose(GObject *object)
 {
     PodVaultModule *self = POD_VAULT_MODULE(object);
 
-    if (self->watch_timer_id > 0)
-    {
-        g_source_remove(self->watch_timer_id);
-        self->watch_timer_id = 0;
-    }
+    pod_source_clear(&self->watch_source);
 
     g_clear_object(&self->session);
 
@@ -526,7 +522,7 @@ pod_vault_module_init(PodVaultModule *self)
     self->auto_renew            = TRUE;
     self->lease_watch_interval_s = 60;
     self->session               = NULL;
-    self->watch_timer_id        = 0;
+    self->watch_source        = NULL;
     self->running               = FALSE;
     self->token_expiry_unix     = 0;
 }

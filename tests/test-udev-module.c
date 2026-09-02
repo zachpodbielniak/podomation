@@ -853,6 +853,86 @@ test_instances_are_independent(void)
     g_object_unref(tmpl);
 }
 
+/* ------------------------------------------------------------------ */
+/* Both marshallings reach the accessor                                */
+/*                                                                     */
+/* The DSL sends a positional tuple for both call forms; a C caller     */
+/* sends an a{sv}. This module read only the a{sv}, so a DSL binding    */
+/* was answered "missing required parameter: devpath" about a devpath   */
+/* it had been given.                                                   */
+/*                                                                     */
+/* The accessor is the subject rather than handle_event(), because      */
+/* every udev handler here touches /sys and a real udev context.        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_udev_accessor_reads_both_shapes(void)
+{
+    PodUdevModule   *m;
+    PodEventHandler *eh;
+    GVariant        *tuple;
+    GVariant        *dict;
+    GVariantBuilder  b;
+
+    m  = g_object_new(POD_TYPE_UDEV_MODULE, NULL);
+    eh = POD_EVENT_HANDLER(m);
+
+    tuple = g_variant_ref_sink(
+        g_variant_new("(ss)", "/devices/virtual/block/loop0", "ID_SERIAL"));
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "devpath",
+                          g_variant_new_string("/devices/virtual/block/loop0"));
+    g_variant_builder_add(&b, "{sv}", "property",
+                          g_variant_new_string("ID_SERIAL"));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    g_assert_cmpstr(get_string_param(eh, "get_property", tuple, "devpath"),
+                    ==, "/devices/virtual/block/loop0");
+    g_assert_cmpstr(get_string_param(eh, "get_property", dict, "devpath"),
+                    ==, "/devices/virtual/block/loop0");
+
+    g_assert_cmpstr(get_string_param(eh, "get_property", tuple, "property"),
+                    ==, "ID_SERIAL");
+    g_assert_cmpstr(get_string_param(eh, "get_property", dict, "property"),
+                    ==, "ID_SERIAL");
+
+    g_variant_unref(tuple);
+    g_variant_unref(dict);
+    g_object_unref(m);
+}
+
+static void
+test_udev_uint_accessor_reads_both_shapes(void)
+{
+    PodUdevModule   *m;
+    PodEventHandler *eh;
+    GVariant        *tuple;
+    GVariant        *dict;
+    GVariantBuilder  b;
+
+    m  = g_object_new(POD_TYPE_UDEV_MODULE, NULL);
+    eh = POD_EVENT_HANDLER(m);
+
+    /* subsystem, property, value, timeout_ms -- declared order. */
+    tuple = g_variant_ref_sink(
+        g_variant_new("(ssss)", "block", "ID_SERIAL", "x", "5000"));
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "timeout_ms",
+                          g_variant_new_uint32(5000));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    g_assert_cmpuint(get_uint32_param(eh, "wait_for_device", tuple,
+                                      "timeout_ms", 0), ==, 5000);
+    g_assert_cmpuint(get_uint32_param(eh, "wait_for_device", dict,
+                                      "timeout_ms", 0), ==, 5000);
+
+    g_variant_unref(tuple);
+    g_variant_unref(dict);
+    g_object_unref(m);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -927,6 +1007,10 @@ main(int argc, char *argv[])
 
     g_test_add_func("/udev/instance/keeps-ctor-arg",
                     test_instance_keeps_ctor_arg);
+    g_test_add_func("/udev/params/accessor-reads-both-shapes",
+                    test_udev_accessor_reads_both_shapes);
+    g_test_add_func("/udev/params/uint-accessor-reads-both-shapes",
+                    test_udev_uint_accessor_reads_both_shapes);
     g_test_add_func("/udev/instance/independent",
                     test_instances_are_independent);
 

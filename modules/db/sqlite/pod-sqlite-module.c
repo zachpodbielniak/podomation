@@ -207,7 +207,7 @@ pod_sqlite_module_db_open(PodDbModule  *module,
                     path, self->db != NULL ? sqlite3_errmsg(self->db) : "unknown error");
         if (self->db != NULL)
         {
-            sqlite3_close(self->db);
+            sqlite3_close_v2(self->db);
             self->db = NULL;
         }
         return FALSE;
@@ -218,7 +218,7 @@ pod_sqlite_module_db_open(PodDbModule  *module,
     {
         if (!exec_simple(self->db, "PRAGMA journal_mode=WAL;", error))
         {
-            sqlite3_close(self->db);
+            sqlite3_close_v2(self->db);
             self->db = NULL;
             return FALSE;
         }
@@ -228,7 +228,7 @@ pod_sqlite_module_db_open(PodDbModule  *module,
     {
         if (!exec_simple(self->db, "PRAGMA foreign_keys=ON;", error))
         {
-            sqlite3_close(self->db);
+            sqlite3_close_v2(self->db);
             self->db = NULL;
             return FALSE;
         }
@@ -243,6 +243,20 @@ pod_sqlite_module_db_open(PodDbModule  *module,
     return TRUE;
 }
 
+/*
+ * sqlite3_close_v2(), never sqlite3_close().
+ *
+ * The plain form refuses with SQLITE_BUSY when any prepared statement,
+ * BLOB handle or backup is still outstanding, and leaves the connection
+ * fully open and usable -- verifiably: an sqlite3_exec() straight after
+ * a refused close still returns SQLITE_OK. Every call site here then set
+ * the handle to NULL regardless, so the refusal was discarded along with
+ * the only pointer to the connection: the file stays locked and the
+ * memory is gone for the life of the process. The _v2 form marks the
+ * connection a zombie and frees it when the last statement is
+ * finalised, which is the behaviour every one of these sites assumed it
+ * already had.
+ */
 static void
 pod_sqlite_module_db_close(PodDbModule *module)
 {
@@ -251,7 +265,7 @@ pod_sqlite_module_db_close(PodDbModule *module)
     if (self->db != NULL)
     {
         sqlite3_update_hook(self->db, NULL, NULL);
-        sqlite3_close(self->db);
+        sqlite3_close_v2(self->db);
         self->db = NULL;
     }
 }
@@ -444,17 +458,16 @@ pod_sqlite_module_db_unsubscribe(PodDbModule  *module,
 
 static gboolean
 handle_pragma(PodSqliteModule  *self,
+              const gchar      *event_name,
               GVariant         *params,
               GVariant        **result)
 {
-    const gchar *name  = NULL;
-    const gchar *value = NULL;
+    PodEventHandler *eh    = POD_EVENT_HANDLER(self);
+    const gchar     *name  = NULL;
+    const gchar     *value = NULL;
 
-    if (params != NULL)
-    {
-        g_variant_lookup(params, "name", "&s", &name);
-        g_variant_lookup(params, "value", "&s", &value);
-    }
+    name  = pod_params_lookup_string(eh, event_name, params, "name");
+    value = pod_params_lookup_string(eh, event_name, params, "value");
 
     if (name == NULL)
     {
@@ -521,6 +534,7 @@ handle_pragma(PodSqliteModule  *self,
 
 static gboolean
 handle_table_info(PodSqliteModule  *self,
+                  const gchar      *event_name,
                   GVariant         *params,
                   GVariant        **result)
 {
@@ -529,8 +543,8 @@ handle_table_info(PodSqliteModule  *self,
     GVariant *rows;
     GError   *error = NULL;
 
-    if (params != NULL)
-        g_variant_lookup(params, "table", "&s", &table);
+    table = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                     params, "table");
 
     if (table == NULL)
     {
@@ -568,6 +582,7 @@ handle_table_info(PodSqliteModule  *self,
 
 static gboolean
 handle_attach(PodSqliteModule  *self,
+              const gchar      *event_name,
               GVariant         *params,
               GVariant        **result)
 {
@@ -576,11 +591,10 @@ handle_attach(PodSqliteModule  *self,
     g_autofree gchar *sql = NULL;
     GError *error = NULL;
 
-    if (params != NULL)
-    {
-        g_variant_lookup(params, "path", "&s", &path);
-        g_variant_lookup(params, "name", "&s", &name);
-    }
+    path = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                    params, "path");
+    name = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                    params, "name");
 
     if (path == NULL || name == NULL)
     {
@@ -611,6 +625,7 @@ handle_attach(PodSqliteModule  *self,
 
 static gboolean
 handle_detach(PodSqliteModule  *self,
+              const gchar      *event_name,
               GVariant         *params,
               GVariant        **result)
 {
@@ -618,8 +633,8 @@ handle_detach(PodSqliteModule  *self,
     g_autofree gchar *sql = NULL;
     GError *error = NULL;
 
-    if (params != NULL)
-        g_variant_lookup(params, "name", "&s", &name);
+    name = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                    params, "name");
 
     if (name == NULL)
     {
@@ -650,6 +665,7 @@ handle_detach(PodSqliteModule  *self,
 
 static gboolean
 handle_backup(PodSqliteModule  *self,
+              const gchar      *event_name,
               GVariant         *params,
               GVariant        **result)
 {
@@ -658,8 +674,8 @@ handle_backup(PodSqliteModule  *self,
     sqlite3_backup  *backup    = NULL;
     int              rc;
 
-    if (params != NULL)
-        g_variant_lookup(params, "path", "&s", &dest_path);
+    dest_path = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                         params, "path");
 
     if (dest_path == NULL)
     {
@@ -672,7 +688,7 @@ handle_backup(PodSqliteModule  *self,
     {
         g_warning("PodSqliteModule: cannot open backup destination '%s': %s",
                   dest_path, sqlite3_errmsg(dest_db));
-        sqlite3_close(dest_db);
+        sqlite3_close_v2(dest_db);
         return FALSE;
     }
 
@@ -681,13 +697,13 @@ handle_backup(PodSqliteModule  *self,
     {
         g_warning("PodSqliteModule: backup init failed: %s",
                   sqlite3_errmsg(dest_db));
-        sqlite3_close(dest_db);
+        sqlite3_close_v2(dest_db);
         return FALSE;
     }
 
     rc = sqlite3_backup_step(backup, -1);
     sqlite3_backup_finish(backup);
-    sqlite3_close(dest_db);
+    sqlite3_close_v2(dest_db);
 
     if (rc != SQLITE_DONE)
     {
@@ -734,19 +750,19 @@ pod_sqlite_module_handle_event(PodEventHandler  *handler,
 
     /* SQLite-specific events */
     if (g_strcmp0(event_name, "pragma") == 0)
-        return handle_pragma(self, params, result);
+        return handle_pragma(self, event_name, params, result);
 
     if (g_strcmp0(event_name, "table_info") == 0)
-        return handle_table_info(self, params, result);
+        return handle_table_info(self, event_name, params, result);
 
     if (g_strcmp0(event_name, "attach") == 0)
-        return handle_attach(self, params, result);
+        return handle_attach(self, event_name, params, result);
 
     if (g_strcmp0(event_name, "detach") == 0)
-        return handle_detach(self, params, result);
+        return handle_detach(self, event_name, params, result);
 
     if (g_strcmp0(event_name, "backup") == 0)
-        return handle_backup(self, params, result);
+        return handle_backup(self, event_name, params, result);
 
     /* Chain to base class handler for standard events */
     if (sqlite_parent_handler_iface != NULL &&
@@ -1048,7 +1064,7 @@ pod_sqlite_module_finalize(GObject *object)
     if (self->db != NULL)
     {
         sqlite3_update_hook(self->db, NULL, NULL);
-        sqlite3_close(self->db);
+        sqlite3_close_v2(self->db);
         self->db = NULL;
     }
 

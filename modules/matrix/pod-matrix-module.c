@@ -34,7 +34,7 @@ struct _PodMatrixModule
     gchar        *user_id;
 
     gchar        *since_token;
-    guint         poll_source_id;
+    GSource *poll_source;
     SoupSession  *session;
     guint         txn_counter;
 };
@@ -843,11 +843,10 @@ pod_matrix_module_start(PodEventSource  *source,
                         GError         **error)
 {
     PodMatrixModule *self = POD_MATRIX_MODULE(source);
-    GSource         *gsource;
 
     (void)error;
 
-    if (self->poll_source_id != 0)
+    if (self->poll_source != NULL)
         return TRUE;
 
     if (self->session == NULL)
@@ -857,12 +856,17 @@ pod_matrix_module_start(PodEventSource  *source,
     pod_matrix_module_do_sync(self);
 
     /* Start polling every 5 seconds */
-    gsource = g_timeout_source_new_seconds(5);
-    g_source_set_callback(gsource, pod_matrix_module_poll_cb, self, NULL);
-    self->poll_source_id = g_source_attach(gsource,
-                                            context != NULL ? context
-                                                            : g_main_context_default());
-    g_source_unref(gsource);
+    /*
+     * The GSource is held, not its id. g_source_attach() returns an id
+     * scoped to the context it attached to, and g_source_remove()
+     * searches the default one -- so under an embedded engine the stop
+     * path found nothing, the timer kept firing into a stopped module,
+     * and whatever held the same small integer in the default context
+     * was destroyed instead.
+     */
+    self->poll_source = pod_timeout_source_attach_seconds(
+        context, 5,
+        pod_matrix_module_poll_cb, self);
 
     return TRUE;
 }
@@ -872,11 +876,7 @@ pod_matrix_module_stop(PodEventSource *source)
 {
     PodMatrixModule *self = POD_MATRIX_MODULE(source);
 
-    if (self->poll_source_id != 0)
-    {
-        g_source_remove(self->poll_source_id);
-        self->poll_source_id = 0;
-    }
+    pod_source_clear(&self->poll_source);
 }
 
 static PodEventKind
@@ -2899,11 +2899,7 @@ pod_matrix_module_dispose(GObject *object)
 {
     PodMatrixModule *self = POD_MATRIX_MODULE(object);
 
-    if (self->poll_source_id != 0)
-    {
-        g_source_remove(self->poll_source_id);
-        self->poll_source_id = 0;
-    }
+    pod_source_clear(&self->poll_source);
 
     g_clear_object(&self->session);
 
@@ -2975,7 +2971,7 @@ pod_matrix_module_init(PodMatrixModule *self)
     self->access_token   = NULL;
     self->user_id        = NULL;
     self->since_token    = NULL;
-    self->poll_source_id = 0;
+    self->poll_source = NULL;
     self->session        = NULL;
     self->txn_counter    = 0;
 }

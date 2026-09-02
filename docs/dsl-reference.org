@@ -1413,6 +1413,19 @@ parent scope, and execution continues after the block --- this is the implicit
 - The handler timeout applies to the entire parallel block
 - Statements after the parallel block can reference any results captured inside it
 
+*Branches run one after another, in declaration order --- =parallel= is about
+scope, not about threads.* Three branches that each take a second take three
+seconds. What the block buys is the isolation and the join: a branch cannot
+observe another branch's half-written results, and everything is merged by the
+time the closing =};= is passed. If you need concurrency, give the work to a
+module that is asynchronous in its own right.
+
+The engine's whole dispatch path --- statistics, circuit breakers, the chain
+store behind ={self->chain[...]}=, the tracer and every module's
+=handle_event= --- is single-threaded by construction, and none of it claims
+otherwise. Running branches on threads is a change to that path, not to this
+block.
+
 *** Fork/Join Pattern
 :PROPERTIES:
 :CUSTOM_ID: forkjoin-pattern
@@ -1420,7 +1433,8 @@ parent scope, and execution continues after the block --- this is the implicit
 The parallel block is the DSL's fork/join primitive. The "fork" is entering the
 block (each statement becomes a branch), and the "join" is the implicit
 synchronization point at the closing =};= --- execution only continues after all
-branches have completed.
+branches have completed. The branches are taken in order, not at the same time;
+see the note above.
 
 #+begin_example
 pod aggregator = timer->new(30000);

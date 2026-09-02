@@ -488,6 +488,7 @@ pod_postgres_module_db_unsubscribe(PodDbModule  *module,
 
 static gboolean
 handle_notify(PodPostgresModule  *self,
+              const gchar        *event_name,
               GVariant           *params,
               GVariant          **result)
 {
@@ -495,11 +496,10 @@ handle_notify(PodPostgresModule  *self,
     const gchar *payload = NULL;
     g_autofree gchar *sql = NULL;
 
-    if (params != NULL)
-    {
-        g_variant_lookup(params, "channel", "&s", &channel);
-        g_variant_lookup(params, "payload", "&s", &payload);
-    }
+    channel = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                       params, "channel");
+    payload = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                       params, "payload");
 
     if (channel == NULL)
     {
@@ -538,6 +538,7 @@ handle_notify(PodPostgresModule  *self,
 
 static gboolean
 handle_prepare(PodPostgresModule  *self,
+               const gchar        *event_name,
                GVariant           *params,
                GVariant          **result)
 {
@@ -545,11 +546,10 @@ handle_prepare(PodPostgresModule  *self,
     const gchar *sql  = NULL;
     PGresult    *res;
 
-    if (params != NULL)
-    {
-        g_variant_lookup(params, "name", "&s", &name);
-        g_variant_lookup(params, "sql", "&s", &sql);
-    }
+    name = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                    params, "name");
+    sql  = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                    params, "sql");
 
     if (name == NULL || sql == NULL)
     {
@@ -582,14 +582,15 @@ handle_prepare(PodPostgresModule  *self,
 
 static gboolean
 handle_execute_prepared(PodPostgresModule  *self,
+                        const gchar        *event_name,
                         GVariant           *params,
                         GVariant          **result)
 {
     const gchar *name = NULL;
     PGresult    *res;
 
-    if (params != NULL)
-        g_variant_lookup(params, "name", "&s", &name);
+    name = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                    params, "name");
 
     if (name == NULL)
     {
@@ -634,6 +635,7 @@ handle_execute_prepared(PodPostgresModule  *self,
 
 static gboolean
 handle_table_info_pg(PodPostgresModule  *self,
+                     const gchar        *event_name,
                      GVariant           *params,
                      GVariant          **result)
 {
@@ -642,8 +644,8 @@ handle_table_info_pg(PodPostgresModule  *self,
     GVariant *rows;
     GError   *error = NULL;
 
-    if (params != NULL)
-        g_variant_lookup(params, "table", "&s", &table);
+    table = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                     params, "table");
 
     if (table == NULL)
     {
@@ -686,6 +688,7 @@ handle_table_info_pg(PodPostgresModule  *self,
 
 static gboolean
 handle_copy_from(PodPostgresModule  *self,
+                 const gchar        *event_name,
                  GVariant           *params,
                  GVariant          **result)
 {
@@ -694,11 +697,10 @@ handle_copy_from(PodPostgresModule  *self,
     PGresult    *res;
     int          rc;
 
-    if (params != NULL)
-    {
-        g_variant_lookup(params, "sql", "&s", &sql);
-        g_variant_lookup(params, "data", "&s", &data);
-    }
+    sql  = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                    params, "sql");
+    data = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                    params, "data");
 
     if (sql == NULL || data == NULL)
     {
@@ -757,6 +759,7 @@ handle_copy_from(PodPostgresModule  *self,
 
 static gboolean
 handle_copy_to(PodPostgresModule  *self,
+               const gchar        *event_name,
                GVariant           *params,
                GVariant          **result)
 {
@@ -766,8 +769,8 @@ handle_copy_to(PodPostgresModule  *self,
     char        *buf = NULL;
     int          nbytes;
 
-    if (params != NULL)
-        g_variant_lookup(params, "sql", "&s", &sql);
+    sql = pod_params_lookup_string(POD_EVENT_HANDLER(self), event_name,
+                                   params, "sql");
 
     if (sql == NULL)
     {
@@ -845,8 +848,8 @@ pod_postgres_module_handle_event(PodEventHandler  *handler,
         GError *error = NULL;
         const gchar *channel = NULL;
 
-        if (params != NULL)
-            g_variant_lookup(params, "channel", "&s", &channel);
+        channel = pod_params_lookup_string(handler, event_name, params,
+                                           "channel");
         if (channel == NULL)
         {
             g_warning("PodPostgresModule: listen event missing 'channel' parameter");
@@ -860,8 +863,8 @@ pod_postgres_module_handle_event(PodEventHandler  *handler,
         GError *error = NULL;
         const gchar *channel = NULL;
 
-        if (params != NULL)
-            g_variant_lookup(params, "channel", "&s", &channel);
+        channel = pod_params_lookup_string(handler, event_name, params,
+                                           "channel");
         if (channel == NULL)
         {
             g_warning("PodPostgresModule: unlisten event missing 'channel' parameter");
@@ -871,22 +874,22 @@ pod_postgres_module_handle_event(PodEventHandler  *handler,
     }
 
     if (g_strcmp0(event_name, "notify") == 0)
-        return handle_notify(self, params, result);
+        return handle_notify(self, event_name, params, result);
 
     if (g_strcmp0(event_name, "prepare") == 0)
-        return handle_prepare(self, params, result);
+        return handle_prepare(self, event_name, params, result);
 
     if (g_strcmp0(event_name, "execute_prepared") == 0)
-        return handle_execute_prepared(self, params, result);
+        return handle_execute_prepared(self, event_name, params, result);
 
     if (g_strcmp0(event_name, "table_info") == 0)
-        return handle_table_info_pg(self, params, result);
+        return handle_table_info_pg(self, event_name, params, result);
 
     if (g_strcmp0(event_name, "copy_from") == 0)
-        return handle_copy_from(self, params, result);
+        return handle_copy_from(self, event_name, params, result);
 
     if (g_strcmp0(event_name, "copy_to") == 0)
-        return handle_copy_to(self, params, result);
+        return handle_copy_to(self, event_name, params, result);
 
     /* Chain to base class handler for standard events */
     if (postgres_parent_handler_iface != NULL &&

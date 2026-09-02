@@ -708,11 +708,7 @@ pod_kubernetes_module_dispose(GObject *object)
 {
     PodKubernetesModule *self = POD_KUBERNETES_MODULE(object);
 
-    if (self->poll_timer_id > 0)
-    {
-        g_source_remove(self->poll_timer_id);
-        self->poll_timer_id = 0;
-    }
+    pod_source_clear(&self->poll_source);
 
     g_clear_object(&self->session);
 
@@ -823,7 +819,7 @@ pod_kubernetes_module_init(PodKubernetesModule *self)
     self->in_cluster              = FALSE;
     self->poll_interval_seconds   = 15;
     self->session                 = NULL;
-    self->poll_timer_id           = 0;
+    self->poll_source           = NULL;
     self->running                 = FALSE;
     self->event_resource_version  = NULL;
     self->pod_resource_version    = NULL;

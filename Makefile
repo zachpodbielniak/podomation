@@ -63,6 +63,13 @@ include rules.mk
 # `make` with no args would just create the output directory and exit.
 .DEFAULT_GOAL := all
 
+# Every explicit test rule below carries -MMD -MP -MF $@.d, like the generic
+# one in rules.mk. These tests #include the module .c files they cover, so
+# without a .d file editing a module does not rebuild its own test -- make
+# reports "up to date" and the old binary runs. A green run against code that
+# is no longer on disk is the one test result that cannot be argued with and
+# is not true.
+
 # Multi-file test: integration tests require mock modules
 TEST_MOCK_SRCS = $(wildcard $(TESTDIR)/mock-*.c)
 TEST_MOCK_OBJS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%.o,$(TEST_MOCK_SRCS))
@@ -71,14 +78,14 @@ $(OUTDIR)/tests/%.o: $(TESTDIR)/%.c | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -c $< -o $@
 
 $(OUTDIR)/tests/test-integration: $(TESTDIR)/test-integration.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 
 $(OUTDIR)/tests/test-engine-main-context: $(TESTDIR)/test-engine-main-context.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 
 # Tests requiring extra libraries
 $(OUTDIR)/tests/test-udev-module: $(TESTDIR)/test-udev-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libudev)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libudev)
 
 VM_VIRTMANAGER_SRCS = \
 	modules/vm_virtmanager/pod-vm-virtmanager-source.c \
@@ -86,28 +93,28 @@ VM_VIRTMANAGER_SRCS = \
 	modules/vm_virtmanager/pod-vm-virtmanager-module.c
 
 $(OUTDIR)/tests/test-vm-virtmanager-module: $(TESTDIR)/test-vm-virtmanager-module.c $(LIB_STATIC) $(VM_VIRTMANAGER_SRCS) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libvirt 2>/dev/null)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libvirt 2>/dev/null)
 
 $(OUTDIR)/tests/test-ssh-module: $(TESTDIR)/test-ssh-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lssh2
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lssh2
 
 $(OUTDIR)/tests/test-mq-module: $(TESTDIR)/test-mq-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/mq/base -Imodules/mq/fifo $< -o $@ $(LIB_STATIC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/mq/base -Imodules/mq/fifo -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS)
 
 $(OUTDIR)/tests/test-db-module: $(TESTDIR)/test-db-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/db/base -Imodules/db/sqlite $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lsqlite3
+	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/db/base -Imodules/db/sqlite -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lsqlite3
 
 $(OUTDIR)/tests/test-bacon-module: $(TESTDIR)/test-bacon-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
 
 $(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
 
 $(OUTDIR)/tests/test-ai-grok-build-module: $(TESTDIR)/test-ai-grok-build-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/grok_build $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/grok_build -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
 
 $(OUTDIR)/tests/test-crispy-module: $(TESTDIR)/test-crispy-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
 
 # LSP server
 LSP_SRCDIR  = lsp
