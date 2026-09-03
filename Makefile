@@ -159,25 +159,40 @@ all: deps version shared static binary modules lsp repl
 .PHONY: deps
 deps: $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(BACON_STATIC) $(MCP_GLIB_STATIC) $(AI_GLIB_STATIC)
 
-$(YAML_GLIB_STATIC):
+# Each archive is built by its own build system, which is the only thing
+# that knows whether it is up to date.  These rules therefore depend on
+# FORCE and delegate: a rule with no prerequisites at all only checks that
+# the archive *exists*, which silently ships a stale one.  A submodule bump
+# is the case that bites -- the checkout moves, the old archive survives in
+# build/, make sees the file and reports "Nothing to be done for 'deps'",
+# and the modules then compile against headers the archive predates.  That
+# is how a bacon bump which stopped tracking the generated src/bacon-version.h
+# (it is now produced by bacon's own `lib' target) left the header deleted by
+# the checkout and never regenerated, breaking modules/bacon with
+#   bacon.h:30:10: fatal error: bacon-version.h: No such file or directory
+# The sub-makes are cheap no-ops when nothing changed.
+$(YAML_GLIB_STATIC): FORCE
 	@echo "Building yaml-glib..."
 	$(MAKE) -C $(YAML_GLIB_DIR) lib DEBUG=0
 
-$(CRISPY_STATIC):
+$(CRISPY_STATIC): FORCE
 	@echo "Building crispy..."
 	$(MAKE) -C $(CRISPY_DIR) lib DEBUG=0
 
-$(BACON_STATIC):
+$(BACON_STATIC): FORCE
 	@echo "Building bacon..."
 	$(MAKE) -C $(BACON_DIR) lib DEBUG=0
 
-$(MCP_GLIB_STATIC):
+$(MCP_GLIB_STATIC): FORCE
 	@echo "Building mcp-glib..."
 	$(MAKE) -C $(MCP_GLIB_DIR) DEBUG=0
 
-$(AI_GLIB_STATIC):
+$(AI_GLIB_STATIC): FORCE
 	@echo "Building ai-glib..."
 	$(MAKE) -C $(AI_GLIB_DIR) static DEBUG=0
+
+.PHONY: FORCE
+FORCE:
 
 # Generate pod-version.h from template
 .PHONY: version
