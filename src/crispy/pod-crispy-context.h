@@ -379,6 +379,12 @@ struct _PodCrispyContext
     GMainContext    *dispatch_context; /* unowned, may be NULL */
 };
 
+/**
+ * pod_crispy_context_new: (skip)
+ *
+ * Internal module constructor. The engine populates borrowed runtime handles
+ * before invocation; language bindings cannot construct a valid context.
+ */
 PodCrispyContext *pod_crispy_context_new        (void);
 void              pod_crispy_context_free       (PodCrispyContext *ctx);
 

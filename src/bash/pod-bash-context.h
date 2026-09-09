@@ -228,6 +228,12 @@ struct _PodBashContext
 	GMainContext    *dispatch_context; /* unowned, may be NULL */
 };
 
+/**
+ * pod_bash_context_new: (skip)
+ *
+ * Internal module constructor. The engine populates borrowed runtime handles
+ * before invocation; language bindings cannot construct a valid context.
+ */
 PodBashContext *pod_bash_context_new        (void);
 void            pod_bash_context_free       (PodBashContext *ctx);
 

@@ -1,0 +1,29 @@
+#+title: GObject introspection ownership
+#+description: Fatal scanner validation and boxed lifetime contracts
+#+authors: Podomation contributors
+#+categories: development introspection
+#+created: 2026-09-05T12:00:00-04:00
+#+updated: 2026-09-05T12:00:00-04:00
+#+version: 1
+
+* Building and validating
+
+Run =make check-gir= to force a fresh scan and compile the typelib. Both =make gir= and =make typelib= reject every scanner warning with =--warn-all --warn-error=. Source files and the Makefile are prerequisites, so documentation-only changes cannot leave an old GIR accepted. The check disables the scanner's optional cache, avoiding writes to the user's home directory during sandboxed builds.
+
+Fedora introspection build packages are =gcc=, =make=, =glib2-devel=, =gobject-introspection-devel=, =libtool= and =pkgconf-pkg-config=. The ordinary library additionally uses =libsoup3-devel=, =json-glib-devel=, =libyaml-devel=, =libgudev-devel= and =libetpan-devel=, alongside bundled dependencies.
+
+* Scanner regression
+
+Previously the scanner emitted duplicate GTK-Doc identifiers, invalid virtual and closure annotations, and unmanaged structure return warnings; the build still succeeded. The reproducer enables =--warn-error= and forces the scanner by treating =src/podomation.h= as changed. Before the correction it exits 2; =make check-gir= now succeeds. Header comments are the single API documentation authority where source and header previously duplicated a block. The async callback explicitly identifies its closure parameter.
+
+* Boxed ownership
+
+=PodToken= is a boxed value with independently duplicated token text. =PodCircuitBreakerCtx= copies scalar state into an independent allocation. Neither changes its public structure layout. =PodSelfContext= boxed copies retain the existing reference-counted context. =PodSelfPodStates= is opaque and now reference counted; its existing =free= function releases a reference, and the context holds a reference until final disposal. Language bindings may therefore release their table wrapper before their context wrapper without leaving a dangling table. Reference counting protects lifetime; callers still serialize mutable store access as before.
+
+=tests/test-boxed-lifetimes.c= exercises actual =g_boxed_copy()= and =g_boxed_free()= dispatch, including independent token text and circuit state, stable shared pod identity, and context use after the caller releases its state table. It runs as part of =make tests=.
+
+* Explicit C-only boundaries
+
+The bacon, bash and crispy context constructors are internal module machinery. Their headers already distinguish internal construction from user callbacks; the engine must install borrowed runtime handles before executing code. Only these constructors are excluded from introspection, preserving the callback and accessor surface without advertising invalid standalone contexts or inventing unsafe shallow copies.
+
+=pod_dsl_parser_parse()= returns a C AST whose tagged unions have discriminator-dependent fields. Its ordered statement wrappers share ownership with declaration arrays, while nested statement variants own different recursive data. GIR cannot express these discriminator or lifetime relationships. The parse method remains available to C but is explicitly excluded from introspection; bindings should use the engine's source-loading API. This does not change parser behavior or the C ABI, and it does not exclude the lexer, parser object or unrelated APIs.

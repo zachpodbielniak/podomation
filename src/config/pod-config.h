@@ -45,7 +45,7 @@ struct _PodConfig
 
 	/*< public >*/
 
-	/** Per-module configs — direct struct access like gst */
+	/* Per-module configs — direct struct access like gst */
 	PodModuleConfigs  modules;
 
 	/*< private >*/

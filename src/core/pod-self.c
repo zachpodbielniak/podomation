@@ -69,8 +69,23 @@ typedef struct
 
 struct _PodSelfPodStates
 {
+    gint ref_count;
     GHashTable *by_name;  /* gchar* pod name -> PodSelfPodState* */
 };
+
+G_DEFINE_BOXED_TYPE(PodSelfPodStates, pod_self_pod_states,
+                   pod_self_pod_states_ref, pod_self_pod_states_free)
+G_DEFINE_BOXED_TYPE(PodSelfContext, pod_self_context,
+                   pod_self_context_ref, pod_self_context_unref)
+
+PodSelfPodStates *
+pod_self_pod_states_ref(PodSelfPodStates *self)
+{
+	/* Boxed copies retain shared mutable state rather than duplicating it. */
+	g_return_val_if_fail(self != NULL, NULL);
+	g_atomic_int_inc(&self->ref_count);
+	return self;
+}
 
 static void
 pod_self_pod_state_free(gpointer data)
@@ -91,6 +106,7 @@ pod_self_pod_states_new(void)
     PodSelfPodStates *self;
 
     self = g_new0(PodSelfPodStates, 1);
+    self->ref_count = 1;
     self->by_name = g_hash_table_new_full(g_str_hash, g_str_equal,
                                           g_free,
                                           pod_self_pod_state_free);
@@ -102,6 +118,9 @@ void
 pod_self_pod_states_free(PodSelfPodStates *self)
 {
     if (self == NULL)
+        return;
+
+    if (!g_atomic_int_dec_and_test(&self->ref_count))
         return;
 
     g_clear_pointer(&self->by_name, g_hash_table_unref);
@@ -206,7 +225,7 @@ struct _PodSelfContext
     guint             step_count;    /* total, including dropped ones */
     guint             max_history;
 
-    PodSelfPodStates *pod_states;    /* borrowed from the engine */
+    PodSelfPodStates *pod_states;    /* retained shared engine state */
 };
 
 PodSelfContext *
@@ -226,7 +245,7 @@ pod_self_context_new(const gchar      *event_name,
     self->started_us  = g_get_monotonic_time();
     self->started_real = g_get_real_time() / G_USEC_PER_SEC;
     self->max_history = POD_SELF_DEFAULT_MAX_HISTORY;
-    self->pod_states  = pod_states;
+    self->pod_states  = pod_states != NULL ? pod_self_pod_states_ref(pod_states) : NULL;
 
     self->chain_store = g_hash_table_new_full(g_str_hash, g_str_equal,
                                               g_free, g_free);
@@ -261,6 +280,7 @@ pod_self_context_unref(PodSelfContext *self)
     g_free(self->last_previous);
     g_clear_pointer(&self->chain_store, g_hash_table_unref);
     g_clear_pointer(&self->steps, g_ptr_array_unref);
+    g_clear_pointer(&self->pod_states, pod_self_pod_states_free);
     g_free(self);
 }
 

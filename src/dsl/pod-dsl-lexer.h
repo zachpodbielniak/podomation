@@ -153,6 +153,18 @@ typedef struct _PodToken {
     guint        column;
 } PodToken;
 
+GType pod_token_get_type(void) G_GNUC_CONST;
+
+/**
+ * pod_token_copy:
+ * @token: a token
+ *
+ * Copies the token and its owned text.
+ *
+ * Returns: (transfer full): an independent token
+ */
+PodToken *pod_token_copy(const PodToken *token);
+
 /**
  * pod_dsl_lexer_new:
  * @source: the DSL source text to tokenize

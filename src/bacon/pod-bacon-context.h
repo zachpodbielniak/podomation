@@ -405,6 +405,12 @@ struct _PodBaconContext
 	GMainContext    *dispatch_context; /* unowned, may be NULL */
 };
 
+/**
+ * pod_bacon_context_new: (skip)
+ *
+ * Internal module constructor. The engine populates borrowed runtime handles
+ * before invocation; language bindings cannot construct a valid context.
+ */
 PodBaconContext *pod_bacon_context_new        (void);
 void             pod_bacon_context_free       (PodBaconContext *ctx);
 

@@ -4796,7 +4796,7 @@ pod_dsl_parser_init(PodDslParser *self)
 
 /* --- Public API --- */
 
-/**
+/*
  * pod_dsl_parser_new:
  *
  * Creates a new DSL parser instance.
@@ -4809,7 +4809,7 @@ pod_dsl_parser_new(void)
     return g_object_new(POD_TYPE_DSL_PARSER, NULL);
 }
 
-/**
+/*
  * pod_dsl_parser_parse:
  * @self: a #PodDslParser
  * @source: the DSL source text
@@ -4843,7 +4843,7 @@ pod_dsl_parser_parse(PodDslParser  *self,
 
 /* --- Free functions --- */
 
-/**
+/*
  * pod_dsl_pod_decl_free:
  * @decl: (nullable): a #PodDslPodDecl
  *
@@ -4868,7 +4868,7 @@ pod_dsl_pod_decl_free(PodDslPodDecl *decl)
     g_free(decl);
 }
 
-/**
+/*
  * pod_dsl_var_decl_free:
  * @decl: (nullable): a #PodDslVarDecl
  *
@@ -4885,7 +4885,7 @@ pod_dsl_var_decl_free(PodDslVarDecl *decl)
     g_free(decl);
 }
 
-/**
+/*
  * pod_dsl_binding_free:
  * @binding: (nullable): a #PodDslBinding
  *
@@ -4946,7 +4946,7 @@ pod_dsl_handler_ref_free(PodDslHandlerRef *ref)
     g_free(ref);
 }
 
-/**
+/*
  * pod_dsl_program_free:
  * @program: (nullable): a #PodDslProgram
  *
@@ -5098,7 +5098,7 @@ pod_dsl_program_free(PodDslProgram *program)
     g_free(program);
 }
 
-/**
+/*
  * pod_dsl_condition_free:
  * @cond: (nullable): a #PodDslCondition
  *
@@ -5140,7 +5140,7 @@ pod_dsl_cond_node_free(PodDslCondNode *node)
     g_free(node);
 }
 
-/**
+/*
  * pod_dsl_conditional_free:
  * @cond: (nullable): a #PodDslConditional
  *
@@ -5180,7 +5180,7 @@ pod_dsl_conditional_free(PodDslConditional *cond)
     g_free(cond);
 }
 
-/**
+/*
  * pod_dsl_statement_free:
  * @stmt: (nullable): a #PodDslStatement
  *
@@ -5323,7 +5323,7 @@ pod_dsl_return_stmt_free(PodDslReturnStmt *stmt)
     g_free(stmt);
 }
 
-/**
+/*
  * pod_dsl_retry_policy_free:
  * @policy: (nullable): a #PodDslRetryPolicy
  *
@@ -5339,7 +5339,7 @@ pod_dsl_retry_policy_free(PodDslRetryPolicy *policy)
     g_free(policy);
 }
 
-/**
+/*
  * pod_dsl_retry_block_free:
  * @block: (nullable): a #PodDslRetryBlock
  *
@@ -5361,7 +5361,7 @@ pod_dsl_retry_block_free(PodDslRetryBlock *block)
     g_free(block);
 }
 
-/**
+/*
  * pod_dsl_parallel_block_free:
  * @block: (nullable): a #PodDslParallelBlock
  *

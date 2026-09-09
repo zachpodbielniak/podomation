@@ -642,7 +642,7 @@ typedef struct _PodDslProgram {
 PodDslParser *pod_dsl_parser_new(void);
 
 /**
- * pod_dsl_parser_parse:
+ * pod_dsl_parser_parse: (skip)
  * @self: a #PodDslParser
  * @source: the DSL source text to parse
  * @error: (nullable): return location for a #GError, or %NULL
@@ -650,6 +650,11 @@ PodDslParser *pod_dsl_parser_new(void);
  * Parses the DSL source text into a #PodDslProgram. On failure, returns
  * %NULL and sets @error with domain %POD_ERROR and code
  * %POD_ERROR_DSL_SYNTAX.
+ *
+ * C-only: the AST exposes discriminated unions with ownership shared between
+ * ordered statement wrappers and declaration arrays. GI cannot describe the
+ * discriminator-dependent fields or their lifetime relationships. Use the
+ * engine's source-loading API from language bindings.
  *
  * Returns: (transfer full) (nullable): the parsed program, or %NULL on error
  */

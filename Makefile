@@ -313,7 +313,7 @@ TYPELIB_FILE = $(OUTDIR)/Podomation-1.0.typelib
 GIRDIR      ?= $(DATADIR)/gir-1.0
 TYPELIBDIR  ?= $(LIBDIR)/girepository-1.0
 
-$(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS)
+$(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS) $(LIB_SOURCES) Makefile
 	@echo "Generating GIR..."
 	g-ir-scanner \
 		--namespace=Podomation --nsversion=1.0 \
@@ -322,7 +322,7 @@ $(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS)
 		--library=podomation-1.0 --library-path=$(OUTDIR) \
 		--pkg=glib-2.0 --pkg=gobject-2.0 --pkg=gio-2.0 \
 		-DPOD_COMPILATION -I$(SRCDIR) -I$(OUTDIR) \
-		--warn-all --output=$@ \
+		--warn-all --warn-error --output=$@ \
 		$(PUBLIC_HEADERS) $(LIB_SOURCES)
 
 $(TYPELIB_FILE): $(GIR_FILE)
@@ -332,6 +332,11 @@ $(TYPELIB_FILE): $(GIR_FILE)
 .PHONY: gir typelib
 gir: shared $(GIR_FILE)
 typelib: gir $(TYPELIB_FILE)
+
+# Force a fresh fatal-warning scan so cached artifacts cannot mask regressions.
+.PHONY: check-gir
+check-gir:
+	GI_SCANNER_DISABLE_CACHE=1 $(MAKE) -W $(SRCDIR)/podomation.h typelib
 
 # pkg-config file
 $(PROJECT_NAME)-1.0.pc: $(PROJECT_NAME)-1.0.pc.in

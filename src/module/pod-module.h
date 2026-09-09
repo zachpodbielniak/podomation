@@ -65,7 +65,7 @@ struct _PodModuleClass
                                      gpointer   config);
 
     /*
-     * create_instance: (virtual)
+     * create_instance:
      * @self: the template module (registered singleton)
      * @constructor_name: the DSL constructor name (e.g. "New")
      * @constructor_args: (nullable): positional string args from the DSL
@@ -86,7 +86,7 @@ struct _PodModuleClass
                                      GPtrArray   *constructor_args);
 
     /**
-     * get_dependencies: (virtual)
+     * get_dependencies:
      * @self: a #PodModule
      *
      * Returns a %NULL-terminated array of module names that this module
@@ -101,7 +101,7 @@ struct _PodModuleClass
     const gchar *const *(*get_dependencies) (PodModule *self);
 
     /**
-     * get_config_example: (virtual)
+     * get_config_example:
      * @self: a #PodModule
      *
      * Returns a YAML snippet showing example configuration for this
@@ -118,7 +118,7 @@ struct _PodModuleClass
     const gchar *(*get_config_example) (PodModule *self);
 
     /**
-     * get_help: (virtual)
+     * get_help:
      * @self: a #PodModule
      *
      * Returns a human-readable help string describing the module's
@@ -132,7 +132,7 @@ struct _PodModuleClass
     const gchar *(*get_help) (PodModule *self);
 
     /**
-     * get_constructor_params: (virtual)
+     * get_constructor_params:
      * @self: a #PodModule
      * @n_params: (out): return location for the number of parameters
      *

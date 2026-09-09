@@ -681,7 +681,7 @@ pod_dsl_lexer_init(PodDslLexer *self)
 
 /* --- Public API --- */
 
-/**
+/*
  * pod_dsl_lexer_new:
  * @source: the DSL source text to tokenize
  *
@@ -706,7 +706,7 @@ pod_dsl_lexer_new(const gchar *source)
     return self;
 }
 
-/**
+/*
  * pod_dsl_lexer_next_token:
  * @self: a #PodDslLexer
  *
@@ -739,7 +739,7 @@ pod_dsl_lexer_next_token(PodDslLexer *self)
     return lexer_produce_token(self);
 }
 
-/**
+/*
  * pod_dsl_lexer_peek_token:
  * @self: a #PodDslLexer
  *
@@ -764,7 +764,7 @@ pod_dsl_lexer_peek_token(PodDslLexer *self)
     return self->peeked;
 }
 
-/**
+/*
  * pod_dsl_lexer_push_back:
  * @self: a #PodDslLexer
  * @token: (transfer full): a token to push back into the stream
@@ -784,7 +784,7 @@ pod_dsl_lexer_push_back(PodDslLexer *self,
     self->pushed_back = token;
 }
 
-/**
+/*
  * pod_dsl_lexer_get_line:
  * @self: a #PodDslLexer
  *
@@ -799,7 +799,7 @@ pod_dsl_lexer_get_line(PodDslLexer *self)
     return self->line;
 }
 
-/**
+/*
  * pod_dsl_lexer_get_column:
  * @self: a #PodDslLexer
  *
@@ -814,7 +814,7 @@ pod_dsl_lexer_get_column(PodDslLexer *self)
     return self->column;
 }
 
-/**
+/*
  * pod_dsl_lexer_read_regex:
  * @self: a #PodDslLexer
  *
@@ -878,7 +878,7 @@ pod_dsl_lexer_read_regex(PodDslLexer *self)
     return NULL;
 }
 
-/**
+/*
  * pod_dsl_lexer_read_raw_block:
  * @self: a #PodDslLexer
  *
@@ -1026,12 +1026,27 @@ pod_dsl_lexer_read_raw_block(PodDslLexer *self)
     return g_string_free(body, FALSE);
 }
 
-/**
+/*
  * pod_token_free:
  * @token: (nullable): a #PodToken to free
  *
  * Frees a token and its value string. Safe to call with %NULL.
  */
+G_DEFINE_BOXED_TYPE(PodToken, pod_token, pod_token_copy, pod_token_free)
+
+PodToken *
+pod_token_copy(const PodToken *token)
+{
+	PodToken *copy;
+
+	/* Text is uniquely owned, so each boxed copy needs its own allocation. */
+	g_return_val_if_fail(token != NULL, NULL);
+	copy = g_new(PodToken, 1);
+	*copy = *token;
+	copy->value = g_strdup(token->value);
+	return copy;
+}
+
 void
 pod_token_free(PodToken *token)
 {
