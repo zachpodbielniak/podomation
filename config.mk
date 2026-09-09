@@ -27,23 +27,28 @@ PKG_LIBS := $(shell pkg-config --libs $(PKG_DEPS))
 # yaml-glib's build splits output by type: build/release/ (DEBUG=0) or
 # build/debug/ (DEBUG=1). Podomation always builds it with DEBUG=0 — see the
 # Makefile target.
-YAML_GLIB_DIR = deps/yaml-glib
+# `?=' so an embedder can point every yaml-glib consumer at one copy.
+# The module link line used to name $(AI_GLIB_DIR)/deps/yaml-glib
+# directly, which breaks the moment ai-glib is itself pointed at a shared
+# checkout and stops building its own -- and breaks invisibly, because a
+# stale archive from an earlier build satisfies the link.
+YAML_GLIB_DIR ?= deps/yaml-glib
 YAML_GLIB_OUTDIR = $(YAML_GLIB_DIR)/build/release
 YAML_GLIB_STATIC = $(YAML_GLIB_OUTDIR)/libyaml-glib-1.0.a
 YAML_GLIB_CFLAGS = -I$(YAML_GLIB_DIR)/src
 
 # crispy (bundled under deps/crispy, built as static lib)
-CRISPY_DIR = deps/crispy
+CRISPY_DIR ?= deps/crispy
 CRISPY_STATIC = $(CRISPY_DIR)/build/release/libcrispy.a
 CRISPY_CFLAGS = -I$(CRISPY_DIR)/src
 
 # bacon (bundled under deps/bacon, built as static lib)
-BACON_DIR = deps/bacon
+BACON_DIR ?= deps/bacon
 BACON_STATIC = $(BACON_DIR)/build/release/libbacon-1.0.a
 BACON_CFLAGS = -I$(BACON_DIR)/src
 
 # mcp-glib (bundled under deps/mcp-glib, built as static lib)
-MCP_GLIB_DIR = deps/mcp-glib
+MCP_GLIB_DIR ?= deps/mcp-glib
 MCP_GLIB_STATIC = $(MCP_GLIB_DIR)/build/libmcp-glib-1.0.a
 MCP_GLIB_CFLAGS = -I$(MCP_GLIB_DIR)/src -I$(MCP_GLIB_DIR)/build
 
@@ -51,7 +56,7 @@ MCP_GLIB_CFLAGS = -I$(MCP_GLIB_DIR)/src -I$(MCP_GLIB_DIR)/build
 # NOTE: ai-glib is NOT linked into libpodomation — only AI module .so files use it
 # ai-glib's build splits output by type: build/release/ (DEBUG=0) or build/debug/
 # (DEBUG=1). Podomation always builds it with DEBUG=0 — see Makefile target.
-AI_GLIB_DIR = deps/ai-glib
+AI_GLIB_DIR ?= deps/ai-glib
 AI_GLIB_OUTDIR = $(AI_GLIB_DIR)/build/release
 AI_GLIB_STATIC = $(AI_GLIB_OUTDIR)/libai-glib-1.0.a
 AI_GLIB_CFLAGS = -I$(AI_GLIB_DIR)/src -I$(AI_GLIB_OUTDIR)

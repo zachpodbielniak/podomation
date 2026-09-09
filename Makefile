@@ -291,17 +291,17 @@ modules: $(LIB_STATIC) $(MODULE_HEADER_STAMP)
 			name=$$(basename $$dir); \
 			echo "Building module: $$name..."; \
 			$(MAKE) -C $$dir \
-				OUTDIR=$(CURDIR)/$(OUTDIR)/modules \
-				LIB_STATIC=$(CURDIR)/$(LIB_STATIC) \
+				OUTDIR=$(abspath $(OUTDIR))/modules \
+				LIB_STATIC=$(abspath $(LIB_STATIC)) \
 				MODULE_CFLAGS="$(CFLAGS_BASE) $(CFLAGS_OPT) $(PKG_CFLAGS) -DPOD_COMPILATION -I$(CURDIR)/$(SRCDIR) -I$(CURDIR)/$(OUTDIR)" \
 				MODULE_LDFLAGS="$(MODULE_LDFLAGS)" \
-				SRCDIR=$(CURDIR)/$(SRCDIR) \
-				AI_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_STATIC) \
-				AI_GLIB_CFLAGS="-I$(CURDIR)/$(AI_GLIB_DIR)/src -I$(CURDIR)/$(AI_GLIB_OUTDIR)" \
-				AI_GLIB_YAML_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_DIR)/deps/yaml-glib/build/release/libyaml-glib-1.0.a \
-				CRISPY_CFLAGS="-I$(CURDIR)/$(CRISPY_DIR)/src" \
-			BACON_CFLAGS="-I$(CURDIR)/$(BACON_DIR)/src" \
-			BACON_STATIC=$(CURDIR)/$(BACON_STATIC) \
+				SRCDIR=$(abspath $(SRCDIR)) \
+				AI_GLIB_STATIC=$(abspath $(AI_GLIB_STATIC)) \
+				AI_GLIB_CFLAGS="-I$(abspath $(AI_GLIB_DIR))/src -I$(abspath $(AI_GLIB_OUTDIR))" \
+				AI_GLIB_YAML_GLIB_STATIC=$(abspath $(YAML_GLIB_STATIC)) \
+				CRISPY_CFLAGS="-I$(abspath $(CRISPY_DIR))/src" \
+			BACON_CFLAGS="-I$(abspath $(BACON_DIR))/src" \
+			BACON_STATIC=$(abspath $(BACON_STATIC)) \
 				|| exit 1; \
 		fi; \
 	done
