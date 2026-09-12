@@ -7,6 +7,8 @@
 
 In-memory key-value store backed by optional flat-file persistence. Supports set, get, delete, increment, and existence checks.
 
+All handlers accept positional tuples from the DSL and named =a{sv}= dictionaries from C callers. Keys and values must be strings; empty strings are preserved as data. Dictionary entry order does not matter.
+
 --------------
 
 ** Handler Actions
@@ -106,6 +108,12 @@ modules:
 | Field     | Type   | Default | Description                                                                   |
 |-----------+--------+---------+-------------------------------------------------------------------------------|
 | =db_path= | string | =null=  | File path for flat-file persistence (loaded on activate, saved on deactivate) |
+
+Persistence uses one =key=value= record per line. Loading reads complete records without a fixed line-length limit, so keys and values longer than 4096 bytes round-trip intact. Only the first equals sign separates the key and value; further equals signs belong to the value. Blank lines and lines without an equals sign are ignored, and the last record does not need a trailing newline.
+
+The format has no escaping: keys cannot contain equals signs or newlines, and values cannot contain newlines if they must survive a restart. State is saved on deactivation, so an abrupt process exit can lose changes since the previous save.
+
+The module keeps its own copy of =db_path=. The configuration object releases its copy when reloaded or disposed; repeatedly replacing configurations does not retain old state-store paths.
 
 --------------
 

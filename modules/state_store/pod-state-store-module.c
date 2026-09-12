@@ -52,40 +52,47 @@ static const gchar *const supported_handlers[] = {
 static void
 load_store_from_file(PodStateStoreModule *self)
 {
-    FILE  *fp;
-    gchar  line[4096];
+    g_autoptr(GFile) file = NULL;
+    g_autoptr(GFileInputStream) stream = NULL;
+    g_autoptr(GDataInputStream) input = NULL;
+    g_autoptr(GError) error = NULL;
+    gchar *line;
 
     if (self->db_path == NULL || self->db_path[0] == '\0')
         return;
 
-    fp = fopen(self->db_path, "r");
-    if (fp == NULL)
-        return;
-
-    while (fgets(line, sizeof(line), fp) != NULL)
+    file = g_file_new_for_path(self->db_path);
+    stream = g_file_read(file, NULL, &error);
+    if (stream == NULL)
     {
-        gchar *nl;
-        gchar *eq;
-
-        /* Strip trailing newline */
-        nl = strchr(line, '\n');
-        if (nl != NULL)
-            *nl = '\0';
-
-        /* Skip empty lines */
-        if (line[0] == '\0')
-            continue;
-
-        /* Find the first '=' separator */
-        eq = strchr(line, '=');
-        if (eq == NULL)
-            continue;
-
-        *eq = '\0';
-        g_hash_table_insert(self->store, g_strdup(line), g_strdup(eq + 1));
+        /* A missing file is normal for a new store; other failures are not. */
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+            g_warning("StateStore: failed to read %s: %s",
+                      self->db_path, error->message);
+        return;
     }
 
-    fclose(fp);
+    /* Read complete records: fixed-size chunks truncate long values and
+     * can turn the remainder after a chunk boundary into a phantom key. */
+    input = g_data_input_stream_new(G_INPUT_STREAM(stream));
+    g_data_input_stream_set_newline_type(input, G_DATA_STREAM_NEWLINE_TYPE_LF);
+    while ((line = g_data_input_stream_read_line(input, NULL, NULL, &error)) != NULL)
+    {
+        gchar *eq;
+
+        /* Split only at the first '='; values can contain further '='. */
+        eq = strchr(line, '=');
+        if (eq != NULL)
+        {
+            *eq = '\0';
+            g_hash_table_insert(self->store, g_strdup(line), g_strdup(eq + 1));
+        }
+        g_free(line);
+    }
+
+    if (error != NULL)
+        g_warning("StateStore: failed to read %s: %s",
+                  self->db_path, error->message);
     g_message("StateStore: loaded %u entries from %s",
               g_hash_table_size(self->store), self->db_path);
 }
@@ -131,6 +138,7 @@ pod_state_store_module_handle_event(PodEventHandler  *handler,
 {
     PodStateStoreModule *self = POD_STATE_STORE_MODULE(handler);
     const gchar         *key  = NULL;
+    g_autoptr(GVariant) key_param = NULL;
 
     (void)event_data;
 
@@ -139,18 +147,17 @@ pod_state_store_module_handle_event(PodEventHandler  *handler,
     if (result != NULL)
         *result = NULL;
 
-    /* Extract key from first tuple element */
-    if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
+    /* Reject unknown actions before resolving their undeclared arguments. */
+    if (!g_strv_contains(supported_handlers, event_name))
     {
-        gsize n_children = g_variant_n_children(params);
-        if (n_children > 0)
-        {
-            GVariant *v0 = g_variant_get_child_value(params, 0);
-            if (g_variant_is_of_type(v0, G_VARIANT_TYPE_STRING))
-                key = g_variant_get_string(v0, NULL);
-            g_variant_unref(v0);
-        }
+        g_warning("StateStore: unsupported event '%s'", event_name);
+        return FALSE;
     }
+
+    /* Keep empty strings as data and own the value throughout dispatch. */
+    key_param = pod_params_lookup_value(handler, event_name, params, "key");
+    if (key_param != NULL && g_variant_is_of_type(key_param, G_VARIANT_TYPE_STRING))
+        key = g_variant_get_string(key_param, NULL);
 
     if (key == NULL)
     {
@@ -162,19 +169,15 @@ pod_state_store_module_handle_event(PodEventHandler  *handler,
     if (g_strcmp0(event_name, "set") == 0)
     {
         const gchar *value = NULL;
+        g_autoptr(GVariant) value_param = NULL;
 
-        if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
-            g_variant_n_children(params) > 1)
-        {
-            GVariant *v1 = g_variant_get_child_value(params, 1);
-            if (g_variant_is_of_type(v1, G_VARIANT_TYPE_STRING))
-                value = g_variant_get_string(v1, NULL);
-            g_variant_unref(v1);
-        }
+        value_param = pod_params_lookup_value(handler, event_name, params, "value");
+        if (value_param != NULL && g_variant_is_of_type(value_param, G_VARIANT_TYPE_STRING))
+            value = g_variant_get_string(value_param, NULL);
 
         if (value == NULL)
         {
-            g_warning("StateStore: set requires (key, value) tuple");
+            g_warning("StateStore: set requires string key and value parameters");
             return FALSE;
         }
 

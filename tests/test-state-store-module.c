@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -643,11 +644,164 @@ test_state_store_module_parent_type(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/*
+ * C callers pass named dictionaries; exercise every action with a seeded
+ * value so reads, writes, and deletion must all reach the same storage key.
+ */
+static void
+test_state_store_dictionary(gconstpointer data)
+{
+    const gchar *action = (const gchar *)data;
+    g_autoptr(PodStateStoreModule) module = NULL;
+    g_autoptr(GVariant) params = NULL;
+    g_autoptr(GVariant) result = NULL;
+    GVariantBuilder builder;
+    const gchar *value;
+    gboolean flag;
+    gint32 number;
+
+    module = g_object_new(POD_TYPE_STATE_STORE_MODULE, NULL);
+    params = g_variant_ref_sink(g_variant_new("(ss)", "counter", "5"));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(module),
+                                                "set", NULL, params, NULL));
+    g_clear_pointer(&params, g_variant_unref);
+    g_variant_builder_init(&builder, G_VARIANT_TYPE_VARDICT);
+    /* Reverse declaration order to require lookup by name, not position. */
+    g_variant_builder_add(&builder, "{sv}", "value", g_variant_new_string("9"));
+    g_variant_builder_add(&builder, "{sv}", "key", g_variant_new_string("counter"));
+    params = g_variant_ref_sink(g_variant_builder_end(&builder));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(module),
+                                                action, NULL, params, &result));
+    g_assert_nonnull(result);
+    g_assert_true(g_variant_lookup(result, "key", "&s", &value));
+    g_assert_cmpstr(value, ==, "counter");
+
+    if (g_str_equal(action, "increment"))
+    {
+        g_assert_true(g_variant_lookup(result, "new_value", "i", &number));
+        g_assert_cmpint(number, ==, 6);
+    }
+    else if (g_str_equal(action, "has") || g_str_equal(action, "delete"))
+    {
+        g_assert_true(g_variant_lookup(result,
+                                       g_str_equal(action, "has") ? "exists" : "deleted",
+                                       "b", &flag));
+        g_assert_true(flag);
+    }
+    else
+    {
+        g_assert_true(g_variant_lookup(result, "value", "&s", &value));
+        g_assert_cmpstr(value, ==, g_str_equal(action, "set") ? "9" : "5");
+    }
+
+    /* Observe the mutation through the public get handler, using a tuple. */
+    g_clear_pointer(&params, g_variant_unref);
+    g_clear_pointer(&result, g_variant_unref);
+    params = g_variant_ref_sink(g_variant_new("(s)", "counter"));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(module),
+                                                "get", NULL, params, &result));
+    g_assert_true(g_variant_lookup(result, "found", "b", &flag));
+    g_assert_cmpint(flag, ==, !g_str_equal(action, "delete"));
+    g_assert_true(g_variant_lookup(result, "value", "&s", &value));
+    g_assert_cmpstr(value, ==, g_str_equal(action, "delete") ? "" :
+                   g_str_equal(action, "set") ? "9" :
+                   g_str_equal(action, "increment") ? "6" : "5");
+}
+
+/* Empty strings are legitimate stored data, in either argument shape. */
+static void
+test_state_store_empty_strings(gconstpointer data)
+{
+    gboolean dictionary = GPOINTER_TO_INT(data);
+    g_autoptr(PodStateStoreModule) module = NULL;
+    g_autoptr(GVariant) params = NULL;
+    g_autoptr(GVariant) result = NULL;
+    const gchar *value;
+    gboolean found;
+
+    module = g_object_new(POD_TYPE_STATE_STORE_MODULE, NULL);
+    params = g_variant_ref_sink(dictionary ?
+        g_variant_new_parsed("{'key': <''>, 'value': <''>}") :
+        g_variant_new("(ss)", "", ""));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(module),
+                                                "set", NULL, params, NULL));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(module),
+                                                "get", NULL, params, &result));
+    g_assert_true(g_variant_lookup(result, "found", "b", &found));
+    g_assert_true(found);
+    g_assert_true(g_variant_lookup(result, "value", "&s", &value));
+    g_assert_cmpstr(value, ==, "");
+}
+
+/*
+ * Save and reload through the lifecycle with a fresh module. Put an '='
+ * beyond the old fgets boundary: a partial record must not become a key.
+ */
+static void
+test_state_store_long_record(void)
+{
+    g_autoptr(PodStateStoreModule) module = NULL;
+    g_autoptr(PodConfig) config = NULL;
+    g_autoptr(GVariant) params = NULL;
+    g_autoptr(GVariant) result = NULL;
+    g_autoptr(GError) error = NULL;
+    g_autofree gchar *directory = NULL;
+    g_autofree gchar *path = NULL;
+    g_autofree gchar *long_value = NULL;
+    const gchar *value;
+    gboolean found;
+
+    directory = g_dir_make_tmp("pod-state-store-XXXXXX", &error);
+    g_assert_no_error(error);
+    path = g_build_filename(directory, "state.db", NULL);
+    config = pod_config_new();
+    g_free(config->modules.state_store.db_path);
+    config->modules.state_store.db_path = g_strdup(path);
+    long_value = g_strnfill(12000, 'x');
+    long_value[6000] = '=';
+
+    module = g_object_new(POD_TYPE_STATE_STORE_MODULE, NULL);
+    pod_module_configure(POD_MODULE(module), config);
+    g_assert_true(pod_module_activate(POD_MODULE(module)));
+    params = g_variant_ref_sink(g_variant_new("(ss)", "payload", long_value));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(module),
+                                                "set", NULL, params, NULL));
+    pod_module_deactivate(POD_MODULE(module));
+    g_clear_object(&module);
+    g_clear_pointer(&params, g_variant_unref);
+
+    module = g_object_new(POD_TYPE_STATE_STORE_MODULE, NULL);
+    pod_module_configure(POD_MODULE(module), config);
+    g_assert_true(pod_module_activate(POD_MODULE(module)));
+    params = g_variant_ref_sink(g_variant_new("(s)", "payload"));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(module),
+                                                "get", NULL, params, &result));
+    g_assert_true(g_variant_lookup(result, "found", "b", &found));
+    g_assert_true(found);
+    g_assert_true(g_variant_lookup(result, "value", "&s", &value));
+    g_assert_cmpuint(strlen(value), ==, strlen(long_value));
+    g_assert_cmpstr(value, ==, long_value);
+    g_assert_cmpuint(g_hash_table_size(module->store), ==, 1);
+    pod_module_deactivate(POD_MODULE(module));
+    g_clear_object(&module);
+    g_assert_cmpint(g_remove(path), ==, 0);
+    g_assert_cmpint(g_rmdir(directory), ==, 0);
+}
+
 int
 main(int   argc,
      char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
+
+    g_test_add_data_func("/state-store-module/dictionary/set", "set", test_state_store_dictionary);
+    g_test_add_data_func("/state-store-module/dictionary/get", "get", test_state_store_dictionary);
+    g_test_add_data_func("/state-store-module/dictionary/delete", "delete", test_state_store_dictionary);
+    g_test_add_data_func("/state-store-module/dictionary/increment", "increment", test_state_store_dictionary);
+    g_test_add_data_func("/state-store-module/dictionary/has", "has", test_state_store_dictionary);
+    g_test_add_data_func("/state-store-module/empty/tuple", GINT_TO_POINTER(FALSE), test_state_store_empty_strings);
+    g_test_add_data_func("/state-store-module/empty/dictionary", GINT_TO_POINTER(TRUE), test_state_store_empty_strings);
+    g_test_add_func("/state-store-module/persistence/long-record", test_state_store_long_record);
 
 	g_test_add_func("/state-store-module/type-registration",
 	                test_state_store_module_type_registration);

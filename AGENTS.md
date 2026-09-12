@@ -283,6 +283,8 @@ One of them, `self`, is **not** a `.so`: it is compiled into libpodomation and r
 `pod_module_manager_new()`, so it is present with or without `-M`. It behaves like any other
 handler module everywhere else — `list-modules`, `help-module`, LSP completion, validation.
 
+`state_store` accepts DSL tuples and named C dictionaries, preserving empty string keys and values. Its optional flat-file persistence reads complete `key=value` lines without a fixed record-size limit; the format has no escaping, so persistent keys cannot contain `=` or newlines and persistent values cannot contain newlines. See `docs/modules/state-store.org`.
+
 ### The `self` Namespace
 
 `self` is always available — no `pod` declaration, no module path. It exposes read-only facts

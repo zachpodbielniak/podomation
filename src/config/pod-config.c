@@ -224,6 +224,9 @@ pod_config_clear_strings(PodConfig *self)
 	/* event_store */
 	g_clear_pointer(&m->event_store.store_path, g_free);
 
+    /* state_store: release the configured path on reload and disposal. */
+    g_clear_pointer(&m->state_store.db_path, g_free);
+
 	/* homeassistant */
 	g_clear_pointer(&m->homeassistant.url, g_free);
 	g_clear_pointer(&m->homeassistant.access_token, g_free);

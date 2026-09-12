@@ -127,6 +127,27 @@ gboolean     pod_params_has(GVariant    *params,
                             guint        index);
 
 /**
+ * pod_params_lookup_value:
+ * @handler: the handler the parameters were built for
+ * @handler_name: the handler function name
+ * @params: (nullable): the handler parameter variant
+ * @name: parameter name, as declared in get_handler_params()
+ *
+ * Reads dictionaries by name and tuples by the declared parameter order.
+ * Unlike the string helpers, preserves empty strings and the original type.
+ * Use this when an empty string is data, as in a key-value store, rather
+ * than an omitted optional argument. The returned reference remains valid
+ * after @params is released. An undeclared tuple parameter returns %NULL.
+ *
+ * Returns: (nullable) (transfer full): the unconverted parameter, or %NULL
+ *   when absent
+ */
+GVariant *pod_params_lookup_value(PodEventHandler *handler,
+                                  const gchar     *handler_name,
+                                  GVariant        *params,
+                                  const gchar     *name);
+
+/**
  * pod_params_lookup_string:
  * @handler: the handler the parameters were built for
  * @handler_name: the handler function name, as passed to handle_event()

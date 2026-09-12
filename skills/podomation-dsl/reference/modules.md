@@ -92,6 +92,8 @@ below.
 Confirm the exact function names with `help-module` before using them — the validator
 does not check them.
 
+`state_store` preserves empty string keys and values and accepts both DSL tuples and named C dictionaries. With `db_path` configured, it loads complete `key=value` records, including records longer than 4096 bytes. There is no escaping: persistent keys cannot contain `=` or newlines, and persistent values cannot contain newlines. See `docs/modules/state-store.org`.
+
 ## The `self` namespace
 
 `self` is always available — no `pod` declaration, no `-M`. It answers two recurring

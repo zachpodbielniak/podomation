@@ -260,6 +260,25 @@ params_declared_index(PodEventHandler *handler,
     return -1;
 }
 
+GVariant *
+pod_params_lookup_value(PodEventHandler *handler,
+                        const gchar     *handler_name,
+                        GVariant        *params,
+                        const gchar     *name)
+{
+    gint index;
+
+    /* A dictionary needs only a name; a tuple also needs its declaration. */
+    if (params == NULL || name == NULL)
+        return NULL;
+
+    index = params_declared_index(handler, handler_name, name);
+    if (index < 0 && !g_variant_is_of_type(params, G_VARIANT_TYPE_VARDICT))
+        return NULL;
+
+    return params_value(params, name, index < 0 ? 0 : (guint)index);
+}
+
 const gchar *
 pod_params_lookup_string(PodEventHandler *handler,
                          const gchar     *handler_name,

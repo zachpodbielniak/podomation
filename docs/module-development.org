@@ -1018,6 +1018,8 @@ mode = pod_params_get_int64(params, "mode", 2, mode);   /* default preserved */
 Keep the indexes and the declared array in sync. If you add a parameter in the
 middle of a list, every later index shifts.
 
+Prefer the =pod_params_lookup_*= family for new handlers: it takes the handler instance and action name and resolves tuple positions from =get_handler_params()=, avoiding a second copy of the declaration order. The string helpers treat empty strings as omitted optional arguments. When empty strings are actual data, use =pod_params_lookup_value()= instead, check the returned variant's type, and release its owned reference with =g_autoptr(GVariant)=. This raw accessor accepts both dictionaries and tuples, preserves the original type and empty strings, and returns =NULL= for a missing argument. Its result remains valid after the parameter container is released.
+
 ** Testing Modules
 :PROPERTIES:
 :CUSTOM_ID: testing-modules

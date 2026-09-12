@@ -439,11 +439,36 @@ test_config_yaml_without_module_paths_keeps_defaults(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Module config strings belong to PodConfig. Repeated disposal must release
+ * the database path and clear its pointer, like the other owned paths.
+ */
+static void
+test_config_state_store_dispose(void)
+{
+    g_autoptr(PodConfig) config = NULL;
+    g_autoptr(GError) error = NULL;
+
+    config = pod_config_new();
+    g_assert_true(pod_config_load_from_string(config,
+        "modules:\n  state_store:\n    db_path: /tmp/podomation-state-test.db\n",
+        &error));
+    g_assert_no_error(error);
+    g_assert_cmpstr(config->modules.state_store.db_path, ==,
+                   "/tmp/podomation-state-test.db");
+    g_object_run_dispose(G_OBJECT(config));
+    g_assert_null(config->modules.state_store.db_path);
+    g_object_run_dispose(G_OBJECT(config));
+    g_assert_null(config->modules.state_store.db_path);
+}
+
 int
 main(int   argc,
      char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
+
+    g_test_add_func("/config/state-store-dispose", test_config_state_store_dispose);
 
     g_test_add_func("/config/defaults", test_config_defaults);
     g_test_add_func("/config/default-module-states",

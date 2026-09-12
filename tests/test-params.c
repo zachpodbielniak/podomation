@@ -341,10 +341,83 @@ test_null_params_are_safe(void)
     g_object_unref(h);
 }
 
+/*
+ * Raw access preserves empty strings and types, with an independent owned
+ * reference. Serialized and tree variants must both outlive their parent.
+ */
+static void
+test_lookup_value_owned(gconstpointer data)
+{
+    guint shape = GPOINTER_TO_UINT(data);
+    g_autoptr(TestDeclHandler) handler = NULL;
+    g_autoptr(GVariant) params = NULL;
+    g_autoptr(GVariant) value = NULL;
+    g_autoptr(GVariant) number = NULL;
+    g_autoptr(GBytes) bytes = NULL;
+    GVariant *serialized;
+
+    handler = g_object_new(TEST_TYPE_DECL_HANDLER, NULL);
+    params = g_variant_ref_sink((shape & 1) != 0 ?
+        g_variant_new_parsed("{'retries': <7>, 'payload': <''>, 'topic': <'alerts'>}") :
+        g_variant_new("(ssi)", "alerts", "", 7));
+    if ((shape & 2) != 0)
+    {
+        bytes = g_variant_get_data_as_bytes(params);
+        serialized = g_variant_ref_sink(g_variant_new_from_bytes(
+            g_variant_get_type(params), bytes, TRUE));
+        g_clear_pointer(&params, g_variant_unref);
+        params = serialized;
+    }
+
+    value = pod_params_lookup_value(POD_EVENT_HANDLER(handler), "send", params, "payload");
+    number = pod_params_lookup_value(POD_EVENT_HANDLER(handler), "send", params, "retries");
+    g_clear_pointer(&params, g_variant_unref);
+    g_clear_pointer(&bytes, g_bytes_unref);
+    g_assert_nonnull(value);
+    g_assert_true(g_variant_is_of_type(value, G_VARIANT_TYPE_STRING));
+    g_assert_cmpstr(g_variant_get_string(value, NULL), ==, "");
+    g_assert_nonnull(number);
+    g_assert_true(g_variant_is_of_type(number, G_VARIANT_TYPE_INT32));
+    g_assert_cmpint(g_variant_get_int32(number), ==, 7);
+}
+
+/* Missing or undeclared tuple fields must never fall back to position zero. */
+static void
+test_lookup_value_missing(void)
+{
+    g_autoptr(TestDeclHandler) handler = NULL;
+    g_autoptr(GVariant) tuple = NULL;
+    g_autoptr(GVariant) dict = NULL;
+    g_autoptr(GVariant) value = NULL;
+    PodEventHandler *eh;
+
+    handler = g_object_new(TEST_TYPE_DECL_HANDLER, NULL);
+    eh = POD_EVENT_HANDLER(handler);
+    tuple = g_variant_ref_sink(g_variant_new("(s)", "alerts"));
+    dict = make_dict_params();
+    g_assert_null(pod_params_lookup_value(eh, "send", NULL, "topic"));
+    g_assert_null(pod_params_lookup_value(eh, "send", tuple, NULL));
+    g_assert_null(pod_params_lookup_value(eh, "send", tuple, "unknown"));
+    g_assert_null(pod_params_lookup_value(eh, "send", tuple, "payload"));
+    g_assert_null(pod_params_lookup_value(eh, "unknown", tuple, "topic"));
+    g_assert_null(pod_params_lookup_value(NULL, "send", tuple, "topic"));
+    g_assert_null(pod_params_lookup_value(eh, "send", dict, "unknown"));
+    /* Dictionaries can resolve names even without a declaration. */
+    value = pod_params_lookup_value(NULL, NULL, dict, "topic");
+    g_assert_nonnull(value);
+    g_assert_cmpstr(g_variant_get_string(value, NULL), ==, "alerts");
+}
+
 int
 main(int argc, char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
+
+    g_test_add_data_func("/params/raw/tuple", GUINT_TO_POINTER(0), test_lookup_value_owned);
+    g_test_add_data_func("/params/raw/dictionary", GUINT_TO_POINTER(1), test_lookup_value_owned);
+    g_test_add_data_func("/params/raw/serialized-tuple", GUINT_TO_POINTER(2), test_lookup_value_owned);
+    g_test_add_data_func("/params/raw/serialized-dictionary", GUINT_TO_POINTER(3), test_lookup_value_owned);
+    g_test_add_func("/params/raw/missing", test_lookup_value_missing);
 
     g_test_add_func("/params/get-string-reads-both-shapes",
                     test_get_string_reads_both_shapes);
