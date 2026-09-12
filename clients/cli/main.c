@@ -325,6 +325,9 @@ do_load_pod_file(PodEngine   *engine,
     cfg->modules.ai_chat.enabled         = TRUE;
     cfg->modules.ai_claude_code.enabled  = TRUE;
     cfg->modules.ai_opencode.enabled     = TRUE;
+    cfg->modules.ai_codex_cli.enabled    = TRUE;
+    cfg->modules.ai_cursor.enabled       = TRUE;
+    cfg->modules.ai_antigravity.enabled  = TRUE;
     cfg->modules.dlq.enabled             = TRUE;
     cfg->modules.event_store.enabled     = TRUE;
     cfg->modules.homeassistant.enabled   = TRUE;

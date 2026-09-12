@@ -1,0 +1,58 @@
+#+title: Dedicated ai_codex_cli CLI module
+#+description: Configuration, constructors and session behavior for the ai-glib codex_cli CLI provider
+
+* Overview
+
+=ai_codex_cli= is a dedicated dual-role module backed by ai-glib's codex_cli CLI client. It accepts prompts and emits response/error events, matching the existing =ai_claude_code=, =ai_opencode= and =ai_grok_build= module pattern. Its library is =libpod-module-ai_codex_cli.so=. The CLI must already be installed and authenticated; Podomation does not install it or perform login.
+
+* Configuration
+
+#+begin_src yaml
+modules:
+  ai_codex_cli:
+    enabled: false
+    model: ""
+    system_prompt: ""
+    session_id: ""
+    session_persist: true
+    skip_permissions: false
+    working_directory: ""
+    options: {}
+#+end_src
+
+An empty =model= preserves the ai-glib provider default. =system_prompt= sets instructions; the provider controls how those reach fresh or resumed CLI sessions. =skip_permissions= is opt-in. Provider-specific settings are available under =options:=, using either underscores or hyphens. Options are applied last and override named settings. =podomation help-module ai_codex_cli= introspects the client's actual properties, including =executable_path= for an executable outside PATH. Unknown option names produce a warning. Build packages are listed in [[file:ai_chat.org][the AI chat build dependencies]].
+
+There is no named =max_tokens= setting: this CLI backend ignores the token limit argument. Do not use it as a run budget.
+
+* Constructor and instance isolation
+
+=new([session_id], [working_directory])= creates a separate agent instance. Nonempty constructor arguments override that pod's YAML settings; omitted or empty arguments inherit the template. The working directory selects the child's cwd. Each instance has independent message history and provider state.
+
+#+begin_example
+pod agent = ai_codex_cli->new("", "/srv/project");
+pod resumed = ai_codex_cli->new("existing-session", "/srv/project");
+#+end_example
+
+* Handlers and events
+
+| Handler | Argument | Behavior |
+|---------+----------+----------|
+| =complete= | =prompt= (required string) | Send a one-shot message list |
+| =chat= | =prompt= (required string) | Append to this pod's message history |
+| =reset= | None | Clear Podomation's message history |
+
+=on_response= contains =text=, =model=, =stop_reason=, =input_tokens= and =output_tokens=, plus =session_id= when the CLI client has one. The session ID is read from the provider after each response, including newly created sessions. =on_error= contains =error= and =event_name=. =on_chunk= is reserved; streaming is not wired by the module base.
+
+CLI session persistence is separate from Podomation's message history. =session_persist: true= lets the backend capture/resume sessions; set it to =false= for independent =complete= calls. =reset= does not delete an external session or clear the provider's session ID. A configured ID is only resumed where the backend's persistence semantics permit it.
+
+* Example
+
+#+begin_example
+pod boot = engine->new();
+pod agent = ai_codex_cli->new();
+boot->on_startup => agent->complete("Report the project status.");
+agent->on_response => log->write_info("{event->text}");
+agent->/on_error/ => log->write_error("{event->error}");
+#+end_example
+
+The complete YAML example is =data/examples/ai-codex-cli.yaml=. Validation and simulation do not execute the agent. Normal module tests exercise configuration and response metadata without live CLI calls.

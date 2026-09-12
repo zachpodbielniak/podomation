@@ -116,6 +116,9 @@ $(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) $(AI_G
 $(OUTDIR)/tests/test-ai-grok-build-module: $(TESTDIR)/test-ai-grok-build-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/grok_build -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
 
+$(OUTDIR)/tests/test-ai-codex-cli-module $(OUTDIR)/tests/test-ai-cursor-module $(OUTDIR)/tests/test-ai-antigravity-module: $(OUTDIR)/tests/%: $(TESTDIR)/%.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -Imodules/ai/base -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
+
 $(OUTDIR)/tests/test-crispy-module: $(TESTDIR)/test-crispy-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
 

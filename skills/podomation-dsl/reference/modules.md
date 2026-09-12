@@ -41,38 +41,38 @@ Error: Binding in pod 't' references unknown handler module 'timer'
 
 ## Inventory as of podomation 1.0.0
 
-114 modules: 17 `event-source`, 23 `event-handler`, 74 `dual`. Re-run `list-modules` rather
+117 modules: 17 `event-source`, 23 `event-handler`, 77 `dual`. Re-run `list-modules` rather
 than trusting this list.
 
 ### event-source (17)
 
-`astronomical` `auth` `cert_monitor` `cron` `dbus` `dns_monitor` `exec_pipe`
-`forgejo_poll` `gitea_poll` `github_poll` `gitlab_poll` `healthcheck` `inotify`
-`journal` `notifications` `public_ip` `timer`
+`astronomical` `auth` `cert_monitor` `cron` `dbus` `dns_monitor` `exec_pipe` `forgejo_poll`
+`gitea_poll` `github_poll` `gitlab_poll` `healthcheck` `inotify` `journal` `notifications` `public_ip`
+`timer`
 
 ### event-handler (23)
 
-`acme` `ai_classify` `ai_digest` `ai_vision` `distrobox` `fileio` `firewall` `json` `log` `metrics`
-`network` `otel` `print` `rate_limiter` `regex` `self` `shell` `state_store` `system` `text`
-`transform` `varfile` `webhook`
+`acme` `ai_classify` `ai_digest` `ai_vision` `distrobox` `fileio` `firewall` `json`
+`log` `metrics` `network` `otel` `print` `rate_limiter` `regex` `self`
+`shell` `state_store` `system` `text` `transform` `varfile` `webhook`
 
 `self` is the one module that is **not** a `.so`. It is built into libpodomation and is
 therefore present even with no module path at all. Everything else about it is normal: it has
 a role, a `help-module` page, and LSP completion. See [The `self` namespace](#the-self-namespace)
 below.
 
-### dual — source and handler (74)
+### dual — source and handler (77)
 
-`aggregate` `ai_chat` `ai_claude_code` `ai_grok_build` `ai_opencode` `alertmanager` `audio`
-`bacon`
-`bash` `bluetooth` `caldav` `camera` `clipboard` `cmacs` `container` `context` `crispy`
-`db_postgres` `db_sqlite` `discord` `disk` `display` `dlq` `email` `engine` `ethernet`
-`event_store` `forgejo` `fs_btrfs` `fs_mount` `fs_zfs` `geo` `git` `gitea` `github`
-`gitlab` `gotify` `gpio` `homeassistant` `http` `idle` `kubernetes` `market` `mastodon`
-`matrix` `mpris` `mq_fifo` `mq_mqtt` `mq_mqueue` `nats` `ntfy` `octoprint` `power`
-`process` `qbittorrent` `receipt` `redis` `registry` `rss` `sentry` `serial` `slack`
-`socket` `ssh` `sysmon` `systemd` `telegram` `udev` `unifi` `vault` `vm_proxmox` `vm_virtmanager`
-`weather` `wifi`
+`aggregate` `ai_antigravity` `ai_chat` `ai_claude_code` `ai_codex_cli` `ai_cursor` `ai_grok_build` `ai_opencode`
+`alertmanager` `audio` `bacon` `bash` `bluetooth` `caldav` `camera` `clipboard`
+`cmacs` `container` `context` `crispy` `db_postgres` `db_sqlite` `discord` `disk`
+`display` `dlq` `email` `engine` `ethernet` `event_store` `forgejo` `fs_btrfs`
+`fs_mount` `fs_zfs` `geo` `git` `gitea` `github` `gitlab` `gotify`
+`gpio` `homeassistant` `http` `idle` `kubernetes` `market` `mastodon` `matrix`
+`mpris` `mq_fifo` `mq_mqtt` `mq_mqueue` `nats` `ntfy` `octoprint` `power`
+`process` `qbittorrent` `receipt` `redis` `registry` `rss` `sentry` `serial`
+`slack` `socket` `ssh` `sysmon` `systemd` `telegram` `udev` `unifi`
+`vault` `vm_proxmox` `vm_virtmanager` `weather` `wifi`
 
 ## The handful you will use constantly
 
@@ -242,3 +242,20 @@ net->on_connected where net->initial != "true" => log->write_info("wifi changed"
 ### Selecting AI providers
 
 `modules.ai_chat.provider` accepts ai-glib's HTTP and CLI provider names: `claude`, `openai`, `openai-compatible` (`http`), `gemini`, `grok`, `ollama`, `claude-code`, `claude-tmux`, `opencode`, `grok-build`, `codex-cli` (`codex`), `cursor`, and `antigravity`. Discover their properties with `podomation help-module ai_chat`; CLI settings such as `working_directory`, `session_id`, and `session_persistence` go under `options:`. `ai_classify` and `ai_digest` accept HTTP providers only; `ai_vision` is still a placeholder. See `docs/modules/ai_chat.org` and `data/examples/ai-providers.yaml`.
+
+### Dedicated CLI agents
+
+`ai_codex_cli`, `ai_cursor`, and `ai_antigravity` have independent YAML blocks under `modules`, matching the other dedicated CLI modules. Each accepts `new([session_id], [working_directory])`; empty arguments inherit YAML. Named settings are `enabled`, `model`, `system_prompt`, `session_id`, `session_persist`, `skip_permissions`, and `working_directory`, with provider-specific settings under `options:`. The response event includes `session_id` when available. `reset` clears message history only; disable `session_persist` for independent CLI calls.
+
+```pod
+pod boot = engine->new();
+pod codex = ai_codex_cli->new();
+pod cursor = ai_cursor->new("", "/srv/project");
+pod agy = ai_antigravity->new();
+boot->on_startup => codex->complete("Report status.");
+boot->on_startup => cursor->complete("Report status.");
+boot->on_startup => agy->complete("Report status.");
+codex->on_response => log->write_info("{event->text}");
+cursor->on_response => log->write_info("{event->text}");
+agy->/on_error/ => log->write_error("{event->error}");
+```

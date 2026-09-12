@@ -180,11 +180,29 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->ai_opencode.system_prompt, g_free);
 	g_clear_pointer(&m->ai_opencode.session_id, g_free);
 	g_clear_pointer(&m->ai_opencode.working_directory, g_free);
+	/* ai_antigravity */
+	g_clear_pointer(&m->ai_antigravity.model, g_free);
+	g_clear_pointer(&m->ai_antigravity.system_prompt, g_free);
+	g_clear_pointer(&m->ai_antigravity.session_id, g_free);
+	g_clear_pointer(&m->ai_antigravity.working_directory, g_free);
+	/* ai_cursor */
+	g_clear_pointer(&m->ai_cursor.model, g_free);
+	g_clear_pointer(&m->ai_cursor.system_prompt, g_free);
+	g_clear_pointer(&m->ai_cursor.session_id, g_free);
+	g_clear_pointer(&m->ai_cursor.working_directory, g_free);
+	/* ai_codex_cli */
+	g_clear_pointer(&m->ai_codex_cli.model, g_free);
+	g_clear_pointer(&m->ai_codex_cli.system_prompt, g_free);
+	g_clear_pointer(&m->ai_codex_cli.session_id, g_free);
+	g_clear_pointer(&m->ai_codex_cli.working_directory, g_free);
 
 	/* Provider option maps (see pod_config_read_module_options) */
 	g_clear_pointer(&m->ai_chat.options, g_hash_table_unref);
 	g_clear_pointer(&m->ai_claude_code.options, g_hash_table_unref);
 	g_clear_pointer(&m->ai_opencode.options, g_hash_table_unref);
+	g_clear_pointer(&m->ai_antigravity.options, g_hash_table_unref);
+	g_clear_pointer(&m->ai_cursor.options, g_hash_table_unref);
+	g_clear_pointer(&m->ai_codex_cli.options, g_hash_table_unref);
 	g_clear_pointer(&m->ai_grok_build.options, g_hash_table_unref);
 
 	/* ai_grok_build */
@@ -529,6 +547,9 @@ pod_config_set_defaults(PodConfig *self)
 	m->ai_chat.options       = NULL;
 	m->ai_claude_code.options = NULL;
 	m->ai_opencode.options   = NULL;
+	m->ai_antigravity.options   = NULL;
+	m->ai_cursor.options   = NULL;
+	m->ai_codex_cli.options   = NULL;
 	m->ai_grok_build.options = NULL;
 
 	/* ai_claude_code (disabled by default) */
@@ -550,6 +571,33 @@ pod_config_set_defaults(PodConfig *self)
 	m->ai_opencode.session_persist   = TRUE;
 	m->ai_opencode.skip_permissions  = TRUE;
 	m->ai_opencode.working_directory = g_strdup("");
+
+	/* ai_antigravity (disabled by default) */
+	m->ai_antigravity.enabled           = FALSE;
+	m->ai_antigravity.model             = g_strdup("");
+	m->ai_antigravity.system_prompt     = g_strdup("");
+	m->ai_antigravity.session_id        = g_strdup("");
+	m->ai_antigravity.session_persist   = TRUE;
+	m->ai_antigravity.skip_permissions  = FALSE;
+	m->ai_antigravity.working_directory = g_strdup("");
+
+	/* ai_cursor (disabled by default) */
+	m->ai_cursor.enabled           = FALSE;
+	m->ai_cursor.model             = g_strdup("");
+	m->ai_cursor.system_prompt     = g_strdup("");
+	m->ai_cursor.session_id        = g_strdup("");
+	m->ai_cursor.session_persist   = TRUE;
+	m->ai_cursor.skip_permissions  = FALSE;
+	m->ai_cursor.working_directory = g_strdup("");
+
+	/* ai_codex_cli (disabled by default) */
+	m->ai_codex_cli.enabled           = FALSE;
+	m->ai_codex_cli.model             = g_strdup("");
+	m->ai_codex_cli.system_prompt     = g_strdup("");
+	m->ai_codex_cli.session_id        = g_strdup("");
+	m->ai_codex_cli.session_persist   = TRUE;
+	m->ai_codex_cli.skip_permissions  = FALSE;
+	m->ai_codex_cli.working_directory = g_strdup("");
 
 	/* ai_grok_build (disabled by default)
 	 *
@@ -2366,6 +2414,63 @@ pod_config_load_module_configs(PodConfig   *self,
 		pod_config_read_module_string(mod, "working_directory",
 		                              &m->ai_opencode.working_directory);
 		pod_config_read_module_options(mod, &m->ai_opencode.options);
+	}
+	/* ai_antigravity */
+	mod = yaml_mapping_get_mapping_member(modules_map, "ai_antigravity");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->ai_antigravity.enabled);
+		pod_config_read_module_string(mod, "model",
+		                              &m->ai_antigravity.model);
+		pod_config_read_module_string(mod, "system_prompt",
+		                              &m->ai_antigravity.system_prompt);
+		pod_config_read_module_string(mod, "session_id",
+		                              &m->ai_antigravity.session_id);
+		pod_config_read_module_bool(mod, "session_persist",
+		                            &m->ai_antigravity.session_persist);
+		pod_config_read_module_bool(mod, "skip_permissions",
+		                            &m->ai_antigravity.skip_permissions);
+		pod_config_read_module_string(mod, "working_directory",
+		                              &m->ai_antigravity.working_directory);
+		pod_config_read_module_options(mod, &m->ai_antigravity.options);
+	}
+	/* ai_cursor */
+	mod = yaml_mapping_get_mapping_member(modules_map, "ai_cursor");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->ai_cursor.enabled);
+		pod_config_read_module_string(mod, "model",
+		                              &m->ai_cursor.model);
+		pod_config_read_module_string(mod, "system_prompt",
+		                              &m->ai_cursor.system_prompt);
+		pod_config_read_module_string(mod, "session_id",
+		                              &m->ai_cursor.session_id);
+		pod_config_read_module_bool(mod, "session_persist",
+		                            &m->ai_cursor.session_persist);
+		pod_config_read_module_bool(mod, "skip_permissions",
+		                            &m->ai_cursor.skip_permissions);
+		pod_config_read_module_string(mod, "working_directory",
+		                              &m->ai_cursor.working_directory);
+		pod_config_read_module_options(mod, &m->ai_cursor.options);
+	}
+	/* ai_codex_cli */
+	mod = yaml_mapping_get_mapping_member(modules_map, "ai_codex_cli");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod, "enabled",
+		                            &m->ai_codex_cli.enabled);
+		pod_config_read_module_string(mod, "model",
+		                              &m->ai_codex_cli.model);
+		pod_config_read_module_string(mod, "system_prompt",
+		                              &m->ai_codex_cli.system_prompt);
+		pod_config_read_module_string(mod, "session_id",
+		                              &m->ai_codex_cli.session_id);
+		pod_config_read_module_bool(mod, "session_persist",
+		                            &m->ai_codex_cli.session_persist);
+		pod_config_read_module_bool(mod, "skip_permissions",
+		                            &m->ai_codex_cli.skip_permissions);
+		pod_config_read_module_string(mod, "working_directory",
+		                              &m->ai_codex_cli.working_directory);
+		pod_config_read_module_options(mod, &m->ai_codex_cli.options);
 	}
 
 	/* ai_grok_build */

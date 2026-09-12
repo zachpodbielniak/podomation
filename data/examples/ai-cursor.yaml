@@ -1,0 +1,16 @@
+# The CLI must already be installed and authenticated.
+modules:
+  ai_cursor:
+    enabled: true
+    model: ""
+    system_prompt: "Report findings clearly."
+    session_persist: false
+    skip_permissions: false
+    working_directory: "."
+
+pods: |
+  pod boot = engine->new();
+  pod agent = ai_cursor->new();
+  boot->on_startup => agent->complete("Report the project status.");
+  agent->on_response => log->write_info("{event->text}");
+  agent->/on_error/ => log->write_error("{event->error}");

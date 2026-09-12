@@ -7,7 +7,7 @@ Podomation is a modular, event-driven automation engine written in C on top of G
 ## Key Features
 
 - **Declarative DSL** -- wire event sources to handlers in a simple `pod name = module->constructor(args);` syntax
-- **114 built-in modules** -- timers, cron, HTTP, inotify, GPIO, power (battery/AC/UPS + GNOME power profiles), WiFi and Ethernet (NetworkManager: connection, scan/cable, signal/IP, connectivity), idle/lock/suspend, Bluetooth (BlueZ), MPRIS media, display/monitors, desktop notifications, audio, clipboard, camera/mic privacy, geolocation, weather, market prices, systemd units, system metrics, container registries, disk usage/hotplug, SSH/sudo auth, nftables firewall, ACME certs, OctoPrint, Telegram, context, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, chat), MQTT, containers, distrobox, sockets, metrics, dead letter queue, event store, and more
+- **117 built-in modules** -- timers, cron, HTTP, inotify, GPIO, power (battery/AC/UPS + GNOME power profiles), WiFi and Ethernet (NetworkManager: connection, scan/cable, signal/IP, connectivity), idle/lock/suspend, Bluetooth (BlueZ), MPRIS media, display/monitors, desktop notifications, audio, clipboard, camera/mic privacy, geolocation, weather, market prices, systemd units, system metrics, container registries, disk usage/hotplug, SSH/sudo auth, nftables firewall, ACME certs, OctoPrint, Telegram, context, D-Bus, journal, DNS, certs, health checks, email, network, databases (PostgreSQL, SQLite), AI/LLM (Claude Code, OpenCode, Grok Build, Codex CLI, Cursor, Antigravity, chat), MQTT, containers, distrobox, sockets, metrics, dead letter queue, event store, and more
 - **Pipe operator** -- chain handler outputs: `fetch->get("url") | transform->json("{pipe->body}") | log->write("{pipe->result}")`
 - **Conditionals** -- branch on captured results: `if result->status == "200" { ... } else { ... }`
 - **Retry and parallel blocks** -- resilient execution with configurable backoff and fan-out
@@ -465,6 +465,9 @@ requirements:
 | `acme` | `acme.sh` or `certbot` + `openssl` |
 | `ai_claude_code` (tmux mode), `ai_classify`, `ai_digest`, `ai_vision` | the bundled **ai-glib** (built statically) + an API key (`ANTHROPIC_API_KEY` / `OPENAI_API_KEY`); tmux mode also needs `tmux` + the `claude` CLI |
 | `ai_grok_build` | the `grok` CLI, installed and authenticated (`grok login` or `XAI_API_KEY`); `GROK_PATH` overrides its location |
+| `ai_codex_cli` | Codex CLI installed and authenticated; see [module reference](docs/modules/ai_codex_cli.org) |
+| `ai_cursor` | Cursor CLI installed and authenticated; see [module reference](docs/modules/ai_cursor.org) |
+| `ai_antigravity` | Antigravity CLI installed and authenticated; see [module reference](docs/modules/ai_antigravity.org) |
 
 ### Potential future modules
 

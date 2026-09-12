@@ -199,3 +199,7 @@ See =data/examples/ai-providers.yaml= for a complete event-driven local HTTP exa
 Fedora packages for the core and bundled AI libraries: =gcc=, =make=, =pkgconf-pkg-config=, =glib2-devel=, =libsoup3-devel=, =json-glib-devel=, =libyaml-devel=, =libetpan-devel=, =libgudev-devel=, =libxml2-devel=, =libdex-devel=, and =readline-devel=. The full module build additionally uses =sqlite-devel=, =libpq-devel=, =libssh2-devel=, =systemd-devel=, and =libvirt-devel= (also listed in =Containerfile=). =ncurses-devel= is optional for ai-glib's TUI; Podomation builds its static library. No new host packages are installed by this change.
 
 AI plugins link ai-glib's factory and its transitive MCP, YAML, XML and libdex dependencies. Archive prerequisites force a relink after an ai-glib submodule update; the top-level modules target builds ai-glib before entering the AI module directory.
+
+** Dedicated CLI modules
+
+For independent YAML configurations and response session metadata, use [[file:ai_codex_cli.org][=ai_codex_cli=]], [[file:ai_cursor.org][=ai_cursor=]], or [[file:ai_antigravity.org][=ai_antigravity=]]. Each supports =new([session_id], [working_directory])= and provider-specific =options:=, matching the existing dedicated CLI modules. Selecting these providers through =ai_chat= remains supported.

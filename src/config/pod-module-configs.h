@@ -507,6 +507,87 @@ typedef struct _PodAiOpenCodeConfig {
 } PodAiOpenCodeConfig;
 
 /**
+ * PodAiCodexCliConfig:
+ * @enabled: whether the ai_codex_cli module is loaded
+ * @model: model identifier (empty = ai-glib provider default)
+ * @system_prompt: system prompt for conversations
+ * @session_id: session ID for resume (empty = new session)
+ * @session_persist: persist sessions across invocations
+ * @skip_permissions: skip interactive permission prompts
+ * @working_directory: working directory for Codex CLI
+ * @options: (element-type utf8 utf8) (nullable): extra provider settings,
+ *   applied to the ai-glib client as GObject properties by name. Covers
+ *   every option the provider exposes, including ones with no named key
+ *   above and ones ai-glib adds later.
+ *
+ * Configuration for the Codex CLI agent module.
+ */
+typedef struct _PodAiCodexCliConfig {
+	gboolean  enabled;
+	gchar    *model;
+	gchar    *system_prompt;
+	gchar    *session_id;
+	gboolean  session_persist;
+	gboolean  skip_permissions;
+	gchar    *working_directory;
+	GHashTable *options;
+} PodAiCodexCliConfig;
+
+/**
+ * PodAiCursorConfig:
+ * @enabled: whether the ai_cursor module is loaded
+ * @model: model identifier (empty = ai-glib provider default)
+ * @system_prompt: system prompt for conversations
+ * @session_id: session ID for resume (empty = new session)
+ * @session_persist: persist sessions across invocations
+ * @skip_permissions: skip interactive permission prompts
+ * @working_directory: working directory for Cursor
+ * @options: (element-type utf8 utf8) (nullable): extra provider settings,
+ *   applied to the ai-glib client as GObject properties by name. Covers
+ *   every option the provider exposes, including ones with no named key
+ *   above and ones ai-glib adds later.
+ *
+ * Configuration for the Cursor CLI agent module.
+ */
+typedef struct _PodAiCursorConfig {
+	gboolean  enabled;
+	gchar    *model;
+	gchar    *system_prompt;
+	gchar    *session_id;
+	gboolean  session_persist;
+	gboolean  skip_permissions;
+	gchar    *working_directory;
+	GHashTable *options;
+} PodAiCursorConfig;
+
+/**
+ * PodAiAntigravityConfig:
+ * @enabled: whether the ai_antigravity module is loaded
+ * @model: model identifier (empty = ai-glib provider default)
+ * @system_prompt: system prompt for conversations
+ * @session_id: session ID for resume (empty = new session)
+ * @session_persist: persist sessions across invocations
+ * @skip_permissions: skip interactive permission prompts
+ * @working_directory: working directory for Antigravity
+ * @options: (element-type utf8 utf8) (nullable): extra provider settings,
+ *   applied to the ai-glib client as GObject properties by name. Covers
+ *   every option the provider exposes, including ones with no named key
+ *   above and ones ai-glib adds later.
+ *
+ * Configuration for the Antigravity CLI agent module.
+ */
+typedef struct _PodAiAntigravityConfig {
+	gboolean  enabled;
+	gchar    *model;
+	gchar    *system_prompt;
+	gchar    *session_id;
+	gboolean  session_persist;
+	gboolean  skip_permissions;
+	gchar    *working_directory;
+	GHashTable *options;
+} PodAiAntigravityConfig;
+
+/**
  * PodAiGrokBuildConfig:
  * @enabled: whether the ai_grok_build module is loaded
  * @model: Grok Build model (e.g. "grok-4.6")
@@ -1331,6 +1412,9 @@ typedef struct _PodModuleConfigs {
 	PodBashConfig            bash;
 	PodBaconConfig           bacon;
 	PodSystemdConfig         systemd;
+	PodAiCodexCliConfig ai_codex_cli;
+	PodAiCursorConfig ai_cursor;
+	PodAiAntigravityConfig ai_antigravity;
 } PodModuleConfigs;
 
 G_END_DECLS

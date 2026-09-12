@@ -171,3 +171,30 @@ modules:
     session_persist: true
     skip_permissions: true
     working_directory: ""
+  ai_codex_cli:
+    enabled: false
+    model: ""
+    system_prompt: ""
+    session_id: ""
+    session_persist: true
+    skip_permissions: false
+    working_directory: ""
+    options: {}
+  ai_cursor:
+    enabled: false
+    model: ""
+    system_prompt: ""
+    session_id: ""
+    session_persist: true
+    skip_permissions: false
+    working_directory: ""
+    options: {}
+  ai_antigravity:
+    enabled: false
+    model: ""
+    system_prompt: ""
+    session_id: ""
+    session_persist: true
+    skip_permissions: false
+    working_directory: ""
+    options: {}
