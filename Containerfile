@@ -18,7 +18,7 @@
 # Stage 1: Builder — compile podomation and all modules
 # ---------------------------------------------------------------------------
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora-minimal
-ARG BASE_IMAGE_VERSION=43
+ARG BASE_IMAGE_VERSION=44
 FROM ${BASE_IMAGE}:${BASE_IMAGE_VERSION} AS builder
 
 # Install build toolchain + dev libraries. libgudev-devel is required
@@ -58,7 +58,7 @@ RUN make -j"$(nproc)" all \
 # Stage 2: Runtime — minimal image with only what's needed to run
 # ---------------------------------------------------------------------------
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora-minimal
-ARG BASE_IMAGE_VERSION=43
+ARG BASE_IMAGE_VERSION=44
 FROM ${BASE_IMAGE}:${BASE_IMAGE_VERSION}
 
 LABEL org.opencontainers.image.title="podomation" \
