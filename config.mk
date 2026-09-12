@@ -19,7 +19,17 @@ CFLAGS_BASE = $(CSTD) $(WARNINGS) -fPIC
 # pkg-config dependencies
 PKG_DEPS = glib-2.0 gobject-2.0 gio-2.0 gio-unix-2.0 gmodule-2.0 libsoup-3.0 json-glib-1.0 libetpan yaml-0.1 gudev-1.0
 
-# Get flags from pkg-config
+# Fail now if any package is missing. `pkg-config --cflags` with one
+# unknown name prints an error to stderr and returns empty stdout, so
+# CFLAGS would otherwise compile every file with no GLib include path
+# and the first error would be `glib.h: No such file or directory`.
+# That is how a missing libgudev-devel in the container image looked
+# like a broken LSP target.
+PKG_MISSING := $(shell for p in $(PKG_DEPS); do pkg-config --exists $$p || printf '%s ' $$p; done)
+ifneq ($(strip $(PKG_MISSING)),)
+$(error pkg-config cannot find: $(strip $(PKG_MISSING)))
+endif
+
 PKG_CFLAGS := $(shell pkg-config --cflags $(PKG_DEPS))
 PKG_LIBS := $(shell pkg-config --libs $(PKG_DEPS))
 

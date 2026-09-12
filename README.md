@@ -304,6 +304,7 @@ so `git pull` updates every harness at once.
 | json-glib 1.0 | `json-glib-1.0` | JSON serialization |
 | libetpan | `libetpan` | SMTP email sending (`email` module) |
 | libyaml | `yaml-0.1` | YAML parsing (bundled yaml-glib dep) |
+| libgudev | `gudev-1.0` | udev device monitoring (`disk` module; linked into the core library) |
 | readline | — | Interactive REPL (`podomation-repl` binary) |
 
 ### Optional Module Dependencies
@@ -340,7 +341,7 @@ Core build:
 ```bash
 sudo dnf install gcc make pkg-config \
   glib2-devel libsoup3-devel json-glib-devel \
-  libetpan-devel libyaml-devel readline-devel
+  libetpan-devel libyaml-devel libgudev-devel readline-devel
 ```
 
 Optional (all modules):
@@ -358,7 +359,7 @@ Core build:
 ```bash
 sudo apt install gcc make pkg-config \
   libglib2.0-dev libsoup-3.0-dev libjson-glib-dev \
-  libetpan-dev libyaml-dev libreadline-dev
+  libetpan-dev libyaml-dev libgudev-1.0-dev libreadline-dev
 ```
 
 Optional (all modules):
@@ -375,7 +376,7 @@ Core build:
 
 ```bash
 sudo pacman -S gcc make pkgconf \
-  glib2 libsoup3 json-glib libyaml readline
+  glib2 libsoup3 json-glib libyaml libgudev readline
 ```
 
 `libetpan` is available in the AUR:

@@ -28,9 +28,12 @@ endif
 
 ifndef __MIXED
 
-# Capture git commit SHA for version info; append -UNSTAGED if working tree is dirty
+# Capture git commit SHA for version info; append -UNSTAGED if working tree is dirty.
+# Inside a container COPY the tree is not a git repo (.containerignore
+# drops .git), so `git diff --quiet` is not a dirty check: git treats it
+# as `diff --no-index` and dumps usage. Only probe when we are in a work tree.
 GIT_SHA_BASE := $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo "unknown")
-GIT_DIRTY    := $(shell git diff --quiet && git diff --cached --quiet || echo "-UNSTAGED")
+GIT_DIRTY    := $(shell git rev-parse --is-inside-work-tree >/dev/null 2>&1 && { git diff --quiet && git diff --cached --quiet || echo "-UNSTAGED"; })
 GIT_SHA      := $(GIT_SHA_BASE)$(GIT_DIRTY)
 
 include config.mk
