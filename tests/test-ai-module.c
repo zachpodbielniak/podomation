@@ -487,11 +487,126 @@ test_ai_chat_handler_params_unknown(void)
 /* main                                                                */
 /* ================================================================== */
 
+/* Every advertised backend must construct the intended class without I/O.
+ * This catches missing static dependencies as well as factory alias drift. */
+static void
+test_ai_chat_providers(void)
+{
+    const struct {
+        const gchar *name;
+        const gchar *type_name;
+    } cases[] = {
+        { "claude", "AiClaudeClient" },
+        { "anthropic", "AiClaudeClient" },
+        { "openai", "AiOpenAIClient" },
+        { "openai-compatible", "AiOpenAICompatibleClient" },
+        { "http", "AiOpenAICompatibleClient" },
+        { "gemini", "AiGeminiClient" },
+        { "google", "AiGeminiClient" },
+        { "grok", "AiGrokClient" },
+        { "xai", "AiGrokClient" },
+        { "ollama", "AiOllamaClient" },
+        { "claude-code", "AiClaudeCodeClient" },
+        { "claude-tmux", "AiClaudeTmuxClient" },
+        { "opencode", "AiOpenCodeClient" },
+        { "grok-build", "AiGrokBuildClient" },
+        { "antigravity", "AiAntigravityClient" },
+        { "codex-cli", "AiCodexCliClient" },
+        { "codex", "AiCodexCliClient" },
+        { "cursor", "AiCursorClient" }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autoptr(AiProvider) provider = NULL;
+
+        provider = create_provider_by_name(cases[i].name, "test-key", NULL);
+        g_assert_nonnull(provider);
+        g_assert_cmpstr(G_OBJECT_TYPE_NAME(provider), ==, cases[i].type_name);
+    }
+}
+
+/* Endpoint/key overrides stay local to each provider, including Ollama. */
+static void
+test_ai_chat_http_config(void)
+{
+    const gchar *names[] = { "openai-compatible", "ollama", "claude" };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(names); i++)
+    {
+        g_autoptr(AiProvider) provider = NULL;
+        AiConfig *config;
+        AiProviderType type;
+
+        provider = create_provider_by_name(names[i], "test-key",
+                                            "http://127.0.0.1:9876/v1");
+        g_assert_nonnull(provider);
+        config = ai_client_get_config(AI_CLIENT(provider));
+        type = ai_provider_get_provider_type(provider);
+        g_assert_cmpstr(ai_config_get_api_key(config, type), ==, "test-key");
+        g_assert_cmpstr(ai_config_get_base_url(config, type), ==,
+                        "http://127.0.0.1:9876/v1");
+    }
+}
+
+/* Bad names never become Claude, and HTTP-only callers reject CLI clients. */
+static void
+test_ai_provider_rejections(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(AiProvider) provider = NULL;
+
+    provider = pod_ai_provider_new("typo", NULL, NULL, FALSE, &error);
+    g_assert_null(provider);
+    g_assert_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR);
+    g_clear_error(&error);
+    provider = pod_ai_provider_new("cursor", NULL, NULL, TRUE, &error);
+    g_assert_null(provider);
+    g_assert_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR);
+    g_clear_error(&error);
+    provider = pod_ai_provider_new("openai-compatible", NULL, NULL, TRUE, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(provider);
+}
+
+/* Named settings and provider options survive template cloning for CLI use. */
+static void
+test_ai_chat_cli_config(void)
+{
+    g_autoptr(PodAiChatModule) module = g_object_new(POD_TYPE_AI_CHAT_MODULE, NULL);
+    g_autoptr(PodModule) instance = NULL;
+    AiCliClient *client;
+
+    module->provider_name = g_strdup("codex-cli");
+    module->model = g_strdup("test-model");
+    module->options = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    g_hash_table_insert(module->options, g_strdup("executable_path"),
+                        g_strdup("/nonexistent/test-codex"));
+    g_hash_table_insert(module->options, g_strdup("session_id"), g_strdup("test-session"));
+    pod_ai_module_set_system_prompt(POD_AI_MODULE(module), "test instructions");
+    pod_ai_module_set_max_tokens(POD_AI_MODULE(module), 321);
+    instance = pod_ai_chat_module_create_instance(POD_MODULE(module), "new", NULL);
+    g_assert_true(pod_module_activate(instance));
+    client = AI_CLI_CLIENT(pod_ai_module_get_provider(POD_AI_MODULE(instance)));
+    g_assert_cmpstr(ai_cli_client_get_model(client), ==, "test-model");
+    g_assert_cmpstr(ai_cli_client_get_system_prompt(client), ==, "test instructions");
+    g_assert_cmpint(ai_cli_client_get_max_tokens(client), ==, 321);
+    g_assert_cmpstr(ai_cli_client_get_executable_path(client), ==, "/nonexistent/test-codex");
+    g_assert_cmpstr(ai_cli_client_get_session_id(client), ==, "test-session");
+    pod_module_deactivate(instance);
+}
+
 int
 main(int   argc,
      char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/ai/chat/providers", test_ai_chat_providers);
+    g_test_add_func("/ai/chat/http-config", test_ai_chat_http_config);
+    g_test_add_func("/ai/chat/provider-rejections", test_ai_provider_rejections);
+    g_test_add_func("/ai/chat/cli-config", test_ai_chat_cli_config);
 
 	/* Module lifecycle tests */
 	g_test_add_func("/ai/chat/type-registration",

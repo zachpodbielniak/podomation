@@ -1,0 +1,17 @@
+# Select any ai-glib provider; CLI backends use their own installed executable
+# and authentication. This example targets a local OpenAI-compatible server.
+modules:
+  ai_chat:
+    enabled: true
+    provider: "openai-compatible"
+    base_url: "http://127.0.0.1:8080/v1"
+    model: "local-model"
+    system_prompt: "Answer briefly."
+    max_tokens: 256
+
+pods: |
+  pod boot = engine->new();
+  pod assistant = ai_chat->new();
+  boot->on_startup => assistant->complete("Introduce yourself.");
+  assistant->on_response => log->write_info("{event->text}");
+  assistant->/on_error/ => log->write_error("{event->error}");

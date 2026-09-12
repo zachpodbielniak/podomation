@@ -275,6 +275,8 @@ As of 1.0.0 there are **114** modules — 17 `event-source`, 23 `event-handler`,
 current inventory is listed in `skills/podomation-dsl/reference/modules.md`; regenerate it from
 `list-modules` rather than editing either list by hand.
 
+`ai_chat` selects all ai-glib HTTP and CLI providers through `modules.ai_chat.provider`, including `openai-compatible`, `codex-cli`, `cursor`, and `antigravity`; discover their options with `help-module ai_chat`. `ai_classify` and `ai_digest` accept HTTP providers only. See `docs/modules/ai_chat.org` for CLI session semantics.
+
 One of them, `self`, is **not** a `.so`: it is compiled into libpodomation and registered by
 `pod_module_manager_new()`, so it is present with or without `-M`. It behaves like any other
 handler module everywhere else — `list-modules`, `help-module`, LSP completion, validation.

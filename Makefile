@@ -110,8 +110,8 @@ $(OUTDIR)/tests/test-db-module: $(TESTDIR)/test-db-module.c $(LIB_STATIC) | $(OU
 $(OUTDIR)/tests/test-bacon-module: $(TESTDIR)/test-bacon-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
 
-$(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
+$(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
 
 $(OUTDIR)/tests/test-ai-grok-build-module: $(TESTDIR)/test-ai-grok-build-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/grok_build -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
@@ -287,7 +287,7 @@ $(MODULE_HEADER_STAMP): $(PUBLIC_HEADERS) | $(OUTDIR)
 MODULES ?= $(notdir $(patsubst %/,%,$(wildcard modules/*/)))
 
 .PHONY: modules
-modules: $(LIB_STATIC) $(MODULE_HEADER_STAMP)
+modules: $(LIB_STATIC) $(MODULE_HEADER_STAMP) $(if $(filter ai,$(MODULES)),$(AI_GLIB_STATIC))
 	@mkdir -p $(OUTDIR)/modules
 	@for dir in $(addprefix modules/,$(addsuffix /,$(MODULES))); do \
 		if [ -f "$$dir/Makefile" ]; then \
@@ -302,6 +302,8 @@ modules: $(LIB_STATIC) $(MODULE_HEADER_STAMP)
 				AI_GLIB_STATIC=$(abspath $(AI_GLIB_STATIC)) \
 				AI_GLIB_CFLAGS="-I$(abspath $(AI_GLIB_DIR))/src -I$(abspath $(AI_GLIB_OUTDIR))" \
 				AI_GLIB_YAML_GLIB_STATIC=$(abspath $(YAML_GLIB_STATIC)) \
+				AI_GLIB_MCP_STATIC=$(abspath $(MCP_GLIB_STATIC)) \
+				AI_GLIB_SYSTEM_LIBS="$(AI_GLIB_SYSTEM_LIBS)" \
 				CRISPY_CFLAGS="-I$(abspath $(CRISPY_DIR))/src" \
 			BACON_CFLAGS="-I$(abspath $(BACON_DIR))/src" \
 			BACON_STATIC=$(abspath $(BACON_STATIC)) \

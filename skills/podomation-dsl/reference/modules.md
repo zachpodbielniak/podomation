@@ -235,3 +235,7 @@ want to ignore the synthetic first event:
 pod net = wifi->new();
 net->on_connected where net->initial != "true" => log->write_info("wifi changed");
 ```
+
+### Selecting AI providers
+
+`modules.ai_chat.provider` accepts ai-glib's HTTP and CLI provider names: `claude`, `openai`, `openai-compatible` (`http`), `gemini`, `grok`, `ollama`, `claude-code`, `claude-tmux`, `opencode`, `grok-build`, `codex-cli` (`codex`), `cursor`, and `antigravity`. Discover their properties with `podomation help-module ai_chat`; CLI settings such as `working_directory`, `session_id`, and `session_persistence` go under `options:`. `ai_classify` and `ai_digest` accept HTTP providers only; `ai_vision` is still a placeholder. See `docs/modules/ai_chat.org` and `data/examples/ai-providers.yaml`.

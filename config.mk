@@ -70,6 +70,9 @@ AI_GLIB_DIR ?= deps/ai-glib
 AI_GLIB_OUTDIR = $(AI_GLIB_DIR)/build/release
 AI_GLIB_STATIC = $(AI_GLIB_OUTDIR)/libai-glib-1.0.a
 AI_GLIB_CFLAGS = -I$(AI_GLIB_DIR)/src -I$(AI_GLIB_OUTDIR)
+# The provider factory pulls HTTP parsers and CLI implementations into static
+# consumers. These libraries must follow ai-glib on every AI link line.
+AI_GLIB_SYSTEM_LIBS = $(shell pkg-config --libs libxml-2.0 libdex-1)
 
 # Every build directory under deps/, including the copies nested inside the
 # deps themselves. `distclean` removes these outright instead of asking each

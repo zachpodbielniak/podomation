@@ -6,8 +6,8 @@
  *
  * This file is part of podomation.
  *
- * Concrete AI module for HTTP API providers (Claude, OpenAI, Gemini,
- * Grok, Ollama). The "provider" config field selects the backend.
+ * Concrete AI module for ai-glib HTTP and CLI providers.
+ * The "provider" config field selects the backend.
  * Supports stateful chat, one-shot completions, and history reset.
  */
 
@@ -15,6 +15,7 @@
 
 #include <podomation.h>
 #include <ai-glib.h>
+#include "../base/pod-ai-provider.h"
 
 #include "pod-ai-chat-module.h"
 
@@ -39,54 +40,13 @@ create_provider_by_name(const gchar *provider_name,
                         const gchar *api_key,
                         const gchar *base_url)
 {
-    GObject *client = NULL;
+    g_autoptr(GError) error = NULL;
+    AiProvider *provider;
 
-    if (g_strcmp0(provider_name, "claude") == 0 ||
-        g_strcmp0(provider_name, "anthropic") == 0)
-    {
-        client = (GObject *)ai_claude_client_new_with_key(api_key);
-    }
-    else if (g_strcmp0(provider_name, "openai") == 0)
-    {
-        client = (GObject *)ai_openai_client_new_with_key(api_key);
-    }
-    else if (g_strcmp0(provider_name, "gemini") == 0 ||
-             g_strcmp0(provider_name, "google") == 0)
-    {
-        client = (GObject *)ai_gemini_client_new_with_key(api_key);
-    }
-    else if (g_strcmp0(provider_name, "grok") == 0 ||
-             g_strcmp0(provider_name, "xai") == 0)
-    {
-        client = (GObject *)ai_grok_client_new_with_key(api_key);
-    }
-    else if (g_strcmp0(provider_name, "ollama") == 0)
-    {
-        if (base_url != NULL && base_url[0] != '\0')
-            client = (GObject *)ai_ollama_client_new_with_host(base_url);
-        else
-            client = (GObject *)ai_ollama_client_new();
-    }
-    else
-    {
-        g_warning("PodAiChatModule: unknown provider '%s'", provider_name);
-        return NULL;
-    }
-
-    /* Set custom base URL for non-ollama providers */
-    if (client != NULL && g_strcmp0(provider_name, "ollama") != 0 &&
-        base_url != NULL && base_url[0] != '\0')
-    {
-        AiConfig       *config;
-        AiProviderType  ptype;
-
-        config = ai_client_get_config(AI_CLIENT(client));
-        ptype  = ai_provider_get_provider_type(AI_PROVIDER(client));
-        if (config != NULL)
-            ai_config_set_base_url(config, ptype, base_url);
-    }
-
-    return client != NULL ? AI_PROVIDER(client) : NULL;
+    provider = pod_ai_provider_new(provider_name, api_key, base_url, FALSE, &error);
+    if (provider == NULL)
+        g_warning("ai_chat: %s", error->message);
+    return provider;
 }
 
 /* --- PodAiModule::create_provider --- */
@@ -114,6 +74,19 @@ pod_ai_chat_module_create_provider(PodAiModule *ai_module)
         AI_IS_CLIENT(provider))
     {
         ai_client_set_model(AI_CLIENT(provider), self->model);
+    }
+
+    /* CLI clients have their own base class and retain launch settings.
+     * Keep the named configuration effective for both provider families. */
+    if (AI_IS_CLI_CLIENT(provider))
+    {
+        if (self->model != NULL && self->model[0] != '\0')
+            ai_cli_client_set_model(AI_CLI_CLIENT(provider), self->model);
+        ai_cli_client_set_system_prompt(AI_CLI_CLIENT(provider),
+                                         pod_ai_module_get_system_prompt(ai_module));
+        if (pod_ai_module_get_max_tokens(ai_module) > 0)
+            ai_cli_client_set_max_tokens(AI_CLI_CLIENT(provider),
+                (gint)pod_ai_module_get_max_tokens(ai_module));
     }
 
     /* Applied last so an explicit option always wins over a named key.
@@ -178,7 +151,7 @@ static const gchar *
 pod_ai_chat_module_get_description(PodModule *module)
 {
     (void)module;
-    return "AI chat module (HTTP API: Claude, OpenAI, Gemini, Grok, Ollama)";
+    return "AI chat module (ai-glib HTTP and CLI providers)";
 }
 
 static const gchar *
@@ -214,7 +187,7 @@ pod_ai_chat_module_get_help(PodModule *module)
         "CONFIG\n"
         "  ai_chat:\n"
         "    enabled: false\n"
-        "    provider: \"claude\"     # claude, openai, gemini, grok, ollama\n"
+        "    provider: \"claude\"     # See PROVIDERS AND OPTIONS below\n"
         "    api_key: \"\"            # API key (not needed for ollama)\n"
         "    model: \"\"              # Model name (provider-specific)\n"
         "    system_prompt: \"\"      # System prompt for the conversation\n"
@@ -260,32 +233,38 @@ pod_ai_chat_module_get_help(PodModule *module)
         "    => gotify->send_message(\"{error}\", \"title: AI Error\", \"priority: 8\");\n"
         "\n"
         "NOTES\n"
-        "  - Supports Claude, OpenAI, Gemini, Grok, and Ollama backends.\n"
+        "  - Supports every ai-glib HTTP and CLI provider.\n"
         "  - chat maintains per-instance conversation history.\n"
-        "  - complete is stateless — each call is independent.\n"
-        "  - reset clears chat history without changing config.\n"
+        "  - complete sends a one-shot message list. CLI sessions are separate.\n"
+        "  - reset clears message history, not external CLI sessions.\n"
+        "  - CLI options: session_id, session_persistence, working_directory.\n"
+        "    Set session_persistence: false for independent CLI calls.\n"
         "  - Ollama runs locally and does not need an API key.\n"
         "  - base_url allows routing through API proxies.\n";
 
     {
-        g_autofree gchar *shared = NULL;
-        g_autofree gchar *claude = NULL;
+        g_autoptr(GString) help = g_string_new(base);
+        g_autoptr(GEnumClass) providers = g_type_class_ref(AI_TYPE_PROVIDER_TYPE);
+        guint i;
 
-        /* Which class a call lands on depends on `provider:`, but the
-         * HTTP providers keep almost everything on the shared AiClient
-         * base, so one listing covers them. Claude adds one of its own. */
-        shared = pod_ai_module_describe_options(AI_TYPE_CLIENT, "    ");
-        claude = pod_ai_module_describe_options(AI_TYPE_CLAUDE_CLIENT,
-                                                "    ");
+        /* Discover provider classes without starting subprocesses or requests. */
+        g_string_append(help, "\nPROVIDERS AND OPTIONS\n"
+            "  Set these properties by name under options: (underscores or hyphens).\n"
+            "  Options override named settings. CLI authentication belongs to the CLI.\n");
+        for (i = 0; i < providers->n_values; i++)
+        {
+            g_autoptr(GObject) client = NULL;
+            g_autofree gchar *options = NULL;
 
-        text = g_strdup_printf(
-            "%s\nOPTIONS\n"
-            "  Anything else the provider accepts, set by name under\n"
-            "  `options:`. Read from the client's own properties, so this\n"
-            "  list is what the installed ai-glib actually supports.\n"
-            "\n  Shared by every provider:\n\n%s"
-            "\n  claude also accepts:\n\n%s",
-            base, shared, claude);
+            client = ai_provider_factory_new(providers->values[i].value, NULL, NULL);
+            if (client == NULL)
+                continue;
+            options = pod_ai_module_describe_options(G_OBJECT_TYPE(client), "    ");
+            g_string_append_printf(help, "\n  %s (%s):\n%s",
+                providers->values[i].value_nick,
+                AI_IS_CLI_CLIENT(client) ? "CLI" : "HTTP", options);
+        }
+        text = g_string_free(g_steal_pointer(&help), FALSE);
     }
 
     return text;

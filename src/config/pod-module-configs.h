@@ -422,7 +422,7 @@ typedef struct _PodMqueueConfig {
 /**
  * PodAiChatConfig:
  * @enabled: whether the ai_chat module is loaded
- * @provider: AI provider name ("claude", "openai", "gemini", "grok", "ollama")
+ * @provider: ai-glib provider name or alias (HTTP or CLI)
  * @api_key: API key for the provider
  * @model: model identifier (provider-specific)
  * @system_prompt: default system prompt
@@ -434,7 +434,7 @@ typedef struct _PodMqueueConfig {
  *   every option the provider exposes, including ones with no named key
  *   above and ones ai-glib adds later.
  *
- * Configuration for the AI chat (HTTP API) module.
+ * Configuration for the AI chat (HTTP and CLI) module.
  */
 typedef struct _PodAiChatConfig {
 	gboolean  enabled;

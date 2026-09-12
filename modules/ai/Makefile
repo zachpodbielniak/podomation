@@ -15,6 +15,7 @@
 # Each .so statically links ai-glib (NOT linked into core libpodomation).
 
 BASE_SRC = base/pod-ai-module.c
+.DEFAULT_GOAL := all
 
 CHAT_SO        = $(OUTDIR)/libpod-module-ai_chat.so
 CLAUDE_CODE_SO = $(OUTDIR)/libpod-module-ai_claude_code.so
@@ -33,7 +34,11 @@ DIGEST_SRC      = digest/pod-ai-digest-module.c
 VISION_SRC      = vision/pod-ai-vision-module.c
 
 # ai-glib and its yaml-glib dep are linked statically into each .so
-AI_LIBS = $(AI_GLIB_STATIC) $(AI_GLIB_YAML_GLIB_STATIC)
+AI_LIBS = $(AI_GLIB_STATIC) $(AI_GLIB_MCP_STATIC) $(AI_GLIB_YAML_GLIB_STATIC) $(AI_GLIB_SYSTEM_LIBS)
+
+# Updating a dependency archive or shared helper must relink existing modules.
+$(CHAT_SO) $(CLAUDE_CODE_SO) $(OPENCODE_SO) $(GROK_BUILD_SO) $(CLASSIFY_SO) $(DIGEST_SO) $(VISION_SO): $(AI_GLIB_STATIC) $(AI_GLIB_MCP_STATIC) $(AI_GLIB_YAML_GLIB_STATIC)
+$(CHAT_SO) $(CLASSIFY_SO) $(DIGEST_SO): base/pod-ai-provider.h
 
 .PHONY: all
 all: $(CHAT_SO) $(CLAUDE_CODE_SO) $(OPENCODE_SO) $(GROK_BUILD_SO) \
@@ -41,28 +46,28 @@ all: $(CHAT_SO) $(CLAUDE_CODE_SO) $(OPENCODE_SO) $(GROK_BUILD_SO) \
 
 $(CHAT_SO): $(CHAT_SRC)
 	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Ibase -Ichat \
-		-shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
+		-shared -fPIC $(filter %.c,$^) -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
 
 $(CLAUDE_CODE_SO): $(CLAUDE_CODE_SRC)
 	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Ibase -Iclaude_code \
-		-shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
+		-shared -fPIC $(filter %.c,$^) -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
 
 $(OPENCODE_SO): $(OPENCODE_SRC)
 	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Ibase -Iopencode \
-		-shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
+		-shared -fPIC $(filter %.c,$^) -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
 
 $(GROK_BUILD_SO): $(GROK_BUILD_SRC)
 	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Ibase -Igrok_build \
-		-shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
+		-shared -fPIC $(filter %.c,$^) -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
 
 $(CLASSIFY_SO): $(CLASSIFY_SRC)
 	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Iclassify \
-		-shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
+		-shared -fPIC $(filter %.c,$^) -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
 
 $(DIGEST_SO): $(DIGEST_SRC)
 	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Idigest \
-		-shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
+		-shared -fPIC $(filter %.c,$^) -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
 
 $(VISION_SO): $(VISION_SRC)
 	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Ivision \
-		-shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
+		-shared -fPIC $(filter %.c,$^) -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
