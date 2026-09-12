@@ -41,7 +41,7 @@ struct _PodFsZfsModule
     /* State tracking */
     GSubprocess      *events_proc;    /* zpool events -f -H subprocess */
     GDataInputStream *events_stream;
-    guint     poll_source_id;         /* timer for dataset-level polling */
+    GSource  *poll_source;            /* timer for dataset-level polling */
     gchar    *last_pool_state;        /* cached pool state for change detection */
     guint     last_capacity;          /* cached capacity percentage */
     GPtrArray *last_snapshots;        /* cached snapshot list for change detection */

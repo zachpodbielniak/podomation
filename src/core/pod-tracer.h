@@ -25,6 +25,8 @@
 
 #include <glib-object.h>
 
+#include "interfaces/pod-event-handler.h"
+
 G_BEGIN_DECLS
 
 /**
@@ -220,14 +222,25 @@ void pod_tracer_trace_guard_eval(PodTracer   *self,
  * @handler_module: handler module name
  * @handler_func: handler function name
  * @params: (nullable): interpolated handler parameters as a GVariant tuple
+ * @handler: (nullable): the handler @params is about to be passed to
  *
  * Called immediately before invoking a handler function.
+ *
+ * @handler is what makes redaction possible for a positional call. A
+ * tuple carries no keys, so the only thing that can name argument 1 of
+ * wifi->connect("ssid", "passphrase") is the handler's own declared
+ * parameter list, which pod_event_handler_get_handler_params() returns.
+ * Passing %NULL -- or a handler with no parameter introspection --
+ * leaves the tuple unnamed, and an unnamed value cannot be matched
+ * against the sensitive-keyword list: it is printed in full. Pass the
+ * handler.
  */
-void pod_tracer_trace_exec(PodTracer   *self,
-                           const gchar *pod_name,
-                           const gchar *handler_module,
-                           const gchar *handler_func,
-                           GVariant    *params);
+void pod_tracer_trace_exec(PodTracer       *self,
+                           const gchar     *pod_name,
+                           const gchar     *handler_module,
+                           const gchar     *handler_func,
+                           GVariant        *params,
+                           PodEventHandler *handler);
 
 /**
  * pod_tracer_trace_done:

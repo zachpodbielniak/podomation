@@ -56,7 +56,7 @@ struct _PodQbittorrentModule
     gboolean     logged_in;
 
     /* Polling timer */
-    guint        timer_id;
+    GSource     *timer_source;
 
     /* Sync API state */
     gint         last_rid;
@@ -703,11 +703,10 @@ pod_qbittorrent_module_start (PodEventSource  *source,
                               GError         **error)
 {
     PodQbittorrentModule *self = POD_QBITTORRENT_MODULE (source);
-    GSource              *gsource;
 
     (void) error;
 
-    if (self->timer_id != 0)
+    if (self->timer_source != NULL)
         return TRUE; /* already running */
 
     if (self->session == NULL)
@@ -725,15 +724,19 @@ pod_qbittorrent_module_start (PodEventSource  *source,
     /* Immediate first poll */
     qbt_poll (self);
 
-    gsource = g_timeout_source_new (self->poll_interval_ms > 0
-                                    ? self->poll_interval_ms
-                                    : DEFAULT_POLL_INTERVAL_MS);
-    g_source_set_callback (gsource, qbt_poll, self, NULL);
-    self->timer_id = g_source_attach (gsource,
-                                      context != NULL
-                                      ? context
-                                      : g_main_context_default ());
-    g_source_unref (gsource);
+    /*
+     * The GSource is held, not its id. g_source_attach() returns an id
+     * scoped to the context it attached to, and g_source_remove()
+     * searches the default one -- so under an embedded engine the stop
+     * path found nothing, the timer kept polling into a stopped module,
+     * and whatever held the same small integer in the default context
+     * was destroyed instead.
+     */
+    self->timer_source = pod_timeout_source_attach (
+        context,
+        self->poll_interval_ms > 0 ? self->poll_interval_ms
+                                   : DEFAULT_POLL_INTERVAL_MS,
+        qbt_poll, self);
 
     return TRUE;
 }
@@ -743,11 +746,7 @@ pod_qbittorrent_module_stop (PodEventSource *source)
 {
     PodQbittorrentModule *self = POD_QBITTORRENT_MODULE (source);
 
-    if (self->timer_id != 0)
-    {
-        g_source_remove (self->timer_id);
-        self->timer_id = 0;
-    }
+    pod_source_clear (&self->timer_source);
 }
 
 static PodEventKind
@@ -1975,7 +1974,7 @@ pod_qbittorrent_module_init (PodQbittorrentModule *self)
 
     self->session              = NULL;
     self->logged_in            = FALSE;
-    self->timer_id             = 0;
+    self->timer_source         = NULL;
     self->last_rid             = 0;
     self->free_space_low_fired = FALSE;
 
@@ -1994,6 +1993,13 @@ pod_qbittorrent_module_new (void)
 {
     return g_object_new (POD_TYPE_QBITTORRENT_MODULE, NULL);
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register (void)

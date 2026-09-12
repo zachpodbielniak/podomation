@@ -159,6 +159,100 @@ make_params_tuple(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* A handler that declares a sensitive parameter                       */
+/*                                                                     */
+/* A tuple carries no keys, so the only thing that can name a          */
+/* positional argument is the handler's own declared parameter list.   */
+/* The tracer needs the handler to reach it -- redaction that reads    */
+/* only a{sv} keys leaves every positional argument in the clear, and  */
+/* wifi->connect("ssid", "passphrase") is one of them.                 */
+/* ------------------------------------------------------------------ */
+
+#define TEST_TYPE_SECRET_HANDLER (test_secret_handler_get_type())
+
+G_DECLARE_FINAL_TYPE(TestSecretHandler, test_secret_handler,
+                     TEST, SECRET_HANDLER, GObject)
+
+struct _TestSecretHandler
+{
+    GObject parent_instance;
+};
+
+static gboolean
+secret_handle_event(PodEventHandler  *self,
+                    const gchar      *event_name,
+                    GVariant         *event_data,
+                    GVariant         *params,
+                    GVariant        **result)
+{
+    (void)self;
+    (void)event_name;
+    (void)event_data;
+    (void)params;
+
+    if (result != NULL)
+        *result = NULL;
+
+    return TRUE;
+}
+
+static const gchar *const *
+secret_get_supported(PodEventHandler *self)
+{
+    static const gchar *handlers[] = { "connect", NULL };
+
+    (void)self;
+
+    return handlers;
+}
+
+static const PodHandlerParamInfo *
+secret_get_handler_params(PodEventHandler *self,
+                          const gchar     *handler_name,
+                          guint           *n_params)
+{
+    static const PodHandlerParamInfo connect_params[] = {
+        { "ssid",     "string", "network name", TRUE  },
+        { "password", "string", "passphrase",   FALSE }
+    };
+
+    (void)self;
+
+    if (g_strcmp0(handler_name, "connect") != 0)
+        return NULL;
+
+    if (n_params != NULL)
+        *n_params = G_N_ELEMENTS(connect_params);
+
+    return connect_params;
+}
+
+static void
+test_secret_handler_iface_init(PodEventHandlerInterface *iface)
+{
+    iface->handle_event           = secret_handle_event;
+    iface->get_supported_handlers = secret_get_supported;
+    iface->get_handler_params     = secret_get_handler_params;
+}
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestSecretHandler, test_secret_handler,
+                              G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER,
+                                                    test_secret_handler_iface_init))
+
+static void
+test_secret_handler_class_init(TestSecretHandlerClass *klass)
+{
+    (void)klass;
+}
+
+static void
+test_secret_handler_init(TestSecretHandler *self)
+{
+    (void)self;
+}
+
+/* ------------------------------------------------------------------ */
 /* Construction and defaults                                           */
 /* ------------------------------------------------------------------ */
 
@@ -376,7 +470,7 @@ test_level_none_no_output(void)
     pod_tracer_trace_bind_skip(t, "my_pod", "on_tick", "log", "write", "guard");
     pod_tracer_trace_guard_eval(t, "my_pod", "on_tick",
                                 "result", "status", "200", "200", TRUE);
-    pod_tracer_trace_exec(t, "my_pod", "log", "write", NULL);
+    pod_tracer_trace_exec(t, "my_pod", "log", "write", NULL, NULL);
     pod_tracer_trace_done(t, "my_pod", "log", "write", TRUE, 1234, NULL);
     pod_tracer_trace_scope(t, "my_pod", scope);
 
@@ -483,7 +577,7 @@ test_level_normal_produces_exec(void)
     pod_tracer_set_level(t, POD_TRACE_LEVEL_NORMAL);
 
     tmp = capture_begin(&saved);
-    pod_tracer_trace_exec(t, "my_pod", "net", "fetch", params);
+    pod_tracer_trace_exec(t, "my_pod", "net", "fetch", params, NULL);
     out = capture_end(tmp, saved);
 
     g_assert_nonnull(strstr(out, "EXEC"));
@@ -927,6 +1021,77 @@ test_redact_key_suffixes(void)
     g_object_unref(t);
 }
 
+static void
+test_redact_positional_password(void)
+{
+    PodTracer         *t;
+    TestSecretHandler *h;
+    GVariant          *params;
+    gint               saved;
+    FILE              *tmp;
+    gchar             *out;
+
+    t = pod_tracer_new();
+    h = g_object_new(TEST_TYPE_SECRET_HANDLER, NULL);
+
+    params = g_variant_ref_sink(
+        g_variant_new("(ss)", "home-wifi", "hunter2-passphrase"));
+
+    /* VERBOSE so EXEC prints its arguments at all */
+    pod_tracer_set_level(t, POD_TRACE_LEVEL_VERBOSE);
+    pod_tracer_set_redact(t, TRUE);
+
+    tmp = capture_begin(&saved);
+    pod_tracer_trace_exec(t, "w", "wifi", "connect", params,
+                          POD_EVENT_HANDLER(h));
+    out = capture_end(tmp, saved);
+
+    /* The ssid is not sensitive and must still be readable */
+    g_assert_nonnull(strstr(out, "home-wifi"));
+
+    /* The parameter the handler calls "password" must not be */
+    g_assert_null(strstr(out, "hunter2-passphrase"));
+    g_assert_nonnull(strstr(out, "[REDACTED]"));
+
+    g_free(out);
+    g_variant_unref(params);
+    g_object_unref(h);
+    g_object_unref(t);
+}
+
+static void
+test_no_redact_shows_positional_password(void)
+{
+    PodTracer         *t;
+    TestSecretHandler *h;
+    GVariant          *params;
+    gint               saved;
+    FILE              *tmp;
+    gchar             *out;
+
+    t = pod_tracer_new();
+    h = g_object_new(TEST_TYPE_SECRET_HANDLER, NULL);
+
+    params = g_variant_ref_sink(
+        g_variant_new("(ss)", "home-wifi", "hunter2-passphrase"));
+
+    pod_tracer_set_level(t, POD_TRACE_LEVEL_VERBOSE);
+    pod_tracer_set_redact(t, FALSE);
+
+    tmp = capture_begin(&saved);
+    pod_tracer_trace_exec(t, "w", "wifi", "connect", params,
+                          POD_EVENT_HANDLER(h));
+    out = capture_end(tmp, saved);
+
+    g_assert_nonnull(strstr(out, "hunter2-passphrase"));
+    g_assert_null(strstr(out, "[REDACTED]"));
+
+    g_free(out);
+    g_variant_unref(params);
+    g_object_unref(h);
+    g_object_unref(t);
+}
+
 /* ------------------------------------------------------------------ */
 /* max_payload truncation                                              */
 /* ------------------------------------------------------------------ */
@@ -1217,7 +1382,7 @@ test_null_safety_all_entry_points(void)
     pod_tracer_trace_bind_skip(t, "pod", "evt", "mod", "fn", "guard");
     pod_tracer_trace_guard_eval(t, "pod", "evt",
                                 "res", "prop", NULL, NULL, FALSE);
-    pod_tracer_trace_exec(t, "pod", "mod", "fn", NULL);
+    pod_tracer_trace_exec(t, "pod", "mod", "fn", NULL, NULL);
     pod_tracer_trace_done(t, "pod", "mod", "fn", FALSE, 0, NULL);
     pod_tracer_trace_scope(t, "pod", scope);
 
@@ -1261,7 +1426,7 @@ test_exec_null_params(void)
     pod_tracer_set_level(t, POD_TRACE_LEVEL_NORMAL);
 
     tmp = capture_begin(&saved);
-    pod_tracer_trace_exec(t, "my_pod", "log", "flush", NULL);
+    pod_tracer_trace_exec(t, "my_pod", "log", "flush", NULL, NULL);
     out = capture_end(tmp, saved);
 
     g_assert_nonnull(strstr(out, "EXEC"));
@@ -1505,7 +1670,7 @@ test_filter_scopes_to_event_context(void)
     pod_tracer_trace_event(t, "timer", "on_tick", data);
     /* BIND/EXEC/DONE following a matching event should also be emitted */
     pod_tracer_trace_bind_match(t, "pod", "on_tick", "mod", "fn");
-    pod_tracer_trace_exec(t, "pod", "mod", "fn", NULL);
+    pod_tracer_trace_exec(t, "pod", "mod", "fn", NULL, NULL);
     pod_tracer_trace_done(t, "pod", "mod", "fn", TRUE, 1000, NULL);
 
     out = capture_end(tmp, saved);
@@ -1577,6 +1742,10 @@ main(int   argc,
     g_test_add_func("/tracer/redact-sensitive-fields", test_redact_sensitive_fields);
     g_test_add_func("/tracer/no-redact-shows-values",  test_no_redact_shows_values);
     g_test_add_func("/tracer/redact-key-suffixes",     test_redact_key_suffixes);
+    g_test_add_func("/tracer/redact-positional-password",
+                    test_redact_positional_password);
+    g_test_add_func("/tracer/no-redact-shows-positional-password",
+                    test_no_redact_shows_positional_password);
 
     /* max_payload */
     g_test_add_func("/tracer/max-payload-truncation", test_max_payload_truncation);

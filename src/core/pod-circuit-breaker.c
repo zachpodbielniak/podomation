@@ -13,6 +13,21 @@
 
 #include "pod-circuit-breaker.h"
 
+G_DEFINE_BOXED_TYPE(PodCircuitBreakerCtx, pod_circuit_breaker_ctx,
+                   pod_circuit_breaker_ctx_copy, pod_circuit_breaker_ctx_free)
+
+PodCircuitBreakerCtx *
+pod_circuit_breaker_ctx_copy(const PodCircuitBreakerCtx *ctx)
+{
+	PodCircuitBreakerCtx *copy;
+
+	/* All fields are scalar state; there are no borrowed resources. */
+	g_return_val_if_fail(ctx != NULL, NULL);
+	copy = g_new(PodCircuitBreakerCtx, 1);
+	*copy = *ctx;
+	return copy;
+}
+
 /**
  * SECTION:pod-circuit-breaker
  * @title: PodCircuitBreaker
@@ -138,7 +153,7 @@ pod_circuit_breaker_record_failure(PodCircuitBreakerCtx *ctx)
 	}
 }
 
-/**
+/*
  * pod_parse_duration_string:
  * @str: a duration string
  *

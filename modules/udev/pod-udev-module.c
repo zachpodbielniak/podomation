@@ -406,7 +406,7 @@ pod_udev_module_init(PodUdevModule *self)
     self->udev      = NULL;
     self->monitor   = NULL;
     self->channel   = NULL;
-    self->watch_id  = 0;
+    self->watch_source = NULL;
     self->running   = FALSE;
 }
 
@@ -421,6 +421,13 @@ pod_udev_module_new(const gchar *subsystem,
                         "devtype", devtype,
                         NULL);
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

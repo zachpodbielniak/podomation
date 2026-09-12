@@ -17,6 +17,21 @@
  * These helpers accept either shape. Pass both the parameter's name and
  * its index in the handler's declared list; the name is used for a dict,
  * the index for a tuple.
+ *
+ * An **empty string reads as absent**, in both shapes. The engine pads a
+ * keyword call out to the width the handler declared with "" (see
+ * build_params_from_kwargs()), so an omitted optional parameter arrives
+ * as an empty string rather than as nothing -- which made
+ * pod_params_get_string_or() return "" instead of its fallback on every
+ * call, quietly replacing a module's configured default with nothing.
+ * There is no marshalling in which a deliberate "" and an omitted
+ * optional look different, so this is the only reading available.
+ *
+ * The pod_params_lookup_*() family takes the handler instead of an
+ * index and asks pod_event_handler_get_handler_params() where the
+ * parameter sits. Prefer it: an index written out at the call site is a
+ * hand-maintained copy of the handler's own declaration, and this
+ * codebase has watched every such copy drift.
  */
 
 #pragma once
@@ -26,6 +41,8 @@
 #endif
 
 #include <glib.h>
+
+#include "interfaces/pod-event-handler.h"
 
 G_BEGIN_DECLS
 
@@ -108,5 +125,89 @@ gboolean     pod_params_get_boolean(GVariant    *params,
 gboolean     pod_params_has(GVariant    *params,
                             const gchar *name,
                             guint        index);
+
+/**
+ * pod_params_lookup_string:
+ * @handler: the handler the parameters were built for
+ * @handler_name: the handler function name, as passed to handle_event()
+ * @params: (nullable): the handler parameter variant
+ * @name: parameter name, as declared in get_handler_params()
+ *
+ * Like pod_params_get_string(), but takes the parameter's position from
+ * the handler's own declaration rather than from a number written out
+ * at the call site.
+ *
+ * Returns %NULL when @handler declares no parameters for @handler_name
+ * and @params is a tuple: nothing then says which word is which.
+ *
+ * Returns: (nullable) (transfer none): the value, borrowed from @params,
+ *   or %NULL when absent
+ */
+const gchar *pod_params_lookup_string(PodEventHandler *handler,
+                                      const gchar     *handler_name,
+                                      GVariant        *params,
+                                      const gchar     *name);
+
+/**
+ * pod_params_lookup_string_or:
+ * @handler: the handler the parameters were built for
+ * @handler_name: the handler function name, as passed to handle_event()
+ * @params: (nullable): the handler parameter variant
+ * @name: parameter name, as declared in get_handler_params()
+ * @fallback: (nullable): returned when the parameter is absent
+ *
+ * Returns: (nullable) (transfer none): the value, or @fallback
+ */
+const gchar *pod_params_lookup_string_or(PodEventHandler *handler,
+                                         const gchar     *handler_name,
+                                         GVariant        *params,
+                                         const gchar     *name,
+                                         const gchar     *fallback);
+
+/**
+ * pod_params_lookup_int64:
+ * @handler: the handler the parameters were built for
+ * @handler_name: the handler function name, as passed to handle_event()
+ * @params: (nullable): the handler parameter variant
+ * @name: parameter name, as declared in get_handler_params()
+ * @default_value: returned when the parameter is absent or unparsable
+ *
+ * Returns: the value, or @default_value
+ */
+gint64       pod_params_lookup_int64(PodEventHandler *handler,
+                                     const gchar     *handler_name,
+                                     GVariant        *params,
+                                     const gchar     *name,
+                                     gint64           default_value);
+
+/**
+ * pod_params_lookup_boolean:
+ * @handler: the handler the parameters were built for
+ * @handler_name: the handler function name, as passed to handle_event()
+ * @params: (nullable): the handler parameter variant
+ * @name: parameter name, as declared in get_handler_params()
+ * @default_value: returned when the parameter is absent
+ *
+ * Returns: the value, or @default_value
+ */
+gboolean     pod_params_lookup_boolean(PodEventHandler *handler,
+                                       const gchar     *handler_name,
+                                       GVariant        *params,
+                                       const gchar     *name,
+                                       gboolean         default_value);
+
+/**
+ * pod_params_lookup_has:
+ * @handler: the handler the parameters were built for
+ * @handler_name: the handler function name, as passed to handle_event()
+ * @params: (nullable): the handler parameter variant
+ * @name: parameter name, as declared in get_handler_params()
+ *
+ * Returns: %TRUE when the parameter was supplied in either shape
+ */
+gboolean     pod_params_lookup_has(PodEventHandler *handler,
+                                   const gchar     *handler_name,
+                                   GVariant        *params,
+                                   const gchar     *name);
 
 G_END_DECLS

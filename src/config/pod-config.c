@@ -499,6 +499,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->container.default_connection = NULL;
 	m->container.reconnect_delay_ms = 5000;
 	m->container.max_reconnects     = 0;
+	m->container.request_timeout_seconds = 60;
 
 	/* fifo (disabled by default) */
 	m->mq_fifo.enabled             = FALSE;
@@ -1716,42 +1717,44 @@ pod_config_populate_from_root(PodConfig    *self,
 		}
 	}
 
-	/* ---- module_paths section ---- */
+	/*
+	 * ---- module_paths section ----
+	 *
+	 * A configured list REPLACES the built-in system paths; it does not
+	 * extend them. This used to append, which put /usr/lib64 and /usr/lib
+	 * ahead of whatever the file named -- and
+	 * pod_module_manager_register() refuses the second module of a given
+	 * name, so first found wins. An installed copy therefore shadowed the
+	 * configured or tree-built one every time, silently: the shadowed
+	 * module is skipped with a debug line saying the name is "already
+	 * registered", which reads like a duplicate in the configuration
+	 * rather than like the wrong build being loaded.
+	 *
+	 * docs/configuration.org has said "setting module_paths in YAML
+	 * replaces the default paths entirely" throughout, and --module-path
+	 * has always replaced -- with the reason written out at that one call
+	 * site in clients/cli/main.c. This is the same rule, where the value
+	 * arrives.
+	 */
 	paths_seq = yaml_mapping_get_sequence_member(root, "module_paths");
 	if (paths_seq != NULL)
 	{
 		len = yaml_sequence_get_length(paths_seq);
 		if (len > 0)
 		{
-			guint    existing_len;
-			gchar  **merged;
+			gchar **replacement;
 
-			/* Count existing paths */
-			existing_len = 0;
-			if (self->module_paths != NULL)
-			{
-				while (self->module_paths[existing_len] != NULL)
-					existing_len++;
-			}
+			replacement = g_new0(gchar *, len + 1);
 
-			/* Allocate merged array: existing + new + sentinel */
-			merged = g_new0(gchar *, existing_len + len + 1);
-
-			/* Steal existing strings into merged (no copy needed) */
-			for (i = 0; i < existing_len; i++)
-				merged[i] = self->module_paths[i];
-
-			/* Copy new paths after the existing ones */
 			for (i = 0; i < len; i++)
 			{
 				str_val = yaml_sequence_get_string_element(paths_seq, i);
-				merged[existing_len + i] = g_strdup(str_val);
+				replacement[i] = g_strdup(str_val);
 			}
-			merged[existing_len + len] = NULL;
+			replacement[len] = NULL;
 
-			/* Free old array shell only — strings were stolen into merged */
-			g_free(self->module_paths);
-			self->module_paths = merged;
+			g_strfreev(self->module_paths);
+			self->module_paths = replacement;
 		}
 	}
 
@@ -2239,6 +2242,8 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            (guint *)&m->container.reconnect_delay_ms);
 		pod_config_read_module_uint(mod, "max_reconnects",
 		                            (guint *)&m->container.max_reconnects);
+		pod_config_read_module_uint(mod, "request_timeout_seconds",
+		                            (guint *)&m->container.request_timeout_seconds);
 	}
 
 	/* matrix */

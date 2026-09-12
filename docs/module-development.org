@@ -102,7 +102,7 @@ struct _PodWeatherModule
 
     gchar *city;
     guint  interval_seconds;
-    guint  source_id;       /* GSource ID for the timer */
+    GSource *source;        /* the poll timer, held, not its id */
 };
 
 /* Forward declarations for interface init functions */
@@ -161,19 +161,15 @@ weather_start(PodEventSource  *source,
               GError         **error)
 {
     PodWeatherModule *self = POD_WEATHER_MODULE(source);
-    GSource *gsource;
 
     (void)error;
 
-    if (self->source_id != 0)
+    if (self->source != NULL)
         return TRUE;    /* already running */
 
-    gsource = g_timeout_source_new_seconds(self->interval_seconds);
-    g_source_set_callback(gsource, weather_poll_callback, self, NULL);
-    self->source_id = g_source_attach(
-        gsource,
-        context != NULL ? context : g_main_context_default());
-    g_source_unref(gsource);
+    /* The context you were handed, and the GSource -- not its id. */
+    self->source = pod_timeout_source_attach_seconds(
+        context, self->interval_seconds, weather_poll_callback, self);
 
     return TRUE;
 }
@@ -183,11 +179,7 @@ weather_stop(PodEventSource *source)
 {
     PodWeatherModule *self = POD_WEATHER_MODULE(source);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 }
 
 static PodEventKind
@@ -261,11 +253,7 @@ pod_weather_module_dispose(GObject *object)
 {
     PodWeatherModule *self = POD_WEATHER_MODULE(object);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 
     G_OBJECT_CLASS(pod_weather_module_parent_class)->dispose(object);
 }
@@ -305,7 +293,7 @@ pod_weather_module_init(PodWeatherModule *self)
 {
     self->city              = NULL;
     self->interval_seconds  = 300;
-    self->source_id         = 0;
+    self->source            = NULL;
 }
 
 /* ------------------------------------------------------------- */
@@ -329,12 +317,52 @@ pod_weather_module_new(const gchar *city,
 /* Module entry point                                            */
 /* ------------------------------------------------------------- */
 
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
+
 G_MODULE_EXPORT GType
 pod_module_register(void)
 {
     return POD_TYPE_WEATHER_MODULE;
 }
 #+end_src
+
+*** The ABI stamp
+:PROPERTIES:
+:CUSTOM_ID: module-abi-stamp
+:END:
+
+=POD_MODULE_DECLARE_ABI()= emits an exported =pod_module_abi_version=
+returning =POD_MODULE_ABI_VERSION= --- the value in the =pod-module.h= your
+module was compiled against. Put it beside =pod_module_register=; every
+shipped module has it, and =tests/test-module-abi.c= fails if one loses it.
+
+It matters because a module hands the engine a =GType= whose class struct was
+laid out by *its* copy of =PodModuleClass=, and the engine then calls every
+vfunc through *its own* copy. While the two agree that is invisible. When they
+do not, a vfunc call reads past the end of the class the module allocated and
+jumps through whatever was next in memory --- a crash with no diagnostic, from
+a module that loaded cleanly and answered =get_name()= correctly. The usual way
+in is an installed =/usr/lib64/podomation/modules/= copy left behind by an
+older build.
+
+The engine reads the stamp *before* calling =pod_module_register()=, because
+registering is the act that hands over the mismatched class and a GType
+registration cannot be undone. A mismatch is a load error naming both versions.
+
+A module that exports no stamp at all is *loaded*, with a warning naming the
+file. An absent symbol is "it did not say", not "it said no": the engine cannot
+tell whether such a module is actually incompatible, and refusing on that would
+break every module built before the check existed --- including third-party
+ones --- to catch a hypothetical one.
+
+Bump =POD_MODULE_ABI_VERSION= whenever =PodModuleClass= changes shape. Taking a
+padding slot for a new vfunc counts: a module built after the bump sets a
+pointer an older engine reads as padding.
 
 *** Step 4: Create the Makefile
 :PROPERTIES:
@@ -414,10 +442,93 @@ struct _PodEventSourceInterface
 
 | Method                 | Required | Description                                                                                                        |
 |------------------------+----------+--------------------------------------------------------------------------------------------------------------------|
-| =start=                | Yes      | Begin producing events. Attach GSource objects to the given GMainContext. Return TRUE on success.                  |
-| =stop=                 | Yes      | Stop producing events. Remove all GSource objects.                                                                 |
+| =start=                | Yes      | Begin producing events. Attach GSource objects to the =context= argument. Return TRUE on success.                  |
+| =stop=                 | Yes      | Stop producing events. Destroy all GSource objects.                                                                |
 | =get_event_kind=       | Yes      | Return a =PodEventKind= enum value identifying the type of events. Use =POD_EVENT_KIND_CUSTOM= for custom modules. |
 | =get_supported_events= | Yes      | Return a NULL-terminated array of event name strings (e.g. ={"OnTick", NULL}=).                                    |
+
+*Use the =context= you are handed.* It is the engine's context, which for an
+embedded engine is not the default one --- so =g_timeout_add_seconds()=,
+=g_idle_add()=, =g_io_add_watch()=, =g_unix_fd_add()= and =g_unix_signal_add()=
+are all wrong here, whatever they look like: every one of them attaches to the
+*default* context and your source will never be dispatched.
+
+An fd watch is the one to be most careful with, because it fails hardest. A
+timer on the wrong loop is a feature that does not fire; a =g_io_add_watch()= on
+the wrong loop is a device, a FIFO or a socket that is *never read at all*,
+behind a module that goes on reporting itself as running.
+
+=core/pod-source.h= is the short spelling, and it is what every shipped module
+uses:
+
+#+begin_src C
+self->source = pod_timeout_source_attach_seconds(
+    context, interval, on_tick, self);      /* start() */
+
+pod_source_clear(&self->source);            /* stop() and dispose() */
+#+end_src
+
+There is also =pod_timeout_source_attach()= (milliseconds),
+=pod_idle_source_attach()=, =pod_io_watch_source_attach()= (the replacement for
+=g_io_add_watch()=) and =pod_source_attach()= for a source you built yourself
+--- a =g_unix_signal_source_new()= or a =g_unix_fd_source_new()=, say, which is
+the only way to get either onto a context that is not the default one.
+
+Keep the =GSource *=, not the =guint= id --- which is what those helpers give
+you. =g_source_remove()= searches only the default context, so on any other one
+it finds nothing, warns, and may match an unrelated source that happens to hold
+that id. =pod_source_clear()= destroys the source against whatever context it
+is actually on, and is safe to call twice, which is what lets =stop()= and
+=dispose()= both call it.
+
+*** =NULL= is the global default, not the thread-default
+:PROPERTIES:
+:CUSTOM_ID: null-context
+:END:
+
+Passing =NULL= as the context is *not* a way of saying "whatever is current".
+=g_source_attach(source, NULL)= attaches to the *global default* context, which
+is precisely where =g_timeout_add()= goes --- so =NULL= is the bug with a new
+spelling, and it fixes only the removal half.
+
+This is worth stating because the opposite was written into two module comments
+and into =pod-source.h='s own documentation before anybody ran it. Checked
+against GLib 2.88.3 with a context pushed;
+=tests/test-source-helpers.c:/source/null-context-is-the-global-default= pins it,
+and the test it replaced asserted something true of both readings and could
+therefore tell them apart.
+
+A *handler* module is the case where this bites: =handle_event()= is handed no
+context, and neither is =PodModuleClass.activate=. Ask for it by name:
+
+#+begin_src C
+self->source = pod_timeout_source_attach(
+    g_main_context_get_thread_default(), interval, on_tick, self);
+#+end_src
+
+That is right whenever an embedded host pushed its context before driving the
+engine, and degrades to the global default when nothing is pushed --- which is
+the standalone case, where the two are the same object anyway. The =otel=,
+=aggregate=, =mq_fifo=, =mq_mqueue= and MQTT-broker modules all do this, and
+each says in a comment that it is as close as a context-less caller can get.
+
+*** The rule is checked, not remembered
+:PROPERTIES:
+:CUSTOM_ID: check-source-helpers
+:END:
+
+=tools/check-source-helpers.sh= fails =make test= on any of those spellings
+appearing in =src/= or =modules/=. It strips =/* */= comments first, so a
+paragraph explaining the rule --- like this section's counterparts in the code
+--- is not a violation.
+
+No unit test can see a call site that drifted back: the wrong spelling compiles,
+links, and passes every test that runs on the default context, because there the
+default context *is* the thread-default and the two behave identically. That is
+also why the tests which do cover this run against a =g_main_context_new()=,
+with =tests/pod-test-context.h= holding the two assertions worth making --- that
+the source landed on the context it was given, and that stopping really
+destroyed it rather than dropping the handle.
 
 *Emitting events:*
 
@@ -628,15 +739,21 @@ For =->config_from_file()=, the engine loads the YAML via =pod_config_load_from_
 :END:
 Modules are loaded from directories listed in the =module_paths= YAML config. The module manager scans each directory for files matching =*.so=.
 
-Default search paths:
+Default search paths, used when nothing else says otherwise:
 
 - =/usr/lib64/podomation/modules=
 - =/usr/lib/podomation/modules=
 
-Additional paths can be added via:
+Both of the ways to name paths *replace* that list rather than extending it:
 
 - YAML =module_paths= array
-- =--module-path= CLI flag (can be repeated)
+- =--module-path= CLI flag (repeat it for several paths)
+
+That is deliberate, and it is what makes a tree-built module usable. Paths are
+scanned in order and =pod_module_manager_register()= refuses the second module
+of a given name, so *first found wins* --- if the system paths came first, an
+installed =libpod-module-foo.so= would shadow the one you just built, and the
+only sign of it is a debug line saying the name is already registered.
 
 *** Discovery Process
 :PROPERTIES:
@@ -644,12 +761,20 @@ Additional paths can be added via:
 :END:
 1. =PodModuleManager= iterates each path in =module_paths=
 2. For each =*.so= file, it calls =g_module_open()= to load the shared object
-3. It resolves the =pod_module_register= symbol, which must return a =GType=
-4. The manager instantiates the module from the returned GType
-5. It calls =pod_module_manager_register()= which:
+3. It reads =pod_module_abi_version= if the module exports one, and refuses
+   the module when it names an ABI this engine does not speak. This happens
+   before step 4, because registering is what hands the engine a class struct
+   of the wrong shape and a GType registration cannot be undone. A module
+   exporting no such symbol is loaded with a warning --- see
+   [[#module-abi-stamp][The ABI stamp]]
+4. It resolves the =pod_module_register= symbol, which must return a =GType=
+5. The manager instantiates the module from the returned GType
+6. It calls =pod_module_manager_register()= which:
    - Inspects the instance for =PodEventSource=, =PodEventHandler=, =PodLifecycleHook= interfaces
    - Adds the module to the appropriate internal lists
-   - Checks for name conflicts
+   - Refuses a name that is already registered --- so the *first* path
+     holding a given module name is the one that is used, and any later
+     copy is skipped
 
 *** Naming Convention
 :PROPERTIES:
@@ -936,3 +1061,52 @@ int main(int argc, char *argv[])
     return g_test_run();
 }
 #+end_src
+
+*** Tests stay hermetic
+:PROPERTIES:
+:CUSTOM_ID: hermetic-tests
+:END:
+=make test= must pass with no network, no podman, no libvirt and nothing
+listening anywhere. Anything needing real infrastructure is skipped unless
+=POD_TEST_INTEGRATION= is set, and runs under =make test-integration=:
+
+#+begin_src C
+if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+{
+    g_test_skip("needs a live sshd; set POD_TEST_INTEGRATION=1");
+    return;
+}
+#+end_src
+
+The rule exists because of a specific failure rather than on principle. The
+container module's =ssh://= test spawned a real =ssh= at =127.0.0.1= on every
+run. On a machine that has not already accepted that host key, OpenSSH answers
+by running =SSH_ASKPASS= -- =gnome-ssh-askpass= on a desktop -- and waits for a
+person indefinitely. The dialog outlives the =SIGKILL= the module sends the
+=ssh= at teardown and holds the stdout it inherited from =make=, so the whole
+suite stops with no output and no failure until somebody clicks it.
+
+*A test that can hang is worse than one that fails.* A failure names itself and
+CI reports it; a hang is indistinguishable from a slow build or a wedged
+machine, and it stops every test after it, so a green-looking partial run
+cannot be told from a complete one.
+
+Two rules follow for a module that shells out to =ssh=:
+
+- Pass =-o BatchMode=yes= in the module itself, not only in the test. Nobody is
+  watching a connection an automation engine opens, so a prompt there can only
+  wedge the engine. Measured against a real =sshd= with the host key unknown:
+  without it the askpass helper runs and =ssh= never returns; with it =ssh=
+  exits in 30ms with /Host key verification failed/. Bound the connect with
+  =ConnectTimeout= as well -- that is the other way the same call hangs.
+- An empty =DISPLAY= or an empty =SSH_ASKPASS= does *not* reliably suppress the
+  helper; current OpenSSH runs it with =DISPLAY= unset. =SSH_ASKPASS_REQUIRE=never=
+  does work, but do not reach for it in the test that exists to prove the
+  prompt is gone -- it suppresses the helper by itself and leaves the test
+  green after a revert.
+
+Keep the parts that need no connection testable without one. Splitting
+=container_build_ssh_tunnel_argv()= out of the function that spawns it is what
+lets the command line -- =BatchMode= included -- be asserted on with no =ssh=
+anywhere. A function that classifies input *and* starts a process can only be
+tested by starting the process.

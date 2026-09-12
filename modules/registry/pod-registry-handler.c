@@ -20,13 +20,16 @@ pod_registry_module_handle_event(PodEventHandler *handler, const gchar *event_na
 	if (g_strcmp0(event_name, "get_digest") == 0)
 	{
 		const gchar *tag;
-		if (params == NULL || !g_variant_is_of_type(params, G_VARIANT_TYPE("(s)"))) return FALSE;
-		g_variant_get(params, "(&s)", &tag);
-		if (!g_regex_match_simple("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", tag, 0, 0)) return FALSE;
+		if (params == NULL ||
+			(!g_variant_is_of_type(params, G_VARIANT_TYPE_STRING) &&
+			 (!g_variant_is_container(params) || g_variant_n_children(params) != 1))) return FALSE;
+		tag = pod_params_lookup_string(handler, event_name, params, "tag");
+		if (tag == NULL || !g_regex_match_simple("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", tag, 0, 0)) return FALSE;
 		if (result != NULL) *result = pod_registry_digest_data(self, tag);
 		return TRUE;
 	}
-	if (params != NULL && !g_variant_is_of_type(params, G_VARIANT_TYPE_UNIT)) return FALSE;
+	if (params != NULL && !g_variant_is_of_type(params, G_VARIANT_TYPE_UNIT) &&
+		!(g_variant_is_of_type(params, G_VARIANT_TYPE_VARDICT) && g_variant_n_children(params) == 0)) return FALSE;
 	if (g_strcmp0(event_name, "get_tags") == 0)
 	{
 		if (result != NULL) *result = pod_registry_tag_list(self);

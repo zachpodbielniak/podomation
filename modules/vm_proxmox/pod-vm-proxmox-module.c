@@ -554,7 +554,7 @@ pod_vm_proxmox_module_init(PodVmProxmoxModule *self)
     self->resource_threshold_cpu    = 90;
     self->resource_threshold_memory = 85;
     self->session                   = NULL;
-    self->poll_source_id            = 0;
+    self->poll_source               = NULL;
     self->last_vm_states            = g_hash_table_new_full(
                                           g_str_hash, g_str_equal,
                                           g_free, g_free);
@@ -577,6 +577,13 @@ pod_vm_proxmox_module_new(const gchar *host,
                         "token-secret", token_secret,
                         NULL);
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

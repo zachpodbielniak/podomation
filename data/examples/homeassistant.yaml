@@ -75,9 +75,9 @@ pods: |
 
   # --- Fire a custom HA event from a cron schedule ---
   pod nightly = cron->new("0 22 * * *");
-  nightly->on_tick => homeassistant->call_service(
+  nightly->on_schedule => homeassistant->call_service(
     "light", "turn_off", "entity_id: group.all_lights");
-  nightly->on_tick => log->write_info("Nightly lights-off executed");
+  nightly->on_schedule => log->write_info("Nightly lights-off executed");
 
   # --- NFC tag scan handler ---
   pod nfc = homeassistant->new();

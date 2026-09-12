@@ -35,7 +35,7 @@ struct _PodCertMonitorModule
     guint   port;
     guint   warning_days;
     guint   check_interval_seconds;
-    guint   source_id;
+    GSource *source;
     GMainContext *context;   /* saved for rescheduling after first check */
 };
 
@@ -213,21 +213,31 @@ static gboolean
 pod_cert_monitor_module_first_check(gpointer user_data)
 {
     PodCertMonitorModule *self = POD_CERT_MONITOR_MODULE(user_data);
-    GSource *gsource;
 
     /* Run the first check */
     pod_cert_monitor_module_check(self);
 
-    /* Now replace the one-shot source with the periodic timer */
-    gsource = g_timeout_source_new_seconds(self->check_interval_seconds > 0
-                                           ? self->check_interval_seconds
-                                           : DEFAULT_CHECK_INTERVAL_SECS);
-    g_source_set_callback(gsource, pod_cert_monitor_module_check, self, NULL);
-    self->source_id = g_source_attach(gsource,
-                                      self->context != NULL
-                                          ? self->context
-                                          : g_main_context_default());
-    g_source_unref(gsource);
+    /*
+     * Drop our hold on the one-shot before taking the periodic one.
+     * Returning G_SOURCE_REMOVE below destroys it either way; this
+     * releases the reference pod_timeout_source_attach_seconds() left
+     * with us, and it is safe from inside the source's own callback
+     * because the context holds its own reference for the dispatch.
+     */
+    pod_source_clear(&self->source);
+
+    /*
+     * The GSource is held, not its id. g_source_attach() returns an id
+     * scoped to the context it attached to, and g_source_remove()
+     * searches the default one -- so under an embedded engine the stop
+     * path found nothing and the check kept running against a stopped
+     * module.
+     */
+    self->source = pod_timeout_source_attach_seconds(
+        self->context,
+        self->check_interval_seconds > 0 ? self->check_interval_seconds
+                                         : DEFAULT_CHECK_INTERVAL_SECS,
+        pod_cert_monitor_module_check, self);
 
     return G_SOURCE_REMOVE;
 }
@@ -238,24 +248,18 @@ pod_cert_monitor_module_start(PodEventSource  *source,
                                GError         **error)
 {
     PodCertMonitorModule *self = POD_CERT_MONITOR_MODULE(source);
-    GSource *gsource;
 
     (void)error;
 
-    if (self->source_id != 0)
+    if (self->source != NULL)
         return TRUE;
 
     self->context = context;
 
     /* Schedule the first check after 1 second so it runs inside the main
      * loop rather than blocking startup. */
-    gsource = g_timeout_source_new_seconds(1);
-    g_source_set_callback(gsource, pod_cert_monitor_module_first_check,
-                          self, NULL);
-    self->source_id = g_source_attach(gsource,
-                                      context != NULL ? context
-                                                      : g_main_context_default());
-    g_source_unref(gsource);
+    self->source = pod_timeout_source_attach_seconds(
+        context, 1, pod_cert_monitor_module_first_check, self);
 
     return TRUE;
 }
@@ -265,11 +269,7 @@ pod_cert_monitor_module_stop(PodEventSource *source)
 {
     PodCertMonitorModule *self = POD_CERT_MONITOR_MODULE(source);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 }
 
 static PodEventKind
@@ -516,11 +516,7 @@ pod_cert_monitor_module_dispose(GObject *object)
 {
     PodCertMonitorModule *self = POD_CERT_MONITOR_MODULE(object);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 
     G_OBJECT_CLASS(pod_cert_monitor_module_parent_class)->dispose(object);
 }
@@ -597,7 +593,7 @@ pod_cert_monitor_module_init(PodCertMonitorModule *self)
     self->port                   = 443;
     self->warning_days           = DEFAULT_WARNING_DAYS;
     self->check_interval_seconds = DEFAULT_CHECK_INTERVAL_SECS;
-    self->source_id              = 0;
+    self->source                 = NULL;
 }
 
 /* --- Public API --- */
@@ -610,6 +606,13 @@ pod_cert_monitor_module_new(const gchar *hostname, guint port)
                         "port", port,
                         NULL);
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

@@ -54,7 +54,7 @@ struct _PodFsMountModule
     guint       port;               /* SSH port, 0 = ssh(1) default */
     gint        mountinfo_fd;       /* fd for /proc/self/mountinfo */
     GIOChannel *mountinfo_channel;
-    guint       watch_id;
+    GSource    *watch_source;
     GHashTable *known_mounts;       /* hash of mount_id -> MountEntry* for change detection */
     gboolean    running;
 };

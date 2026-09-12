@@ -14,6 +14,8 @@
  * Include the module sources directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-context.h"
+
 #include "../modules/fs_mount/pod-fs-mount-source.c"
 #include "../modules/fs_mount/pod-fs-mount-handler.c"
 #include "../modules/fs_mount/pod-fs-mount-module.c"
@@ -1359,6 +1361,48 @@ test_remote_constructor_args(void)
     g_object_unref(tmpl);
 }
 
+/* ------------------------------------------------------------------ */
+/* The mountinfo watch lands on the context start() was handed         */
+/*                                                                     */
+/* g_io_add_watch() attaches to the *global default* context however   */
+/* the thread-default is set, so under an embedded engine              */
+/* /proc/self/mountinfo was polled by a loop nobody runs: no mount or  */
+/* unmount was ever reported, behind a module that said it was         */
+/* running. An fd watch on the wrong loop is not a slow feature, it is */
+/* no feature. The g_source_remove() that paired with it searched the  */
+/* same default context, so stop() could not have cancelled it either  */
+/* -- asked here of a reference taken beforehand, because a handle     */
+/* dropped without a destroy leaves a live watch and a struct that     */
+/* reads NULL.                                                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_fs_mount_watch_honours_its_context(void)
+{
+    PodFsMountModule *m;
+    GMainContext     *context;
+    GSource          *held;
+    GError           *error = NULL;
+
+    m = g_object_new(POD_TYPE_FS_MOUNT_MODULE, NULL);
+    context = g_main_context_new();
+
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), context,
+                                         &error));
+    g_assert_no_error(error);
+
+    pod_test_assert_source_on(m->watch_source, context);
+
+    held = g_source_ref(m->watch_source);
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_assert_null(m->watch_source);
+    pod_test_assert_source_destroyed(held);
+    g_source_unref(held);
+
+    g_main_context_unref(context);
+    g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1499,6 +1543,9 @@ main(int   argc,
                     test_remote_argv_wraps);
     g_test_add_func("/fs_mount/remote/constructor-args",
                     test_remote_constructor_args);
+
+    g_test_add_func("/fs-mount/watch-honours-its-context",
+                    test_fs_mount_watch_honours_its_context);
 
     return g_test_run();
 }

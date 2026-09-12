@@ -38,7 +38,7 @@ struct _PodGiteaPollModule
     gchar       *branch_filter; /* optional branch name filter */
 
     SoupSession *session;
-    guint        timer_id;
+    GSource       *timer_source;
     gboolean     running;
     gboolean     initialized;
 
@@ -1024,11 +1024,7 @@ pod_gitea_poll_module_dispose(GObject *object)
 {
     PodGiteaPollModule *self = POD_GITEA_POLL_MODULE(object);
 
-    if (self->timer_id > 0)
-    {
-        g_source_remove(self->timer_id);
-        self->timer_id = 0;
-    }
+    pod_source_clear(&self->timer_source);
 
     g_clear_object(&self->session);
 
@@ -1120,7 +1116,7 @@ pod_gitea_poll_module_init(PodGiteaPollModule *self)
     self->initialized   = FALSE;
     self->repos         = NULL;
     self->session       = NULL;
-    self->timer_id      = 0;
+    self->timer_source      = NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1134,7 +1130,6 @@ pod_gitea_poll_module_start(PodEventSource  *source,
 {
     PodGiteaPollModule *self = POD_GITEA_POLL_MODULE(source);
 
-    (void)context;
     (void)error;
 
     if (self->running)
@@ -1163,9 +1158,21 @@ pod_gitea_poll_module_start(PodEventSource  *source,
 
     gitea_poll_cycle(self);
 
-    self->timer_id = g_timeout_add_seconds(self->poll_interval,
-                                            gitea_poll_timer_cb,
-                                            self);
+    /*
+     * The context this source was handed, and the GSource rather than
+     * its id.
+     *
+     * g_timeout_add_seconds() attaches to the *global default* context
+     * however the thread-default is set, so under an embedded engine --
+     * where start() is given the context the application pushed -- this
+     * timer was attached to a loop nobody runs and the poll never
+     * happened at all -- and the start function said so itself, by
+     * discarding the context it was handed. g_source_remove() searches
+     * that same default context, so the stop path could not have
+     * removed it either.
+     */
+    self->timer_source = pod_timeout_source_attach_seconds(
+        context, self->poll_interval, gitea_poll_timer_cb, self);
 
     g_message("gitea_poll: started (scope=%s, type=%s, interval=%us)",
               self->scope, self->scope_type, self->poll_interval);
@@ -1179,11 +1186,7 @@ pod_gitea_poll_module_stop(PodEventSource *source)
 
     self->running = FALSE;
 
-    if (self->timer_id > 0)
-    {
-        g_source_remove(self->timer_id);
-        self->timer_id = 0;
-    }
+    pod_source_clear(&self->timer_source);
 
     g_message("gitea_poll: stopped");
 }
@@ -1265,6 +1268,13 @@ pod_gitea_poll_module_new(const gchar *access_token,
 /* ------------------------------------------------------------------ */
 /* Module entry point                                                  */
 /* ------------------------------------------------------------------ */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

@@ -54,8 +54,50 @@ static void ha_connect   (PodHomeassistantModule  *self);
 static gboolean
 ha_reconnect_timer_cb(gpointer user_data)
 {
+    /*
+     * ha_connect() drops the reference this one-shot left behind; the
+     * source destroys itself by returning G_SOURCE_REMOVE. Safe from
+     * inside the source's own callback -- the context holds its own
+     * reference for the dispatch.
+     */
     ha_connect(POD_HOMEASSISTANT_MODULE(user_data));
     return G_SOURCE_REMOVE;
+}
+
+/*
+ * Schedules the single reconnect one-shot, on the context start() was
+ * handed rather than the global default g_timeout_add_seconds() picks.
+ *
+ * Both callers are WebSocket callbacks with no context of their own, so
+ * a stored field is the only thing there is to read. Under an embedded
+ * engine -- where start() is given the context the application pushed
+ * -- the timer went onto a loop nobody runs, so a Home Assistant
+ * connection that dropped, or one that never came up, was never retried
+ * and the module went on reporting itself as listening. The paired
+ * g_source_remove() searched that same default context, so stop() could
+ * not have cancelled it either.
+ *
+ * One attach site for two callers on purpose: the previous shape was
+ * the same eight lines twice, and only the log line differed.
+ */
+static void
+ha_schedule_reconnect(PodHomeassistantModule *self,
+                      const gchar            *what)
+{
+    if (!self->auto_reconnect || !self->listening)
+        return;
+
+    if (self->reconnect_source != NULL)
+        return;
+
+    g_message("homeassistant: %s in %us...", what,
+              self->reconnect_interval_s);
+
+    self->reconnect_source = pod_timeout_source_attach_seconds(
+        self->context,
+        self->reconnect_interval_s,
+        ha_reconnect_timer_cb,
+        self);
 }
 
 /* --- Build event data GVariant from HA event JSON --- */
@@ -449,15 +491,7 @@ on_ws_closed(SoupWebsocketConnection *ws,
     g_variant_unref(event_data);
 
     /* Schedule reconnect if enabled */
-    if (self->auto_reconnect && self->listening)
-    {
-        g_message("homeassistant: reconnecting in %us...",
-                  self->reconnect_interval_s);
-        self->reconnect_timer = g_timeout_add_seconds(
-            self->reconnect_interval_s,
-            ha_reconnect_timer_cb,
-            self);
-    }
+    ha_schedule_reconnect(self, "reconnecting");
 }
 
 static void
@@ -489,15 +523,7 @@ on_ws_connected(GObject      *source,
         g_warning("homeassistant: connection failed: %s", error->message);
         g_error_free(error);
 
-        if (self->auto_reconnect && self->listening)
-        {
-            g_message("homeassistant: retrying in %us...",
-                      self->reconnect_interval_s);
-            self->reconnect_timer = g_timeout_add_seconds(
-                self->reconnect_interval_s,
-                ha_reconnect_timer_cb,
-                self);
-        }
+        ha_schedule_reconnect(self, "retrying");
         return;
     }
 
@@ -519,7 +545,13 @@ ha_connect(PodHomeassistantModule *self)
     SoupMessage *msg;
     gchar       *ws_url;
 
-    self->reconnect_timer = 0;
+    /*
+     * Drops the reference the one-shot that led here left behind. The
+     * field used to be assigned 0 with no removal at all, which on the
+     * connect path that is *not* a timer callback simply forgot a live
+     * timer.
+     */
+    pod_source_clear(&self->reconnect_source);
 
     if (self->session == NULL)
         self->session = soup_session_new();
@@ -566,8 +598,6 @@ pod_homeassistant_module_start(PodEventSource  *source,
 {
     PodHomeassistantModule *self = POD_HOMEASSISTANT_MODULE(source);
 
-    (void)context;
-
     if (self->listening)
         return TRUE;
 
@@ -578,6 +608,7 @@ pod_homeassistant_module_start(PodEventSource  *source,
         return FALSE;
     }
 
+    self->context   = context;
     self->listening = TRUE;
     ha_connect(self);
 
@@ -595,11 +626,7 @@ pod_homeassistant_module_stop(PodEventSource *source)
 
     self->listening = FALSE;
 
-    if (self->reconnect_timer > 0)
-    {
-        g_source_remove(self->reconnect_timer);
-        self->reconnect_timer = 0;
-    }
+    pod_source_clear(&self->reconnect_source);
 
     if (self->ws != NULL)
     {

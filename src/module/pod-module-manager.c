@@ -43,6 +43,32 @@
  */
 typedef GType (*PodModuleRegisterFunc)(void);
 
+/*
+ * Reads a module's declared ABI version, and says which of the two
+ * answers it got: the module named a version, or it did not name one.
+ *
+ * They are different findings and the caller spends them differently --
+ * a mismatch is a refusal, an absent symbol is a warning -- so they must
+ * not both come back as one number. The same shape as every other
+ * predicate here that had to grow a second out-parameter.
+ */
+static gboolean
+module_declares_abi(GModule *gmodule,
+                    guint   *out_abi)
+{
+    PodModuleAbiVersionFunc abi_func;
+
+    if (!g_module_symbol(gmodule, "pod_module_abi_version",
+                         (gpointer *)&abi_func) || abi_func == NULL)
+    {
+        return FALSE;
+    }
+
+    *out_abi = abi_func();
+
+    return TRUE;
+}
+
 struct _PodModuleManager
 {
     GObject    parent_instance;
@@ -195,6 +221,52 @@ pod_module_manager_load_module(PodModuleManager  *self,
                     "Failed to load module '%s': %s",
                     path, g_module_error());
         return NULL;
+    }
+
+    /*
+     * The ABI check comes before pod_module_register() is called, not
+     * after: registering is the dangerous act. It hands the engine a
+     * GType whose class struct was sized by the module's copy of
+     * PodModuleClass, and every vfunc the engine then calls is looked up
+     * through the engine's copy. Once that type exists there is nothing
+     * to undo -- g_module_close() cannot take a GType registration back,
+     * which is why this module is made resident on the success path.
+     */
+    {
+        guint module_abi = 0;
+
+        if (module_declares_abi(gmodule, &module_abi))
+        {
+            if (module_abi != POD_MODULE_ABI_VERSION)
+            {
+                g_set_error(error,
+                            POD_ERROR,
+                            POD_ERROR_MODULE_LOAD,
+                            "Module '%s' was built against module ABI %u; "
+                            "this engine speaks %u. Rebuild it against the "
+                            "podomation headers this engine was built from.",
+                            path, module_abi,
+                            (guint)POD_MODULE_ABI_VERSION);
+                g_module_close(gmodule);
+                return NULL;
+            }
+        }
+        else
+        {
+            /*
+             * "It did not say" is not "it said no". A module built
+             * before this check existed exports no such symbol and may
+             * be perfectly compatible, so it is loaded -- but the
+             * warning names the file, because a stale .so left in
+             * /usr/lib64 is exactly what this exists to catch and the
+             * crash it produces names nothing at all.
+             */
+            g_warning("Module '%s' declares no ABI version "
+                      "(POD_MODULE_DECLARE_ABI); loading it anyway. Rebuild "
+                      "it if it misbehaves -- a module built against a "
+                      "different PodModuleClass cannot be detected any "
+                      "other way.", path);
+        }
     }
 
     /* Look up the registration symbol */

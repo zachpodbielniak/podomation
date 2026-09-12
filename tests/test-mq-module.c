@@ -8,12 +8,16 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 /*
  * Include the module sources directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-context.h"
+#include "pod-test-quiet.h"
+
 #include "../modules/mq/base/pod-mq-module.c"
 #include "../modules/mq/fifo/pod-fifo-broker.c"
 #include "../modules/mq/fifo/pod-fifo-module.c"
@@ -473,8 +477,176 @@ test_mq_fifo_handler_params_unknown(void)
 }
 
 /* ================================================================== */
+/* Both marshallings reach the handler                                 */
+/*                                                                     */
+/* The DSL sends a positional tuple for both call forms; a C caller     */
+/* sends an a{sv}. This module read only the a{sv}, so every publish    */
+/* written in DSL was refused for a topic that had been supplied --     */
+/* and the refusal names the argument rather than the marshalling.      */
+/* ================================================================== */
+
+static gchar *
+mq_publish_and_capture(GVariant *params)
+{
+	PodFifoModule *m;
+	GVariant      *result = NULL;
+	PodTestQuiet   quiet;
+	gchar         *log;
+
+	m = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+
+	pod_test_quiet_begin(&quiet);
+	pod_event_handler_handle_event(POD_EVENT_HANDLER(m), "publish",
+	                               NULL, params, &result);
+	log = pod_test_quiet_end(&quiet);
+
+	if (result != NULL)
+		g_variant_unref(result);
+	g_variant_unref(params);
+	g_object_unref(m);
+
+	return log;
+}
+
+static void
+test_mq_fifo_positional_publish_is_read(void)
+{
+	gchar *log;
+
+	/*
+	 * The tuple the DSL builds: declared order, padded to the
+	 * handler's width. No broker is connected, so the publish must
+	 * fail -- on the broker, not on the topic.
+	 */
+	log = mq_publish_and_capture(
+		g_variant_ref_sink(g_variant_new("(ss)", "alerts", "hello")));
+
+	g_assert_null(strstr(log, "missing"));
+	g_assert_nonnull(strstr(log, "broker"));
+
+	g_free(log);
+}
+
+static void
+test_mq_fifo_kwargs_publish_is_read(void)
+{
+	GVariantBuilder b;
+	gchar          *log;
+
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "topic",
+	                      g_variant_new_string("alerts"));
+	g_variant_builder_add(&b, "{sv}", "payload",
+	                      g_variant_new_string("hello"));
+
+	log = mq_publish_and_capture(
+		g_variant_ref_sink(g_variant_builder_end(&b)));
+
+	g_assert_null(strstr(log, "missing"));
+	g_assert_nonnull(strstr(log, "broker"));
+
+	g_free(log);
+}
+
+/*
+ * And a publish that really is missing its topic must still say so, in
+ * both shapes -- otherwise the test above would pass against a module
+ * that stopped checking.
+ */
+static void
+test_mq_fifo_missing_topic_still_refused(void)
+{
+	GVariantBuilder b;
+	gchar          *log;
+
+	log = mq_publish_and_capture(
+		g_variant_ref_sink(g_variant_new("(ss)", "", "hello")));
+	g_assert_nonnull(strstr(log, "missing"));
+	g_free(log);
+
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "payload",
+	                      g_variant_new_string("hello"));
+	log = mq_publish_and_capture(
+		g_variant_ref_sink(g_variant_builder_end(&b)));
+	g_assert_nonnull(strstr(log, "missing"));
+	g_free(log);
+}
+
+/* ================================================================== */
 /* main                                                                */
 /* ================================================================== */
+
+/* ------------------------------------------------------------------ */
+/* The FIFO subscription's watch reads the thread-default context      */
+/*                                                                     */
+/* A PodMessageBroker is handed no context -- the interface has no     */
+/* place for one -- and this used g_io_add_watch(), which attaches to  */
+/* the *global default* however the thread-default is set. Under an    */
+/* embedded engine the FIFO was read by a loop nobody runs, so no      */
+/* message ever arrived from a subscription that reported success.     */
+/* Passing NULL would be the same bug spelled differently, which is    */
+/* why the push below is the whole point of the test.                  */
+/*                                                                     */
+/* The g_source_remove() that paired with it searched the same default */
+/* context, so unsubscribing could not have cancelled the watch -- and */
+/* that is asked of a reference taken beforehand, because a handle     */
+/* dropped without a destroy leaves a live watch and a tidy struct.    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_mq_fifo_watch_reads_the_thread_default(void)
+{
+	PodFifoBroker    *broker;
+	GMainContext     *context;
+	FifoSubscription *sub;
+	GSource          *held;
+	gchar            *dir;
+	gchar            *fifo;
+	GError           *error = NULL;
+
+	dir = g_dir_make_tmp("pod-fifo-ctx-XXXXXX", &error);
+	g_assert_no_error(error);
+
+	broker  = pod_fifo_broker_new();
+	context = g_main_context_new();
+
+	g_assert_true(pod_message_broker_connect(POD_MESSAGE_BROKER(broker),
+	                                         dir, &error));
+	g_assert_no_error(error);
+
+	g_main_context_push_thread_default(context);
+	g_assert_true(pod_message_broker_subscribe(POD_MESSAGE_BROKER(broker),
+	                                           "t", &error));
+	g_main_context_pop_thread_default(context);
+	g_assert_no_error(error);
+
+	sub = g_hash_table_lookup(broker->subscriptions, "t");
+	g_assert_nonnull(sub);
+	pod_test_assert_source_on(sub->watch_source, context);
+
+	held = g_source_ref(sub->watch_source);
+	g_assert_true(pod_message_broker_unsubscribe(POD_MESSAGE_BROKER(broker),
+	                                             "t", &error));
+	g_assert_no_error(error);
+	pod_test_assert_source_destroyed(held);
+	g_source_unref(held);
+
+	g_object_unref(broker);
+	g_main_context_unref(context);
+
+	/*
+	 * Asserted, not attempted: a green run that leaves a directory
+	 * behind still looks green, and g_rmdir() does nothing at all to a
+	 * non-empty one -- so unlinking the FIFO and removing the directory
+	 * have to be checked separately or the tidy-looking pair is a lie.
+	 */
+	fifo = g_build_filename(dir, "t", NULL);
+	g_assert_cmpint(g_unlink(fifo), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+	g_free(fifo);
+	g_free(dir);
+}
 
 int
 main(int   argc,
@@ -535,8 +707,16 @@ main(int   argc,
 	/* Handler params */
 	g_test_add_func("/mq/fifo/handler-params/publish",
 	                test_mq_fifo_handler_params_publish);
+	g_test_add_func("/mq/fifo/positional-publish-is-read",
+	                test_mq_fifo_positional_publish_is_read);
+	g_test_add_func("/mq/fifo/kwargs-publish-is-read",
+	                test_mq_fifo_kwargs_publish_is_read);
+	g_test_add_func("/mq/fifo/missing-topic-still-refused",
+	                test_mq_fifo_missing_topic_still_refused);
 	g_test_add_func("/mq/fifo/handler-params/unknown",
 	                test_mq_fifo_handler_params_unknown);
 
+	g_test_add_func("/mq/fifo/watch-reads-the-thread-default",
+	                test_mq_fifo_watch_reads_the_thread_default);
 	return g_test_run();
 }

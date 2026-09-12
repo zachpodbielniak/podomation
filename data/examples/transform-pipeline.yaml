@@ -24,22 +24,22 @@ pods: |
   pod api = http->new(8080);
 
   # Extract a nested JSON field from the request body
-  res user_id := api->on_request => transform->json_extract("user.id");
-  api->on_request => log->write_info("request from user: {user_id->value}");
+  res user_id := api->on_* => transform->json_extract("user.id");
+  api->on_* => log->write_info("request from user: {user_id->value}");
 
   # Filter: only process POST requests
-  res method_check := api->on_request => transform->filter("method", "==", "POST");
+  res method_check := api->on_* => transform->filter("method", "==", "POST");
   if method_check->passed == "true" {
-    api->on_request => log->write_info("POST request received");
+    api->on_* => log->write_info("POST request received");
   }
 
   # Use regex to extract version from User-Agent header
-  res ua_match := api->on_request => transform->regex_extract("MyApp/([0-9.]+)");
-  api->on_request => log->write_info("client version: {ua_match->match}");
+  res ua_match := api->on_* => transform->regex_extract("MyApp/([0-9.]+)");
+  api->on_* => log->write_info("client version: {ua_match->match}");
 
   # Render a notification template using event data fields
-  res msg := api->on_request => transform->template("New {method} request to {path} from {remote_address}");
-  api->on_request => log->write_info("{msg->value}");
+  res msg := api->on_* => transform->template("New {method} request to {path} from {remote_address}");
+  api->on_* => log->write_info("{msg->value}");
 
   # Watch journal entries and filter by priority
   pod app_log = journal->new("myapp");

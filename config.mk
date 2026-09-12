@@ -19,7 +19,17 @@ CFLAGS_BASE = $(CSTD) $(WARNINGS) -fPIC
 # pkg-config dependencies
 PKG_DEPS = glib-2.0 gobject-2.0 gio-2.0 gio-unix-2.0 gmodule-2.0 libsoup-3.0 json-glib-1.0 libetpan yaml-0.1 gudev-1.0
 
-# Get flags from pkg-config
+# Fail now if any package is missing. `pkg-config --cflags` with one
+# unknown name prints an error to stderr and returns empty stdout, so
+# CFLAGS would otherwise compile every file with no GLib include path
+# and the first error would be `glib.h: No such file or directory`.
+# That is how a missing libgudev-devel in the container image looked
+# like a broken LSP target.
+PKG_MISSING := $(shell for p in $(PKG_DEPS); do pkg-config --exists $$p || printf '%s ' $$p; done)
+ifneq ($(strip $(PKG_MISSING)),)
+$(error pkg-config cannot find: $(strip $(PKG_MISSING)))
+endif
+
 PKG_CFLAGS := $(shell pkg-config --cflags $(PKG_DEPS))
 PKG_LIBS := $(shell pkg-config --libs $(PKG_DEPS))
 
@@ -27,23 +37,28 @@ PKG_LIBS := $(shell pkg-config --libs $(PKG_DEPS))
 # yaml-glib's build splits output by type: build/release/ (DEBUG=0) or
 # build/debug/ (DEBUG=1). Podomation always builds it with DEBUG=0 — see the
 # Makefile target.
-YAML_GLIB_DIR = deps/yaml-glib
+# `?=' so an embedder can point every yaml-glib consumer at one copy.
+# The module link line used to name $(AI_GLIB_DIR)/deps/yaml-glib
+# directly, which breaks the moment ai-glib is itself pointed at a shared
+# checkout and stops building its own -- and breaks invisibly, because a
+# stale archive from an earlier build satisfies the link.
+YAML_GLIB_DIR ?= deps/yaml-glib
 YAML_GLIB_OUTDIR = $(YAML_GLIB_DIR)/build/release
 YAML_GLIB_STATIC = $(YAML_GLIB_OUTDIR)/libyaml-glib-1.0.a
 YAML_GLIB_CFLAGS = -I$(YAML_GLIB_DIR)/src
 
 # crispy (bundled under deps/crispy, built as static lib)
-CRISPY_DIR = deps/crispy
+CRISPY_DIR ?= deps/crispy
 CRISPY_STATIC = $(CRISPY_DIR)/build/release/libcrispy.a
 CRISPY_CFLAGS = -I$(CRISPY_DIR)/src
 
 # bacon (bundled under deps/bacon, built as static lib)
-BACON_DIR = deps/bacon
+BACON_DIR ?= deps/bacon
 BACON_STATIC = $(BACON_DIR)/build/release/libbacon-1.0.a
 BACON_CFLAGS = -I$(BACON_DIR)/src
 
 # mcp-glib (bundled under deps/mcp-glib, built as static lib)
-MCP_GLIB_DIR = deps/mcp-glib
+MCP_GLIB_DIR ?= deps/mcp-glib
 MCP_GLIB_STATIC = $(MCP_GLIB_DIR)/build/libmcp-glib-1.0.a
 MCP_GLIB_CFLAGS = -I$(MCP_GLIB_DIR)/src -I$(MCP_GLIB_DIR)/build
 
@@ -51,10 +66,13 @@ MCP_GLIB_CFLAGS = -I$(MCP_GLIB_DIR)/src -I$(MCP_GLIB_DIR)/build
 # NOTE: ai-glib is NOT linked into libpodomation — only AI module .so files use it
 # ai-glib's build splits output by type: build/release/ (DEBUG=0) or build/debug/
 # (DEBUG=1). Podomation always builds it with DEBUG=0 — see Makefile target.
-AI_GLIB_DIR = deps/ai-glib
+AI_GLIB_DIR ?= deps/ai-glib
 AI_GLIB_OUTDIR = $(AI_GLIB_DIR)/build/release
 AI_GLIB_STATIC = $(AI_GLIB_OUTDIR)/libai-glib-1.0.a
 AI_GLIB_CFLAGS = -I$(AI_GLIB_DIR)/src -I$(AI_GLIB_OUTDIR)
+# The provider factory pulls HTTP parsers and CLI implementations into static
+# consumers. These libraries must follow ai-glib on every AI link line.
+AI_GLIB_SYSTEM_LIBS = $(shell pkg-config --libs libxml-2.0 libdex-1)
 
 # Every build directory under deps/, including the copies nested inside the
 # deps themselves. `distclean` removes these outright instead of asking each
@@ -125,8 +143,18 @@ DATADIR ?= $(PREFIX)/share/$(PROJECT_NAME)
 SYSCONFDIR ?= /etc/$(PROJECT_NAME)
 PKGCONFIGDIR = $(LIBDIR)/pkgconfig
 
-# Auto-detect lib64 vs lib
-LIBDIR_NAME := $(shell [ -d /usr/lib64 ] && echo lib64 || echo lib)
+# Auto-detect lib vs lib64.  NOT `test -d /usr/lib64': that directory
+# exists on Ubuntu (a real directory holding only the loader) and on Arch
+# (a symlink to lib), so the old test answered lib64 on two distros whose
+# pkg-config searches /usr/lib/pkgconfig and never /usr/lib64/pkgconfig.
+# Every .pc we installed there was invisible, which is how cad-glib's
+# `pkg-config --exists crispy' probe silently answered no on Ubuntu.
+# gcc's own multi-os directory is the authoritative answer: ../lib64 on
+# Fedora/RHEL/SUSE, ../lib on Debian/Ubuntu/Arch.  The old test survives
+# as the fallback for a toolchain that cannot answer.
+# Override with: make LIBDIR=...
+LIBDIR_NAME_DETECTED := $(shell if [ "$$(cc -print-multi-os-directory 2>/dev/null)" = ../lib64 ]; then echo lib64; elif cc -print-multi-os-directory >/dev/null 2>&1; then echo lib; elif [ -d /usr/lib64 ]; then echo lib64; else echo lib; fi)
+LIBDIR_NAME ?= $(LIBDIR_NAME_DETECTED)
 LIBDIR ?= $(PREFIX)/$(LIBDIR_NAME)
 
 # Module installation directory

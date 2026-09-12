@@ -527,7 +527,7 @@ pod_fs_zfs_module_init(PodFsZfsModule *self)
     self->capacity_threshold    = 80;
     self->events_proc           = NULL;
     self->events_stream         = NULL;
-    self->poll_source_id        = 0;
+    self->poll_source           = NULL;
     self->last_pool_state       = NULL;
     self->last_capacity         = 0;
     self->last_snapshots        = NULL;
@@ -543,6 +543,13 @@ pod_fs_zfs_module_new(const gchar *pool_name)
                         "pool-name", pool_name,
                         NULL);
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

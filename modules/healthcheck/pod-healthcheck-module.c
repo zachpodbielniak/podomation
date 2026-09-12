@@ -62,7 +62,7 @@ struct _PodHealthcheckModule
     guint         consecutive_failures;
     guint         consecutive_successes;
 
-    guint         source_id;
+    GSource *source;
     SoupSession  *session;
 };
 
@@ -256,22 +256,26 @@ pod_healthcheck_module_start(PodEventSource  *source,
                               GError         **error)
 {
     PodHealthcheckModule *self = POD_HEALTHCHECK_MODULE(source);
-    GSource              *gsource;
 
     (void)error;
 
-    if (self->source_id != 0)
+    if (self->source != NULL)
         return TRUE;
 
     if (self->session == NULL)
         self->session = soup_session_new();
 
-    gsource = g_timeout_source_new_seconds(self->interval_seconds);
-    g_source_set_callback(gsource, pod_healthcheck_module_tick, self, NULL);
-    self->source_id = g_source_attach(gsource,
-                                       context != NULL ? context
-                                                       : g_main_context_default());
-    g_source_unref(gsource);
+    /*
+     * The GSource is held, not its id. g_source_attach() returns an id
+     * scoped to the context it attached to, and g_source_remove()
+     * searches the default one -- so under an embedded engine the stop
+     * path found nothing, the timer kept firing into a stopped module,
+     * and whatever held the same small integer in the default context
+     * was destroyed instead.
+     */
+    self->source = pod_timeout_source_attach_seconds(
+        context, self->interval_seconds,
+        pod_healthcheck_module_tick, self);
 
     return TRUE;
 }
@@ -281,11 +285,7 @@ pod_healthcheck_module_stop(PodEventSource *source)
 {
     PodHealthcheckModule *self = POD_HEALTHCHECK_MODULE(source);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 
     g_clear_object(&self->session);
 }
@@ -550,11 +550,7 @@ pod_healthcheck_module_dispose(GObject *object)
 {
     PodHealthcheckModule *self = POD_HEALTHCHECK_MODULE(object);
 
-    if (self->source_id != 0)
-    {
-        g_source_remove(self->source_id);
-        self->source_id = 0;
-    }
+    pod_source_clear(&self->source);
 
     g_clear_object(&self->session);
 
@@ -638,7 +634,7 @@ pod_healthcheck_module_init(PodHealthcheckModule *self)
     self->current_state                   = HEALTH_STATE_HEALTHY;
     self->consecutive_failures            = 0;
     self->consecutive_successes           = 0;
-    self->source_id                       = 0;
+    self->source                       = NULL;
     self->session                         = NULL;
 }
 
@@ -655,6 +651,13 @@ pod_healthcheck_module_new(const gchar *url,
                         "interval-seconds", interval_seconds,
                         NULL);
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

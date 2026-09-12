@@ -348,11 +348,7 @@ pod_gotify_module_dispose(GObject *object)
 {
     PodGotifyModule *self = POD_GOTIFY_MODULE(object);
 
-    if (self->reconnect_timer > 0)
-    {
-        g_source_remove(self->reconnect_timer);
-        self->reconnect_timer = 0;
-    }
+    pod_source_clear(&self->reconnect_source);
 
     if (self->ws != NULL)
     {
@@ -543,7 +539,8 @@ pod_gotify_module_init(PodGotifyModule *self)
     self->reconnect_interval_s = 10;
     self->default_priority     = 5;
     self->listening            = FALSE;
-    self->reconnect_timer      = 0;
+    self->context              = NULL;
+    self->reconnect_source     = NULL;
     self->last_message_id      = 0;
     self->ws                   = NULL;
     self->session              = NULL;
@@ -558,6 +555,13 @@ pod_gotify_module_new(void)
 }
 
 /* --- Module entry point --- */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

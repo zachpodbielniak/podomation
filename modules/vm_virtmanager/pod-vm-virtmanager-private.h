@@ -42,3 +42,11 @@ struct _PodVmVirtmanagerModule
 /* Interface inits (defined in pod-vm-virtmanager-source.c / pod-vm-virtmanager-handler.c) */
 void pod_vm_virtmanager_module_event_source_init (PodEventSourceInterface  *iface);
 void pod_vm_virtmanager_module_event_handler_init(PodEventHandlerInterface *iface);
+
+/*
+ * The HANDLERS section of the module help, rendered from the handler
+ * table itself rather than written out a second time beside it.
+ *
+ * Returns: (transfer full) the rendered section.
+ */
+gchar *pod_vm_virtmanager_handlers_help(void);

@@ -16,7 +16,7 @@
 #error "Only <podomation.h> can be included directly."
 #endif
 
-#include <glib.h>
+#include <glib-object.h>
 
 G_BEGIN_DECLS
 
@@ -51,6 +51,18 @@ typedef struct _PodCircuitBreakerCtx {
 	gint64          reset_interval_us;
 	gint64          last_failure_us;
 } PodCircuitBreakerCtx;
+
+GType pod_circuit_breaker_ctx_get_type(void) G_GNUC_CONST;
+
+/**
+ * pod_circuit_breaker_ctx_copy:
+ * @ctx: a circuit breaker context
+ *
+ * Copies the current state and thresholds.
+ *
+ * Returns: (transfer full): an independent context
+ */
+PodCircuitBreakerCtx *pod_circuit_breaker_ctx_copy(const PodCircuitBreakerCtx *ctx);
 
 /**
  * pod_circuit_breaker_ctx_new:

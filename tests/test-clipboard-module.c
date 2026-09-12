@@ -12,6 +12,8 @@
 #include <podomation.h>
 #include <string.h>
 
+#include "pod-test-context.h"
+
 #include "../modules/clipboard/pod-clipboard-source.c"
 #include "../modules/clipboard/pod-clipboard-handler.c"
 #include "../modules/clipboard/pod-clipboard-module.c"
@@ -176,6 +178,68 @@ static void test_clip_unknown_handler(void)
     g_object_unref(m);
 }
 
+/* ------------------------------------------------------------------ */
+/* clear_after lands on the context the source was started with        */
+/*                                                                     */
+/* A handler is given no context, so this one reads the field start()  */
+/* stores. It used to call g_timeout_add_seconds() -- which attaches   */
+/* to the *global default* context however the thread-default is set.  */
+/* Under an embedded engine that is a loop nobody runs, so a clipboard */
+/* promised to be wiped in N seconds was never wiped: a secret left in */
+/* place by the feature whose whole job is to take it off. And the     */
+/* g_source_remove() that guarded a second clear_after searched the    */
+/* same default context, so replacing a pending one neither cancelled  */
+/* the old timer nor said so.                                          */
+/*                                                                     */
+/* self->context is set by hand rather than by calling start(): start  */
+/* also kicks off the wl-paste poll, and this suite deliberately runs  */
+/* nothing that touches the real clipboard. Nothing here lets the      */
+/* timer fire, for the same reason -- the callback runs `wl-copy       */
+/* --clear`. Which context holds it is asked of the source, and        */
+/* whether the old one was really cancelled is asked of a reference    */
+/* taken beforehand, because a handle dropped without a destroy leaves */
+/* a live timer and a struct that reads NULL.                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_clip_clear_after_honours_its_context(void)
+{
+    PodClipboardModule *m = g_object_new(POD_TYPE_CLIPBOARD_MODULE, NULL);
+    GMainContext       *context;
+    GVariant           *params;
+    GSource            *first;
+
+    context = g_main_context_new();
+    m->context = context;
+
+    params = g_variant_ref_sink(g_variant_new("(s)", "3600"));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                                 "clear_after", NULL,
+                                                 params, NULL));
+
+    pod_test_assert_source_on(m->clear_source, context);
+
+    /* A second clear_after must cancel the first, not merely forget it. */
+    first = g_source_ref(m->clear_source);
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                                 "clear_after", NULL,
+                                                 params, NULL));
+    pod_test_assert_source_destroyed(first);
+    g_source_unref(first);
+    pod_test_assert_source_on(m->clear_source, context);
+
+    /* And so must dispose. */
+    first = g_source_ref(m->clear_source);
+    g_object_run_dispose(G_OBJECT(m));
+    g_assert_null(m->clear_source);
+    pod_test_assert_source_destroyed(first);
+    g_source_unref(first);
+
+    g_variant_unref(params);
+    g_main_context_unref(context);
+    g_object_unref(m);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -190,5 +254,7 @@ main(int argc, char *argv[])
     g_test_add_func("/clipboard/set-missing-arg", test_clip_set_missing_arg);
     g_test_add_func("/clipboard/clear-after-missing-arg", test_clip_clear_after_missing_arg);
     g_test_add_func("/clipboard/unknown-handler", test_clip_unknown_handler);
+    g_test_add_func("/clipboard/clear-after-honours-its-context",
+                    test_clip_clear_after_honours_its_context);
     return g_test_run();
 }

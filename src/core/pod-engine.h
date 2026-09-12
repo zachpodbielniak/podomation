@@ -165,6 +165,43 @@ gboolean pod_engine_start(PodEngine  *self,
                           GError    **error);
 
 /**
+ * pod_engine_set_main_context:
+ * @self: a #PodEngine
+ * @context: (nullable): the #GMainContext to run on, or %NULL for the
+ *   default context
+ *
+ * Sets the #GMainContext this engine attaches every event source,
+ * timer and nested dispatch loop to.
+ *
+ * An engine captures the thread-default context when it is
+ * constructed, which is right for a standalone process and for an
+ * embedder that builds the engine under its own pushed context. Call
+ * this when neither holds — when the engine is constructed on one
+ * thread and driven from a context pushed somewhere else.
+ *
+ * It must be called before pod_engine_start() or
+ * pod_engine_start_embedded(); afterwards there are already sources
+ * attached to the old one.
+ *
+ * Getting this wrong does not degrade, it stops: a handler dispatched
+ * with `handler_timeout_seconds` set blocks in a nested #GMainLoop on
+ * this context, so an engine whose context nobody iterates never
+ * returns from the emit.
+ */
+void pod_engine_set_main_context(PodEngine    *self,
+                                 GMainContext *context);
+
+/**
+ * pod_engine_get_main_context:
+ * @self: a #PodEngine
+ *
+ * Returns the #GMainContext this engine runs on.
+ *
+ * Returns: (transfer none): the engine's #GMainContext
+ */
+GMainContext *pod_engine_get_main_context(PodEngine *self);
+
+/**
  * pod_engine_start_embedded:
  * @self: a #PodEngine
  * @error: return location for a #GError, or %NULL
@@ -174,8 +211,12 @@ gboolean pod_engine_start(PodEngine  *self,
  * state, emits "engine-started") but does NOT install signal handlers
  * and does NOT create or run its own main loop.
  *
- * The caller's main loop drives the default #GMainContext, which
- * dispatches podomation's event sources automatically.
+ * Every source is attached to the engine's own #GMainContext -- the
+ * thread-default at construction, or whatever
+ * pod_engine_set_main_context() named. The caller's loop must be the
+ * one iterating that context; a loop running any other context
+ * dispatches none of podomation's sources, and a handler with a
+ * timeout configured will block in a nested loop for ever.
  *
  * Call pod_engine_stop() to shut down as normal.
  *

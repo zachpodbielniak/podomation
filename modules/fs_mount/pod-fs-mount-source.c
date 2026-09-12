@@ -453,8 +453,6 @@ pod_fs_mount_module_start(PodEventSource  *source,
 {
     PodFsMountModule *self = POD_FS_MOUNT_MODULE(source);
 
-    (void)context;
-
     if (self->running)
         return TRUE;
 
@@ -481,10 +479,18 @@ pod_fs_mount_module_start(PodEventSource  *source,
      * mount table changes. GIOCondition G_IO_PRI maps to POLLPRI and
      * G_IO_ERR maps to POLLERR.
      */
-    self->watch_id = g_io_add_watch(self->mountinfo_channel,
-                                     G_IO_PRI | G_IO_ERR,
-                                     pod_fs_mount_module_poll_cb,
-                                     self);
+    /*
+     * The context start() was handed, and the GSource rather than its
+     * id. g_io_add_watch() attaches to the *global default* context
+     * however the thread-default is set, so under an embedded engine
+     * /proc/self/mountinfo was polled by a loop nobody runs and no mount
+     * or unmount was ever reported, behind a module that said it was
+     * running. The paired g_source_remove() searched that same default
+     * context, so stop() could not have cancelled the watch either.
+     */
+    self->watch_source = pod_io_watch_source_attach(
+        context, self->mountinfo_channel, G_IO_PRI | G_IO_ERR,
+        pod_fs_mount_module_poll_cb, self);
 
     self->running = TRUE;
     return TRUE;
@@ -500,11 +506,7 @@ pod_fs_mount_module_stop(PodEventSource *source)
 
     self->running = FALSE;
 
-    if (self->watch_id != 0)
-    {
-        g_source_remove(self->watch_id);
-        self->watch_id = 0;
-    }
+    pod_source_clear(&self->watch_source);
 
     if (self->mountinfo_channel != NULL)
     {

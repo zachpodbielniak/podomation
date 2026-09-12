@@ -12,6 +12,9 @@
  * Include module sources directly so we can test without separate
  * Makefile rules — single translation unit approach.
  */
+#include "pod-test-context.h"
+#include "pod-test-quiet.h"
+
 #include "../modules/gotify/pod-gotify-module.c"
 #include "../modules/gotify/pod-gotify-source.c"
 #include "../modules/gotify/pod-gotify-handler.c"
@@ -843,6 +846,90 @@ test_instance_inherits_module_config(void)
     g_object_unref(tmpl);
 }
 
+/* ================================================================== */
+/* The reconnect timer lands on the context start() was handed        */
+/*                                                                    */
+/* schedule_reconnect() is reached from on_ws_closed() and            */
+/* on_ws_error(), neither of which is handed a context, and it used   */
+/* to call g_timeout_add_seconds() -- which attaches to the *global   */
+/* default* context however the thread-default is set. Under an       */
+/* embedded engine that is a loop nobody runs, so a Gotify connection */
+/* that dropped was never re-established while the module went on     */
+/* reporting itself as listening. The g_source_remove() that paired   */
+/* with it searched the same default context, so stop() could not     */
+/* have cancelled the timer either -- which is the second half here.  */
+/* ================================================================== */
+
+static void
+test_gotify_reconnect_honours_its_context(void)
+{
+    PodGotifyModule *m;
+    GMainContext    *context;
+    PodTestQuiet     quiet;
+    gchar           *logged;
+
+    m = pod_gotify_module_new();
+    m->auto_reconnect       = TRUE;
+    m->reconnect_interval_s = 3600;
+
+    context = g_main_context_new();
+
+    /* No client_token: start() refuses to dial and says so. */
+    pod_test_quiet_begin(&quiet);
+    pod_event_source_start(POD_EVENT_SOURCE(m), context, NULL);
+    logged = pod_test_quiet_end(&quiet);
+    g_assert_nonnull(g_strstr_len(logged, -1, "client_token"));
+    g_free(logged);
+
+    pod_test_quiet_begin(&quiet);
+    schedule_reconnect(m);
+    g_free(pod_test_quiet_end(&quiet));
+
+    pod_test_assert_source_on(m->reconnect_source, context);
+
+    /*
+     * Due now, and the default context still must not run it. This is
+     * the assertion the old spelling fails: g_timeout_add_seconds() put
+     * the timer exactly there.
+     */
+    pod_test_make_due(m->reconnect_source);
+    pod_test_drain(g_main_context_default(), 20);
+    g_assert_nonnull(m->reconnect_source);
+
+    /* The context it was given does run it -- and it clears itself. */
+    pod_test_quiet_begin(&quiet);
+    pod_test_drain(context, 20);
+    logged = pod_test_quiet_end(&quiet);
+    g_assert_nonnull(g_strstr_len(logged, -1, "client_token"));
+    g_free(logged);
+    g_assert_null(m->reconnect_source);
+
+    /*
+     * And stop() reaches a pending one on the context it is on. The
+     * evidence is that it does not fire afterwards, not that the field
+     * went NULL: dropping the id without removing anything -- which is
+     * what stop() did whenever g_source_remove() looked in the wrong
+     * context -- leaves a live timer and a tidy-looking struct.
+     */
+    pod_test_quiet_begin(&quiet);
+    schedule_reconnect(m);
+    g_free(pod_test_quiet_end(&quiet));
+    g_assert_nonnull(m->reconnect_source);
+    pod_test_make_due(m->reconnect_source);
+
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_assert_null(m->reconnect_source);
+
+    pod_test_quiet_begin(&quiet);
+    pod_test_drain(context, 20);
+    logged = pod_test_quiet_end(&quiet);
+    g_assert_null(g_strstr_len(logged, -1, "client_token"));
+    g_free(logged);
+
+    g_main_context_unref(context);
+    g_object_unref(m);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -928,6 +1015,9 @@ main(int argc, char *argv[])
                     test_instances_target_different_servers);
     g_test_add_func("/gotify/instance/inherits-config",
                     test_instance_inherits_module_config);
+
+    g_test_add_func("/gotify/reconnect-honours-its-context",
+                    test_gotify_reconnect_honours_its_context);
 
     return g_test_run();
 }

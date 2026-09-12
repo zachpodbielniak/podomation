@@ -306,7 +306,7 @@ test_constructor(void)
 	g_autoptr(PodRegistryModule) module = g_object_new(POD_TYPE_REGISTRY_MODULE, NULL);
 	g_autoptr(GPtrArray) args = g_ptr_array_new();
 	g_autoptr(PodModule) instance = NULL;
-	const gchar *bad[] = { "0", "-1", "1x", "999999999999999", "" };
+	const gchar *bad[] = { "0", "-1", "1x", "999999999999999" };
 	g_autoptr(GError) error = NULL;
 	guint i;
 	g_assert_null(pod_module_create_instance(POD_MODULE(module), "new", NULL));
@@ -338,6 +338,13 @@ test_constructor(void)
 	g_ptr_array_index(args, 1) = "../app";
 	g_assert_null(pod_module_create_instance(POD_MODULE(module), "new", args));
 	g_ptr_array_index(args, 1) = "team/app";
+	g_ptr_array_index(args, 3) = "";
+	g_ptr_array_index(args, 4) = "";
+	g_clear_object(&instance);
+	instance = pod_module_create_instance(POD_MODULE(module), "new", args);
+	g_assert_nonnull(instance);
+	g_assert_cmpuint(POD_REGISTRY_MODULE(instance)->poll_min, ==, 5);
+	g_assert_cmpstr(POD_REGISTRY_MODULE(instance)->tag_pattern, ==, "*");
 	g_ptr_array_index(args, 4) = "tag?query=value";
 	g_assert_null(pod_module_create_instance(POD_MODULE(module), "new", args));
 	g_assert_null(pod_module_create_instance(POD_MODULE(module), "other", args));
@@ -576,6 +583,16 @@ test_handlers(void)
 	g_assert_true(pod_event_handler_handle_event(handler, "get_digest", NULL, params, &result));
 	assert_field(result, "digest", DIGEST_A);
 	assert_field(result, "found", "true");
+	g_clear_pointer(&result, g_variant_unref);
+	{
+		GVariantBuilder builder;
+		g_autoptr(GVariant) named = NULL;
+		g_variant_builder_init(&builder, G_VARIANT_TYPE_VARDICT);
+		g_variant_builder_add(&builder, "{sv}", "tag", g_variant_new_string("latest"));
+		named = g_variant_ref_sink(g_variant_builder_end(&builder));
+		g_assert_true(pod_event_handler_handle_event(handler, "get_digest", NULL, named, &result));
+		assert_field(result, "digest", DIGEST_A);
+	}
 	g_assert_false(pod_event_handler_handle_event(handler, "get_digest", NULL, bad_params, NULL));
 	g_assert_false(pod_event_handler_handle_event(handler, "get_digest", NULL, NULL, NULL));
 	g_assert_false(pod_event_handler_handle_event(handler, "get_tags", NULL, params, NULL));
@@ -682,12 +699,69 @@ test_legacy_pagination(void)
 	fixture_free(fixture);
 }
 
+/* Core transition/handler behavior is checked without a socket. The protocol
+ * suite below opts into loopback sockets via the project's integration flag. */
+static void
+test_state_without_network(void)
+{
+	RegistryFixture fixture = { 0 };
+	g_autoptr(GHashTable) initial = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_autoptr(GHashTable) changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_autoptr(GHashTable) empty = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_autoptr(PodRegistryModule) module = g_object_new(POD_TYPE_REGISTRY_MODULE,
+		"base-url", "https://example.invalid", "repo", "team/app", NULL);
+	g_autoptr(GVariant) result = NULL;
+	g_autoptr(GVariant) params = g_variant_ref_sink(g_variant_new("(s)", "latest"));
+	fixture.names = g_ptr_array_new_with_free_func(g_free);
+	fixture.payloads = g_ptr_array_new_with_free_func((GDestroyNotify)g_variant_unref);
+	g_signal_connect(module, "event-fired", G_CALLBACK(record_event), &fixture);
+	g_hash_table_insert(initial, g_strdup("latest"), g_strdup(DIGEST_A));
+	g_hash_table_insert(initial, g_strdup("v1"), g_strdup(DIGEST_A));
+	g_hash_table_insert(changed, g_strdup("latest"), g_strdup(DIGEST_B));
+	g_hash_table_insert(changed, g_strdup("v2"), g_strdup(DIGEST_B));
+	pod_registry_apply_snapshot(module, initial);
+	g_assert_cmpuint(fixture.names->len, ==, 0);
+	pod_registry_apply_snapshot(module, changed);
+	g_assert_cmpuint(count_event(&fixture, "on_new_tag(v2)"), ==, 1);
+	g_assert_cmpuint(count_event(&fixture, "on_tag_updated(latest)"), ==, 1);
+	g_assert_cmpuint(count_event(&fixture, "on_tag_removed(v1)"), ==, 1);
+	pod_registry_apply_snapshot(module, changed);
+	g_assert_cmpuint(fixture.names->len, ==, 6);
+	g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(module), "get_digest", NULL, params, &result));
+	assert_field(result, "digest", DIGEST_B);
+	registry_health(module, TRUE, 503, 120, "failed");
+	registry_health(module, TRUE, 503, 120, "failed again");
+	registry_health(module, FALSE, 200, 0, "recovered");
+	g_assert_cmpuint(count_event(&fixture, "on_poll_failed"), ==, 1);
+	g_assert_cmpuint(count_event(&fixture, "on_recovered"), ==, 1);
+	pod_registry_apply_snapshot(module, empty);
+	pod_registry_apply_snapshot(module, initial);
+	g_assert_cmpuint(count_event(&fixture, "on_new_tag(latest)"), ==, 1);
+	g_assert_cmpuint(count_event(&fixture, "on_tag_removed(latest)"), ==, 1);
+	g_signal_handlers_disconnect_by_data(module, &fixture);
+	g_ptr_array_unref(fixture.names);
+	g_ptr_array_unref(fixture.payloads);
+}
+
+static void
+skip_protocol(void)
+{
+	g_test_skip("loopback HTTP tests: set POD_TEST_INTEGRATION=1");
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/registry/introspection", test_introspection);
 	g_test_add_func("/registry/constructor", test_constructor);
+	g_test_add_func("/registry/parser", test_parser);
+	g_test_add_func("/registry/state-without-network", test_state_without_network);
+	if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+	{
+		g_test_add_func("/registry/protocol", skip_protocol);
+		return g_test_run();
+	}
 	g_test_add_func("/registry/snapshots", test_snapshots);
 	g_test_add_data_func("/registry/auth/anonymous", GUINT_TO_POINTER(1), test_auth);
 	g_test_add_data_func("/registry/auth/private", GUINT_TO_POINTER(2), test_auth);
@@ -704,7 +778,6 @@ main(int argc, char **argv)
 	g_test_add_func("/registry/redirects", test_redirects);
 	g_test_add_func("/registry/handlers", test_handlers);
 	g_test_add_func("/registry/lifecycle", test_lifecycle);
-	g_test_add_func("/registry/parser", test_parser);
 	g_test_add_func("/registry/reentrant-stop", test_reentrant_stop);
 	g_test_add_func("/registry/cancel-in-flight", test_cancel_in_flight);
 	g_test_add_func("/registry/legacy-pagination", test_legacy_pagination);

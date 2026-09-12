@@ -14,6 +14,7 @@
 
 #include "pod-fifo-broker.h"
 #include "pod-error.h"
+#include "core/pod-source.h"
 
 #include <gio/gio.h>
 #include <glib/gstdio.h>
@@ -36,7 +37,7 @@ struct _FifoSubscription
     gchar       *path;
     gint         fd;
     GIOChannel  *channel;
-    guint        watch_id;
+    GSource     *watch_source;
     GString     *line_buf;    /* accumulator for partial lines */
     PodFifoBroker *broker;     /* back-pointer (unowned) */
 };
@@ -44,8 +45,7 @@ struct _FifoSubscription
 static void
 fifo_subscription_free(FifoSubscription *sub)
 {
-    if (sub->watch_id != 0)
-        g_source_remove(sub->watch_id);
+    pod_source_clear(&sub->watch_source);
 
     if (sub->channel != NULL)
     {
@@ -343,8 +343,22 @@ pod_fifo_broker_subscribe_impl(PodMessageBroker  *broker,
     sub->broker   = self;
     sub->line_buf = g_string_new(NULL);
 
-    sub->watch_id = g_io_add_watch(channel, G_IO_IN | G_IO_HUP,
-                                    on_fifo_readable, sub);
+    /*
+     * The thread-default, asked for by name, and the GSource rather than
+     * its id. g_io_add_watch() attaches to the *global default* context
+     * however the thread-default is set, so under an embedded engine
+     * this FIFO was read by a loop nobody runs and no message ever
+     * arrived -- and passing NULL here would be the same bug spelled
+     * differently, since g_source_attach(src, NULL) is the global
+     * default too. A broker is handed no context of its own; the
+     * PodMessageBroker interface has no place for one, so this is as
+     * close as it can get. The paired g_source_remove() searched the
+     * global default, so unsubscribing could not have cancelled the
+     * watch either.
+     */
+    sub->watch_source = pod_io_watch_source_attach(
+        g_main_context_get_thread_default(), channel, G_IO_IN | G_IO_HUP,
+        on_fifo_readable, sub);
 
     g_hash_table_insert(self->subscriptions, g_strdup(topic), sub);
 

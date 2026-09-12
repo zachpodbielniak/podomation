@@ -394,6 +394,395 @@ test_instances_are_independent(void)
     g_object_unref(tmpl);
 }
 
+/* ------------------------------------------------------------------ */
+/* Cron field vocabulary                                               */
+/*                                                                     */
+/* parse_cron_field() used strtol(), which stops at the first          */
+/* character it cannot read and reports success. So "*" then "/6"      */
+/* parsed as 0, "1-5" as 1 and "1,15" as 1 -- a six-hourly schedule    */
+/* validated, simulated, and then ran once a day at midnight with      */
+/* nothing anywhere saying so.                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A bitmask of exactly the listed values, so a test can state the whole
+ * set a field expands to rather than spot-checking one bit -- a check
+ * for "bit 6 is set" passes just as happily on a field that set every
+ * bit there is.
+ */
+static guint64
+mask_of(const gint *values, gsize n)
+{
+    guint64 mask = 0;
+    gsize   i;
+
+    for (i = 0; i < n; i++)
+        mask |= G_GUINT64_CONSTANT(1) << values[i];
+
+    return mask;
+}
+
+static CronFields
+parse_ok(const gchar *expr)
+{
+    CronFields  fields;
+    gchar      *reason = NULL;
+
+    g_assert_true(parse_cron_expression(expr, &fields, &reason));
+    g_assert_null(reason);
+
+    return fields;
+}
+
+/* Builds a struct tm with tm_wday filled in, which is what mktime is for. */
+static struct tm
+make_tm(gint year, gint month, gint day, gint hour, gint minute)
+{
+    struct tm t;
+
+    memset(&t, 0, sizeof(t));
+    t.tm_year  = year - 1900;
+    t.tm_mon   = month - 1;
+    t.tm_mday  = day;
+    t.tm_hour  = hour;
+    t.tm_min   = minute;
+    t.tm_isdst = -1;
+
+    mktime(&t);
+
+    return t;
+}
+
+static void
+test_cron_parse_step(void)
+{
+    static const gint expected[] = { 0, 6, 12, 18 };
+    CronFields fields;
+
+    fields = parse_ok("0 */6 * * *");
+
+    g_assert_cmpuint((guint64)fields.hours, ==,
+                     mask_of(expected, G_N_ELEMENTS(expected)));
+
+    /* The old parser answered 0 here, which is a schedule of its own. */
+    g_assert_cmpuint((guint64)fields.hours, !=, G_GUINT64_CONSTANT(1));
+}
+
+static void
+test_cron_parse_range(void)
+{
+    static const gint expected[] = { 1, 2, 3, 4, 5 };
+    CronFields fields;
+
+    fields = parse_ok("0 9 * * 1-5");
+
+    g_assert_cmpuint((guint64)fields.weekdays, ==,
+                     mask_of(expected, G_N_ELEMENTS(expected)));
+
+    /* The old parser answered 1: Monday, and no other weekday. */
+    g_assert_cmpuint((guint64)fields.weekdays, !=, G_GUINT64_CONSTANT(1) << 1);
+}
+
+static void
+test_cron_parse_list(void)
+{
+    static const gint expected[] = { 1, 15 };
+    CronFields fields;
+
+    fields = parse_ok("0 0 1,15 * *");
+
+    g_assert_cmpuint((guint64)fields.days, ==,
+                     mask_of(expected, G_N_ELEMENTS(expected)));
+
+    /* The old parser answered 1: the first of the month only. */
+    g_assert_cmpuint((guint64)fields.days, !=, G_GUINT64_CONSTANT(1) << 1);
+}
+
+static void
+test_cron_parse_range_step(void)
+{
+    static const gint expected[] = { 1, 3, 5 };
+    CronFields fields;
+
+    fields = parse_ok("0 1-5/2 * * *");
+
+    g_assert_cmpuint((guint64)fields.hours, ==,
+                     mask_of(expected, G_N_ELEMENTS(expected)));
+}
+
+/*
+ * A range that wraps round the end of the field, with a step. The step
+ * restarts at the bottom rather than carrying its phase over the turn,
+ * so 23-4/2 is 23, then 0, 2, 4.
+ */
+static void
+test_cron_parse_wrapped_step(void)
+{
+    static const gint expected[] = { 23, 0, 2, 4 };
+    CronFields fields;
+
+    fields = parse_ok("0 23-4/2 * * *");
+
+    g_assert_cmpuint((guint64)fields.hours, ==,
+                     mask_of(expected, G_N_ELEMENTS(expected)));
+}
+
+/* "5/15" is cron's spelling of "5-59/15", not of the single value 5. */
+static void
+test_cron_parse_bare_step(void)
+{
+    static const gint expected[] = { 5, 20, 35, 50 };
+    CronFields fields;
+
+    fields = parse_ok("5/15 * * * *");
+
+    g_assert_cmpuint(fields.minutes, ==,
+                     mask_of(expected, G_N_ELEMENTS(expected)));
+}
+
+/* 7 is Sunday's other spelling, and 0-7 is every day rather than one. */
+static void
+test_cron_parse_sunday_is_also_seven(void)
+{
+    static const gint friday_to_sunday[] = { 5, 6, 0 };
+    static const gint every_day[] = { 0, 1, 2, 3, 4, 5, 6 };
+    CronFields fields;
+
+    fields = parse_ok("0 0 * * 7");
+    g_assert_cmpuint((guint64)fields.weekdays, ==, G_GUINT64_CONSTANT(1));
+
+    fields = parse_ok("0 0 * * 5-7");
+    g_assert_cmpuint((guint64)fields.weekdays, ==,
+                     mask_of(friday_to_sunday, G_N_ELEMENTS(friday_to_sunday)));
+
+    fields = parse_ok("0 0 * * 0-7");
+    g_assert_cmpuint((guint64)fields.weekdays, ==,
+                     mask_of(every_day, G_N_ELEMENTS(every_day)));
+}
+
+/*
+ * A run of spaces is one separator. The old split was on a single
+ * space and accepted five fields OR MORE, so one stray space shifted
+ * every field one place to the right and the schedule still ran.
+ */
+static void
+test_cron_parse_collapses_whitespace(void)
+{
+    CronFields spaced;
+    CronFields plain;
+
+    spaced = parse_ok("0   9 \t* * 1-5");
+    plain  = parse_ok("0 9 * * 1-5");
+
+    g_assert_cmpuint(spaced.minutes, ==, plain.minutes);
+    g_assert_cmpuint((guint64)spaced.hours, ==, (guint64)plain.hours);
+    g_assert_cmpuint((guint64)spaced.weekdays, ==, (guint64)plain.weekdays);
+}
+
+/*
+ * Anything it cannot read is a refusal naming the field. "invalid cron
+ * expression" sends somebody to re-read all five of them.
+ */
+static void
+test_cron_parse_refuses_and_names_the_field(void)
+{
+    static const struct
+    {
+        const gchar *expression;
+        const gchar *field;
+    } cases[] = {
+        { "x * * * *",      "minute"       },
+        { "0 25 * * *",     "hour"         },
+        { "0 * 0 * *",      "day-of-month" },
+        { "0 * * 13 *",     "month"        },
+        { "0 * * * mon",    "day-of-week"  },
+        { "0 */0 * * *",    "hour"         },
+        { "0 1-2-3 * * *",  "hour"         },
+        { "0 1,,2 * * *",   "hour"         },
+        { "0 1/2/3 * * *",  "hour"         }
+    };
+    gsize i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        CronFields  fields;
+        gchar      *reason = NULL;
+
+        g_assert_false(parse_cron_expression(cases[i].expression, &fields,
+                                             &reason));
+        g_assert_nonnull(reason);
+        g_assert_nonnull(strstr(reason, cases[i].field));
+        g_free(reason);
+    }
+}
+
+static void
+test_cron_parse_refuses_wrong_field_count(void)
+{
+    CronFields  fields;
+    gchar      *reason = NULL;
+
+    g_assert_false(parse_cron_expression("0 * * *", &fields, &reason));
+    g_assert_nonnull(reason);
+    g_assert_nonnull(strstr(reason, "five"));
+    g_free(reason);
+
+    reason = NULL;
+    g_assert_false(parse_cron_expression("0 * * * * *", &fields, &reason));
+    g_assert_nonnull(reason);
+    g_free(reason);
+}
+
+/* ------------------------------------------------------------------ */
+/* The day fields are an OR, and only when both are restricted          */
+/*                                                                     */
+/* Cron's oldest oddity: "0 0 13 * 5" is the thirteenth AND every       */
+/* Friday, not Friday the thirteenth. A scheduler that gets this        */
+/* backwards is wrong in a way nobody notices until the month a         */
+/* routine did not run.                                                 */
+/* ------------------------------------------------------------------ */
+
+static void
+test_cron_day_fields_are_or(void)
+{
+    CronFields fields;
+    struct tm  thirteenth;
+    struct tm  friday;
+    struct tm  neither;
+
+    fields = parse_ok("0 0 13 * 5");
+
+    /* August 2026: the 13th is a Thursday, the 7th a Friday. */
+    thirteenth = make_tm(2026, 8, 13, 0, 0);
+    friday     = make_tm(2026, 8, 7, 0, 0);
+    neither    = make_tm(2026, 8, 6, 0, 0);
+
+    g_assert_cmpint(thirteenth.tm_wday, ==, 4);
+    g_assert_cmpint(friday.tm_wday, ==, 5);
+
+    g_assert_true(cron_matches_now(&fields, &thirteenth));
+    g_assert_true(cron_matches_now(&fields, &friday));
+    g_assert_false(cron_matches_now(&fields, &neither));
+}
+
+/* With one of the two at '*', the other one decides. */
+static void
+test_cron_one_day_field_decides(void)
+{
+    CronFields by_day;
+    CronFields by_weekday;
+    struct tm  thirteenth;
+    struct tm  friday;
+
+    by_day     = parse_ok("0 0 13 * *");
+    by_weekday = parse_ok("0 0 * * 5");
+
+    thirteenth = make_tm(2026, 8, 13, 0, 0);
+    friday     = make_tm(2026, 8, 7, 0, 0);
+
+    g_assert_true(cron_matches_now(&by_day, &thirteenth));
+    g_assert_false(cron_matches_now(&by_day, &friday));
+
+    g_assert_true(cron_matches_now(&by_weekday, &friday));
+    g_assert_false(cron_matches_now(&by_weekday, &thirteenth));
+}
+
+/* The headline case, stated as when it fires rather than as a bitmask. */
+static void
+test_cron_six_hourly_fires_four_times_a_day(void)
+{
+    CronFields fields;
+    gint       hour;
+    gint       fired = 0;
+
+    fields = parse_ok("0 */6 * * *");
+
+    for (hour = 0; hour < 24; hour++)
+    {
+        struct tm when = make_tm(2026, 8, 26, hour, 0);
+
+        if (cron_matches_now(&fields, &when))
+            fired++;
+    }
+
+    g_assert_cmpint(fired, ==, 4);
+}
+
+static void
+test_cron_matches_only_the_named_minute(void)
+{
+    CronFields fields;
+    struct tm  on_the_hour;
+    struct tm  a_minute_later;
+
+    fields = parse_ok("0 * * * *");
+
+    on_the_hour    = make_tm(2026, 8, 26, 9, 0);
+    a_minute_later = make_tm(2026, 8, 26, 9, 1);
+
+    g_assert_true(cron_matches_now(&fields, &on_the_hour));
+    g_assert_false(cron_matches_now(&fields, &a_minute_later));
+}
+
+/* ------------------------------------------------------------------ */
+/* A refusal reaches the engine                                         */
+/*                                                                     */
+/* activate() only warns and the engine carries on, so a schedule that  */
+/* did not parse must also stop the source starting -- otherwise it     */
+/* polls once a second for ever against a set of bits that can never    */
+/* match, which looks exactly like a schedule whose time has not come.  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_cron_activate_refuses_a_bad_field(void)
+{
+    PodCronModule *m;
+
+    m = pod_cron_module_new("0 */6 * xyz *");
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*month field*");
+    g_assert_false(pod_module_activate(POD_MODULE(m)));
+    g_test_assert_expected_messages();
+
+    g_object_unref(m);
+}
+
+static void
+test_cron_start_refuses_a_bad_schedule(void)
+{
+    PodCronModule *m;
+    GError        *error = NULL;
+
+    m = pod_cron_module_new("0 */6 * xyz *");
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*month field*");
+    g_assert_false(pod_module_activate(POD_MODULE(m)));
+    g_test_assert_expected_messages();
+
+    g_assert_false(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_nonnull(error);
+    g_assert_nonnull(strstr(error->message, "month field"));
+
+    g_error_free(error);
+    g_object_unref(m);
+}
+
+static void
+test_cron_start_accepts_a_step(void)
+{
+    PodCronModule *m;
+    GError        *error = NULL;
+
+    m = pod_cron_module_new("0 */6 * * *");
+
+    g_assert_true(pod_module_activate(POD_MODULE(m)));
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -437,6 +826,43 @@ main(int   argc,
 	                test_instance_keeps_ctor_arg);
 	g_test_add_func("/cron-module/instance/independent",
 	                test_instances_are_independent);
+
+	g_test_add_func("/cron-module/parse/step",
+	                test_cron_parse_step);
+	g_test_add_func("/cron-module/parse/range",
+	                test_cron_parse_range);
+	g_test_add_func("/cron-module/parse/list",
+	                test_cron_parse_list);
+	g_test_add_func("/cron-module/parse/range-step",
+	                test_cron_parse_range_step);
+	g_test_add_func("/cron-module/parse/wrapped-step",
+	                test_cron_parse_wrapped_step);
+	g_test_add_func("/cron-module/parse/bare-step",
+	                test_cron_parse_bare_step);
+	g_test_add_func("/cron-module/parse/sunday-is-also-seven",
+	                test_cron_parse_sunday_is_also_seven);
+	g_test_add_func("/cron-module/parse/collapses-whitespace",
+	                test_cron_parse_collapses_whitespace);
+	g_test_add_func("/cron-module/parse/refuses-and-names-the-field",
+	                test_cron_parse_refuses_and_names_the_field);
+	g_test_add_func("/cron-module/parse/refuses-wrong-field-count",
+	                test_cron_parse_refuses_wrong_field_count);
+
+	g_test_add_func("/cron-module/match/day-fields-are-or",
+	                test_cron_day_fields_are_or);
+	g_test_add_func("/cron-module/match/one-day-field-decides",
+	                test_cron_one_day_field_decides);
+	g_test_add_func("/cron-module/match/six-hourly",
+	                test_cron_six_hourly_fires_four_times_a_day);
+	g_test_add_func("/cron-module/match/only-the-named-minute",
+	                test_cron_matches_only_the_named_minute);
+
+	g_test_add_func("/cron-module/activate/refuses-a-bad-field",
+	                test_cron_activate_refuses_a_bad_field);
+	g_test_add_func("/cron-module/start/refuses-a-bad-schedule",
+	                test_cron_start_refuses_a_bad_schedule);
+	g_test_add_func("/cron-module/start/accepts-a-step",
+	                test_cron_start_accepts_a_step);
 
 	return g_test_run();
 }

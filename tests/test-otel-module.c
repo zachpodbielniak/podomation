@@ -15,6 +15,8 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-context.h"
+
 #include "../modules/otel/pod-otel-module.c"
 
 /* ------------------------------------------------------------------ */
@@ -1287,6 +1289,57 @@ test_otel_start_span_explicit_trace_id(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* The auto-flush timer reads the thread-default context               */
+/*                                                                     */
+/* This one is a handler, so it has no start(GMainContext *) to be     */
+/* handed a context in: the timer is armed from                        */
+/* PodModuleClass.activate, which takes none, and the engine does not  */
+/* push its own around the call. NULL -- the thread-default -- is the  */
+/* best available, and it is a real fix rather than a rename:          */
+/* g_timeout_add() attaches to the *global default* context however    */
+/* the thread-default is set, so under an embedded engine the          */
+/* auto-flush never ran and spans, metrics and logs accumulated in     */
+/* memory until something called otel->flush() by hand.                */
+/*                                                                     */
+/* Hence the push: it is exactly what the old spelling ignored.        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_otel_flush_timer_reads_the_thread_default(void)
+{
+	PodOtelModule *m;
+	GMainContext  *context;
+	GSource       *held;
+
+	m = POD_OTEL_MODULE(g_object_new(POD_TYPE_OTEL_MODULE, NULL));
+	g_assert_cmpuint(m->flush_interval_ms, >, 0);
+
+	context = g_main_context_new();
+
+	g_main_context_push_thread_default(context);
+	g_assert_true(pod_module_activate(POD_MODULE(m)));
+	g_main_context_pop_thread_default(context);
+
+	pod_test_assert_source_on(m->flush_source, context);
+
+	/*
+	 * And deactivate really destroys it. Asked of a reference taken
+	 * beforehand rather than of the field: a handle dropped without a
+	 * destroy -- which is what g_source_remove() amounts to when it
+	 * searches a context the source is not on -- leaves a live timer
+	 * flushing into a deactivated module and a struct that reads NULL.
+	 */
+	held = g_source_ref(m->flush_source);
+	pod_module_deactivate(POD_MODULE(m));
+	g_assert_null(m->flush_source);
+	pod_test_assert_source_destroyed(held);
+	g_source_unref(held);
+
+	g_main_context_unref(context);
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1392,6 +1445,9 @@ main(int   argc,
 	                test_otel_parse_severity_string);
 	g_test_add_func("/otel/build-otlp-attributes",
 	                test_otel_build_otlp_attributes);
+
+	g_test_add_func("/otel/flush-timer-reads-the-thread-default",
+	                test_otel_flush_timer_reads_the_thread_default);
 
 	return g_test_run();
 }

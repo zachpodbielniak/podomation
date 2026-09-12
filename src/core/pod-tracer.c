@@ -301,16 +301,35 @@ asvdict_to_str(PodTracer *self, GVariant *data)
 /*
  * tuple_to_str:
  *
- * Renders a GVariant tuple (handler params) as "(arg0, arg1, ...)".
+ * Renders a GVariant tuple (handler params) as "(arg0, arg1, ...)",
+ * applying the same per-key redaction asvdict_to_str() applies.
+ *
+ * A tuple carries no keys, and this function used to hand
+ * variant_to_str() a NULL one -- so key_is_sensitive() could never
+ * match and every positional argument was printed in full, including
+ * the parameter wifi->connect declares as literally "password". The
+ * names come from the handler's own declared parameter list, in the
+ * same order the engine builds the tuple in (for a keyword call
+ * build_params_from_kwargs() maps the names onto that order first), so
+ * argument i is param_info[i].
+ *
+ * @handler may be NULL and a handler may decline to declare its
+ * parameters; either way the words stay unnamed and are printed, which
+ * is the behaviour this replaces rather than a new hole.
  *
  * Returns: (transfer full)
  */
 static gchar *
-tuple_to_str(PodTracer *self, GVariant *params)
+tuple_to_str(PodTracer       *self,
+             GVariant        *params,
+             const gchar     *handler_func,
+             PodEventHandler *handler)
 {
-    GString *buf;
-    gsize    n;
-    gsize    i;
+    GString                   *buf;
+    const PodHandlerParamInfo *param_info = NULL;
+    guint                      n_params   = 0;
+    gsize                      n;
+    gsize                      i;
 
     if (params == NULL)
         return g_strdup("()");
@@ -318,19 +337,28 @@ tuple_to_str(PodTracer *self, GVariant *params)
     if (!g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
         return variant_to_str(self, NULL, params);
 
+    if (handler != NULL && handler_func != NULL)
+        param_info = pod_event_handler_get_handler_params(handler,
+                                                          handler_func,
+                                                          &n_params);
+
     buf = g_string_new("(");
     n   = g_variant_n_children(params);
 
     for (i = 0; i < n; i++)
     {
-        GVariant *child;
-        gchar    *vstr;
+        GVariant    *child;
+        gchar       *vstr;
+        const gchar *name = NULL;
 
         if (i > 0)
             g_string_append(buf, ", ");
 
+        if (param_info != NULL && i < (gsize)n_params)
+            name = param_info[i].name;
+
         child = g_variant_get_child_value(params, i);
-        vstr  = variant_to_str(self, NULL, child);
+        vstr  = variant_to_str(self, name, child);
         g_string_append(buf, vstr);
         g_free(vstr);
         g_variant_unref(child);
@@ -712,11 +740,12 @@ pod_tracer_trace_guard_eval(PodTracer   *self,
 }
 
 void
-pod_tracer_trace_exec(PodTracer   *self,
-                      const gchar *pod_name,
-                      const gchar *handler_module,
-                      const gchar *handler_func,
-                      GVariant    *params)
+pod_tracer_trace_exec(PodTracer       *self,
+                      const gchar     *pod_name,
+                      const gchar     *handler_module,
+                      const gchar     *handler_func,
+                      GVariant        *params,
+                      PodEventHandler *handler)
 {
     gchar *ts;
     gchar *params_str;
@@ -733,7 +762,7 @@ pod_tracer_trace_exec(PodTracer   *self,
     params_str = NULL;
 
     if (self->level >= POD_TRACE_LEVEL_VERBOSE && params != NULL)
-        params_str = tuple_to_str(self, params);
+        params_str = tuple_to_str(self, params, handler_func, handler);
 
     if (self->format == POD_TRACE_FORMAT_JSON)
     {

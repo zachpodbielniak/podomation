@@ -29,7 +29,7 @@ struct _PodEmailModule
     gchar    *imap_mailbox;
     guint     imap_poll_interval_ms;
     gboolean  listening;
-    guint     poll_timer_id;
+    GSource    *poll_source;
     guint32   last_uid;        /* highest UID seen so far */
 };
 

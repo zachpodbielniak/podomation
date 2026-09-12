@@ -45,7 +45,7 @@ struct _PodAstronomicalModule
     gchar     *timezone;
     guint      check_interval_seconds;
 
-    guint      timer_id;
+    GSource     *timer_source;
     gboolean   running;
 
     /* Track which events were already fired today */
@@ -983,11 +983,7 @@ pod_astronomical_module_dispose(GObject *object)
 {
     PodAstronomicalModule *self = POD_ASTRONOMICAL_MODULE(object);
 
-    if (self->timer_id > 0)
-    {
-        g_source_remove(self->timer_id);
-        self->timer_id = 0;
-    }
+    pod_source_clear(&self->timer_source);
 
     g_clear_object(&self->session);
 
@@ -1064,7 +1060,7 @@ pod_astronomical_module_init(PodAstronomicalModule *self)
     self->elevation              = 0.0;
     self->timezone               = g_strdup("UTC");
     self->check_interval_seconds = 60;
-    self->timer_id               = 0;
+    self->timer_source               = NULL;
     self->running                = FALSE;
     self->last_fired_day         = -1;
     self->sunrise_fired          = FALSE;
@@ -1092,7 +1088,6 @@ pod_astronomical_module_start(PodEventSource  *source,
 {
     PodAstronomicalModule *self = POD_ASTRONOMICAL_MODULE(source);
 
-    (void)context;
     (void)error;
 
     if (self->running)
@@ -1103,9 +1098,24 @@ pod_astronomical_module_start(PodEventSource  *source,
     /* Run once immediately on start */
     astronomical_timer_cb(self);
 
-    self->timer_id = g_timeout_add_seconds(self->check_interval_seconds,
-                                            astronomical_timer_cb,
-                                            self);
+    /*
+     * The context this source was handed, and the GSource rather than
+     * its id.
+     *
+     * g_timeout_add_seconds() attaches to the *global default* context
+     * however the thread-default is set, so under an embedded engine --
+     * where start() is given the context the application pushed -- this
+     * timer was attached to a loop nobody runs and the poll never
+     * happened at all -- and the start function said so itself, by
+     * discarding the context it was handed. g_source_remove() searches
+     * that same default context, so the stop path could not have
+     * removed it either.
+     */
+    self->timer_source = pod_timeout_source_attach_seconds(
+        context,
+        self->check_interval_seconds,
+        astronomical_timer_cb,
+        self);
 
     g_message("astronomical: event source started (lat=%.4f lon=%.4f interval=%us)",
               self->latitude, self->longitude, self->check_interval_seconds);
@@ -1120,11 +1130,7 @@ pod_astronomical_module_stop(PodEventSource *source)
 
     self->running = FALSE;
 
-    if (self->timer_id > 0)
-    {
-        g_source_remove(self->timer_id);
-        self->timer_id = 0;
-    }
+    pod_source_clear(&self->timer_source);
 
     g_message("astronomical: event source stopped");
 }
@@ -1210,6 +1216,13 @@ pod_astronomical_module_new(void)
 }
 
 /* --- Module entry point --- */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

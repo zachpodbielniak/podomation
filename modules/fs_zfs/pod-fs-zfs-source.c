@@ -538,7 +538,6 @@ pod_fs_zfs_module_start(PodEventSource  *source,
     PodFsZfsModule *self = POD_FS_ZFS_MODULE(source);
     GError         *local_error = NULL;
     GInputStream   *stdout_stream;
-    GSource        *timer_source;
     gchar          *cmdline;
 
     (void)context;
@@ -596,22 +595,22 @@ pod_fs_zfs_module_start(PodEventSource  *source,
     if (self->events_stream != NULL)
         schedule_next_line_read(self);
 
-    /* Set up periodic poll timer for state/capacity/snapshot checks */
-    if (context != NULL)
-    {
-        timer_source = g_timeout_source_new_seconds(
-            self->poll_interval_seconds);
-        g_source_set_callback(timer_source, pod_fs_zfs_module_poll_cb,
-                              self, NULL);
-        self->poll_source_id = g_source_attach(timer_source, context);
-        g_source_unref(timer_source);
-    }
-    else
-    {
-        self->poll_source_id = g_timeout_add_seconds(
-            self->poll_interval_seconds,
-            pod_fs_zfs_module_poll_cb, self);
-    }
+    /*
+     * Set up periodic poll timer for state/capacity/snapshot checks.
+     *
+     * One spelling for both cases: a NULL @context already means the
+     * thread-default, which is what the g_timeout_add_seconds() branch
+     * was reaching for -- except that it reached for the *global*
+     * default however the thread-default was set. And the GSource is
+     * held rather than its id, because g_source_remove() searches the
+     * default context: for an embedded engine the stop below found
+     * nothing, the poll kept running against a stopped module, and an
+     * unrelated source holding the same small integer in the default
+     * context was destroyed instead.
+     */
+    self->poll_source = pod_timeout_source_attach_seconds(
+        context, self->poll_interval_seconds,
+        pod_fs_zfs_module_poll_cb, self);
 
     /* Run initial poll to populate cached state */
     check_pool_state(self);
@@ -631,11 +630,7 @@ pod_fs_zfs_module_stop(PodEventSource *source)
     self->running = FALSE;
 
     /* Remove poll timer */
-    if (self->poll_source_id != 0)
-    {
-        g_source_remove(self->poll_source_id);
-        self->poll_source_id = 0;
-    }
+    pod_source_clear(&self->poll_source);
 
     /* Tear down event stream */
     g_clear_object(&self->events_stream);

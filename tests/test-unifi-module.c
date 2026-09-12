@@ -863,6 +863,94 @@ test_unifi_construct_with_props(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Both marshallings reach the accessor                                */
+/*                                                                     */
+/* The DSL sends a positional tuple for both call forms; a C caller     */
+/* sends an a{sv}. This module read only the a{sv}, with                */
+/* g_variant_lookup_value(), which asserts its argument is a            */
+/* dictionary -- so every UniFi handler called from the DSL took a      */
+/* GLib CRITICAL and then refused for an argument that had been         */
+/* supplied.                                                            */
+/*                                                                     */
+/* The accessor is the subject rather than handle_event(), because      */
+/* every handler here talks to a controller and `make test` must open   */
+/* no socket. It is also where the defect was.                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_unifi_accessor_reads_both_shapes(void)
+{
+    PodUnifiModule  *m;
+    GVariant        *tuple;
+    GVariant        *dict;
+    GVariantBuilder  b;
+
+    m = g_object_new(POD_TYPE_UNIFI_MODULE, NULL);
+
+    tuple = g_variant_ref_sink(g_variant_new("(s)", "aa:bb:cc:dd:ee:ff"));
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "mac",
+                          g_variant_new_string("aa:bb:cc:dd:ee:ff"));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    g_assert_cmpstr(get_string_param(m, "block_client", tuple, "mac"),
+                    ==, "aa:bb:cc:dd:ee:ff");
+    g_assert_cmpstr(get_string_param(m, "block_client", dict, "mac"),
+                    ==, "aa:bb:cc:dd:ee:ff");
+
+    g_variant_unref(tuple);
+    g_variant_unref(dict);
+    g_object_unref(m);
+}
+
+/*
+ * create_voucher declares six optional integers. From the DSL they
+ * arrive as strings in declared order, padded with "" for the ones
+ * nobody supplied -- and "" must leave the default alone.
+ */
+static void
+test_unifi_int_accessor_reads_both_shapes(void)
+{
+    PodUnifiModule  *m;
+    GVariant        *tuple;
+    GVariant        *dict;
+    GVariantBuilder  b;
+
+    m = g_object_new(POD_TYPE_UNIFI_MODULE, NULL);
+
+    tuple = g_variant_ref_sink(
+        g_variant_new("(ssssss)", "60", "5", "", "", "", ""));
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "expire_minutes",
+                          g_variant_new_int64(60));
+    g_variant_builder_add(&b, "{sv}", "count",
+                          g_variant_new_int64(5));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    g_assert_cmpint(get_int_param(m, "create_voucher", tuple,
+                                  "expire_minutes", 1440), ==, 60);
+    g_assert_cmpint(get_int_param(m, "create_voucher", dict,
+                                  "expire_minutes", 1440), ==, 60);
+
+    g_assert_cmpint(get_int_param(m, "create_voucher", tuple,
+                                  "count", 1), ==, 5);
+    g_assert_cmpint(get_int_param(m, "create_voucher", dict,
+                                  "count", 1), ==, 5);
+
+    /* The padding must not read as zero. */
+    g_assert_cmpint(get_int_param(m, "create_voucher", tuple,
+                                  "quota", 1), ==, 1);
+    g_assert_cmpint(get_int_param(m, "create_voucher", dict,
+                                  "quota", 1), ==, 1);
+
+    g_variant_unref(tuple);
+    g_variant_unref(dict);
+    g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -946,6 +1034,10 @@ main(int   argc,
 	/* URL builders */
 	g_test_add_func("/unifi/url-builder/udm",
 	                test_unifi_url_builder_udm);
+	g_test_add_func("/unifi/params/accessor-reads-both-shapes",
+	                test_unifi_accessor_reads_both_shapes);
+	g_test_add_func("/unifi/params/int-accessor-reads-both-shapes",
+	                test_unifi_int_accessor_reads_both_shapes);
 	g_test_add_func("/unifi/url-builder/controller",
 	                test_unifi_url_builder_controller);
 

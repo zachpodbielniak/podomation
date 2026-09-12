@@ -52,7 +52,6 @@ get_or_create_buffer(PodAggregateModule *self,
         buf              = g_new0(AggregateBuffer, 1);
         buf->events      = g_ptr_array_new();
         buf->flush_timer = NULL;
-        buf->flush_id    = 0;
         buf->window_ms   = self->default_window_ms;
         buf->max_events  = self->default_max_events;
         buf->key         = g_strdup(key);
@@ -175,10 +174,22 @@ pod_aggregate_module_handle_event(PodEventHandler  *handler,
         }
         else if (buf->flush_timer == NULL)
         {
-            /* Start flush timer */
-            buf->flush_timer = g_timeout_source_new(window_ms);
-            g_source_set_callback(buf->flush_timer, flush_timer_cb, buf, NULL);
-            buf->flush_id = g_source_attach(buf->flush_timer, NULL);
+            /*
+             * Start the flush timer on the thread-default, asked for by
+             * name. g_source_attach(src, NULL) is the *global default*
+             * context however the thread-default is set -- the same
+             * thing g_timeout_add() does -- so under an embedded engine
+             * the window never expired and a buffer that had not reached
+             * max_events was never flushed at all. A handler is given no
+             * context, so this is as close as it can get.
+             *
+             * The attach id it used to keep was dead: every cancel path
+             * already went through g_source_destroy(buf->flush_timer),
+             * which is right, and nothing ever read the number.
+             */
+            buf->flush_timer = pod_timeout_source_attach(
+                g_main_context_get_thread_default(), window_ms,
+                flush_timer_cb, buf);
         }
 
         if (result != NULL)
@@ -268,19 +279,24 @@ pod_aggregate_module_handle_event(PodEventHandler  *handler,
         /* Also cancel flush timer if present */
         if (buf->flush_timer != NULL)
         {
-            g_source_destroy(buf->flush_timer);
-            g_source_unref(buf->flush_timer);
-            buf->flush_timer = NULL;
-            buf->flush_id    = 0;
+            pod_source_clear(&buf->flush_timer);
         }
 
-        /* Start a new debounce timer */
+        /*
+         * Start a new debounce timer, on the thread-default for the same
+         * reason as the flush timer above: NULL is the global default,
+         * which under an embedded engine is a loop nobody runs, so a
+         * debounced event was buffered and never emitted.
+         *
+         * The hash table owns the reference the attach hands back; its
+         * value-destroy is what cancels one.
+         */
         {
             GSource *timer;
 
-            timer = g_timeout_source_new(window_ms);
-            g_source_set_callback(timer, debounce_timer_cb, buf, NULL);
-            g_source_attach(timer, NULL);
+            timer = pod_timeout_source_attach(
+                g_main_context_get_thread_default(), window_ms,
+                debounce_timer_cb, buf);
             g_hash_table_insert(self->debounce_timers, g_strdup(key), timer);
         }
 

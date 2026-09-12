@@ -28,9 +28,12 @@ endif
 
 ifndef __MIXED
 
-# Capture git commit SHA for version info; append -UNSTAGED if working tree is dirty
+# Capture git commit SHA for version info; append -UNSTAGED if working tree is dirty.
+# Inside a container COPY the tree is not a git repo (.containerignore
+# drops .git), so `git diff --quiet` is not a dirty check: git treats it
+# as `diff --no-index` and dumps usage. Only probe when we are in a work tree.
 GIT_SHA_BASE := $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo "unknown")
-GIT_DIRTY    := $(shell git diff --quiet && git diff --cached --quiet || echo "-UNSTAGED")
+GIT_DIRTY    := $(shell git rev-parse --is-inside-work-tree >/dev/null 2>&1 && { git diff --quiet && git diff --cached --quiet || echo "-UNSTAGED"; })
 GIT_SHA      := $(GIT_SHA_BASE)$(GIT_DIRTY)
 
 include config.mk
@@ -63,6 +66,13 @@ include rules.mk
 # `make` with no args would just create the output directory and exit.
 .DEFAULT_GOAL := all
 
+# Every explicit test rule below carries -MMD -MP -MF $@.d, like the generic
+# one in rules.mk. These tests #include the module .c files they cover, so
+# without a .d file editing a module does not rebuild its own test -- make
+# reports "up to date" and the old binary runs. A green run against code that
+# is no longer on disk is the one test result that cannot be argued with and
+# is not true.
+
 # Multi-file test: integration tests require mock modules
 TEST_MOCK_SRCS = $(wildcard $(TESTDIR)/mock-*.c)
 TEST_MOCK_OBJS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%.o,$(TEST_MOCK_SRCS))
@@ -71,11 +81,14 @@ $(OUTDIR)/tests/%.o: $(TESTDIR)/%.c | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -c $< -o $@
 
 $(OUTDIR)/tests/test-integration: $(TESTDIR)/test-integration.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+
+$(OUTDIR)/tests/test-engine-main-context: $(TESTDIR)/test-engine-main-context.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 
 # Tests requiring extra libraries
 $(OUTDIR)/tests/test-udev-module: $(TESTDIR)/test-udev-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libudev)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libudev)
 
 VM_VIRTMANAGER_SRCS = \
 	modules/vm_virtmanager/pod-vm-virtmanager-source.c \
@@ -83,28 +96,28 @@ VM_VIRTMANAGER_SRCS = \
 	modules/vm_virtmanager/pod-vm-virtmanager-module.c
 
 $(OUTDIR)/tests/test-vm-virtmanager-module: $(TESTDIR)/test-vm-virtmanager-module.c $(LIB_STATIC) $(VM_VIRTMANAGER_SRCS) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libvirt 2>/dev/null)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libvirt 2>/dev/null)
 
 $(OUTDIR)/tests/test-ssh-module: $(TESTDIR)/test-ssh-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lssh2
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lssh2
 
 $(OUTDIR)/tests/test-mq-module: $(TESTDIR)/test-mq-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/mq/base -Imodules/mq/fifo $< -o $@ $(LIB_STATIC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/mq/base -Imodules/mq/fifo -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS)
 
 $(OUTDIR)/tests/test-db-module: $(TESTDIR)/test-db-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/db/base -Imodules/db/sqlite $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lsqlite3
+	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/db/base -Imodules/db/sqlite -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lsqlite3
 
 $(OUTDIR)/tests/test-bacon-module: $(TESTDIR)/test-bacon-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
 
-$(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
+$(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
 
 $(OUTDIR)/tests/test-ai-grok-build-module: $(TESTDIR)/test-ai-grok-build-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/grok_build $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/grok_build -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
 
 $(OUTDIR)/tests/test-crispy-module: $(TESTDIR)/test-crispy-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
 
 # LSP server
 LSP_SRCDIR  = lsp
@@ -149,25 +162,40 @@ all: deps version shared static binary modules lsp repl
 .PHONY: deps
 deps: $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(BACON_STATIC) $(MCP_GLIB_STATIC) $(AI_GLIB_STATIC)
 
-$(YAML_GLIB_STATIC):
+# Each archive is built by its own build system, which is the only thing
+# that knows whether it is up to date.  These rules therefore depend on
+# FORCE and delegate: a rule with no prerequisites at all only checks that
+# the archive *exists*, which silently ships a stale one.  A submodule bump
+# is the case that bites -- the checkout moves, the old archive survives in
+# build/, make sees the file and reports "Nothing to be done for 'deps'",
+# and the modules then compile against headers the archive predates.  That
+# is how a bacon bump which stopped tracking the generated src/bacon-version.h
+# (it is now produced by bacon's own `lib' target) left the header deleted by
+# the checkout and never regenerated, breaking modules/bacon with
+#   bacon.h:30:10: fatal error: bacon-version.h: No such file or directory
+# The sub-makes are cheap no-ops when nothing changed.
+$(YAML_GLIB_STATIC): FORCE
 	@echo "Building yaml-glib..."
 	$(MAKE) -C $(YAML_GLIB_DIR) lib DEBUG=0
 
-$(CRISPY_STATIC):
+$(CRISPY_STATIC): FORCE
 	@echo "Building crispy..."
 	$(MAKE) -C $(CRISPY_DIR) lib DEBUG=0
 
-$(BACON_STATIC):
+$(BACON_STATIC): FORCE
 	@echo "Building bacon..."
 	$(MAKE) -C $(BACON_DIR) lib DEBUG=0
 
-$(MCP_GLIB_STATIC):
+$(MCP_GLIB_STATIC): FORCE
 	@echo "Building mcp-glib..."
 	$(MAKE) -C $(MCP_GLIB_DIR) DEBUG=0
 
-$(AI_GLIB_STATIC):
+$(AI_GLIB_STATIC): FORCE
 	@echo "Building ai-glib..."
 	$(MAKE) -C $(AI_GLIB_DIR) static DEBUG=0
+
+.PHONY: FORCE
+FORCE:
 
 # Generate pod-version.h from template
 .PHONY: version
@@ -259,24 +287,26 @@ $(MODULE_HEADER_STAMP): $(PUBLIC_HEADERS) | $(OUTDIR)
 MODULES ?= $(notdir $(patsubst %/,%,$(wildcard modules/*/)))
 
 .PHONY: modules
-modules: $(LIB_STATIC) $(MODULE_HEADER_STAMP)
+modules: $(LIB_STATIC) $(MODULE_HEADER_STAMP) $(if $(filter ai,$(MODULES)),$(AI_GLIB_STATIC))
 	@mkdir -p $(OUTDIR)/modules
 	@for dir in $(addprefix modules/,$(addsuffix /,$(MODULES))); do \
 		if [ -f "$$dir/Makefile" ]; then \
 			name=$$(basename $$dir); \
 			echo "Building module: $$name..."; \
 			$(MAKE) -C $$dir \
-				OUTDIR=$(CURDIR)/$(OUTDIR)/modules \
-				LIB_STATIC=$(CURDIR)/$(LIB_STATIC) \
+				OUTDIR=$(abspath $(OUTDIR))/modules \
+				LIB_STATIC=$(abspath $(LIB_STATIC)) \
 				MODULE_CFLAGS="$(CFLAGS_BASE) $(CFLAGS_OPT) $(PKG_CFLAGS) -DPOD_COMPILATION -I$(CURDIR)/$(SRCDIR) -I$(CURDIR)/$(OUTDIR)" \
 				MODULE_LDFLAGS="$(MODULE_LDFLAGS)" \
-				SRCDIR=$(CURDIR)/$(SRCDIR) \
-				AI_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_STATIC) \
-				AI_GLIB_CFLAGS="-I$(CURDIR)/$(AI_GLIB_DIR)/src -I$(CURDIR)/$(AI_GLIB_OUTDIR)" \
-				AI_GLIB_YAML_GLIB_STATIC=$(CURDIR)/$(AI_GLIB_DIR)/deps/yaml-glib/build/release/libyaml-glib-1.0.a \
-				CRISPY_CFLAGS="-I$(CURDIR)/$(CRISPY_DIR)/src" \
-			BACON_CFLAGS="-I$(CURDIR)/$(BACON_DIR)/src" \
-			BACON_STATIC=$(CURDIR)/$(BACON_STATIC) \
+				SRCDIR=$(abspath $(SRCDIR)) \
+				AI_GLIB_STATIC=$(abspath $(AI_GLIB_STATIC)) \
+				AI_GLIB_CFLAGS="-I$(abspath $(AI_GLIB_DIR))/src -I$(abspath $(AI_GLIB_OUTDIR))" \
+				AI_GLIB_YAML_GLIB_STATIC=$(abspath $(YAML_GLIB_STATIC)) \
+				AI_GLIB_MCP_STATIC=$(abspath $(MCP_GLIB_STATIC)) \
+				AI_GLIB_SYSTEM_LIBS="$(AI_GLIB_SYSTEM_LIBS)" \
+				CRISPY_CFLAGS="-I$(abspath $(CRISPY_DIR))/src" \
+			BACON_CFLAGS="-I$(abspath $(BACON_DIR))/src" \
+			BACON_STATIC=$(abspath $(BACON_STATIC)) \
 				|| exit 1; \
 		fi; \
 	done
@@ -288,7 +318,7 @@ TYPELIB_FILE = $(OUTDIR)/Podomation-1.0.typelib
 GIRDIR      ?= $(DATADIR)/gir-1.0
 TYPELIBDIR  ?= $(LIBDIR)/girepository-1.0
 
-$(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS)
+$(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS) $(LIB_SOURCES) Makefile
 	@echo "Generating GIR..."
 	g-ir-scanner \
 		--namespace=Podomation --nsversion=1.0 \
@@ -297,7 +327,7 @@ $(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS)
 		--library=podomation-1.0 --library-path=$(OUTDIR) \
 		--pkg=glib-2.0 --pkg=gobject-2.0 --pkg=gio-2.0 \
 		-DPOD_COMPILATION -I$(SRCDIR) -I$(OUTDIR) \
-		--warn-all --output=$@ \
+		--warn-all --warn-error --output=$@ \
 		$(PUBLIC_HEADERS) $(LIB_SOURCES)
 
 $(TYPELIB_FILE): $(GIR_FILE)
@@ -308,6 +338,11 @@ $(TYPELIB_FILE): $(GIR_FILE)
 gir: shared $(GIR_FILE)
 typelib: gir $(TYPELIB_FILE)
 
+# Force a fresh fatal-warning scan so cached artifacts cannot mask regressions.
+.PHONY: check-gir
+check-gir:
+	GI_SCANNER_DISABLE_CACHE=1 $(MAKE) -W $(SRCDIR)/podomation.h typelib
+
 # pkg-config file
 $(PROJECT_NAME)-1.0.pc: $(PROJECT_NAME)-1.0.pc.in
 	@echo "Generating pkg-config file..."
@@ -317,9 +352,63 @@ $(PROJECT_NAME)-1.0.pc: $(PROJECT_NAME)-1.0.pc.in
 	     -e 's|@VERSION@|$(VERSION)|g' \
 	     $< > $@
 
+# Fixture modules for the ABI guard.
+#
+# The guard reads a symbol out of a shared object, so nothing short of a
+# real shared object exercises it. One source, built three ways: stamped
+# with the ABI this engine speaks, stamped with one it does not, and not
+# stamped at all -- which is what every module built before the guard
+# existed looks like. The type names differ because GType names are
+# global and the test loads them into one process.
+ABI_FIXTURE_SRC = $(TESTDIR)/fixtures/abi-fixture-module.c
+ABI_FIXTURE_DIR = $(OUTDIR)/tests/fixtures
+ABI_FIXTURES = \
+	$(ABI_FIXTURE_DIR)/libpod-module-abi-good.so \
+	$(ABI_FIXTURE_DIR)/libpod-module-abi-mismatch.so \
+	$(ABI_FIXTURE_DIR)/libpod-module-abi-silent.so
+
+$(ABI_FIXTURE_DIR):
+	mkdir -p $@
+
+# POD_MODULE_ABI_VERSION comes from the header, so "good" cannot drift
+# out of agreement with the engine when the version is bumped, and
+# "mismatch" cannot accidentally agree with it.
+$(ABI_FIXTURE_DIR)/libpod-module-abi-good.so: $(ABI_FIXTURE_SRC) | $(ABI_FIXTURE_DIR)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -shared -fPIC \
+		-DFIXTURE_TYPE_NAME=\"PodAbiFixtureGood\" \
+		-DFIXTURE_MODULE_NAME=\"abi_fixture_good\" \
+		-DFIXTURE_ABI=POD_MODULE_ABI_VERSION \
+		$< -o $@ $(PKG_LIBS)
+
+$(ABI_FIXTURE_DIR)/libpod-module-abi-mismatch.so: $(ABI_FIXTURE_SRC) | $(ABI_FIXTURE_DIR)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -shared -fPIC \
+		-DFIXTURE_TYPE_NAME=\"PodAbiFixtureMismatch\" \
+		-DFIXTURE_MODULE_NAME=\"abi_fixture_mismatch\" \
+		-DFIXTURE_ABI='(POD_MODULE_ABI_VERSION + 1)' \
+		$< -o $@ $(PKG_LIBS)
+
+$(ABI_FIXTURE_DIR)/libpod-module-abi-silent.so: $(ABI_FIXTURE_SRC) | $(ABI_FIXTURE_DIR)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -shared -fPIC \
+		-DFIXTURE_TYPE_NAME=\"PodAbiFixtureSilent\" \
+		-DFIXTURE_MODULE_NAME=\"abi_fixture_silent\" \
+		$< -o $@ $(PKG_LIBS)
+
+$(OUTDIR)/tests/test-module-abi: $(TESTDIR)/test-module-abi.c $(LIB_STATIC) $(ABI_FIXTURES) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d \
+		-DPOD_TEST_ABI_FIXTURE_DIR=\"$(CURDIR)/$(ABI_FIXTURE_DIR)\" \
+		$< -o $@ $(LIB_STATIC) $(LDFLAGS)
+
+# A source-level rule no unit test can see: nothing in src/ or modules/
+# may attach a GSource to the global default context, and nothing may
+# remove one by id.  A call site that drifts back compiles, links, passes
+# every test and then silently does nothing under an embedded engine.
+.PHONY: check-source-helpers
+check-source-helpers:
+	@tools/check-source-helpers.sh
+
 # Tests
 .PHONY: test
-test: $(TEST_BINARIES)
+test: check-source-helpers $(TEST_BINARIES)
 	@echo "Running tests..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
@@ -327,12 +416,36 @@ test: $(TEST_BINARIES)
 	done
 	@echo "All tests passed!"
 
+# `make tests` answered "Nothing to be done for 'tests'" and exited 0 for as
+# long as this Makefile has existed -- there is a tests/ directory, so make
+# found a target that was already up to date. A documented-looking command
+# that runs nothing and reports success is the trap worth closing, whichever
+# spelling somebody types.
+.PHONY: tests
+tests: test
+
 .PHONY: test-verbose
-test-verbose: $(TEST_BINARIES)
+test-verbose: check-source-helpers $(TEST_BINARIES)
 	@echo "Running tests (verbose)..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
 		G_TEST_VERBOSE=1 $$test || exit 1; \
+	done
+	@echo "All tests passed!"
+
+# Tests that need infrastructure this machine may not have -- currently a
+# live sshd for the container module's SSH tunnel. They are skipped by
+# `make test` and run only here, because the failure mode of the one that
+# used to run unconditionally was not a failure: an ssh at a host key
+# nobody has accepted opens an askpass dialog, waits for a person for
+# ever, and stops every test after it. A hang is worse than a failure --
+# it names nothing, and it looks exactly like a slow build.
+.PHONY: test-integration
+test-integration: check-source-helpers $(TEST_BINARIES)
+	@echo "Running tests (with integration)..."
+	@for test in $(TEST_BINARIES); do \
+		echo "Running $$test..."; \
+		POD_TEST_INTEGRATION=1 $$test || exit 1; \
 	done
 	@echo "All tests passed!"
 

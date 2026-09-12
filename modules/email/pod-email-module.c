@@ -355,11 +355,7 @@ pod_email_module_dispose(GObject *object)
 {
     PodEmailModule *self = POD_EMAIL_MODULE(object);
 
-    if (self->poll_timer_id > 0)
-    {
-        g_source_remove(self->poll_timer_id);
-        self->poll_timer_id = 0;
-    }
+    pod_source_clear(&self->poll_source);
 
     G_OBJECT_CLASS(pod_email_module_parent_class)->dispose(object);
 }
@@ -496,7 +492,7 @@ pod_email_module_init(PodEmailModule *self)
     self->imap_mailbox           = g_strdup("INBOX");
     self->imap_poll_interval_ms  = 30000;
     self->listening              = FALSE;
-    self->poll_timer_id          = 0;
+    self->poll_source          = NULL;
     self->last_uid               = 0;
 }
 
@@ -509,6 +505,13 @@ pod_email_module_new(void)
 }
 
 /* --- Module entry point --- */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

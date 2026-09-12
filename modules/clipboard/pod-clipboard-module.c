@@ -276,11 +276,7 @@ pod_clipboard_module_dispose(GObject *object)
         if (iface->stop != NULL)
             iface->stop(POD_EVENT_SOURCE(self));
     }
-    if (self->clear_timer != 0)
-    {
-        g_source_remove(self->clear_timer);
-        self->clear_timer = 0;
-    }
+    pod_source_clear(&self->clear_source);
 
     /* stop() already cancelled any in-flight read; drop the handle. */
     g_clear_object(&self->read_cancellable);
@@ -327,10 +323,17 @@ pod_clipboard_module_init(PodClipboardModule *self)
     self->monitoring    = FALSE;
     self->context       = NULL;
     self->poll_source   = NULL;
-    self->clear_timer   = 0;
+    self->clear_source  = NULL;
     self->have_state    = FALSE;
     self->last_text     = NULL;
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

@@ -18,10 +18,12 @@
 # Stage 1: Builder — compile podomation and all modules
 # ---------------------------------------------------------------------------
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora-minimal
-ARG BASE_IMAGE_VERSION=43
+ARG BASE_IMAGE_VERSION=44
 FROM ${BASE_IMAGE}:${BASE_IMAGE_VERSION} AS builder
 
-# Install build toolchain + dev libraries
+# Install build toolchain + dev libraries. libgudev-devel is required
+# because gudev-1.0 is in PKG_DEPS: a missing .pc empties every CFLAG.
+# libxml2-devel is required by bundled ai-glib (libxml-2.0).
 RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         gcc \
         make \
@@ -32,6 +34,8 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         json-glib-devel \
         libetpan-devel \
         libyaml-devel \
+        libgudev-devel \
+        libxml2-devel \
         sqlite-devel \
         libpq-devel \
         libssh2-devel \
@@ -54,7 +58,7 @@ RUN make -j"$(nproc)" all \
 # Stage 2: Runtime — minimal image with only what's needed to run
 # ---------------------------------------------------------------------------
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora-minimal
-ARG BASE_IMAGE_VERSION=43
+ARG BASE_IMAGE_VERSION=44
 FROM ${BASE_IMAGE}:${BASE_IMAGE_VERSION}
 
 LABEL org.opencontainers.image.title="podomation" \
@@ -70,12 +74,15 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         json-glib \
         libetpan \
         libyaml \
+        libgudev \
+        libxml2 \
         sqlite-libs \
         libpq \
         libssh2 \
         libdex \
         systemd-libs \
         libvirt-libs \
+        readline \
     && microdnf clean all
 
 # Copy built artifacts from builder

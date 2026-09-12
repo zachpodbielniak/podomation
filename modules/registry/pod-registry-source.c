@@ -171,9 +171,8 @@ pod_registry_module_start(PodEventSource *source, GMainContext *context, GError 
 	self->next_poll = 0;
 	g_hash_table_remove_all(self->tags);
 	self->monitoring = TRUE;
-	self->poll_source = g_timeout_source_new_seconds(self->poll_min * 60);
-	g_source_set_callback(self->poll_source, registry_poll_cb, self, NULL);
-	g_source_attach(self->poll_source, self->context);
+	self->poll_source = pod_timeout_source_attach_seconds(self->context,
+		self->poll_min * 60, registry_poll_cb, self);
 	pod_registry_query(self);
 	return TRUE;
 }
@@ -184,11 +183,7 @@ pod_registry_module_stop(PodEventSource *source)
 	PodRegistryModule *self = POD_REGISTRY_MODULE(source);
 	self->generation++;
 	self->monitoring = FALSE;
-	if (self->poll_source != NULL)
-	{
-		g_source_destroy(self->poll_source);
-		g_clear_pointer(&self->poll_source, g_source_unref);
-	}
+	pod_source_clear(&self->poll_source);
 	if (self->pending != NULL) g_cancellable_cancel(self->pending);
 	g_clear_object(&self->pending);
 	g_clear_pointer(&self->context, g_main_context_unref);

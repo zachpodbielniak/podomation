@@ -106,3 +106,7 @@ reader->on_output
 - [[file:ai_chat.org][ai_chat]] --- Stateful AI chat (source + handler)
 - [[file:ai_classify.org][ai_classify]] --- AI text classification handler
 - [[file:ai_vision.org][ai_vision]] --- AI image description/detection handler
+
+** OpenAI-compatible endpoints
+
+The provider argument also accepts =openai-compatible= (alias =http=). Set =OPENAI_COMPATIBLE_BASE_URL= to the server's API root, =OPENAI_COMPATIBLE_API_KEY= if required, and pass its model as the second constructor argument. All HTTP provider names and aliases are resolved by ai-glib; CLI providers are rejected by this handler. An empty key uses ai-glib's environment fallback. The existing Claude, OpenAI, Gemini, Grok, and Ollama providers remain supported.

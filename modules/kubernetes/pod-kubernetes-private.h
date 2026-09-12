@@ -28,7 +28,7 @@ struct _PodKubernetesModule
     SoupSession *session;
 
     /* Poll state */
-    guint        poll_timer_id;
+    GSource       *poll_source;
     gboolean     running;
 
     /* Resource version tracking for incremental event fetches */

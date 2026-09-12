@@ -5,7 +5,7 @@
 *Role:* Event Source
 *DSL name:* =cron=
 
-Fires =on_schedule= at times defined by a standard cron expression.
+Fires =on_schedule= at times defined by a standard five-field cron expression.
 
 --------------
 
@@ -14,23 +14,80 @@ Fires =on_schedule= at times defined by a standard cron expression.
 :CUSTOM_ID: declaration
 :END:
 #+begin_example
-scheduler = cron->new("*/5 * * * *");
+pod scheduler = cron->new("*/5 * * * *");
 #+end_example
 
-The constructor takes a single argument: the cron expression string.
+The constructor takes a single argument: the cron expression string. One pod per
+schedule --- each keeps its own.
 
-*Cron expression format:* =minute hour day_of_month month day_of_week=
+--------------
+
+** Cron expression syntax
+:PROPERTIES:
+:CUSTOM_ID: cron-expression-syntax
+:END:
+*Format:* =minute hour day_of_month month day_of_week=
+
+| Field          | Range | Notes                             |
+|----------------+-------+-----------------------------------|
+| =minute=       |  0-59 |                                   |
+| =hour=         |  0-23 |                                   |
+| =day_of_month= |  1-31 |                                   |
+| =month=        |  1-12 |                                   |
+| =day_of_week=  |   0-6 | Sunday is 0, and 7 is Sunday too  |
+
+Each field is one of:
+
+| Form      | Means                                        |
+|-----------+----------------------------------------------|
+| =*=       | every value                                  |
+| =5=       | one value                                    |
+| =1-5=     | a range, inclusive                           |
+| =22-2=    | a range that wraps round the end of the field |
+| =1,15,30= | a list of values or ranges                   |
+| =*/6=     | a step: every sixth value from the bottom    |
+| =1-5/2=   | a step within a range                        |
+| =5/15=    | a step from 5 to the top of the field        |
+
+A step on a wrapped range restarts at the bottom of the field rather than
+carrying its phase over the turn, so =23-4/2= is 23, 0, 2 and 4.
+
+Fields are separated by runs of whitespace, and an expression must have exactly
+five of them.
 
 #+begin_example
 # Every 5 minutes
 */5 * * * *
 
+# Every 6 hours: 00:00, 06:00, 12:00, 18:00
+0 */6 * * *
+
 # Every day at midnight
 0 0 * * *
 
-# Weekdays at 9 AM
+# Weekdays at 09:00
 0 9 * * 1-5
+
+# The 1st and the 15th, at 03:30
+30 3 1,15 * *
 #+end_example
+
+*** The two day fields are an OR
+:PROPERTIES:
+:CUSTOM_ID: the-two-day-fields-are-an-or
+:END:
+When *both* =day_of_month= and =day_of_week= are restricted, a day matches if it
+satisfies *either* --- this is cron's oldest oddity, and every other cron does
+the same. So =0 0 13 * 5= is the thirteenth *and* every Friday, not Friday the
+thirteenth. With either field at =*=, the other one decides.
+
+*** A field it cannot read is refused
+:PROPERTIES:
+:CUSTOM_ID: a-field-it-cannot-read-is-refused
+:END:
+Anything outside the vocabulary above is refused by name --- =the hour field
+"25" is not a number between 0 and 23= --- and the pod does not start. It is
+never read as a zero and never silently dropped.
 
 --------------
 
@@ -47,6 +104,7 @@ Fires each time the cron expression matches the current time.
 *Event data:* =a{sv}= (empty --- no payload)
 
 #+begin_example
+pod scheduler = cron->new("*/5 * * * *");
 scheduler->on_schedule => print->string_line("tick");
 #+end_example
 
@@ -56,7 +114,19 @@ scheduler->on_schedule => print->string_line("tick");
 :PROPERTIES:
 :CUSTOM_ID: configuration
 :END:
-No global config fields. The schedule is set entirely via the constructor argument.
+No global config fields. The schedule is set entirely via the constructor
+argument.
+
+--------------
+
+** Notes
+:PROPERTIES:
+:CUSTOM_ID: notes
+:END:
+- Fires at most once per matched minute.
+- The clock is checked every second, so there is up to 1s of jitter.
+- Times are local time, so a schedule crosses a DST boundary the way the system
+  clock does.
 
 --------------
 
@@ -66,6 +136,11 @@ No global config fields. The schedule is set entirely via the constructor argume
 :END:
 #+begin_example
 # Run a health check every minute
-checker = cron->new("* * * * *");
+pod checker = cron->new("* * * * *");
 checker->on_schedule => network->http_get("http://localhost:8080/health");
+
+# Generate a report at the top of every hour and log how it went
+pod hourly = cron->new("0 * * * *");
+res report := hourly->on_schedule => process->execute_and_capture("/usr/local/bin/gen-report.sh");
+hourly->on_schedule => log->write_info("hourly report exit={report->exit_code}");
 #+end_example

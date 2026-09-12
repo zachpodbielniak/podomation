@@ -144,6 +144,10 @@ pod_mqueue_module_get_help(PodModule *module)
         "NOTES\n"
         "  - Uses POSIX message queues (mq_open, mq_send, mq_receive).\n"
         "  - Queue names are prefixed: {queue_prefix}_{topic}\n"
+        "  - mq_open() needs a name with one leading slash, no other\n"
+        "    slashes and at most 255 characters. The module builds one:\n"
+        "    the slash is added if the prefix has none, any other slash\n"
+        "    becomes '_', and the name is truncated to fit.\n"
         "  - Queues are created automatically when create_on_subscribe is true.\n"
         "  - Message size is limited by max_msg_size.\n"
         "  - Constructor arg overrides queue_prefix:\n"
@@ -253,6 +257,13 @@ pod_mqueue_module_init(PodMqueueModule *self)
 }
 
 /* --- Module entry point --- */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

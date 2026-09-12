@@ -153,7 +153,10 @@ pod_registry_module_create_instance(PodModule *self, const gchar *constructor_na
 	for (i = 0; i < args->len; i++)
 	{
 		if (g_ptr_array_index(args, i) == NULL) return NULL;
-		values[i] = g_ptr_array_index(args, i);
+		/* Keyword constructors pad omitted optional positions with empty
+		 * strings. Preserve defaults for those positions. */
+		if (i < 2 || ((const gchar *)g_ptr_array_index(args, i))[0] != '\0')
+			values[i] = g_ptr_array_index(args, i);
 	}
 	if (!g_ascii_string_to_unsigned(values[3], 10, 1, G_MAXUINT / 60, &poll, NULL)) return NULL;
 	instance = g_object_new(POD_TYPE_REGISTRY_MODULE,
@@ -271,6 +274,13 @@ pod_registry_module_init(PodRegistryModule *self)
 	/* GObject initializes scalar runtime state; construct properties own strings. */
 	self->tags = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

@@ -183,8 +183,6 @@ pod_udev_module_start(PodEventSource  *source,
     PodUdevModule *self = POD_UDEV_MODULE(source);
     int fd;
 
-    (void)context;
-
     if (self->running)
         return TRUE;
 
@@ -248,10 +246,19 @@ pod_udev_module_start(PodEventSource  *source,
     g_io_channel_set_encoding(self->channel, NULL, NULL);
     g_io_channel_set_buffered(self->channel, FALSE);
 
-    self->watch_id = g_io_add_watch(self->channel,
-                                     G_IO_IN,
-                                     pod_udev_module_io_cb,
-                                     self);
+    /*
+     * The context start() was handed, and the GSource rather than its
+     * id. g_io_add_watch() attaches to the *global default* context
+     * however the thread-default is set, so under an embedded engine the
+     * udev netlink socket went on a loop nobody runs: no device event
+     * ever arrived, behind a module that reported itself as running. The
+     * paired g_source_remove() searched that same default context, so
+     * stop() could not have cancelled the watch either.
+     */
+    self->watch_source = pod_io_watch_source_attach(context, self->channel,
+                                                    G_IO_IN,
+                                                    pod_udev_module_io_cb,
+                                                    self);
 
     self->running = TRUE;
     return TRUE;
@@ -265,11 +272,7 @@ pod_udev_module_stop(PodEventSource *source)
     if (!self->running)
         return;
 
-    if (self->watch_id != 0)
-    {
-        g_source_remove(self->watch_id);
-        self->watch_id = 0;
-    }
+    pod_source_clear(&self->watch_source);
 
     if (self->channel != NULL)
     {

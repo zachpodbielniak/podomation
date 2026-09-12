@@ -13,6 +13,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * Include the module sources directly so the test compiles as a single
@@ -20,6 +21,8 @@
  * Order matters: source and handler first (they reference private.h
  * types), then module (which defines the GObject).
  */
+#include "pod-test-context.h"
+
 #include "../modules/vm_virtmanager/pod-vm-virtmanager-source.c"
 #include "../modules/vm_virtmanager/pod-vm-virtmanager-handler.c"
 #include "../modules/vm_virtmanager/pod-vm-virtmanager-module.c"
@@ -1451,8 +1454,446 @@ test_event_fields_common_prefix(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* 64. The help is the handler table, not a second copy of it          */
+/*                                                                     */
+/* `help-module vm_virtmanager` announced "HANDLERS - 22 VM management */
+/* operations" over a hand-written list of 24, while the module has    */
+/* 25 -- and `undefine`, the one that lets a caller clean up a domain  */
+/* it defined, was in neither the count nor the list. Somebody looking */
+/* for it read the help and concluded the module could not do it.      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_the_help_lists_every_handler(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *const     *handlers;
+    const gchar            *help;
+    guint                   i;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    help = pod_module_get_help(POD_MODULE(m));
+    handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
+
+    for (i = 0; handlers[i] != NULL; i++)
+    {
+        gchar *needle = g_strdup_printf("\n  %s ", handlers[i]);
+
+        if (strstr(help, needle) == NULL)
+            g_error("the help does not list the '%s' handler", handlers[i]);
+
+        g_free(needle);
+    }
+
+    g_object_unref(m);
+}
+
+/*
+ * The number in the heading is the number of entries under it. It was
+ * three short, which is the whole reason the count is now rendered
+ * rather than typed.
+ */
+static void
+test_the_help_counts_what_it_lists(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *const     *handlers;
+    const gchar            *help;
+    const gchar            *heading;
+    guint                   declared = 0;
+    guint                   n = 0;
+    gchar                  *expected;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    help = pod_module_get_help(POD_MODULE(m));
+    handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
+
+    while (handlers[n] != NULL)
+        n++;
+
+    heading = strstr(help, "HANDLERS - ");
+    g_assert_nonnull(heading);
+
+    declared = (guint)g_ascii_strtoull(heading + strlen("HANDLERS - "),
+                                       NULL, 10);
+    g_assert_cmpuint(declared, ==, n);
+
+    /* And it is spelled the way the section header always was. */
+    expected = g_strdup_printf("HANDLERS - %u VM management operations", n);
+    g_assert_nonnull(strstr(help, expected));
+    g_free(expected);
+
+    g_object_unref(m);
+}
+
+static void
+test_the_help_names_undefine(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar            *help;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    help = pod_module_get_help(POD_MODULE(m));
+
+    g_assert_nonnull(strstr(help, "\n  undefine "));
+
+    g_object_unref(m);
+}
+
+/*
+ * attach_filesystem, detach_filesystem and undefine all build a
+ * success/error result and all three reported no return fields at all,
+ * so the LSP and the help had nothing to say about what they give back.
+ */
+static void
+test_every_handler_states_its_returns(void)
+{
+    PodVmVirtmanagerModule *m;
+    const gchar *const     *handlers;
+    guint                   i;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    handlers = pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m));
+
+    for (i = 0; handlers[i] != NULL; i++)
+    {
+        const PodHandlerReturnInfo *returns;
+        guint                       n = 0;
+
+        returns = pod_event_handler_get_handler_return_fields(
+            POD_EVENT_HANDLER(m), handlers[i], &n);
+
+        if (returns == NULL || n == 0)
+            g_error("the '%s' handler declares no return fields",
+                    handlers[i]);
+    }
+
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* 65. The EXAMPLES block is DSL, so it is parsed rather than read     */
+/*                                                                     */
+/* What was there before used `[guard]` brackets the parser has never  */
+/* had, declared pods from `cron_event` and `timer_event` -- neither   */
+/* of which is a module -- bound on_tick on the cron one, and passed   */
+/* kwargs as positional "key: value" strings. Somebody copying it got  */
+/* a syntax error at best and a binding that never fires at worst.     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The event each source module used below emits, checked against
+ * `podomation help-module <name>`.
+ */
+static const struct
+{
+    const gchar *module;
+    const gchar *event;
+} example_source_events[] = {
+    { "cron",  "on_schedule" },
+    { "timer", "on_tick" }
+};
+
+static void
+test_the_examples_parse_and_bind_events_that_exist(void)
+{
+    PodVmVirtmanagerModule *m;
+    PodDslParser           *parser;
+    PodDslProgram          *program;
+    GError                 *error = NULL;
+    GHashTable             *pod_modules;
+    const gchar            *help;
+    const gchar            *start;
+    const gchar            *end;
+    gchar                  *examples;
+    guint                   i;
+
+    m = pod_vm_virtmanager_module_new("qemu:///system");
+    help = pod_module_get_help(POD_MODULE(m));
+
+    start = strstr(help, "EXAMPLES\n");
+    g_assert_nonnull(start);
+    start += strlen("EXAMPLES\n");
+    end = strstr(start, "\nNOTES\n");
+    g_assert_nonnull(end);
+    examples = g_strndup(start, (gsize)(end - start));
+
+    parser = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, examples, &error);
+
+    if (program == NULL)
+        g_error("the EXAMPLES block does not parse: %s",
+                error != NULL ? error->message : "(no message)");
+
+    pod_modules = g_hash_table_new(g_str_hash, g_str_equal);
+
+    for (i = 0; i < program->pod_decls->len; i++)
+    {
+        PodDslPodDecl *decl = g_ptr_array_index(program->pod_decls, i);
+
+        g_hash_table_insert(pod_modules, decl->pod_name, decl->module_name);
+    }
+
+    for (i = 0; i < program->bindings->len; i++)
+    {
+        PodDslBinding *binding = g_ptr_array_index(program->bindings, i);
+        const gchar   *mod;
+        guint          k;
+
+        mod = g_hash_table_lookup(pod_modules, binding->pod_name);
+        g_assert_nonnull(mod);
+
+        /* A pod of our own may only be bound to an event we emit. */
+        if (g_strcmp0(mod, "vm_virtmanager") == 0 &&
+            !g_strv_contains(
+                pod_event_source_get_supported_events(POD_EVENT_SOURCE(m)),
+                binding->event_name))
+            g_error("the EXAMPLES block binds '%s', which this module does "
+                    "not emit", binding->event_name);
+
+        /* And an action it names has to be one we have. */
+        if (g_strcmp0(binding->module_name, "vm_virtmanager") == 0 &&
+            !g_strv_contains(
+                pod_event_handler_get_supported_handlers(POD_EVENT_HANDLER(m)),
+                binding->handler_name))
+            g_error("the EXAMPLES block calls vm_virtmanager->%s(), which is "
+                    "not a handler this module has", binding->handler_name);
+
+        for (k = 0; k < G_N_ELEMENTS(example_source_events); k++)
+        {
+            if (g_strcmp0(mod, example_source_events[k].module) != 0)
+                continue;
+
+            if (g_strcmp0(binding->event_name,
+                          example_source_events[k].event) != 0)
+                g_error("the EXAMPLES block binds '%s' on a %s pod; %s emits "
+                        "'%s' and nothing else, so that binding would never "
+                        "fire", binding->event_name, mod, mod,
+                        example_source_events[k].event);
+        }
+    }
+
+    g_hash_table_unref(pod_modules);
+    pod_dsl_program_free(program);
+    g_object_unref(parser);
+    g_free(examples);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* Both marshallings reach the accessor                                */
+/*                                                                     */
+/* The DSL sends a positional tuple for both call forms; a C caller     */
+/* sends an a{sv}. This module read only the a{sv}, so a DSL binding    */
+/* was refused for a domain that had been supplied.                     */
+/*                                                                     */
+/* The accessors are the subject rather than handle_event(), because    */
+/* every handler here needs a libvirt connection and `make test` runs   */
+/* without one.                                                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_vm_accessor_reads_both_shapes(void)
+{
+    PodVmVirtmanagerModule *m;
+    GVariant               *tuple;
+    GVariant               *dict;
+    GVariantBuilder         b;
+
+    m = g_object_new(POD_TYPE_VM_VIRTMANAGER_MODULE, NULL);
+
+    tuple = g_variant_ref_sink(g_variant_new("(s)", "builder-vm"));
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "domain",
+                          g_variant_new_string("builder-vm"));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    g_assert_cmpstr(get_string_param(m, "start", tuple, "domain"),
+                    ==, "builder-vm");
+    g_assert_cmpstr(get_string_param(m, "start", dict, "domain"),
+                    ==, "builder-vm");
+
+    g_variant_unref(tuple);
+    g_variant_unref(dict);
+    g_object_unref(m);
+}
+
+/*
+ * create_snapshot declares domain, name, description and a boolean.
+ * From the DSL the boolean is the string "true", and an omitted one is
+ * "" -- which must leave the default alone rather than reading FALSE.
+ */
+static void
+test_vm_bool_accessor_reads_both_shapes(void)
+{
+    PodVmVirtmanagerModule *m;
+    GVariant               *tuple;
+    GVariant               *dict;
+    GVariantBuilder         b;
+
+    m = g_object_new(POD_TYPE_VM_VIRTMANAGER_MODULE, NULL);
+
+    tuple = g_variant_ref_sink(
+        g_variant_new("(ssss)", "builder-vm", "snap1", "", "true"));
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "domain",
+                          g_variant_new_string("builder-vm"));
+    g_variant_builder_add(&b, "{sv}", "name",
+                          g_variant_new_string("snap1"));
+    g_variant_builder_add(&b, "{sv}", "include_memory",
+                          g_variant_new_boolean(TRUE));
+    dict = g_variant_ref_sink(g_variant_builder_end(&b));
+
+    g_assert_true(get_bool_param(m, "create_snapshot", tuple,
+                                 "include_memory", FALSE));
+    g_assert_true(get_bool_param(m, "create_snapshot", dict,
+                                 "include_memory", FALSE));
+
+    /* The padding must not read as "no description". */
+    g_assert_null(get_string_param(m, "create_snapshot", tuple,
+                                   "description"));
+
+    g_variant_unref(tuple);
+    g_variant_unref(dict);
+    g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* libvirt's event-loop shims land on the context start() was handed   */
+/*                                                                     */
+/* virEventRegisterImpl() takes raw function pointers, so the shims    */
+/* have no self to read a context from and used g_io_add_watch(),      */
+/* g_timeout_add() and g_idle_add() -- all three of which attach to    */
+/* the *global default* context however the thread-default is set.     */
+/* Under an embedded engine that is a loop nobody runs, so libvirt's   */
+/* socket was never polled and its timers never fired: not a degraded  */
+/* event stream but no event stream at all, behind a connection that   */
+/* reports itself as open. The context is a static now, pinned by      */
+/* ensure_event_loop_registered().                                     */
+/*                                                                     */
+/* The deferred free is the third one and the most delicate: libvirt   */
+/* calls virEventRemoveHandleFunc while holding the lock the "ff"      */
+/* callback needs, so it must run later, from the event loop. This     */
+/* asserts it still runs later -- and now on the right loop. On the    */
+/* global default it ran never, which leaks a virNetSocket per closed  */
+/* connection.                                                         */
+/*                                                                     */
+/* No libvirt daemon is involved: virEventRegisterImpl() only stores   */
+/* function pointers, and the shims are called here directly.          */
+/* ------------------------------------------------------------------ */
+
+static guint vm_ctx_test_timer_fired;
+static guint vm_ctx_test_free_ran;
+
+static void
+vm_ctx_test_timeout_cb(int timer, void *opaque)
+{
+    (void)timer;
+    (void)opaque;
+
+    vm_ctx_test_timer_fired++;
+}
+
+static void
+vm_ctx_test_free_cb(void *opaque)
+{
+    (void)opaque;
+
+    vm_ctx_test_free_ran++;
+}
+
+static void
+test_vm_event_loop_shims_honour_their_context(void)
+{
+    GMainContext    *context;
+    GMainContext    *saved_context;
+    gboolean         saved_registered;
+    VirtGlibTimeout *t;
+    VirtGlibHandle  *h;
+    GSource         *held;
+    gint             timer_id;
+    gint             watch_id;
+    gint             pipe_fds[2];
+
+    vm_ctx_test_timer_fired = 0;
+    vm_ctx_test_free_ran    = 0;
+
+    /*
+     * virEventRegisterImpl() is process-global and cannot be taken back,
+     * so the statics are saved and put back rather than left pointing at
+     * a context this test is about to free.
+     */
+    saved_context    = event_loop_context;
+    saved_registered = event_loop_registered;
+    event_loop_context    = NULL;
+    event_loop_registered = FALSE;
+
+    context = g_main_context_new();
+    ensure_event_loop_registered(context);
+    g_assert_true(event_loop_context == context);
+
+    /* --- the timeout shim --- */
+
+    timer_id = glib_add_timeout(3600000, vm_ctx_test_timeout_cb,
+                                NULL, vm_ctx_test_free_cb);
+    t = g_hash_table_lookup(timeout_table, GINT_TO_POINTER(timer_id));
+    g_assert_nonnull(t);
+    pod_test_assert_source_on(t->source, context);
+
+    /* update_timeout re-attaches, and must not fall back to the default */
+    glib_update_timeout(timer_id, 3600000);
+    t = g_hash_table_lookup(timeout_table, GINT_TO_POINTER(timer_id));
+    g_assert_nonnull(t);
+    pod_test_assert_source_on(t->source, context);
+
+    /* --- the fd-watch shim --- */
+
+    g_assert_cmpint(pipe(pipe_fds), ==, 0);
+    watch_id = glib_add_handle(pipe_fds[0], VIR_EVENT_HANDLE_READABLE,
+                               NULL, NULL, NULL);
+    h = g_hash_table_lookup(handle_table, GINT_TO_POINTER(watch_id));
+    g_assert_nonnull(h);
+    pod_test_assert_source_on(h->source, context);
+
+    glib_update_handle(watch_id, VIR_EVENT_HANDLE_WRITABLE);
+    h = g_hash_table_lookup(handle_table, GINT_TO_POINTER(watch_id));
+    g_assert_nonnull(h);
+    pod_test_assert_source_on(h->source, context);
+
+    g_assert_cmpint(glib_remove_handle(watch_id), ==, 0);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+
+    /* --- removal really destroys, and defers the free to this context --- */
+
+    held = g_source_ref(t->source);
+    g_assert_cmpint(glib_remove_timeout(timer_id), ==, 0);
+    pod_test_assert_source_destroyed(held);
+    g_source_unref(held);
+
+    /* Deferred, not inline: that is the deadlock this shape exists for. */
+    g_assert_cmpuint(vm_ctx_test_free_ran, ==, 0);
+
+    pod_test_drain(g_main_context_default(), 20);
+    g_assert_cmpuint(vm_ctx_test_free_ran, ==, 0);
+
+    pod_test_drain(context, 20);
+    g_assert_cmpuint(vm_ctx_test_free_ran, ==, 1);
+
+    /* Nothing fired: the timers were an hour out and never on this loop. */
+    g_assert_cmpuint(vm_ctx_test_timer_fired, ==, 0);
+
+    g_main_context_unref(context);
+
+    event_loop_context    = saved_context;
+    event_loop_registered = saved_registered;
+}
 
 int
 main(int   argc,
@@ -1602,6 +2043,22 @@ main(int   argc,
     g_test_add_func("/vm_virtmanager/lifecycle/dispose-finalize",
                     test_lifecycle_dispose_finalize);
 
+    /* The help is built from the handler table, not written beside it */
+    g_test_add_func("/vm_virtmanager/help/lists-every-handler",
+                    test_the_help_lists_every_handler);
+    g_test_add_func("/vm_virtmanager/help/counts-what-it-lists",
+                    test_the_help_counts_what_it_lists);
+    g_test_add_func("/vm_virtmanager/help/names-undefine",
+                    test_the_help_names_undefine);
+    g_test_add_func("/vm_virtmanager/help/every-handler-states-its-returns",
+                    test_every_handler_states_its_returns);
+    g_test_add_func("/vm_virtmanager/params/accessor-reads-both-shapes",
+                    test_vm_accessor_reads_both_shapes);
+    g_test_add_func("/vm_virtmanager/params/bool-accessor-reads-both-shapes",
+                    test_vm_bool_accessor_reads_both_shapes);
+    g_test_add_func("/vm_virtmanager/help/examples-parse-and-bind-real-events",
+                    test_the_examples_parse_and_bind_events_that_exist);
+
     /* Cross-cutting */
     g_test_add_func("/vm_virtmanager/handler/single-domain-handlers",
                     test_handler_params_single_domain_handlers);
@@ -1609,6 +2066,10 @@ main(int   argc,
                     test_handler_return_success_error_pattern);
     g_test_add_func("/vm_virtmanager/source/event-fields-common-prefix",
                     test_event_fields_common_prefix);
+
+    /* The libvirt event-loop shims go on the engine's context */
+    g_test_add_func("/vm_virtmanager/source/event-loop-shims-honour-context",
+                    test_vm_event_loop_shims_honour_their_context);
 
     return g_test_run();
 }

@@ -29,7 +29,16 @@ struct _PodMastodonModule
     SoupMessage  *stream_msg;
     GInputStream *stream;
     gboolean      listening;
-    guint         reconnect_timer;
+
+    /*
+     * The context start() was handed, kept because the reconnect is
+     * scheduled from an SSE stream callback that is given no context of
+     * its own. Not owned: the engine outlives its modules, and reffing
+     * it here would keep the application's context alive past the loop
+     * that runs it.
+     */
+    GMainContext *context;
+    GSource      *reconnect_source;
 
     /* SSE parsing state */
     GString *sse_buffer;

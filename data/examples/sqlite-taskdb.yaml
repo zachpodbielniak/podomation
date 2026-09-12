@@ -25,10 +25,10 @@ pods: |
 
   # Initialize schema on first run (execute_script is idempotent with IF NOT EXISTS)
   pod boot = engine->new();
-  boot->on_start => db->execute_script("CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT DEFAULT 'pending', created_at TEXT DEFAULT (datetime('now'))); CREATE TABLE IF NOT EXISTS task_log (id INTEGER PRIMARY KEY, task_id INTEGER, action TEXT, ts TEXT DEFAULT (datetime('now')), FOREIGN KEY (task_id) REFERENCES tasks(id));");
+  boot->on_startup => db->execute_script("CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT DEFAULT 'pending', created_at TEXT DEFAULT (datetime('now'))); CREATE TABLE IF NOT EXISTS task_log (id INTEGER PRIMARY KEY, task_id INTEGER, action TEXT, ts TEXT DEFAULT (datetime('now')), FOREIGN KEY (task_id) REFERENCES tasks(id));");
 
   # Subscribe to change notifications on the tasks table
-  boot->on_start => db->subscribe("tasks");
+  boot->on_startup => db->subscribe("tasks");
 
   # Log every change to the tasks table
   db->on_change => log->write_info("tasks table: {operation} on row {rowid}");
@@ -55,8 +55,8 @@ pods: |
   backup_job->on_schedule => log->write_info("nightly backup complete");
 
   # Check WAL mode is active on startup
-  res wal := boot->on_start => db->pragma("journal_mode");
-  boot->on_start => log->write_info("journal_mode: {wal->value}");
+  res wal := boot->on_startup => db->pragma("journal_mode");
+  boot->on_startup => log->write_info("journal_mode: {wal->value}");
 
 modules:
   db_sqlite:

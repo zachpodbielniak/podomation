@@ -23,10 +23,12 @@ and =process= modules already do.
 :PROPERTIES:
 :CUSTOM_ID: declaration
 :END:
-None.  =distrobox= is handler-only and is called directly:
+None.  =distrobox= is handler-only, so it is never the left-hand side of
+a binding --- some other pod's event is:
 
 #+begin_example
-some_pod->on_event => distrobox->exec("builder", "make -C /src");
+pod every_hour = cron->new("0 * * * *");
+every_hour->on_schedule => distrobox->exec("builder", "make -C /src");
 #+end_example
 
 --------------
@@ -75,9 +77,11 @@ remembered as an entry in =flags=.  Anything that does not specifically
 need the operator's home should be given one of its own:
 
 #+begin_example
-distrobox->create("builder",
-                  "registry.fedoraproject.org/fedora-toolbox:latest",
-                  "/var/lib/podomation/boxes/builder");
+pod boot = engine->new();
+boot->on_startup =>
+    distrobox->create("builder",
+                      "registry.fedoraproject.org/fedora-toolbox:latest",
+                      "/var/lib/podomation/boxes/builder");
 #+end_example
 
 cloud-init-style first-boot semantics do not apply here: a box's home is
@@ -149,6 +153,11 @@ boot->on_tick where have->exists == "false" =>
 
 # Build in it every night, and say what happened.
 pod nightly = cron->new("0 3 * * *");
-res built := nightly->on_tick => distrobox->exec("builder", "cd /src && make");
-nightly->on_tick => log->write_info("build exit {built->exit_code}: {built->stdout}");
+res built := nightly->on_schedule => distrobox->exec("builder", "cd /src && make");
+nightly->on_schedule => log->write_info("build exit {built->exit_code}: {built->stdout}");
 #+end_example
+
+=cron= emits =on_schedule=, not =on_tick= --- that is =timer='s event.
+Neither ~validate~ nor ~simulate~ checks an event name against the module
+that is meant to emit it, so a binding to the wrong one loads, appears in
+the topology, and never fires.

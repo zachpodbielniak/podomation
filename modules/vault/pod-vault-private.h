@@ -26,7 +26,7 @@ struct _PodVaultModule
     guint        lease_watch_interval_s;
 
     SoupSession *session;
-    guint        watch_timer_id;
+    GSource       *watch_source;
     gboolean     running;
     gint64       token_expiry_unix;     /* 0 = unknown / no expiry */
 };

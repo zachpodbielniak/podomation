@@ -26,7 +26,20 @@ struct _PodNtfyModule
     SoupSession *session;
     GHashTable  *subscriptions;  /* topic (gchar*) -> GCancellable* (active stream) */
     gboolean     listening;
-    guint        reconnect_timer;
+
+    /*
+     * There is no reconnect timer, and there never was one. Nothing in
+     * this module ever attached one: the field that used to be here was
+     * removed twice -- from stop() and from dispose() -- against a value
+     * that could only ever be 0, which is two g_source_remove() calls
+     * describing a feature that does not exist.
+     *
+     * auto_reconnect and reconnect_interval_s above are accepted from
+     * the config, documented in get_help(), stored on the instance and
+     * read by nobody. A dropped ntfy stream is not re-subscribed. That
+     * gap is recorded rather than papered over, because deleting the
+     * dead removals is what makes it visible.
+     */
 };
 
 /* Interface inits */

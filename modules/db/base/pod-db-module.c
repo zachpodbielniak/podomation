@@ -10,6 +10,8 @@
 #include "pod-db-module.h"
 #include "pod-enums.h"
 
+#include "core/pod-params.h"
+
 /**
  * SECTION:pod-db-module
  * @title: PodDbModule
@@ -160,8 +162,7 @@ pod_db_module_handler_handle_event(PodEventHandler  *handler,
         if (klass->db_query == NULL)
             goto unsupported;
 
-        if (params != NULL)
-            g_variant_lookup(params, "sql", "&s", &sql);
+        sql = pod_params_lookup_string(handler, event_name, params, "sql");
 
         if (sql == NULL)
         {
@@ -208,8 +209,7 @@ pod_db_module_handler_handle_event(PodEventHandler  *handler,
         if (klass->db_execute == NULL)
             goto unsupported;
 
-        if (params != NULL)
-            g_variant_lookup(params, "sql", "&s", &sql);
+        sql = pod_params_lookup_string(handler, event_name, params, "sql");
 
         if (sql == NULL)
         {
@@ -250,8 +250,7 @@ pod_db_module_handler_handle_event(PodEventHandler  *handler,
         if (klass->db_execute == NULL)
             goto unsupported;
 
-        if (params != NULL)
-            g_variant_lookup(params, "sql", "&s", &sql);
+        sql = pod_params_lookup_string(handler, event_name, params, "sql");
 
         if (sql == NULL)
         {
@@ -378,8 +377,8 @@ pod_db_module_handler_handle_event(PodEventHandler  *handler,
         if (klass->db_subscribe == NULL)
             goto unsupported;
 
-        if (params != NULL)
-            g_variant_lookup(params, "channel", "&s", &channel);
+        channel = pod_params_lookup_string(handler, event_name, params,
+                                           "channel");
 
         if (channel == NULL)
         {
@@ -413,8 +412,8 @@ pod_db_module_handler_handle_event(PodEventHandler  *handler,
         if (klass->db_unsubscribe == NULL)
             goto unsupported;
 
-        if (params != NULL)
-            g_variant_lookup(params, "channel", "&s", &channel);
+        channel = pod_params_lookup_string(handler, event_name, params,
+                                           "channel");
 
         if (channel == NULL)
         {

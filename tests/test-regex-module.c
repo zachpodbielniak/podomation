@@ -231,6 +231,115 @@ test_match_basic(void)
 	g_object_unref(m);
 }
 
+/*
+ * An event whose only string sits under "value" still matches.
+ *
+ * find_string_in_data() looks for "body", then "message", then "value",
+ * then the first string in the mapping, and only "body" had a test.
+ * make_value_event_data() was written for this in the commit that added
+ * the feature; the test was never written with it, which is why it sat
+ * unused and warned.
+ *
+ * This pins the behaviour, not the rung: with one string in the mapping
+ * the "value" lookup and the first-string fallback cannot be told apart,
+ * and removing the lookup leaves this test passing -- measured, not
+ * assumed.  The test below distinguishes them.
+ */
+static void
+test_match_finds_the_value_key(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	/* No "body" and no "message", so only the "value" rung can answer. */
+	event_data = make_value_event_data("order 17 shipped");
+	params = g_variant_new("(s)", "[0-9]+");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = FALSE;
+		GVariant *match_val;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_true(matched);
+
+		match_val = g_variant_lookup_value(result, "match",
+		                                   G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(match_val);
+		g_assert_cmpstr(g_variant_get_string(match_val, NULL), ==, "17");
+		g_variant_unref(match_val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
+/*
+ * "value" is preferred over an earlier key, which is what separates the
+ * rung from the fallback beneath it.
+ *
+ * The decoy is inserted first and holds no digits, so a build that had
+ * lost the "value" lookup would take the first string in the mapping,
+ * find nothing to match, and fail here.  Verified by deleting that
+ * lookup and watching this test -- and only this one -- fail.
+ */
+static void
+test_match_prefers_value_over_the_first_string(void)
+{
+	GObject *m;
+	PodEventHandler *handler;
+	GVariantBuilder builder;
+	GVariant *event_data;
+	GVariant *params;
+	GVariant *result = NULL;
+	gboolean ret;
+
+	m = g_object_new(POD_TYPE_REGEX_MODULE, NULL);
+	handler = POD_EVENT_HANDLER(m);
+
+	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&builder, "{sv}", "aaa_decoy",
+	                      g_variant_new_string("no digits here"));
+	g_variant_builder_add(&builder, "{sv}", "value",
+	                      g_variant_new_string("order 17 shipped"));
+	event_data = g_variant_builder_end(&builder);
+
+	params = g_variant_new("(s)", "[0-9]+");
+
+	ret = pod_event_handler_handle_event(handler, "match",
+	                                     event_data, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+
+	{
+		gboolean matched = FALSE;
+		GVariant *match_val;
+
+		g_variant_lookup(result, "matched", "b", &matched);
+		g_assert_true(matched);
+
+		match_val = g_variant_lookup_value(result, "match",
+		                                   G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(match_val);
+		g_assert_cmpstr(g_variant_get_string(match_val, NULL), ==, "17");
+		g_variant_unref(match_val);
+	}
+
+	g_variant_unref(result);
+	g_object_unref(m);
+}
+
 static void
 test_match_no_match(void)
 {
@@ -1311,6 +1420,10 @@ main(int   argc,
 	/* match() handler */
 	g_test_add_func("/regex-module/match/basic",
 	                test_match_basic);
+	g_test_add_func("/regex-module/match/finds-the-value-key",
+	                test_match_finds_the_value_key);
+	g_test_add_func("/regex-module/match/prefers-value-over-first-string",
+	                test_match_prefers_value_over_the_first_string);
 	g_test_add_func("/regex-module/match/no-match",
 	                test_match_no_match);
 	g_test_add_func("/regex-module/match/invalid-regex",

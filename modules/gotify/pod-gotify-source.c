@@ -39,7 +39,14 @@ gotify_reconnect_timer_cb(gpointer user_data)
 {
     PodGotifyModule *self = POD_GOTIFY_MODULE(user_data);
 
-    self->reconnect_timer = 0;
+    /*
+     * The one-shot destroys itself by returning G_SOURCE_REMOVE; this
+     * only drops the reference pod_timeout_source_attach_seconds() left
+     * us, and it is what lets schedule_reconnect() below see that no
+     * reconnect is pending. Safe from inside the source's own callback
+     * -- the context holds its own reference for the dispatch.
+     */
+    pod_source_clear(&self->reconnect_source);
     gotify_connect(self);
     return G_SOURCE_REMOVE;
 }
@@ -50,11 +57,27 @@ schedule_reconnect(PodGotifyModule *self)
     if (!self->auto_reconnect || !self->listening)
         return;
 
-    if (self->reconnect_timer > 0)
+    if (self->reconnect_source != NULL)
         return;
 
     g_message("gotify: reconnecting in %us...", self->reconnect_interval_s);
-    self->reconnect_timer = g_timeout_add_seconds(
+
+    /*
+     * The context start() stored, not the global default one
+     * g_timeout_add_seconds() would have picked.
+     *
+     * This is reached from on_ws_closed()/on_ws_error(), which are
+     * handed no context, so there is nothing here to read but a stored
+     * field. Under an embedded engine -- where start() is given the
+     * context the application pushed -- the reconnect timer went onto a
+     * loop nobody runs, so a Gotify connection that dropped was never
+     * re-established and no message said so: the module still reported
+     * itself as listening. The paired g_source_remove() searched that
+     * same default context, so stop() could not have cancelled it
+     * either.
+     */
+    self->reconnect_source = pod_timeout_source_attach_seconds(
+        self->context,
         self->reconnect_interval_s,
         gotify_reconnect_timer_cb,
         self);
@@ -423,12 +446,12 @@ pod_gotify_module_start(PodEventSource  *source,
 {
     PodGotifyModule *self = POD_GOTIFY_MODULE(source);
 
-    (void)context;
     (void)error;
 
     if (self->listening)
         return TRUE;
 
+    self->context   = context;
     self->listening = TRUE;
 
     if (self->client_token == NULL || self->client_token[0] == '\0')
@@ -449,11 +472,7 @@ pod_gotify_module_stop(PodEventSource *source)
 
     self->listening = FALSE;
 
-    if (self->reconnect_timer > 0)
-    {
-        g_source_remove(self->reconnect_timer);
-        self->reconnect_timer = 0;
-    }
+    pod_source_clear(&self->reconnect_source);
 
     if (self->ws != NULL)
     {

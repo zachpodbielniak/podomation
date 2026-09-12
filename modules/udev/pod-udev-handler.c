@@ -85,70 +85,56 @@ static const PodHandlerReturnInfo wait_for_device_return_fields[] = {
     { "error",   "string",  "Error message if wait failed or timed out" }
 };
 
+/*
+ * A handler's arguments arrive as a positional tuple from the DSL --
+ * both call forms build one -- and as an a{sv} from a C caller. These
+ * read only the a{sv}, so every udev handler written in DSL was refused
+ * for a devpath that had been supplied, and the refusal named the
+ * argument rather than the marshalling.
+ *
+ * pod_params_lookup_* reads both and takes the position from this
+ * module's own get_handler_params(), so a parameter cannot be added to
+ * one marshalling and not the other.
+ */
+
 /* --- Helper: extract string param from variant --- */
 
 static const gchar *
-get_string_param(GVariant    *params,
-                 const gchar *key)
+get_string_param(PodEventHandler *handler,
+                 const gchar     *event_name,
+                 GVariant        *params,
+                 const gchar     *key)
 {
-    GVariant    *v;
-    const gchar *val = NULL;
-
-    if (params == NULL)
-        return NULL;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_STRING);
-        if (v != NULL)
-        {
-            val = g_variant_get_string(v, NULL);
-            g_variant_unref(v);
-        }
-    }
-
-    return val;
+    return pod_params_lookup_string(handler, event_name, params, key);
 }
 
 /* --- Helper: extract uint32 param from variant --- */
 
 static guint32
-get_uint32_param(GVariant    *params,
-                 const gchar *key,
-                 guint32      default_val)
+get_uint32_param(PodEventHandler *handler,
+                 const gchar     *event_name,
+                 GVariant        *params,
+                 const gchar     *key,
+                 guint32          default_val)
 {
-    GVariant *v;
-    guint32   val;
-
-    if (params == NULL)
-        return default_val;
-
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        v = g_variant_lookup_value(params, key, G_VARIANT_TYPE_UINT32);
-        if (v != NULL)
-        {
-            val = g_variant_get_uint32(v);
-            g_variant_unref(v);
-            return val;
-        }
-    }
-
-    return default_val;
+    return (guint32)pod_params_lookup_int64(handler, event_name, params,
+                                            key, (gint64)default_val);
 }
 
 /* --- Handler: trigger --- */
 
 static gboolean
-handle_trigger(GVariant  *params,
-               GVariant **result)
+handle_trigger(PodEventHandler  *handler,
+               const gchar      *event_name,
+               GVariant         *params,
+               GVariant        **result)
 {
     const gchar    *devpath;
     gchar          *uevent_path;
     FILE           *fp;
     GVariantBuilder rb;
 
-    devpath = get_string_param(params, "devpath");
+    devpath = get_string_param(handler, event_name, params, "devpath");
     if (devpath == NULL)
     {
         if (result != NULL)
@@ -204,8 +190,10 @@ handle_trigger(GVariant  *params,
 /* --- Handler: get_property --- */
 
 static gboolean
-handle_get_property(GVariant  *params,
-                    GVariant **result)
+handle_get_property(PodEventHandler  *handler,
+                    const gchar      *event_name,
+                    GVariant         *params,
+                    GVariant        **result)
 {
     const gchar        *devpath;
     const gchar        *property;
@@ -215,8 +203,8 @@ handle_get_property(GVariant  *params,
     GVariantBuilder     rb;
     gchar              *syspath;
 
-    devpath  = get_string_param(params, "devpath");
-    property = get_string_param(params, "property");
+    devpath  = get_string_param(handler, event_name, params, "devpath");
+    property = get_string_param(handler, event_name, params, "property");
 
     if (devpath == NULL || property == NULL)
     {
@@ -280,8 +268,10 @@ handle_get_property(GVariant  *params,
 /* --- Handler: get_device_info --- */
 
 static gboolean
-handle_get_device_info(GVariant  *params,
-                       GVariant **result)
+handle_get_device_info(PodEventHandler  *handler,
+                       const gchar      *event_name,
+                       GVariant         *params,
+                       GVariant        **result)
 {
     const gchar               *devpath;
     struct udev               *udev;
@@ -292,7 +282,7 @@ handle_get_device_info(GVariant  *params,
     GVariantBuilder            props_builder;
     gchar                     *syspath;
 
-    devpath = get_string_param(params, "devpath");
+    devpath = get_string_param(handler, event_name, params, "devpath");
     if (devpath == NULL)
         return FALSE;
 
@@ -360,8 +350,10 @@ handle_get_device_info(GVariant  *params,
 /* --- Handler: list_devices --- */
 
 static gboolean
-handle_list_devices(GVariant  *params,
-                    GVariant **result)
+handle_list_devices(PodEventHandler  *handler,
+                    const gchar      *event_name,
+                    GVariant         *params,
+                    GVariant        **result)
 {
     const gchar               *subsystem;
     const gchar               *devtype;
@@ -373,8 +365,8 @@ handle_list_devices(GVariant  *params,
     GVariantBuilder            arr;
     guint32                    count;
 
-    subsystem = get_string_param(params, "subsystem");
-    devtype   = get_string_param(params, "devtype");
+    subsystem = get_string_param(handler, event_name, params, "subsystem");
+    devtype   = get_string_param(handler, event_name, params, "devtype");
 
     udev = udev_new();
     if (udev == NULL)
@@ -467,8 +459,10 @@ handle_list_devices(GVariant  *params,
 /* --- Handler: wait_for_device --- */
 
 static gboolean
-handle_wait_for_device(GVariant  *params,
-                       GVariant **result)
+handle_wait_for_device(PodEventHandler  *handler,
+                       const gchar      *event_name,
+                       GVariant         *params,
+                       GVariant        **result)
 {
     const gchar            *subsystem;
     const gchar            *property;
@@ -483,10 +477,10 @@ handle_wait_for_device(GVariant  *params,
     gint64                  start_time;
     gint64                  elapsed;
 
-    subsystem  = get_string_param(params, "subsystem");
-    property   = get_string_param(params, "property");
-    value      = get_string_param(params, "value");
-    timeout_ms = get_uint32_param(params, "timeout_ms", 0);
+    subsystem  = get_string_param(handler, event_name, params, "subsystem");
+    property   = get_string_param(handler, event_name, params, "property");
+    value      = get_string_param(handler, event_name, params, "value");
+    timeout_ms = get_uint32_param(handler, event_name, params, "timeout_ms", 0);
 
     if (subsystem == NULL || property == NULL || value == NULL)
     {
@@ -662,22 +656,21 @@ pod_udev_module_handle_event(PodEventHandler  *handler,
                              GVariant         *params,
                              GVariant        **result)
 {
-    (void)handler;
     (void)event_data;
 
     if (result != NULL)
         *result = NULL;
 
     if (g_strcmp0(event_name, "trigger") == 0)
-        return handle_trigger(params, result);
+        return handle_trigger(handler, event_name, params, result);
     if (g_strcmp0(event_name, "get_property") == 0)
-        return handle_get_property(params, result);
+        return handle_get_property(handler, event_name, params, result);
     if (g_strcmp0(event_name, "get_device_info") == 0)
-        return handle_get_device_info(params, result);
+        return handle_get_device_info(handler, event_name, params, result);
     if (g_strcmp0(event_name, "list_devices") == 0)
-        return handle_list_devices(params, result);
+        return handle_list_devices(handler, event_name, params, result);
     if (g_strcmp0(event_name, "wait_for_device") == 0)
-        return handle_wait_for_device(params, result);
+        return handle_wait_for_device(handler, event_name, params, result);
 
     return FALSE;
 }

@@ -143,8 +143,8 @@ const gchar *const  *pod_event_handler_get_supported_handlers (PodEventHandler *
  * @event_data: (nullable): a #GVariant containing the event payload
  * @params: (nullable): a #GVariant containing handler-specific parameters
  * @cancellable: (nullable): a #GCancellable, or %NULL
- * @callback: (scope async): callback to invoke when the operation completes
- * @user_data: (closure): data for @callback
+ * @callback: (scope async) (closure user_data): callback to invoke when the operation completes
+ * @user_data: (nullable): data for @callback
  *
  * Asynchronously dispatches an event to this handler. If the
  * implementation provides a native async path it is used directly;

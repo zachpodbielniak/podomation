@@ -22,6 +22,7 @@
 
 #include <podomation.h>
 #include <ai-glib.h>
+#include "../base/pod-ai-provider.h"
 
 #include "pod-ai-classify-module.h"
 
@@ -61,58 +62,13 @@ static AiProvider *
 classify_create_provider(const gchar *provider_name,
                          const gchar *api_key)
 {
-    GObject *client = NULL;
+    g_autoptr(GError) error = NULL;
+    AiProvider *provider;
 
-    if (g_strcmp0(provider_name, "claude") == 0 ||
-        g_strcmp0(provider_name, "anthropic") == 0)
-    {
-        const gchar *key = api_key;
-        if (key == NULL || key[0] == '\0')
-            key = g_getenv("ANTHROPIC_API_KEY");
-        if (key == NULL || key[0] == '\0')
-            key = g_getenv("CLAUDE_API_KEY");
-        client = (GObject *)ai_claude_client_new_with_key(
-                                key != NULL ? key : "");
-    }
-    else if (g_strcmp0(provider_name, "openai") == 0)
-    {
-        const gchar *key = api_key;
-        if (key == NULL || key[0] == '\0')
-            key = g_getenv("OPENAI_API_KEY");
-        client = (GObject *)ai_openai_client_new_with_key(
-                                key != NULL ? key : "");
-    }
-    else if (g_strcmp0(provider_name, "gemini") == 0 ||
-             g_strcmp0(provider_name, "google") == 0)
-    {
-        const gchar *key = api_key;
-        if (key == NULL || key[0] == '\0')
-            key = g_getenv("GEMINI_API_KEY");
-        client = (GObject *)ai_gemini_client_new_with_key(
-                                key != NULL ? key : "");
-    }
-    else if (g_strcmp0(provider_name, "grok") == 0 ||
-             g_strcmp0(provider_name, "xai") == 0)
-    {
-        const gchar *key = api_key;
-        if (key == NULL || key[0] == '\0')
-            key = g_getenv("XAI_API_KEY");
-        if (key == NULL || key[0] == '\0')
-            key = g_getenv("GROK_API_KEY");
-        client = (GObject *)ai_grok_client_new_with_key(
-                                key != NULL ? key : "");
-    }
-    else if (g_strcmp0(provider_name, "ollama") == 0)
-    {
-        client = (GObject *)ai_ollama_client_new();
-    }
-    else
-    {
-        g_warning("ai_classify: unknown provider '%s'", provider_name);
-        return NULL;
-    }
-
-    return client != NULL ? AI_PROVIDER(client) : NULL;
+    provider = pod_ai_provider_new(provider_name, api_key, NULL, TRUE, &error);
+    if (provider == NULL)
+        g_warning("AI handler: %s", error->message);
+    return provider;
 }
 
 /* ------------------------------------------------------------------ */
@@ -449,19 +405,20 @@ pod_ai_classify_module_get_help(PodModule *module)
         "CONSTRUCTOR\n"
         "  new([provider], [model], [api_key])\n"
         "    provider (string, optional): claude (default), openai, gemini,\n"
-        "             grok, ollama\n"
+        "             grok, ollama, openai-compatible\n"
         "    model    (string, optional): provider-specific model name\n"
         "    api_key  (string, optional): API key; falls back to the\n"
         "             standard environment variable for the provider:\n"
         "             ANTHROPIC_API_KEY / CLAUDE_API_KEY (claude)\n"
         "             OPENAI_API_KEY (openai)\n"
+        "             OPENAI_COMPATIBLE_API_KEY and OPENAI_COMPATIBLE_BASE_URL\n"
         "             GEMINI_API_KEY (gemini)\n"
         "             XAI_API_KEY / GROK_API_KEY (grok)\n"
         "\n"
         "BACKEND\n"
         "  Uses ai-glib's AiClient sync API (ai_client_chat_sync equivalent\n"
         "  driven via a private GMainContext + GMainLoop). Supports all\n"
-        "  ai-glib HTTP providers: claude, openai, gemini, grok, ollama.\n"
+        "  ai-glib HTTP providers: claude, openai, gemini, grok, ollama, openai-compatible.\n"
         "\n"
         "HANDLERS\n"
         "  classify(text, labels)\n"
@@ -503,7 +460,7 @@ pod_ai_classify_module_get_help(PodModule *module)
 
 static const PodConstructorParamInfo classify_ctor_params[] =
 {
-    { "provider", "string", "Provider name: claude (default), openai, gemini, grok, ollama", FALSE },
+    { "provider", "string", "Provider name: claude (default), openai, gemini, grok, ollama, openai-compatible", FALSE },
     { "model",    "string", "Provider-specific model name",                                  FALSE },
     { "api_key",  "string", "API key (falls back to standard environment variable)",         FALSE }
 };
@@ -625,6 +582,13 @@ pod_ai_classify_module_init(PodAiClassifyModule *self)
 /* ------------------------------------------------------------------ */
 /* Module entry point                                                   */
 /* ------------------------------------------------------------------ */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

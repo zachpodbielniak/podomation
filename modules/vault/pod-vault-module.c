@@ -325,11 +325,7 @@ pod_vault_module_dispose(GObject *object)
 {
     PodVaultModule *self = POD_VAULT_MODULE(object);
 
-    if (self->watch_timer_id > 0)
-    {
-        g_source_remove(self->watch_timer_id);
-        self->watch_timer_id = 0;
-    }
+    pod_source_clear(&self->watch_source);
 
     g_clear_object(&self->session);
 
@@ -526,7 +522,7 @@ pod_vault_module_init(PodVaultModule *self)
     self->auto_renew            = TRUE;
     self->lease_watch_interval_s = 60;
     self->session               = NULL;
-    self->watch_timer_id        = 0;
+    self->watch_source        = NULL;
     self->running               = FALSE;
     self->token_expiry_unix     = 0;
 }
@@ -540,6 +536,13 @@ pod_vault_module_new(void)
 }
 
 /* --- Module entry point --- */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

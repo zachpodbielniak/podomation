@@ -350,12 +350,6 @@ pod_ntfy_module_dispose(GObject *object)
 {
     PodNtfyModule *self = POD_NTFY_MODULE(object);
 
-    if (self->reconnect_timer > 0)
-    {
-        g_source_remove(self->reconnect_timer);
-        self->reconnect_timer = 0;
-    }
-
     if (self->subscriptions != NULL)
     {
         /* Cancel all active streams */
@@ -564,7 +558,6 @@ pod_ntfy_module_init(PodNtfyModule *self)
     self->subscriptions       = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                        g_free, g_object_unref);
     self->listening           = FALSE;
-    self->reconnect_timer     = 0;
 }
 
 /* --- Public API --- */
@@ -576,6 +569,13 @@ pod_ntfy_module_new(void)
 }
 
 /* --- Module entry point --- */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

@@ -55,19 +55,43 @@ static const gchar *const supported_handlers[] = {
 /* ------------------------------------------------------------------ */
 
 /*
- * A handler's arguments arrive as a positional tuple, padded with empty
- * strings to the width the module declared.  So an omitted optional
- * parameter is "" rather than absent, and storing that as a value would
- * hand distrobox an empty --image or an empty --home -- neither of which
- * means "use the default".
+ * A handler's arguments arrive one of two ways, and a module that reads
+ * only one of them silently receives nothing.
+ *
+ * From the DSL they are a positional tuple, padded with empty strings to
+ * the width the module declared -- so an omitted optional parameter is
+ * "" rather than absent, and storing that would hand distrobox an empty
+ * --image or an empty --home, neither of which means "use the default".
+ *
+ * From a C caller they are an a{sv} keyed by the same names.  This module
+ * read only the tuple, so every argument from such a caller was dropped
+ * and each action refused for a missing required parameter -- a refusal
+ * that names the argument rather than the marshalling, which sends
+ * whoever reads it to look at the wrong thing entirely.  The container
+ * module has accepted both since it was written; there was never a
+ * reason for the two to disagree.
+ *
+ * Both forms, so the index and the key are given together at every call
+ * site and a new parameter cannot be added to one and not the other.
  */
 static const gchar *
-param_string(GVariant *params, gsize index)
+param_string(GVariant *params, gsize index, const gchar *key)
 {
     GVariant    *child;
     const gchar *value = NULL;
 
-    if (params == NULL || !g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
+    if (params == NULL)
+        return NULL;
+
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
+    {
+        if (key == NULL || !g_variant_lookup(params, key, "&s", &value))
+            return NULL;
+
+        return (value != NULL && *value == '\0') ? NULL : value;
+    }
+
+    if (!g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
         return NULL;
 
     if (index >= g_variant_n_children(params))
@@ -301,7 +325,7 @@ pod_distrobox_build_argv(const gchar *program,
      * so a missing name would quietly manage somebody else's container
      * rather than fail.
      */
-    name = param_string(params, 0);
+    name = param_string(params, 0, "name");
 
     if (name == NULL && g_strcmp0(event_name, "list") != 0)
     {
@@ -312,12 +336,12 @@ pod_distrobox_build_argv(const gchar *program,
 
     if (g_strcmp0(event_name, "create") == 0)
     {
-        const gchar *image    = param_string(params, 1);
-        const gchar *home     = param_string(params, 2);
-        const gchar *packages = param_string(params, 3);
-        const gchar *volumes  = param_string(params, 4);
-        const gchar *flags    = param_string(params, 5);
-        const gchar *init     = param_string(params, 6);
+        const gchar *image    = param_string(params, 1, "image");
+        const gchar *home     = param_string(params, 2, "home");
+        const gchar *packages = param_string(params, 3, "packages");
+        const gchar *volumes  = param_string(params, 4, "volumes");
+        const gchar *flags    = param_string(params, 5, "flags");
+        const gchar *init     = param_string(params, 6, "init");
 
         g_ptr_array_add(argv, g_strdup("create"));
         g_ptr_array_add(argv, g_strdup("--yes"));
@@ -387,7 +411,7 @@ pod_distrobox_build_argv(const gchar *program,
 
     if (g_strcmp0(event_name, "exec") == 0)
     {
-        const gchar *command = param_string(params, 1);
+        const gchar *command = param_string(params, 1, "command");
 
         if (command == NULL)
         {
@@ -467,7 +491,7 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
         return FALSE;
     }
 
-    name = param_string(params, 0);
+    name = param_string(params, 0, "name");
     ok = run_distrobox(argv, result, &err);
 
     if (err != NULL)
@@ -740,18 +764,27 @@ pod_distrobox_module_get_help(PodModule *module)
         "  All of them return stdout, stderr and exit_code. list and exists\n"
         "  add names (a string list); exists adds exists (\"true\"/\"false\").\n"
         "\n"
+        /*
+         * Every line below comes back "Configuration is valid." from
+         * podomation's own validator, and every event and handler name
+         * in it was checked against help-module.  What was here before
+         * named a module that does not exist (timer_event), used an
+         * `as r` capture the parser has never had, and bound on_tick on
+         * a cron pod -- which emits on_schedule only, so it validated
+         * clean and would never once have fired.
+         */
         "EXAMPLES\n"
-        "  # Make a box the first time a machine comes up\n"
-        "  pod boot = timer_event->new(0);\n"
-        "  boot->on_tick => distrobox->exists(\"builder\") as b;\n"
-        "  boot->on_tick where b->exists == \"false\" =>\n"
+        "  # Make a box the first time the engine comes up\n"
+        "  pod boot = engine->new();\n"
+        "  res have := boot->on_startup => distrobox->exists(\"builder\");\n"
+        "  boot->on_startup where have->exists == \"false\" =>\n"
         "    distrobox->create(\"builder\", \"registry.fedoraproject.org/fedora-toolbox:latest\",\n"
         "                      \"/var/lib/boxes/builder\", \"gcc make git\");\n"
         "\n"
         "  # Run something in it and read the output back\n"
         "  pod nightly = cron->new(\"0 3 * * *\");\n"
-        "  nightly->on_tick => distrobox->exec(\"builder\", \"cd /src && make\") as r;\n"
-        "  nightly->on_tick => print->string_line(\"build said: {r->stdout}\");\n"
+        "  res built := nightly->on_schedule => distrobox->exec(\"builder\", \"cd /src && make\");\n"
+        "  nightly->on_schedule => print->string_line(\"build said: {built->stdout}\");\n"
         "\n"
         "NOTES\n"
         "  - distrobox mounts the invoking user's home directory unless\n"
@@ -817,6 +850,13 @@ pod_distrobox_module_init(PodDistroboxModule *self)
 /* ------------------------------------------------------------------ */
 /* Module entry point                                                 */
 /* ------------------------------------------------------------------ */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

@@ -432,6 +432,64 @@ test_crispy_module_handler_params_unknown(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Test: the default compiler flags actually carry libraries           */
+/*                                                                     */
+/* pod_crispy_default_cc_flags() asks pkg-config through g_spawn.      */
+/* The version this replaced passed "... json-glib-1.0 2>/dev/null" to */
+/* g_spawn_command_line_sync(), which does not run a shell: the        */
+/* redirection arrived as a package name, pkg-config exited 1, and     */
+/* every library flag was silently dropped -- so a user C script       */
+/* failed at the compiler on a missing glib.h.                         */
+/* ------------------------------------------------------------------ */
+
+static void
+test_crispy_default_cc_flags_include_libraries(void)
+{
+	gchar *pkgconfig;
+	gchar *flags;
+
+	pkgconfig = g_find_program_in_path("pkg-config");
+	if (pkgconfig == NULL)
+	{
+		g_test_skip("pkg-config is not installed");
+		return;
+	}
+	g_free(pkgconfig);
+
+	flags = pod_crispy_default_cc_flags("/some/include");
+
+	/* The include path and the export-dynamic flag are unconditional. */
+	g_assert_nonnull(strstr(flags, "-I/some/include"));
+	g_assert_nonnull(strstr(flags, "-Wl,--export-dynamic"));
+	g_assert_nonnull(strstr(flags, "-lm"));
+
+	/* These only appear if pkg-config's answer was used. */
+	g_assert_nonnull(strstr(flags, "-lglib-2.0"));
+	g_assert_nonnull(strstr(flags, "-lgobject-2.0"));
+
+	/* And the redirection must not have become a package name. */
+	g_assert_null(strstr(flags, "2>/dev/null"));
+
+	g_free(flags);
+}
+
+/*
+ * A NULL include path must not put "-I(null)" on the command line.
+ */
+static void
+test_crispy_default_cc_flags_null_include(void)
+{
+	gchar *flags;
+
+	flags = pod_crispy_default_cc_flags(NULL);
+
+	g_assert_null(strstr(flags, "-I("));
+	g_assert_nonnull(strstr(flags, "-Wl,--export-dynamic"));
+
+	g_free(flags);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -476,6 +534,10 @@ main(int   argc,
 	                test_crispy_module_handler_params_run_inline);
 	g_test_add_func("/crispy-module/handler-params-unknown",
 	                test_crispy_module_handler_params_unknown);
+	g_test_add_func("/crispy-module/default-cc-flags-include-libraries",
+	                test_crispy_default_cc_flags_include_libraries);
+	g_test_add_func("/crispy-module/default-cc-flags-null-include",
+	                test_crispy_default_cc_flags_null_include);
 
 	return g_test_run();
 }

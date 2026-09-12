@@ -26,7 +26,7 @@ struct _PodVmProxmoxModule
 
     /* Runtime state */
     SoupSession *session;
-    guint     poll_source_id;
+    GSource  *poll_source;
     GHashTable *last_vm_states;     /* vm_id -> state string */
     GHashTable *last_node_states;   /* node -> status string */
     gboolean  running;

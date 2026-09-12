@@ -8,12 +8,15 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 /*
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-context.h"
+
 #include "../modules/git/pod-git-module.c"
 
 /* ------------------------------------------------------------------ */
@@ -500,6 +503,209 @@ test_git_module_handler_params(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* The repository path is one argv word, whatever is in it            */
+/*                                                                     */
+/* It used to be interpolated into a command line as `git -C '%s' %s`  */
+/* and lexed by g_spawn_command_line_sync(), so a quote in the path    */
+/* closed the quoting and everything after it became git's own         */
+/* options -- `-c core.sshCommand=...` among them. repo_path is a      */
+/* handler parameter, so it can carry an interpolated event field.     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_git_argv_path_is_one_word(void)
+{
+	g_auto(GStrv)     argv = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar      *nasty =
+		"/tmp/repo' -c core.sshCommand=touch\\ /tmp/pwned '";
+
+	argv = git_build_argv(nasty, "status --porcelain", &error);
+
+	g_assert_no_error(error);
+	g_assert_nonnull(argv);
+
+	g_assert_cmpstr(argv[0], ==, "git");
+	g_assert_cmpstr(argv[1], ==, "-C");
+
+	/* The whole thing, quotes and all, as a single argument. */
+	g_assert_cmpstr(argv[2], ==, nasty);
+
+	/* And nothing of it leaked into a position of its own. */
+	g_assert_cmpstr(argv[3], ==, "status");
+	g_assert_cmpstr(argv[4], ==, "--porcelain");
+	g_assert_null(argv[5]);
+}
+
+/*
+ * A plain path and plain arguments must still come out the documented
+ * way -- `git->run("log --oneline -n 5")` means five words.
+ */
+static void
+test_git_argv_splits_args(void)
+{
+	g_auto(GStrv)     argv = NULL;
+	g_autoptr(GError) error = NULL;
+
+	argv = git_build_argv("/srv/repo", "log --oneline -n 5", &error);
+
+	g_assert_no_error(error);
+	g_assert_cmpstr(argv[2], ==, "/srv/repo");
+	g_assert_cmpstr(argv[3], ==, "log");
+	g_assert_cmpstr(argv[4], ==, "--oneline");
+	g_assert_cmpstr(argv[5], ==, "-n");
+	g_assert_cmpstr(argv[6], ==, "5");
+	g_assert_null(argv[7]);
+}
+
+/*
+ * A quoted argument stays one word, which is what a commit message
+ * needs.
+ */
+static void
+test_git_argv_keeps_quoted_argument(void)
+{
+	g_auto(GStrv)     argv = NULL;
+	g_autoptr(GError) error = NULL;
+
+	argv = git_build_argv("/srv/repo", "commit -m \"two words\"", &error);
+
+	g_assert_no_error(error);
+	g_assert_cmpstr(argv[3], ==, "commit");
+	g_assert_cmpstr(argv[4], ==, "-m");
+	g_assert_cmpstr(argv[5], ==, "two words");
+	g_assert_null(argv[6]);
+}
+
+static void
+test_git_argv_rejects_unbalanced_quote(void)
+{
+	gchar            **argv;
+	g_autoptr(GError)  error = NULL;
+
+	argv = git_build_argv("/srv/repo", "commit -m \"unterminated", &error);
+
+	g_assert_null(argv);
+	g_assert_nonnull(error);
+}
+
+/* ------------------------------------------------------------------ */
+/* The debounce timer lands on the context start() was handed          */
+/*                                                                     */
+/* schedule_debounce() is reached only from GFileMonitor::changed      */
+/* handlers, none of which is handed a context, and it used to call    */
+/* g_timeout_add() -- which attaches to the *global default* context   */
+/* however the thread-default is set. Under an embedded engine that is */
+/* a loop nobody runs, so the monitors fired, pending_changes          */
+/* accumulated and not one on_head_change, on_ref_update or            */
+/* on_index_change was ever emitted: a watcher that watched and        */
+/* reported nothing. The g_source_remove() that paired with it         */
+/* searched the same default context, so stop() could not have         */
+/* cancelled the timer either.                                         */
+/*                                                                     */
+/* CHANGE_INDEX rather than CHANGE_HEAD on purpose: the HEAD branch of */
+/* debounce_timer_cb() shells out to git, and the point here is which  */
+/* context dispatched, not what the callback found.                    */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+	guint fired;
+} GitEventCount;
+
+static void
+on_git_event_fired(PodModule   *module,
+                   const gchar *event_name,
+                   GVariant    *event_data,
+                   gpointer     user_data)
+{
+	GitEventCount *count = user_data;
+
+	(void)module;
+	(void)event_name;
+	(void)event_data;
+
+	count->fired++;
+}
+
+static void
+test_git_debounce_honours_its_context(void)
+{
+	PodGitModule  *m;
+	GMainContext  *context;
+	GitEventCount  count;
+	GSource       *held;
+	gchar         *repo;
+	gchar         *git_dir;
+	GError        *error = NULL;
+
+	count.fired = 0;
+
+	/* start() insists on a real .git directory; nothing else is read. */
+	repo = g_dir_make_tmp("pod-git-ctx-XXXXXX", &error);
+	g_assert_no_error(error);
+	git_dir = g_build_filename(repo, ".git", NULL);
+	g_assert_cmpint(g_mkdir(git_dir, 0700), ==, 0);
+
+	m = pod_git_module_new(repo);
+	m->poll_interval = 3600000;
+
+	g_signal_connect(m, "event-fired",
+	                 G_CALLBACK(on_git_event_fired), &count);
+
+	context = g_main_context_new();
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), context,
+	                                     &error));
+	g_assert_no_error(error);
+
+	schedule_debounce(m, CHANGE_INDEX);
+	pod_test_assert_source_on(m->debounce_source, context);
+
+	/* Due now, and the default context still must not run it. */
+	pod_test_make_due(m->debounce_source);
+	pod_test_drain(g_main_context_default(), 20);
+	g_assert_cmpuint(count.fired, ==, 0);
+	g_assert_nonnull(m->debounce_source);
+
+	/* The context it was given does run it -- and it clears itself. */
+	pod_test_drain(context, 20);
+	g_assert_cmpuint(count.fired, ==, 1);
+	g_assert_null(m->debounce_source);
+
+	/*
+	 * And stop() reaches a pending one on the context it is on. Asked
+	 * of a reference taken beforehand, not of the field: dropping the
+	 * handle without destroying anything -- which is what
+	 * g_source_remove() amounts to against a context the source is not
+	 * on -- leaves a live timer and a struct that reads NULL.
+	 *
+	 * Nor can it be asked of the emissions. stop() also zeroes
+	 * pending_changes, so a leaked debounce fires into a callback with
+	 * nothing to report: silent, and indistinguishable from not having
+	 * fired. That is the whole failure mode in miniature.
+	 */
+	schedule_debounce(m, CHANGE_INDEX);
+	g_assert_nonnull(m->debounce_source);
+	held = g_source_ref(m->debounce_source);
+
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	g_assert_null(m->debounce_source);
+	pod_test_assert_source_destroyed(held);
+	g_source_unref(held);
+
+	pod_test_drain(context, 20);
+	g_assert_cmpuint(count.fired, ==, 1);
+
+	g_main_context_unref(context);
+	g_object_unref(m);
+
+	g_assert_cmpint(g_rmdir(git_dir), ==, 0);
+	g_assert_cmpint(g_rmdir(repo), ==, 0);
+	g_free(git_dir);
+	g_free(repo);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -552,6 +758,17 @@ main(int   argc,
 	                test_git_module_supported_handlers);
 	g_test_add_func("/git-module/handler-params",
 	                test_git_module_handler_params);
+	g_test_add_func("/git-module/argv-path-is-one-word",
+	                test_git_argv_path_is_one_word);
+	g_test_add_func("/git-module/argv-splits-args",
+	                test_git_argv_splits_args);
+	g_test_add_func("/git-module/argv-keeps-quoted-argument",
+	                test_git_argv_keeps_quoted_argument);
+	g_test_add_func("/git-module/argv-rejects-unbalanced-quote",
+	                test_git_argv_rejects_unbalanced_quote);
+
+	g_test_add_func("/git-module/debounce-honours-its-context",
+	                test_git_debounce_honours_its_context);
 
 	return g_test_run();
 }

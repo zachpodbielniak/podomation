@@ -8,12 +8,15 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 /*
  * Include the module sources directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-quiet.h"
+
 #include "../modules/http/pod-http-source.c"
 #include "../modules/http/pod-http-handler.c"
 #include "../modules/http/pod-http-module.c"
@@ -554,6 +557,156 @@ test_instances_are_independent(void)
     g_object_unref(tmpl);
 }
 
+/* ------------------------------------------------------------------ */
+/* Both marshallings reach the handler                                 */
+/*                                                                     */
+/* The DSL sends a positional tuple for both call forms; a C caller     */
+/* sends an a{sv}. This handler read only the a{sv} -- with             */
+/* g_variant_lookup_value(), which asserts its argument is a            */
+/* dictionary, so a DSL call also took a GLib CRITICAL on the way to    */
+/* serving an empty body.                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Runs @handler_name and returns the response body, or NULL. The
+ * bracket is there because a refusal is supposed to log.
+ */
+static gchar *
+http_serve_and_dup_body(const gchar *handler_name,
+                        GVariant    *params,
+                        gchar      **out_content_type)
+{
+    PodHttpModule *m;
+    GVariant      *result = NULL;
+    PodTestQuiet   quiet;
+    gchar         *log;
+    gchar         *body = NULL;
+
+    m = g_object_new(POD_TYPE_HTTP_MODULE, NULL);
+
+    pod_test_quiet_begin(&quiet);
+    pod_event_handler_handle_event(POD_EVENT_HANDLER(m), handler_name,
+                                   NULL, params, &result);
+    log = pod_test_quiet_end(&quiet);
+    g_free(log);
+
+    if (result != NULL)
+    {
+        const gchar *v = NULL;
+
+        if (g_variant_lookup(result, "body", "&s", &v))
+            body = g_strdup(v);
+
+        if (out_content_type != NULL)
+        {
+            const gchar *ct = NULL;
+
+            if (g_variant_lookup(result, "content-type", "&s", &ct))
+                *out_content_type = g_strdup(ct);
+        }
+
+        g_variant_unref(result);
+    }
+
+    g_variant_unref(params);
+    g_object_unref(m);
+
+    return body;
+}
+
+static void
+test_http_module_positional_serve_text(void)
+{
+    gchar *body;
+    gchar *ct = NULL;
+
+    /* The tuple the DSL builds, in declared order. */
+    body = http_serve_and_dup_body(
+        "serve_text",
+        g_variant_ref_sink(g_variant_new("(ss)", "hello", "text/html")),
+        &ct);
+
+    g_assert_cmpstr(body, ==, "hello");
+    g_assert_cmpstr(ct, ==, "text/html");
+
+    g_free(body);
+    g_free(ct);
+}
+
+static void
+test_http_module_kwargs_serve_text(void)
+{
+    GVariantBuilder b;
+    gchar          *body;
+    gchar          *ct = NULL;
+
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "text",
+                          g_variant_new_string("hello"));
+    /*
+     * Spelled the way the handler declares it. The old reader looked up
+     * "content-type", so this arrived as text/plain.
+     */
+    g_variant_builder_add(&b, "{sv}", "content_type",
+                          g_variant_new_string("text/html"));
+
+    body = http_serve_and_dup_body(
+        "serve_text",
+        g_variant_ref_sink(g_variant_builder_end(&b)),
+        &ct);
+
+    g_assert_cmpstr(body, ==, "hello");
+    g_assert_cmpstr(ct, ==, "text/html");
+
+    g_free(body);
+    g_free(ct);
+}
+
+/*
+ * An omitted optional must still fall back, and the DSL spells "omitted"
+ * as an empty string.
+ */
+static void
+test_http_module_padding_keeps_default_content_type(void)
+{
+    gchar *body;
+    gchar *ct = NULL;
+
+    body = http_serve_and_dup_body(
+        "serve_text",
+        g_variant_ref_sink(g_variant_new("(ss)", "hello", "")),
+        &ct);
+
+    g_assert_cmpstr(body, ==, "hello");
+    g_assert_cmpstr(ct, ==, "text/plain");
+
+    g_free(body);
+    g_free(ct);
+}
+
+static void
+test_http_module_positional_serve_file(void)
+{
+    gchar *body;
+    gchar *path;
+    GError *error = NULL;
+
+    path = g_build_filename(g_get_tmp_dir(), "pod-http-serve-file.txt", NULL);
+    g_assert_true(g_file_set_contents(path, "from disk", -1, &error));
+    g_assert_no_error(error);
+
+    body = http_serve_and_dup_body(
+        "serve_file",
+        g_variant_ref_sink(g_variant_new("(s)", path)),
+        NULL);
+
+    g_assert_cmpstr(body, ==, "from disk");
+
+    g_unlink(path);
+    g_free(path);
+    g_free(body);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -607,6 +760,14 @@ main(int   argc,
 	g_test_add_func("/http-module/handler-params/unknown",
 	                test_http_module_handler_params_unknown);
 
+	g_test_add_func("/http-module/positional-serve-text",
+	                test_http_module_positional_serve_text);
+	g_test_add_func("/http-module/kwargs-serve-text",
+	                test_http_module_kwargs_serve_text);
+	g_test_add_func("/http-module/padding-keeps-default-content-type",
+	                test_http_module_padding_keeps_default_content_type);
+	g_test_add_func("/http-module/positional-serve-file",
+	                test_http_module_positional_serve_file);
 	g_test_add_func("/http/instance/keeps-ctor-arg",
 	                test_instance_keeps_ctor_arg);
 	g_test_add_func("/http/instance/independent",

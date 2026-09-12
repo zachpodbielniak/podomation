@@ -25,7 +25,6 @@ pod_http_module_handle_event(PodEventHandler  *handler,
                              GVariant         *params,
                              GVariant        **result)
 {
-    (void)handler;
     (void)event_data;
 
     if (result != NULL)
@@ -33,31 +32,20 @@ pod_http_module_handle_event(PodEventHandler  *handler,
 
     if (g_strcmp0(event_name, "serve_text") == 0)
     {
-        const gchar *text         = NULL;
-        const gchar *content_type = "text/plain";
+        const gchar *text;
+        const gchar *content_type;
 
-        if (params != NULL)
-        {
-            GVariant *v;
-
-            v = g_variant_lookup_value(params, "text", G_VARIANT_TYPE_STRING);
-            if (v != NULL)
-            {
-                text = g_variant_get_string(v, NULL);
-                g_variant_unref(v);
-            }
-
-            v = g_variant_lookup_value(params, "content-type",
-                                       G_VARIANT_TYPE_STRING);
-            if (v != NULL)
-            {
-                content_type = g_variant_get_string(v, NULL);
-                g_variant_unref(v);
-            }
-        }
-
-        if (text == NULL)
-            text = "";
+        /*
+         * The second parameter is declared "content_type" and was read
+         * as "content-type", so the caller who spelled it the declared
+         * way silently got text/plain -- on the one marshalling this
+         * handler could read at all.
+         */
+        text = pod_params_lookup_string_or(handler, event_name, params,
+                                           "text", "");
+        content_type = pod_params_lookup_string_or(handler, event_name,
+                                                   params, "content_type",
+                                                   "text/plain");
 
         if (result != NULL)
         {
@@ -76,24 +64,19 @@ pod_http_module_handle_event(PodEventHandler  *handler,
     }
     else if (g_strcmp0(event_name, "serve_file") == 0)
     {
-        const gchar *file_path = NULL;
+        const gchar *file_path;
         gchar       *contents  = NULL;
         gsize        length    = 0;
         GError      *err       = NULL;
 
-        if (params != NULL)
-        {
-            GVariant *v = g_variant_lookup_value(params, "path",
-                                                 G_VARIANT_TYPE_STRING);
-            if (v != NULL)
-            {
-                file_path = g_variant_get_string(v, NULL);
-                g_variant_unref(v);
-            }
-        }
+        file_path = pod_params_lookup_string(handler, event_name, params,
+                                             "path");
 
         if (file_path == NULL)
+        {
+            g_warning("HttpModule: serve_file missing 'path' parameter");
             return FALSE;
+        }
 
         if (!g_file_get_contents(file_path, &contents, &length, &err))
         {
@@ -129,25 +112,20 @@ pod_http_module_handle_event(PodEventHandler  *handler,
     }
     else if (g_strcmp0(event_name, "serve_directory") == 0)
     {
-        const gchar *dir_path = NULL;
+        const gchar *dir_path;
         GDir        *dir;
         GError      *err      = NULL;
         GString     *listing;
         const gchar *entry;
 
-        if (params != NULL)
-        {
-            GVariant *v = g_variant_lookup_value(params, "path",
-                                                 G_VARIANT_TYPE_STRING);
-            if (v != NULL)
-            {
-                dir_path = g_variant_get_string(v, NULL);
-                g_variant_unref(v);
-            }
-        }
+        dir_path = pod_params_lookup_string(handler, event_name, params,
+                                            "path");
 
         if (dir_path == NULL)
+        {
+            g_warning("HttpModule: serve_directory missing 'path' parameter");
             return FALSE;
+        }
 
         dir = g_dir_open(dir_path, 0, &err);
         if (dir == NULL)

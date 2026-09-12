@@ -38,6 +38,20 @@ typedef enum {
     CONTAINER_CONN_NAMED
 } ContainerConnType;
 
+/*
+ * Sixty seconds with nothing arriving on the API socket.
+ *
+ * Long enough that no working podman trips it: the clock restarts on
+ * every byte, so an image pull streams progress and stays alive however
+ * long it takes.  Short enough that a socket which accepted the
+ * connection and then went silent is an error somebody can act on rather
+ * than a process that has to be killed.
+ *
+ * The value is a bound on *silence*, not on work, which is why one
+ * number can serve a create and a pull alike.
+ */
+#define CONTAINER_DEFAULT_REQUEST_TIMEOUT (60)
+
 /* ------------------------------------------------------------------ */
 /* PodContainerModule instance                                        */
 /* ------------------------------------------------------------------ */
@@ -60,6 +74,19 @@ struct _PodContainerModule
     /* Reconnect config */
     guint           reconnect_delay_ms;
     guint           max_reconnects;
+
+    /*
+     * How long a single read from the API socket may take before it is
+     * an error rather than a wait.
+     *
+     * Per read, not per request: GSocket restarts the clock every time
+     * bytes arrive, so a pull that streams progress for ten minutes is
+     * never cut off while a socket that has gone quiet is.  Which is the
+     * distinction that matters -- the timeout exists for a peer that
+     * accepted the connection and then said nothing, and that peer is
+     * indistinguishable from a slow one until you stop waiting.
+     */
+    guint           request_timeout;
 
     /* Event stream state */
     GThread        *stream_thread;
@@ -194,12 +221,23 @@ container_build_request(const gchar *method,
 static GIOStream *
 container_open_stream(PodContainerModule *self,
                       GCancellable       *cancellable,
+                      guint               io_timeout,
                       GError            **error)
 {
     GSocketClient *client;
     GSocketConnection *conn = NULL;
 
     client = g_socket_client_new();
+
+    /*
+     * The connect is bounded for every caller, the event stream
+     * included: a socket nobody is accepting on must not park a thread
+     * for the life of the process.
+     */
+    if (self->request_timeout > 0)
+    {
+        g_socket_client_set_timeout(client, self->request_timeout);
+    }
 
     if (self->conn_type == CONTAINER_CONN_TCP)
     {
@@ -237,6 +275,16 @@ container_open_stream(PodContainerModule *self,
     if (conn == NULL)
         return NULL;
 
+    /*
+     * Said again on the socket itself, because the two kinds of caller
+     * want opposite things and GSocketClient has one knob for both.  A
+     * request/response wants reads bounded; the event stream is idle by
+     * design between events and would be torn down every @io_timeout
+     * seconds on a quiet host, so it asks for 0 and stops instead on its
+     * GCancellable.
+     */
+    g_socket_set_timeout(g_socket_connection_get_socket(conn), io_timeout);
+
     return G_IO_STREAM(conn);
 }
 
@@ -262,7 +310,23 @@ container_read_http_response_full(GDataInputStream  *din,
     /* Status line */
     line = g_data_input_stream_read_line(din, &len, NULL, error);
     if (line == NULL)
+    {
+        /*
+         * A clean close reads as end-of-stream, which returns NULL with
+         * no GError -- so the caller reported a failure it could not
+         * describe, and whoever saw it went looking for a bug in their
+         * own error handling.  A peer that hung up before answering is a
+         * fact worth stating.
+         */
+        if (error != NULL && *error == NULL)
+        {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED,
+                                "container: the API socket closed before "
+                                "answering");
+        }
+
         return -1;
+    }
 
     /* HTTP/1.x STATUS_CODE REASON */
     {
@@ -425,7 +489,7 @@ container_http_exchange(PodContainerModule *self,
         *length_out = 0;
     }
 
-    stream = container_open_stream(self, NULL, error);
+    stream = container_open_stream(self, NULL, self->request_timeout, error);
     if (stream == NULL)
     {
         return -1;
@@ -484,7 +548,7 @@ container_http_request(PodContainerModule *self,
     GVariant         *result    = NULL;
     JsonParser       *parser;
 
-    stream = container_open_stream(self, NULL, error);
+    stream = container_open_stream(self, NULL, self->request_timeout, error);
     if (stream == NULL)
         return NULL;
 
@@ -552,11 +616,21 @@ container_http_request(PodContainerModule *self,
             }
         }
 
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    "container: %s %s returned HTTP %d%s%s",
-                    method, path, status,
-                    detail != NULL ? ": " : "",
-                    detail != NULL ? detail : "");
+        /*
+         * The reason leads and the transport follows.  These messages
+         * end up in one-line surfaces -- a toast, a status row -- that
+         * clip the tail, and with the URL first the clipped part was
+         * exactly the reason: a start refused over an unrelabelable
+         * mount reached the operator as a container id and an ellipsis.
+         */
+        if (detail != NULL)
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                        "container: %s (%s %s answered HTTP %d)",
+                        detail, method, path, status);
+        else
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                        "container: %s %s returned HTTP %d",
+                        method, path, status);
 
         g_object_unref(err_parser);
         g_free(resp_body);
@@ -639,7 +713,7 @@ container_http_stream(PodContainerModule *self,
     gchar         *line;
     gsize          len;
 
-    stream = container_open_stream(self, self->stream_cancel, error);
+    stream = container_open_stream(self, self->stream_cancel, 0, error);
     if (stream == NULL)
         return NULL;
 
@@ -977,7 +1051,104 @@ parse_ssh_uri(const gchar *uri,
 }
 
 /*
- * Spawn an SSH tunnel: ssh -N -L /tmp/podman-HASH.sock:remote_sock user@host -p port
+ * The local socket the tunnel listens on, derived from the whole URI so
+ * that two connections cannot share one: a second machine reusing the
+ * first machine's tunnel answers every request with the wrong host's
+ * containers, which looks like podman lying rather than like a name
+ * collision.
+ *
+ * Returns: (transfer full) the socket path.
+ */
+static gchar *
+container_ssh_tunnel_socket_path(const gchar *ssh_uri)
+{
+    return g_strdup_printf("/tmp/podman-%08x.sock", g_str_hash(ssh_uri));
+}
+
+/*
+ * Build the tunnel's command line:
+ *
+ *   ssh -N -o BatchMode=yes -o ConnectTimeout=10
+ *       -L /tmp/podman-HASH.sock:remote_sock [user@]host -p port
+ *
+ * Split out of container_start_ssh_tunnel() and kept pure so the command
+ * line can be asserted on with no ssh anywhere.  The test that covered
+ * this path used to spawn a real one at 127.0.0.1, and OpenSSH answers a
+ * host whose key it does not know by running SSH_ASKPASS -- here
+ * gnome-ssh-askpass -- and waiting for a person for ever.  The dialog
+ * outlives the SIGKILL dispose() sends the ssh and keeps the stdout it
+ * inherited from `make test` open, so the whole suite stops with no
+ * output and no failure until somebody clicks it.
+ *
+ * BatchMode=yes is what makes that impossible rather than merely
+ * unlikely, and it belongs in production as much as in a test: nobody is
+ * watching a tunnel an automation engine starts, so a prompt there can
+ * only ever wedge the engine.  Measured against this machine's own sshd,
+ * with 127.0.0.1 absent from known_hosts: without it the askpass helper
+ * is invoked and ssh never returns; with it ssh exits in 30ms saying
+ * "Host key verification failed".  Host key checking itself is left at
+ * whatever the operator has configured -- refusing an unknown host is
+ * the safe half of this, and trusting one is not ours to decide.
+ *
+ * ConnectTimeout bounds the other way this hangs: a host that accepts
+ * nothing, where ssh would otherwise sit out the kernel's TCP timeout.
+ *
+ * Returns: (transfer full) (nullable) a NULL-terminated argv, or NULL
+ * when the URI names no host.
+ */
+static gchar **
+container_build_ssh_tunnel_argv(const gchar *ssh_uri,
+                                const gchar *tunnel_socket)
+{
+    gchar     *user        = NULL;
+    gchar     *host        = NULL;
+    guint16    port        = 22;
+    gchar     *remote_sock = NULL;
+    GPtrArray *argv;
+
+    if (!parse_ssh_uri(ssh_uri, &user, &host, &port, &remote_sock))
+    {
+        g_free(user);
+        g_free(host);
+        g_free(remote_sock);
+        return NULL;
+    }
+
+    /* No path in the URI means podman's own default socket. */
+    if (remote_sock == NULL || remote_sock[0] == '\0')
+    {
+        g_free(remote_sock);
+        remote_sock = g_strdup("/run/podman/podman.sock");
+    }
+
+    argv = g_ptr_array_new();
+    g_ptr_array_add(argv, g_strdup("ssh"));
+    g_ptr_array_add(argv, g_strdup("-N"));
+    g_ptr_array_add(argv, g_strdup("-o"));
+    g_ptr_array_add(argv, g_strdup("BatchMode=yes"));
+    g_ptr_array_add(argv, g_strdup("-o"));
+    g_ptr_array_add(argv, g_strdup("ConnectTimeout=10"));
+    g_ptr_array_add(argv, g_strdup("-L"));
+    g_ptr_array_add(argv, g_strdup_printf("%s:%s", tunnel_socket, remote_sock));
+
+    if (user != NULL && user[0] != '\0')
+        g_ptr_array_add(argv, g_strdup_printf("%s@%s", user, host));
+    else
+        g_ptr_array_add(argv, g_strdup(host));
+
+    g_ptr_array_add(argv, g_strdup("-p"));
+    g_ptr_array_add(argv, g_strdup_printf("%u", (guint)port));
+    g_ptr_array_add(argv, NULL);
+
+    g_free(user);
+    g_free(host);
+    g_free(remote_sock);
+
+    return (gchar **)g_ptr_array_free(argv, FALSE);
+}
+
+/*
+ * Spawn the SSH tunnel built above.
  * Sets self->ssh_proc and self->ssh_tunnel_socket.
  * Returns TRUE on success.
  */
@@ -986,66 +1157,24 @@ container_start_ssh_tunnel(PodContainerModule *self,
                              const gchar        *ssh_uri,
                              GError            **error)
 {
-    gchar    *user         = NULL;
-    gchar    *host         = NULL;
-    guint16   port         = 22;
-    gchar    *remote_sock  = NULL;
-    gchar    *port_str     = NULL;
-    gchar    *tunnel_sock  = NULL;
-    gchar    *tunnel_arg   = NULL;
-    gchar    *hash_str     = NULL;
-    guint32   hash_val;
+    gchar       *tunnel_sock;
+    gchar      **argv;
     GSubprocess *proc;
 
-    if (!parse_ssh_uri(ssh_uri, &user, &host, &port, &remote_sock))
+    tunnel_sock = container_ssh_tunnel_socket_path(ssh_uri);
+
+    argv = container_build_ssh_tunnel_argv(ssh_uri, tunnel_sock);
+    if (argv == NULL)
     {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                     "container: cannot parse SSH URI: %s", ssh_uri);
-        g_free(user);
-        g_free(host);
-        g_free(remote_sock);
+        g_free(tunnel_sock);
         return FALSE;
     }
 
-    hash_val  = g_str_hash(ssh_uri);
-    hash_str  = g_strdup_printf("%08x", hash_val);
-    tunnel_sock = g_strdup_printf("/tmp/podman-%s.sock", hash_str);
-    g_free(hash_str);
-
-    /* Build: /remote/sock (default if none given) */
-    if (remote_sock == NULL || remote_sock[0] == '\0')
-    {
-        g_free(remote_sock);
-        remote_sock = g_strdup("/run/podman/podman.sock");
-    }
-
-    tunnel_arg = g_strdup_printf("%s:%s", tunnel_sock, remote_sock);
-    port_str   = g_strdup_printf("%u", (guint)port);
-
-    if (user != NULL && user[0] != '\0')
-    {
-        gchar *user_host = g_strdup_printf("%s@%s", user, host);
-        proc = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
-                                error,
-                                "ssh", "-N", "-L", tunnel_arg,
-                                user_host, "-p", port_str,
-                                NULL);
-        g_free(user_host);
-    }
-    else
-    {
-        proc = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
-                                error,
-                                "ssh", "-N", "-L", tunnel_arg,
-                                host, "-p", port_str,
-                                NULL);
-    }
-
-    g_free(user);
-    g_free(host);
-    g_free(remote_sock);
-    g_free(tunnel_arg);
-    g_free(port_str);
+    proc = g_subprocess_newv((const gchar *const *)argv,
+                             G_SUBPROCESS_FLAGS_NONE, error);
+    g_strfreev(argv);
 
     if (proc == NULL)
     {
@@ -1160,18 +1289,27 @@ container_resolve_named_connection(PodContainerModule *self,
 }
 
 /*
- * Apply a connection_uri to self, setting up socket_path / tcp_host / ssh_proc.
- * NULL or "" → use current socket_path (already set from config).
+ * Classify a connection URI and apply everything about it that is only a
+ * matter of parsing -- the socket path, the TCP host and port, the name
+ * of a podman connection.
+ *
+ * Starting the SSH tunnel is deliberately not here.  It was, and because
+ * it was there was no way to check that "ssh://..." is even recognised
+ * without spawning an ssh: the test for that classification spawned one
+ * at 127.0.0.1 on every `make test`, with the results described above
+ * container_build_ssh_tunnel_argv().  A function that classifies and
+ * also starts a process can only be tested by starting the process.
+ *
+ * Returns: the connection type the URI names.
  */
-static void
-container_apply_connection_uri(PodContainerModule *self,
-                                 const gchar        *uri)
+static ContainerConnType
+container_classify_connection_uri(PodContainerModule *self,
+                                  const gchar        *uri)
 {
     if (uri == NULL || uri[0] == '\0')
     {
         /* Use the default — conn_type stays UNIX, socket_path already set */
-        self->conn_type = CONTAINER_CONN_UNIX;
-        return;
+        return CONTAINER_CONN_UNIX;
     }
 
     if (uri[0] == '/')
@@ -1179,8 +1317,7 @@ container_apply_connection_uri(PodContainerModule *self,
         /* Unix socket path */
         g_free(self->socket_path);
         self->socket_path = g_strdup(uri);
-        self->conn_type   = CONTAINER_CONN_UNIX;
-        return;
+        return CONTAINER_CONN_UNIX;
     }
 
     if (g_str_has_prefix(uri, "unix://"))
@@ -1194,8 +1331,7 @@ container_apply_connection_uri(PodContainerModule *self,
          */
         g_free(self->socket_path);
         self->socket_path = g_strdup(uri + strlen("unix://"));
-        self->conn_type   = CONTAINER_CONN_UNIX;
-        return;
+        return CONTAINER_CONN_UNIX;
     }
 
     if (g_str_has_prefix(uri, "tcp://"))
@@ -1215,29 +1351,39 @@ container_apply_connection_uri(PodContainerModule *self,
             self->tcp_host = g_strdup(p);
             self->tcp_port = 2375;
         }
-        self->conn_type = CONTAINER_CONN_TCP;
-        return;
+        return CONTAINER_CONN_TCP;
     }
 
     if (g_str_has_prefix(uri, "ssh://"))
+        return CONTAINER_CONN_SSH;
+
+    /* Anything else: Podman named connection — store it for deferred resolve */
+    g_free(self->socket_path);
+    self->socket_path = g_strdup(uri);
+    return CONTAINER_CONN_NAMED;
+}
+
+/*
+ * Apply a connection_uri to self, setting up socket_path / tcp_host / ssh_proc.
+ * NULL or "" → use current socket_path (already set from config).
+ */
+static void
+container_apply_connection_uri(PodContainerModule *self,
+                                 const gchar        *uri)
+{
+    self->conn_type = container_classify_connection_uri(self, uri);
+
+    if (self->conn_type == CONTAINER_CONN_SSH)
     {
         GError *ssh_error = NULL;
 
-        self->conn_type = CONTAINER_CONN_SSH;
+        /* A successful tunnel leaves conn_type UNIX: it is a local socket now. */
         if (!container_start_ssh_tunnel(self, uri, &ssh_error))
         {
             g_info("ContainerModule: SSH tunnel failed: %s", ssh_error->message);
             g_error_free(ssh_error);
         }
-        return;
     }
-
-    /* Anything else: Podman named connection */
-    self->conn_type = CONTAINER_CONN_NAMED;
-
-    /* Store the name for deferred resolve */
-    g_free(self->socket_path);
-    self->socket_path = g_strdup(uri);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1332,7 +1478,40 @@ reconnect:
             break;
         }
 
-        g_usleep((gulong)self->reconnect_delay_ms * 1000);
+        /*
+         * Interruptible, which g_usleep() is not.
+         *
+         * stop() cancels and then joins -- the comment there already
+         * records that the thread parks in a read nothing else can
+         * interrupt -- but the backoff between reconnects was a plain
+         * sleep, so a cancel arriving during it was not noticed until it
+         * had run out.  Stopping the module therefore cost the full
+         * reconnect_delay_ms (5 seconds by default), every time, and it
+         * is reached by the most ordinary path there is: any podman that
+         * closes the event stream sends this thread straight here.
+         *
+         * Measured against a socket that answers once and hangs up:
+         * 5.00s to dispose the module before, and it is the daemon's own
+         * shutdown that pays it, per container connection.
+         */
+        {
+            GPollFD cancel_fd;
+
+            if (g_cancellable_make_pollfd(self->stream_cancel, &cancel_fd))
+            {
+                g_poll(&cancel_fd, 1, (gint)self->reconnect_delay_ms);
+                g_cancellable_release_fd(self->stream_cancel);
+            }
+            else
+            {
+                /*
+                 * Out of file descriptors, which is the only way that
+                 * fails.  Sleeping is worse than not waiting at all --
+                 * a reconnect storm against a podman that is down.
+                 */
+                g_usleep((gulong)self->reconnect_delay_ms * 1000);
+            }
+        }
     }
 
     return NULL;
@@ -3123,6 +3302,9 @@ pod_container_module_configure_impl(PodModule *module,
 
     self->max_reconnects = (guint)cc->max_reconnects;
 
+    if (cc->request_timeout_seconds >= 0)
+        self->request_timeout = (guint)cc->request_timeout_seconds;
+
     /* If a named connection is configured at module level, apply it */
     if (cc->default_connection != NULL && cc->default_connection[0] != '\0')
     {
@@ -3343,6 +3525,7 @@ pod_container_module_init(PodContainerModule *self)
     self->ssh_tunnel_socket  = NULL;
     self->reconnect_delay_ms = 5000;
     self->max_reconnects     = 0;
+    self->request_timeout    = CONTAINER_DEFAULT_REQUEST_TIMEOUT;
     self->stream_thread      = NULL;
     self->stream_context     = NULL;
     self->stream_loop        = NULL;
@@ -3378,6 +3561,13 @@ pod_container_module_new_with_connection(const gchar *connection_uri)
 
     return self;
 }
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

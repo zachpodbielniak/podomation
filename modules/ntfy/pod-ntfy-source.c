@@ -513,12 +513,6 @@ pod_ntfy_module_stop(PodEventSource *source)
 
     self->listening = FALSE;
 
-    if (self->reconnect_timer > 0)
-    {
-        g_source_remove(self->reconnect_timer);
-        self->reconnect_timer = 0;
-    }
-
     if (self->subscriptions != NULL && self->session != NULL)
     {
         g_hash_table_iter_init(&iter, self->subscriptions);

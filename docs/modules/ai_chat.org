@@ -6,7 +6,7 @@
 *DSL name:* =ai_chat=
 *Library:* =libpod-module-ai_chat.so=
 
-The AI chat module provides access to HTTP API-based AI providers (Claude, OpenAI, Gemini, Grok, Ollama). Supports stateful conversations with history, one-shot completions, and streaming.
+The AI chat module provides access to ai-glib HTTP and CLI providers. Supports stateful conversations with history, one-shot completions. Streaming is reserved.
 
 --------------
 
@@ -40,7 +40,7 @@ The AI chat module provides access to HTTP API-based AI providers (Claude, OpenA
 modules:
   ai_chat:
     enabled: true
-    provider: "claude"           # claude, openai, gemini, grok, ollama
+    provider: "claude"           # any ai-glib HTTP or CLI provider
     api_key: "${ANTHROPIC_API_KEY}" # supports ${ENV_VAR} expansion
     model: "claude-sonnet-4-20250514"
     system_prompt: "You are a helpful assistant."
@@ -158,3 +158,44 @@ if answer->stop_reason == "end_turn" {
 :END:
 - [[file:ai_claude_code.org][ai_claude_code]] --- Claude Code CLI agent
 - [[file:ai_opencode.org][ai_opencode]] --- OpenCode CLI agent
+
+** Additional ai-glib providers
+
+Provider construction follows the bundled ai-glib factory. Unknown names fail activation; they never silently select Claude. Empty =api_key= uses ai-glib's provider-specific environment fallback. Explicit =api_key= and =base_url= override that provider's settings in a private configuration object.
+
+| Config value | Backend | Setup |
+|--------------+---------+-------|
+| =openai-compatible= or =http= | OpenAI-compatible Chat Completions HTTP | Set =base_url= and =model=; optional =OPENAI_COMPATIBLE_API_KEY= |
+| =codex-cli= or =codex= | Codex CLI | Installed and authenticated =codex= executable |
+| =cursor= or =cursor-agent= | Cursor CLI | Installed and authenticated agent executable |
+| =antigravity= or =agy= | Antigravity CLI | Installed and authenticated CLI |
+| =claude-code= | Claude Code CLI | Installed and authenticated =claude= executable |
+| =claude-tmux= | Claude Code via tmux | Installed CLI and tmux |
+| =opencode= | OpenCode CLI | Installed and configured OpenCode |
+| =grok-build= | Grok Build CLI | Installed and authenticated =grok= executable |
+
+=podomation help-module ai_chat= discovers every provider and lists its actual settable options. The existing dedicated CLI modules remain available. =ai_classify= and =ai_digest= accept the HTTP providers, including =openai-compatible=, but reject CLI providers. =ai_vision= remains a placeholder and does not issue model requests.
+
+CLI providers receive the named =model=, =system_prompt= and =max_tokens= settings. Their other properties go under =options:=, including =executable_path=, =working_directory=, =session_id= and =session_persistence=. These are ai-glib property names, not the dedicated modules' =session_persist= key. Options are applied last. API keys and base URLs configure HTTP clients; CLI authentication is managed by the CLI itself.
+
+#+begin_src yaml
+modules:
+  ai_chat:
+    enabled: true
+    provider: "codex-cli"
+    model: ""
+    system_prompt: "Review the requested code and report findings."
+    options:
+      working_directory: "/path/to/project"
+      session_persistence: false
+#+end_src
+
+=chat= retains Podomation's message history; =complete= sends a one-shot message list. CLI session persistence is independent: use =session_persistence: false= for independent CLI requests. =reset= clears Podomation's message history only, and does not delete or reset an external CLI session. The generic module emits the common response fields; use the dedicated CLI modules when their extra session result fields are required. Streaming remains reserved.
+
+See =data/examples/ai-providers.yaml= for a complete event-driven local HTTP example. Live requests require a running server or the selected CLI; normal tests only construct providers and inspect configuration.
+
+** Build dependencies
+
+Fedora packages for the core and bundled AI libraries: =gcc=, =make=, =pkgconf-pkg-config=, =glib2-devel=, =libsoup3-devel=, =json-glib-devel=, =libyaml-devel=, =libetpan-devel=, =libgudev-devel=, =libxml2-devel=, =libdex-devel=, and =readline-devel=. The full module build additionally uses =sqlite-devel=, =libpq-devel=, =libssh2-devel=, =systemd-devel=, and =libvirt-devel= (also listed in =Containerfile=). =ncurses-devel= is optional for ai-glib's TUI; Podomation builds its static library. No new host packages are installed by this change.
+
+AI plugins link ai-glib's factory and its transitive MCP, YAML, XML and libdex dependencies. Archive prerequisites force a relink after an ai-glib submodule update; the top-level modules target builds ai-glib before entering the AI module directory.

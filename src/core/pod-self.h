@@ -42,7 +42,7 @@ typedef enum
  *
  * The live state of a single event chain: the immutable facts about the
  * event that started it (trace id, source, sequence number), the chain
- * key/value store, the step history, and a borrowed handle on the
+ * key/value store, the step history, and a retained handle on the
  * engine-owned per-pod state.
  *
  * Reference counted, and deliberately not a #GObject: it is created and
@@ -58,6 +58,19 @@ typedef struct _PodSelfContext PodSelfContext;
  * single #PodSelfContext.
  */
 typedef struct _PodSelfPodStates PodSelfPodStates;
+
+GType pod_self_context_get_type(void) G_GNUC_CONST;
+GType pod_self_pod_states_get_type(void) G_GNUC_CONST;
+
+/**
+ * pod_self_pod_states_ref:
+ * @self: a per-pod state table
+ *
+ * Retains the shared table for contexts and boxed consumers.
+ *
+ * Returns: (transfer full): the retained table
+ */
+PodSelfPodStates *pod_self_pod_states_ref(PodSelfPodStates *self);
 
 /* --- Per-pod state (engine-owned) --- */
 
@@ -75,7 +88,8 @@ PodSelfPodStates *pod_self_pod_states_new (void);
  * pod_self_pod_states_free:
  * @self: (transfer full): a #PodSelfPodStates
  *
- * Frees the table and every per-pod store it holds.
+ * Releases a reference, freeing the table and its stores after the last
+ * context or boxed consumer releases it.
  */
 void              pod_self_pod_states_free (PodSelfPodStates *self);
 
@@ -102,8 +116,8 @@ const gchar      *pod_self_pod_states_get_id (PodSelfPodStates *self,
  * @event_seq: the engine-wide sequence number of this event
  * @pod_states: (transfer none): the engine's per-pod state table
  *
- * Creates a context for one event chain. @pod_states is borrowed and must
- * outlive the context.
+ * Creates a context for one event chain. The context retains @pod_states
+ * until its final reference is released.
  *
  * Returns: (transfer full): a new #PodSelfContext
  */

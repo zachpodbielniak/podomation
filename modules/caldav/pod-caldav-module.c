@@ -449,11 +449,7 @@ pod_caldav_module_dispose(GObject *object)
 {
     PodCaldavModule *self = POD_CALDAV_MODULE(object);
 
-    if (self->poll_timer_id > 0)
-    {
-        g_source_remove(self->poll_timer_id);
-        self->poll_timer_id = 0;
-    }
+    pod_source_clear(&self->poll_source);
 
     g_clear_object(&self->session);
 
@@ -649,7 +645,7 @@ pod_caldav_module_init(PodCaldavModule *self)
     self->poll_interval_seconds = 60;
     self->lookahead_minutes     = 15;
     self->session               = NULL;
-    self->poll_timer_id         = 0;
+    self->poll_source         = NULL;
     self->running               = FALSE;
     self->last_sync_token       = 0;
     self->fired_events          = g_hash_table_new_full(
@@ -666,6 +662,13 @@ pod_caldav_module_new(void)
 }
 
 /* --- Module entry point --- */
+
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
 
 G_MODULE_EXPORT GType
 pod_module_register(void)

@@ -310,6 +310,92 @@ test_timer_module_constructor_params(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* The timer lands on the context it was handed, and stops there       */
+/*                                                                     */
+/* Both assertions are made against a private, non-default context,    */
+/* because that is the only place either defect is visible. The module */
+/* used to store g_source_attach()'s id and hand it to                 */
+/* g_source_remove(), which searches the *default* context: for an     */
+/* embedded engine -- where the source is handed the context the       */
+/* application pushed -- stop() found nothing, the timer kept ticking  */
+/* into a stopped module, and a source holding the same small integer  */
+/* in the default context was destroyed instead.                       */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+	guint ticks;
+} TimerTickCount;
+
+static void
+on_timer_event_fired(PodModule   *module,
+                     const gchar *event_name,
+                     GVariant    *event_data,
+                     gpointer     user_data)
+{
+	TimerTickCount *count = user_data;
+
+	(void)module;
+	(void)event_name;
+	(void)event_data;
+
+	count->ticks++;
+}
+
+static void
+drain_context(GMainContext *context, guint max)
+{
+	guint i;
+
+	for (i = 0; i < max; i++)
+	{
+		if (!g_main_context_iteration(context, FALSE))
+			break;
+	}
+}
+
+static void
+test_timer_module_honours_its_context(void)
+{
+	PodTimerModule *m;
+	GMainContext   *context;
+	TimerTickCount  count;
+	GError         *error = NULL;
+	guint           after_stop;
+
+	count.ticks = 0;
+
+	m = g_object_new(POD_TYPE_TIMER_MODULE, NULL);
+	m->interval_ms = 0;
+
+	g_signal_connect(m, "event-fired",
+	                 G_CALLBACK(on_timer_event_fired), &count);
+
+	context = g_main_context_new();
+
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), context,
+	                                     &error));
+	g_assert_no_error(error);
+
+	/* Nothing on the default context should run it... */
+	drain_context(g_main_context_default(), 5);
+	g_assert_cmpuint(count.ticks, ==, 0);
+
+	/* ...and the context it was given must. */
+	drain_context(context, 20);
+	g_assert_cmpuint(count.ticks, >, 0);
+
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+
+	after_stop = count.ticks;
+	drain_context(context, 20);
+	g_assert_cmpuint(count.ticks, ==, after_stop);
+
+	g_main_context_unref(context);
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -346,6 +432,8 @@ main(int   argc,
 	                test_timer_module_multiple_instances);
 	g_test_add_func("/timer-module/parent-type",
 	                test_timer_module_parent_type);
+	g_test_add_func("/timer-module/honours-its-context",
+	                test_timer_module_honours_its_context);
 	g_test_add_func("/timer-module/constructor-params",
 	                test_timer_module_constructor_params);
 

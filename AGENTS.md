@@ -9,12 +9,30 @@ Podomation is a modular, event-driven automation engine. C codebase on GLib/GObj
 ```bash
 make DEBUG=1          # Debug build -> build/debug/
 make                  # Release build -> build/release/
-make test             # Run all tests
+make test             # Run all tests (`make tests` is an alias)
 make test-verbose     # Verbose test output
 make DEBUG=1 test     # Debug tests
+make test-integration # ...plus the cases needing real infrastructure
 ```
 
 Output: `build/release/` or `build/debug/` (with `DEBUG=1`).
+
+### Tests stay hermetic
+
+`make test` must pass with no network, no podman, no libvirt and nothing
+listening anywhere. A test needing real infrastructure skips unless
+`POD_TEST_INTEGRATION` is set, and runs under `make test-integration`.
+
+**A test that can hang is worse than one that fails.** The container
+module's `ssh://` test used to spawn a real `ssh` at `127.0.0.1`; on a
+machine that has not accepted that host key, OpenSSH runs `SSH_ASKPASS`
+and waits for a person for ever, taking every test after it with it. A
+failure names itself; a hang looks exactly like a slow build.
+
+Anything shelling out to `ssh` passes `-o BatchMode=yes` **in the module**,
+not just in the test — nobody is watching a connection the engine opens.
+An empty `DISPLAY` or `SSH_ASKPASS` does not reliably suppress the helper.
+See `docs/module-development.org#hermetic-tests`.
 
 ## Code Style
 
@@ -257,6 +275,8 @@ As of 1.0.0 there are **114** modules — 17 `event-source`, 23 `event-handler`,
 current inventory is listed in `skills/podomation-dsl/reference/modules.md`; regenerate it from
 `list-modules` rather than editing either list by hand.
 
+`ai_chat` selects all ai-glib HTTP and CLI providers through `modules.ai_chat.provider`, including `openai-compatible`, `codex-cli`, `cursor`, and `antigravity`; discover their options with `help-module ai_chat`. `ai_classify` and `ai_digest` accept HTTP providers only. See `docs/modules/ai_chat.org` for CLI session semantics.
+
 One of them, `self`, is **not** a `.so`: it is compiled into libpodomation and registered by
 `pod_module_manager_new()`, so it is present with or without `-M`. It behaves like any other
 handler module everywhere else — `list-modules`, `help-module`, LSP completion, validation.
@@ -436,6 +456,72 @@ make test                           # Run all
 
 ## Conventions
 
+- **Never reach for the default `GMainContext`.** `g_timeout_add()`,
+  `g_idle_add()`, `g_io_add_watch()`, `g_unix_fd_add()`,
+  `g_unix_signal_add()` and `g_source_remove()` all operate on the
+  *default* context regardless of the thread-default, so every one of
+  them is a bug in an embedded engine. Use `core/pod-source.h`:
+  `pod_timeout_source_attach()` / `_attach_seconds()` /
+  `pod_idle_source_attach()` / `pod_io_watch_source_attach()` to start
+  one and `pod_source_clear(&self->source)` to stop it, and hold the
+  `GSource *` rather than the id. The engine's context is
+  `self->context` (`pod_engine_get_main_context()`); a source module is
+  handed one as `start()`'s `context` argument. This cost a hard
+  deadlock: `dispatch_binding_with_timeout()` ran a nested `GMainLoop`
+  on the default context, so an application driving its own context
+  never returned from the emit -- and no test caught it, because they
+  all run on the default context where the two are the same object.
+  A test that means to catch it runs on a `g_main_context_new()`, which
+  is what `tests/test-source-helpers.c` does; on the default context the
+  wrong spelling and the right one behave identically.
+  `tools/check-source-helpers.sh` fails `make test` on any of those
+  spellings in `src/` or `modules/`, comments stripped first, because no
+  unit test can see a call site that drifted back. Every site is
+  converted; the list that used to sit here is empty.
+- **`NULL` is the *global default* context, not the thread-default.**
+  `g_source_attach(src, NULL)` goes exactly where `g_timeout_add()` does,
+  so passing NULL to the helpers above fixes the removal half and nothing
+  else. This was asserted the other way round in `pod-source.h`'s own doc
+  comment, in `pod-mqtt-broker.c`, and in a test named
+  `null-context-uses-thread-default` that asserted something true of both
+  readings -- three copies of a claim nobody had run. Checked against GLib
+  2.88.3 with a context pushed. A caller genuinely handed no context -- a
+  *handler*, or `PodModuleClass.activate`, which takes none -- asks for
+  `g_main_context_get_thread_default()` by name; `otel`, `aggregate`,
+  `mq_fifo`, `mq_mqueue` and the MQTT broker all do.
+- **An fd watch on the wrong context is worse than a timer on it.** A
+  timer that does not fire is a feature that does not happen; a
+  `g_io_add_watch()` on a loop nobody runs is a device, a FIFO, a
+  mountinfo poll or a libvirt socket that is *never read at all*, with a
+  module reporting itself as running throughout. The check script found
+  seven modules nobody had written down -- `udev`, `fs_mount`, `mq_fifo`,
+  `mq_mqueue`, `aggregate`, `dlq` and `ntfy` -- and four of them were of
+  that kind. The hand-written list was of the calls somebody had noticed,
+  which is what a hand-written list always is.
+- **A `g_source_remove()` against a field nothing ever assigns is a
+  feature that does not exist.** `ntfy` had `auto_reconnect` and
+  `reconnect_interval_s` in its config, its help text and its properties,
+  a `reconnect_timer` field, and two removals of it -- in `stop()` and in
+  `dispose()` -- against a value that could only ever be 0. Nothing
+  attached one, so a dropped ntfy stream has never been re-subscribed.
+  `dlq` had the same shape with `poll_source_id` and a "periodic DLQ file
+  scan" that does not exist. Both dead fields are gone and both gaps are
+  named in a comment where the field was, because deleting the removals
+  is what makes the gap visible: the code read as though the feature was
+  there. ntfy's auto-reconnect is still unimplemented.
+- **Read a handler's arguments with `core/pod-params.h`, never
+  `g_variant_lookup()` alone.** They arrive as a positional tuple from
+  the DSL -- *both* call forms build one, because
+  `build_params_from_kwargs()` maps the keyword names onto the declared
+  order first -- and as an `a{sv}` from a C caller. `g_variant_lookup()`
+  asserts its argument is a dictionary, so a module reading only that
+  shape takes a GLib CRITICAL and then refuses for an argument that was
+  supplied. Prefer `pod_params_lookup_string(handler, event_name,
+  params, "name")`, which takes the position from the module's own
+  `get_handler_params()` rather than from a number written out at the
+  call site. An empty string reads as absent in both shapes: the engine
+  pads a keyword call out to the handler's declared width with `""`, so
+  a deliberate empty string and an omitted optional are the same bytes.
 - Modules are `.so` shared objects loaded at runtime from `module_paths`
 - Each module exports a `pod_module_register` symbol returning a GType
 - Module DSL names (e.g., `timer`) match the string returned by `get_name()`
@@ -460,7 +546,20 @@ make test                           # Run all
 | `get_help` | Full help text for `help-module` subcommand | added |
 | padding[4] | Reserved for future ABI-compatible additions | remaining |
 
-When adding a new virtual method, consume one padding slot and update this table.
+When adding a new virtual method, consume one padding slot, update this table,
+**and bump `POD_MODULE_ABI_VERSION` in `src/module/pod-module.h`**. Taking a
+padding slot changes the shape of `PodModuleClass`: a module built after the
+change sets a pointer an older engine reads as padding, and an older module
+leaves one the newer engine calls through. The loader refuses a module whose
+`pod_module_abi_version` stamp disagrees -- *before* calling
+`pod_module_register()`, because registering is what hands over the mismatched
+class and a GType registration cannot be undone. A module exporting no stamp is
+loaded with a warning: absent is "it did not say", not "it said no", and
+refusing on it would break every module built before the check existed.
+`POD_MODULE_DECLARE_ABI()` emits the symbol and every shipped module has it;
+`tests/test-module-abi.c` fails if one loses it, and it checks the built `.so`
+files rather than grepping the sources -- a macro in a file the module's
+Makefile does not compile would pass a grep.
 
 ## CLI Subcommands
 

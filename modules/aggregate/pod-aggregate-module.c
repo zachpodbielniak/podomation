@@ -197,6 +197,13 @@ pod_aggregate_module_init(PodAggregateModule *self)
 /* Module entry point                                                 */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Stamps this .so with the module ABI it was compiled against, so an
+ * engine loading a stale copy of it can refuse rather than register a
+ * GType whose class struct is a different shape.
+ */
+POD_MODULE_DECLARE_ABI()
+
 G_MODULE_EXPORT GType
 pod_module_register(void)
 {

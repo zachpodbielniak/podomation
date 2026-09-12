@@ -16,7 +16,10 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 #include <string.h>
+
+#include "pod-test-quiet.h"
 
 #include "../modules/db/base/pod-db-module.c"
 #include "../modules/db/sqlite/pod-sqlite-module.c"
@@ -573,6 +576,177 @@ test_db_module_handler_params_unknown(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* A positional call reaches the handler                               */
+/*                                                                     */
+/* Both DSL call forms build a tuple -- build_params_from_kwargs()      */
+/* maps the names onto the declared order first -- so a module that     */
+/* reads its arguments only with g_variant_lookup() receives nothing    */
+/* from the DSL, and takes a GLib CRITICAL on the way (lookup asserts   */
+/* its argument is a dictionary). The refusal then names the argument   */
+/* rather than the marshalling, which sends whoever reads it to the     */
+/* wrong layer entirely.                                                */
+/*                                                                     */
+/* Each test calls a handler with a positional tuple and asserts        */
+/* nothing complained that the argument was missing. What the call      */
+/* fails on instead (no database open) is not the subject.              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Calls @handler_name on a fresh sqlite module and returns everything
+ * that was logged. Transfer full.
+ */
+static gchar *
+db_call_and_capture(const gchar *handler_name,
+                    GVariant    *params)
+{
+	PodSqliteModule *m;
+	GVariant        *result = NULL;
+	PodTestQuiet     quiet;
+	gchar           *log;
+
+	m = g_object_new(POD_TYPE_SQLITE_MODULE, NULL);
+
+	pod_test_quiet_begin(&quiet);
+	pod_event_handler_handle_event(POD_EVENT_HANDLER(m), handler_name,
+	                               NULL, params, &result);
+	log = pod_test_quiet_end(&quiet);
+
+	if (result != NULL)
+		g_variant_unref(result);
+	g_variant_unref(params);
+	g_object_unref(m);
+
+	return log;
+}
+
+static void
+test_db_module_positional_query_is_read(void)
+{
+	gchar *log;
+
+	log = db_call_and_capture("query",
+	                          g_variant_ref_sink(
+	                              g_variant_new("(s)", "SELECT 1")));
+
+	g_assert_null(strstr(log, "missing"));
+
+	g_free(log);
+}
+
+static void
+test_db_module_kwargs_query_is_read(void)
+{
+	GVariantBuilder b;
+	gchar          *log;
+
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "sql",
+	                      g_variant_new_string("SELECT 1"));
+
+	log = db_call_and_capture("query",
+	                          g_variant_ref_sink(
+	                              g_variant_builder_end(&b)));
+
+	g_assert_null(strstr(log, "missing"));
+
+	g_free(log);
+}
+
+static void
+test_db_module_positional_subscribe_is_read(void)
+{
+	gchar *log;
+
+	log = db_call_and_capture("subscribe",
+	                          g_variant_ref_sink(
+	                              g_variant_new("(s)", "changes")));
+
+	g_assert_null(strstr(log, "missing"));
+
+	g_free(log);
+}
+
+/*
+ * The sqlite subclass reads its own parameters the same way. pragma
+ * takes a name and an optional value, so this also covers the padding:
+ * the "" in argument 1 must not read as "set the pragma to nothing".
+ */
+static void
+test_db_module_positional_pragma_is_read(void)
+{
+	gchar *log;
+
+	log = db_call_and_capture("pragma",
+	                          g_variant_ref_sink(
+	                              g_variant_new("(ss)",
+	                                            "journal_mode", "")));
+
+	g_assert_null(strstr(log, "missing"));
+
+	g_free(log);
+}
+
+/* ------------------------------------------------------------------ */
+/* Closing releases the connection even with a statement outstanding   */
+/*                                                                     */
+/* sqlite3_close() refuses with SQLITE_BUSY while any prepared         */
+/* statement is alive and leaves the connection fully open; every call */
+/* site here then set the handle to NULL anyway, so the refusal went   */
+/* with the only pointer to it. The check below is the documented      */
+/* difference: after sqlite3_close() a refused connection still        */
+/* executes SQL, after sqlite3_close_v2() it is a zombie and answers   */
+/* SQLITE_MISUSE.                                                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_db_module_close_releases_busy_connection(void)
+{
+	PodSqliteModule *m;
+	sqlite3         *db;
+	sqlite3_stmt    *stmt = NULL;
+	GError          *error = NULL;
+	gchar           *path;
+	int              rc;
+
+	path = g_build_filename(g_get_tmp_dir(),
+	                        "pod-sqlite-close-v2.db", NULL);
+	g_unlink(path);
+
+	m = g_object_new(POD_TYPE_SQLITE_MODULE, NULL);
+	m->db_path = g_strdup(path);
+
+	g_assert_true(pod_sqlite_module_db_open(POD_DB_MODULE(m), NULL,
+	                                        &error));
+	g_assert_no_error(error);
+
+	db = m->db;
+	g_assert_nonnull(db);
+
+	g_assert_cmpint(sqlite3_exec(db, "CREATE TABLE t(x);",
+	                             NULL, NULL, NULL), ==, SQLITE_OK);
+
+	/* Outstanding statement: this is what makes close() refuse. */
+	g_assert_cmpint(sqlite3_prepare_v2(db, "SELECT * FROM t;", -1,
+	                                   &stmt, NULL), ==, SQLITE_OK);
+
+	pod_sqlite_module_db_close(POD_DB_MODULE(m));
+	g_assert_null(m->db);
+
+	/*
+	 * The connection must be on its way out. sqlite3_close() would
+	 * have left it wide open here and this would be SQLITE_OK.
+	 */
+	rc = sqlite3_exec(db, "CREATE TABLE u(y);", NULL, NULL, NULL);
+	g_assert_cmpint(rc, ==, SQLITE_MISUSE);
+
+	sqlite3_finalize(stmt);
+
+	g_object_unref(m);
+	g_unlink(path);
+	g_free(path);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -629,6 +803,16 @@ main(int argc, char *argv[])
 	                test_db_module_handler_params_backup);
 	g_test_add_func("/db-module/handler-params-unknown",
 	                test_db_module_handler_params_unknown);
+	g_test_add_func("/db-module/positional-query-is-read",
+	                test_db_module_positional_query_is_read);
+	g_test_add_func("/db-module/kwargs-query-is-read",
+	                test_db_module_kwargs_query_is_read);
+	g_test_add_func("/db-module/positional-subscribe-is-read",
+	                test_db_module_positional_subscribe_is_read);
+	g_test_add_func("/db-module/positional-pragma-is-read",
+	                test_db_module_positional_pragma_is_read);
+	g_test_add_func("/db-module/close-releases-busy-connection",
+	                test_db_module_close_releases_busy_connection);
 
 	return g_test_run();
 }
