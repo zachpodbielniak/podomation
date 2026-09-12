@@ -235,3 +235,7 @@ want to ignore the synthetic first event:
 pod net = wifi->new();
 net->on_connected where net->initial != "true" => log->write_info("wifi changed");
 ```
+
+### Registry events
+
+`registry` watches an explicitly configured repository on a Registry v2 endpoint (Docker Hub uses `https://registry-1.docker.io` and `library/name` for official images). Optional constructor arguments after the original `base_url, repo, token, poll_min` are `tag_pattern`, `username`, and `password`. Public bearer negotiation is automatic. Events include `on_new_tag`, `on_tag_updated`, `on_tag_removed`, `on_poll_failed`, and `on_recovered`; tag events also have parameterized forms. Repushing `latest` with changed content fires `on_tag_updated("latest")`. `get_tags()`, `get_digest(tag)`, and asynchronous `refresh()` should be called on the configured pod. Full semantics and polling limitations: `docs/modules/registry.org`.

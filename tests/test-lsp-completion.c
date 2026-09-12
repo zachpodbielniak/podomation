@@ -390,10 +390,36 @@ test_resolve_pod_module_from_text(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* Registry introspection must be usable through a configured pod on both
+ * sides of a binding, including incomplete text while the user is typing. */
+static void
+test_registry_completion(void)
+{
+	g_autoptr(PodModuleManager) manager = load_modules();
+	g_autoptr(JsonArray) events = NULL;
+	g_autoptr(JsonArray) handlers = NULL;
+	if (!have_modules(manager, "registry", NULL)) {
+		g_test_skip("registry module not built");
+		return;
+	}
+	events = complete_at_end(manager,
+		"pod reg = registry->new(\"https://ghcr.io\", \"team/app\");\nreg->on_");
+	g_assert_true(array_has_label(events, "on_tag_updated"));
+	g_assert_true(array_has_label(events, "on_tag_removed"));
+	g_assert_true(array_has_label(events, "on_poll_failed"));
+	g_assert_true(array_has_label(events, "on_recovered"));
+	handlers = complete_at_end(manager,
+		"pod reg = registry->new(\"https://ghcr.io\", \"team/app\");\nreg->on_tag_updated => reg->");
+	g_assert_true(array_has_label(handlers, "get_tags"));
+	g_assert_true(array_has_label(handlers, "get_digest"));
+	g_assert_true(array_has_label(handlers, "refresh"));
+}
+
 int
 main(int argc, char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/lsp/completion/registry", test_registry_completion);
 
 	g_test_add_func("/lsp/completion/handler-via-pod-name",
 	                test_handler_via_pod_name);

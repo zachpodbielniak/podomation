@@ -433,7 +433,7 @@ print, log, email, network (HTTP client), webhook, system, transform, metrics, s
 
 ### Combined (Source + Handler) (40)
 
-HTTP server, GPIO, power, WiFi, Ethernet, idle/lock/suspend, Bluetooth, MPRIS, display, audio, clipboard, camera, geo, weather, market, systemd, sysmon, registry, disk, OctoPrint, Telegram, context, cmacs (Emacs/cmacs editor bridge), receipt (ESC/POS thermal printers), process, MQTT, container, socket, PostgreSQL, SQLite, FIFO event bus, POSIX message queue, aggregate, AI chat, AI Claude Code, AI OpenCode, AI Grok Build (xAI `grok` CLI agent), chat, dead letter queue, event store
+HTTP server, GPIO, power, WiFi, Ethernet, idle/lock/suspend, Bluetooth, MPRIS, display, audio, clipboard, camera, geo, weather, market, systemd, sysmon, registry (tag additions/updates/removals and polling health), disk, OctoPrint, Telegram, context, cmacs (Emacs/cmacs editor bridge), receipt (ESC/POS thermal printers), process, MQTT, container, socket, PostgreSQL, SQLite, FIFO event bus, POSIX message queue, aggregate, AI chat, AI Claude Code, AI OpenCode, AI Grok Build (xAI `grok` CLI agent), chat, dead letter queue, event store
 
 See [docs/modules/](docs/modules/) for per-module documentation.
 

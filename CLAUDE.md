@@ -500,3 +500,7 @@ counts. Confirm those with `podomation help-module <name>` and `podomation simul
 ## Git Commits
 
 Use Conventional Commits: `feat:`, `fix:`, `docs:`, `test:`, `chore:`, `refactor:`
+
+### Registry monitor
+
+The existing `registry` dual module watches one Registry v2 repository per pod, with exact-tag or glob filtering, automatic anonymous/private bearer negotiation, Basic authentication, digest-change/removal events and polling health edges. Its original four constructor arguments remain valid; optional `tag_pattern`, `username`, `password` follow them. Use `on_tag_updated("latest")` for repushes, and invoke `get_tags`, `get_digest` and `refresh` on the configured pod. See `docs/modules/registry.org`; polling is not a provider audit-event feed. Tests use a local SoupServer.
