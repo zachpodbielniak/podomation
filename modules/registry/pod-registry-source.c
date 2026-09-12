@@ -48,7 +48,7 @@ pod_registry_apply_snapshot(PodRegistryModule *self, GHashTable *snapshot)
 	self->have_state = TRUE;
 	if (!emit) return;
 	g_hash_table_iter_init(&iter, current);
-	while (g_hash_table_iter_next(&iter, &key, &value))
+	while (generation == self->generation && g_hash_table_iter_next(&iter, &key, &value))
 	{
 		const gchar *old = g_hash_table_lookup(previous, key);
 		if (generation != self->generation) return;
@@ -58,7 +58,7 @@ pod_registry_apply_snapshot(PodRegistryModule *self, GHashTable *snapshot)
 			registry_emit_tag(self, "on_tag_updated", key, value, old);
 	}
 	g_hash_table_iter_init(&iter, previous);
-	while (g_hash_table_iter_next(&iter, &key, &value))
+	while (generation == self->generation && g_hash_table_iter_next(&iter, &key, &value))
 	{
 		if (generation != self->generation) return;
 		if (!g_hash_table_contains(current, key))
@@ -161,6 +161,7 @@ pod_registry_module_start(PodEventSource *source, GMainContext *context, GError 
 	PodRegistryModule *self = POD_REGISTRY_MODULE(source);
 	if (self->monitoring) return TRUE;
 	if (!pod_registry_validate(self, error)) return FALSE;
+	self->generation++;
 	/* Discard an earlier standalone refresh before taking a fresh baseline. */
 	if (self->pending != NULL) g_cancellable_cancel(self->pending);
 	g_clear_object(&self->pending);

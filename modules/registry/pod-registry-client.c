@@ -206,6 +206,7 @@ registry_authenticate(PodRegistryRequest *request, const gchar *challenge,
 	query = soup_form_encode("service", service != NULL ? service : "", "scope", scope, NULL);
 	url = g_strdup_printf("%s%c%s", realm, strchr(realm, '?') != NULL ? '&' : '?', query);
 	message = soup_message_new("GET", url);
+	if (message == NULL) goto invalid;
 	if (request->username[0] != '\0')
 	{
 		g_autofree gchar *basic = registry_basic(request);
@@ -242,8 +243,14 @@ registry_fetch(PodRegistryRequest *request, const gchar *method, const gchar *ur
 	{
 		g_autoptr(SoupMessage) message = soup_message_new(method, current);
 		g_autoptr(GBytes) body = NULL;
-		SoupMessageHeaders *headers = soup_message_get_request_headers(message);
+		SoupMessageHeaders *headers;
 		guint status;
+		if (message == NULL)
+		{
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Registry request URL is invalid");
+			return NULL;
+		}
+		headers = soup_message_get_request_headers(message);
 		soup_message_headers_replace(headers, "Accept", REGISTRY_ACCEPT);
 		if (request->authorization != NULL)
 			soup_message_headers_replace(headers, "Authorization", request->authorization);

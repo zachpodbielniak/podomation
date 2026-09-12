@@ -669,6 +669,34 @@ test_reentrant_stop(void)
 }
 
 static void
+start_on_event(PodEventSource *source, const gchar *name, GVariant *data, gpointer user_data)
+{
+	RegistryFixture *fixture = user_data;
+	g_autoptr(GError) error = NULL;
+	(void)name;
+	(void)data;
+	g_assert_true(pod_event_source_start(source, fixture->context, &error));
+	g_assert_no_error(error);
+}
+
+/* A start during a standalone refresh clears the just-committed cache. Its
+ * iterator must be abandoned before asking GLib for another entry. */
+static void
+test_reentrant_start(void)
+{
+	RegistryFixture *fixture = fixture_new("*");
+	poll_fixture(fixture);
+	g_signal_connect(fixture->module, "event-fired", G_CALLBACK(start_on_event), fixture);
+	fixture->phase = 1;
+	poll_fixture(fixture);
+	g_assert_cmpuint(fixture->names->len, ==, 1);
+	g_assert_true(fixture->module->monitoring);
+	g_assert_true(fixture->module->have_state);
+	g_assert_cmpstr(g_hash_table_lookup(fixture->module->tags, "latest"), ==, DIGEST_B);
+	fixture_free(fixture);
+}
+
+static void
 test_cancel_in_flight(void)
 {
 	RegistryFixture *fixture = fixture_new("latest");
@@ -779,6 +807,7 @@ main(int argc, char **argv)
 	g_test_add_func("/registry/handlers", test_handlers);
 	g_test_add_func("/registry/lifecycle", test_lifecycle);
 	g_test_add_func("/registry/reentrant-stop", test_reentrant_stop);
+	g_test_add_func("/registry/reentrant-start", test_reentrant_start);
 	g_test_add_func("/registry/cancel-in-flight", test_cancel_in_flight);
 	g_test_add_func("/registry/legacy-pagination", test_legacy_pagination);
 	return g_test_run();
