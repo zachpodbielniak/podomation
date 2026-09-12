@@ -3,11 +3,14 @@
 # Copyright (C) 2026
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Builds seven separate .so files:
+# Builds ten separate .so files:
 #   libpod-module-ai_chat.so        - HTTP API providers (Claude, OpenAI, etc.)
 #   libpod-module-ai_claude_code.so - Claude Code CLI agent
 #   libpod-module-ai_opencode.so    - OpenCode CLI agent
 #   libpod-module-ai_grok_build.so  - Grok Build CLI agent (xAI `grok`)
+#   libpod-module-ai_codex_cli.so   - Codex CLI agent
+#   libpod-module-ai_cursor.so      - Cursor CLI agent
+#   libpod-module-ai_antigravity.so - Antigravity CLI agent
 #   libpod-module-ai_classify.so    - AI text classification handler
 #   libpod-module-ai_digest.so      - AI text summarization handler
 #   libpod-module-ai_vision.so      - AI image description/detection handler
@@ -71,3 +74,18 @@ $(DIGEST_SO): $(DIGEST_SRC)
 $(VISION_SO): $(VISION_SRC)
 	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Ivision \
 		-shared -fPIC $(filter %.c,$^) -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
+
+# Dedicated CLI providers share the event/lifecycle base, but each exports its
+# own module name, constructor metadata, configuration block and GType.
+NEW_CLI_SOS = $(OUTDIR)/libpod-module-ai_codex_cli.so \
+              $(OUTDIR)/libpod-module-ai_cursor.so \
+              $(OUTDIR)/libpod-module-ai_antigravity.so
+all: $(NEW_CLI_SOS)
+
+$(NEW_CLI_SOS): $(BASE_SRC) base/pod-ai-module.h $(AI_GLIB_STATIC) $(AI_GLIB_MCP_STATIC) $(AI_GLIB_YAML_GLIB_STATIC)
+	$(CC) $(MODULE_CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Ibase \
+		-shared -fPIC $(filter %.c,$^) -o $@ $(MODULE_LDFLAGS) $(AI_LIBS)
+
+$(OUTDIR)/libpod-module-ai_codex_cli.so: codex_cli/pod-ai-codex-cli-module.c codex_cli/pod-ai-codex-cli-module.h
+$(OUTDIR)/libpod-module-ai_cursor.so: cursor/pod-ai-cursor-module.c cursor/pod-ai-cursor-module.h
+$(OUTDIR)/libpod-module-ai_antigravity.so: antigravity/pod-ai-antigravity-module.c antigravity/pod-ai-antigravity-module.h

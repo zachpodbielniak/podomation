@@ -83,7 +83,7 @@ Read it before writing anything non-trivial:
 **RULE #3: Any change to the DSL must be mirrored into that skill, in the same commit.**
 See [Agent Skill — Keep In Sync](#agent-skill--keep-in-sync).
 
-**RULE #4: `data/examples/` validates, but only syntactically.** All 97 files there pass
+**RULE #4: `data/examples/` validates, but only syntactically.** All 101 files there pass
 `podomation validate` and `make check-examples` keeps it that way — so the *syntax* is a
 safe model. The handler names, event names and argument counts in them are **not** checked
 by the validator (see below), so confirm those against `help-module` before copying.
@@ -271,11 +271,13 @@ validator over example text.
 A `pod` declaration needs an `event-source` or `dual` module; the right side of `=>` needs an
 `event-handler` or `dual` module. Both are checked at validate time.
 
-As of 1.0.0 there are **114** modules — 17 `event-source`, 23 `event-handler`, 74 `dual`. The
+As of 1.0.0 there are **117** modules — 17 `event-source`, 23 `event-handler`, 77 `dual`. The
 current inventory is listed in `skills/podomation-dsl/reference/modules.md`; regenerate it from
 `list-modules` rather than editing either list by hand.
 
 `ai_chat` selects all ai-glib HTTP and CLI providers through `modules.ai_chat.provider`, including `openai-compatible`, `codex-cli`, `cursor`, and `antigravity`; discover their options with `help-module ai_chat`. `ai_classify` and `ai_digest` accept HTTP providers only. See `docs/modules/ai_chat.org` for CLI session semantics.
+
+Dedicated CLI modules `ai_codex_cli`, `ai_cursor`, and `ai_antigravity` each have their own YAML block and `new([session_id], [working_directory])` constructor, matching the other CLI modules; responses include `session_id` when available.
 
 One of them, `self`, is **not** a `.so`: it is compiled into libpodomation and registered by
 `pod_module_manager_new()`, so it is present with or without `-M`. It behaves like any other
@@ -424,7 +426,7 @@ error case — that is what stops the skill from rotting.
 ### Ground rules for skill content
 
 - Verify against the parser, never from memory or from this file. `podomation validate` decides.
-- `data/examples/` is syntactically sound (all 97 validate, enforced by `make check-examples`),
+- `data/examples/` is syntactically sound (all 101 validate, enforced by `make check-examples`),
   but the validator never checks handler names or arity — do not copy those on faith.
 - Prefer teaching discovery (`podomation list-modules`, `help-module <name>`) over hardcoded lists
   that go stale.
@@ -590,7 +592,7 @@ Order of authority when sources disagree:
 1. `podomation validate` — the parser itself
 2. `skills/podomation-dsl/` — machine-checked against the parser by `make verify-skill`
 3. This file — a quick reference, hand-maintained, can drift
-4. `data/examples/` — authoritative for *syntax* (all 97 validate, gated by `make check-examples`),
+4. `data/examples/` — authoritative for *syntax* (all 101 validate, gated by `make check-examples`),
    not for handler names or argument counts
 
 Remember that `validate` does not check handler function names, event names, or argument
