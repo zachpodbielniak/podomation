@@ -1,73 +1,140 @@
-* registry --- Container Registry Tags
+#+title: Registry events
+#+description: Portable container registry polling, authentication and tag digest monitoring
+#+authors: Podomation contributors
+#+categories: modules containers
+#+created: 2026-09-12T18:00:00-04:00
+#+updated: 2026-09-12T18:33:00-04:00
+#+version: 2
+
+* registry — Container registry events
 :PROPERTIES:
 :CUSTOM_ID: registry--container-registry-tags
 :END:
-*Role:* Combined (Source + Handler)
-*DSL name:* =registry=
+*Role:* Combined (Source + Handler). *DSL name:* =registry=.
 
-Polls a Docker Registry v2 repository's tag list and fires =on_new_tag= when a
-new tag appears --- the basis for GitOps-style "new image pushed → redeploy"
-automation.
-
---------------
+Watches a repository on a Docker Registry HTTP API v2 / OCI Distribution endpoint. Reports new tags, changed manifest digests (including a repush of =latest=), removed tags and polling failure/recovery. The existing registry module is extended; no additional module or provider-specific dependency is needed.
 
 ** Declaration
 :PROPERTIES:
 :CUSTOM_ID: declaration
 :END:
 #+begin_example
-pod reg = registry->new("https://registry.example.com", "web/app");
-pod reg = registry->new("https://registry.example.com", "web/app", "TOKEN", 2);
+pod reg = registry->new("https://registry-1.docker.io", "library/alpine", "", 5, "latest");
+pod releases = registry->new("https://quay.io", "example/app", "", 2, "v*");
+pod packages = registry->new("https://ghcr.io", "example/app");
 #+end_example
 
-=token= is an optional bearer token for private registries; =poll_min= defaults
-to 5 minutes.
+| Position | Parameter     | Default | Meaning |
+|----------+---------------+---------+---------|
+| 1 | =base_url= | required | HTTP(S) registry API base, without userinfo, query or fragment; trailing slash accepted |
+| 2 | =repo= | required | Exact repository path, such as =library/alpine= or =team/app= |
+| 3 | =token= | empty | Pre-issued registry bearer token |
+| 4 | =poll_min= | 5 | Integer interval in minutes, between 1 and 71582788 |
+| 5 | =tag_pattern= | =*= | Exact tag or case-sensitive =*= / =?= glob |
+| 6 | =username= | empty | Login or robot account for Basic authentication or bearer exchange |
+| 7 | =password= | empty | Login password, personal access token or robot token |
 
---------------
+The original four constructor positions remain compatible. Invalid URLs, repository paths, patterns, constructor names and intervals are rejected. Empty optional constructor arguments use defaults, matching the engine's keyword-argument padding. Empty/default module instances are discovery templates and cannot start polling. The =modules.registry= YAML block is accepted for consistency with examples but has no effect; configuration belongs to each pod constructor.
 
-** Events (Source)
+Declare separate pods for multiple registries, repositories, credentials or filters. An exact tag queries its manifest directly, avoiding tag enumeration and reducing requests. A wildcard watch enumerates the repository in pages and retrieves a manifest digest for every selected tag. Quote tag names with punctuation in event bindings.
+
+** Registry endpoints and authentication
+:PROPERTIES:
+:CUSTOM_ID: authentication
+:END:
+| Registry | =base_url= | =repo= example |
+|----------+------------+----------------|
+| Docker Hub | =https://registry-1.docker.io= | =library/alpine= (official), =owner/image= |
+| Quay | =https://quay.io= | =organization/image= |
+| GitHub Container Registry | =https://ghcr.io= | =owner/image= |
+| GitLab / Harbor / Distribution / other compatible registries | Their registry endpoint, including port if needed | Repository path as configured there |
+
+Public repositories may still require bearer negotiation; the client handles a =401 WWW-Authenticate: Bearer= challenge automatically. Private repositories need pull access. Provide username and password/PAT for token exchange or Basic authentication; a PAT is not necessarily a pre-issued registry bearer token. Anonymous bearer exchange sends no login credentials. Tokens returned as either =token= or =access_token= are accepted. A rejected token is renegotiated once per request; each poll starts with fresh authentication state.
+
+#+begin_example
+pod private_image = registry->new("https://ghcr.io", "example/private-app", "", 5, "latest", "${REGISTRY_USER}", "${REGISTRY_PASSWORD}");
+#+end_example
+
+Credentials are per pod. No credential file or external CLI is required or read automatically. Use the existing environment/secret interpolation mechanism instead of committing credentials. TLS certificate verification remains enabled. An explicitly configured =http://= endpoint permits HTTP for a local registry; otherwise token realms must use HTTPS. An authenticated registry's challenge is trusted to identify its token service. HTTP token realms must share the explicitly configured HTTP registry origin. Redirects never cross origins, and token-service redirects are rejected.
+
+** Events
 :PROPERTIES:
 :CUSTOM_ID: events-source
 :END:
-*** =on_new_tag(TAG)=
-:PROPERTIES:
-:CUSTOM_ID: on_new_tag
-:END:
-A new tag appeared in the repository. The first poll seeds the tag set silently;
-subsequent new tags fire the event. Quote tags with dots: =on_new_tag("v1.2.3")=.
+| Event | Meaning |
+|-------+---------|
+| =on_new_tag= / =on_new_tag(TAG)= | A selected tag appeared after the baseline |
+| =on_tag_updated= / =on_tag_updated(TAG)= | An existing tag points to a different manifest/index digest |
+| =on_tag_removed= / =on_tag_removed(TAG)= | A previously selected tag disappeared |
+| =on_poll_failed= | First failed poll in a failure episode, including startup failure |
+| =on_recovered= | First successful complete poll following a failure |
 
-*Event data:* =a{sv}= --- =repo=, =tag=.
+Tag events contain =registry=, =repo=, =tag=, =digest= and =previous_digest=. New tags have an empty =previous_digest=; removed tags have an empty =digest=. Health events contain =registry=, =repo=, =status_code= (integer; zero for transport failures), =retry_after= (integer seconds, capped at one day), and =message=. Repeated failures do not repeat alerts. Tag events are emitted in both bare and parameterized forms; a broad event glob can therefore match both.
 
---------------
+The first successful poll after every start establishes a silent tag/digest baseline. The baseline is in memory and resets on restart. A startup failure followed by success emits recovery but no initial tag events. No-change polls are silent. Deletion followed by recreation emits a new-tag event again.
 
-** Handler Actions
+** Handlers
 :PROPERTIES:
 :CUSTOM_ID: handler-actions
 :END:
-| Action     | Params | Description                |
-|------------+--------+----------------------------|
-| =get_tags= | ---    | return the known tag list  |
-| =refresh=  | ---    | re-query now               |
+Invoke handlers on the named pod to access that pod's cache and configuration.
 
---------------
+| Action | Parameters | Returned fields |
+|--------+------------+-----------------|
+| =get_tags()= | none | =repo=, =count= (integer), =tags= (sorted newline-separated string), =initialized= |
+| =get_digest(tag)= | Exact tag string | =repo=, =tag=, =digest=, =found=, =initialized= |
+| =refresh()= | none | =ok=: poll accepted/coalesced; this is not an HTTP success result |
 
-** Requirements
+Boolean fields are strings ="true"= / ="false"= for DSL guards. Cache reads perform no network I/O. Before baseline, =initialized= is false; absent or filtered-out tags have =found= false and empty digest. Invalid arguments fail the handler. =refresh= fails for invalid configuration or an active retry delay; concurrent refreshes coalesce into one poll.
+
+** Consistency, limits and portability
 :PROPERTIES:
 :CUSTOM_ID: requirements
 :END:
-Outbound HTTPS to a Docker Registry v2 endpoint. Public Docker Hub repos need a
-pull token (=token=); self-hosted registries usually work anonymously.
+All pages and selected manifest digests must succeed before the new snapshot replaces the cache. Invalid JSON, permission errors, rate limits, pagination loops, unsafe links and manifest failures preserve the previous snapshot. A tag disappearing between enumeration and manifest lookup invalidates the poll. This prevents partial failures from becoming spurious deletion events. Exact-tag watches treat manifest =404= as absence, which can also mean the repository is absent; wildcard watches treat repository =404= as failure, not deletion of all tags.
 
---------------
+The worker performs bounded synchronous HTTP away from the engine loop and returns results on the source's main context. Stop cancels in-flight I/O and invalidates the request generation; late callbacks cannot update a restarted source. There is one poll per pod at a time. Each HTTP operation has a 30-second I/O timeout. Response bodies are bounded at 8 MiB, enumeration at 1000 pages, and selected tags at 10000; exceeding a limit fails the poll without changing state. These are safety bounds, not a whole-poll deadline. Tag enumeration follows the server's =Link: rel="next"= pagination and rejects unexpected links; a full 100-tag page without Link uses =last= pagination for older registries. Server =Retry-After= on HTTP 429/503 is honored up to one day; retries also wait at least the configured interval and may occur on a later timer tick.
+
+Manifest =HEAD= requests accept OCI manifests/indexes and Docker schema-2 manifests/lists. Missing digest headers or unsupported HEAD fall back to downloading and SHA-256 hashing the schema-2 manifest document. Image layers are never downloaded. Index digests detect multi-platform image changes without selecting an architecture. Tagged OCI artifacts can also be observed; untagged referrers are outside the tag watcher.
+
+Registry v2 provides a portable state API, not a universal audit-event feed. Polling cannot observe identical-digest repushes, all intermediate changes between polls, pulls/download counts, vulnerability scan completion, permission changes or provider audit records. Those need a provider's webhook/API and can feed Podomation's existing HTTP/webhook modules. Repository enumeration across an entire hosted registry is not portable; configure the repositories you want to watch. Actual access and features depend on each registry's API and account permissions.
+
+Build requirements for this module are Fedora =gcc=, =make=, =pkgconf-pkg-config=, =glib2-devel=, =libsoup3-devel= and =json-glib-devel= plus the project's existing build dependencies. No new package dependency is introduced. The regression tests use a loopback SoupServer and require neither external registry access nor real credentials.
 
 ** Example
 :PROPERTIES:
 :CUSTOM_ID: example
 :END:
 #+begin_example
-pod reg = registry->new("https://reg.example.com", "web/app");
-reg->on_new_tag("latest")
-    => system->execute("kubectl rollout restart deploy/app");
+pod reg = registry->new("https://registry-1.docker.io", "library/alpine", "", 5, "latest");
+reg->on_tag_updated("latest") => log->write_info("updated {event->repo}:{event->tag} to {event->digest}");
+reg->on_poll_failed => log->write_error("registry poll failed: {event->message}");
+reg->on_recovered => log->write_info("registry polling recovered");
+res cached := reg->on_tag_updated("latest") => reg->get_digest("latest");
 #+end_example
 
-See =data/examples/registry.yaml= for a complete configuration.
+See =data/examples/registry.yaml= for a validated configuration. Use =on_tag_updated=, rather than =on_new_tag=, for redeployment when an existing tag is repushed with different content.
+
+** Protocol references
+:PROPERTIES:
+:CUSTOM_ID: references
+:END:
+- [[https://distribution.github.io/distribution/spec/api/][Distribution HTTP API v2]]
+- [[https://distribution.github.io/distribution/spec/auth/token/][Distribution token authentication]]
+- [[https://github.com/opencontainers/distribution-spec/blob/main/spec.md][OCI Distribution specification]]
+
+** Verification
+:PROPERTIES:
+:CUSTOM_ID: verification
+:END:
+The default test suite checks constructor/introspection, parsing and the snapshot state machine without network access. Protocol tests use a private loopback SoupServer and opt into sockets with the repository's integration flag; they do not contact hosted registries or require real credentials.
+
+#+begin_src bash
+make DEBUG=1 test
+POD_TEST_INTEGRATION=1 ./build/debug/tests/test-registry-module
+./build/debug/podomation -M build/debug/modules help-module registry
+./build/debug/podomation --config=data/examples/registry.yaml -M build/debug/modules validate
+./build/debug/podomation --config=data/examples/registry.yaml -M build/debug/modules simulate
+#+end_src
+
+Coverage includes anonymous and private bearer exchange, Basic authentication, token renewal, pagination (including full pages without Link), malformed/error responses, exact/glob selection, digest fallback, deletion/recreation, retry delays, private-context completion, in-flight cancellation and reentrant stop/start. Public-image baseline smoke tests were also performed against Docker Hub =library/alpine=, Quay =fedora/fedora= and GHCR =astral-sh/uv= on 2026-09-12; provider-side mutation events and real private credentials are covered by the local protocol fixture rather than by modifying remote images.

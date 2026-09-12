@@ -1,31 +1,28 @@
-# registry.yaml - Watch a container registry repo for new image tags
-#
-#   ./build/debug/podomation --config=data/examples/registry.yaml \
-#       -M build/debug/modules run
-
+# registry.yaml - Observe new tags, repushes, removals and registry health.
+# ./build/debug/podomation --config=data/examples/registry.yaml -M build/debug/modules run
 engine:
   log_level: info
   graceful_shutdown_timeout: 3
-
 module_paths:
   - build/debug/modules
   - /usr/lib64/podomation/modules
   - /usr/lib/podomation/modules
-
 pods: |
-  # registry->new(base_url, repo, [token], [poll_min])
-  pod reg = registry->new("https://registry.example.com", "web/app", "", 5);
+  # First four constructor arguments are backward compatible.
+  # Exact tags avoid enumerating every tag in a large repository.
+  pod reg = registry->new("https://registry-1.docker.io", "library/alpine", "", 5, "latest");
+  reg->on_new_tag => log->write_info("new {event->repo}:{event->tag} digest={event->digest}");
+  reg->on_tag_updated("latest") => log->write_info("repushed latest: {event->previous_digest} -> {event->digest}");
+  reg->on_tag_removed => log->write_info("removed {event->repo}:{event->tag}");
+  reg->on_poll_failed => log->write_error("registry poll failed HTTP {event->status_code}: {event->message}");
+  reg->on_recovered => log->write_info("registry polling recovered");
+  res cached := reg->on_tag_updated("latest") => reg->get_digest("latest");
 
-  reg->on_new_tag => log->write_info("new tag {event->tag} in {event->repo}");
-
-  # GitOps: roll the deployment when :latest is re-pushed (quote the tag)
-  reg->on_new_tag("latest")
-      => system->execute("kubectl rollout restart deploy/app");
-
+  # Additional repositories use independent pods; replace paths with yours.
+  # pod quay = registry->new("https://quay.io", "example/app", "", 5, "v*");
+  # pod ghcr = registry->new("https://ghcr.io", "example/app", "", 5, "latest", "${REGISTRY_USER}", "${REGISTRY_PASSWORD}");
 modules:
   registry:
     enabled: true
   log:
-    enabled: true
-  system:
     enabled: true
