@@ -1068,6 +1068,10 @@ int main(int argc, char *argv[])
 :PROPERTIES:
 :CUSTOM_ID: hermetic-tests
 :END:
+
+=make test=, =make tests=, =make test-verbose=, and =make test-integration= disable inherited SSH/Git askpass helpers, Git terminal prompts, and the user's SSH agent for both their build prerequisites and test processes. Git's SSH transport runs with =BatchMode=yes=. These target-specific settings leave ordinary builds and the installed engine's environment unchanged. Integration tests must use noninteractive fixture credentials; they cannot depend on unlocking a personal key through an agent.
+
+=make check-test-environment= exercises the real Makefile entry points with a fake askpass helper and hostile inherited credential settings, verifying both a build prerequisite and the test executable. It runs automatically with the test suite and needs Bash, GNU make, coreutils, and ripgrep; use ShellCheck to lint =tools/check-test-environment.sh=. No socket, SSH server, or desktop dialog is involved in this regression.
 =make test= must pass with no network, no podman, no libvirt and nothing
 listening anywhere. Anything needing real infrastructure is skipped unless
 =POD_TEST_INTEGRATION= is set, and runs under =make test-integration=:

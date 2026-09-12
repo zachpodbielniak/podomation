@@ -409,9 +409,25 @@ $(OUTDIR)/tests/test-module-abi: $(TESTDIR)/test-module-abi.c $(LIB_STATIC) $(AB
 check-source-helpers:
 	@tools/check-source-helpers.sh
 
+# Tests and their build prerequisites must not inherit the desktop's
+# askpass helper or signing agent. BatchMode alone cannot stop an external
+# agent from opening its own key-unlock dialog. Keep this target-specific:
+# normal builds and the installed engine retain the user's authentication.
+test test-verbose test-integration: export SSH_ASKPASS := /bin/false
+test test-verbose test-integration: export SSH_ASKPASS_REQUIRE := never
+test test-verbose test-integration: export SSH_AUTH_SOCK :=
+test test-verbose test-integration: export SSH_AGENT_PID :=
+test test-verbose test-integration: export GIT_ASKPASS := /bin/false
+test test-verbose test-integration: export GIT_TERMINAL_PROMPT := 0
+test test-verbose test-integration: export GIT_SSH_COMMAND := ssh -o BatchMode=yes
+
+.PHONY: check-test-environment
+check-test-environment:
+	@tools/check-test-environment.sh
+
 # Tests
 .PHONY: test
-test: check-source-helpers $(TEST_BINARIES)
+test: check-source-helpers check-test-environment $(TEST_BINARIES)
 	@echo "Running tests..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
@@ -428,7 +444,7 @@ test: check-source-helpers $(TEST_BINARIES)
 tests: test
 
 .PHONY: test-verbose
-test-verbose: check-source-helpers $(TEST_BINARIES)
+test-verbose: check-source-helpers check-test-environment $(TEST_BINARIES)
 	@echo "Running tests (verbose)..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
@@ -444,7 +460,7 @@ test-verbose: check-source-helpers $(TEST_BINARIES)
 # ever, and stops every test after it. A hang is worse than a failure --
 # it names nothing, and it looks exactly like a slow build.
 .PHONY: test-integration
-test-integration: check-source-helpers $(TEST_BINARIES)
+test-integration: check-source-helpers check-test-environment $(TEST_BINARIES)
 	@echo "Running tests (with integration)..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \

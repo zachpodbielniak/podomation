@@ -23,6 +23,8 @@ Output: `build/release/` or `build/debug/` (with `DEBUG=1`).
 listening anywhere. A test needing real infrastructure skips unless
 `POD_TEST_INTEGRATION` is set, and runs under `make test-integration`.
 
+All test targets and their build prerequisites disable inherited SSH/Git askpass helpers, terminal Git prompts, and SSH agent access. This is target-specific and leaves ordinary builds and the installed engine unchanged. `make check-test-environment` injects hostile credential settings and verifies both build and runner environments for `test`, `tests`, `test-verbose`, and `test-integration`. Integration fixtures must authenticate without interactive credentials.
+
 **A test that can hang is worse than one that fails.** The container
 module's `ssh://` test used to spawn a real `ssh` at `127.0.0.1`; on a
 machine that has not accepted that host key, OpenSSH runs `SSH_ASKPASS`
