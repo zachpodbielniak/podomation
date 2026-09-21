@@ -608,7 +608,7 @@ pod_config_set_defaults(PodConfig *self)
 	 * agents: grok's bypass mode also lifts the sandbox, so opting into it
 	 * should be a decision rather than the default. */
 	m->ai_grok_build.enabled            = FALSE;
-	m->ai_grok_build.model              = g_strdup("grok-4.6");
+	m->ai_grok_build.model              = g_strdup("grok-4.7");
 	m->ai_grok_build.system_prompt      = g_strdup("");
 	m->ai_grok_build.session_id         = g_strdup("");
 	m->ai_grok_build.session_persist    = TRUE;

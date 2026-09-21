@@ -261,7 +261,7 @@ pod_ai_grok_build_module_get_config_example(PodModule *module)
     return
         "  ai_grok_build:\n"
         "    enabled: false\n"
-        "    model: \"grok-4.6\"\n"
+        "    model: \"grok-4.7\"\n"
         "    system_prompt: \"\"\n"
         "    session_id: \"\"\n"
         "    session_persist: true\n"
@@ -296,7 +296,7 @@ pod_ai_grok_build_module_get_help(PodModule *module)
         "CONFIG\n"
         "  ai_grok_build:\n"
         "    enabled: false\n"
-        "    model: \"grok-4.6\"          # run `grok models` for the real list\n"
+        "    model: \"grok-4.7\"          # run `grok models` for the real list\n"
         "    system_prompt: \"\"           # sent only on a fresh session\n"
         "    session_id: \"\"              # resume a previous session\n"
         "    session_persist: true       # capture and resume sessions\n"

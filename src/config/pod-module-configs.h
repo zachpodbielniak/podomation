@@ -590,7 +590,7 @@ typedef struct _PodAiAntigravityConfig {
 /**
  * PodAiGrokBuildConfig:
  * @enabled: whether the ai_grok_build module is loaded
- * @model: Grok Build model (e.g. "grok-4.6")
+ * @model: Grok Build model (e.g. "grok-4.7")
  * @system_prompt: system prompt, sent only on a fresh session
  * @session_id: session ID to resume (empty = new session)
  * @session_persist: capture and resume sessions across calls

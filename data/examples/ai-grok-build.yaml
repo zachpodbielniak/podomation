@@ -24,7 +24,7 @@ engine:
 modules:
   ai_grok_build:
     enabled: true
-    model: "grok-4.6"
+    model: "grok-4.7"
     system_prompt: "You are a careful maintenance agent. Explain what you changed."
     session_persist: true
 

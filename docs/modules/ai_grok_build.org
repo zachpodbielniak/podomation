@@ -88,7 +88,7 @@ response, not a running session total.
 modules:
   ai_grok_build:
     enabled: true
-    model: "grok-4.6"
+    model: "grok-4.7"
     system_prompt: ""
     session_id: ""
     session_persist: true
@@ -107,7 +107,7 @@ modules:
 
 | Property             | Type    | Default    | Effect                                                     |
 |----------------------+---------+------------+------------------------------------------------------------|
-| =model=              | string  | =grok-4.6= | Run =grok models= for the authoritative list.              |
+| =model=              | string  | =grok-4.7= | Run =grok models= for the authoritative list.              |
 | =system_prompt=      | string  | ---        | Sent only on a fresh session; a resumed one already has it. |
 | =session_id=         | string  | ---        | Resume a session.                                          |
 | =session_persist=    | boolean | =true=     | Capture the session id and resume it on later calls.       |

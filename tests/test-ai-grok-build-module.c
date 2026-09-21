@@ -258,7 +258,7 @@ test_grok_build_config_defaults(void)
 	gb  = &cfg->modules.ai_grok_build;
 
 	g_assert_false(gb->enabled);
-	g_assert_cmpstr(gb->model, ==, "grok-4.6");
+	g_assert_cmpstr(gb->model, ==, "grok-4.7");
 	g_assert_true(gb->session_persist);
 	g_assert_false(gb->skip_permissions);
 	g_assert_cmpuint(gb->max_turns, ==, 0);
