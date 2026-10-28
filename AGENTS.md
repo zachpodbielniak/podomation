@@ -606,6 +606,54 @@ counts. Confirm those with `podomation help-module <name>` and `podomation simul
 
 Use Conventional Commits: `feat:`, `fix:`, `docs:`, `test:`, `chore:`, `refactor:`
 
+Do not push unless asked, except that a version bump is always pushed with its tag (see
+Versioning).
+
+## Versioning
+
+The version lives in `config.mk` (`VERSION_MAJOR`, `VERSION_MINOR`, `VERSION_MICRO`) and every
+release on master carries an annotated tag `v<MAJOR>.<MINOR>.<MICRO>` (e.g. `v1.0.1`) on the
+commit that sets it. The older lightweight tags `v0.1.0` and `v0.2.0` predate this policy and do
+not match their commits' `config.mk`; leave them alone.
+
+- **Micro** (+1): every change landing on master that changes what is built: bug fixes, patches,
+  small features, new handler/config options, polish (`fix`, `perf`, small `feat`, `refactor`,
+  a `chore(deps)` submodule bump that changes a bundled library). Changes that touch only docs,
+  tests, the skill or tooling (`docs`, `test`, `ci`, plain `chore`) do not bump; they ride with
+  the next release.
+- **Minor** (+1, micro back to 0): a major feature: a new module, a new DSL construct, a new
+  subsystem or CLI subcommand, or anything that breaks compatibility with earlier versions (DSL
+  syntax, YAML config keys, handler names or result properties, the C/GIR API).
+- **Major**: never bumped without asking the user first. It also changes the shared library's
+  SONAME (`libpodomation-1.0.so.$(VERSION_MAJOR)`).
+- `LIB_NAME`'s `-1.0` (the API/GIR version) and `POD_MODULE_ABI_VERSION` are separate and not
+  changed by these bumps; the ABI version follows its own rule (see PodModuleClass above).
+
+One bump per landing, the highest kind it contains: a merge that brings in several changes
+bumps once (minor if any of them is a major feature, else micro).
+
+- **Every landing is released at once.** Each landing on master that changes the build bumps,
+  is tagged and pushed immediately; nothing that changes the build waits on master untagged for
+  a later release.
+- **Merging a branch** (the usual case, from a worktree under `trees/`): bump in the merge
+  commit itself, so the tag marks the merge and the branch never carries a version:
+
+  ```bash
+  git merge --no-ff --no-commit feat/x     # resolve conflicts if any
+  $EDITOR config.mk                        # bump VERSION_MINOR or VERSION_MICRO
+  make clean all && make test              # the targets the change needs
+  git commit                               # merge message names the new version
+  git tag -a v1.1.0 -m 'v1.1.0'
+  git push origin master v1.1.0
+  ```
+
+  Fast-forward merges have no commit to hold the bump; use `--no-ff`. A merge that lands only
+  docs/tests may fast-forward and is not tagged.
+- **Working directly on master**: bump `config.mk` in the change's own commit (or, for a run of
+  commits, in the last one), then tag that commit and push it with the tag.
+- Tag only a commit whose `config.mk` matches the tag, after its build and tests pass; never move
+  or delete a pushed tag; a broken release is fixed by the next micro.
+
 ### Registry monitor
 
 The existing `registry` dual module watches one Registry v2 repository per pod, with exact-tag or glob filtering, automatic anonymous/private bearer negotiation, Basic authentication, digest-change/removal events and polling health edges. Its original four constructor arguments remain valid; optional `tag_pattern`, `username`, `password` follow them. Use `on_tag_updated("latest")` for repushes, and invoke `get_tags`, `get_digest` and `refresh` on the configured pod. See `docs/modules/registry.org`; polling is not a provider audit-event feed. Default tests avoid sockets; protocol tests use a local SoupServer with POD_TEST_INTEGRATION=1.
