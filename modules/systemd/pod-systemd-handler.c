@@ -23,6 +23,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include <sys/wait.h>	/* WIFEXITED, WEXITSTATUS: POSIX puts them here; glibc also has them in stdlib.h */
 
 #include "pod-systemd-private.h"
 

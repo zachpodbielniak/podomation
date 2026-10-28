@@ -370,8 +370,16 @@ pod_mqueue_broker_subscribe_impl(PodMessageBroker  *broker,
      */
     {
         GSource *watch;
+        gint     mq_fd;
 
-        watch = g_unix_fd_source_new((gint)mqd, G_IO_IN);
+        /* On Linux an mqd_t is a file descriptor. On FreeBSD it is a
+         * pointer, and mq_getfd_np(3) gives the descriptor to poll. */
+#if defined(__FreeBSD__)
+        mq_fd = mq_getfd_np(mqd);
+#else
+        mq_fd = (gint)mqd;
+#endif
+        watch = g_unix_fd_source_new(mq_fd, G_IO_IN);
         g_source_set_callback(watch, G_SOURCE_FUNC(on_mqueue_readable),
                               sub, NULL);
         sub->watch_source = pod_source_attach(

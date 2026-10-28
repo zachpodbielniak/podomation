@@ -5,7 +5,8 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Handles mount/unmount operations and mount info queries using
- * mount(2), umount2(2), and statvfs(2) syscalls.
+ * mount(2), umount2(2), and statvfs(2) syscalls -- on FreeBSD, nmount(2)
+ * and unmount(2) (see pod_fs_unmount and pod_fs_bind_mount below).
  */
 
 #include <podomation.h>
@@ -13,8 +14,97 @@
 #include <errno.h>
 #include <sys/mount.h>
 #include <sys/statvfs.h>
+#if defined(__FreeBSD__)
+#include <sys/param.h>
+#include <sys/uio.h>
+#endif
 
 #include "pod-fs-mount-private.h"
+
+/*
+ * The two direct syscalls differ between Linux and FreeBSD:
+ *
+ *   - Unmounting is umount2(2) on Linux and unmount(2) on FreeBSD. Both
+ *     take MNT_FORCE. FreeBSD has no lazy detach (MNT_DETACH): the kernel
+ *     cannot leave a busy filesystem attached to nothing, so lazy_unmount
+ *     fails there with ENOTSUP rather than quietly becoming a plain unmount.
+ *   - A bind mount is mount(2) with MS_BIND on Linux and a nullfs mount on
+ *     FreeBSD, made with nmount(2).
+ */
+#if defined(__FreeBSD__)
+#define POD_FS_MNT_DETACH (-1)
+#else
+#define POD_FS_MNT_DETACH MNT_DETACH
+#endif
+
+/*
+ * pod_fs_unmount:
+ * @mountpoint: the mount point
+ * @flags: 0, MNT_FORCE or POD_FS_MNT_DETACH
+ *
+ * Unmounts @mountpoint with the platform's syscall.
+ *
+ * Returns: 0 on success, or -1 with errno set
+ */
+static gint
+pod_fs_unmount(const gchar *mountpoint,
+               gint         flags)
+{
+#if defined(__FreeBSD__)
+    if (flags == POD_FS_MNT_DETACH)
+    {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return unmount(mountpoint, flags);
+#else
+    return umount2(mountpoint, flags);
+#endif
+}
+
+/*
+ * pod_fs_bind_mount:
+ * @source_path: the directory to make visible
+ * @target: where to make it visible
+ *
+ * Makes @source_path visible at @target: MS_BIND on Linux, nullfs on
+ * FreeBSD.
+ *
+ * Returns: 0 on success, or -1 with errno set
+ */
+static gint
+pod_fs_bind_mount(const gchar *source_path,
+                  const gchar *target)
+{
+#if defined(__FreeBSD__)
+    gchar        key_fstype[] = "fstype";
+    gchar        val_fstype[] = "nullfs";
+    gchar        key_fspath[] = "fspath";
+    gchar        key_target[] = "target";
+    g_autofree gchar *val_fspath = g_strdup(target);
+    g_autofree gchar *val_target = g_strdup(source_path);
+    struct iovec iov[6];
+
+    /* nmount(2) takes name/value pairs, each NUL-terminated string
+     * counted with its terminator: mount_nullfs(8) builds the same. */
+    iov[0].iov_base = key_fstype;
+    iov[0].iov_len  = sizeof(key_fstype);
+    iov[1].iov_base = val_fstype;
+    iov[1].iov_len  = sizeof(val_fstype);
+    iov[2].iov_base = key_fspath;
+    iov[2].iov_len  = sizeof(key_fspath);
+    iov[3].iov_base = val_fspath;
+    iov[3].iov_len  = strlen(val_fspath) + 1;
+    iov[4].iov_base = key_target;
+    iov[4].iov_len  = sizeof(key_target);
+    iov[5].iov_base = val_target;
+    iov[5].iov_len  = strlen(val_target) + 1;
+
+    return nmount(iov, (guint)G_N_ELEMENTS(iov), 0);
+#else
+    return mount(source_path, target, NULL, MS_BIND, NULL);
+#endif
+}
 
 static const gchar *handler_events[] = {
     "mount", "unmount", "lazy_unmount", "force_unmount",
@@ -232,7 +322,7 @@ handle_unmount_impl(PodEventHandler  *handler,
         return FALSE;
     }
 
-    ret = umount2(mountpoint, flags);
+    ret = pod_fs_unmount(mountpoint, flags);
 
     if (result != NULL)
     {
@@ -363,7 +453,7 @@ handle_bind_mount(PodEventHandler  *handler,
         return FALSE;
     }
 
-    ret = mount(source_path, target, NULL, MS_BIND, NULL);
+    ret = pod_fs_bind_mount(source_path, target);
 
     if (result != NULL)
     {
@@ -620,7 +710,7 @@ pod_fs_mount_module_handle_event(PodEventHandler  *handler,
         return handle_unmount_impl(handler, params, result, 0);
 
     if (g_strcmp0(event_name, "lazy_unmount") == 0)
-        return handle_unmount_impl(handler, params, result, MNT_DETACH);
+        return handle_unmount_impl(handler, params, result, POD_FS_MNT_DETACH);
 
     if (g_strcmp0(event_name, "force_unmount") == 0)
         return handle_unmount_impl(handler, params, result, MNT_FORCE);

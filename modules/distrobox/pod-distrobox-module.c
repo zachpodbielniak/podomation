@@ -26,6 +26,7 @@
  */
 
 #include <podomation.h>
+#include <sys/wait.h>	/* WIFEXITED, WEXITSTATUS: POSIX puts them here; glibc also has them in stdlib.h */
 
 #include "pod-distrobox-module.h"
 
