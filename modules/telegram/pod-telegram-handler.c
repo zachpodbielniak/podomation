@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <libsoup/soup.h>
 #include <string.h>
 
@@ -63,7 +64,7 @@ tg_send_cb(GObject *src, GAsyncResult *res, gpointer user_data)
 {
     GBytes *body;
     (void)user_data;
-    body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    body = pod_http_send_and_read_finish(SOUP_SESSION(src), res, NULL);
     if (body != NULL)
         g_bytes_unref(body);
 }
@@ -76,7 +77,7 @@ tg_fire(PodTelegramModule *self, const gchar *url)
     if (self->session == NULL)
         self->session = soup_session_new();
 
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
     if (msg == NULL)
         return;
     soup_session_send_and_read_async(self->session, msg, G_PRIORITY_DEFAULT,

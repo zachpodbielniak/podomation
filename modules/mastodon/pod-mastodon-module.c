@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-mastodon-private.h"
@@ -80,7 +81,7 @@ mastodon_rest_call(PodMastodonModule  *self,
         return FALSE;
     }
 
-    msg = soup_message_new(method, url);
+    msg = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     if (msg == NULL)
@@ -111,7 +112,7 @@ mastodon_rest_call(PodMastodonModule  *self,
         g_bytes_unref(body_bytes);
     }
 
-    response = soup_session_send_and_read(self->session, msg, NULL, error);
+    response = pod_http_send_and_read(self->session, msg, NULL, error);
 
     if (response == NULL)
     {

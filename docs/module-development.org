@@ -961,6 +961,33 @@ Three rules for the async form:
 
 The clipboard and camera modules follow this pattern end to end; copy from them.
 
+** Outbound HTTP: a credential never follows a redirect
+:PROPERTIES:
+:CUSTOM_ID: outbound-http
+:END:
+
+libsoup follows =301=, =302=, =303=, =307= and =308= by default and copies the request headers onto the redirected message. Releases before 3.6.6 kept =Authorization= even when =Location= named another host; every release still copies the rest --- =PRIVATE-TOKEN=, =X-Vault-Token=, =X-Gotify-Key=, =X-Api-Key=, a session cookie --- and turns a =POST= answered =301=/=302= into a =GET= carrying the same headers. A forge, a vault or a chat server that answered a redirect was handed the module's credential to pass on to wherever it pointed. On libsoup 3.6.6, checked: a =GET= with =X-Vault-Token= answered =302= arrived at the other host with the token; =Authorization= alone was dropped.
+
+So every request says whether it carries a credential when it is created, with =core/pod-http.h=. It is not part of =<podomation.h>= --- it pulls in =<libsoup/soup.h>=, which no other public header does and =podomation-1.0.pc= does not require --- so a module includes it by name, and it is left out of the GIR:
+
+#+begin_src C
+#include <podomation.h>
+#include <core/pod-http.h>
+
+msg = pod_http_message_new("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
+/* ... add the token header, the body ... */
+body = pod_http_send_and_read(self->session, msg, NULL, error);
+#+end_src
+
+- =POD_HTTP_CARRIES_CREDENTIALS= sets =SOUP_MESSAGE_NO_REDIRECT= before the caller can add a header, so nobody can add the credential first and forget the flag. It is the zero value, so a zero-initialised field errs safe. Use it when anything in the request is secret: a header, the body (a login form, an OAuth refresh), the URL (a Telegram bot token in the path), or a frame sent after a WebSocket handshake (Home Assistant's =auth= message).
+- =POD_HTTP_NO_CREDENTIALS= leaves libsoup's redirect handling as it was. Weather, RSS, public IP, health checks and webhooks without auth use it.
+- Read the answer with =pod_http_send_and_read()= or, in a =soup_session_send_and_read_async()= callback, =pod_http_send_and_read_finish()=. After a streaming send (=soup_session_send()=, =soup_session_send_finish()=) or a WebSocket handshake, call =pod_http_check_redirect()= on the message; in an async callback =soup_session_get_async_result_message()= returns it. A refused redirect is =POD_ERROR_HTTP_REDIRECT_REFUSED=, and never a body with a =3xx= status that a "below 400" check takes for success.
+- The error names the target's origin (=scheme://host[:port]=) when it is another server and the path when it is the same one; another host's path and query, and either side's userinfo, are never repeated. =pod_http_url_origin()= is the same reduction for a log line of your own.
+- A credential does not go in a URL when the API takes it in a header: a query string lands in access logs, proxies and every warning that quotes the URL. =gotify= sends its stream token as =X-Gotify-Key= and the =gitea_poll= / =forgejo_poll= commit poll no longer appends =&token== on top of its =Authorization= header. Telegram's bot API takes the token only in the path, so =telegram= keeps it there and its requests are credentialed.
+- The =registry= module is the one exception to the wrapper: it marks every message =NO_REDIRECT= itself and follows same-origin hops with a hop limit (=registry_fetch()=).
+
+=tools/check-http-redirects.sh= fails =make test= on any =soup_message_new()= (or its =_from_uri=, =_from_multipart=, =_from_encoded_form= forms) in =src/= or =modules/= outside =src/core/pod-http.c= and the registry client, comments stripped first --- the same arrangement as [[#check-source-helpers][check-source-helpers]], for the same reason. =tests/test-http-redirects.c= covers the decision without a socket, and against two loopback servers under =make test-integration=.
+
 ** Reading Handler Parameters
 :PROPERTIES:
 :CUSTOM_ID: reading-handler-parameters

@@ -287,7 +287,7 @@ test_gotify_ws_url_from_http(void)
 
     ws_url = gotify_build_ws_url(m);
     g_assert_cmpstr(ws_url, ==,
-                    "ws://gotify.local:8080/stream?token=tok123");
+                    "ws://gotify.local:8080/stream");
     g_free(ws_url);
     g_object_unref(m);
 }
@@ -306,7 +306,7 @@ test_gotify_ws_url_from_https(void)
 
     ws_url = gotify_build_ws_url(m);
     g_assert_cmpstr(ws_url, ==,
-                    "wss://gotify.example.com/stream?token=securetoken");
+                    "wss://gotify.example.com/stream");
     g_free(ws_url);
     g_object_unref(m);
 }
@@ -325,7 +325,7 @@ test_gotify_ws_url_already_ws(void)
 
     ws_url = gotify_build_ws_url(m);
     g_assert_cmpstr(ws_url, ==,
-                    "ws://gotify:8080/stream?token=t1");
+                    "ws://gotify:8080/stream");
     g_free(ws_url);
     g_object_unref(m);
 }

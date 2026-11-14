@@ -1,0 +1,190 @@
+/*
+ * pod-http.h - Outbound HTTP requests, and where they may be redirected
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ *
+ * libsoup follows 301/302/303/307/308 by default and copies the request
+ * headers onto the redirected message.  Releases before 3.6.6 kept
+ * Authorization even when Location named another host, and every
+ * release still copies the rest -- PRIVATE-TOKEN, X-Vault-Token,
+ * X-Gotify-Key, X-Api-Key, a session cookie -- so a forge, a vault or a
+ * chat server that answered a redirect sent the module's credential
+ * wherever it pointed.  A POST answered 301/302 is re-sent as a GET
+ * with the same headers, which is how a password-bearing login form
+ * becomes a credential-bearing GET to somebody else.
+ *
+ * So every outbound request says whether it carries a credential, at
+ * the moment it is created: pod_http_message_new().  One that does is
+ * never redirected, and a 3xx it is answered with becomes
+ * %POD_ERROR_HTTP_REDIRECT_REFUSED naming the origin to configure
+ * instead.  Read the response through pod_http_send_and_read() (or the
+ * _finish() variant, or pod_http_check_redirect() after a streaming
+ * send) and a refused redirect can never be mistaken for a success.
+ */
+
+#pragma once
+
+/*
+ * Not part of <podomation.h>: it pulls in <libsoup/soup.h>, which no
+ * other public header does and podomation-1.0.pc does not require, and
+ * g-ir-scanner is not given Soup-3.0.  Modules and tests include it by
+ * name; the Makefile keeps it out of the GIR scan.
+ */
+#if !defined(POD_INSIDE) && !defined(POD_COMPILATION)
+#error "<core/pod-http.h> is for libpodomation and its modules (POD_COMPILATION)."
+#endif
+
+#include <glib.h>
+#include <gio/gio.h>
+#include <libsoup/soup.h>
+
+G_BEGIN_DECLS
+
+/**
+ * PodHttpCredentials:
+ * @POD_HTTP_CARRIES_CREDENTIALS: the request carries a token, a key, a
+ *   password or a session cookie -- in a header, its body or its URL --
+ *   and must never be redirected
+ * @POD_HTTP_NO_CREDENTIALS: nothing in the request is secret; libsoup
+ *   may follow redirects as it always has
+ *
+ * Whether a request may follow a redirect.  The credentialed value is 0
+ * so a zero-initialised field, or a guess, errs on the safe side.
+ */
+typedef enum {
+    POD_HTTP_CARRIES_CREDENTIALS = 0,
+    POD_HTTP_NO_CREDENTIALS
+} PodHttpCredentials;
+
+/**
+ * pod_http_message_new: (skip)
+ * @method: the HTTP method
+ * @url: the URL to request
+ * @credentials: whether the request will carry a credential
+ *
+ * soup_message_new(), with %SOUP_MESSAGE_NO_REDIRECT set before any
+ * header can be added when @credentials is
+ * %POD_HTTP_CARRIES_CREDENTIALS -- so no caller can add the credential
+ * first and forget the flag.
+ *
+ * Returns: (transfer full) (nullable): the message, or %NULL if @url
+ *   does not parse
+ */
+SoupMessage *pod_http_message_new(const gchar        *method,
+                                  const gchar        *url,
+                                  PodHttpCredentials  credentials);
+
+/**
+ * pod_http_message_new_from_multipart: (skip)
+ * @url: the URL to POST to
+ * @multipart: the form
+ * @credentials: whether the request will carry a credential
+ *
+ * soup_message_new_from_multipart(), with the same guarantee as
+ * pod_http_message_new().
+ *
+ * Returns: (transfer full) (nullable): the message, or %NULL if @url
+ *   does not parse
+ */
+SoupMessage *pod_http_message_new_from_multipart(const gchar        *url,
+                                                 SoupMultipart      *multipart,
+                                                 PodHttpCredentials  credentials);
+
+/**
+ * pod_http_redirect_status_is_followable:
+ * @status: an HTTP status code
+ *
+ * Exactly the set libsoup's own redirect handler follows.  A 304 is a
+ * cache answer and a 300 is never followed automatically, so neither is
+ * a redirect a credential could ride.
+ *
+ * Returns: %TRUE if libsoup would have followed @status
+ */
+gboolean pod_http_redirect_status_is_followable(guint status);
+
+/**
+ * pod_http_url_origin:
+ * @url: (nullable): a URL
+ *
+ * scheme://host[:port], and nothing after it.  The path and query are
+ * left out on purpose: an ntfy topic is a capability, a Telegram path
+ * holds the bot token, and a redirect target's query may carry a code.
+ * This is the form of a URL that is safe to put in a log line.
+ *
+ * Returns: (transfer full) (nullable): the origin, or %NULL if @url
+ *   is %NULL or does not parse
+ */
+gchar *pod_http_url_origin(const gchar *url);
+
+/**
+ * pod_http_redirect_refusal:
+ * @requested_url: (nullable): the URL the request went to
+ * @status: the status it was answered with
+ * @location: (nullable): the response's Location header
+ *
+ * Decides whether a credentialed request's answer is a redirect it was
+ * refused, and if so says what to configure instead: the target's
+ * origin when it is another server, the path when it is the same one.
+ * Another server's path and query are never repeated.
+ *
+ * Returns: (transfer full) (nullable): a %POD_ERROR_HTTP_REDIRECT_REFUSED,
+ *   or %NULL when @status is not a redirect libsoup would follow
+ */
+GError *pod_http_redirect_refusal(const gchar *requested_url,
+                                  guint        status,
+                                  const gchar *location);
+
+/**
+ * pod_http_check_redirect: (skip)
+ * @message: a message that has been answered
+ * @error: return location for a #GError
+ *
+ * Fails with %POD_ERROR_HTTP_REDIRECT_REFUSED if @message was sent with
+ * %SOUP_MESSAGE_NO_REDIRECT and answered with a redirect.  A message
+ * allowed to follow redirects already has, so it always passes.  Call it
+ * after a streaming send (soup_session_send(), soup_session_send_finish())
+ * or a WebSocket handshake; the pod_http_send_and_read() pair calls it
+ * for you.
+ *
+ * Returns: %TRUE if the answer may be used
+ */
+gboolean pod_http_check_redirect(SoupMessage  *message,
+                                 GError      **error);
+
+/**
+ * pod_http_send_and_read: (skip)
+ * @session: the session
+ * @message: the message, from pod_http_message_new()
+ * @cancellable: (nullable): a #GCancellable
+ * @error: return location for a #GError
+ *
+ * soup_session_send_and_read(), then pod_http_check_redirect().
+ *
+ * Returns: (transfer full) (nullable): the body, or %NULL with @error set
+ */
+GBytes *pod_http_send_and_read(SoupSession   *session,
+                               SoupMessage   *message,
+                               GCancellable  *cancellable,
+                               GError       **error);
+
+/**
+ * pod_http_send_and_read_finish: (skip)
+ * @session: the session
+ * @result: the result handed to the soup_session_send_and_read_async()
+ *   callback
+ * @error: return location for a #GError
+ *
+ * soup_session_send_and_read_finish(), then pod_http_check_redirect() on
+ * the message @result belongs to -- which an async callback is never
+ * handed directly.
+ *
+ * Returns: (transfer full) (nullable): the body, or %NULL with @error set
+ */
+GBytes *pod_http_send_and_read_finish(SoupSession   *session,
+                                      GAsyncResult  *result,
+                                      GError       **error);
+
+G_END_DECLS

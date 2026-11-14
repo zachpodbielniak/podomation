@@ -14,6 +14,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
@@ -273,6 +274,95 @@ apply_custom_headers(SoupMessage *msg, const gchar *headers_json)
 }
 
 /*
+ * Whether a custom header's name says it carries a secret.
+ *
+ * The headers parameter is free-form JSON, so this is a reading of the
+ * name, not a guarantee: Authorization, Proxy-Authorization and Cookie
+ * by name, and anything mentioning a token, key, secret, password,
+ * session or auth -- X-Vault-Token, PRIVATE-TOKEN, X-Api-Key,
+ * X-Gotify-Key, X-Auth-Token.  Erring towards "secret" costs a
+ * redirect the person can configure around; erring the other way
+ * costs the secret.
+ */
+static gboolean
+header_name_is_credential(const gchar *name)
+{
+    static const gchar *const fragments[] = {
+        "token", "key", "secret", "password", "session", "auth", NULL
+    };
+    g_autofree gchar *lower = NULL;
+    guint i;
+
+    if (name == NULL)
+        return FALSE;
+
+    if (g_ascii_strcasecmp(name, "Cookie") == 0)
+        return TRUE;
+
+    lower = g_ascii_strdown(name, -1);
+    for (i = 0; fragments[i] != NULL; i++)
+    {
+        if (strstr(lower, fragments[i]) != NULL)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/*
+ * Whether a request built from @url and @params carries a credential:
+ * an auth_type/auth_value pair, userinfo in the URL (libsoup answers a
+ * 401 challenge with it), or a custom header whose name says so.  Such
+ * a request is created with POD_HTTP_CARRIES_CREDENTIALS and never
+ * follows a redirect -- see pod-http.h.
+ */
+static gboolean
+request_carries_credentials(const gchar *url,
+                            GVariant    *params)
+{
+    const gchar *auth_type    = get_string_param(params, "auth_type");
+    const gchar *auth_value   = get_string_param(params, "auth_value");
+    const gchar *headers_json = get_string_param(params, "headers");
+    g_autoptr(GUri) uri = NULL;
+
+    if (auth_type != NULL && auth_value != NULL)
+        return TRUE;
+
+    if (url != NULL)
+        uri = g_uri_parse(url, G_URI_FLAGS_NONE, NULL);
+    if (uri != NULL && g_uri_get_userinfo(uri) != NULL)
+        return TRUE;
+
+    if (headers_json != NULL && headers_json[0] != '\0')
+    {
+        g_autoptr(JsonParser) parser = json_parser_new();
+        JsonNode   *root;
+        JsonObject *obj;
+        GList      *members;
+        GList      *l;
+        gboolean    found = FALSE;
+
+        /* Unparseable headers are not applied, so they carry nothing. */
+        if (!json_parser_load_from_data(parser, headers_json, -1, NULL))
+            return FALSE;
+
+        root = json_parser_get_root(parser);
+        if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+            return FALSE;
+
+        obj = json_node_get_object(root);
+        members = json_object_get_members(obj);
+        for (l = members; l != NULL && !found; l = l->next)
+            found = header_name_is_credential((const gchar *)l->data);
+        g_list_free(members);
+
+        return found;
+    }
+
+    return FALSE;
+}
+
+/*
  * Build a standard HTTP response a{sv} dict with status_code,
  * message_body, and response_header.
  */
@@ -343,7 +433,10 @@ create_http_message(const gchar *method,
     const gchar *content_type;
     const gchar *headers_json;
 
-    msg = soup_message_new(method, url);
+    msg = pod_http_message_new(method, url,
+                               request_carries_credentials(url, params)
+                                   ? POD_HTTP_CARRIES_CREDENTIALS
+                                   : POD_HTTP_NO_CREDENTIALS);
     if (msg == NULL)
         return NULL;
 
@@ -415,14 +508,25 @@ execute_http_request(PodNetworkModule  *self,
                      NULL);
     }
 
-    /* Handle follow_redirects */
+    /*
+     * follow_redirects: false asks for the 3xx itself -- status_code and
+     * Location come back in the result, and nothing is followed, so
+     * there is nothing to refuse.  Otherwise a credentialed request
+     * (create_http_message() decided) has NO_REDIRECT already, and
+     * pod_http_send_and_read() turns a redirect it was answered with
+     * into an error naming where it pointed.
+     */
     if (!get_bool_param(params, "follow_redirects", TRUE))
     {
-        soup_message_set_flags(msg,
-            soup_message_get_flags(msg) | SOUP_MESSAGE_NO_REDIRECT);
+        soup_message_add_flags(msg, SOUP_MESSAGE_NO_REDIRECT);
+        response_body = soup_session_send_and_read(self->session, msg,
+                                                   NULL, &error);
     }
-
-    response_body = soup_session_send_and_read(self->session, msg, NULL, &error);
+    else
+    {
+        response_body = pod_http_send_and_read(self->session, msg,
+                                               NULL, &error);
+    }
 
     /* Restore default timeout if we changed it */
     if (per_request_timeout > 0 && self->timeout_seconds > 0)
@@ -489,7 +593,7 @@ handle_download(PodNetworkModule  *self,
         return FALSE;
     }
 
-    response_body = soup_session_send_and_read(self->session, msg, NULL, &error);
+    response_body = pod_http_send_and_read(self->session, msg, NULL, &error);
 
     if (error != NULL)
     {
@@ -600,7 +704,11 @@ handle_upload(PodNetworkModule  *self,
     g_free(basename);
     g_bytes_unref(file_bytes);
 
-    msg = soup_message_new_from_multipart(url, multipart);
+    msg = pod_http_message_new_from_multipart(
+        url, multipart,
+        request_carries_credentials(url, params)
+            ? POD_HTTP_CARRIES_CREDENTIALS
+            : POD_HTTP_NO_CREDENTIALS);
     soup_multipart_free(multipart);
 
     if (msg == NULL)
@@ -613,7 +721,7 @@ handle_upload(PodNetworkModule  *self,
     /* Apply auth headers */
     apply_auth_headers(msg, params);
 
-    response_body = soup_session_send_and_read(self->session, msg, NULL, &error);
+    response_body = pod_http_send_and_read(self->session, msg, NULL, &error);
 
     if (error != NULL)
     {
@@ -667,7 +775,9 @@ handle_oauth2_refresh(PodNetworkModule  *self,
 
     pod_network_module_ensure_session(self);
 
-    msg = soup_message_new(SOUP_METHOD_POST, token_url);
+    /* client_secret and refresh_token ride in the body: never redirected. */
+    msg = pod_http_message_new(SOUP_METHOD_POST, token_url,
+                               POD_HTTP_CARRIES_CREDENTIALS);
     if (msg == NULL)
     {
         g_warning("Network: invalid token_url '%s'", token_url);
@@ -691,7 +801,7 @@ handle_oauth2_refresh(PodNetworkModule  *self,
     g_bytes_unref(request_body);
     g_string_free(body, TRUE);
 
-    response_body = soup_session_send_and_read(self->session, msg, NULL, &error);
+    response_body = pod_http_send_and_read(self->session, msg, NULL, &error);
 
     if (error != NULL)
     {
@@ -924,7 +1034,7 @@ handle_paginate(PodNetworkModule  *self,
             break;
         }
 
-        response_body = soup_session_send_and_read(self->session,
+        response_body = pod_http_send_and_read(self->session,
                                                    msg, NULL, &error);
         if (error != NULL)
         {
@@ -1409,6 +1519,14 @@ pod_network_module_get_help(PodModule *module)
         "  auth_header      (string, optional)  Header name for api_key auth\n"
         "  timeout          (integer, optional) Per-request timeout (seconds)\n"
         "  follow_redirects (string, optional)  true/false (default true)\n"
+        "\n"
+        "REDIRECTS\n"
+        "  A request carrying a credential -- auth_type/auth_value, user:pass@\n"
+        "  in the URL, or a custom header named like Authorization, Cookie or\n"
+        "  *token*/*key*/*secret*/*auth* -- never follows a redirect; a 3xx\n"
+        "  fails naming the address to configure instead.  oauth2_refresh is\n"
+        "  always such a request.  follow_redirects: false still returns the\n"
+        "  3xx itself (status_code and Location) without following it.\n"
         "\n"
         "RETURNS (HTTP method handlers)\n"
         "  {status_code (uint32), message_body (string),\n"

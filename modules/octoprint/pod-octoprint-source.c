@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-octoprint-private.h"
@@ -125,7 +126,7 @@ octoprint_cb(GObject *src, GAsyncResult *res, gpointer user_data)
     const gchar        *data;
     gsize               len;
 
-    body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    body = pod_http_send_and_read_finish(SOUP_SESSION(src), res, NULL);
     if (body == NULL)
         return;
 
@@ -153,7 +154,7 @@ pod_octoprint_query(PodOctoprintModule *self)
         self->session = soup_session_new();
 
     url = g_strdup_printf("%s/api/job", self->base_url);
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
     if (msg == NULL)
         return;

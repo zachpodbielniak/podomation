@@ -9,6 +9,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-gotify-private.h"
@@ -268,7 +269,7 @@ gotify_backfill(PodGotifyModule *self)
         url = full_url;
     }
 
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     if (msg == NULL)
@@ -278,7 +279,7 @@ gotify_backfill(PodGotifyModule *self)
         soup_message_get_request_headers(msg),
         "X-Gotify-Key", self->client_token);
 
-    response = soup_session_send_and_read(self->session, msg, NULL, &error);
+    response = pod_http_send_and_read(self->session, msg, NULL, &error);
 
     if (response != NULL && error == NULL)
     {
@@ -361,6 +362,24 @@ on_ws_connected(GObject      *source,
     self->ws = soup_session_websocket_connect_finish(
         SOUP_SESSION(source), result, &error);
 
+    /*
+     * A handshake answered with a redirect it was not allowed to follow
+     * fails as "not a WebSocket"; say where it pointed instead.
+     */
+    if (self->ws == NULL)
+    {
+        SoupMessage *msg;
+        GError      *refusal = NULL;
+
+        msg = soup_session_get_async_result_message(SOUP_SESSION(source),
+                                                    result);
+        if (msg != NULL && !pod_http_check_redirect(msg, &refusal))
+        {
+            g_error_free(error);
+            error = refusal;
+        }
+    }
+
     if (self->ws == NULL)
     {
         g_warning("gotify: connection failed: %s", error->message);
@@ -413,7 +432,7 @@ gotify_connect(PodGotifyModule *self)
         return;
     }
 
-    msg = soup_message_new("GET", ws_url);
+    msg = pod_http_message_new("GET", ws_url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(ws_url);
 
     if (msg == NULL)
@@ -422,6 +441,10 @@ gotify_connect(PodGotifyModule *self)
         schedule_reconnect(self);
         return;
     }
+
+    /* The client token, in a header rather than the URL's query. */
+    soup_message_headers_replace(soup_message_get_request_headers(msg),
+                                 "X-Gotify-Key", self->client_token);
 
     g_message("gotify: connecting to %s...", self->url);
 

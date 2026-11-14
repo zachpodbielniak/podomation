@@ -14,6 +14,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <libsoup/soup.h>
 #include <string.h>
 #include <stdio.h>
@@ -388,7 +389,7 @@ on_feed_response(GObject      *source,
     const gchar     *data;
     gsize            data_len;
 
-    bytes = soup_session_send_and_read_finish(SOUP_SESSION(source),
+    bytes = pod_http_send_and_read_finish(SOUP_SESSION(source),
                                               result, &error);
 
     if (bytes == NULL || error != NULL)
@@ -449,7 +450,7 @@ rss_poll_all(PodRssModule *self)
         SoupMessage  *msg;
         FetchData    *fd;
 
-        msg = soup_message_new("GET", url);
+        msg = pod_http_message_new("GET", url, POD_HTTP_NO_CREDENTIALS);
         if (msg == NULL)
         {
             g_warning("rss: invalid URL '%s'", url);

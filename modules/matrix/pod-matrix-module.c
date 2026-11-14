@@ -13,6 +13,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
@@ -108,7 +109,7 @@ create_authenticated_message(PodMatrixModule *self,
     SoupMessageHeaders *hdrs;
     gchar              *auth_header;
 
-    msg = soup_message_new(method, url);
+    msg = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
     hdrs = soup_message_get_request_headers(msg);
 
     auth_header = g_strdup_printf("Bearer %s", self->access_token);
@@ -201,7 +202,7 @@ matrix_put_json(PodMatrixModule  *self,
                                               request_body);
     g_bytes_unref(request_body);
 
-    response_body = soup_session_send_and_read(self->session, msg,
+    response_body = pod_http_send_and_read(self->session, msg,
                                                 NULL, &error);
 
     if (response_body != NULL &&
@@ -269,7 +270,7 @@ matrix_post_json(PodMatrixModule  *self,
         g_bytes_unref(request_body);
     }
 
-    response_body = soup_session_send_and_read(self->session, msg,
+    response_body = pod_http_send_and_read(self->session, msg,
                                                 NULL, &error);
 
     if (response_body != NULL &&
@@ -317,7 +318,7 @@ matrix_get(PodMatrixModule *self,
 
     msg = create_authenticated_message(self, "GET", url);
 
-    response_body = soup_session_send_and_read(self->session, msg,
+    response_body = pod_http_send_and_read(self->session, msg,
                                                 NULL, &error);
 
     if (response_body != NULL &&
@@ -709,7 +710,7 @@ pod_matrix_module_do_sync(PodMatrixModule *self)
     msg = create_authenticated_message(self, "GET", url);
     g_free(url);
 
-    body = soup_session_send_and_read(self->session, msg, NULL, &error);
+    body = pod_http_send_and_read(self->session, msg, NULL, &error);
     if (body == NULL)
     {
         if (error != NULL)
@@ -1102,7 +1103,7 @@ handle_send_image(PodMatrixModule *self, GVariant *params, GVariant **result)
     g_bytes_unref(req_body);
     g_free(file_contents);
 
-    resp_body = soup_session_send_and_read(self->session, msg, NULL, NULL);
+    resp_body = pod_http_send_and_read(self->session, msg, NULL, NULL);
 
     if (resp_body != NULL && soup_message_get_status(msg) == SOUP_STATUS_OK)
     {
@@ -2059,7 +2060,7 @@ handle_upload_file(PodMatrixModule *self, GVariant *params, GVariant **result)
     g_bytes_unref(req_body);
     g_free(file_contents);
 
-    resp_body = soup_session_send_and_read(self->session, msg, NULL, NULL);
+    resp_body = pod_http_send_and_read(self->session, msg, NULL, NULL);
 
     if (resp_body != NULL && soup_message_get_status(msg) == SOUP_STATUS_OK)
     {

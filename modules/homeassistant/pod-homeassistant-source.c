@@ -18,6 +18,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-homeassistant-private.h"
@@ -518,6 +519,27 @@ on_ws_connected(GObject      *source,
     self->ws = soup_session_websocket_connect_finish(
         SOUP_SESSION(source), result, &error);
 
+    /*
+     * The handshake carries no header credential, but the first frame
+     * after it is {"type":"auth","access_token":...}, sent to whatever
+     * host the connection ended up on -- so the handshake never follows
+     * a redirect either.  A refused one fails as "not a WebSocket";
+     * say where it pointed instead.
+     */
+    if (self->ws == NULL)
+    {
+        SoupMessage *msg;
+        GError      *refusal = NULL;
+
+        msg = soup_session_get_async_result_message(SOUP_SESSION(source),
+                                                    result);
+        if (msg != NULL && !pod_http_check_redirect(msg, &refusal))
+        {
+            g_error_free(error);
+            error = refusal;
+        }
+    }
+
     if (self->ws == NULL)
     {
         g_warning("homeassistant: connection failed: %s", error->message);
@@ -564,7 +586,7 @@ ha_connect(PodHomeassistantModule *self)
     else
         ws_url = g_strconcat(self->url, "/api/websocket", NULL);
 
-    msg = soup_message_new("GET", ws_url);
+    msg = pod_http_message_new("GET", ws_url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(ws_url);
 
     if (msg == NULL)

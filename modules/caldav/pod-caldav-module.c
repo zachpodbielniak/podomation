@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-caldav-private.h"
@@ -117,7 +118,7 @@ caldav_http_request(PodCaldavModule  *self,
     if (self->session == NULL)
         self->session = soup_session_new();
 
-    msg = soup_message_new(method, url);
+    msg = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
     if (msg == NULL)
     {
         g_set_error(error, POD_ERROR, POD_ERROR_NETWORK,
@@ -152,7 +153,7 @@ caldav_http_request(PodCaldavModule  *self,
         g_bytes_unref(body_bytes);
     }
 
-    response = soup_session_send_and_read(self->session, msg, NULL, error);
+    response = pod_http_send_and_read(self->session, msg, NULL, error);
 
     if (response == NULL)
     {

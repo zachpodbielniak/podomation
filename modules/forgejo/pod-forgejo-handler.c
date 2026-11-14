@@ -12,6 +12,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-forgejo-private.h"
@@ -67,7 +68,7 @@ forgejo_api_call(PodForgejoModule  *self,
     else
         url = g_strdup_printf("%s/api/v1/%s", self->api_url, path);
 
-    msg = soup_message_new(method, url);
+    msg = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     if (msg == NULL)
@@ -100,7 +101,7 @@ forgejo_api_call(PodForgejoModule  *self,
         g_bytes_unref(body_bytes);
     }
 
-    resp_bytes = soup_session_send_and_read(self->session, msg, NULL, error);
+    resp_bytes = pod_http_send_and_read(self->session, msg, NULL, error);
 
     if (resp_bytes == NULL)
     {

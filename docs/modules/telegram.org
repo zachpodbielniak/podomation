@@ -58,6 +58,7 @@ All actions return =a{sv}= with an =ok= field (="true"= on success).
 - A Telegram bot token from =@BotFather=.
 - Outbound HTTPS to =api.telegram.org=.
 - No webhook configuration required; the module uses long-polling.
+- The Bot API takes the token only in the URL path (=/bot<token>/getUpdates=), so it cannot move to a header. Every request is therefore treated as credentialed and never follows a redirect, and the module never logs a request URL.
 
 --------------
 

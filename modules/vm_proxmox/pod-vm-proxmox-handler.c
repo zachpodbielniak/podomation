@@ -10,6 +10,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 
 #include <string.h>
 #include <stdlib.h>
@@ -315,7 +316,7 @@ proxmox_api_call(PodVmProxmoxModule *self,
     guint           status_code;
 
     uri_str = g_strdup_printf("%s%s", self->host, path);
-    msg = soup_message_new(method, uri_str);
+    msg = pod_http_message_new(method, uri_str, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(uri_str);
 
     if (msg == NULL)
@@ -348,6 +349,14 @@ proxmox_api_call(PodVmProxmoxModule *self,
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
                     "API request failed: %s", local_error->message);
         g_error_free(local_error);
+        g_object_unref(msg);
+        return NULL;
+    }
+
+    /* The API token rode on this request; a redirect is not followed. */
+    if (!pod_http_check_redirect(msg, error))
+    {
+        g_object_unref(stream);
         g_object_unref(msg);
         return NULL;
     }

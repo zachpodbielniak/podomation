@@ -10,6 +10,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-mastodon-private.h"
@@ -608,6 +609,22 @@ on_stream_connected(GObject      *source,
         return;
     }
 
+    /*
+     * The access token rode on this request, so a redirect was not
+     * followed.  Say where it pointed; the reconnect below keeps trying
+     * the configured URL, which is still never redirected.
+     */
+    if (!pod_http_check_redirect(self->stream_msg, &error))
+    {
+        g_warning("mastodon: SSE connection refused: %s", error->message);
+        g_error_free(error);
+        g_object_unref(stream);
+        g_clear_object(&self->stream_msg);
+        schedule_reconnect(self);
+        g_object_unref(self);
+        return;
+    }
+
     {
         guint status;
 
@@ -668,7 +685,7 @@ mastodon_connect(PodMastodonModule *self)
         return;
     }
 
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     if (msg == NULL)

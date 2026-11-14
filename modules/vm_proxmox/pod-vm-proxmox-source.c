@@ -11,6 +11,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 
 #include <string.h>
 #include <stdlib.h>
@@ -123,7 +124,7 @@ make_api_request(PodVmProxmoxModule *self,
     gchar       *auth_header;
 
     uri_str = g_strdup_printf("%s%s", self->host, path);
-    msg = soup_message_new(method, uri_str);
+    msg = pod_http_message_new(method, uri_str, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(uri_str);
 
     if (msg == NULL)
@@ -161,6 +162,17 @@ api_get_json(PodVmProxmoxModule *self,
         g_warning("VmProxmoxModule: API request to %s failed: %s",
                   path, error->message);
         g_error_free(error);
+        g_object_unref(msg);
+        return NULL;
+    }
+
+    /* The API token rode on this request; a redirect is not followed. */
+    if (!pod_http_check_redirect(msg, &error))
+    {
+        g_warning("VmProxmoxModule: API request to %s refused: %s",
+                  path, error->message);
+        g_error_free(error);
+        g_object_unref(stream);
         g_object_unref(msg);
         return NULL;
     }

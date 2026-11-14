@@ -9,6 +9,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <math.h>
 #include <string.h>
 
@@ -110,7 +111,7 @@ weather_cb(GObject *src, GAsyncResult *res, gpointer user_data)
     const gchar      *data;
     gsize             len;
 
-    body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    body = pod_http_send_and_read_finish(SOUP_SESSION(src), res, NULL);
     if (body == NULL)
         return;
 
@@ -132,7 +133,7 @@ pod_weather_query(PodWeatherModule *self)
 
     url = g_strdup_printf("%s?lat=%.4f&lon=%.4f", WEATHER_METNO_URL,
                           self->lat, self->lon);
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_NO_CREDENTIALS);
     g_free(url);
     if (msg == NULL)
         return;

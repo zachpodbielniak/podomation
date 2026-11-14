@@ -9,6 +9,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
 
@@ -237,7 +238,7 @@ telegram_poll_cb(GObject *src, GAsyncResult *res, gpointer user_data)
     const gchar       *data;
     gsize              len;
 
-    body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    body = pod_http_send_and_read_finish(SOUP_SESSION(src), res, NULL);
     if (body != NULL)
     {
         data = g_bytes_get_data(body, &len);
@@ -266,7 +267,7 @@ pod_telegram_poll(PodTelegramModule *self)
                           "&timeout=%d",
                           TELEGRAM_API_BASE, self->token,
                           self->offset, TELEGRAM_POLL_TIMEOUT);
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
     if (msg == NULL)
         return;

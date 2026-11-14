@@ -12,6 +12,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-homeassistant-private.h"
@@ -84,7 +85,7 @@ ha_rest_call(PodHomeassistantModule *self,
     guint           status;
 
     url = ha_rest_url(self, path);
-    msg = soup_message_new(method, url);
+    msg = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     if (msg == NULL)
@@ -120,7 +121,7 @@ ha_rest_call(PodHomeassistantModule *self,
     if (self->session == NULL)
         self->session = soup_session_new();
 
-    response = soup_session_send_and_read(
+    response = pod_http_send_and_read(
         self->session, msg, NULL, error);
 
     if (response == NULL)

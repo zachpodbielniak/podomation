@@ -321,6 +321,11 @@ TYPELIB_FILE = $(OUTDIR)/Podomation-1.0.typelib
 GIRDIR      ?= $(DATADIR)/gir-1.0
 TYPELIBDIR  ?= $(LIBDIR)/girepository-1.0
 
+# core/pod-http.{h,c} wrap libsoup types for modules and are not part of
+# the introspected API: no other public header includes <libsoup/soup.h>,
+# and the scanner is not given Soup-3.0.
+GIR_SOURCES = $(filter-out $(SRCDIR)/core/pod-http.h $(SRCDIR)/core/pod-http.c,$(PUBLIC_HEADERS) $(LIB_SOURCES))
+
 $(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS) $(LIB_SOURCES) Makefile
 	@echo "Generating GIR..."
 	g-ir-scanner \
@@ -331,7 +336,7 @@ $(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS) $(LIB_SOURCES) Makefile
 		--pkg=glib-2.0 --pkg=gobject-2.0 --pkg=gio-2.0 \
 		-DPOD_COMPILATION -I$(SRCDIR) -I$(OUTDIR) \
 		--warn-all --warn-error --output=$@ \
-		$(PUBLIC_HEADERS) $(LIB_SOURCES)
+		$(GIR_SOURCES)
 
 $(TYPELIB_FILE): $(GIR_FILE)
 	@echo "Generating typelib..."
@@ -409,6 +414,12 @@ $(OUTDIR)/tests/test-module-abi: $(TESTDIR)/test-module-abi.c $(LIB_STATIC) $(AB
 check-source-helpers:
 	@tools/check-source-helpers.sh
 
+# Same shape of rule: every outbound HTTP request is built through
+# core/pod-http.h and so says whether it carries a credential.
+.PHONY: check-http-redirects
+check-http-redirects:
+	@tools/check-http-redirects.sh
+
 # Tests and their build prerequisites must not inherit the desktop's
 # askpass helper or signing agent. BatchMode alone cannot stop an external
 # agent from opening its own key-unlock dialog. Keep this target-specific:
@@ -427,7 +438,7 @@ check-test-environment:
 
 # Tests
 .PHONY: test
-test: check-source-helpers check-test-environment $(TEST_BINARIES)
+test: check-source-helpers check-http-redirects check-test-environment $(TEST_BINARIES)
 	@echo "Running tests..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
@@ -444,7 +455,7 @@ test: check-source-helpers check-test-environment $(TEST_BINARIES)
 tests: test
 
 .PHONY: test-verbose
-test-verbose: check-source-helpers check-test-environment $(TEST_BINARIES)
+test-verbose: check-source-helpers check-http-redirects check-test-environment $(TEST_BINARIES)
 	@echo "Running tests (verbose)..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
@@ -460,7 +471,7 @@ test-verbose: check-source-helpers check-test-environment $(TEST_BINARIES)
 # ever, and stops every test after it. A hang is worse than a failure --
 # it names nothing, and it looks exactly like a slow build.
 .PHONY: test-integration
-test-integration: check-source-helpers check-test-environment $(TEST_BINARIES)
+test-integration: check-source-helpers check-http-redirects check-test-environment $(TEST_BINARIES)
 	@echo "Running tests (with integration)..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \

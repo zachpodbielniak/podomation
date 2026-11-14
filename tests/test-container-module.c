@@ -1669,6 +1669,16 @@ test_container_module_register(void)
 /* ------------------------------------------------------------------ */
 
 /*
+ * Cancelled by the test once the module is stopped, so the accept loop
+ * in hanging_up_event_server() ends and the thread can be joined before
+ * its listener is freed.  It was left looping instead, and the next
+ * accept landed on a finalized listener -- a GLib critical that failed
+ * the test whenever the server thread lost the race, which under ASAN
+ * was most runs.
+ */
+static GCancellable *hanging_up_cancel = NULL;
+
+/*
  * Accepts, answers, hangs up, and accepts again.
  *
  * The exact complement of silent_event_server() above, whose comment says
@@ -1685,7 +1695,8 @@ hanging_up_event_server(gpointer data)
     static const gchar headers[] =
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
 
-    while ((conn = g_socket_listener_accept(listener, NULL, NULL,
+    while ((conn = g_socket_listener_accept(listener, NULL,
+                                            hanging_up_cancel,
                                             NULL)) != NULL)
     {
         GOutputStream *out = g_io_stream_get_output_stream(G_IO_STREAM(conn));
@@ -1751,6 +1762,7 @@ test_container_stop_does_not_wait_out_the_reconnect_backoff(void)
                                                 G_SOCKET_PROTOCOL_DEFAULT,
                                                 NULL, NULL, NULL));
 
+    hanging_up_cancel = g_cancellable_new();
     server = g_thread_new("hanging-up-events", hanging_up_event_server,
                           listener);
 
@@ -1777,10 +1789,14 @@ test_container_stop_does_not_wait_out_the_reconnect_backoff(void)
 
     g_assert_cmpint(took, <, 2 * G_USEC_PER_SEC);
 
+    /* Stop the server and wait for it before its listener goes away. */
+    g_cancellable_cancel(hanging_up_cancel);
+    g_thread_join(server);
+    g_clear_object(&hanging_up_cancel);
+
     g_object_unref(m);
     g_object_unref(addr);
     g_object_unref(listener);
-    g_thread_unref(server);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1896,6 +1912,120 @@ test_container_stop_does_not_hang_on_a_silent_socket(void)
     g_object_unref(addr);
     g_object_unref(listener);
     g_thread_unref(server);
+}
+
+/*
+ * Answers one request with a two-container listing, then hangs up.
+ *
+ * The request is read up to its blank line first: closing a socket with
+ * unread data on it resets the connection, and the client would see
+ * that instead of the answer.
+ */
+static gpointer
+listing_server(gpointer data)
+{
+    GSocketListener   *listener = data;
+    GSocketConnection *conn;
+    GDataInputStream  *din;
+    gchar             *line;
+    gchar             *response;
+    const gchar       *body =
+        "[{\"Id\":\"abc123\",\"Names\":\"web\"},"
+        "{\"Id\":\"def456\",\"Names\":\"db\"}]";
+
+    conn = g_socket_listener_accept(listener, NULL, NULL, NULL);
+    if (conn == NULL)
+        return NULL;
+
+    din = g_data_input_stream_new(
+        g_io_stream_get_input_stream(G_IO_STREAM(conn)));
+    g_data_input_stream_set_newline_type(din, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+    g_filter_input_stream_set_close_base_stream(G_FILTER_INPUT_STREAM(din),
+                                                FALSE);
+    while ((line = g_data_input_stream_read_line(din, NULL, NULL, NULL)) != NULL)
+    {
+        gboolean blank = (line[0] == '\0');
+
+        g_free(line);
+        if (blank)
+            break;
+    }
+    g_object_unref(din);
+
+    response = g_strdup_printf("HTTP/1.1 200 OK\r\n"
+                               "Content-Type: application/json\r\n"
+                               "Content-Length: %u\r\n"
+                               "Connection: close\r\n"
+                               "\r\n"
+                               "%s",
+                               (guint)strlen(body), body);
+    g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(conn)),
+                              response, strlen(response), NULL, NULL, NULL);
+    g_free(response);
+
+    g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
+    g_object_unref(conn);
+    return NULL;
+}
+
+/*
+ * list reports how many containers there are, and their names and ids.
+ *
+ * "count" was built with g_variant_new_string(g_strdup_printf(...)),
+ * which copies the string and never frees the printf'd one: every list
+ * call leaked it.  LeakSanitizer is what sees that; the assertions here
+ * are that the fix still says the same thing.
+ */
+static void
+test_container_list_counts_and_names(void)
+{
+    PodContainerModule *m;
+    GSocketListener    *listener;
+    GSocketAddress     *addr;
+    GThread            *server;
+    GError             *error = NULL;
+    GVariant           *result = NULL;
+    const gchar        *value = NULL;
+    g_autofree gchar   *dir = NULL;
+    g_autofree gchar   *sock = NULL;
+
+    dir  = g_dir_make_tmp("podomation-list-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    sock = g_build_filename(dir, "podman.sock", NULL);
+
+    listener = g_socket_listener_new();
+    addr     = g_unix_socket_address_new(sock);
+    g_assert_true(g_socket_listener_add_address(listener, addr,
+                                                G_SOCKET_TYPE_STREAM,
+                                                G_SOCKET_PROTOCOL_DEFAULT,
+                                                NULL, NULL, NULL));
+    server = g_thread_new("listing", listing_server, listener);
+
+    m = pod_container_module_new();
+    g_free(m->socket_path);
+    m->socket_path     = g_strdup(sock);
+    m->conn_type       = CONTAINER_CONN_UNIX;
+    m->request_timeout = 5;
+
+    g_assert_true(handle_list(m, &result, &error));
+    g_assert_no_error(error);
+    g_assert_nonnull(result);
+    g_variant_ref_sink(result);
+
+    g_assert_true(g_variant_lookup(result, "count", "&s", &value));
+    g_assert_cmpstr(value, ==, "2");
+    g_assert_true(g_variant_lookup(result, "names", "&s", &value));
+    g_assert_cmpstr(value, ==, "web,db");
+    g_assert_true(g_variant_lookup(result, "ids", "&s", &value));
+    g_assert_cmpstr(value, ==, "abc123,def456");
+
+    g_variant_unref(result);
+    g_thread_join(server);
+    g_object_unref(m);
+    g_object_unref(addr);
+    g_object_unref(listener);
+    g_unlink(sock);
+    g_rmdir(dir);
 }
 
 /*
@@ -2077,6 +2207,131 @@ test_container_the_event_stream_has_no_read_timeout(void)
     g_thread_unref(server);
 }
 
+/* ------------------------------------------------------------------ */
+/* Test: stopping before the event stream has answered                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Set once the server has read the whole events request, which is the
+ * moment the stream thread is parked in the header read.
+ */
+static gint request_read_flag = 0;
+
+/*
+ * Accepts, reads the request, and never answers it.
+ *
+ * Unlike silent_event_server() this sends no headers, so the thread
+ * never gets out of container_http_stream(): it is the header read that
+ * stop() has to cancel.  Held open, because closing would answer it.
+ */
+static gpointer
+unanswering_event_server(gpointer data)
+{
+    GSocketListener   *listener = data;
+    GSocketConnection *conn;
+    GInputStream      *in;
+    GString           *req;
+    gchar              c;
+
+    conn = g_socket_listener_accept(listener, NULL, NULL, NULL);
+    if (conn == NULL)
+        return NULL;
+
+    in  = g_io_stream_get_input_stream(G_IO_STREAM(conn));
+    req = g_string_new(NULL);
+
+    /* Byte at a time up to the blank line that ends the request. */
+    while (!g_str_has_suffix(req->str, "\r\n\r\n") &&
+           g_input_stream_read(in, &c, 1, NULL, NULL) == 1)
+        g_string_append_c(req, c);
+
+    g_string_free(req, TRUE);
+    g_atomic_int_set(&request_read_flag, 1);
+
+    while (TRUE)
+        g_usleep(100 * 1000);
+
+    return NULL;
+}
+
+/*
+ * Stopping while the event stream has not answered frees its error.
+ *
+ * stop() cancels stream_cancel, the header read inside
+ * container_http_stream() comes back NULL with G_IO_ERROR_CANCELLED set,
+ * and the thread saw the module stopping and broke out of its loop with
+ * that GError still owned -- one leaked per shutdown, reported by
+ * LeakSanitizer in every embedder whose podman was slow to answer.
+ *
+ * The leak itself is only visible to a leak checker: under
+ * `make DEBUG=1 ASAN=1 test` LeakSanitizer fails the subprocess at exit.
+ * Without one this still pins the path down -- the thread provably
+ * parked in the header read, never connected, and stop() returning.
+ */
+static void
+test_container_stop_before_the_stream_answers_frees_the_error(void)
+{
+    PodContainerModule *m;
+    GSocketListener    *listener;
+    GSocketAddress     *addr;
+    GThread            *server;
+    g_autofree gchar   *dir = NULL;
+    g_autofree gchar   *sock = NULL;
+    guint               waited;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 20 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    dir  = g_dir_make_tmp("podomation-unanswered-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    sock = g_build_filename(dir, "podman.sock", NULL);
+
+    listener = g_socket_listener_new();
+    addr     = g_unix_socket_address_new(sock);
+
+    g_assert_true(g_socket_listener_add_address(listener, addr,
+                                                G_SOCKET_TYPE_STREAM,
+                                                G_SOCKET_PROTOCOL_DEFAULT,
+                                                NULL, NULL, NULL));
+
+    server = g_thread_new("unanswering-events", unanswering_event_server,
+                          listener);
+
+    m = pod_container_module_new();
+    g_free(m->socket_path);
+    m->socket_path = g_strdup(sock);
+    m->conn_type   = CONTAINER_CONN_UNIX;
+
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, NULL));
+
+    /* The request is in, so the next thing the thread does is read. */
+    for (waited = 0;
+         waited < 100 && !g_atomic_int_get(&request_read_flag);
+         waited++)
+        g_usleep(50 * 1000);
+
+    g_assert_true(g_atomic_int_get(&request_read_flag));
+
+    /* Long enough to be inside the read, not on the way to it. */
+    g_usleep(200 * 1000);
+    g_assert_false(m->connected);
+
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+
+    g_assert_false(m->connected);
+    g_assert_cmpuint(m->reconnect_count, ==, 0);
+
+    g_object_unref(m);
+    g_object_unref(addr);
+    g_object_unref(listener);
+    g_thread_unref(server);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -2228,8 +2483,12 @@ main(int   argc,
                     test_container_a_request_to_a_mute_socket_times_out);
     g_test_add_func("/container/event-stream-has-no-read-timeout",
                     test_container_the_event_stream_has_no_read_timeout);
+    g_test_add_func("/container/stop-before-the-stream-answers-frees-the-error",
+                    test_container_stop_before_the_stream_answers_frees_the_error);
     g_test_add_func("/container/map-event-to-signals",
                     test_container_map_event_to_signals);
+    g_test_add_func("/container/list-counts-and-names",
+                    test_container_list_counts_and_names);
 
     return g_test_run();
 }

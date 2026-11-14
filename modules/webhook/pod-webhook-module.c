@@ -12,6 +12,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
@@ -270,7 +271,7 @@ pod_webhook_module_handle_event(PodEventHandler  *handler,
     pod_webhook_module_ensure_session(self);
 
     /* Create POST message */
-    msg = soup_message_new(SOUP_METHOD_POST, url);
+    msg = pod_http_message_new(SOUP_METHOD_POST, url, POD_HTTP_NO_CREDENTIALS);
     if (msg == NULL)
     {
         g_warning("Webhook: invalid URL '%s'", url);
@@ -286,7 +287,7 @@ pod_webhook_module_handle_event(PodEventHandler  *handler,
     g_bytes_unref(request_body);
 
     /* Send the request synchronously */
-    response_body = soup_session_send_and_read(self->session, msg,
+    response_body = pod_http_send_and_read(self->session, msg,
                                                NULL, &error);
 
     if (error != NULL)
