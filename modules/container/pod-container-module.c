@@ -396,8 +396,30 @@ container_read_http_response_full(GDataInputStream  *din,
                 g_free(chunk_data);
             }
 
-            /* Read trailing CRLF */
+            /*
+             * Read trailing CRLF.  Its failure used to be ignored, which
+             * left *error set and went round again: the next read either
+             * set it a second time over the first (GLib's "GError set
+             * over the top of a previous GError" warning), or succeeded
+             * and handed the caller a success with *error still set --
+             * which a caller that only frees on failure leaks.  A chunk
+             * that does not end where it says it does is a broken
+             * response.
+             */
             line = g_data_input_stream_read_line(din, &len, NULL, error);
+            if (line == NULL)
+            {
+                if (error != NULL && *error == NULL)
+                {
+                    g_set_error_literal(error, G_IO_ERROR,
+                                        G_IO_ERROR_CONNECTION_CLOSED,
+                                        "container: the API socket closed "
+                                        "inside a chunked response");
+                }
+
+                g_string_free(body, TRUE);
+                return -1;
+            }
             g_free(line);
         }
     }
@@ -1417,7 +1439,7 @@ container_stream_thread_func(gpointer user_data)
             if (!container_resolve_named_connection(self, self->socket_path, &error))
             {
                 g_info("ContainerModule: resolve named connection failed: %s",
-                       error->message);
+                       error != NULL ? error->message : "unknown");
                 g_clear_error(&error);
             }
         }
@@ -1425,8 +1447,19 @@ container_stream_thread_func(gpointer user_data)
         stream = container_http_stream(self, events_path, &error);
         if (stream == NULL)
         {
+            /*
+             * The connect or the header read failed -- and when the
+             * module is stopping, failing is exactly what they do: stop()
+             * cancels stream_cancel, so the read comes back NULL with a
+             * G_IO_ERROR_CANCELLED set.  Leaving here without releasing
+             * it leaked one GError on every shutdown that caught the
+             * thread before the body, which is any podman slow to answer.
+             */
             if (!self->streaming)
+            {
+                g_clear_error(&error);
                 break;
+            }
             g_info("ContainerModule: stream connect failed: %s",
                    error != NULL ? error->message : "unknown");
             g_clear_error(&error);
@@ -1513,6 +1546,12 @@ reconnect:
             }
         }
     }
+
+    /*
+     * Every exit above already releases what it was handed; this is the
+     * backstop, so that the next exit somebody adds cannot leak one.
+     */
+    g_clear_error(&error);
 
     return NULL;
 }

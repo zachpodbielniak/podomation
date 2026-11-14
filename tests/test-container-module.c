@@ -2093,6 +2093,131 @@ test_container_the_event_stream_has_no_read_timeout(void)
     g_thread_unref(server);
 }
 
+/* ------------------------------------------------------------------ */
+/* Test: stopping before the event stream has answered                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Set once the server has read the whole events request, which is the
+ * moment the stream thread is parked in the header read.
+ */
+static gint request_read_flag = 0;
+
+/*
+ * Accepts, reads the request, and never answers it.
+ *
+ * Unlike silent_event_server() this sends no headers, so the thread
+ * never gets out of container_http_stream(): it is the header read that
+ * stop() has to cancel.  Held open, because closing would answer it.
+ */
+static gpointer
+unanswering_event_server(gpointer data)
+{
+    GSocketListener   *listener = data;
+    GSocketConnection *conn;
+    GInputStream      *in;
+    GString           *req;
+    gchar              c;
+
+    conn = g_socket_listener_accept(listener, NULL, NULL, NULL);
+    if (conn == NULL)
+        return NULL;
+
+    in  = g_io_stream_get_input_stream(G_IO_STREAM(conn));
+    req = g_string_new(NULL);
+
+    /* Byte at a time up to the blank line that ends the request. */
+    while (!g_str_has_suffix(req->str, "\r\n\r\n") &&
+           g_input_stream_read(in, &c, 1, NULL, NULL) == 1)
+        g_string_append_c(req, c);
+
+    g_string_free(req, TRUE);
+    g_atomic_int_set(&request_read_flag, 1);
+
+    while (TRUE)
+        g_usleep(100 * 1000);
+
+    return NULL;
+}
+
+/*
+ * Stopping while the event stream has not answered frees its error.
+ *
+ * stop() cancels stream_cancel, the header read inside
+ * container_http_stream() comes back NULL with G_IO_ERROR_CANCELLED set,
+ * and the thread saw the module stopping and broke out of its loop with
+ * that GError still owned -- one leaked per shutdown, reported by
+ * LeakSanitizer in every embedder whose podman was slow to answer.
+ *
+ * The leak itself is only visible to a leak checker: under
+ * `make DEBUG=1 ASAN=1 test` LeakSanitizer fails the subprocess at exit.
+ * Without one this still pins the path down -- the thread provably
+ * parked in the header read, never connected, and stop() returning.
+ */
+static void
+test_container_stop_before_the_stream_answers_frees_the_error(void)
+{
+    PodContainerModule *m;
+    GSocketListener    *listener;
+    GSocketAddress     *addr;
+    GThread            *server;
+    g_autofree gchar   *dir = NULL;
+    g_autofree gchar   *sock = NULL;
+    guint               waited;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 20 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    dir  = g_dir_make_tmp("podomation-unanswered-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    sock = g_build_filename(dir, "podman.sock", NULL);
+
+    listener = g_socket_listener_new();
+    addr     = g_unix_socket_address_new(sock);
+
+    g_assert_true(g_socket_listener_add_address(listener, addr,
+                                                G_SOCKET_TYPE_STREAM,
+                                                G_SOCKET_PROTOCOL_DEFAULT,
+                                                NULL, NULL, NULL));
+
+    server = g_thread_new("unanswering-events", unanswering_event_server,
+                          listener);
+
+    m = pod_container_module_new();
+    g_free(m->socket_path);
+    m->socket_path = g_strdup(sock);
+    m->conn_type   = CONTAINER_CONN_UNIX;
+
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, NULL));
+
+    /* The request is in, so the next thing the thread does is read. */
+    for (waited = 0;
+         waited < 100 && !g_atomic_int_get(&request_read_flag);
+         waited++)
+        g_usleep(50 * 1000);
+
+    g_assert_true(g_atomic_int_get(&request_read_flag));
+
+    /* Long enough to be inside the read, not on the way to it. */
+    g_usleep(200 * 1000);
+    g_assert_false(m->connected);
+
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+
+    g_assert_false(m->connected);
+    g_assert_cmpuint(m->reconnect_count, ==, 0);
+
+    g_object_unref(m);
+    g_object_unref(addr);
+    g_object_unref(listener);
+    g_thread_unref(server);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -2244,6 +2369,8 @@ main(int   argc,
                     test_container_a_request_to_a_mute_socket_times_out);
     g_test_add_func("/container/event-stream-has-no-read-timeout",
                     test_container_the_event_stream_has_no_read_timeout);
+    g_test_add_func("/container/stop-before-the-stream-answers-frees-the-error",
+                    test_container_stop_before_the_stream_answers_frees_the_error);
     g_test_add_func("/container/map-event-to-signals",
                     test_container_map_event_to_signals);
 
