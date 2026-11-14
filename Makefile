@@ -321,6 +321,11 @@ TYPELIB_FILE = $(OUTDIR)/Podomation-1.0.typelib
 GIRDIR      ?= $(DATADIR)/gir-1.0
 TYPELIBDIR  ?= $(LIBDIR)/girepository-1.0
 
+# core/pod-http.{h,c} wrap libsoup types for modules and are not part of
+# the introspected API: no other public header includes <libsoup/soup.h>,
+# and the scanner is not given Soup-3.0.
+GIR_SOURCES = $(filter-out $(SRCDIR)/core/pod-http.h $(SRCDIR)/core/pod-http.c,$(PUBLIC_HEADERS) $(LIB_SOURCES))
+
 $(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS) $(LIB_SOURCES) Makefile
 	@echo "Generating GIR..."
 	g-ir-scanner \
@@ -331,7 +336,7 @@ $(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS) $(LIB_SOURCES) Makefile
 		--pkg=glib-2.0 --pkg=gobject-2.0 --pkg=gio-2.0 \
 		-DPOD_COMPILATION -I$(SRCDIR) -I$(OUTDIR) \
 		--warn-all --warn-error --output=$@ \
-		$(PUBLIC_HEADERS) $(LIB_SOURCES)
+		$(GIR_SOURCES)
 
 $(TYPELIB_FILE): $(GIR_FILE)
 	@echo "Generating typelib..."

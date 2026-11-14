@@ -57,6 +57,8 @@ G_BEGIN_DECLS
  * @POD_ERROR_CONDITION_EVAL_FAILED: DSL conditional evaluation failed
  * @POD_ERROR_ADMIN_SOCKET: admin API socket error
  * @POD_ERROR_SUBPROCESS_TIMEOUT: child process exceeded its time budget
+ * @POD_ERROR_HTTP_REDIRECT_REFUSED: a request carrying a credential was
+ *   answered with a redirect, which it does not follow (see pod-http.h)
  *
  * Error codes for libpodomation operations.
  */
@@ -99,7 +101,8 @@ typedef enum {
     POD_ERROR_SECRET_RETRIEVE,
     POD_ERROR_SECRET_PROVIDER,
     POD_ERROR_ADMIN_SOCKET,     /* admin API socket error */
-    POD_ERROR_SUBPROCESS_TIMEOUT /* child process exceeded its time budget */
+    POD_ERROR_SUBPROCESS_TIMEOUT, /* child process exceeded its time budget */
+    POD_ERROR_HTTP_REDIRECT_REFUSED /* credentialed request answered with a redirect */
 } PodError;
 
 GQuark pod_error_quark(void);

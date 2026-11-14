@@ -515,6 +515,20 @@ make test                           # Run all
   named in a comment where the field was, because deleting the removals
   is what makes the gap visible: the code read as though the feature was
   there. ntfy's auto-reconnect is still unimplemented.
+- **Build outbound HTTP requests with `<core/pod-http.h>` (included by
+  name; it is not in `<podomation.h>`), never `soup_message_new()`.** libsoup follows redirects by default and copies
+  the request headers onto the redirected message, so a module's
+  PRIVATE-TOKEN, X-Vault-Token or X-Gotify-Key went wherever a Location
+  header pointed. `pod_http_message_new(method, url,
+  POD_HTTP_CARRIES_CREDENTIALS)` sets `SOUP_MESSAGE_NO_REDIRECT` before a
+  header can be added; read the answer with `pod_http_send_and_read()` /
+  `_finish()`, or `pod_http_check_redirect()` after a streaming send or a
+  WebSocket handshake, and a refused redirect is
+  `POD_ERROR_HTTP_REDIRECT_REFUSED`. `POD_HTTP_NO_CREDENTIALS` only when
+  nothing in the header, body or URL is secret. Keep credentials out of
+  URLs where the API takes a header. `tools/check-http-redirects.sh`
+  fails `make test` on a bare constructor. See
+  `docs/module-development.org#outbound-http`.
 - **Read a handler's arguments with `core/pod-params.h`, never
   `g_variant_lookup()` alone.** They arrive as a positional tuple from
   the DSL -- *both* call forms build one, because
