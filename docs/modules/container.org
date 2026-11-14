@@ -101,7 +101,7 @@ Read a field with =​{event->container_name}=.
 | =create=   | =image=, =name=, =env=, =ports=, =volumes=, =mounts=, =command= | =container_id=, =created=           |
 | =pull=     | =image=                                      | =image=, =pulled=                                      |
 | =exec=     | =target=, =command=                          | =exit_code=, =stdout=, =stderr=                        |
-| =logs=     | =target=                                     | =stdout=, =stderr=                                     |
+| =logs=     | =target=, =tail=, =since=                    | =container_id=, =stdout=, =stderr=                     |
 | =inspect=  | =target=                                     | =container_id=, =name=, =image=, =state=, =status=, =pid=, =created= |
 | =stats=    | =target=                                     | =cpu_percent=, =memory_percent=, =memory_usage=, =memory_limit=, =net_input=, =net_output=, =block_input=, =block_output=, =pids= |
 | =list=     | =filters=                                    | =count=, =names=, =ids=                                |
@@ -131,6 +131,35 @@ containers->on_die where gone->stopped == "false" =>
 
 =inspect= is the one to watch: its =created= is a *timestamp*, not a
 success flag, because it reports the container's creation time.
+
+*** =logs=
+:PROPERTIES:
+:CUSTOM_ID: logs
+:END:
+Read a container's log, the way =podman logs= does.
+
+| Parameter | Type   | Description                                                                 |
+|-----------+--------+-----------------------------------------------------------------------------|
+| =target=  | string | Container name or ID                                                        |
+| =tail=    | string | Lines from the end: a count, or =all=; =100= when omitted                   |
+| =since=   | string | Only lines written after this: an RFC 3339 time, a Unix timestamp, or a duration such as =10m= |
+
+The result has =exec='s shape: =stdout= and =stderr= hold the lines each stream wrote, split the way an exec's output is.  A container started with a TTY writes a single unframed stream, and all of it lands in =stdout=.  A =tail= that is neither a count nor =all= is refused before anything is sent, and a container that does not exist is a failure carrying podman's message, not an empty log.
+
+Before 1.0.2 the log stream was parsed as JSON, which it is not, and every container came back with an empty log.
+
+#+begin_example
+pod containers = container->new();
+
+res last := containers->on_die => container->logs("{event->container_id}", "50");
+containers->on_die => log->write_error("{event->container_name} died: {last->stderr}");
+#+end_example
+
+*** =inspect=
+:PROPERTIES:
+:CUSTOM_ID: inspect
+:END:
+=state= and =status= are both podman's =State.Status=: =created=, =running=, =paused=, =exited= and so on.  =pid= is the main process's PID as a string, =0= when the container is not running.  Before 1.0.2 =status= and =state= were always empty, so asking whether a container was up meant listing the running ones.
 
 *** =create=
 :PROPERTIES:

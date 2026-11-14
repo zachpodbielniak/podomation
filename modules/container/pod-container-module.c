@@ -551,6 +551,59 @@ container_http_exchange(PodContainerModule *self,
     return status;
 }
 
+/*
+ * Turns a podman 4xx/5xx answer into a GError.
+ *
+ * podman's error bodies are {"cause":…,"message":…,"response":…}, so the
+ * message is lifted out where there is one.  Shared by the JSON path and
+ * the raw one (logs), so a log request for a container that does not
+ * exist says so instead of returning an empty log.
+ */
+static void
+container_set_http_error(const gchar  *method,
+                         const gchar  *path,
+                         gint          status,
+                         const gchar  *resp_body,
+                         GError      **error)
+{
+    const gchar *detail = NULL;
+    JsonParser  *err_parser = json_parser_new();
+
+    if (resp_body != NULL &&
+        json_parser_load_from_data(err_parser, resp_body, -1, NULL))
+    {
+        JsonNode *root = json_parser_get_root(err_parser);
+
+        if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
+        {
+            JsonObject *obj = json_node_get_object(root);
+
+            if (json_object_has_member(obj, "message"))
+                detail = json_object_get_string_member(obj, "message");
+            else if (json_object_has_member(obj, "cause"))
+                detail = json_object_get_string_member(obj, "cause");
+        }
+    }
+
+    /*
+     * The reason leads and the transport follows.  These messages
+     * end up in one-line surfaces -- a toast, a status row -- that
+     * clip the tail, and with the URL first the clipped part was
+     * exactly the reason: a start refused over an unrelabelable
+     * mount reached the operator as a container id and an ellipsis.
+     */
+    if (detail != NULL)
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                    "container: %s (%s %s answered HTTP %d)",
+                    detail, method, path, status);
+    else
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                    "container: %s %s returned HTTP %d",
+                    method, path, status);
+
+    g_object_unref(err_parser);
+}
+
 static GVariant *
 container_http_request(PodContainerModule *self,
                         const gchar        *method,
@@ -613,48 +666,10 @@ container_http_request(PodContainerModule *self,
      * podman came back as a successful call with whatever body the error
      * happened to carry.  A create against an image that is not pulled
      * answered 404, and the caller was told the container had been made.
-     *
-     * podman's error bodies are {"cause":…,"message":…,"response":…}, so
-     * the message is lifted out where there is one.
      */
     if (status >= 400)
     {
-        const gchar *detail = NULL;
-        JsonParser  *err_parser = json_parser_new();
-
-        if (resp_body != NULL &&
-            json_parser_load_from_data(err_parser, resp_body, -1, NULL))
-        {
-            JsonNode *root = json_parser_get_root(err_parser);
-
-            if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
-            {
-                JsonObject *obj = json_node_get_object(root);
-
-                if (json_object_has_member(obj, "message"))
-                    detail = json_object_get_string_member(obj, "message");
-                else if (json_object_has_member(obj, "cause"))
-                    detail = json_object_get_string_member(obj, "cause");
-            }
-        }
-
-        /*
-         * The reason leads and the transport follows.  These messages
-         * end up in one-line surfaces -- a toast, a status row -- that
-         * clip the tail, and with the URL first the clipped part was
-         * exactly the reason: a start refused over an unrelabelable
-         * mount reached the operator as a container id and an ellipsis.
-         */
-        if (detail != NULL)
-            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                        "container: %s (%s %s answered HTTP %d)",
-                        detail, method, path, status);
-        else
-            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                        "container: %s %s returned HTTP %d",
-                        method, path, status);
-
-        g_object_unref(err_parser);
+        container_set_http_error(method, path, status, resp_body, error);
         g_free(resp_body);
         return NULL;
     }
@@ -1935,6 +1950,9 @@ handle_inspect(PodContainerModule *self,
         const gchar *image   = NULL;
         const gchar *status  = NULL;
         const gchar *created = NULL;
+        GVariant    *state   = NULL;
+        gint64       pid     = 0;
+        g_autofree gchar *pid_str = NULL;
 
         if (g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
         {
@@ -1942,7 +1960,35 @@ handle_inspect(PodContainerModule *self,
             g_variant_lookup(resp, "Name",    "&s", &name);
             g_variant_lookup(resp, "Image",   "&s", &image);
             g_variant_lookup(resp, "Created", "&s", &created);
+            g_variant_lookup(resp, "State",   "@a{sv}", &state);
         }
+
+        /*
+         * The state lives one level down, in State.Status ("running",
+         * "exited", "created", ...).  status was declared, documented
+         * and always sent empty, so nothing could ask inspect whether a
+         * container was up; callers listed the running containers and
+         * looked for the id instead.  state is the same word: the
+         * metadata has always advertised both.
+         */
+        if (state != NULL)
+        {
+            GVariant *pid_value;
+
+            g_variant_lookup(state, "Status", "&s", &status);
+
+            /* json-glib deserialises a JSON integer as an int64. */
+            pid_value = g_variant_lookup_value(state, "Pid", NULL);
+            if (pid_value != NULL)
+            {
+                if (g_variant_is_of_type(pid_value, G_VARIANT_TYPE_INT64))
+                    pid = g_variant_get_int64(pid_value);
+                g_variant_unref(pid_value);
+            }
+        }
+
+        /* A string, as exit_code is: every value here is one. */
+        pid_str = g_strdup_printf("%" G_GINT64_FORMAT, pid);
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "container_id",
@@ -1951,8 +1997,12 @@ handle_inspect(PodContainerModule *self,
                               g_variant_new_string(name    != NULL ? name    : ""));
         g_variant_builder_add(&rb, "{sv}", "image",
                               g_variant_new_string(image   != NULL ? image   : ""));
+        g_variant_builder_add(&rb, "{sv}", "state",
+                              g_variant_new_string(status  != NULL ? status  : ""));
         g_variant_builder_add(&rb, "{sv}", "status",
                               g_variant_new_string(status  != NULL ? status  : ""));
+        g_variant_builder_add(&rb, "{sv}", "pid",
+                              g_variant_new_string(pid_str));
         g_variant_builder_add(&rb, "{sv}", "created",
                               g_variant_new_string(created != NULL ? created : ""));
 
@@ -1961,6 +2011,8 @@ handle_inspect(PodContainerModule *self,
         else
             g_variant_builder_clear(&rb);
 
+        if (state != NULL)
+            g_variant_unref(state);
         g_variant_unref(resp);
         ok = TRUE;
     }
@@ -1972,53 +2024,112 @@ handle_inspect(PodContainerModule *self,
     return ok;
 }
 
+/*
+ * Fetches a container's log.
+ *
+ * /containers/{id}/logs is not JSON.  It is the same multiplexed stream
+ * an exec writes -- an 8-byte frame header per line naming stdout or
+ * stderr -- and this handler used to feed it to the JSON parser, which
+ * produced an empty dictionary: every container, running or not, had an
+ * empty log.  It is read raw now and split the way exec's output is, so
+ * the result has exec's shape.  A container started with a TTY writes
+ * an unframed log; that lands in stdout whole.
+ *
+ * @tail is how many lines from the end ("all" for every line; empty or
+ * NULL means 100, which is what this always fetched).  @since limits the
+ * log to lines written after it, in any form podman's API accepts: an
+ * RFC 3339 time, a Unix timestamp or a duration such as "10m".
+ */
 static gboolean
 handle_logs(PodContainerModule *self,
              const gchar        *target,
+             const gchar        *tail,
+             const gchar        *since,
              GVariant          **result,
              GError            **error)
 {
-    GVariant *resp;
-    gchar     path[512];
-    gboolean  ok = FALSE;
+    g_autofree gchar *path = NULL;
+    g_autofree gchar *since_query = NULL;
+    g_autofree gchar *body = NULL;
+    gsize       length = 0;
+    gint        status;
+    GString    *out;
+    GString    *err;
 
-    g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s/logs?stdout=true&stderr=true&tail=100",
-               target);
+    if (result != NULL)
+        *result = NULL;
 
-    resp = container_http_get(self, path, error);
-    if (resp != NULL)
+    if (tail == NULL || tail[0] == '\0')
+        tail = "100";
+
+    /*
+     * Checked rather than escaped: a tail that is not a count is a
+     * mistake the caller should hear about, not a query podman answers
+     * with a parse error naming its own internals.
+     */
+    if (g_strcmp0(tail, "all") != 0)
+    {
+        const gchar *p;
+
+        for (p = tail; *p != '\0'; p++)
+        {
+            if (!g_ascii_isdigit(*p))
+            {
+                g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "container: logs tail must be a line count or "
+                            "\"all\", not \"%s\"", tail);
+                return FALSE;
+            }
+        }
+    }
+
+    if (since != NULL && since[0] != '\0')
+    {
+        g_autofree gchar *escaped = g_uri_escape_string(since, NULL, TRUE);
+
+        since_query = g_strdup_printf("&since=%s", escaped);
+    }
+
+    path = g_strdup_printf("/v4.0.0/libpod/containers/%s/logs"
+                           "?stdout=true&stderr=true&tail=%s%s",
+                           target, tail,
+                           since_query != NULL ? since_query : "");
+
+    status = container_http_exchange(self, "GET", path, NULL,
+                                     &body, &length, error);
+    if (status < 0)
+        return FALSE;
+
+    if (status >= 400)
+    {
+        container_set_http_error("GET", path, status, body, error);
+        return FALSE;
+    }
+
+    out = g_string_new(NULL);
+    err = g_string_new(NULL);
+
+    if (body != NULL)
+        pod_container_module_demux_stream(body, length, out, err);
+
+    if (result != NULL)
     {
         GVariantBuilder rb;
-        const gchar *stdout_str = NULL;
-        const gchar *stderr_str = NULL;
-
-        if (g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
-        {
-            g_variant_lookup(resp, "stdout", "&s", &stdout_str);
-            g_variant_lookup(resp, "stderr", "&s", &stderr_str);
-        }
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "container_id",
+                              g_variant_new_string(target));
         g_variant_builder_add(&rb, "{sv}", "stdout",
-                              g_variant_new_string(stdout_str != NULL ? stdout_str : ""));
+                              g_variant_new_string(out->str));
         g_variant_builder_add(&rb, "{sv}", "stderr",
-                              g_variant_new_string(stderr_str != NULL ? stderr_str : ""));
-
-        if (result != NULL)
-            *result = g_variant_builder_end(&rb);
-        else
-            g_variant_builder_clear(&rb);
-
-        g_variant_unref(resp);
-        ok = TRUE;
-    }
-    else if (result != NULL)
-    {
-        *result = NULL;
+                              g_variant_new_string(err->str));
+        *result = g_variant_builder_end(&rb);
     }
 
-    return ok;
+    g_string_free(out, TRUE);
+    g_string_free(err, TRUE);
+
+    return TRUE;
 }
 
 static gboolean
@@ -2867,7 +2978,12 @@ pod_container_module_handle_event(PodEventHandler  *handler,
     else if (g_strcmp0(event_name, "inspect") == 0)
         ok = handle_inspect(self, target, result, &error);
     else if (g_strcmp0(event_name, "logs") == 0)
-        ok = handle_logs(self, target, result, &error);
+    {
+        const gchar *tail  = handler_get_param_string(params, "tail", 1);
+        const gchar *since = handler_get_param_string(params, "since", 2);
+
+        ok = handle_logs(self, target, tail, since, result, &error);
+    }
     else if (g_strcmp0(event_name, "stats") == 0)
         ok = handle_stats(self, target, result, &error);
     else if (g_strcmp0(event_name, "exec") == 0)
@@ -2934,7 +3050,12 @@ pod_container_module_get_handler_params(PodEventHandler *self,
         { "target", "string", "Container name or ID to inspect", TRUE }
     };
     static const PodHandlerParamInfo logs_params[] = {
-        { "target", "string", "Container name or ID", TRUE }
+        { "target", "string", "Container name or ID", TRUE  },
+        { "tail",   "string", "Lines from the end: a count or \"all\" "
+                              "(default 100)",                  FALSE },
+        { "since",  "string", "Only lines after this: RFC 3339 time, "
+                              "Unix timestamp or duration (\"10m\")",
+                                                                FALSE }
     };
     static const PodHandlerParamInfo stats_params[] = {
         { "target", "string", "Container name or ID", TRUE }
@@ -3080,8 +3201,9 @@ static const PodHandlerReturnInfo inspect_return_fields[] = {
     { "created",      "string",  "Creation timestamp" }
 };
 static const PodHandlerReturnInfo logs_return_fields[] = {
-    { "stdout", "string", "Standard output" },
-    { "stderr", "string", "Standard error" }
+    { "container_id", "string", "Container name or ID asked for" },
+    { "stdout",       "string", "Standard output lines of the log" },
+    { "stderr",       "string", "Standard error lines of the log" }
 };
 static const PodHandlerReturnInfo stats_return_fields[] = {
     { "cpu_percent",    "string",  "CPU usage percentage" },
@@ -3276,7 +3398,8 @@ pod_container_module_get_help(PodModule *module)
         "  restart(target)      Restart a container\n"
         "  list([filters])      List running containers -> {count, names, ids}\n"
         "  inspect(target)      Inspect container -> {container_id, name, image, ...}\n"
-        "  logs(target)         Fetch container logs -> {stdout, stderr}\n"
+        "  logs(target, tail?, since?)\n"
+        "                       Fetch container logs -> {stdout, stderr}\n"
         "  stats(target)        Container stats -> {cpu_percent, memory_percent, ...}\n"
         "  exec(target, cmd)    Execute command -> {exit_code, stdout, stderr}\n"
         "  create(image, ...)   Create container -> {container_id, created}\n"

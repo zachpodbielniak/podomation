@@ -1512,6 +1512,415 @@ test_container_demux_stream(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: logs and inspect against a canned podman                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One connection, one canned answer.  The request line is kept so a
+ * test can see the query the module sent (tail, since).
+ */
+typedef struct
+{
+    GSocketListener *listener;
+    GBytes          *response;
+    gchar           *request_line;
+    gchar           *dir;
+    gchar           *sock;
+    GThread         *thread;
+} CannedServer;
+
+static gpointer
+canned_server_thread(gpointer data)
+{
+    CannedServer      *cs = data;
+    GSocketConnection *conn;
+    GDataInputStream  *din;
+    gchar             *line;
+    gsize              size;
+    gconstpointer      bytes;
+
+    conn = g_socket_listener_accept(cs->listener, NULL, NULL, NULL);
+    if (conn == NULL)
+        return NULL;
+
+    din = g_data_input_stream_new(
+        g_io_stream_get_input_stream(G_IO_STREAM(conn)));
+    g_data_input_stream_set_newline_type(din, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+    g_filter_input_stream_set_close_base_stream(G_FILTER_INPUT_STREAM(din),
+                                                FALSE);
+
+    /* The request is read to its blank line, as listing_server() does. */
+    while ((line = g_data_input_stream_read_line(din, NULL, NULL, NULL)) != NULL)
+    {
+        gboolean blank = (line[0] == '\0');
+
+        if (cs->request_line == NULL)
+            cs->request_line = g_strdup(line);
+        g_free(line);
+        if (blank)
+            break;
+    }
+    g_object_unref(din);
+
+    bytes = g_bytes_get_data(cs->response, &size);
+    g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(conn)),
+                              bytes, size, NULL, NULL, NULL);
+
+    g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
+    g_object_unref(conn);
+    return NULL;
+}
+
+static CannedServer *
+canned_server_start(GBytes *response)
+{
+    CannedServer   *cs = g_new0(CannedServer, 1);
+    GSocketAddress *addr;
+
+    cs->dir  = g_dir_make_tmp("podomation-canned-XXXXXX", NULL);
+    g_assert_nonnull(cs->dir);
+    cs->sock = g_build_filename(cs->dir, "podman.sock", NULL);
+    cs->response = response;
+
+    cs->listener = g_socket_listener_new();
+    addr = g_unix_socket_address_new(cs->sock);
+    g_assert_true(g_socket_listener_add_address(cs->listener, addr,
+                                                G_SOCKET_TYPE_STREAM,
+                                                G_SOCKET_PROTOCOL_DEFAULT,
+                                                NULL, NULL, NULL));
+    g_object_unref(addr);
+
+    cs->thread = g_thread_new("canned", canned_server_thread, cs);
+    return cs;
+}
+
+/* Joins the server; the request line stays readable until freed. */
+static void
+canned_server_join(CannedServer *cs)
+{
+    if (cs->thread != NULL)
+        g_thread_join(cs->thread);
+    cs->thread = NULL;
+}
+
+static void
+canned_server_free(CannedServer *cs)
+{
+    canned_server_join(cs);
+    g_object_unref(cs->listener);
+    g_bytes_unref(cs->response);
+    g_unlink(cs->sock);
+    g_rmdir(cs->dir);
+    g_free(cs->sock);
+    g_free(cs->dir);
+    g_free(cs->request_line);
+    g_free(cs);
+}
+
+static PodContainerModule *
+canned_module(CannedServer *cs)
+{
+    PodContainerModule *m = pod_container_module_new();
+
+    g_free(m->socket_path);
+    m->socket_path     = g_strdup(cs->sock);
+    m->conn_type       = CONTAINER_CONN_UNIX;
+    m->request_timeout = 5;
+    return m;
+}
+
+/*
+ * Wraps @body in a chunked 200, split into two chunks mid-frame -- which
+ * is how podman sends a log: chunk boundaries need not fall on frames.
+ */
+static GBytes *
+chunked_response(const guint8 *body, gsize len)
+{
+    GByteArray *buf = g_byte_array_new();
+    gsize       half = len / 2;
+    gchar      *size;
+    const gchar *head = "HTTP/1.1 200 OK\r\n"
+                        "Content-Type: application/octet-stream\r\n"
+                        "Transfer-Encoding: chunked\r\n"
+                        "\r\n";
+
+    g_byte_array_append(buf, (const guint8 *)head, (guint)strlen(head));
+
+    size = g_strdup_printf("%" G_GSIZE_MODIFIER "x\r\n", half);
+    g_byte_array_append(buf, (const guint8 *)size, (guint)strlen(size));
+    g_free(size);
+    g_byte_array_append(buf, body, (guint)half);
+    g_byte_array_append(buf, (const guint8 *)"\r\n", 2);
+
+    size = g_strdup_printf("%" G_GSIZE_MODIFIER "x\r\n", len - half);
+    g_byte_array_append(buf, (const guint8 *)size, (guint)strlen(size));
+    g_free(size);
+    g_byte_array_append(buf, body + half, (guint)(len - half));
+    g_byte_array_append(buf, (const guint8 *)"\r\n0\r\n\r\n", 7);
+
+    return g_byte_array_free_to_bytes(buf);
+}
+
+static GBytes *
+json_response(gint status, const gchar *body)
+{
+    gchar *text = g_strdup_printf("HTTP/1.1 %d X\r\n"
+                                  "Content-Type: application/json\r\n"
+                                  "Content-Length: %u\r\n"
+                                  "Connection: close\r\n"
+                                  "\r\n"
+                                  "%s",
+                                  status, (guint)strlen(body), body);
+
+    return g_bytes_new_take(text, strlen(text));
+}
+
+/*
+ * logs returns the log's text.
+ *
+ * It parsed the multiplexed log stream as JSON, got an empty dictionary,
+ * and reported an empty log for every container there was.
+ */
+static void
+test_container_logs_returns_the_text(void)
+{
+    GByteArray         *frames = g_byte_array_new();
+    CannedServer       *cs;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GVariant           *params;
+    const gchar        *value = NULL;
+
+    frame(frames, 1, "listening on :8080\n");
+    frame(frames, 2, "warning: no config, using defaults\n");
+    frame(frames, 1, "GET /health 200\n");
+
+    cs = canned_server_start(chunked_response(frames->data, frames->len));
+    m  = canned_module(cs);
+
+    params = g_variant_ref_sink(g_variant_new_parsed("(\"web\",)"));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                                 "logs", NULL, params,
+                                                 &result));
+    g_assert_nonnull(result);
+    g_variant_ref_sink(result);
+
+    g_assert_true(g_variant_lookup(result, "stdout", "&s", &value));
+    g_assert_cmpstr(value, ==, "listening on :8080\nGET /health 200\n");
+    g_assert_true(g_variant_lookup(result, "stderr", "&s", &value));
+    g_assert_cmpstr(value, ==, "warning: no config, using defaults\n");
+    g_assert_true(g_variant_lookup(result, "container_id", "&s", &value));
+    g_assert_cmpstr(value, ==, "web");
+
+    canned_server_join(cs);
+    g_assert_nonnull(cs->request_line);
+    g_assert_nonnull(strstr(cs->request_line,
+                            "/libpod/containers/web/logs?"));
+    g_assert_nonnull(strstr(cs->request_line, "stdout=true"));
+    g_assert_nonnull(strstr(cs->request_line, "stderr=true"));
+    g_assert_nonnull(strstr(cs->request_line, "tail=100"));
+    g_assert_null(strstr(cs->request_line, "since="));
+
+    g_variant_unref(result);
+    g_variant_unref(params);
+    g_object_unref(m);
+    canned_server_free(cs);
+    g_byte_array_unref(frames);
+}
+
+/* A container with a TTY logs unframed; the text lands in stdout. */
+static void
+test_container_logs_tty_is_unframed(void)
+{
+    const gchar        *raw = "tty line one\r\ntty line two\r\n";
+    CannedServer       *cs;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GError             *error = NULL;
+    const gchar        *value = NULL;
+
+    cs = canned_server_start(chunked_response((const guint8 *)raw,
+                                              strlen(raw)));
+    m  = canned_module(cs);
+
+    g_assert_true(handle_logs(m, "tty", NULL, NULL, &result, &error));
+    g_assert_no_error(error);
+    g_variant_ref_sink(result);
+
+    g_assert_true(g_variant_lookup(result, "stdout", "&s", &value));
+    g_assert_cmpstr(value, ==, raw);
+    g_assert_true(g_variant_lookup(result, "stderr", "&s", &value));
+    g_assert_cmpstr(value, ==, "");
+
+    g_variant_unref(result);
+    g_object_unref(m);
+    canned_server_free(cs);
+}
+
+/* tail and since reach podman's query, since escaped. */
+static void
+test_container_logs_tail_and_since(void)
+{
+    GByteArray         *frames = g_byte_array_new();
+    CannedServer       *cs;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GVariant           *params;
+    GVariantBuilder     pb;
+
+    frame(frames, 1, "last line\n");
+    cs = canned_server_start(chunked_response(frames->data, frames->len));
+    m  = canned_module(cs);
+
+    g_variant_builder_init(&pb, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&pb, "{sv}", "target", g_variant_new_string("db"));
+    g_variant_builder_add(&pb, "{sv}", "tail", g_variant_new_string("5"));
+    g_variant_builder_add(&pb, "{sv}", "since",
+                          g_variant_new_string("2026-01-02T03:04:05+01:00"));
+    params = g_variant_ref_sink(g_variant_builder_end(&pb));
+
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                                 "logs", NULL, params,
+                                                 &result));
+    g_variant_ref_sink(result);
+
+    canned_server_join(cs);
+    g_assert_nonnull(strstr(cs->request_line, "tail=5"));
+    g_assert_nonnull(strstr(cs->request_line,
+                            "since=2026-01-02T03%3A04%3A05%2B01%3A00"));
+
+    g_variant_unref(result);
+    g_variant_unref(params);
+    g_object_unref(m);
+    canned_server_free(cs);
+    g_byte_array_unref(frames);
+}
+
+/* A tail that is not a count is refused before anything is sent. */
+static void
+test_container_logs_rejects_a_bad_tail(void)
+{
+    PodContainerModule *m = pod_container_module_new();
+    GVariant           *result = NULL;
+    GVariant           *params;
+
+    params = g_variant_ref_sink(
+        g_variant_new_parsed("(\"web\", \"5&follow=true\")"));
+    g_assert_false(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                                  "logs", NULL, params,
+                                                  &result));
+    g_assert_nonnull(result_error(result));
+    g_assert_nonnull(strstr(result_error(result), "tail"));
+
+    g_clear_pointer(&result, g_variant_unref);
+    g_variant_unref(params);
+    g_object_unref(m);
+}
+
+/* No such container is a failure that says so, not an empty log. */
+static void
+test_container_logs_missing_container_fails(void)
+{
+    CannedServer       *cs;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GError             *error = NULL;
+
+    cs = canned_server_start(json_response(404,
+        "{\"cause\":\"no such container\","
+        "\"message\":\"no container with name or ID \\\"gone\\\" found\","
+        "\"response\":404}"));
+    m  = canned_module(cs);
+
+    g_assert_false(handle_logs(m, "gone", NULL, NULL, &result, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+    g_assert_nonnull(strstr(error->message, "no container with name"));
+    g_assert_null(result);
+
+    g_clear_error(&error);
+    g_object_unref(m);
+    canned_server_free(cs);
+}
+
+/*
+ * inspect fills status from State.Status.
+ *
+ * It was declared and documented and always sent empty, so nothing
+ * could ask inspect whether a container was up.
+ */
+static void
+test_container_inspect_reports_the_state(void)
+{
+    CannedServer       *cs;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GError             *error = NULL;
+    const gchar        *value = NULL;
+
+    cs = canned_server_start(json_response(200,
+        "{\"Id\":\"abc123\",\"Name\":\"web\",\"Image\":\"quay.io/x/web\","
+        "\"Created\":\"2026-11-01T10:00:00Z\","
+        "\"State\":{\"Status\":\"running\",\"Running\":true,\"Pid\":4242}}"));
+    m  = canned_module(cs);
+
+    g_assert_true(handle_inspect(m, "web", &result, &error));
+    g_assert_no_error(error);
+    g_variant_ref_sink(result);
+
+    g_assert_true(g_variant_lookup(result, "status", "&s", &value));
+    g_assert_cmpstr(value, ==, "running");
+    g_assert_true(g_variant_lookup(result, "state", "&s", &value));
+    g_assert_cmpstr(value, ==, "running");
+    g_assert_true(g_variant_lookup(result, "pid", "&s", &value));
+    g_assert_cmpstr(value, ==, "4242");
+    g_assert_true(g_variant_lookup(result, "container_id", "&s", &value));
+    g_assert_cmpstr(value, ==, "abc123");
+    g_assert_true(g_variant_lookup(result, "name", "&s", &value));
+    g_assert_cmpstr(value, ==, "web");
+
+    g_variant_unref(result);
+    g_object_unref(m);
+    canned_server_free(cs);
+}
+
+/* An exited container says exited, and a missing State says nothing. */
+static void
+test_container_inspect_exited_and_stateless(void)
+{
+    CannedServer       *cs;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GError             *error = NULL;
+    const gchar        *value = NULL;
+
+    cs = canned_server_start(json_response(200,
+        "{\"Id\":\"def456\",\"State\":{\"Status\":\"exited\",\"Pid\":0}}"));
+    m  = canned_module(cs);
+    g_assert_true(handle_inspect(m, "db", &result, &error));
+    g_assert_no_error(error);
+    g_variant_ref_sink(result);
+    g_assert_true(g_variant_lookup(result, "status", "&s", &value));
+    g_assert_cmpstr(value, ==, "exited");
+    g_variant_unref(result);
+    result = NULL;
+    g_object_unref(m);
+    canned_server_free(cs);
+
+    cs = canned_server_start(json_response(200, "{\"Id\":\"def456\"}"));
+    m  = canned_module(cs);
+    g_assert_true(handle_inspect(m, "db", &result, &error));
+    g_assert_no_error(error);
+    g_variant_ref_sink(result);
+    g_assert_true(g_variant_lookup(result, "status", "&s", &value));
+    g_assert_cmpstr(value, ==, "");
+    g_assert_true(g_variant_lookup(result, "pid", "&s", &value));
+    g_assert_cmpstr(value, ==, "0");
+    g_variant_unref(result);
+    g_object_unref(m);
+    canned_server_free(cs);
+}
+
+/* ------------------------------------------------------------------ */
 /* Test: config defaults                                               */
 /* ------------------------------------------------------------------ */
 
@@ -2489,6 +2898,20 @@ main(int   argc,
                     test_container_map_event_to_signals);
     g_test_add_func("/container/list-counts-and-names",
                     test_container_list_counts_and_names);
+    g_test_add_func("/container/logs-returns-the-text",
+                    test_container_logs_returns_the_text);
+    g_test_add_func("/container/logs-tty-is-unframed",
+                    test_container_logs_tty_is_unframed);
+    g_test_add_func("/container/logs-tail-and-since",
+                    test_container_logs_tail_and_since);
+    g_test_add_func("/container/logs-rejects-a-bad-tail",
+                    test_container_logs_rejects_a_bad_tail);
+    g_test_add_func("/container/logs-missing-container-fails",
+                    test_container_logs_missing_container_fails);
+    g_test_add_func("/container/inspect-reports-the-state",
+                    test_container_inspect_reports_the_state);
+    g_test_add_func("/container/inspect-exited-and-stateless",
+                    test_container_inspect_exited_and_stateless);
 
     return g_test_run();
 }
