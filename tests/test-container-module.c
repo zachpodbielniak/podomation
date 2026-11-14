@@ -1915,6 +1915,120 @@ test_container_stop_does_not_hang_on_a_silent_socket(void)
 }
 
 /*
+ * Answers one request with a two-container listing, then hangs up.
+ *
+ * The request is read up to its blank line first: closing a socket with
+ * unread data on it resets the connection, and the client would see
+ * that instead of the answer.
+ */
+static gpointer
+listing_server(gpointer data)
+{
+    GSocketListener   *listener = data;
+    GSocketConnection *conn;
+    GDataInputStream  *din;
+    gchar             *line;
+    gchar             *response;
+    const gchar       *body =
+        "[{\"Id\":\"abc123\",\"Names\":\"web\"},"
+        "{\"Id\":\"def456\",\"Names\":\"db\"}]";
+
+    conn = g_socket_listener_accept(listener, NULL, NULL, NULL);
+    if (conn == NULL)
+        return NULL;
+
+    din = g_data_input_stream_new(
+        g_io_stream_get_input_stream(G_IO_STREAM(conn)));
+    g_data_input_stream_set_newline_type(din, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+    g_filter_input_stream_set_close_base_stream(G_FILTER_INPUT_STREAM(din),
+                                                FALSE);
+    while ((line = g_data_input_stream_read_line(din, NULL, NULL, NULL)) != NULL)
+    {
+        gboolean blank = (line[0] == '\0');
+
+        g_free(line);
+        if (blank)
+            break;
+    }
+    g_object_unref(din);
+
+    response = g_strdup_printf("HTTP/1.1 200 OK\r\n"
+                               "Content-Type: application/json\r\n"
+                               "Content-Length: %u\r\n"
+                               "Connection: close\r\n"
+                               "\r\n"
+                               "%s",
+                               (guint)strlen(body), body);
+    g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(conn)),
+                              response, strlen(response), NULL, NULL, NULL);
+    g_free(response);
+
+    g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
+    g_object_unref(conn);
+    return NULL;
+}
+
+/*
+ * list reports how many containers there are, and their names and ids.
+ *
+ * "count" was built with g_variant_new_string(g_strdup_printf(...)),
+ * which copies the string and never frees the printf'd one: every list
+ * call leaked it.  LeakSanitizer is what sees that; the assertions here
+ * are that the fix still says the same thing.
+ */
+static void
+test_container_list_counts_and_names(void)
+{
+    PodContainerModule *m;
+    GSocketListener    *listener;
+    GSocketAddress     *addr;
+    GThread            *server;
+    GError             *error = NULL;
+    GVariant           *result = NULL;
+    const gchar        *value = NULL;
+    g_autofree gchar   *dir = NULL;
+    g_autofree gchar   *sock = NULL;
+
+    dir  = g_dir_make_tmp("podomation-list-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    sock = g_build_filename(dir, "podman.sock", NULL);
+
+    listener = g_socket_listener_new();
+    addr     = g_unix_socket_address_new(sock);
+    g_assert_true(g_socket_listener_add_address(listener, addr,
+                                                G_SOCKET_TYPE_STREAM,
+                                                G_SOCKET_PROTOCOL_DEFAULT,
+                                                NULL, NULL, NULL));
+    server = g_thread_new("listing", listing_server, listener);
+
+    m = pod_container_module_new();
+    g_free(m->socket_path);
+    m->socket_path     = g_strdup(sock);
+    m->conn_type       = CONTAINER_CONN_UNIX;
+    m->request_timeout = 5;
+
+    g_assert_true(handle_list(m, &result, &error));
+    g_assert_no_error(error);
+    g_assert_nonnull(result);
+    g_variant_ref_sink(result);
+
+    g_assert_true(g_variant_lookup(result, "count", "&s", &value));
+    g_assert_cmpstr(value, ==, "2");
+    g_assert_true(g_variant_lookup(result, "names", "&s", &value));
+    g_assert_cmpstr(value, ==, "web,db");
+    g_assert_true(g_variant_lookup(result, "ids", "&s", &value));
+    g_assert_cmpstr(value, ==, "abc123,def456");
+
+    g_variant_unref(result);
+    g_thread_join(server);
+    g_object_unref(m);
+    g_object_unref(addr);
+    g_object_unref(listener);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
+/*
  * Accepts, and then says nothing at all.
  *
  * Distinct from silent_event_server(), which sends headers first: this
@@ -2373,6 +2487,8 @@ main(int   argc,
                     test_container_stop_before_the_stream_answers_frees_the_error);
     g_test_add_func("/container/map-event-to-signals",
                     test_container_map_event_to_signals);
+    g_test_add_func("/container/list-counts-and-names",
+                    test_container_list_counts_and_names);
 
     return g_test_run();
 }

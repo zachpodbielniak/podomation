@@ -1886,8 +1886,9 @@ handle_list(PodContainerModule *self,
         }
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        /* _take_: the printf'd string was never freed under _new_. */
         g_variant_builder_add(&rb, "{sv}", "count",
-                              g_variant_new_string(
+                              g_variant_new_take_string(
                                   g_strdup_printf("%u", count)));
         g_variant_builder_add(&rb, "{sv}", "names",
                               g_variant_new_string(names->str));
