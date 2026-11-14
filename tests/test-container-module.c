@@ -1669,6 +1669,16 @@ test_container_module_register(void)
 /* ------------------------------------------------------------------ */
 
 /*
+ * Cancelled by the test once the module is stopped, so the accept loop
+ * in hanging_up_event_server() ends and the thread can be joined before
+ * its listener is freed.  It was left looping instead, and the next
+ * accept landed on a finalized listener -- a GLib critical that failed
+ * the test whenever the server thread lost the race, which under ASAN
+ * was most runs.
+ */
+static GCancellable *hanging_up_cancel = NULL;
+
+/*
  * Accepts, answers, hangs up, and accepts again.
  *
  * The exact complement of silent_event_server() above, whose comment says
@@ -1685,7 +1695,8 @@ hanging_up_event_server(gpointer data)
     static const gchar headers[] =
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
 
-    while ((conn = g_socket_listener_accept(listener, NULL, NULL,
+    while ((conn = g_socket_listener_accept(listener, NULL,
+                                            hanging_up_cancel,
                                             NULL)) != NULL)
     {
         GOutputStream *out = g_io_stream_get_output_stream(G_IO_STREAM(conn));
@@ -1751,6 +1762,7 @@ test_container_stop_does_not_wait_out_the_reconnect_backoff(void)
                                                 G_SOCKET_PROTOCOL_DEFAULT,
                                                 NULL, NULL, NULL));
 
+    hanging_up_cancel = g_cancellable_new();
     server = g_thread_new("hanging-up-events", hanging_up_event_server,
                           listener);
 
@@ -1777,10 +1789,14 @@ test_container_stop_does_not_wait_out_the_reconnect_backoff(void)
 
     g_assert_cmpint(took, <, 2 * G_USEC_PER_SEC);
 
+    /* Stop the server and wait for it before its listener goes away. */
+    g_cancellable_cancel(hanging_up_cancel);
+    g_thread_join(server);
+    g_clear_object(&hanging_up_cancel);
+
     g_object_unref(m);
     g_object_unref(addr);
     g_object_unref(listener);
-    g_thread_unref(server);
 }
 
 /* ------------------------------------------------------------------ */
