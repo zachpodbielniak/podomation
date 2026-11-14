@@ -679,8 +679,17 @@ redis_sub_thread_func(gpointer user_data)
                                               500 * 1000, /* microseconds */
                                               NULL,
                                               &error);
+
+        /*
+         * The wait times out every 500ms by design, so at stop it has
+         * almost always just set a G_IO_ERROR_TIMED_OUT -- released here,
+         * not leaked on the way out.
+         */
         if (!self->running)
+        {
+            g_clear_error(&error);
             break;
+        }
 
         if (!ready)
         {
