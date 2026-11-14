@@ -9,6 +9,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-sentry-private.h"
@@ -59,7 +60,7 @@ sentry_api_call(PodSentryModule  *self,
     else
         url = g_strdup_printf("%s/%s", self->api_url, endpoint);
 
-    msg = soup_message_new(method, url);
+    msg = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     if (msg == NULL)
@@ -92,7 +93,7 @@ sentry_api_call(PodSentryModule  *self,
         g_bytes_unref(body_bytes);
     }
 
-    response = soup_session_send_and_read(self->session, msg, NULL, error);
+    response = pod_http_send_and_read(self->session, msg, NULL, error);
 
     if (response == NULL)
     {

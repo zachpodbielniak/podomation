@@ -11,6 +11,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-vault-private.h"
@@ -57,7 +58,7 @@ vault_api_call(PodVaultModule  *self,
     else
         url = g_strdup_printf("%s/v1/%s", self->address, path);
 
-    msg = soup_message_new(method, url);
+    msg = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     if (msg == NULL)
@@ -92,7 +93,7 @@ vault_api_call(PodVaultModule  *self,
         g_bytes_unref(body_bytes);
     }
 
-    response = soup_session_send_and_read(self->session, msg, NULL, error);
+    response = pod_http_send_and_read(self->session, msg, NULL, error);
 
     if (response == NULL)
     {

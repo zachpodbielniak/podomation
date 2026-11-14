@@ -10,6 +10,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-ntfy-private.h"
@@ -371,6 +372,21 @@ on_sse_response(GObject      *source,
 
     stream = soup_session_send_finish(SOUP_SESSION(source), result, &error);
 
+    /*
+     * The subscription carries the module's credential, so a redirect
+     * was not followed: a refused one fails the connect like any other
+     * error, naming where it pointed.
+     */
+    if (stream != NULL)
+    {
+        SoupMessage *msg;
+
+        msg = soup_session_get_async_result_message(SOUP_SESSION(source),
+                                                    result);
+        if (msg != NULL && !pod_http_check_redirect(msg, &error))
+            g_clear_object(&stream);
+    }
+
     if (stream == NULL)
     {
         GVariantBuilder eb;
@@ -424,7 +440,7 @@ ntfy_subscribe_topic(PodNtfyModule *self,
         self->session = soup_session_new();
 
     url = ntfy_build_url(self, topic, "/sse");
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     if (msg == NULL)

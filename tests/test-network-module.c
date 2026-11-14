@@ -635,6 +635,362 @@ test_get_string_param(void)
 }
 
 /* ================================================================== */
+/* Which requests carry a credential, and so never follow a redirect   */
+/* ================================================================== */
+
+static GVariant *
+cred_params(const gchar *auth_type,
+            const gchar *auth_value,
+            const gchar *headers)
+{
+    GVariantBuilder builder;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    if (auth_type != NULL)
+        g_variant_builder_add(&builder, "{sv}", "auth_type",
+                              g_variant_new_string(auth_type));
+    if (auth_value != NULL)
+        g_variant_builder_add(&builder, "{sv}", "auth_value",
+                              g_variant_new_string(auth_value));
+    if (headers != NULL)
+        g_variant_builder_add(&builder, "{sv}", "headers",
+                              g_variant_new_string(headers));
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* Header names that say "secret", and ones that do not. */
+static void
+test_header_name_is_credential(void)
+{
+    g_assert_true(header_name_is_credential("Authorization"));
+    g_assert_true(header_name_is_credential("proxy-authorization"));
+    g_assert_true(header_name_is_credential("Cookie"));
+    g_assert_true(header_name_is_credential("X-Vault-Token"));
+    g_assert_true(header_name_is_credential("PRIVATE-TOKEN"));
+    g_assert_true(header_name_is_credential("X-Api-Key"));
+    g_assert_true(header_name_is_credential("X-Gotify-Key"));
+    g_assert_true(header_name_is_credential("X-Session-Id"));
+
+    g_assert_false(header_name_is_credential("Accept"));
+    g_assert_false(header_name_is_credential("Content-Type"));
+    g_assert_false(header_name_is_credential("User-Agent"));
+    g_assert_false(header_name_is_credential(NULL));
+}
+
+/*
+ * auth params, URL userinfo and a secret-looking custom header each make
+ * a request credentialed; a plain GET with Accept does not.
+ */
+static void
+test_request_carries_credentials(void)
+{
+    GVariant *params;
+
+    params = cred_params("bearer", "tok", NULL);
+    g_assert_true(request_carries_credentials("https://api.example/", params));
+    g_variant_unref(params);
+
+    params = cred_params("api_key", "k", NULL);
+    g_assert_true(request_carries_credentials("https://api.example/", params));
+    g_variant_unref(params);
+
+    params = cred_params(NULL, NULL, NULL);
+    g_assert_true(request_carries_credentials(
+        "https://user:pw@api.example/", params));
+    g_assert_false(request_carries_credentials("https://api.example/", params));
+    g_assert_false(request_carries_credentials(NULL, params));
+    g_variant_unref(params);
+
+    params = cred_params(NULL, NULL, "{\"X-Vault-Token\": \"s.x\"}");
+    g_assert_true(request_carries_credentials("https://api.example/", params));
+    g_variant_unref(params);
+
+    params = cred_params(NULL, NULL, "{\"Accept\": \"application/json\"}");
+    g_assert_false(request_carries_credentials("https://api.example/", params));
+    g_variant_unref(params);
+
+    /* Headers that do not parse are never applied, so carry nothing. */
+    params = cred_params(NULL, NULL, "{not json");
+    g_assert_false(request_carries_credentials("https://api.example/", params));
+    g_variant_unref(params);
+
+    /* An auth type without a value adds no header. */
+    params = cred_params("bearer", NULL, NULL);
+    g_assert_false(request_carries_credentials("https://api.example/", params));
+    g_variant_unref(params);
+}
+
+/* create_http_message() marks exactly the credentialed ones. */
+static void
+test_create_http_message_declares(void)
+{
+    GVariant    *params;
+    SoupMessage *msg;
+
+    params = cred_params("bearer", "tok", NULL);
+    msg = create_http_message("GET", "https://api.example/", params);
+    g_assert_nonnull(msg);
+    g_assert_true((soup_message_get_flags(msg) & SOUP_MESSAGE_NO_REDIRECT) != 0);
+    g_object_unref(msg);
+    g_variant_unref(params);
+
+    params = cred_params(NULL, NULL, NULL);
+    msg = create_http_message("GET", "https://api.example/", params);
+    g_assert_nonnull(msg);
+    g_assert_true((soup_message_get_flags(msg) & SOUP_MESSAGE_NO_REDIRECT) == 0);
+    g_object_unref(msg);
+    g_variant_unref(params);
+}
+
+/* ================================================================== */
+/* Over loopback (POD_TEST_INTEGRATION): a redirect a credentialed     */
+/* request is answered with                                            */
+/* ================================================================== */
+
+/*
+ * The handlers send synchronously, so the servers run on a thread of
+ * their own with its own context; on this thread a blocking send would
+ * wait for an answer nobody turns the loop to give.
+ */
+typedef struct {
+    GMutex        lock;
+    GCond         cond;
+    GMainContext *context;
+    GMainLoop    *loop;
+    GThread      *thread;
+    SoupServer   *origin;
+    SoupServer   *elsewhere;
+    gchar        *origin_url;
+    gchar        *elsewhere_url;
+    guint         elsewhere_hits;   /* written on the server thread */
+    gboolean      ready;
+} Redirector;
+
+static guint
+redirector_listen(SoupServer *server)
+{
+    GSList *uris;
+    guint   port;
+
+    g_assert_true(soup_server_listen_local(server, 0,
+                                           SOUP_SERVER_LISTEN_IPV4_ONLY,
+                                           NULL));
+    uris = soup_server_get_uris(server);
+    g_assert_nonnull(uris);
+    port = (guint)g_uri_get_port(uris->data);
+    g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
+
+    return port;
+}
+
+static void
+redirector_origin_handler(SoupServer        *server,
+                          SoupServerMessage *msg,
+                          const char        *path,
+                          GHashTable        *query,
+                          gpointer           user_data)
+{
+    Redirector       *r = user_data;
+    g_autofree gchar *target = NULL;
+
+    (void)server;
+    (void)query;
+
+    target = g_strconcat(r->elsewhere_url, path, NULL);
+    soup_server_message_set_redirect(msg, SOUP_STATUS_FOUND, target);
+}
+
+static void
+redirector_elsewhere_handler(SoupServer        *server,
+                             SoupServerMessage *msg,
+                             const char        *path,
+                             GHashTable        *query,
+                             gpointer           user_data)
+{
+    Redirector *r = user_data;
+
+    (void)server;
+    (void)path;
+    (void)query;
+
+    g_atomic_int_inc(&r->elsewhere_hits);
+    soup_server_message_set_status(msg, SOUP_STATUS_OK, NULL);
+    soup_server_message_set_response(msg, "text/plain", SOUP_MEMORY_STATIC,
+                                     "landed", 6);
+}
+
+static gpointer
+redirector_thread(gpointer data)
+{
+    Redirector *r = data;
+
+    g_main_context_push_thread_default(r->context);
+
+    r->elsewhere = soup_server_new(NULL, NULL);
+    soup_server_add_handler(r->elsewhere, NULL,
+                            redirector_elsewhere_handler, r, NULL);
+    r->elsewhere_url = g_strdup_printf("http://127.0.0.1:%u",
+                                       redirector_listen(r->elsewhere));
+
+    r->origin = soup_server_new(NULL, NULL);
+    soup_server_add_handler(r->origin, NULL,
+                            redirector_origin_handler, r, NULL);
+    r->origin_url = g_strdup_printf("http://127.0.0.1:%u",
+                                    redirector_listen(r->origin));
+
+    g_mutex_lock(&r->lock);
+    r->ready = TRUE;
+    g_cond_signal(&r->cond);
+    g_mutex_unlock(&r->lock);
+
+    g_main_loop_run(r->loop);
+
+    soup_server_disconnect(r->origin);
+    soup_server_disconnect(r->elsewhere);
+    g_clear_object(&r->origin);
+    g_clear_object(&r->elsewhere);
+
+    g_main_context_pop_thread_default(r->context);
+    return NULL;
+}
+
+static Redirector *
+redirector_start(void)
+{
+    Redirector *r = g_new0(Redirector, 1);
+
+    g_mutex_init(&r->lock);
+    g_cond_init(&r->cond);
+    r->context = g_main_context_new();
+    r->loop    = g_main_loop_new(r->context, FALSE);
+    r->thread  = g_thread_new("redirector", redirector_thread, r);
+
+    g_mutex_lock(&r->lock);
+    while (!r->ready)
+        g_cond_wait(&r->cond, &r->lock);
+    g_mutex_unlock(&r->lock);
+
+    return r;
+}
+
+static void
+redirector_stop(Redirector *r)
+{
+    g_main_loop_quit(r->loop);
+    g_thread_join(r->thread);
+    g_main_loop_unref(r->loop);
+    g_main_context_unref(r->context);
+    g_mutex_clear(&r->lock);
+    g_cond_clear(&r->cond);
+    g_free(r->origin_url);
+    g_free(r->elsewhere_url);
+    g_free(r);
+}
+
+static GVariant *
+redirect_params(gboolean with_auth, const gchar *follow)
+{
+    GVariantBuilder builder;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    if (with_auth)
+    {
+        g_variant_builder_add(&builder, "{sv}", "auth_type",
+                              g_variant_new_string("bearer"));
+        g_variant_builder_add(&builder, "{sv}", "auth_value",
+                              g_variant_new_string("hunter2"));
+    }
+    if (follow != NULL)
+        g_variant_builder_add(&builder, "{sv}", "follow_redirects",
+                              g_variant_new_string(follow));
+
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+static guint32
+result_status(GVariant *result)
+{
+    guint32 status = 0;
+
+    g_assert_true(g_variant_lookup(result, "status_code", "u", &status));
+    return status;
+}
+
+/* With auth, the default (follow) refuses the redirect and says why. */
+static void
+test_loopback_credentialed_request_refuses(void)
+{
+    PodNetworkModule *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    Redirector       *r = redirector_start();
+    g_autofree gchar *url = g_strconcat(r->origin_url, "/api", NULL);
+    GVariant         *params = redirect_params(TRUE, NULL);
+    GVariant         *result = NULL;
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*never sends a credential across a redirect*");
+    g_assert_false(execute_http_request(m, "GET", url, params, &result));
+    g_test_assert_expected_messages();
+
+    g_assert_null(result);
+    g_assert_cmpuint(g_atomic_int_get(&r->elsewhere_hits), ==, 0);
+
+    g_variant_unref(params);
+    redirector_stop(r);
+    g_object_unref(m);
+}
+
+/* follow_redirects: false still hands back the 3xx itself, as before. */
+static void
+test_loopback_follow_false_returns_the_redirect(void)
+{
+    PodNetworkModule *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    Redirector       *r = redirector_start();
+    g_autofree gchar *url = g_strconcat(r->origin_url, "/api", NULL);
+    GVariant         *params = redirect_params(TRUE, "false");
+    GVariant         *result = NULL;
+
+    g_assert_true(execute_http_request(m, "GET", url, params, &result));
+    g_assert_nonnull(result);
+    g_variant_ref_sink(result);
+    g_assert_cmpuint(result_status(result), ==, SOUP_STATUS_FOUND);
+    g_assert_cmpuint(g_atomic_int_get(&r->elsewhere_hits), ==, 0);
+
+    g_variant_unref(result);
+    g_variant_unref(params);
+    redirector_stop(r);
+    g_object_unref(m);
+}
+
+/* Without auth there is nothing to leak, and the redirect is followed. */
+static void
+test_loopback_anonymous_request_follows(void)
+{
+    PodNetworkModule *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    Redirector       *r = redirector_start();
+    g_autofree gchar *url = g_strconcat(r->origin_url, "/feed", NULL);
+    GVariant         *params = redirect_params(FALSE, NULL);
+    GVariant         *result = NULL;
+
+    g_assert_true(execute_http_request(m, "GET", url, params, &result));
+    g_assert_nonnull(result);
+    g_variant_ref_sink(result);
+    g_assert_cmpuint(result_status(result), ==, SOUP_STATUS_OK);
+    g_assert_cmpuint(g_atomic_int_get(&r->elsewhere_hits), ==, 1);
+
+    g_variant_unref(result);
+    g_variant_unref(params);
+    redirector_stop(r);
+    g_object_unref(m);
+}
+
+static void
+skip_loopback(void)
+{
+    g_test_skip("loopback HTTP tests: set POD_TEST_INTEGRATION=1");
+}
+
+/* ================================================================== */
 /* 26. get_string_param: NULL params returns NULL                      */
 /* ================================================================== */
 
@@ -1221,6 +1577,27 @@ main(int   argc,
                     test_handle_event_unsupported);
     g_test_add_func("/network/handle-event/no-url",
                     test_handle_event_no_url);
+
+    g_test_add_func("/network/redirects/header-name-is-credential",
+                    test_header_name_is_credential);
+    g_test_add_func("/network/redirects/request-carries-credentials",
+                    test_request_carries_credentials);
+    g_test_add_func("/network/redirects/create-http-message-declares",
+                    test_create_http_message_declares);
+
+    if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+    {
+        g_test_add_func("/network/redirects/loopback", skip_loopback);
+    }
+    else
+    {
+        g_test_add_func("/network/redirects/loopback/credentialed-request-refuses",
+                        test_loopback_credentialed_request_refuses);
+        g_test_add_func("/network/redirects/loopback/follow-false-returns-the-redirect",
+                        test_loopback_follow_false_returns_the_redirect);
+        g_test_add_func("/network/redirects/loopback/anonymous-request-follows",
+                        test_loopback_anonymous_request_follows);
+    }
 
     return g_test_run();
 }

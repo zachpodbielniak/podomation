@@ -18,6 +18,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
@@ -482,7 +483,7 @@ on_api_response(GObject      *source,
     const gchar          *data;
     gsize                 data_len;
 
-    bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &error);
+    bytes = pod_http_send_and_read_finish(SOUP_SESSION(source), result, &error);
 
     if (bytes == NULL || error != NULL)
     {
@@ -559,7 +560,7 @@ on_repo_list_response(GObject      *source,
     const gchar          *data;
     gsize                 data_len;
 
-    bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &error);
+    bytes = pod_http_send_and_read_finish(SOUP_SESSION(source), result, &error);
 
     if (bytes == NULL || error != NULL)
     {
@@ -631,7 +632,7 @@ make_authed_request(PodForgejoPollModule *self, const gchar *url)
     SoupMessageHeaders *headers;
     gchar              *auth;
 
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
     if (msg == NULL)
         return NULL;
 
@@ -670,7 +671,6 @@ static void
 poll_repo(PodForgejoPollModule *self, const gchar *repo)
 {
     const gchar *base_url;
-    const gchar *commit_cursor;
     gchar       *url;
     gchar       *sha_param;
 
@@ -682,16 +682,18 @@ poll_repo(PodForgejoPollModule *self, const gchar *repo)
                     ? g_strdup_printf("&sha=%s", self->branch_filter)
                     : g_strdup("");
 
-    /* Commits: GET /api/v1/repos/{owner}/{repo}/commits */
-    commit_cursor = get_cursor(self, repo, "commits");
-    if (commit_cursor != NULL)
-        url = g_strdup_printf(
-            "%s/api/v1/repos/%s/commits?limit=20%s&token=%s",
-            base_url, repo, sha_param, self->access_token ? self->access_token : "");
-    else
-        url = g_strdup_printf(
-            "%s/api/v1/repos/%s/commits?limit=20%s",
-            base_url, repo, sha_param);
+    /*
+     * Commits: GET /api/v1/repos/{owner}/{repo}/commits
+     *
+     * Once a cursor existed this URL also carried "&token=<access
+     * token>", on top of the Authorization header make_authed_request()
+     * already sends.  A token in a query string lands in the server's
+     * access log, in any proxy's, and in every error message that
+     * quotes the URL; the header alone authenticates the request.
+     */
+    url = g_strdup_printf(
+        "%s/api/v1/repos/%s/commits?limit=20%s",
+        base_url, repo, sha_param);
     fetch_endpoint(self, repo, "commits", url);
     g_free(url);
     g_free(sha_param);

@@ -245,9 +245,10 @@ The module uses a split architecture with three source files sharing a private h
 :CUSTOM_ID: websocket-connection-flow
 :END:
 #+begin_example
-1. Build WebSocket URL: http://host:8080 -> ws://host:8080/stream?token=CLIENT_TOKEN
-2. Connect via libsoup WebSocket client
-3. Receive JSON messages directly (no handshake/auth required beyond token in URL)
+1. Build WebSocket URL: http://host:8080 -> ws://host:8080/stream
+2. Connect via libsoup WebSocket client, sending the client token as an X-Gotify-Key header
+   (never in the URL, and never across a redirect)
+3. Receive JSON messages directly (no handshake/auth required beyond that header)
 4. Parse each JSON message into GVariant event data
 5. Fire "on_message" event
 #+end_example
@@ -260,9 +261,11 @@ The module automatically converts HTTP URLs to WebSocket URLs:
 
 | Input               | WebSocket URL                      |
 |---------------------+------------------------------------|
-| =http://host:8080=  | =ws://host:8080/stream?token=...=  |
-| =https://host:8080= | =wss://host:8080/stream?token=...= |
-| =ws://host:8080=    | =ws://host:8080/stream?token=...=  |
+| =http://host:8080=  | =ws://host:8080/stream=            |
+| =https://host:8080= | =wss://host:8080/stream=           |
+| =ws://host:8080=    | =ws://host:8080/stream=            |
+
+The client token used to ride in the query (=/stream?token=...=), which put it in Gotify's access log, any reverse proxy's, and every warning that quoted the URL. It is sent as an =X-Gotify-Key= header, which Gotify accepts on every route. Every Gotify request carries a token, so none of them follows a redirect: a =3xx= fails naming the address to configure instead.
 
 *** Message Backfill
 :PROPERTIES:

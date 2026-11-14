@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 
 #include <libsoup/soup.h>
 #include <string.h>
@@ -73,7 +74,7 @@ pod_public_ip_module_response_cb(GObject      *source_object,
     GVariantBuilder builder;
     GVariant *event_data;
 
-    body = soup_session_send_and_read_finish(session, res, &error);
+    body = pod_http_send_and_read_finish(session, res, &error);
     if (body == NULL)
     {
         g_warning("PublicIpModule: request failed: %s",
@@ -118,9 +119,9 @@ pod_public_ip_module_check(gpointer user_data)
     if (self->session == NULL)
         self->session = soup_session_new();
 
-    msg = soup_message_new("GET",
+    msg = pod_http_message_new("GET",
                            self->check_url != NULL ? self->check_url
-                                                   : DEFAULT_CHECK_URL);
+                                                   : DEFAULT_CHECK_URL, POD_HTTP_NO_CREDENTIALS);
     if (msg == NULL)
     {
         g_warning("PublicIpModule: invalid check URL: %s",

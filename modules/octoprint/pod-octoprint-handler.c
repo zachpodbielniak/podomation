@@ -14,6 +14,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
 
@@ -57,7 +58,7 @@ octoprint_post_sync(PodOctoprintModule *self,
         self->session = soup_session_new();
 
     url = g_strdup_printf("%s%s", self->base_url, path);
-    msg = soup_message_new("POST", url);
+    msg = pod_http_message_new("POST", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
     if (msg == NULL)
         return FALSE;
@@ -70,7 +71,7 @@ octoprint_post_sync(PodOctoprintModule *self,
                                              body_bytes);
     g_bytes_unref(body_bytes);
 
-    response = soup_session_send_and_read(self->session, msg, NULL, NULL);
+    response = pod_http_send_and_read(self->session, msg, NULL, NULL);
     g_object_unref(msg);
 
     if (response != NULL)

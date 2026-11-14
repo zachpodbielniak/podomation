@@ -9,6 +9,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
 
@@ -112,7 +113,7 @@ geo_ip_cb(GObject *src, GAsyncResult *res, gpointer user_data)
     const gchar  *data;
     gsize         len;
 
-    body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    body = pod_http_send_and_read_finish(SOUP_SESSION(src), res, NULL);
     if (body == NULL)
         return;
 
@@ -149,7 +150,7 @@ pod_geo_query_ip(PodGeoModule *self)
 
     if (self->session == NULL)
         self->session = soup_session_new();
-    msg = soup_message_new("GET", GEO_IP_URL);
+    msg = pod_http_message_new("GET", GEO_IP_URL, POD_HTTP_NO_CREDENTIALS);
     if (msg == NULL)
         return;
     soup_session_send_and_read_async(self->session, msg, G_PRIORITY_DEFAULT,

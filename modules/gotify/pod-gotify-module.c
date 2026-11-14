@@ -39,6 +39,13 @@ G_DEFINE_FINAL_TYPE_WITH_CODE(
 
 /* --- Shared helpers --- */
 
+/*
+ * The stream URL, ws(s)://host/stream.  The client token is no longer
+ * part of it: it goes in an X-Gotify-Key header on the handshake (see
+ * gotify_connect()), which Gotify accepts on every route.  A token in a
+ * query string lands in the server's access log, in any proxy's, and in
+ * every warning that quotes the URL.
+ */
 gchar *
 gotify_build_ws_url(PodGotifyModule *self)
 {
@@ -65,8 +72,7 @@ gotify_build_ws_url(PodGotifyModule *self)
              g_str_has_prefix(base, "wss://"))
     {
         /* Already a WebSocket URL */
-        return g_strdup_printf("%s/stream?token=%s",
-                               base, self->client_token);
+        return g_strdup_printf("%s/stream", base);
     }
     else
     {
@@ -74,8 +80,7 @@ gotify_build_ws_url(PodGotifyModule *self)
         rest = base;
     }
 
-    return g_strdup_printf("%s%s/stream?token=%s",
-                           scheme, rest, self->client_token);
+    return g_strdup_printf("%s%s/stream", scheme, rest);
 }
 
 gchar *

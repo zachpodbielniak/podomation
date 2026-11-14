@@ -12,6 +12,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
@@ -484,7 +485,7 @@ on_api_response(GObject      *source,
     const gchar         *data;
     gsize                data_len;
 
-    bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &error);
+    bytes = pod_http_send_and_read_finish(SOUP_SESSION(source), result, &error);
 
     if (bytes == NULL || error != NULL)
     {
@@ -562,7 +563,7 @@ on_repo_list_response(GObject      *source,
     const gchar         *data;
     gsize                data_len;
 
-    bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &error);
+    bytes = pod_http_send_and_read_finish(SOUP_SESSION(source), result, &error);
 
     if (bytes == NULL || error != NULL)
     {
@@ -634,7 +635,7 @@ make_authed_request(PodGithubPollModule *self, const gchar *url)
     SoupMessageHeaders *headers;
     gchar              *auth;
 
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
     if (msg == NULL)
         return NULL;
 

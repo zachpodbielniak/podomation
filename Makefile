@@ -414,6 +414,12 @@ $(OUTDIR)/tests/test-module-abi: $(TESTDIR)/test-module-abi.c $(LIB_STATIC) $(AB
 check-source-helpers:
 	@tools/check-source-helpers.sh
 
+# Same shape of rule: every outbound HTTP request is built through
+# core/pod-http.h and so says whether it carries a credential.
+.PHONY: check-http-redirects
+check-http-redirects:
+	@tools/check-http-redirects.sh
+
 # Tests and their build prerequisites must not inherit the desktop's
 # askpass helper or signing agent. BatchMode alone cannot stop an external
 # agent from opening its own key-unlock dialog. Keep this target-specific:
@@ -432,7 +438,7 @@ check-test-environment:
 
 # Tests
 .PHONY: test
-test: check-source-helpers check-test-environment $(TEST_BINARIES)
+test: check-source-helpers check-http-redirects check-test-environment $(TEST_BINARIES)
 	@echo "Running tests..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
@@ -449,7 +455,7 @@ test: check-source-helpers check-test-environment $(TEST_BINARIES)
 tests: test
 
 .PHONY: test-verbose
-test-verbose: check-source-helpers check-test-environment $(TEST_BINARIES)
+test-verbose: check-source-helpers check-http-redirects check-test-environment $(TEST_BINARIES)
 	@echo "Running tests (verbose)..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
@@ -465,7 +471,7 @@ test-verbose: check-source-helpers check-test-environment $(TEST_BINARIES)
 # ever, and stops every test after it. A hang is worse than a failure --
 # it names nothing, and it looks exactly like a slow build.
 .PHONY: test-integration
-test-integration: check-source-helpers check-test-environment $(TEST_BINARIES)
+test-integration: check-source-helpers check-http-redirects check-test-environment $(TEST_BINARIES)
 	@echo "Running tests (with integration)..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \

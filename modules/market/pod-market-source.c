@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
 
@@ -128,7 +129,7 @@ market_cb(GObject *src, GAsyncResult *res, gpointer user_data)
     const gchar     *data;
     gsize            len;
 
-    body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    body = pod_http_send_and_read_finish(SOUP_SESSION(src), res, NULL);
     if (body == NULL)
         return;
     data = g_bytes_get_data(body, &len);
@@ -147,7 +148,7 @@ pod_market_query(PodMarketModule *self)
 
     url = g_strdup_printf("%s?ids=%s&vs_currencies=%s&include_24hr_change=true",
                           MARKET_CG_URL, self->ids, self->currency);
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_NO_CREDENTIALS);
     g_free(url);
     if (msg == NULL)
         return;

@@ -12,6 +12,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 
 #include <libsoup/soup.h>
 #include <string.h>
@@ -208,7 +209,7 @@ pod_healthcheck_module_tick(gpointer user_data)
     if (self->url == NULL || self->url[0] == '\0')
         return G_SOURCE_CONTINUE;
 
-    msg = soup_message_new("GET", self->url);
+    msg = pod_http_message_new("GET", self->url, POD_HTTP_NO_CREDENTIALS);
     if (msg == NULL)
     {
         check_failure(self, 0, 0, "invalid URL");
@@ -217,7 +218,7 @@ pod_healthcheck_module_tick(gpointer user_data)
 
     start_time = g_get_monotonic_time();
 
-    body = soup_session_send_and_read(self->session, msg, NULL, &error);
+    body = pod_http_send_and_read(self->session, msg, NULL, &error);
 
     end_time = g_get_monotonic_time();
     response_time_ms = (guint)((end_time - start_time) / 1000);

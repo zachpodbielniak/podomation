@@ -10,6 +10,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 
 #include <json-glib/json-glib.h>
 #include <libsoup/soup.h>
@@ -151,7 +152,7 @@ qbt_send (PodQbittorrentModule  *self,
     GError  *error = NULL;
     guint    status;
 
-    bytes = soup_session_send_and_read (self->session, msg, NULL, &error);
+    bytes = pod_http_send_and_read (self->session, msg, NULL, &error);
     if (bytes == NULL)
     {
         g_warning ("QbittorrentModule: HTTP error: %s",
@@ -190,7 +191,7 @@ qbt_post_form (PodQbittorrentModule  *self,
     guint        status;
 
     url  = qbt_url (self, path);
-    msg  = soup_message_new ("POST", url);
+    msg  = pod_http_message_new ("POST", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free (url);
 
     if (msg == NULL)
@@ -222,7 +223,7 @@ qbt_get (PodQbittorrentModule  *self,
     guint        status;
 
     url = qbt_url (self, path);
-    msg = soup_message_new ("GET", url);
+    msg = pod_http_message_new ("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free (url);
 
     if (msg == NULL)

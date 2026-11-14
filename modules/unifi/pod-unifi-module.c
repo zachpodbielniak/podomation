@@ -10,6 +10,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-unifi-private.h"
@@ -158,14 +159,14 @@ pod_unifi_login(PodUnifiModule *self,
         self->password ? self->password : "");
     body_bytes = g_bytes_new_take(body_str, strlen(body_str));
 
-    msg = soup_message_new("POST", url);
+    msg = pod_http_message_new("POST", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     soup_message_set_request_body_from_bytes(msg, "application/json",
                                               body_bytes);
     g_bytes_unref(body_bytes);
 
-    resp_bytes = soup_session_send_and_read(session, msg, NULL, error);
+    resp_bytes = pod_http_send_and_read(session, msg, NULL, error);
     status = soup_message_get_status(msg);
 
     if (resp_bytes != NULL)
@@ -207,11 +208,11 @@ pod_unifi_logout(PodUnifiModule *self)
         url = g_strdup_printf("https://%s:%u/api/logout",
                               self->host, self->port);
 
-    msg = soup_message_new("POST", url);
+    msg = pod_http_message_new("POST", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     apply_csrf(self, msg);
-    soup_session_send_and_read(session, msg, NULL, NULL);
+    pod_http_send_and_read(session, msg, NULL, NULL);
     g_object_unref(msg);
 
     self->authenticated = FALSE;
@@ -240,7 +241,7 @@ do_request(PodUnifiModule *self,
     }
 
     session = ensure_session(self);
-    msg = soup_message_new(method, url);
+    msg = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
 
     apply_csrf(self, msg);
 
@@ -261,7 +262,7 @@ do_request(PodUnifiModule *self,
         g_bytes_unref(json_bytes);
     }
 
-    resp_bytes = soup_session_send_and_read(session, msg, NULL, error);
+    resp_bytes = pod_http_send_and_read(session, msg, NULL, error);
     status = soup_message_get_status(msg);
     extract_csrf(self, msg);
 
@@ -281,7 +282,7 @@ do_request(PodUnifiModule *self,
         if (!pod_unifi_login(self, error))
             return NULL;
 
-        msg = soup_message_new(method, url);
+        msg = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
         apply_csrf(self, msg);
 
         if (body != NULL)
@@ -301,7 +302,7 @@ do_request(PodUnifiModule *self,
             g_bytes_unref(json_bytes);
         }
 
-        resp_bytes = soup_session_send_and_read(session, msg, NULL, error);
+        resp_bytes = pod_http_send_and_read(session, msg, NULL, error);
         status = soup_message_get_status(msg);
         extract_csrf(self, msg);
 

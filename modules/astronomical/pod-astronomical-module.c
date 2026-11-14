@@ -18,6 +18,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
@@ -442,7 +443,7 @@ astro_aurora_cb(GObject *src, GAsyncResult *res, gpointer user_data)
     const gchar           *data;
     gsize                  len;
 
-    body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    body = pod_http_send_and_read_finish(SOUP_SESSION(src), res, NULL);
     if (body == NULL)
         return;
     data = g_bytes_get_data(body, &len);
@@ -495,7 +496,7 @@ astro_iss_cb(GObject *src, GAsyncResult *res, gpointer user_data)
     const gchar           *data;
     gsize                  len;
 
-    body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    body = pod_http_send_and_read_finish(SOUP_SESSION(src), res, NULL);
     if (body == NULL)
         return;
     data = g_bytes_get_data(body, &len);
@@ -547,7 +548,7 @@ astro_query_url(PodAstronomicalModule *self, const gchar *url,
     SoupMessage *msg;
     if (self->session == NULL)
         self->session = soup_session_new();
-    msg = soup_message_new("GET", url);
+    msg = pod_http_message_new("GET", url, POD_HTTP_NO_CREDENTIALS);
     if (msg == NULL)
         return;
     soup_session_send_and_read_async(self->session, msg, G_PRIORITY_DEFAULT,

@@ -47,6 +47,16 @@ Perform an HTTP POST request.
 
 --------------
 
+** Redirects and credentials
+:PROPERTIES:
+:CUSTOM_ID: redirects-and-credentials
+:END:
+A request that carries a credential never follows a redirect: libsoup copies request headers onto the redirected message, so a token would go wherever =Location= pointed. A request carries one when it has =auth_type= and =auth_value=, userinfo in its URL (=https://user:pass@host/=), or a custom header (=headers=) named =Authorization=, =Proxy-Authorization=, =Cookie=, or anything containing =token=, =key=, =secret=, =password=, =session= or =auth=. =oauth2_refresh= always does: the client secret and refresh token are in its body.
+
+Such a request answered with =301=, =302=, =303=, =307= or =308= fails with an error naming the target's origin (or, on the same server, its path) --- configure that URL instead. =follow_redirects: false= is unchanged: the =3xx= itself comes back as the result, with =status_code= and the =Location= response header, and nothing is followed. A request with no credential follows redirects as before. See [[file:../module-development.org::#outbound-http][Outbound HTTP]].
+
+--------------
+
 ** Configuration
 :PROPERTIES:
 :CUSTOM_ID: configuration

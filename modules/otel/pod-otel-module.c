@@ -15,6 +15,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <json-glib/json-glib.h>
 #include <libsoup/soup.h>
 
@@ -698,7 +699,7 @@ post_otlp(PodOtelModule *self,
 	url  = g_strdup_printf("%s%s", self->endpoint, path);
 	body = json_node_to_string(payload);
 
-	msg = soup_message_new("POST", url);
+	msg = pod_http_message_new("POST", url, POD_HTTP_NO_CREDENTIALS);
 	if (msg == NULL)
 	{
 		g_warning("OTel: invalid URL '%s'", url);
@@ -710,7 +711,7 @@ post_otlp(PodOtelModule *self,
 	soup_message_set_request_body_from_bytes(msg, "application/json",
 	                                          g_bytes_new_take(body, strlen(body)));
 
-	response = soup_session_send_and_read(self->session, msg, NULL, &error);
+	response = pod_http_send_and_read(self->session, msg, NULL, &error);
 
 	if (error != NULL)
 	{

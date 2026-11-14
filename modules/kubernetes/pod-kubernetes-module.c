@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 #include <gio/gio.h>
 
@@ -150,7 +151,7 @@ kubernetes_rest_call(PodKubernetesModule  *self,
         }
     }
 
-    msg = soup_message_new(method, url);
+    msg = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
     if (msg == NULL)
     {
         g_set_error(error, POD_ERROR, POD_ERROR_NETWORK,
@@ -182,7 +183,7 @@ kubernetes_rest_call(PodKubernetesModule  *self,
         g_bytes_unref(body_bytes);
     }
 
-    response = soup_session_send_and_read(self->session, msg, NULL, error);
+    response = pod_http_send_and_read(self->session, msg, NULL, error);
 
     if (response == NULL)
     {

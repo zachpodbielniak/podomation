@@ -9,6 +9,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -81,7 +82,7 @@ handle_publish(PodNtfyModule *self,
         self->session = soup_session_new();
 
     url = ntfy_build_url(self, topic, NULL);
-    msg = soup_message_new("POST", url);
+    msg = pod_http_message_new("POST", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
 
     if (msg == NULL)
@@ -126,7 +127,7 @@ handle_publish(PodNtfyModule *self,
     soup_message_set_request_body_from_bytes(msg, "text/plain", body_bytes);
     g_bytes_unref(body_bytes);
 
-    response_bytes = soup_session_send_and_read(self->session, msg, NULL, &error);
+    response_bytes = pod_http_send_and_read(self->session, msg, NULL, &error);
     status = soup_message_get_status(msg);
 
     g_object_unref(msg);

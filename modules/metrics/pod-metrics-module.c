@@ -11,6 +11,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 
 #include <libsoup/soup.h>
 #include <string.h>
@@ -284,7 +285,7 @@ push_prometheus(PodMetricsModule *self,
     }
 
     session = soup_session_new();
-    msg = soup_message_new("POST", self->endpoint);
+    msg = pod_http_message_new("POST", self->endpoint, POD_HTTP_NO_CREDENTIALS);
 
     if (msg == NULL)
     {
@@ -344,7 +345,7 @@ push_prometheus(PodMetricsModule *self,
         msg, "text/plain; version=0.0.4; charset=utf-8", request_body);
     g_bytes_unref(request_body);
 
-    response = soup_session_send_and_read(session, msg, NULL, &error);
+    response = pod_http_send_and_read(session, msg, NULL, &error);
 
     success = (response != NULL &&
                soup_message_get_status(msg) >= 200 &&
