@@ -1950,9 +1950,13 @@ handle_inspect(PodContainerModule *self,
         const gchar *image   = NULL;
         const gchar *status  = NULL;
         const gchar *created = NULL;
+        const gchar *finished = NULL;
         GVariant    *state   = NULL;
         gint64       pid     = 0;
+        gint64       exit_code = 0;
+        gboolean     oom_killed = FALSE;
         g_autofree gchar *pid_str = NULL;
+        g_autofree gchar *exit_code_str = NULL;
 
         if (g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
         {
@@ -1974,8 +1978,11 @@ handle_inspect(PodContainerModule *self,
         if (state != NULL)
         {
             GVariant *pid_value;
+            GVariant *code_value;
+            GVariant *oom_value;
 
             g_variant_lookup(state, "Status", "&s", &status);
+            g_variant_lookup(state, "FinishedAt", "&s", &finished);
 
             /* json-glib deserialises a JSON integer as an int64. */
             pid_value = g_variant_lookup_value(state, "Pid", NULL);
@@ -1985,10 +1992,37 @@ handle_inspect(PodContainerModule *self,
                     pid = g_variant_get_int64(pid_value);
                 g_variant_unref(pid_value);
             }
+
+            /*
+             * State.ExitCode is the main process's last exit status, and
+             * State.OOMKilled says the kernel killed it for memory.
+             * Without them a caller could see that a container had
+             * stopped but not whether it had failed, so a supervisor
+             * could not tell a clean exit from a crash.  Both are only
+             * meaningful once the container has exited; a running or
+             * never-started container reports 0 and false.
+             */
+            code_value = g_variant_lookup_value(state, "ExitCode", NULL);
+            if (code_value != NULL)
+            {
+                if (g_variant_is_of_type(code_value, G_VARIANT_TYPE_INT64))
+                    exit_code = g_variant_get_int64(code_value);
+                g_variant_unref(code_value);
+            }
+
+            /* json-glib deserialises a JSON boolean as a boolean. */
+            oom_value = g_variant_lookup_value(state, "OOMKilled", NULL);
+            if (oom_value != NULL)
+            {
+                if (g_variant_is_of_type(oom_value, G_VARIANT_TYPE_BOOLEAN))
+                    oom_killed = g_variant_get_boolean(oom_value);
+                g_variant_unref(oom_value);
+            }
         }
 
-        /* A string, as exit_code is: every value here is one. */
+        /* Strings, as exec's exit_code is: every value here is one. */
         pid_str = g_strdup_printf("%" G_GINT64_FORMAT, pid);
+        exit_code_str = g_strdup_printf("%" G_GINT64_FORMAT, exit_code);
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "container_id",
@@ -2005,6 +2039,12 @@ handle_inspect(PodContainerModule *self,
                               g_variant_new_string(pid_str));
         g_variant_builder_add(&rb, "{sv}", "created",
                               g_variant_new_string(created != NULL ? created : ""));
+        g_variant_builder_add(&rb, "{sv}", "exit_code",
+                              g_variant_new_string(exit_code_str));
+        g_variant_builder_add(&rb, "{sv}", "oom_killed",
+                              g_variant_new_string(oom_killed ? "true" : "false"));
+        g_variant_builder_add(&rb, "{sv}", "finished_at",
+                              g_variant_new_string(finished != NULL ? finished : ""));
 
         if (result != NULL)
             *result = g_variant_builder_end(&rb);
@@ -3198,7 +3238,12 @@ static const PodHandlerReturnInfo inspect_return_fields[] = {
     { "state",        "string",  "Container state (running, exited, etc.)" },
     { "status",       "string",  "Human-readable status" },
     { "pid",          "integer", "Container PID" },
-    { "created",      "string",  "Creation timestamp" }
+    { "created",      "string",  "Creation timestamp" },
+    { "exit_code",    "integer", "Last exit status of the main process "
+                                 "(0 while running or never started)" },
+    { "oom_killed",   "boolean", "Whether the kernel OOM-killed the "
+                                 "main process" },
+    { "finished_at",  "string",  "When the main process last exited" }
 };
 static const PodHandlerReturnInfo logs_return_fields[] = {
     { "container_id", "string", "Container name or ID asked for" },
@@ -3397,7 +3442,7 @@ pod_container_module_get_help(PodModule *module)
         "  stop(target)         Stop a container\n"
         "  restart(target)      Restart a container\n"
         "  list([filters])      List running containers -> {count, names, ids}\n"
-        "  inspect(target)      Inspect container -> {container_id, name, image, ...}\n"
+        "  inspect(target)      Inspect container -> {container_id, state, exit_code, ...}\n"
         "  logs(target, tail?, since?)\n"
         "                       Fetch container logs -> {stdout, stderr}\n"
         "  stats(target)        Container stats -> {cpu_percent, memory_percent, ...}\n"

@@ -102,7 +102,7 @@ Read a field with =​{event->container_name}=.
 | =pull=     | =image=                                      | =image=, =pulled=                                      |
 | =exec=     | =target=, =command=                          | =exit_code=, =stdout=, =stderr=                        |
 | =logs=     | =target=, =tail=, =since=                    | =container_id=, =stdout=, =stderr=                     |
-| =inspect=  | =target=                                     | =container_id=, =name=, =image=, =state=, =status=, =pid=, =created= |
+| =inspect=  | =target=                                     | =container_id=, =name=, =image=, =state=, =status=, =pid=, =created=, =exit_code=, =oom_killed=, =finished_at= |
 | =stats=    | =target=                                     | =cpu_percent=, =memory_percent=, =memory_usage=, =memory_limit=, =net_input=, =net_output=, =block_input=, =block_output=, =pids= |
 | =list=     | =filters=                                    | =count=, =names=, =ids=                                |
 
@@ -160,6 +160,18 @@ containers->on_die => log->write_error("{event->container_name} died: {last->std
 :CUSTOM_ID: inspect
 :END:
 =state= and =status= are both podman's =State.Status=: =created=, =running=, =paused=, =exited= and so on.  =pid= is the main process's PID as a string, =0= when the container is not running.  Before 1.0.2 =status= and =state= were always empty, so asking whether a container was up meant listing the running ones.
+
+=exit_code=, =oom_killed= and =finished_at= say how the container last ended, from podman's =State.ExitCode=, =State.OOMKilled= and =State.FinishedAt=.  =exit_code= is a string, as =exec='s is, and =oom_killed= is the string =true= or =false=, as the success flags are.  They mean something only once =state= is =exited= (or =stopped=): a running or never-started container reports =0=, =false= and podman's zero time =0001-01-01T00:00:00Z= (or an empty string when podman sends no state at all).  A container killed for memory usually exits =137=, but =oom_killed= is the reliable signal: a plain =SIGKILL= gives =137= too.  Before 1.0.3 inspect returned none of them, so a supervisor could see that a container had stopped but not whether it had failed.
+
+#+begin_example
+pod containers = container->new();
+
+res info := containers->on_die => container->inspect("{event->container_id}");
+containers->on_die where info->exit_code != "0" =>
+    log->write_error("{event->container_name} failed with {info->exit_code}");
+containers->on_die where info->oom_killed == "true" =>
+    log->write_error("{event->container_name} was OOM-killed");
+#+end_example
 
 *** =create=
 :PROPERTIES:
