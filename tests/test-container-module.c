@@ -1915,9 +1915,81 @@ test_container_inspect_exited_and_stateless(void)
     g_assert_cmpstr(value, ==, "");
     g_assert_true(g_variant_lookup(result, "pid", "&s", &value));
     g_assert_cmpstr(value, ==, "0");
+    g_assert_true(g_variant_lookup(result, "exit_code", "&s", &value));
+    g_assert_cmpstr(value, ==, "0");
+    g_assert_true(g_variant_lookup(result, "oom_killed", "&s", &value));
+    g_assert_cmpstr(value, ==, "false");
+    g_assert_true(g_variant_lookup(result, "finished_at", "&s", &value));
+    g_assert_cmpstr(value, ==, "");
     g_variant_unref(result);
     g_object_unref(m);
     canned_server_free(cs);
+}
+
+/*
+ * inspect reports how an exited container ended: State.ExitCode,
+ * State.OOMKilled and State.FinishedAt.
+ *
+ * Without them a supervisor could see a container had stopped but not
+ * whether it had failed, so a restart-on-failure policy restarted every
+ * stopped container.  A clean exit, a failure and an OOM kill each come
+ * back distinguishable.
+ */
+static void
+test_container_inspect_reports_the_exit(void)
+{
+    static const struct
+    {
+        const gchar *body;
+        const gchar *exit_code;
+        const gchar *oom_killed;
+        const gchar *finished_at;
+    } cases[] = {
+        { "{\"Id\":\"a1\",\"State\":{\"Status\":\"exited\",\"Pid\":0,"
+          "\"ExitCode\":0,\"OOMKilled\":false,"
+          "\"FinishedAt\":\"2026-11-14T10:00:00Z\"}}",
+          "0", "false", "2026-11-14T10:00:00Z" },
+        { "{\"Id\":\"a2\",\"State\":{\"Status\":\"exited\",\"Pid\":0,"
+          "\"ExitCode\":3,\"OOMKilled\":false,"
+          "\"FinishedAt\":\"2026-11-14T11:00:00Z\"}}",
+          "3", "false", "2026-11-14T11:00:00Z" },
+        { "{\"Id\":\"a3\",\"State\":{\"Status\":\"exited\",\"Pid\":0,"
+          "\"ExitCode\":137,\"OOMKilled\":true,"
+          "\"FinishedAt\":\"2026-11-14T12:00:00Z\"}}",
+          "137", "true", "2026-11-14T12:00:00Z" },
+        { "{\"Id\":\"a4\",\"State\":{\"Status\":\"running\","
+          "\"Pid\":77,\"ExitCode\":0,\"OOMKilled\":false,"
+          "\"FinishedAt\":\"0001-01-01T00:00:00Z\"}}",
+          "0", "false", "0001-01-01T00:00:00Z" }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        CannedServer       *cs;
+        PodContainerModule *m;
+        GVariant           *result = NULL;
+        GError             *error = NULL;
+        const gchar        *value = NULL;
+
+        cs = canned_server_start(json_response(200, cases[i].body));
+        m  = canned_module(cs);
+
+        g_assert_true(handle_inspect(m, "job", &result, &error));
+        g_assert_no_error(error);
+        g_variant_ref_sink(result);
+
+        g_assert_true(g_variant_lookup(result, "exit_code", "&s", &value));
+        g_assert_cmpstr(value, ==, cases[i].exit_code);
+        g_assert_true(g_variant_lookup(result, "oom_killed", "&s", &value));
+        g_assert_cmpstr(value, ==, cases[i].oom_killed);
+        g_assert_true(g_variant_lookup(result, "finished_at", "&s", &value));
+        g_assert_cmpstr(value, ==, cases[i].finished_at);
+
+        g_variant_unref(result);
+        g_object_unref(m);
+        canned_server_free(cs);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2912,6 +2984,8 @@ main(int   argc,
                     test_container_inspect_reports_the_state);
     g_test_add_func("/container/inspect-exited-and-stateless",
                     test_container_inspect_exited_and_stateless);
+    g_test_add_func("/container/inspect-reports-the-exit",
+                    test_container_inspect_reports_the_exit);
 
     return g_test_run();
 }
