@@ -2464,6 +2464,69 @@ handle_exec(PodContainerModule *self,
 }
 
 /*
+ * Checks an SELinux MCS level: exactly "s0:cN" or "s0:cN,cM".
+ *
+ * N and M are decimal in 0..1023 with no leading zeros ("c0" is the only
+ * zero form), and N < M when two categories are given.  Nothing else is
+ * accepted -- no sensitivity other than s0, no "disable", no "type:" or
+ * "user:" label options -- because the parameter sets the level and
+ * nothing else.
+ */
+static gboolean
+container_selinux_level_valid(const gchar *level)
+{
+    const gchar *p;
+    gint         cat[2];
+    gint         n_cat = 0;
+
+    if (level == NULL || !g_str_has_prefix(level, "s0:"))
+        return FALSE;
+
+    p = level + 3;
+
+    while (TRUE)
+    {
+        gint value = 0;
+        gint digits = 0;
+
+        if (*p != 'c')
+            return FALSE;
+        p++;
+
+        /* No leading zeros: "c0" is fine, "c01" is not. */
+        if (*p == '0' && g_ascii_isdigit(p[1]))
+            return FALSE;
+
+        while (g_ascii_isdigit(*p))
+        {
+            value = value * 10 + (*p - '0');
+            digits++;
+            p++;
+            if (digits > 4 || value > 1023)
+                return FALSE;
+        }
+
+        if (digits == 0)
+            return FALSE;
+
+        cat[n_cat++] = value;
+
+        if (*p == '\0')
+            break;
+
+        /* A comma may follow only the first category. */
+        if (*p != ',' || n_cat >= 2)
+            return FALSE;
+        p++;
+    }
+
+    if (n_cat == 2 && cat[0] >= cat[1])
+        return FALSE;
+
+    return TRUE;
+}
+
+/*
  * Builds the libpod SpecGenerator JSON for a container create.
  *
  * The env, ports and mounts parameters used to be declared and then thrown
@@ -2548,18 +2611,34 @@ spec_add_mount(JsonBuilder *builder, JsonObject *mount)
     json_builder_end_object(builder);
 }
 
-static gchar *
-container_build_create_spec(const gchar  *image,
-                            const gchar  *name,
-                            const gchar  *env_json,
-                            const gchar  *ports_json,
-                            const gchar  *mounts_json,
-                            const gchar  *command_json,
-                            GError      **error)
+gchar *
+pod_container_module_build_create_spec(const gchar  *image,
+                                       const gchar  *name,
+                                       const gchar  *env_json,
+                                       const gchar  *ports_json,
+                                       const gchar  *mounts_json,
+                                       const gchar  *command_json,
+                                       const gchar  *selinux_level,
+                                       GError      **error)
 {
-    g_autoptr(JsonBuilder) builder = json_builder_new();
+    g_autoptr(JsonBuilder) builder = NULL;
     g_autoptr(JsonGenerator) generator = NULL;
     g_autoptr(JsonNode) root = NULL;
+
+    /*
+     * Validate the SELinux level before anything is built.  Empty is the
+     * same as unset: podman picks a random MCS pair.
+     */
+    if (selinux_level != NULL && selinux_level[0] != '\0' &&
+        !container_selinux_level_valid(selinux_level))
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "container create: selinux_level '%s' is not an MCS "
+                    "level like s0:c100,c200", selinux_level);
+        return NULL;
+    }
+
+    builder = json_builder_new();
 
     json_builder_begin_object(builder);
 
@@ -2663,6 +2742,20 @@ container_build_create_spec(const gchar  *image,
         json_builder_end_array(builder);
     }
 
+    /*
+     * Pin the SELinux MCS level so containers sharing a writable bind
+     * mount can read each other's files.  Only "level:" is ever emitted.
+     */
+    if (selinux_level != NULL && selinux_level[0] != '\0')
+    {
+        g_autofree gchar *opt = g_strdup_printf("level:%s", selinux_level);
+
+        json_builder_set_member_name(builder, "selinux_opts");
+        json_builder_begin_array(builder);
+        json_builder_add_string_value(builder, opt);
+        json_builder_end_array(builder);
+    }
+
     json_builder_end_object(builder);
 
     root = json_builder_get_root(builder);
@@ -2686,11 +2779,14 @@ handle_create(PodContainerModule *self,
     const gchar *ports  = handler_get_param_string(params, "ports",   4);
     const gchar *mounts = handler_get_param_string(params, "mounts",  5);
     const gchar *command = handler_get_param_string(params, "command", 6);
+    const gchar *selinux_level =
+        handler_get_param_string(params, "selinux_level", 7);
     gboolean    ok;
     const gchar *id_str = NULL;
 
-    body = container_build_create_spec(image, name, env, ports, mounts,
-                                       command, error);
+    body = pod_container_module_build_create_spec(image, name, env, ports,
+                                                  mounts, command,
+                                                  selinux_level, error);
     if (body == NULL)
     {
         if (result != NULL)
@@ -3115,6 +3211,11 @@ pod_container_module_get_handler_params(PodEventHandler *self,
                                                                 FALSE },
         { "command", "string", "Command to run (JSON array of strings); "
                                "the image entrypoint runs when omitted",
+                                                                FALSE },
+        { "selinux_level", "string", "SELinux MCS level such as "
+                               "s0:c100,c200, so containers sharing a "
+                               "writable mount can read each other's files; "
+                               "podman picks a random pair when omitted",
                                                                 FALSE }
     };
     static const PodHandlerParamInfo kill_params[] = {
@@ -3447,7 +3548,8 @@ pod_container_module_get_help(PodModule *module)
         "                       Fetch container logs -> {stdout, stderr}\n"
         "  stats(target)        Container stats -> {cpu_percent, memory_percent, ...}\n"
         "  exec(target, cmd)    Execute command -> {exit_code, stdout, stderr}\n"
-        "  create(image, ...)   Create container -> {container_id, created}\n"
+        "  create(image, ..., selinux_level?)\n"
+        "                       Create container -> {container_id, created}\n"
         "  kill(target, sig)    Send signal (default SIGKILL) -> {container_id, killed}\n"
         "  pause(target)        Pause container -> {container_id, paused}\n"
         "  unpause(target)      Unpause container -> {container_id, unpaused}\n"

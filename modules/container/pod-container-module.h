@@ -81,4 +81,40 @@ pod_container_module_demux_stream(const gchar *data,
                                    GString     *out,
                                    GString     *err);
 
+/**
+ * pod_container_module_build_create_spec:
+ * @image: image to create from
+ * @name: (nullable): container name; podman generates one when %NULL or empty
+ * @env_json: (nullable): JSON object of environment variables
+ * @ports_json: (nullable): JSON port mappings
+ * @mounts_json: (nullable): JSON array of mounts
+ * @command_json: (nullable): JSON array of strings to run
+ * @selinux_level: (nullable): SELinux MCS level, "s0:cN" or "s0:cN,cM"
+ * @error: (nullable): return location for a #GError
+ *
+ * Builds the libpod SpecGenerator JSON for a container create.
+ *
+ * When @selinux_level is non-empty the spec gains
+ * `"selinux_opts": ["level:<value>"]`, so containers that share a
+ * writable bind mount can read each other's files; when it is %NULL or
+ * empty there is no `selinux_opts` member and podman picks a random MCS
+ * pair. The value must be exactly s0:cN or s0:cN,cM with N and M decimal
+ * in 0..1023, no leading zeros except "c0", and N < M when two are
+ * given. No other label option is ever accepted or emitted.
+ *
+ * Exported so the spec can be tested without a container runtime.
+ *
+ * Returns: (transfer full) (nullable): the spec JSON, or %NULL with
+ *   @error set (%G_IO_ERROR_INVALID_ARGUMENT for a bad @selinux_level)
+ */
+gchar *
+pod_container_module_build_create_spec(const gchar  *image,
+                                       const gchar  *name,
+                                       const gchar  *env_json,
+                                       const gchar  *ports_json,
+                                       const gchar  *mounts_json,
+                                       const gchar  *command_json,
+                                       const gchar  *selinux_level,
+                                       GError      **error);
+
 G_END_DECLS

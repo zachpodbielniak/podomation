@@ -98,7 +98,7 @@ Read a field with =​{event->container_name}=.
 | =pause=    | =target=                                     | =container_id=, =paused=                               |
 | =unpause=  | =target=                                     | =container_id=, =unpaused=                             |
 | =remove=   | =target=, =force=                            | =container_id=, =removed=                              |
-| =create=   | =image=, =name=, =env=, =ports=, =volumes=, =mounts=, =command= | =container_id=, =created=           |
+| =create=   | =image=, =name=, =env=, =ports=, =volumes=, =mounts=, =command=, =selinux_level= | =container_id=, =created=           |
 | =pull=     | =image=                                      | =image=, =pulled=                                      |
 | =exec=     | =target=, =command=                          | =exit_code=, =stdout=, =stderr=                        |
 | =logs=     | =target=, =tail=, =since=                    | =container_id=, =stdout=, =stderr=                     |
@@ -188,12 +188,23 @@ Create a container from an image, without starting it.
 | =volumes=  | string | JSON named volume mounts                                                |
 | =mounts=   | string | JSON array of ={source,destination,type,read_only,relabel,size}=        |
 | =command=  | string | JSON array of strings to run                                            |
+| =selinux_level= | string | SELinux MCS level, =s0:cN= or =s0:cN,cM=; see below                |
 
 Without =command= the image's own entrypoint runs.  For a plain base
 image that means the container exits the moment it starts, which is fine
 for a batch job and useless for anything that means to exec into it
 later -- pass something long-lived such as
 =["sleep", "infinity"]=.
+
+Podman gives every container a random SELinux MCS pair, so files one
+container writes on a shared writable bind mount are unreadable from
+another.  =selinux_level= pins the level (e.g. =s0:c100,c200=, emitted as
+=selinux_opts: ["level:s0:c100,c200"]=) so containers that share a mount
+can be given the same one.  It must be =s0:cN= or =s0:cN,cM= with N and M
+decimal in 0..1023, no leading zeros except =c0=, and N < M.  Anything
+else fails with an invalid-argument error; it sets the level and nothing
+else (no =disable=, =type:= or =user:=).  Omitted or empty, podman picks a
+random pair as before.
 
 A failure carries an =error= key describing it, and an HTTP error from
 the runtime (an image that is not pulled answers 404) is a failure, not

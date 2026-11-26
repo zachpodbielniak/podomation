@@ -1224,7 +1224,7 @@ test_container_handler_params_exec(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: handler params — create has 7 params                          */
+/* Test: handler params — create has 8 params                          */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -1238,12 +1238,12 @@ test_container_handler_params_create(void)
     params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m), "create", &n);
     g_assert_nonnull(params);
     /*
-     * Seven since mounts and command landed.  The count is asserted rather than just
+     * Eight since selinux_level landed (seven before, with mounts and command).  The count is asserted rather than just
      * the names because the metadata is what generates MCP tool schemas
      * downstream: a parameter that exists and is not described is a
      * parameter no caller can discover.
      */
-    g_assert_cmpuint(n, ==, 7);
+    g_assert_cmpuint(n, ==, 8);
     g_assert_cmpstr(params[0].name, ==, "image");
     g_assert_true(params[0].required);
     g_assert_false(params[1].required); /* name is optional */
@@ -1251,7 +1251,96 @@ test_container_handler_params_create(void)
     g_assert_false(params[5].required);
     g_assert_cmpstr(params[6].name, ==, "command");
     g_assert_false(params[6].required);
+    g_assert_cmpstr(params[7].name, ==, "selinux_level");
+    g_assert_false(params[7].required);
     g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Tests: create spec selinux_level                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Builds a spec with only an image and the given level, and parses it
+ * back.  The caller owns the returned parser.
+ */
+static JsonParser *
+spec_parse(const gchar *level)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree gchar *body = NULL;
+    JsonParser *parser = json_parser_new();
+
+    body = pod_container_module_build_create_spec("alpine", NULL, NULL, NULL,
+                                                  NULL, NULL, level, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(body);
+    g_assert_true(json_parser_load_from_data(parser, body, -1, NULL));
+    return parser;
+}
+
+static void
+test_container_spec_no_selinux_level(void)
+{
+    g_autoptr(JsonParser) parser = spec_parse(NULL);
+    g_autoptr(JsonParser) parser2 = spec_parse("");
+    JsonObject *obj = json_node_get_object(json_parser_get_root(parser));
+    JsonObject *obj2 = json_node_get_object(json_parser_get_root(parser2));
+
+    g_assert_false(json_object_has_member(obj, "selinux_opts"));
+    g_assert_false(json_object_has_member(obj2, "selinux_opts"));
+}
+
+static void
+spec_check_level(const gchar *level)
+{
+    g_autoptr(JsonParser) parser = spec_parse(level);
+    g_autofree gchar *want = g_strdup_printf("level:%s", level);
+    JsonObject *obj = json_node_get_object(json_parser_get_root(parser));
+    JsonArray *opts;
+
+    g_assert_true(json_object_has_member(obj, "selinux_opts"));
+    opts = json_object_get_array_member(obj, "selinux_opts");
+    g_assert_cmpuint(json_array_get_length(opts), ==, 1);
+    g_assert_cmpstr(json_array_get_string_element(opts, 0), ==, want);
+}
+
+static void
+test_container_spec_selinux_level_pair(void)
+{
+    spec_check_level("s0:c100,c200");
+}
+
+static void
+test_container_spec_selinux_level_single(void)
+{
+    spec_check_level("s0:c5");
+    spec_check_level("s0:c0");
+    spec_check_level("s0:c0,c1023");
+}
+
+static void
+test_container_spec_selinux_level_rejected(void)
+{
+    static const gchar *bad[] = {
+        "disable", "s0", "s0:c200,c100", "s0:c1024", "s0:c01",
+        "s1:c1,c2", "s0:c1,c2,c3", "level:s0:c1,c2", "s0:c5,c5",
+        "s0:c", "s0:c1,", "s0:c1,c", "type:foo_t", "s0:c-1", NULL
+    };
+    guint i;
+
+    for (i = 0; bad[i] != NULL; i++)
+    {
+        g_autoptr(GError) error = NULL;
+        g_autofree gchar *body = NULL;
+
+        body = pod_container_module_build_create_spec("alpine", NULL, NULL,
+                                                      NULL, NULL, NULL,
+                                                      bad[i], &error);
+        g_assert_null(body);
+        g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+        g_assert_nonnull(strstr(error->message, "is not an MCS level"));
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2939,6 +3028,14 @@ main(int   argc,
                     test_container_handler_params_exec);
     g_test_add_func("/container/handler-params-create",
                     test_container_handler_params_create);
+    g_test_add_func("/container/spec-no-selinux-level",
+                    test_container_spec_no_selinux_level);
+    g_test_add_func("/container/spec-selinux-level-pair",
+                    test_container_spec_selinux_level_pair);
+    g_test_add_func("/container/spec-selinux-level-single",
+                    test_container_spec_selinux_level_single);
+    g_test_add_func("/container/spec-selinux-level-rejected",
+                    test_container_spec_selinux_level_rejected);
     g_test_add_func("/container/handler-params-kill",
                     test_container_handler_params_kill);
     g_test_add_func("/container/handler-params-list",
