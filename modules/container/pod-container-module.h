@@ -90,6 +90,7 @@ pod_container_module_demux_stream(const gchar *data,
  * @mounts_json: (nullable): JSON array of mounts
  * @command_json: (nullable): JSON array of strings to run
  * @selinux_level: (nullable): SELinux MCS level, "s0:cN" or "s0:cN,cM"
+ * @init: when %TRUE, ask podman to run its init (catatonit) as PID 1
  * @error: (nullable): return location for a #GError
  *
  * Builds the libpod SpecGenerator JSON for a container create.
@@ -101,6 +102,12 @@ pod_container_module_demux_stream(const gchar *data,
  * pair. The value must be exactly s0:cN or s0:cN,cM with N and M decimal
  * in 0..1023, no leading zeros except "c0", and N < M when two are
  * given. No other label option is ever accepted or emitted.
+ *
+ * When @init is %TRUE the spec gains `"init": true`, and podman runs
+ * catatonit as PID 1 so orphaned children are reaped. %FALSE omits the
+ * `init` member entirely, which is the spec a create without the
+ * parameter already produced. The host podman must ship catatonit or a
+ * create that asks for it fails at the runtime.
  *
  * Exported so the spec can be tested without a container runtime.
  *
@@ -115,6 +122,7 @@ pod_container_module_build_create_spec(const gchar  *image,
                                        const gchar  *mounts_json,
                                        const gchar  *command_json,
                                        const gchar  *selinux_level,
+                                       gboolean      init,
                                        GError      **error);
 
 G_END_DECLS

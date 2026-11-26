@@ -2619,6 +2619,7 @@ pod_container_module_build_create_spec(const gchar  *image,
                                        const gchar  *mounts_json,
                                        const gchar  *command_json,
                                        const gchar  *selinux_level,
+                                       gboolean      init,
                                        GError      **error)
 {
     g_autoptr(JsonBuilder) builder = NULL;
@@ -2756,6 +2757,17 @@ pod_container_module_build_create_spec(const gchar  *image,
         json_builder_end_array(builder);
     }
 
+    /*
+     * Run podman's init (catatonit) as PID 1 so orphaned children are
+     * reaped.  False is the same as unset: the key is left out, which
+     * is the spec a create without init already produced.
+     */
+    if (init)
+    {
+        json_builder_set_member_name(builder, "init");
+        json_builder_add_boolean_value(builder, TRUE);
+    }
+
     json_builder_end_object(builder);
 
     root = json_builder_get_root(builder);
@@ -2781,12 +2793,18 @@ handle_create(PodContainerModule *self,
     const gchar *command = handler_get_param_string(params, "command", 6);
     const gchar *selinux_level =
         handler_get_param_string(params, "selinux_level", 7);
+    /*
+     * Same reader the rest of the engine uses for a boolean handler
+     * param: a real boolean, or the strings "true"/"false", "yes"/"no"
+     * and "1"/"0".  Absent stays false, and false emits no key.
+     */
+    gboolean    init = pod_params_get_boolean(params, "init", 8, FALSE);
     gboolean    ok;
     const gchar *id_str = NULL;
 
     body = pod_container_module_build_create_spec(image, name, env, ports,
                                                   mounts, command,
-                                                  selinux_level, error);
+                                                  selinux_level, init, error);
     if (body == NULL)
     {
         if (result != NULL)
@@ -3216,6 +3234,11 @@ pod_container_module_get_handler_params(PodEventHandler *self,
                                "s0:c100,c200, so containers sharing a "
                                "writable mount can read each other's files; "
                                "podman picks a random pair when omitted",
+                                                                FALSE },
+        { "init", "boolean", "Run podman's init (catatonit) as PID 1 so "
+                              "orphaned children are reaped; omitted or "
+                              "false leaves the key out of the create spec. "
+                              "Needs catatonit on the host",
                                                                 FALSE }
     };
     static const PodHandlerParamInfo kill_params[] = {
@@ -3548,8 +3571,9 @@ pod_container_module_get_help(PodModule *module)
         "                       Fetch container logs -> {stdout, stderr}\n"
         "  stats(target)        Container stats -> {cpu_percent, memory_percent, ...}\n"
         "  exec(target, cmd)    Execute command -> {exit_code, stdout, stderr}\n"
-        "  create(image, ..., selinux_level?)\n"
+        "  create(image, ..., selinux_level?, init?)\n"
         "                       Create container -> {container_id, created}\n"
+        "                       init: true runs podman's catatonit as PID 1\n"
         "  kill(target, sig)    Send signal (default SIGKILL) -> {container_id, killed}\n"
         "  pause(target)        Pause container -> {container_id, paused}\n"
         "  unpause(target)      Unpause container -> {container_id, unpaused}\n"

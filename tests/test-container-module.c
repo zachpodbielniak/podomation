@@ -1224,7 +1224,7 @@ test_container_handler_params_exec(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: handler params — create has 8 params                          */
+/* Test: handler params — create has 9 params                          */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -1238,12 +1238,12 @@ test_container_handler_params_create(void)
     params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m), "create", &n);
     g_assert_nonnull(params);
     /*
-     * Eight since selinux_level landed (seven before, with mounts and command).  The count is asserted rather than just
-     * the names because the metadata is what generates MCP tool schemas
-     * downstream: a parameter that exists and is not described is a
-     * parameter no caller can discover.
+     * Nine since init landed (eight before, with selinux_level).  The
+     * count is asserted rather than just the names because the metadata
+     * is what generates MCP tool schemas downstream: a parameter that
+     * exists and is not described is a parameter no caller can discover.
      */
-    g_assert_cmpuint(n, ==, 8);
+    g_assert_cmpuint(n, ==, 9);
     g_assert_cmpstr(params[0].name, ==, "image");
     g_assert_true(params[0].required);
     g_assert_false(params[1].required); /* name is optional */
@@ -1253,6 +1253,9 @@ test_container_handler_params_create(void)
     g_assert_false(params[6].required);
     g_assert_cmpstr(params[7].name, ==, "selinux_level");
     g_assert_false(params[7].required);
+    g_assert_cmpstr(params[8].name, ==, "init");
+    g_assert_cmpstr(params[8].type_name, ==, "boolean");
+    g_assert_false(params[8].required);
     g_object_unref(m);
 }
 
@@ -1265,18 +1268,25 @@ test_container_handler_params_create(void)
  * back.  The caller owns the returned parser.
  */
 static JsonParser *
-spec_parse(const gchar *level)
+spec_parse_init(const gchar *level, gboolean init)
 {
     g_autoptr(GError) error = NULL;
     g_autofree gchar *body = NULL;
     JsonParser *parser = json_parser_new();
 
     body = pod_container_module_build_create_spec("alpine", NULL, NULL, NULL,
-                                                  NULL, NULL, level, &error);
+                                                  NULL, NULL, level, init,
+                                                  &error);
     g_assert_no_error(error);
     g_assert_nonnull(body);
     g_assert_true(json_parser_load_from_data(parser, body, -1, NULL));
     return parser;
+}
+
+static JsonParser *
+spec_parse(const gchar *level)
+{
+    return spec_parse_init(level, FALSE);
 }
 
 static void
@@ -1336,11 +1346,48 @@ test_container_spec_selinux_level_rejected(void)
 
         body = pod_container_module_build_create_spec("alpine", NULL, NULL,
                                                       NULL, NULL, NULL,
-                                                      bad[i], &error);
+                                                      bad[i], FALSE, &error);
         g_assert_null(body);
         g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
         g_assert_nonnull(strstr(error->message, "is not an MCS level"));
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Tests: create spec init                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * No init argument, and an explicit false, both leave the key out.
+ * True is the only value that writes "init": true.  A false that
+ * emitted "init": false would change the spec every create sends.
+ */
+static void
+test_container_spec_no_init(void)
+{
+    g_autoptr(JsonParser) parser = spec_parse_init(NULL, FALSE);
+    JsonObject *obj = json_node_get_object(json_parser_get_root(parser));
+
+    g_assert_false(json_object_has_member(obj, "init"));
+}
+
+static void
+test_container_spec_init_true(void)
+{
+    g_autoptr(JsonParser) parser = spec_parse_init(NULL, TRUE);
+    JsonObject *obj = json_node_get_object(json_parser_get_root(parser));
+
+    g_assert_true(json_object_has_member(obj, "init"));
+    g_assert_true(json_object_get_boolean_member(obj, "init"));
+}
+
+static void
+test_container_spec_init_false(void)
+{
+    g_autoptr(JsonParser) parser = spec_parse_init(NULL, FALSE);
+    JsonObject *obj = json_node_get_object(json_parser_get_root(parser));
+
+    g_assert_false(json_object_has_member(obj, "init"));
 }
 
 /* ------------------------------------------------------------------ */
@@ -3036,6 +3083,12 @@ main(int   argc,
                     test_container_spec_selinux_level_single);
     g_test_add_func("/container/spec-selinux-level-rejected",
                     test_container_spec_selinux_level_rejected);
+    g_test_add_func("/container/spec-no-init",
+                    test_container_spec_no_init);
+    g_test_add_func("/container/spec-init-true",
+                    test_container_spec_init_true);
+    g_test_add_func("/container/spec-init-false",
+                    test_container_spec_init_false);
     g_test_add_func("/container/handler-params-kill",
                     test_container_handler_params_kill);
     g_test_add_func("/container/handler-params-list",

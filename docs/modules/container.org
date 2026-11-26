@@ -98,7 +98,7 @@ Read a field with =​{event->container_name}=.
 | =pause=    | =target=                                     | =container_id=, =paused=                               |
 | =unpause=  | =target=                                     | =container_id=, =unpaused=                             |
 | =remove=   | =target=, =force=                            | =container_id=, =removed=                              |
-| =create=   | =image=, =name=, =env=, =ports=, =volumes=, =mounts=, =command=, =selinux_level= | =container_id=, =created=           |
+| =create=   | =image=, =name=, =env=, =ports=, =volumes=, =mounts=, =command=, =selinux_level=, =init= | =container_id=, =created=           |
 | =pull=     | =image=                                      | =image=, =pulled=                                      |
 | =exec=     | =target=, =command=                          | =exit_code=, =stdout=, =stderr=                        |
 | =logs=     | =target=, =tail=, =since=                    | =container_id=, =stdout=, =stderr=                     |
@@ -189,6 +189,7 @@ Create a container from an image, without starting it.
 | =mounts=   | string | JSON array of ={source,destination,type,read_only,relabel,size}=        |
 | =command=  | string | JSON array of strings to run                                            |
 | =selinux_level= | string | SELinux MCS level, =s0:cN= or =s0:cN,cM=; see below                |
+| =init=     | boolean | Run podman's init (catatonit) as PID 1; see below                  |
 
 Without =command= the image's own entrypoint runs.  For a plain base
 image that means the container exits the moment it starts, which is fine
@@ -205,6 +206,15 @@ decimal in 0..1023, no leading zeros except =c0=, and N < M.  Anything
 else fails with an invalid-argument error; it sets the level and nothing
 else (no =disable=, =type:= or =user:=).  Omitted or empty, podman picks a
 random pair as before.
+
+=init= asks podman to run its init, catatonit, as PID 1.  A container
+whose main process does not reap children it forks then leaves those
+children as zombies; catatonit reaps them.  Accepted as a boolean, or
+as the strings =true= / =false= and =1= / =0=.  True writes ="init": true=
+into the create spec.  Omitted or false leaves the key out, so the spec
+is the one a create sent before this parameter existed.  The host's
+podman has to provide catatonit; a create that asks for init without it
+fails at the runtime.
 
 A failure carries an =error= key describing it, and an HTTP error from
 the runtime (an image that is not pulled answers 404) is a failure, not
