@@ -368,4 +368,79 @@ gboolean pod_engine_save_state(PodEngine  *self,
 gboolean pod_engine_load_state(PodEngine  *self,
                                GError    **error);
 
+/* --- Pending answers (see pod-pending.h) --- */
+
+/**
+ * PodResumeCallback:
+ * @resume_data: what the engine passed with it
+ *
+ * Resumes a parked pipe on the calling stack. Given to a
+ * #PodEngineResumeFunc, which must call it exactly once, on the engine's
+ * thread.
+ */
+typedef void (*PodResumeCallback)(gpointer resume_data);
+
+/**
+ * PodEngineResumeFunc:
+ * @engine: the engine whose pipe is ready to go on
+ * @resume: what resumes it
+ * @resume_data: for @resume
+ * @user_data: what pod_engine_set_resume_func() was given
+ *
+ * Runs @resume(@resume_data) where the embedder wants a resumed pipe's
+ * remaining steps to run: by default the engine resumes it straight from
+ * the source on its main context that noticed the answer. An embedder
+ * whose handlers need more around them -- a stack of their own, a scope
+ * to be in -- provides this and calls @resume from there, once, soon, on
+ * the engine's thread.
+ */
+typedef void (*PodEngineResumeFunc)(PodEngine         *engine,
+                                    PodResumeCallback  resume,
+                                    gpointer           resume_data,
+                                    gpointer           user_data);
+
+/**
+ * pod_engine_set_resume_func:
+ * @self: a #PodEngine
+ * @func: (nullable) (scope notified) (closure user_data): how a parked
+ *   pipe is resumed, or %NULL to resume it from the engine's own source
+ * @user_data: (nullable): for @func
+ * @destroy: (nullable): frees @user_data once @func is replaced or the
+ *   engine is finalized
+ */
+void pod_engine_set_resume_func(PodEngine           *self,
+                                PodEngineResumeFunc  func,
+                                gpointer             user_data,
+                                GDestroyNotify       destroy);
+
+/**
+ * pod_engine_is_dispatching_here:
+ * @self: a #PodEngine
+ *
+ * Whether the calling code runs inside an event @self is dispatching --
+ * a handler, or something a handler called -- as opposed to beside one
+ * that is parked or suspended. An embedder's cascade guard asks this:
+ * a write made from inside a handler should not raise events, while a
+ * write made by anybody else meanwhile should (it is queued).
+ *
+ * Returns: %TRUE on the dispatch's own stack
+ */
+gboolean pod_engine_is_dispatching_here(PodEngine *self);
+
+/**
+ * pod_engine_has_parked_pipe:
+ * @self: a #PodEngine
+ *
+ * Returns: %TRUE while a pipe is parked on a pending answer
+ */
+gboolean pod_engine_has_parked_pipe(PodEngine *self);
+
+/**
+ * pod_engine_get_queued_event_count:
+ * @self: a #PodEngine
+ *
+ * Returns: how many events wait for the dispatch in progress to finish
+ */
+guint pod_engine_get_queued_event_count(PodEngine *self);
+
 G_END_DECLS

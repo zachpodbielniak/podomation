@@ -380,6 +380,42 @@ on_handler_completed(PodEngine   *engine,
 }
 #+end_src
 
+** Pending answers
+:PROPERTIES:
+:CUSTOM_ID: pending-answers
+:END:
+
+A handler's answer is piped on (={pipe->count}=), so the engine must have it before the pipe's next step. A handler whose work takes time -- a program to run, a far end to ask -- used to block the thread that dispatched it, or (with =handler_timeout_seconds= above zero) run on a worker thread while the engine spun a nested main loop that dispatched everything else re-entrantly beneath the waiting pipe. An embedder whose main loop also serves requests can afford neither.
+
+A pending answer is the third way (=src/core/pod-pending.h=). Every event the engine dispatches runs on a stack of its own: 8 MiB of address space committed only as it is touched, with a 64 KiB guard below it, a few kept for the next event. A handler asks =pod_pending_begin(timeout_ms)=; where it may park it gets a =PodPending= holding two references, starts its work with =pod_pending_complete()= at the end of it (any thread), and calls =pod_pending_wait()=. The engine parks the whole pipe -- its remaining steps, every ={pipe->...}= and ={event->...}= value, the =retry=, =foreach=, =try= or function body it sits in -- by switching away from that stack, and the thread goes back to whoever fired the event. When the answer is in, a source on the engine's main context switches the stack back in, =pod_pending_wait()= returns the answer, and the pipe goes on exactly as if it had come at once. Nothing iterates a loop in place.
+
+#+begin_src C
+static gboolean
+my_handle_event(PodEventHandler *self, const gchar *name,
+                GVariant *data, GVariant *params, GVariant **result)
+{
+    PodPending *pending = pod_pending_begin(30000);
+
+    if (pending == NULL)
+        return do_the_work_now(params, result);   /* cannot park here */
+
+    /* the completer's reference: its end calls pod_pending_complete() */
+    start_the_work(params, pending);
+    /* the waiter's reference */
+    return pod_pending_wait(pending, result, NULL);
+}
+#+end_src
+
+=pod_pending_begin()= answers =NULL= -- and the handler works in place, as before -- when it is not called on a dispatch's stack (a direct call, a worker thread under =handler_timeout_seconds= above zero), when no stack could be mapped for the event, or while the engine is stopping or reloading.
+
+*Ordering.* The statement walker is not re-entrant: the =self= chain context, the circuit breakers and the result scope assume one event at a time. So while a dispatch is alive -- parked, or suspended by an embedder that switched stacks under one of its handlers -- an event that arrives from any other stack is queued (=pod_engine_get_queued_event_count()=), and the queue is dispatched in order once it has finished. An event a handler raises from the dispatch's own stack is dispatched there and then, nested, as it always was. =pod_engine_is_dispatching_here()= tells an embedder which of the two a caller is: its cascade guard should swallow events raised inside a handler, not those of everybody else.
+
+*Deadlines and shutdown.* =timeout_ms= above zero resumes a parked pipe with =G_IO_ERROR_TIMED_OUT= if nobody has answered by then; the first answer wins and a later one is dropped. =pod_engine_stop()= and =pod_engine_reload_config()= fail a parked pipe with =G_IO_ERROR_CANCELLED= and unwind it -- its remaining steps are skipped at every depth, =retry= neither sleeps nor tries again, no =on_failure= runs -- then dispatch what had queued behind it, in place, before the lifecycle hooks run. A reload refuses while a dispatch is suspended by its embedder (its statements cannot be freed under it); a stop marks it, and it unwinds when it next runs.
+
+*Resuming somewhere else.* By default the pipe resumes from the source that noticed the answer. An embedder whose handlers need more around them -- VENTURE resumes on a fiber of its own, under an access scope -- sets =pod_engine_set_resume_func()= and calls the =PodResumeCallback= it is given, once, soon, on the engine's thread.
+
+Tests: =tests/test-pending.c= (a pipe resumes with its answer; events fired meanwhile wait in order; the resume function is used; stop fails a parked pipe and a late answer changes nothing; a deadline fails it; synchronous handlers are unchanged).
+
 ** Complete Embedding Example
 :PROPERTIES:
 :CUSTOM_ID: complete-embedding-example
