@@ -32,6 +32,7 @@
 #include "pod-circuit-breaker.h"
 #include "pod-tracer.h"
 #include "pod-self.h"
+#include "pod-util.h"
 
 /**
  * SECTION:pod-engine
@@ -762,14 +763,13 @@ do_compare:
                     gchar *scope_key = g_strdup_printf("rematch__%d", i);
 
                     g_variant_builder_add(&rb, "{sv}", key,
-                                          g_variant_new_string(
-                                              group ? group : ""));
+                                          pod_variant_new_string_lossy(group));
 
                     /* Also store as rematch__N for indexed access */
                     g_hash_table_insert(
                         result_scope, scope_key,
                         g_variant_ref_sink(
-                            g_variant_new_string(group ? group : "")));
+                            pod_variant_new_string_lossy(group)));
 
                     g_free(key);
                     g_free(group);
@@ -817,7 +817,7 @@ do_compare:
                                 g_hash_table_insert(
                                     result_scope, skey,
                                     g_variant_ref_sink(
-                                        g_variant_new_string(value)));
+                                        pod_variant_new_string_lossy(value)));
                                 g_free(value);
                             }
                             g_free(name);
@@ -1520,7 +1520,7 @@ build_params_from_kwargs(PodEngine       *self,
                 self->stats->interpolations_performed++;
             }
 
-            children[k] = g_variant_new_string(str_val);
+            children[k] = pod_variant_new_string_lossy(str_val);
             g_free(str_val);
         }
         else if (param_info[k].required)
@@ -1831,7 +1831,7 @@ dispatch_binding(PodEngine   *self,
                         self->stats->interpolations_performed++;
                     }
 
-                    children[k] = g_variant_new_string(interpolated);
+                    children[k] = pod_variant_new_string_lossy(interpolated);
                     g_free(interpolated);
                 }
 
@@ -2071,7 +2071,7 @@ dispatch_binding(PodEngine   *self,
                                 }
 
                                 children[k] =
-                                    g_variant_new_string(interpolated);
+                                    pod_variant_new_string_lossy(interpolated);
                                 g_free(interpolated);
                             }
 
@@ -2324,7 +2324,7 @@ dispatch_statements(PodEngine      *self,
                                 dsl_b->args, k);
                             interp = pod_interpolate_string(raw,
                                                              result_scope);
-                            children[k] = g_variant_new_string(interp);
+                            children[k] = pod_variant_new_string_lossy(interp);
                             g_free(interp);
                         }
                         params = g_variant_new_tuple(children,
@@ -2441,7 +2441,9 @@ dispatch_statements(PodEngine      *self,
 
                         crispy_handler = POD_EVENT_HANDLER(crispy_mod);
                         params = g_variant_new(
-                            "(s)", dsl_b->handler_crispy_code);
+                            "(@s)",
+                            pod_variant_new_string_lossy(
+                                dsl_b->handler_crispy_code));
 
                         start_us = g_get_monotonic_time();
                         self->stats->handlers_called++;
@@ -2520,7 +2522,9 @@ dispatch_statements(PodEngine      *self,
 
                         bash_handler = POD_EVENT_HANDLER(bash_mod);
                         params = g_variant_new(
-                            "(s)", dsl_b->handler_bash_code);
+                            "(@s)",
+                            pod_variant_new_string_lossy(
+                                dsl_b->handler_bash_code));
 
                         start_us = g_get_monotonic_time();
                         self->stats->handlers_called++;
@@ -2599,7 +2603,9 @@ dispatch_statements(PodEngine      *self,
 
                         bacon_handler = POD_EVENT_HANDLER(bacon_mod);
                         params = g_variant_new(
-                            "(s)", dsl_b->handler_bacon_code);
+                            "(@s)",
+                            pod_variant_new_string_lossy(
+                                dsl_b->handler_bacon_code));
 
                         start_us = g_get_monotonic_time();
                         self->stats->handlers_called++;
@@ -2767,7 +2773,7 @@ dispatch_statements(PodEngine      *self,
                 g_hash_table_insert(result_scope,
                                     g_strdup(decl->name),
                                     g_variant_ref_sink(
-                                        g_variant_new_string(evaluated)));
+                                        pod_variant_new_string_lossy(evaluated)));
                 g_free(evaluated);
             }
             break;
@@ -3007,7 +3013,7 @@ dispatch_statements(PodEngine      *self,
                     g_hash_table_insert(result_scope,
                                         g_strdup(fe->iterator_name),
                                         g_variant_ref_sink(
-                                            g_variant_new_string(trimmed)));
+                                            pod_variant_new_string_lossy(trimmed)));
                     {
                         gchar idx_str[16];
                         g_snprintf(idx_str, sizeof(idx_str), "%u", pi);
@@ -3641,7 +3647,7 @@ dispatch_statements(PodEngine      *self,
                     g_hash_table_insert(child_scope,
                                         g_strdup(param_name),
                                         g_variant_ref_sink(
-                                            g_variant_new_string(arg_val)));
+                                            pod_variant_new_string_lossy(arg_val)));
                     g_free(arg_val);
                 }
 
@@ -3664,7 +3670,7 @@ dispatch_statements(PodEngine      *self,
                             child_scope,
                             g_strdup((const gchar *)kw_key),
                             g_variant_ref_sink(
-                                g_variant_new_string(kw_interp)));
+                                pod_variant_new_string_lossy(kw_interp)));
                         g_free(kw_interp);
                     }
                 }
@@ -3716,7 +3722,7 @@ dispatch_statements(PodEngine      *self,
                         result_scope,
                         g_strdup("__return_value"),
                         g_variant_ref_sink(
-                            g_variant_new_string(evaluated)));
+                            pod_variant_new_string_lossy(evaluated)));
                     g_free(evaluated);
                 }
                 return POD_DISPATCH_RETURN;
@@ -3758,7 +3764,7 @@ inject_variables(GHashTable  *scope,
                 g_hash_table_insert(scope,
                                     g_strdup((const gchar *)key),
                                     g_variant_ref_sink(
-                                        g_variant_new_string(
+                                        pod_variant_new_string_lossy(
                                             (const gchar *)value)));
             }
         }
@@ -3781,7 +3787,7 @@ inject_variables(GHashTable  *scope,
                 g_hash_table_insert(scope,
                                     g_strdup(decl->name),
                                     g_variant_ref_sink(
-                                        g_variant_new_string(evaluated)));
+                                        pod_variant_new_string_lossy(evaluated)));
                 g_free(evaluated);
             }
         }
@@ -3805,7 +3811,7 @@ inject_variables(GHashTable  *scope,
                 g_hash_table_insert(scope,
                                     g_strdup((const gchar *)key),
                                     g_variant_ref_sink(
-                                        g_variant_new_string(
+                                        pod_variant_new_string_lossy(
                                             (const gchar *)value)));
             }
         }
@@ -3828,7 +3834,7 @@ inject_variables(GHashTable  *scope,
                 g_hash_table_insert(scope,
                                     g_strdup(decl->name),
                                     g_variant_ref_sink(
-                                        g_variant_new_string(evaluated)));
+                                        pod_variant_new_string_lossy(evaluated)));
                 g_free(evaluated);
             }
         }
@@ -5431,7 +5437,7 @@ pod_engine_parse_dsl(PodEngine   *self,
                                 kwargs,
                                 g_strdup((const gchar *)key),
                                 g_variant_ref_sink(
-                                    g_variant_new_string(
+                                    pod_variant_new_string_lossy(
                                         (const gchar *)val)));
                         }
 
@@ -5549,7 +5555,7 @@ pod_engine_parse_dsl(PodEngine   *self,
                                 kwargs,
                                 g_strdup((const gchar *)key),
                                 g_variant_ref_sink(
-                                    g_variant_new_string(
+                                    pod_variant_new_string_lossy(
                                         (const gchar *)val)));
                         }
 
@@ -5667,7 +5673,7 @@ pod_engine_parse_dsl(PodEngine   *self,
                                 kwargs,
                                 g_strdup((const gchar *)key),
                                 g_variant_ref_sink(
-                                    g_variant_new_string(
+                                    pod_variant_new_string_lossy(
                                         (const gchar *)val)));
                         }
 

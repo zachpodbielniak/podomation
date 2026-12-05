@@ -11,6 +11,7 @@
 #include "pod-dsl-parser.h"
 #include "pod-dsl-lexer.h"
 #include "pod-error.h"
+#include "core/pod-util.h"
 
 /**
  * SECTION:pod-dsl-parser
@@ -508,7 +509,7 @@ parse_kwarg_value(PodDslParser  *self,
     case POD_TOKEN_STRING:
         tok = pod_dsl_lexer_next_token(self->lexer);
         {
-            GVariant *v = g_variant_new_string(tok->value);
+            GVariant *v = pod_variant_new_string_lossy(tok->value);
             pod_token_free(tok);
             return v;
         }
@@ -538,7 +539,7 @@ parse_kwarg_value(PodDslParser  *self,
             else if (g_strcmp0(tok->value, "false") == 0)
                 v = g_variant_new_boolean(FALSE);
             else
-                v = g_variant_new_string(tok->value);
+                v = pod_variant_new_string_lossy(tok->value);
 
             pod_token_free(tok);
             return v;

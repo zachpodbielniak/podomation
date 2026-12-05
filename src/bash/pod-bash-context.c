@@ -14,6 +14,7 @@
  */
 
 #include "bash/pod-bash-context.h"
+#include "core/pod-util.h"
 
 #include <string.h>
 
@@ -205,9 +206,9 @@ pod_bash_build_result(PodBashContext *ctx)
 	g_hash_table_iter_init(&iter, ctx->results);
 	while (g_hash_table_iter_next(&iter, &key, &value))
 	{
-		g_variant_builder_add(&builder, "{sv}",
-		                      (const gchar *)key,
-		                      g_variant_new_string((const gchar *)value));
+		g_variant_builder_add(&builder, "{@sv}",
+		                      pod_variant_new_string_lossy((const gchar *)key),
+		                      pod_variant_new_string_lossy((const gchar *)value));
 	}
 
 	return g_variant_ref_sink(g_variant_builder_end(&builder));

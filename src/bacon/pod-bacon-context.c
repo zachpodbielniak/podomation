@@ -13,6 +13,7 @@
  */
 
 #include "bacon/pod-bacon-context.h"
+#include "core/pod-util.h"
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -312,9 +313,9 @@ pod_bacon_build_result(PodBaconContext *ctx)
 	g_hash_table_iter_init(&iter, ctx->results);
 	while (g_hash_table_iter_next(&iter, &key, &value))
 	{
-		g_variant_builder_add(&builder, "{sv}",
-		                      (const gchar *)key,
-		                      g_variant_new_string((const gchar *)value));
+		g_variant_builder_add(&builder, "{@sv}",
+		                      pod_variant_new_string_lossy((const gchar *)key),
+		                      pod_variant_new_string_lossy((const gchar *)value));
 	}
 
 	return g_variant_ref_sink(g_variant_builder_end(&builder));
@@ -433,7 +434,7 @@ build_fire_event_data(va_list ap)
 	{
 		value = va_arg(ap, const gchar *);
 		g_variant_builder_add(&builder, "{sv}", key,
-		                      g_variant_new_string(value != NULL ? value : ""));
+		                      pod_variant_new_string_lossy(value));
 		has_data = TRUE;
 	}
 

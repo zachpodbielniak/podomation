@@ -86,6 +86,9 @@ $(OUTDIR)/tests/test-integration: $(TESTDIR)/test-integration.c $(TEST_MOCK_OBJS
 $(OUTDIR)/tests/test-engine-main-context: $(TESTDIR)/test-engine-main-context.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 
+$(OUTDIR)/tests/test-utf8-lossy: $(TESTDIR)/test-utf8-lossy.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+
 # Tests requiring extra libraries
 $(OUTDIR)/tests/test-udev-module: $(TESTDIR)/test-udev-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libudev)

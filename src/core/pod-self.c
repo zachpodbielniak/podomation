@@ -13,6 +13,7 @@
 
 #include "pod-self.h"
 #include "pod-params.h"
+#include "pod-util.h"
 #include "interfaces/pod-event-handler.h"
 
 /**
@@ -560,7 +561,7 @@ add_owned_string(GVariantBuilder *builder,
                  gchar           *value)
 {
     g_variant_builder_add(builder, "{sv}", name,
-                          g_variant_new_string(value != NULL ? value : ""));
+                          pod_variant_new_string_lossy(value));
     g_free(value);
 }
 
@@ -754,7 +755,7 @@ pod_self_context_build_step(PodSelfContext *self,
                 gchar *str = variant_to_display(value);
 
                 g_variant_builder_add(&result_builder, "{sv}", key,
-                                      g_variant_new_string(str));
+                                      pod_variant_new_string_lossy(str));
                 g_free(str);
                 g_variant_unref(value);
             }
@@ -791,9 +792,10 @@ build_store_dict(PodSelfContext *self,
         g_hash_table_iter_init(&iter, table);
         while (g_hash_table_iter_next(&iter, &key, &value))
         {
-            g_variant_builder_add(&builder, "{sv}",
-                                  (const gchar *)key,
-                                  g_variant_new_string(
+            g_variant_builder_add(&builder, "{@sv}",
+                                  pod_variant_new_string_lossy(
+                                      (const gchar *)key),
+                                  pod_variant_new_string_lossy(
                                       (const gchar *)value));
         }
     }
@@ -827,7 +829,7 @@ build_last_dict(PodSelfContext *self)
             gchar *str = variant_to_display(value);
 
             g_variant_builder_add(&builder, "{sv}", key,
-                                  g_variant_new_string(str));
+                                  pod_variant_new_string_lossy(str));
             g_free(str);
             g_variant_unref(value);
         }
@@ -1311,7 +1313,7 @@ add_string_field(GVariantBuilder *builder,
                  const gchar     *value)
 {
     g_variant_builder_add(builder, "{sv}", name,
-                          g_variant_new_string(value != NULL ? value : ""));
+                          pod_variant_new_string_lossy(value));
 }
 
 gboolean

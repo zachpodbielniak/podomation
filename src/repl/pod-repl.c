@@ -11,6 +11,7 @@
 
 #include "core/pod-pod.h"
 #include "core/pod-interpolation.h"
+#include "core/pod-util.h"
 #include "dsl/pod-dsl-parser.h"
 #include "dsl/pod-dsl-lexer.h"
 #include "interfaces/pod-event-source.h"
@@ -1093,7 +1094,7 @@ build_handler_params(const gchar     *args_str,
 		/* no param metadata — use positional args as-is */
 		children = g_new(GVariant *, positional->len);
 		for (i = 0; i < positional->len; i++)
-			children[i] = g_variant_new_string(
+			children[i] = pod_variant_new_string_lossy(
 			    (const gchar *)g_ptr_array_index(positional, i));
 		result = g_variant_new_tuple(children, positional->len);
 		g_free(children);
@@ -1107,9 +1108,9 @@ build_handler_params(const gchar     *args_str,
 			/* kwargs take priority (placed by name) */
 			kval = g_hash_table_lookup(kwargs, hparams[i].name);
 			if (kval) {
-				children[i] = g_variant_new_string(kval);
+				children[i] = pod_variant_new_string_lossy(kval);
 			} else if (pos_idx < positional->len) {
-				children[i] = g_variant_new_string(
+				children[i] = pod_variant_new_string_lossy(
 				    (const gchar *)g_ptr_array_index(
 				        positional, pos_idx++));
 			} else {
