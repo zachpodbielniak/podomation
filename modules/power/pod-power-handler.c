@@ -137,9 +137,9 @@ power_do_set_profile(PodPowerModule  *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "profile",
-                              g_variant_new_string(target));
+                              pod_variant_new_string_lossy(target));
         g_variant_builder_add(&rb, "{sv}", "previous",
-                              g_variant_new_string(previous != NULL
+                              pod_variant_new_string_lossy(previous != NULL
                                                        ? previous : ""));
         g_variant_builder_add(&rb, "{sv}", "ok", g_variant_new_string("true"));
         *result = g_variant_ref_sink(g_variant_builder_end(&rb));
@@ -196,10 +196,10 @@ pod_power_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "profile",
-                                  g_variant_new_string(profile != NULL
+                                  pod_variant_new_string_lossy(profile != NULL
                                                            ? profile : ""));
             g_variant_builder_add(&rb, "{sv}", "degraded",
-                                  g_variant_new_string(
+                                  pod_variant_new_string_lossy(
                                       degraded != NULL
                                           ? g_variant_get_string(degraded, NULL)
                                           : ""));
@@ -250,7 +250,7 @@ pod_power_module_handle_event(PodEventHandler  *handler,
                 g_variant_builder_add(&rb, "{sv}", "percent",
                                       g_variant_new_int32(b * 100 / m));
             g_variant_builder_add(&rb, "{sv}", "available",
-                                  g_variant_new_string(avail ? "true"
+                                  pod_variant_new_string_lossy(avail ? "true"
                                                              : "false"));
             *result = g_variant_ref_sink(g_variant_builder_end(&rb));
         }

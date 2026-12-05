@@ -322,21 +322,21 @@ emit_commit_event(PodGitModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "hash",
-                          g_variant_new_string(lines[0]));
+                          pod_variant_new_string_lossy(lines[0]));
     g_variant_builder_add(&builder, "{sv}", "short_hash",
-                          g_variant_new_string(lines[1]));
+                          pod_variant_new_string_lossy(lines[1]));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(lines[2]));
+                          pod_variant_new_string_lossy(lines[2]));
     g_variant_builder_add(&builder, "{sv}", "author",
-                          g_variant_new_string(lines[3]));
+                          pod_variant_new_string_lossy(lines[3]));
     g_variant_builder_add(&builder, "{sv}", "branch",
-                          g_variant_new_string(branch_name));
+                          pod_variant_new_string_lossy(branch_name));
     g_variant_builder_add(&builder, "{sv}", "parent_count",
                           g_variant_new_uint32(parent_count));
     g_variant_builder_add(&builder, "{sv}", "timestamp",
-                          g_variant_new_string(lines[5]));
+                          pod_variant_new_string_lossy(lines[5]));
     g_variant_builder_add(&builder, "{sv}", "repo_path",
-                          g_variant_new_string(self->repo_path));
+                          pod_variant_new_string_lossy(self->repo_path));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_commit", event_data);
@@ -360,11 +360,11 @@ emit_branch_change_event(PodGitModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "old_branch",
-                          g_variant_new_string(old_branch != NULL ? old_branch : ""));
+                          pod_variant_new_string_lossy(old_branch != NULL ? old_branch : ""));
     g_variant_builder_add(&builder, "{sv}", "new_branch",
-                          g_variant_new_string(new_branch != NULL ? new_branch : ""));
+                          pod_variant_new_string_lossy(new_branch != NULL ? new_branch : ""));
     g_variant_builder_add(&builder, "{sv}", "repo_path",
-                          g_variant_new_string(self->repo_path));
+                          pod_variant_new_string_lossy(self->repo_path));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_branch_change", event_data);
@@ -379,7 +379,7 @@ emit_rebase_event(PodGitModule *self)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "repo_path",
-                          g_variant_new_string(self->repo_path));
+                          pod_variant_new_string_lossy(self->repo_path));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_rebase", event_data);
@@ -394,7 +394,7 @@ emit_index_change_event(PodGitModule *self)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "repo_path",
-                          g_variant_new_string(self->repo_path));
+                          pod_variant_new_string_lossy(self->repo_path));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_index_change", event_data);
@@ -409,7 +409,7 @@ emit_ref_update_event(PodGitModule *self)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "repo_path",
-                          g_variant_new_string(self->repo_path));
+                          pod_variant_new_string_lossy(self->repo_path));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_ref_update", event_data);
@@ -610,12 +610,12 @@ on_refs_changed(GFileMonitor      *monitor,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "tag_name",
-                              g_variant_new_string(tag_name));
+                              pod_variant_new_string_lossy(tag_name));
         g_variant_builder_add(&builder, "{sv}", "hash",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   tag_hash != NULL ? tag_hash : ""));
         g_variant_builder_add(&builder, "{sv}", "repo_path",
-                              g_variant_new_string(self->repo_path));
+                              pod_variant_new_string_lossy(self->repo_path));
 
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
         g_signal_emit_by_name(self, "event-fired", "on_tag", event_data);
@@ -631,11 +631,11 @@ on_refs_changed(GFileMonitor      *monitor,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "action",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   event_type == G_FILE_MONITOR_EVENT_CREATED
                                       ? "push" : "pop"));
         g_variant_builder_add(&builder, "{sv}", "repo_path",
-                              g_variant_new_string(self->repo_path));
+                              pod_variant_new_string_lossy(self->repo_path));
 
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
         g_signal_emit_by_name(self, "event-fired", "on_stash", event_data);
@@ -1072,7 +1072,7 @@ handle_status(PodGitModule *self,
                               g_variant_new_boolean(TRUE));
         if (output != NULL)
             g_variant_builder_add(&rb, "{sv}", "output",
-                                  g_variant_new_string(output));
+                                  pod_variant_new_string_lossy(output));
         else
             g_variant_builder_add(&rb, "{sv}", "output",
                                   g_variant_new_string(""));
@@ -1129,7 +1129,7 @@ handle_log(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1174,7 +1174,7 @@ handle_diff(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output != NULL ? output : ""));
+                              pod_variant_new_string_lossy(output != NULL ? output : ""));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1230,7 +1230,7 @@ handle_add(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1296,7 +1296,7 @@ handle_commit(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1356,7 +1356,7 @@ handle_checkout(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1422,7 +1422,7 @@ handle_create_branch(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1484,7 +1484,7 @@ handle_delete_branch(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1562,7 +1562,7 @@ handle_tag(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1622,7 +1622,7 @@ handle_delete_tag(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1680,7 +1680,7 @@ handle_stash(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1727,7 +1727,7 @@ handle_stash_pop(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1789,7 +1789,7 @@ handle_pull(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1855,7 +1855,7 @@ handle_push(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1913,7 +1913,7 @@ handle_fetch(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1979,7 +1979,7 @@ handle_merge(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2039,7 +2039,7 @@ handle_rebase(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2103,7 +2103,7 @@ handle_reset(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2163,7 +2163,7 @@ handle_cherry_pick(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2223,7 +2223,7 @@ handle_revert(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2280,7 +2280,7 @@ handle_run(PodGitModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "output",
-                              g_variant_new_string(output));
+                              pod_variant_new_string_lossy(output));
         *result = g_variant_builder_end(&rb);
     }
 

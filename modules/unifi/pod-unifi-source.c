@@ -53,22 +53,22 @@ json_object_to_variant(JsonObject *obj)
 
         if (json_node_get_value_type(node) == G_TYPE_STRING)
         {
-            g_variant_builder_add(&builder, "{sv}", name,
-                g_variant_new_string(json_node_get_string(node)));
+            g_variant_builder_add(&builder, "{@sv}", pod_variant_new_string_lossy(name),
+                pod_variant_new_string_lossy(json_node_get_string(node)));
         }
         else if (json_node_get_value_type(node) == G_TYPE_INT64)
         {
-            g_variant_builder_add(&builder, "{sv}", name,
+            g_variant_builder_add(&builder, "{@sv}", pod_variant_new_string_lossy(name),
                 g_variant_new_int64(json_node_get_int(node)));
         }
         else if (json_node_get_value_type(node) == G_TYPE_DOUBLE)
         {
-            g_variant_builder_add(&builder, "{sv}", name,
+            g_variant_builder_add(&builder, "{@sv}", pod_variant_new_string_lossy(name),
                 g_variant_new_double(json_node_get_double(node)));
         }
         else if (json_node_get_value_type(node) == G_TYPE_BOOLEAN)
         {
-            g_variant_builder_add(&builder, "{sv}", name,
+            g_variant_builder_add(&builder, "{@sv}", pod_variant_new_string_lossy(name),
                 g_variant_new_boolean(json_node_get_boolean(node)));
         }
         else
@@ -82,8 +82,8 @@ json_object_to_variant(JsonObject *obj)
             str = json_generator_to_data(gen, NULL);
             g_object_unref(gen);
 
-            g_variant_builder_add(&builder, "{sv}", name,
-                g_variant_new_string(str));
+            g_variant_builder_add(&builder, "{@sv}", pod_variant_new_string_lossy(name),
+                pod_variant_new_string_lossy(str));
             g_free(str);
         }
     }

@@ -149,21 +149,21 @@ dispatch_update(PodMastodonModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "status_id",
-                          g_variant_new_string(status_id));
+                          pod_variant_new_string_lossy(status_id));
     g_variant_builder_add(&builder, "{sv}", "account_id",
-                          g_variant_new_string(account_id));
+                          pod_variant_new_string_lossy(account_id));
     g_variant_builder_add(&builder, "{sv}", "username",
-                          g_variant_new_string(username));
+                          pod_variant_new_string_lossy(username));
     g_variant_builder_add(&builder, "{sv}", "display_name",
-                          g_variant_new_string(display_name));
+                          pod_variant_new_string_lossy(display_name));
     g_variant_builder_add(&builder, "{sv}", "content",
-                          g_variant_new_string(content));
+                          pod_variant_new_string_lossy(content));
     g_variant_builder_add(&builder, "{sv}", "visibility",
-                          g_variant_new_string(visibility));
+                          pod_variant_new_string_lossy(visibility));
     g_variant_builder_add(&builder, "{sv}", "created_at",
-                          g_variant_new_string(created_at));
+                          pod_variant_new_string_lossy(created_at));
     g_variant_builder_add(&builder, "{sv}", "url",
-                          g_variant_new_string(uri));
+                          pod_variant_new_string_lossy(uri));
     g_variant_builder_add(&builder, "{sv}", "reblogs_count",
                           g_variant_new_int64(reblogs_count));
     g_variant_builder_add(&builder, "{sv}", "favourites_count",
@@ -186,7 +186,7 @@ dispatch_update(PodMastodonModule *self,
         }
 
         g_variant_builder_add(&builder, "{sv}", "reblog_account",
-                              g_variant_new_string(reblog_account));
+                              pod_variant_new_string_lossy(reblog_account));
     }
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
@@ -254,19 +254,19 @@ dispatch_notification(PodMastodonModule *self,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "notification_id",
-                              g_variant_new_string(notif_id));
+                              pod_variant_new_string_lossy(notif_id));
         g_variant_builder_add(&builder, "{sv}", "account_id",
-                              g_variant_new_string(account_id));
+                              pod_variant_new_string_lossy(account_id));
         g_variant_builder_add(&builder, "{sv}", "username",
-                              g_variant_new_string(username));
+                              pod_variant_new_string_lossy(username));
         g_variant_builder_add(&builder, "{sv}", "display_name",
-                              g_variant_new_string(display_name));
+                              pod_variant_new_string_lossy(display_name));
         g_variant_builder_add(&builder, "{sv}", "status_content",
-                              g_variant_new_string(status_content));
+                              pod_variant_new_string_lossy(status_content));
         g_variant_builder_add(&builder, "{sv}", "status_id",
-                              g_variant_new_string(status_id));
+                              pod_variant_new_string_lossy(status_id));
         g_variant_builder_add(&builder, "{sv}", "created_at",
-                              g_variant_new_string(created_at));
+                              pod_variant_new_string_lossy(created_at));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_mention", event_data);
@@ -277,13 +277,13 @@ dispatch_notification(PodMastodonModule *self,
     {
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "notification_id",
-                              g_variant_new_string(notif_id));
+                              pod_variant_new_string_lossy(notif_id));
         g_variant_builder_add(&builder, "{sv}", "account_id",
-                              g_variant_new_string(account_id));
+                              pod_variant_new_string_lossy(account_id));
         g_variant_builder_add(&builder, "{sv}", "username",
-                              g_variant_new_string(username));
+                              pod_variant_new_string_lossy(username));
         g_variant_builder_add(&builder, "{sv}", "display_name",
-                              g_variant_new_string(display_name));
+                              pod_variant_new_string_lossy(display_name));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_follow", event_data);
@@ -305,13 +305,13 @@ dispatch_notification(PodMastodonModule *self,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "notification_id",
-                              g_variant_new_string(notif_id));
+                              pod_variant_new_string_lossy(notif_id));
         g_variant_builder_add(&builder, "{sv}", "account_id",
-                              g_variant_new_string(account_id));
+                              pod_variant_new_string_lossy(account_id));
         g_variant_builder_add(&builder, "{sv}", "username",
-                              g_variant_new_string(username));
+                              pod_variant_new_string_lossy(username));
         g_variant_builder_add(&builder, "{sv}", "status_id",
-                              g_variant_new_string(status_id));
+                              pod_variant_new_string_lossy(status_id));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_favourite", event_data);
@@ -333,13 +333,13 @@ dispatch_notification(PodMastodonModule *self,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "notification_id",
-                              g_variant_new_string(notif_id));
+                              pod_variant_new_string_lossy(notif_id));
         g_variant_builder_add(&builder, "{sv}", "account_id",
-                              g_variant_new_string(account_id));
+                              pod_variant_new_string_lossy(account_id));
         g_variant_builder_add(&builder, "{sv}", "username",
-                              g_variant_new_string(username));
+                              pod_variant_new_string_lossy(username));
         g_variant_builder_add(&builder, "{sv}", "status_id",
-                              g_variant_new_string(status_id));
+                              pod_variant_new_string_lossy(status_id));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_reblog", event_data);
@@ -373,7 +373,7 @@ mastodon_dispatch_sse(PodMastodonModule *self,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "status_id",
-                              g_variant_new_string(data));
+                              pod_variant_new_string_lossy(data));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_delete", event_data);
@@ -513,7 +513,7 @@ on_stream_read_bytes(GObject      *source,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "reason",
-                              g_variant_new_string(reason));
+                              pod_variant_new_string_lossy(reason));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_disconnected", event_data);

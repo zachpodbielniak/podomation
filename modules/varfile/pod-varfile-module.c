@@ -279,8 +279,8 @@ handle_load_env(GVariant  *event_data,
             }
         }
 
-        g_variant_builder_add(&rb, "{sv}", key,
-                              g_variant_new_string(val));
+        g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(key),
+                              pod_variant_new_string_lossy(val));
     }
 
     g_strfreev(lines);
@@ -419,8 +419,8 @@ handle_load_ini(GVariant  *event_data,
                 g_strcmp0(current_section, section_filter) != 0)
                 continue;
 
-            g_variant_builder_add(&rb, "{sv}", key,
-                                  g_variant_new_string(val));
+            g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(key),
+                                  pod_variant_new_string_lossy(val));
         }
         else
         {
@@ -429,13 +429,13 @@ handle_load_ini(GVariant  *event_data,
             {
                 g_autofree gchar *full_key =
                     g_strdup_printf("%s.%s", current_section, key);
-                g_variant_builder_add(&rb, "{sv}", full_key,
-                                      g_variant_new_string(val));
+                g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(full_key),
+                                      pod_variant_new_string_lossy(val));
             }
             else
             {
-                g_variant_builder_add(&rb, "{sv}", key,
-                                      g_variant_new_string(val));
+                g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(key),
+                                      pod_variant_new_string_lossy(val));
             }
         }
     }
@@ -518,8 +518,8 @@ flatten_json_object(JsonObject      *object,
     {
         g_autofree gchar *val = json_node_to_string(node);
 
-        g_variant_builder_add(builder, "{sv}", key,
-                              g_variant_new_string(val));
+        g_variant_builder_add(builder, "{@sv}", pod_variant_new_string_lossy(key),
+                              pod_variant_new_string_lossy(val));
     }
 }
 
@@ -629,7 +629,7 @@ handle_load_json(GVariant  *event_data,
         g_autofree gchar *val = json_node_to_string(target);
 
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(val));
+                              pod_variant_new_string_lossy(val));
     }
 
     if (result != NULL)
@@ -709,8 +709,8 @@ flatten_yaml_mapping(YamlMapping     *mapping,
         {
             g_autofree gchar *val = yaml_node_to_string(val_node);
 
-            g_variant_builder_add(builder, "{sv}", key,
-                                  g_variant_new_string(val));
+            g_variant_builder_add(builder, "{@sv}", pod_variant_new_string_lossy(key),
+                                  pod_variant_new_string_lossy(val));
         }
     }
 
@@ -822,7 +822,7 @@ handle_load_yaml(GVariant  *event_data,
         g_autofree gchar *val = yaml_node_to_string(target);
 
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(val));
+                              pod_variant_new_string_lossy(val));
     }
 
     if (result != NULL)
@@ -882,8 +882,8 @@ handle_load_raw(GVariant  *event_data,
     }
 
     g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&rb, "{sv}", name,
-                          g_variant_new_string(contents));
+    g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(name),
+                          pod_variant_new_string_lossy(contents));
 
     if (result != NULL)
         *result = g_variant_builder_end(&rb);

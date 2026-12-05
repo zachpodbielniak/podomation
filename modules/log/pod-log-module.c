@@ -154,7 +154,7 @@ handle_parse(GVariant  *event_data,
             g_variant_builder_add(&rb, "{sv}", "matched",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(error->message));
+                                  pod_variant_new_string_lossy(error->message));
             *result = g_variant_builder_end(&rb);
         }
         g_error_free(error);
@@ -180,7 +180,7 @@ handle_parse(GVariant  *event_data,
 
             full_match = g_match_info_fetch(match_info, 0);
             g_variant_builder_add(&rb, "{sv}", "match",
-                                  g_variant_new_string(full_match != NULL ? full_match : ""));
+                                  pod_variant_new_string_lossy(full_match != NULL ? full_match : ""));
             g_free(full_match);
 
             /* Named capture groups — iterate using the pattern string */
@@ -200,8 +200,8 @@ handle_parse(GVariant  *event_data,
 
                             if (value != NULL)
                             {
-                                g_variant_builder_add(&rb, "{sv}", name,
-                                                      g_variant_new_string(value));
+                                g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(name),
+                                                      pod_variant_new_string_lossy(value));
                                 g_free(value);
                             }
 
@@ -222,8 +222,8 @@ handle_parse(GVariant  *event_data,
                 gchar  key[16];
 
                 g_snprintf(key, sizeof(key), "%d", i);
-                g_variant_builder_add(&rb, "{sv}", key,
-                                      g_variant_new_string(group != NULL ? group : ""));
+                g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(key),
+                                      pod_variant_new_string_lossy(group != NULL ? group : ""));
                 g_free(group);
             }
         }
@@ -327,9 +327,9 @@ pod_log_module_handle_event(PodEventHandler  *handler,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "level",
-                              g_variant_new_string(level));
+                              pod_variant_new_string_lossy(level));
         g_variant_builder_add(&rb, "{sv}", "message",
-                              g_variant_new_string(message));
+                              pod_variant_new_string_lossy(message));
         *result = g_variant_builder_end(&rb);
     }
 

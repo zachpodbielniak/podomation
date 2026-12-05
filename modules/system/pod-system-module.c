@@ -162,7 +162,7 @@ pod_system_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "hostname",
-                                  g_variant_new_string(hostname));
+                                  pod_variant_new_string_lossy(hostname));
             *result = g_variant_builder_end(&rb);
         }
 
@@ -187,7 +187,7 @@ pod_system_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "uptime",
-                                  g_variant_new_string(uptime));
+                                  pod_variant_new_string_lossy(uptime));
             *result = g_variant_builder_end(&rb);
         }
 
@@ -240,9 +240,9 @@ pod_system_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "stdout",
-                                  g_variant_new_string(output != NULL ? output : ""));
+                                  pod_variant_new_string_lossy(output != NULL ? output : ""));
             g_variant_builder_add(&rb, "{sv}", "command",
-                                  g_variant_new_string(command));
+                                  pod_variant_new_string_lossy(command));
             *result = g_variant_builder_end(&rb);
         }
 

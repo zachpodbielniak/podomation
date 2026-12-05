@@ -280,11 +280,11 @@ handle_send(PodEmailModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "to",
-                              g_variant_new_string(to));
+                              pod_variant_new_string_lossy(to));
         g_variant_builder_add(&rb, "{sv}", "from",
-                              g_variant_new_string(from));
+                              pod_variant_new_string_lossy(from));
         g_variant_builder_add(&rb, "{sv}", "subject",
-                              g_variant_new_string(subject));
+                              pod_variant_new_string_lossy(subject));
         *result = g_variant_builder_end(&rb);
     }
 

@@ -176,7 +176,7 @@ pod_rate_limiter_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "key",
-                                  g_variant_new_string(key));
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "allowed",
                                   g_variant_new_boolean(allowed));
             g_variant_builder_add(&rb, "{sv}", "count",
@@ -204,7 +204,7 @@ pod_rate_limiter_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "key",
-                                  g_variant_new_string(key));
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "reset",
                                   g_variant_new_boolean(was_present));
             *result = g_variant_builder_end(&rb);

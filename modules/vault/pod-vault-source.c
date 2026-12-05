@@ -142,7 +142,7 @@ emit_auth_error(PodVaultModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "error",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_auth_error", event_data);
     g_variant_unref(event_data);
@@ -441,7 +441,7 @@ vault_watch_tick(gpointer user_data)
                                         g_variant_new_int64(ttl));
                                     g_variant_builder_add(
                                         &builder, "{sv}", "token_accessor",
-                                        g_variant_new_string(accessor));
+                                        pod_variant_new_string_lossy(accessor));
                                     event_data = g_variant_ref_sink(
                                         g_variant_builder_end(&builder));
                                     g_signal_emit_by_name(
@@ -463,7 +463,7 @@ vault_watch_tick(gpointer user_data)
                                     g_variant_new_int64(ttl));
                                 g_variant_builder_add(
                                     &builder, "{sv}", "token_accessor",
-                                    g_variant_new_string(accessor));
+                                    pod_variant_new_string_lossy(accessor));
                                 event_data = g_variant_ref_sink(
                                     g_variant_builder_end(&builder));
                                 g_signal_emit_by_name(self, "event-fired",

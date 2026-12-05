@@ -50,29 +50,29 @@ power_event_data(PodPowerModule *self,
         g_variant_builder_add(&b, "{sv}", "percent",
                               g_variant_new_int32(self->last_percent));
     g_variant_builder_add(&b, "{sv}", "state",
-                          g_variant_new_string(self->last_pstate != NULL
+                          pod_variant_new_string_lossy(self->last_pstate != NULL
                                                    ? self->last_pstate
                                                    : POWER_STATE_UNKNOWN));
     g_variant_builder_add(&b, "{sv}", "on_battery",
-                          g_variant_new_string(self->on_battery ? "true"
+                          pod_variant_new_string_lossy(self->on_battery ? "true"
                                                                 : "false"));
     g_variant_builder_add(&b, "{sv}", "on_ac",
-                          g_variant_new_string(self->on_battery ? "false"
+                          pod_variant_new_string_lossy(self->on_battery ? "false"
                                                                 : "true"));
     g_variant_builder_add(&b, "{sv}", "profile",
-                          g_variant_new_string(self->profile != NULL
+                          pod_variant_new_string_lossy(self->profile != NULL
                                                    ? self->profile : ""));
     g_variant_builder_add(&b, "{sv}", "ups_present",
-                          g_variant_new_string(self->ups_present ? "true"
+                          pod_variant_new_string_lossy(self->ups_present ? "true"
                                                                  : "false"));
     g_variant_builder_add(&b, "{sv}", "power_source",
-                          g_variant_new_string(self->power_source != NULL
+                          pod_variant_new_string_lossy(self->power_source != NULL
                                                    ? self->power_source
                                                    : POWER_SOURCE_UNKNOWN));
     g_variant_builder_add(&b, "{sv}", "watts",
                           g_variant_new_int32(self->watts));
     g_variant_builder_add(&b, "{sv}", "initial",
-                          g_variant_new_string(initial ? "true" : "false"));
+                          pod_variant_new_string_lossy(initial ? "true" : "false"));
     if (threshold >= 0)
         g_variant_builder_add(&b, "{sv}", "threshold",
                               g_variant_new_int32(threshold));
@@ -290,15 +290,15 @@ power_apply_state(PodPowerModule *self,
 
         g_variant_builder_init(&sb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&sb, "{sv}", "power_source",
-                              g_variant_new_string(self->power_source));
+                              pod_variant_new_string_lossy(self->power_source));
         g_variant_builder_add(&sb, "{sv}", "previous_source",
-                              g_variant_new_string(old_source));
+                              pod_variant_new_string_lossy(old_source));
         g_variant_builder_add(&sb, "{sv}", "watts",
                               g_variant_new_int32(self->watts));
         g_variant_builder_add(&sb, "{sv}", "on_battery",
-                              g_variant_new_string(on_battery ? "true" : "false"));
+                              pod_variant_new_string_lossy(on_battery ? "true" : "false"));
         g_variant_builder_add(&sb, "{sv}", "on_ac",
-                              g_variant_new_string(on_battery ? "false" : "true"));
+                              pod_variant_new_string_lossy(on_battery ? "false" : "true"));
         d = g_variant_ref_sink(g_variant_builder_end(&sb));
         g_signal_emit_by_name(self, "event-fired", "on_power_source_changed", d);
         g_variant_unref(d);
@@ -675,9 +675,9 @@ power_on_ppd_changed(GDBusProxy *proxy,
 
             g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&b, "{sv}", "profile",
-                                  g_variant_new_string(newp));
+                                  pod_variant_new_string_lossy(newp));
             g_variant_builder_add(&b, "{sv}", "previous",
-                                  g_variant_new_string(self->profile != NULL
+                                  pod_variant_new_string_lossy(self->profile != NULL
                                                            ? self->profile : ""));
             d = g_variant_ref_sink(g_variant_builder_end(&b));
 

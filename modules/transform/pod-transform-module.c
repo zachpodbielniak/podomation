@@ -211,9 +211,9 @@ handle_json_extract(GVariant  *event_data,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(value_str));
+                              pod_variant_new_string_lossy(value_str));
         g_variant_builder_add(&rb, "{sv}", "path",
-                              g_variant_new_string(path));
+                              pod_variant_new_string_lossy(path));
         g_variant_builder_add(&rb, "{sv}", "found",
                               g_variant_new_boolean(found != NULL));
         *result = g_variant_builder_end(&rb);
@@ -318,7 +318,7 @@ handle_regex_extract(GVariant  *event_data,
             g_ptr_array_add(groups_arr, NULL);
 
             g_variant_builder_add(&rb, "{sv}", "match",
-                                  g_variant_new_string(full_match != NULL ? full_match : ""));
+                                  pod_variant_new_string_lossy(full_match != NULL ? full_match : ""));
             g_variant_builder_add(&rb, "{sv}", "groups",
                                   g_variant_new_strv((const gchar *const *)groups_arr->pdata,
                                                      groups_arr->len - 1));
@@ -386,7 +386,7 @@ handle_to_upper(GVariant  *event_data,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(upper));
+                              pod_variant_new_string_lossy(upper));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -432,7 +432,7 @@ handle_to_lower(GVariant  *event_data,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(lower));
+                              pod_variant_new_string_lossy(lower));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -530,7 +530,7 @@ handle_template(GVariant  *event_data,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(output->str));
+                              pod_variant_new_string_lossy(output->str));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -637,9 +637,9 @@ handle_filter(GVariant  *event_data,
         g_variant_builder_add(&rb, "{sv}", "passed",
                               g_variant_new_boolean(passed));
         g_variant_builder_add(&rb, "{sv}", "field",
-                              g_variant_new_string(field));
+                              pod_variant_new_string_lossy(field));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(actual));
+                              pod_variant_new_string_lossy(actual));
         *result = g_variant_builder_end(&rb);
     }
 

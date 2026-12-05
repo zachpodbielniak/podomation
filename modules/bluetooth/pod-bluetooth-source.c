@@ -84,16 +84,16 @@ bt_device_data(BtDevice *d)
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "path",
-                          g_variant_new_string(d->path != NULL ? d->path : ""));
+                          pod_variant_new_string_lossy(d->path != NULL ? d->path : ""));
     g_variant_builder_add(&b, "{sv}", "name",
-                          g_variant_new_string(d->name != NULL ? d->name : ""));
+                          pod_variant_new_string_lossy(d->name != NULL ? d->name : ""));
     g_variant_builder_add(&b, "{sv}", "address",
-                          g_variant_new_string(d->address != NULL ? d->address
+                          pod_variant_new_string_lossy(d->address != NULL ? d->address
                                                                    : ""));
     g_variant_builder_add(&b, "{sv}", "connected",
-                          g_variant_new_string(d->connected ? "true" : "false"));
+                          pod_variant_new_string_lossy(d->connected ? "true" : "false"));
     g_variant_builder_add(&b, "{sv}", "paired",
-                          g_variant_new_string(d->paired ? "true" : "false"));
+                          pod_variant_new_string_lossy(d->paired ? "true" : "false"));
     g_variant_builder_add(&b, "{sv}", "rssi", g_variant_new_int32(d->rssi));
     g_variant_builder_add(&b, "{sv}", "battery", g_variant_new_int32(d->battery));
     return g_variant_ref_sink(g_variant_builder_end(&b));

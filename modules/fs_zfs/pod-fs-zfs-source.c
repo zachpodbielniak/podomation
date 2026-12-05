@@ -178,7 +178,7 @@ parse_event_line(PodFsZfsModule *self,
     {
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "pool",
-            g_variant_new_string(self->pool_name));
+            pod_variant_new_string_lossy(self->pool_name));
         g_variant_builder_add(&builder, "{sv}", "errors_corrected",
             g_variant_new_int32(0));
         g_variant_builder_add(&builder, "{sv}", "errors_uncorrectable",
@@ -194,7 +194,7 @@ parse_event_line(PodFsZfsModule *self,
     {
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "pool",
-            g_variant_new_string(self->pool_name));
+            pod_variant_new_string_lossy(self->pool_name));
         g_variant_builder_add(&builder, "{sv}", "errors_corrected",
             g_variant_new_int32(0));
         g_variant_builder_add(&builder, "{sv}", "errors_uncorrectable",
@@ -210,7 +210,7 @@ parse_event_line(PodFsZfsModule *self,
     {
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "pool",
-            g_variant_new_string(self->pool_name));
+            pod_variant_new_string_lossy(self->pool_name));
 
         emit_event(self, "on_pool_import",
                    g_variant_builder_end(&builder));
@@ -220,7 +220,7 @@ parse_event_line(PodFsZfsModule *self,
     {
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "pool",
-            g_variant_new_string(self->pool_name));
+            pod_variant_new_string_lossy(self->pool_name));
 
         emit_event(self, "on_pool_export",
                    g_variant_builder_end(&builder));
@@ -244,13 +244,13 @@ parse_event_line(PodFsZfsModule *self,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "pool",
-            g_variant_new_string(self->pool_name));
+            pod_variant_new_string_lossy(self->pool_name));
         g_variant_builder_add(&builder, "{sv}", "vdev",
-            g_variant_new_string(vdev_str));
+            pod_variant_new_string_lossy(vdev_str));
         g_variant_builder_add(&builder, "{sv}", "error_type",
-            g_variant_new_string(error_type));
+            pod_variant_new_string_lossy(error_type));
         g_variant_builder_add(&builder, "{sv}", "description",
-            g_variant_new_string(event_subclass));
+            pod_variant_new_string_lossy(event_subclass));
 
         emit_event(self, "on_error",
                    g_variant_builder_end(&builder));
@@ -369,11 +369,11 @@ check_pool_state(PodFsZfsModule *self)
         {
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&builder, "{sv}", "pool",
-                g_variant_new_string(fields[0]));
+                pod_variant_new_string_lossy(fields[0]));
             g_variant_builder_add(&builder, "{sv}", "old_state",
-                g_variant_new_string(self->last_pool_state));
+                pod_variant_new_string_lossy(self->last_pool_state));
             g_variant_builder_add(&builder, "{sv}", "new_state",
-                g_variant_new_string(health));
+                pod_variant_new_string_lossy(health));
 
             emit_event(self, "on_pool_state_change",
                        g_variant_builder_end(&builder));
@@ -388,7 +388,7 @@ check_pool_state(PodFsZfsModule *self)
         {
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&builder, "{sv}", "pool",
-                g_variant_new_string(fields[0]));
+                pod_variant_new_string_lossy(fields[0]));
             g_variant_builder_add(&builder, "{sv}", "capacity_percent",
                 g_variant_new_uint32(capacity));
             g_variant_builder_add(&builder, "{sv}", "threshold",
@@ -489,13 +489,13 @@ check_snapshots(PodFsZfsModule *self)
 
                 g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&builder, "{sv}", "pool",
-                    g_variant_new_string(pool));
+                    pod_variant_new_string_lossy(pool));
                 g_variant_builder_add(&builder, "{sv}", "dataset",
-                    g_variant_new_string(dataset));
+                    pod_variant_new_string_lossy(dataset));
                 g_variant_builder_add(&builder, "{sv}", "snapshot_name",
-                    g_variant_new_string(snap_name));
+                    pod_variant_new_string_lossy(snap_name));
                 g_variant_builder_add(&builder, "{sv}", "creation_time",
-                    g_variant_new_string(creation));
+                    pod_variant_new_string_lossy(creation));
 
                 emit_event(self, "on_snapshot",
                            g_variant_builder_end(&builder));

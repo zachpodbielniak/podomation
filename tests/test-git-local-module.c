@@ -706,11 +706,105 @@ test_git_debounce_honours_its_context(void)
 	g_free(repo);
 }
 
+/* ------------------------------------------------------------------ */
+/* Test: diff output that is not UTF-8 (VENTURE #144)                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Run git with @argv in @repo, from a fixed environment: no global or
+ * system config, so neither a signing setting nor a hook of the
+ * person running the tests can reach in.
+ */
+static void
+run_git_in(const gchar  *repo,
+           const gchar **argv)
+{
+	g_auto(GStrv)  envp = NULL;
+	gint           status = 0;
+	GError        *error = NULL;
+
+	envp = g_get_environ();
+	envp = g_environ_setenv(envp, "GIT_CONFIG_NOSYSTEM", "1", TRUE);
+	envp = g_environ_setenv(envp, "GIT_CONFIG_GLOBAL", "/dev/null", TRUE);
+	envp = g_environ_setenv(envp, "GIT_TERMINAL_PROMPT", "0", TRUE);
+
+	g_assert_true(g_spawn_sync(repo, (gchar **)argv, envp,
+	                           G_SPAWN_SEARCH_PATH
+	                           | G_SPAWN_STDOUT_TO_DEV_NULL
+	                           | G_SPAWN_STDERR_TO_DEV_NULL,
+	                           NULL, NULL, NULL, NULL, &status, &error));
+	g_assert_no_error(error);
+	g_assert_true(g_spawn_check_wait_status(status, NULL));
+}
+
+/*
+ * git diff prints a file's bytes as they are (git log does not: it
+ * re-encodes a non-UTF-8 commit message as Latin-1). The output used
+ * to reach g_variant_new_string() unvalidated: a fatal critical here,
+ * an "output"-less result in a daemon. Each bad byte now reads as
+ * U+FFFD.
+ */
+static void
+test_git_diff_invalid_utf8(void)
+{
+	PodGitModule         *m;
+	g_autofree gchar     *repo = NULL;
+	g_autofree gchar     *rm_cmd = NULL;
+	g_autofree gchar     *file = NULL;
+	g_autoptr(GVariant)   params = NULL;
+	g_autoptr(GVariant)   result = NULL;
+	const gchar          *out = NULL;
+	GError               *error = NULL;
+	const gchar          *init_argv[] = { "git", "init", "-q", ".", NULL };
+	const gchar          *add_argv[] = { "git", "add", "f", NULL };
+	const gchar          *commit_argv[] = {
+		"git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+		"-c", "commit.gpgsign=false", "commit", "-q", "--no-verify",
+		"-m", "init", NULL
+	};
+
+	if (g_find_program_in_path("git") == NULL)
+	{
+		g_test_skip("git is not installed");
+		return;
+	}
+
+	repo = g_dir_make_tmp("pod-git-utf8-XXXXXX", &error);
+	g_assert_no_error(error);
+	file = g_build_filename(repo, "f", NULL);
+	run_git_in(repo, init_argv);
+	g_assert_true(g_file_set_contents(file, "good\n", -1, NULL));
+	run_git_in(repo, add_argv);
+	run_git_in(repo, commit_argv);
+	g_assert_true(g_file_set_contents(file, "bad \xff\xfe\n", -1, NULL));
+
+	m = pod_git_module_new(repo);
+	params = g_variant_ref_sink(g_variant_new("(bs)", FALSE, ""));
+
+	g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+	                                             "diff", NULL, params,
+	                                             &result));
+	g_assert_nonnull(result);
+	g_variant_ref_sink(result);
+
+	g_assert_true(g_variant_lookup(result, "output", "&s", &out));
+	g_assert_nonnull(strstr(out, "+bad \xef\xbf\xbd\xef\xbf\xbd"));
+
+	g_object_unref(m);
+
+	/* the repository is ours alone, made above under the temp dir */
+	rm_cmd = g_strdup_printf("rm -rf -- '%s'", repo);
+	g_assert_true(g_spawn_command_line_sync(rm_cmd, NULL, NULL, NULL, NULL));
+}
+
 int
 main(int   argc,
      char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
+
+	g_test_add_func("/git-local-module/diff-invalid-utf8",
+	                test_git_diff_invalid_utf8);
 
 	g_test_add_func("/git-local-module/type-registration",
 	                test_git_local_module_type_registration);

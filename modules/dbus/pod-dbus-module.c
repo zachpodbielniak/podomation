@@ -77,15 +77,15 @@ pod_dbus_module_on_signal(GDBusConnection *connection,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "sender",
-        g_variant_new_string(sender_name != NULL ? sender_name : ""));
+        pod_variant_new_string_lossy(sender_name != NULL ? sender_name : ""));
     g_variant_builder_add(&builder, "{sv}", "signal_name",
-        g_variant_new_string(signal_name != NULL ? signal_name : ""));
+        pod_variant_new_string_lossy(signal_name != NULL ? signal_name : ""));
     g_variant_builder_add(&builder, "{sv}", "interface",
-        g_variant_new_string(interface_name != NULL ? interface_name : ""));
+        pod_variant_new_string_lossy(interface_name != NULL ? interface_name : ""));
     g_variant_builder_add(&builder, "{sv}", "object_path",
-        g_variant_new_string(object_path != NULL ? object_path : ""));
+        pod_variant_new_string_lossy(object_path != NULL ? object_path : ""));
     g_variant_builder_add(&builder, "{sv}", "parameters",
-        g_variant_new_string(params_str != NULL ? params_str : ""));
+        pod_variant_new_string_lossy(params_str != NULL ? params_str : ""));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 

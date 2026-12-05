@@ -22,10 +22,10 @@ pod_registry_tag_list(PodRegistryModule *self)
 	}
 	g_list_free(keys);
 	g_variant_builder_init(&builder, G_VARIANT_TYPE_VARDICT);
-	g_variant_builder_add(&builder, "{sv}", "repo", g_variant_new_string(self->repo != NULL ? self->repo : ""));
+	g_variant_builder_add(&builder, "{sv}", "repo", pod_variant_new_string_lossy(self->repo != NULL ? self->repo : ""));
 	g_variant_builder_add(&builder, "{sv}", "count", g_variant_new_int32((gint)g_hash_table_size(self->tags)));
-	g_variant_builder_add(&builder, "{sv}", "tags", g_variant_new_string(list->str));
-	g_variant_builder_add(&builder, "{sv}", "initialized", g_variant_new_string(self->have_state ? "true" : "false"));
+	g_variant_builder_add(&builder, "{sv}", "tags", pod_variant_new_string_lossy(list->str));
+	g_variant_builder_add(&builder, "{sv}", "initialized", pod_variant_new_string_lossy(self->have_state ? "true" : "false"));
 	return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
 
@@ -36,11 +36,11 @@ pod_registry_digest_data(PodRegistryModule *self, const gchar *tag)
 	GVariantBuilder builder;
 	const gchar *digest = g_hash_table_lookup(self->tags, tag);
 	g_variant_builder_init(&builder, G_VARIANT_TYPE_VARDICT);
-	g_variant_builder_add(&builder, "{sv}", "repo", g_variant_new_string(self->repo != NULL ? self->repo : ""));
-	g_variant_builder_add(&builder, "{sv}", "tag", g_variant_new_string(tag));
-	g_variant_builder_add(&builder, "{sv}", "digest", g_variant_new_string(digest != NULL ? digest : ""));
-	g_variant_builder_add(&builder, "{sv}", "found", g_variant_new_string(digest != NULL ? "true" : "false"));
-	g_variant_builder_add(&builder, "{sv}", "initialized", g_variant_new_string(self->have_state ? "true" : "false"));
+	g_variant_builder_add(&builder, "{sv}", "repo", pod_variant_new_string_lossy(self->repo != NULL ? self->repo : ""));
+	g_variant_builder_add(&builder, "{sv}", "tag", pod_variant_new_string_lossy(tag));
+	g_variant_builder_add(&builder, "{sv}", "digest", pod_variant_new_string_lossy(digest != NULL ? digest : ""));
+	g_variant_builder_add(&builder, "{sv}", "found", pod_variant_new_string_lossy(digest != NULL ? "true" : "false"));
+	g_variant_builder_add(&builder, "{sv}", "initialized", pod_variant_new_string_lossy(self->have_state ? "true" : "false"));
 	return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
 

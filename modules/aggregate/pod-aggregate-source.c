@@ -43,7 +43,7 @@ pod_aggregate_flush_buffer(PodAggregateModule *self,
 
         g_variant_builder_init(&data_builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&data_builder, "{sv}", "key",
-                              g_variant_new_string(key));
+                              pod_variant_new_string_lossy(key));
         g_variant_builder_add(&data_builder, "{sv}", "count",
                               g_variant_new_uint32(buf->events->len));
         g_variant_builder_add(&data_builder, "{sv}", "events",

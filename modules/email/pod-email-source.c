@@ -111,7 +111,7 @@ emit_error(PodEmailModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "error",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", "on_error", event_data);
@@ -384,19 +384,19 @@ email_imap_poll(PodEmailModule *self)
 
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&builder, "{sv}", "from",
-                                  g_variant_new_string(from       ? from       : ""));
+                                  pod_variant_new_string_lossy(from       ? from       : ""));
             g_variant_builder_add(&builder, "{sv}", "to",
-                                  g_variant_new_string(to         ? to         : ""));
+                                  pod_variant_new_string_lossy(to         ? to         : ""));
             g_variant_builder_add(&builder, "{sv}", "subject",
-                                  g_variant_new_string(subject    ? subject    : ""));
+                                  pod_variant_new_string_lossy(subject    ? subject    : ""));
             g_variant_builder_add(&builder, "{sv}", "body",
-                                  g_variant_new_string(body));
+                                  pod_variant_new_string_lossy(body));
             g_variant_builder_add(&builder, "{sv}", "uid",
                                   g_variant_new_uint32(uid));
             g_variant_builder_add(&builder, "{sv}", "date",
-                                  g_variant_new_string(date       ? date       : ""));
+                                  pod_variant_new_string_lossy(date       ? date       : ""));
             g_variant_builder_add(&builder, "{sv}", "message_id",
-                                  g_variant_new_string(message_id ? message_id : ""));
+                                  pod_variant_new_string_lossy(message_id ? message_id : ""));
 
             event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
             g_signal_emit_by_name(self, "event-fired", "on_new_message", event_data);

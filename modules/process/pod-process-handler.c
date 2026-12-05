@@ -147,7 +147,7 @@ pod_process_module_handle_event(PodEventHandler  *handler,
                 g_variant_builder_add(&rb, "{sv}", "spawned",
                                       g_variant_new_boolean(FALSE));
                 g_variant_builder_add(&rb, "{sv}", "error",
-                                      g_variant_new_string(err->message));
+                                      pod_variant_new_string_lossy(err->message));
                 *result = g_variant_builder_end(&rb);
             }
             g_error_free(err);

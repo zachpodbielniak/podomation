@@ -263,13 +263,13 @@ handle_create_event(PodCaldavModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "uid",
-                              g_variant_new_string(uid));
+                              pod_variant_new_string_lossy(uid));
         g_variant_builder_add(&rb, "{sv}", "summary",
-                              g_variant_new_string(summary));
+                              pod_variant_new_string_lossy(summary));
         g_variant_builder_add(&rb, "{sv}", "dtstart",
-                              g_variant_new_string(dtstart));
+                              pod_variant_new_string_lossy(dtstart));
         g_variant_builder_add(&rb, "{sv}", "dtend",
-                              g_variant_new_string(dtend));
+                              pod_variant_new_string_lossy(dtend));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -333,7 +333,7 @@ handle_delete_event(PodCaldavModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "uid",
-                              g_variant_new_string(uid));
+                              pod_variant_new_string_lossy(uid));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -479,7 +479,7 @@ handle_update_event(PodCaldavModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "uid",
-                              g_variant_new_string(uid));
+                              pod_variant_new_string_lossy(uid));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -809,7 +809,7 @@ handle_list_events(PodCaldavModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "response",
-                              g_variant_new_string(json_str));
+                              pod_variant_new_string_lossy(json_str));
         g_variant_builder_add(&rb, "{sv}", "days_ahead",
                               g_variant_new_int64(days_ahead));
         *result = g_variant_builder_end(&rb);

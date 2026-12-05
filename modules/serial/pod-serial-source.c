@@ -218,9 +218,9 @@ serial_read_thread(gpointer user_data)
 
                     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&builder, "{sv}", "error",
-                                          g_variant_new_string(g_strerror(errno)));
+                                          pod_variant_new_string_lossy(g_strerror(errno)));
                     g_variant_builder_add(&builder, "{sv}", "device",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               self->device ? self->device : ""));
                     event_data = g_variant_builder_end(&builder);
 
@@ -244,7 +244,7 @@ serial_read_thread(gpointer user_data)
                 g_variant_builder_add(&builder, "{sv}", "error",
                                       g_variant_new_string("device error or hangup"));
                 g_variant_builder_add(&builder, "{sv}", "device",
-                                      g_variant_new_string(
+                                      pod_variant_new_string_lossy(
                                           self->device ? self->device : ""));
                 event_data = g_variant_builder_end(&builder);
 
@@ -269,9 +269,9 @@ serial_read_thread(gpointer user_data)
 
                         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                         g_variant_builder_add(&builder, "{sv}", "error",
-                                              g_variant_new_string(g_strerror(errno)));
+                                              pod_variant_new_string_lossy(g_strerror(errno)));
                         g_variant_builder_add(&builder, "{sv}", "device",
-                                              g_variant_new_string(
+                                              pod_variant_new_string_lossy(
                                                   self->device ? self->device : ""));
                         event_data = g_variant_builder_end(&builder);
 
@@ -290,7 +290,7 @@ serial_read_thread(gpointer user_data)
                     g_variant_builder_add(&builder, "{sv}", "error",
                                           g_variant_new_string("EOF: device disconnected"));
                     g_variant_builder_add(&builder, "{sv}", "device",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               self->device ? self->device : ""));
                     event_data = g_variant_builder_end(&builder);
 
@@ -329,7 +329,7 @@ serial_read_thread(gpointer user_data)
 
                             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                             g_variant_builder_add(&builder, "{sv}", "line",
-                                                  g_variant_new_string(line_str));
+                                                  pod_variant_new_string_lossy(line_str));
                             g_variant_builder_add(&builder, "{sv}", "bytes",
                                                   g_variant_new_int64(
                                                       (gint64)self->line_buffer->len));
@@ -357,7 +357,7 @@ serial_read_thread(gpointer user_data)
 
                     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&builder, "{sv}", "data",
-                                          g_variant_new_string(data_str));
+                                          pod_variant_new_string_lossy(data_str));
                     g_variant_builder_add(&builder, "{sv}", "bytes",
                                           g_variant_new_int64((gint64)n_read));
                     event_data = g_variant_builder_end(&builder);
@@ -385,7 +385,7 @@ serial_read_thread(gpointer user_data)
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "device",
-                              g_variant_new_string(device_copy));
+                              pod_variant_new_string_lossy(device_copy));
         event_data = g_variant_builder_end(&builder);
 
         serial_emit_event(self, "on_device_closed", event_data);
@@ -441,7 +441,7 @@ pod_serial_module_start(PodEventSource  *source,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "device",
-                              g_variant_new_string(self->device));
+                              pod_variant_new_string_lossy(self->device));
         g_variant_builder_add(&builder, "{sv}", "baud_rate",
                               g_variant_new_int64((gint64)self->baud_rate));
         event_data = g_variant_builder_end(&builder);

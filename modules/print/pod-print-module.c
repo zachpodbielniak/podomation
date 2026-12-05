@@ -88,7 +88,7 @@ pod_print_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "message",
-                                  g_variant_new_string(summary));
+                                  pod_variant_new_string_lossy(summary));
             *result = g_variant_builder_end(&rb);
         }
         g_free(summary);
@@ -125,7 +125,7 @@ pod_print_module_handle_event(PodEventHandler  *handler,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "message",
-                              g_variant_new_string(message));
+                              pod_variant_new_string_lossy(message));
         *result = g_variant_builder_end(&rb);
     }
 

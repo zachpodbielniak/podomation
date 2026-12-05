@@ -58,17 +58,17 @@ receipt_event_data(PodReceiptModule *self, gboolean initial)
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
     g_variant_builder_add(&builder, "{sv}", "host",
-        g_variant_new_string(self->host != NULL ? self->host : ""));
+        pod_variant_new_string_lossy(self->host != NULL ? self->host : ""));
     g_variant_builder_add(&builder, "{sv}", "port",
         g_variant_new_int32((gint32)self->port));
     g_variant_builder_add(&builder, "{sv}", "reachable",
-        g_variant_new_string(self->reachable ? "true" : "false"));
+        pod_variant_new_string_lossy(self->reachable ? "true" : "false"));
     g_variant_builder_add(&builder, "{sv}", "online",
-        g_variant_new_string(self->online ? "true" : "false"));
+        pod_variant_new_string_lossy(self->online ? "true" : "false"));
     g_variant_builder_add(&builder, "{sv}", "paper",
-        g_variant_new_string(pod_receipt_paper_string(self->paper)));
+        pod_variant_new_string_lossy(pod_receipt_paper_string(self->paper)));
     g_variant_builder_add(&builder, "{sv}", "initial",
-        g_variant_new_string(initial ? "true" : "false"));
+        pod_variant_new_string_lossy(initial ? "true" : "false"));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }

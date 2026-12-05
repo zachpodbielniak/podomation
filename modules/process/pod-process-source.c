@@ -47,9 +47,9 @@ build_completion_data(gint         exit_code,
     g_variant_builder_add(&builder, "{sv}", "exit_code",
         g_variant_new_int32(exit_code));
     g_variant_builder_add(&builder, "{sv}", "stdout",
-        g_variant_new_string(stdout_str != NULL ? stdout_str : ""));
+        pod_variant_new_string_lossy(stdout_str != NULL ? stdout_str : ""));
     g_variant_builder_add(&builder, "{sv}", "stderr",
-        g_variant_new_string(stderr_str != NULL ? stderr_str : ""));
+        pod_variant_new_string_lossy(stderr_str != NULL ? stderr_str : ""));
 
     return g_variant_builder_end(&builder);
 }

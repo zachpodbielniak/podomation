@@ -198,7 +198,7 @@ pod_aggregate_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "key",
-                                  g_variant_new_string(key));
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "buffered",
                                   g_variant_new_boolean(TRUE));
             g_variant_builder_add(&rb, "{sv}", "pending_count",
@@ -228,7 +228,7 @@ pod_aggregate_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "key",
-                                  g_variant_new_string(key));
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "flushed_count",
                                   g_variant_new_uint32(flushed_count));
             *result = g_variant_builder_end(&rb);
@@ -306,7 +306,7 @@ pod_aggregate_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "key",
-                                  g_variant_new_string(key));
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "debounced",
                                   g_variant_new_boolean(TRUE));
             *result = g_variant_builder_end(&rb);

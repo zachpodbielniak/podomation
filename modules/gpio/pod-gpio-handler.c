@@ -137,7 +137,7 @@ pod_gpio_module_handle_event(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "pin",
                                   g_variant_new_uint32(target_pin));
             g_variant_builder_add(&rb, "{sv}", "state",
-                                  g_variant_new_string(new_value ? "high" : "low"));
+                                  pod_variant_new_string_lossy(new_value ? "high" : "low"));
             g_variant_builder_add(&rb, "{sv}", "value",
                                   g_variant_new_uint32(new_value ? 1 : 0));
             *result = g_variant_builder_end(&rb);

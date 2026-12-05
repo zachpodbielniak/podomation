@@ -212,7 +212,7 @@ poll_scrub_status(PodFsBtrfsModule *self)
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "mountpoint",
-            g_variant_new_string(self->mountpoint));
+            pod_variant_new_string_lossy(self->mountpoint));
         g_variant_builder_add(&builder, "{sv}", "duration_seconds",
             g_variant_new_int64(duration));
         g_variant_builder_add(&builder, "{sv}", "data_bytes_scrubbed",
@@ -261,7 +261,7 @@ poll_balance_status(PodFsBtrfsModule *self)
             /* Balance just completed but we can't get details */
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&builder, "{sv}", "mountpoint",
-                g_variant_new_string(self->mountpoint));
+                pod_variant_new_string_lossy(self->mountpoint));
             g_variant_builder_add(&builder, "{sv}", "chunks_relocated",
                 g_variant_new_int64(0));
             g_variant_builder_add(&builder, "{sv}", "chunks_considered",
@@ -300,7 +300,7 @@ poll_balance_status(PodFsBtrfsModule *self)
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "mountpoint",
-            g_variant_new_string(self->mountpoint));
+            pod_variant_new_string_lossy(self->mountpoint));
         g_variant_builder_add(&builder, "{sv}", "chunks_relocated",
             g_variant_new_int64(chunks_relocated));
         g_variant_builder_add(&builder, "{sv}", "chunks_considered",
@@ -437,9 +437,9 @@ poll_device_stats(PodFsBtrfsModule *self)
 
                 g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&builder, "{sv}", "mountpoint",
-                    g_variant_new_string(self->mountpoint));
+                    pod_variant_new_string_lossy(self->mountpoint));
                 g_variant_builder_add(&builder, "{sv}", "device",
-                    g_variant_new_string(dev));
+                    pod_variant_new_string_lossy(dev));
                 g_variant_builder_add(&builder, "{sv}", "write_io_errs",
                     g_variant_new_int64(cur->write_io_errs));
                 g_variant_builder_add(&builder, "{sv}", "read_io_errs",
@@ -530,7 +530,7 @@ poll_capacity(PodFsBtrfsModule *self)
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "mountpoint",
-            g_variant_new_string(self->mountpoint));
+            pod_variant_new_string_lossy(self->mountpoint));
         g_variant_builder_add(&builder, "{sv}", "capacity_percent",
             g_variant_new_uint32(capacity_percent));
         g_variant_builder_add(&builder, "{sv}", "data_used_bytes",
@@ -669,9 +669,9 @@ poll_subvolumes(PodFsBtrfsModule *self)
 
                 g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&builder, "{sv}", "mountpoint",
-                    g_variant_new_string(self->mountpoint));
+                    pod_variant_new_string_lossy(self->mountpoint));
                 g_variant_builder_add(&builder, "{sv}", "subvolume_path",
-                    g_variant_new_string(path));
+                    pod_variant_new_string_lossy(path));
                 g_variant_builder_add(&builder, "{sv}", "subvolume_id",
                     g_variant_new_int64(subvol_id));
 
@@ -695,9 +695,9 @@ poll_subvolumes(PodFsBtrfsModule *self)
 
                 g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&builder, "{sv}", "mountpoint",
-                    g_variant_new_string(self->mountpoint));
+                    pod_variant_new_string_lossy(self->mountpoint));
                 g_variant_builder_add(&builder, "{sv}", "subvolume_path",
-                    g_variant_new_string(path));
+                    pod_variant_new_string_lossy(path));
                 g_variant_builder_add(&builder, "{sv}", "subvolume_id",
                     g_variant_new_int64(0));
 

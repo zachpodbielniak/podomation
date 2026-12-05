@@ -46,36 +46,36 @@ build_device_variant(GVariantBuilder     *builder,
                      const gchar         *action)
 {
     g_variant_builder_add(builder, "{sv}", "action",
-        g_variant_new_string(udev_safe_str(action)));
+        pod_variant_new_string_lossy(udev_safe_str(action)));
     g_variant_builder_add(builder, "{sv}", "subsystem",
-        g_variant_new_string(udev_safe_str(udev_device_get_subsystem(dev))));
+        pod_variant_new_string_lossy(udev_safe_str(udev_device_get_subsystem(dev))));
     g_variant_builder_add(builder, "{sv}", "devtype",
-        g_variant_new_string(udev_safe_str(udev_device_get_devtype(dev))));
+        pod_variant_new_string_lossy(udev_safe_str(udev_device_get_devtype(dev))));
     g_variant_builder_add(builder, "{sv}", "devnode",
-        g_variant_new_string(udev_safe_str(udev_device_get_devnode(dev))));
+        pod_variant_new_string_lossy(udev_safe_str(udev_device_get_devnode(dev))));
     g_variant_builder_add(builder, "{sv}", "devpath",
-        g_variant_new_string(udev_safe_str(udev_device_get_devpath(dev))));
+        pod_variant_new_string_lossy(udev_safe_str(udev_device_get_devpath(dev))));
     g_variant_builder_add(builder, "{sv}", "syspath",
-        g_variant_new_string(udev_safe_str(udev_device_get_syspath(dev))));
+        pod_variant_new_string_lossy(udev_safe_str(udev_device_get_syspath(dev))));
     g_variant_builder_add(builder, "{sv}", "driver",
-        g_variant_new_string(udev_safe_str(udev_device_get_driver(dev))));
+        pod_variant_new_string_lossy(udev_safe_str(udev_device_get_driver(dev))));
     g_variant_builder_add(builder, "{sv}", "id_fs_type",
-        g_variant_new_string(udev_safe_str(
+        pod_variant_new_string_lossy(udev_safe_str(
             udev_device_get_property_value(dev, "ID_FS_TYPE"))));
     g_variant_builder_add(builder, "{sv}", "id_fs_uuid",
-        g_variant_new_string(udev_safe_str(
+        pod_variant_new_string_lossy(udev_safe_str(
             udev_device_get_property_value(dev, "ID_FS_UUID"))));
     g_variant_builder_add(builder, "{sv}", "id_fs_label",
-        g_variant_new_string(udev_safe_str(
+        pod_variant_new_string_lossy(udev_safe_str(
             udev_device_get_property_value(dev, "ID_FS_LABEL"))));
     g_variant_builder_add(builder, "{sv}", "id_serial",
-        g_variant_new_string(udev_safe_str(
+        pod_variant_new_string_lossy(udev_safe_str(
             udev_device_get_property_value(dev, "ID_SERIAL"))));
     g_variant_builder_add(builder, "{sv}", "id_model",
-        g_variant_new_string(udev_safe_str(
+        pod_variant_new_string_lossy(udev_safe_str(
             udev_device_get_property_value(dev, "ID_MODEL"))));
     g_variant_builder_add(builder, "{sv}", "id_vendor",
-        g_variant_new_string(udev_safe_str(
+        pod_variant_new_string_lossy(udev_safe_str(
             udev_device_get_property_value(dev, "ID_VENDOR"))));
 }
 

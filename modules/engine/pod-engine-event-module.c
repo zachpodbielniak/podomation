@@ -387,9 +387,9 @@ engine_event_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "level",
-                                  g_variant_new_string(level_str));
+                                  pod_variant_new_string_lossy(level_str));
             g_variant_builder_add(&rb, "{sv}", "previous_level",
-                                  g_variant_new_string(previous));
+                                  pod_variant_new_string_lossy(previous));
             *result = g_variant_builder_end(&rb);
         }
 
@@ -412,7 +412,7 @@ engine_event_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "level",
-                                  g_variant_new_string(current_level));
+                                  pod_variant_new_string_lossy(current_level));
             *result = g_variant_builder_end(&rb);
         }
 
@@ -465,9 +465,9 @@ engine_event_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "path",
-                                  g_variant_new_string(path));
+                                  pod_variant_new_string_lossy(path));
             g_variant_builder_add(&rb, "{sv}", "previous_path",
-                                  g_variant_new_string(previous_path));
+                                  pod_variant_new_string_lossy(previous_path));
             *result = g_variant_builder_end(&rb);
         }
 

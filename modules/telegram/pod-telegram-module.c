@@ -28,13 +28,13 @@ pod_telegram_message_data(const gchar *chat_id, const gchar *text,
     GVariantBuilder b;
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "chat_id",
-                          g_variant_new_string(chat_id != NULL ? chat_id : ""));
+                          pod_variant_new_string_lossy(chat_id != NULL ? chat_id : ""));
     g_variant_builder_add(&b, "{sv}", "text",
-                          g_variant_new_string(text != NULL ? text : ""));
+                          pod_variant_new_string_lossy(text != NULL ? text : ""));
     g_variant_builder_add(&b, "{sv}", "from",
-                          g_variant_new_string(from != NULL ? from : ""));
+                          pod_variant_new_string_lossy(from != NULL ? from : ""));
     g_variant_builder_add(&b, "{sv}", "command",
-                          g_variant_new_string(command != NULL ? command : ""));
+                          pod_variant_new_string_lossy(command != NULL ? command : ""));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }
 

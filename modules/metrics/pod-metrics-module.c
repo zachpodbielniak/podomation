@@ -424,7 +424,7 @@ pod_metrics_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "metric",
-                                  g_variant_new_string(metric_name));
+                                  pod_variant_new_string_lossy(metric_name));
             g_variant_builder_add(&rb, "{sv}", "type",
                                   g_variant_new_string("counter"));
             g_variant_builder_add(&rb, "{sv}", "value",
@@ -474,7 +474,7 @@ pod_metrics_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "metric",
-                                  g_variant_new_string(metric_name));
+                                  pod_variant_new_string_lossy(metric_name));
             g_variant_builder_add(&rb, "{sv}", "type",
                                   g_variant_new_string("gauge"));
             g_variant_builder_add(&rb, "{sv}", "value",
@@ -524,7 +524,7 @@ pod_metrics_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "metric",
-                                  g_variant_new_string(metric_name));
+                                  pod_variant_new_string_lossy(metric_name));
             g_variant_builder_add(&rb, "{sv}", "type",
                                   g_variant_new_string("histogram"));
             g_variant_builder_add(&rb, "{sv}", "value",

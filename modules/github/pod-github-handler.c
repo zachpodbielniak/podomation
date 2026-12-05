@@ -217,8 +217,8 @@ parse_response_fields(const gchar     *response_text,
 
                 val = json_object_get_string_member_with_default(
                     ro, str_field1, "");
-                g_variant_builder_add(rb, "{sv}", str_field1,
-                                      g_variant_new_string(val));
+                g_variant_builder_add(rb, "{@sv}", pod_variant_new_string_lossy(str_field1),
+                                      pod_variant_new_string_lossy(val));
             }
 
             if (str_field2 != NULL &&
@@ -228,8 +228,8 @@ parse_response_fields(const gchar     *response_text,
 
                 val = json_object_get_string_member_with_default(
                     ro, str_field2, "");
-                g_variant_builder_add(rb, "{sv}", str_field2,
-                                      g_variant_new_string(val));
+                g_variant_builder_add(rb, "{@sv}", pod_variant_new_string_lossy(str_field2),
+                                      pod_variant_new_string_lossy(val));
             }
 
             if (int_field != NULL &&
@@ -239,7 +239,7 @@ parse_response_fields(const gchar     *response_text,
 
                 val = json_object_get_int_member_with_default(
                     ro, int_field, 0);
-                g_variant_builder_add(rb, "{sv}", int_field,
+                g_variant_builder_add(rb, "{@sv}", pod_variant_new_string_lossy(int_field),
                                       g_variant_new_int64(val));
             }
         }
@@ -794,10 +794,10 @@ handle_update_status(PodGithubModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "state",
-                              g_variant_new_string(state));
+                              pod_variant_new_string_lossy(state));
         if (target_url != NULL)
             g_variant_builder_add(&rb, "{sv}", "target_url",
-                                  g_variant_new_string(target_url));
+                                  pod_variant_new_string_lossy(target_url));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1160,7 +1160,7 @@ handle_api_call(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1459,7 +1459,7 @@ handle_list_repos(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1521,7 +1521,7 @@ handle_get_repo(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1612,7 +1612,7 @@ handle_list_issues(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1680,7 +1680,7 @@ handle_get_issue(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1821,7 +1821,7 @@ handle_list_issue_comments(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1966,7 +1966,7 @@ handle_list_prs(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2033,7 +2033,7 @@ handle_get_pr(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2169,7 +2169,7 @@ handle_list_releases(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2244,7 +2244,7 @@ handle_get_release(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2323,7 +2323,7 @@ handle_list_branches(PodGithubModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 

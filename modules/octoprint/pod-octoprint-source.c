@@ -53,10 +53,10 @@ octoprint_emit(PodOctoprintModule *self, const gchar *name,
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "state",
-                          g_variant_new_string(s->state != NULL
+                          pod_variant_new_string_lossy(s->state != NULL
                                                ? s->state : ""));
     g_variant_builder_add(&b, "{sv}", "job",
-                          g_variant_new_string(s->job_name != NULL
+                          pod_variant_new_string_lossy(s->job_name != NULL
                                                ? s->job_name : ""));
     g_variant_builder_add(&b, "{sv}", "completion",
                           g_variant_new_double(s->completion));

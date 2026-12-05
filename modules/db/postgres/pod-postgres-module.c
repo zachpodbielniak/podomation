@@ -118,9 +118,9 @@ pg_notify_source_dispatch(GSource     *source,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "channel",
-                              g_variant_new_string(notify->relname));
+                              pod_variant_new_string_lossy(notify->relname));
         g_variant_builder_add(&builder, "{sv}", "payload",
-                              g_variant_new_string(notify->extra != NULL ? notify->extra : ""));
+                              pod_variant_new_string_lossy(notify->extra != NULL ? notify->extra : ""));
         g_variant_builder_add(&builder, "{sv}", "pid",
                               g_variant_new_int32(notify->be_pid));
 
@@ -349,15 +349,15 @@ pod_postgres_module_db_query(PodDbModule  *module,
 
             if (PQgetisnull(res, r, c))
             {
-                g_variant_builder_add(&row_builder, "{sv}", col_name,
+                g_variant_builder_add(&row_builder, "{@sv}", pod_variant_new_string_lossy(col_name),
                                       g_variant_new_maybe(G_VARIANT_TYPE_STRING, NULL));
             }
             else
             {
                 const char *val = PQgetvalue(res, r, c);
 
-                g_variant_builder_add(&row_builder, "{sv}", col_name,
-                                      g_variant_new_string(val));
+                g_variant_builder_add(&row_builder, "{@sv}", pod_variant_new_string_lossy(col_name),
+                                      pod_variant_new_string_lossy(val));
             }
         }
 
@@ -817,7 +817,7 @@ handle_copy_to(PodPostgresModule  *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "data",
-                              g_variant_new_string(output->str));
+                              pod_variant_new_string_lossy(output->str));
         *result = g_variant_builder_end(&rb);
     }
 

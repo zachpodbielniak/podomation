@@ -143,7 +143,7 @@ json_object_to_gvariant(JsonObject *obj)
         GVariant    *val_variant;
 
         val_variant = json_node_to_gvariant(val_node);
-        g_variant_builder_add(&builder, "{sv}", key, val_variant);
+        g_variant_builder_add(&builder, "{@sv}", pod_variant_new_string_lossy(key), val_variant);
     }
     g_list_free(members);
 
@@ -210,7 +210,7 @@ json_node_to_gvariant(JsonNode *node)
 
             if (vtype == G_TYPE_STRING)
             {
-                return g_variant_new_string(
+                return pod_variant_new_string_lossy(
                     json_node_get_string(node));
             }
             else if (vtype == G_TYPE_INT64)
@@ -218,18 +218,18 @@ json_node_to_gvariant(JsonNode *node)
                 gchar buf[32];
                 g_snprintf(buf, sizeof(buf), "%" G_GINT64_FORMAT,
                            json_node_get_int(node));
-                return g_variant_new_string(buf);
+                return pod_variant_new_string_lossy(buf);
             }
             else if (vtype == G_TYPE_DOUBLE)
             {
                 gchar buf[64];
                 g_snprintf(buf, sizeof(buf), "%g",
                            json_node_get_double(node));
-                return g_variant_new_string(buf);
+                return pod_variant_new_string_lossy(buf);
             }
             else if (vtype == G_TYPE_BOOLEAN)
             {
-                return g_variant_new_string(
+                return pod_variant_new_string_lossy(
                     json_node_get_boolean(node) ? "true" : "false");
             }
             else
@@ -316,7 +316,7 @@ handle_parse(GVariant  *params,
 
                 g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&rb, "{sv}", "count",
-                                      g_variant_new_string(count_str));
+                                      pod_variant_new_string_lossy(count_str));
                 g_variant_builder_add(&rb, "{sv}", "items",
                                       json_array_to_gvariant(arr));
                 *result = g_variant_builder_end(&rb);
@@ -486,7 +486,7 @@ handle_stringify(GVariant  *params,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(json_str));
+                              pod_variant_new_string_lossy(json_str));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -562,7 +562,7 @@ handle_keys(GVariant  *params,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(keys_str->str));
+                              pod_variant_new_string_lossy(keys_str->str));
         *result = g_variant_builder_end(&rb);
         g_string_free(keys_str, TRUE);
     }
@@ -624,7 +624,7 @@ handle_length(GVariant  *params,
         g_snprintf(buf, sizeof(buf), "%u", len);
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(buf));
+                              pod_variant_new_string_lossy(buf));
         *result = g_variant_builder_end(&rb);
     }
 

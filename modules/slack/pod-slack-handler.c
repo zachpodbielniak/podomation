@@ -289,10 +289,10 @@ handle_post_message(PodSlackModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "channel",
-                              g_variant_new_string(channel));
+                              pod_variant_new_string_lossy(channel));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -496,7 +496,7 @@ handle_get_user_info(PodSlackModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -542,7 +542,7 @@ handle_list_channels(PodSlackModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -624,7 +624,7 @@ handle_upload_file(PodSlackModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 

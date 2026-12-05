@@ -413,13 +413,13 @@ pod_wifi_build_status(PodWifiModule *self,
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "interface",
-                          g_variant_new_string(ifname));
+                          pod_variant_new_string_lossy(ifname));
     g_variant_builder_add(&b, "{sv}", "connected",
-                          g_variant_new_string(connected ? "true" : "false"));
+                          pod_variant_new_string_lossy(connected ? "true" : "false"));
     g_variant_builder_add(&b, "{sv}", "ssid",
-                          g_variant_new_string(ssid != NULL ? ssid : ""));
+                          pod_variant_new_string_lossy(ssid != NULL ? ssid : ""));
     g_variant_builder_add(&b, "{sv}", "bssid",
-                          g_variant_new_string(bssid != NULL ? bssid : ""));
+                          pod_variant_new_string_lossy(bssid != NULL ? bssid : ""));
     if (signal >= 0)
         g_variant_builder_add(&b, "{sv}", "signal",
                               g_variant_new_int32(signal));
@@ -427,13 +427,13 @@ pod_wifi_build_status(PodWifiModule *self,
         g_variant_builder_add(&b, "{sv}", "frequency",
                               g_variant_new_int32(freq));
     g_variant_builder_add(&b, "{sv}", "security",
-                          g_variant_new_string(security != NULL
+                          pod_variant_new_string_lossy(security != NULL
                                                    ? security : ""));
     g_variant_builder_add(&b, "{sv}", "connectivity",
-                          g_variant_new_string(
+                          pod_variant_new_string_lossy(
                               pod_wifi_connectivity_string(conn)));
     g_variant_builder_add(&b, "{sv}", "radio_enabled",
-                          g_variant_new_string(radio ? "true" : "false"));
+                          pod_variant_new_string_lossy(radio ? "true" : "false"));
 
     g_free(ssid);
     g_free(bssid);

@@ -136,9 +136,9 @@ handle_post_status(PodMastodonModule *self,
                     new_url = json_object_get_string_member_with_default(ro, "url", "");
 
                     g_variant_builder_add(&rb, "{sv}", "status_id",
-                                          g_variant_new_string(new_id));
+                                          pod_variant_new_string_lossy(new_id));
                     g_variant_builder_add(&rb, "{sv}", "url",
-                                          g_variant_new_string(new_url));
+                                          pod_variant_new_string_lossy(new_url));
                 }
             }
             g_object_unref(p);
@@ -475,7 +475,7 @@ handle_get_timeline(PodMastodonModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -565,7 +565,7 @@ handle_get_notifications(PodMastodonModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 

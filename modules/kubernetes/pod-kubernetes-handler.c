@@ -190,10 +190,10 @@ build_list_result(GVariantBuilder *rb,
     g_variant_builder_add(rb, "{sv}", "count",
                           g_variant_new_int64(count));
     g_variant_builder_add(rb, "{sv}", "names",
-                          g_variant_new_string(names != NULL ? names : ""));
+                          pod_variant_new_string_lossy(names != NULL ? names : ""));
     if (response_text != NULL)
         g_variant_builder_add(rb, "{sv}", "response",
-                              g_variant_new_string(response_text));
+                              pod_variant_new_string_lossy(response_text));
 
     g_free(names);
 }
@@ -270,9 +270,9 @@ handle_scale_deployment(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "deployment",
-                              g_variant_new_string(deployment));
+                              pod_variant_new_string_lossy(deployment));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns));
+                              pod_variant_new_string_lossy(ns));
         g_variant_builder_add(&rb, "{sv}", "replicas",
                               g_variant_new_int64(replicas));
         *result = g_variant_builder_end(&rb);
@@ -362,9 +362,9 @@ handle_restart_deployment(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "deployment",
-                              g_variant_new_string(deployment));
+                              pod_variant_new_string_lossy(deployment));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns));
+                              pod_variant_new_string_lossy(ns));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -454,7 +454,7 @@ handle_get_pod_logs(PodKubernetesModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "logs",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -595,15 +595,15 @@ handle_get_pod(PodKubernetesModule *self,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "success",   g_variant_new_boolean(TRUE));
-            g_variant_builder_add(&rb, "{sv}", "pod",       g_variant_new_string(pod));
-            g_variant_builder_add(&rb, "{sv}", "namespace", g_variant_new_string(ns));
-            g_variant_builder_add(&rb, "{sv}", "phase",     g_variant_new_string(phase));
-            g_variant_builder_add(&rb, "{sv}", "node",      g_variant_new_string(node));
-            g_variant_builder_add(&rb, "{sv}", "ip",        g_variant_new_string(ip));
+            g_variant_builder_add(&rb, "{sv}", "pod",       pod_variant_new_string_lossy(pod));
+            g_variant_builder_add(&rb, "{sv}", "namespace", pod_variant_new_string_lossy(ns));
+            g_variant_builder_add(&rb, "{sv}", "phase",     pod_variant_new_string_lossy(phase));
+            g_variant_builder_add(&rb, "{sv}", "node",      pod_variant_new_string_lossy(node));
+            g_variant_builder_add(&rb, "{sv}", "ip",        pod_variant_new_string_lossy(ip));
             g_variant_builder_add(&rb, "{sv}", "ready",     g_variant_new_boolean(ready));
-            g_variant_builder_add(&rb, "{sv}", "reason",    g_variant_new_string(reason));
-            g_variant_builder_add(&rb, "{sv}", "message",   g_variant_new_string(message));
-            g_variant_builder_add(&rb, "{sv}", "response",  g_variant_new_string(response_text));
+            g_variant_builder_add(&rb, "{sv}", "reason",    pod_variant_new_string_lossy(reason));
+            g_variant_builder_add(&rb, "{sv}", "message",   pod_variant_new_string_lossy(message));
+            g_variant_builder_add(&rb, "{sv}", "response",  pod_variant_new_string_lossy(response_text));
             *result = g_variant_builder_end(&rb);
 
             g_object_unref(parser);
@@ -728,9 +728,9 @@ handle_get_deployment(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "deployment",
-                              g_variant_new_string(deployment));
+                              pod_variant_new_string_lossy(deployment));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns));
+                              pod_variant_new_string_lossy(ns));
         g_variant_builder_add(&rb, "{sv}", "ready_replicas",
                               g_variant_new_int64(ready_replicas));
         g_variant_builder_add(&rb, "{sv}", "replicas",
@@ -739,7 +739,7 @@ handle_get_deployment(PodKubernetesModule *self,
                               g_variant_new_int64(available_replicas));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -811,9 +811,9 @@ handle_delete_pod(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "pod",
-                              g_variant_new_string(pod));
+                              pod_variant_new_string_lossy(pod));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns));
+                              pod_variant_new_string_lossy(ns));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1159,17 +1159,17 @@ handle_get_node(PodKubernetesModule *self,
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(TRUE));
             g_variant_builder_add(&rb, "{sv}", "node",
-                                  g_variant_new_string(node_name));
+                                  pod_variant_new_string_lossy(node_name));
             g_variant_builder_add(&rb, "{sv}", "ready",
                                   g_variant_new_boolean(ready));
             g_variant_builder_add(&rb, "{sv}", "unschedulable",
                                   g_variant_new_boolean(unschedulable));
             g_variant_builder_add(&rb, "{sv}", "cpu_capacity",
-                                  g_variant_new_string(cpu_cap));
+                                  pod_variant_new_string_lossy(cpu_cap));
             g_variant_builder_add(&rb, "{sv}", "memory_capacity",
-                                  g_variant_new_string(mem_cap));
+                                  pod_variant_new_string_lossy(mem_cap));
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
             *result = g_variant_builder_end(&rb);
 
             g_object_unref(parser);
@@ -1341,9 +1341,9 @@ handle_restart_statefulset(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "statefulset",
-                              g_variant_new_string(statefulset));
+                              pod_variant_new_string_lossy(statefulset));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns));
+                              pod_variant_new_string_lossy(ns));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1446,9 +1446,9 @@ handle_create_job(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "job",
-                              g_variant_new_string(name));
+                              pod_variant_new_string_lossy(name));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns));
+                              pod_variant_new_string_lossy(ns));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1590,9 +1590,9 @@ handle_delete_job(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "job",
-                              g_variant_new_string(job));
+                              pod_variant_new_string_lossy(job));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns));
+                              pod_variant_new_string_lossy(ns));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1809,9 +1809,9 @@ handle_delete_configmap(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns));
+                              pod_variant_new_string_lossy(ns));
         g_variant_builder_add(&rb, "{sv}", "name",
-                              g_variant_new_string(name));
+                              pod_variant_new_string_lossy(name));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1923,12 +1923,12 @@ handle_apply_configmap(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "name",
-                              g_variant_new_string(name));
+                              pod_variant_new_string_lossy(name));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns));
+                              pod_variant_new_string_lossy(ns));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2039,9 +2039,9 @@ handle_apply_secret(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "name",
-                              g_variant_new_string(name));
+                              pod_variant_new_string_lossy(name));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns));
+                              pod_variant_new_string_lossy(ns));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2154,11 +2154,11 @@ handle_label_or_annotate(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "kind",
-                              g_variant_new_string(kind));
+                              pod_variant_new_string_lossy(kind));
         g_variant_builder_add(&rb, "{sv}", "name",
-                              g_variant_new_string(name));
+                              pod_variant_new_string_lossy(name));
         g_variant_builder_add(&rb, "{sv}", "namespace",
-                              g_variant_new_string(ns != NULL ? ns : ""));
+                              pod_variant_new_string_lossy(ns != NULL ? ns : ""));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2258,7 +2258,7 @@ handle_top_pods(PodKubernetesModule *self,
                               g_variant_new_boolean(ok));
         if (ok && response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2307,7 +2307,7 @@ handle_top_nodes(PodKubernetesModule *self,
                               g_variant_new_boolean(ok));
         if (ok && response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2376,7 +2376,7 @@ handle_cordon_node_impl(PodKubernetesModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "node",
-                              g_variant_new_string(node));
+                              pod_variant_new_string_lossy(node));
         g_variant_builder_add(&rb, "{sv}", "unschedulable",
                               g_variant_new_boolean(cordon));
         *result = g_variant_builder_end(&rb);
@@ -2466,7 +2466,7 @@ handle_describe_event(PodKubernetesModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 

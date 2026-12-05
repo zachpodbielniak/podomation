@@ -61,20 +61,20 @@ cmacs_build_firehose_data(GVariant *params)
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "category",
-                          g_variant_new_string(category != NULL ? category : ""));
+                          pod_variant_new_string_lossy(category != NULL ? category : ""));
     g_variant_builder_add(&b, "{sv}", "name",
-                          g_variant_new_string(name != NULL ? name : ""));
+                          pod_variant_new_string_lossy(name != NULL ? name : ""));
     g_variant_builder_add(&b, "{sv}", "detail",
-                          g_variant_new_string(detail != NULL ? detail : ""));
+                          pod_variant_new_string_lossy(detail != NULL ? detail : ""));
 
     etype = g_strdup_printf("%s/%s",
                             category != NULL ? category : "",
                             name != NULL ? name : "");
-    g_variant_builder_add(&b, "{sv}", "event_type", g_variant_new_string(etype));
+    g_variant_builder_add(&b, "{sv}", "event_type", pod_variant_new_string_lossy(etype));
     g_free(etype);
 
     tsstr = g_strdup_printf("%" G_GUINT64_FORMAT, ts);
-    g_variant_builder_add(&b, "{sv}", "timestamp_us", g_variant_new_string(tsstr));
+    g_variant_builder_add(&b, "{sv}", "timestamp_us", pod_variant_new_string_lossy(tsstr));
     g_free(tsstr);
 
     if (data != NULL)

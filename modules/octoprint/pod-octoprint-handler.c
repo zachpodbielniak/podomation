@@ -92,7 +92,7 @@ ok_variant(gboolean success)
     GVariantBuilder rb;
     g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&rb, "{sv}", "ok",
-                          g_variant_new_string(success ? "true" : "false"));
+                          pod_variant_new_string_lossy(success ? "true" : "false"));
     return g_variant_ref_sink(g_variant_builder_end(&rb));
 }
 

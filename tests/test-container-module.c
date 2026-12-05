@@ -1864,6 +1864,50 @@ test_container_logs_returns_the_text(void)
     g_byte_array_unref(frames);
 }
 
+/*
+ * A log line that is not UTF-8 (VENTURE #144).
+ *
+ * A container writes whatever bytes it likes. The demuxed text used to
+ * go to g_variant_new_string() unvalidated: a fatal critical here, and
+ * in a daemon a logs result with no "stdout" key. Each bad byte now
+ * reads as U+FFFD.
+ */
+static void
+test_container_logs_invalid_utf8(void)
+{
+    GByteArray         *frames = g_byte_array_new();
+    CannedServer       *cs;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GVariant           *params;
+    const gchar        *value = NULL;
+
+    frame(frames, 1, "bin \xff\xfe\n");
+    frame(frames, 2, "err \xff\n");
+
+    cs = canned_server_start(chunked_response(frames->data, frames->len));
+    m  = canned_module(cs);
+
+    params = g_variant_ref_sink(g_variant_new_parsed("(\"web\",)"));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                                 "logs", NULL, params,
+                                                 &result));
+    g_assert_nonnull(result);
+    g_variant_ref_sink(result);
+
+    g_assert_true(g_variant_lookup(result, "stdout", "&s", &value));
+    g_assert_cmpstr(value, ==, "bin \xef\xbf\xbd\xef\xbf\xbd\n");
+    g_assert_true(g_variant_lookup(result, "stderr", "&s", &value));
+    g_assert_cmpstr(value, ==, "err \xef\xbf\xbd\n");
+
+    canned_server_join(cs);
+    g_variant_unref(result);
+    g_variant_unref(params);
+    g_object_unref(m);
+    canned_server_free(cs);
+    g_byte_array_unref(frames);
+}
+
 /* A container with a TTY logs unframed; the text lands in stdout. */
 static void
 test_container_logs_tty_is_unframed(void)
@@ -3122,6 +3166,8 @@ main(int   argc,
                     test_container_list_counts_and_names);
     g_test_add_func("/container/logs-returns-the-text",
                     test_container_logs_returns_the_text);
+    g_test_add_func("/container/logs-invalid-utf8",
+                    test_container_logs_invalid_utf8);
     g_test_add_func("/container/logs-tty-is-unframed",
                     test_container_logs_tty_is_unframed);
     g_test_add_func("/container/logs-tail-and-since",

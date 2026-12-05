@@ -461,13 +461,13 @@ handle_replay(PodEventStoreModule *self,
 
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&builder, "{sv}", "original_event_name",
-                                  g_variant_new_string(ev_name));
+                                  pod_variant_new_string_lossy(ev_name));
             g_variant_builder_add(&builder, "{sv}", "original_source",
-                                  g_variant_new_string(src_name));
+                                  pod_variant_new_string_lossy(src_name));
             g_variant_builder_add(&builder, "{sv}", "timestamp",
-                                  g_variant_new_string(ts));
+                                  pod_variant_new_string_lossy(ts));
             g_variant_builder_add(&builder, "{sv}", "event_data",
-                                  g_variant_new_string(ev_data));
+                                  pod_variant_new_string_lossy(ev_data));
             event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
             g_signal_emit_by_name(self, "event-fired", "on_replay", event_data);

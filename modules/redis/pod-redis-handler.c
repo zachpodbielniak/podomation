@@ -396,7 +396,7 @@ handle_get(PodRedisModule *self,
         /* Empty string = nil reply; only add 'value' if non-empty */
         if (reply[0] != '\0')
             g_variant_builder_add(&rb, "{sv}", "value",
-                                  g_variant_new_string(reply));
+                                  pod_variant_new_string_lossy(reply));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -766,7 +766,7 @@ handle_lrange(PodRedisModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "response",
-                              g_variant_new_string(reply));
+                              pod_variant_new_string_lossy(reply));
         *result = g_variant_builder_end(&rb);
     }
     else if (!ok)
@@ -908,7 +908,7 @@ handle_hget(PodRedisModule *self,
                               g_variant_new_boolean(TRUE));
         if (reply[0] != '\0')
             g_variant_builder_add(&rb, "{sv}", "value",
-                                  g_variant_new_string(reply));
+                                  pod_variant_new_string_lossy(reply));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1103,7 +1103,7 @@ handle_keys(PodRedisModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "response",
-                              g_variant_new_string(reply));
+                              pod_variant_new_string_lossy(reply));
         *result = g_variant_builder_end(&rb);
     }
     else if (!ok)

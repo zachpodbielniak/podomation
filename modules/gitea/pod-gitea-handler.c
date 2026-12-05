@@ -183,8 +183,8 @@ parse_response_str(const gchar     *response_text,
             if (json_object_has_member(ro, field))
             {
                 val = json_object_get_string_member_with_default(ro, field, "");
-                g_variant_builder_add(rb, "{sv}", field,
-                                      g_variant_new_string(val));
+                g_variant_builder_add(rb, "{@sv}", pod_variant_new_string_lossy(field),
+                                      pod_variant_new_string_lossy(val));
             }
         }
     }
@@ -218,7 +218,7 @@ parse_response_int(const gchar     *response_text,
             if (json_object_has_member(ro, field))
             {
                 val = json_object_get_int_member_with_default(ro, field, 0);
-                g_variant_builder_add(rb, "{sv}", field,
+                g_variant_builder_add(rb, "{@sv}", pod_variant_new_string_lossy(field),
                                       g_variant_new_int64(val));
             }
         }
@@ -557,7 +557,7 @@ handle_list_repos(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -613,7 +613,7 @@ handle_get_repo(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1077,7 +1077,7 @@ handle_list_issues(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1137,7 +1137,7 @@ handle_get_issue(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1262,7 +1262,7 @@ handle_list_issue_comments(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1526,7 +1526,7 @@ handle_list_prs(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1585,7 +1585,7 @@ handle_get_pr(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1656,7 +1656,7 @@ handle_list_branches(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1730,7 +1730,7 @@ handle_create_branch(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1854,7 +1854,7 @@ handle_list_releases(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1920,7 +1920,7 @@ handle_add_label(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2030,7 +2030,7 @@ handle_api_call(PodGiteaModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 

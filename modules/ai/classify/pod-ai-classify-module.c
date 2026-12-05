@@ -316,9 +316,9 @@ classify_handle_event(PodEventHandler  *handler,
     /* Build result GVariant */
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "label",
-                          g_variant_new_string(label));
+                          pod_variant_new_string_lossy(label));
     g_variant_builder_add(&builder, "{sv}", "text",
-                          g_variant_new_string(label));
+                          pod_variant_new_string_lossy(label));
     g_free(label);
 
     if (result != NULL)

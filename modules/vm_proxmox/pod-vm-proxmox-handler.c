@@ -416,7 +416,7 @@ proxmox_api_call(PodVmProxmoxModule *self,
             gen = json_generator_new();
             json_generator_set_root(gen, data_node);
             json_str = json_generator_to_data(gen, NULL);
-            result = g_variant_new_string(json_str);
+            result = pod_variant_new_string_lossy(json_str);
             g_free(json_str);
             g_object_unref(gen);
         }
@@ -540,7 +540,7 @@ set_error_result(GVariant   **result,
     g_variant_builder_add(&rb, "{sv}", "upid",
                           g_variant_new_string(""));
     g_variant_builder_add(&rb, "{sv}", "error",
-                          g_variant_new_string(error_msg));
+                          pod_variant_new_string_lossy(error_msg));
     *result = g_variant_builder_end(&rb);
 }
 
@@ -559,7 +559,7 @@ set_upid_result(GVariant   **result,
     g_variant_builder_add(&rb, "{sv}", "success",
                           g_variant_new_boolean(TRUE));
     g_variant_builder_add(&rb, "{sv}", "upid",
-                          g_variant_new_string(upid_str != NULL ? upid_str : ""));
+                          pod_variant_new_string_lossy(upid_str != NULL ? upid_str : ""));
     g_variant_builder_add(&rb, "{sv}", "error",
                           g_variant_new_string(""));
     *result = g_variant_builder_end(&rb);
@@ -992,7 +992,7 @@ handle_list_snapshots(PodVmProxmoxModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "snapshots",
-                              g_variant_new_string(json_str));
+                              pod_variant_new_string_lossy(json_str));
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_uint32(count));
         *result = g_variant_builder_end(&rb);
@@ -1325,55 +1325,55 @@ handle_get_status(PodVmProxmoxModule *self,
                 obj = json_node_get_object(json_root);
 
                 g_variant_builder_add(&rb, "{sv}", "status",
-                    g_variant_new_string(
+                    pod_variant_new_string_lossy(
                         json_object_get_string_member_with_default(obj, "status", "unknown")));
 
                 val_str = g_strdup_printf("%f",
                     json_object_get_double_member_with_default(obj, "cpu", 0.0));
                 g_variant_builder_add(&rb, "{sv}", "cpu_usage",
-                    g_variant_new_string(val_str));
+                    pod_variant_new_string_lossy(val_str));
                 g_free(val_str);
 
                 val_str = g_strdup_printf("%" G_GINT64_FORMAT,
                     json_object_get_int_member_with_default(obj, "mem", 0));
                 g_variant_builder_add(&rb, "{sv}", "memory_used",
-                    g_variant_new_string(val_str));
+                    pod_variant_new_string_lossy(val_str));
                 g_free(val_str);
 
                 val_str = g_strdup_printf("%" G_GINT64_FORMAT,
                     json_object_get_int_member_with_default(obj, "maxmem", 0));
                 g_variant_builder_add(&rb, "{sv}", "memory_total",
-                    g_variant_new_string(val_str));
+                    pod_variant_new_string_lossy(val_str));
                 g_free(val_str);
 
                 val_str = g_strdup_printf("%" G_GINT64_FORMAT,
                     json_object_get_int_member_with_default(obj, "diskread", 0));
                 g_variant_builder_add(&rb, "{sv}", "disk_read",
-                    g_variant_new_string(val_str));
+                    pod_variant_new_string_lossy(val_str));
                 g_free(val_str);
 
                 val_str = g_strdup_printf("%" G_GINT64_FORMAT,
                     json_object_get_int_member_with_default(obj, "diskwrite", 0));
                 g_variant_builder_add(&rb, "{sv}", "disk_write",
-                    g_variant_new_string(val_str));
+                    pod_variant_new_string_lossy(val_str));
                 g_free(val_str);
 
                 val_str = g_strdup_printf("%" G_GINT64_FORMAT,
                     json_object_get_int_member_with_default(obj, "netin", 0));
                 g_variant_builder_add(&rb, "{sv}", "net_in",
-                    g_variant_new_string(val_str));
+                    pod_variant_new_string_lossy(val_str));
                 g_free(val_str);
 
                 val_str = g_strdup_printf("%" G_GINT64_FORMAT,
                     json_object_get_int_member_with_default(obj, "netout", 0));
                 g_variant_builder_add(&rb, "{sv}", "net_out",
-                    g_variant_new_string(val_str));
+                    pod_variant_new_string_lossy(val_str));
                 g_free(val_str);
 
                 val_str = g_strdup_printf("%" G_GINT64_FORMAT,
                     json_object_get_int_member_with_default(obj, "uptime", 0));
                 g_variant_builder_add(&rb, "{sv}", "uptime",
-                    g_variant_new_string(val_str));
+                    pod_variant_new_string_lossy(val_str));
                 g_free(val_str);
             }
         }
@@ -1451,7 +1451,7 @@ handle_get_config(PodVmProxmoxModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "config",
-                              g_variant_new_string(g_variant_get_string(data, NULL)));
+                              pod_variant_new_string_lossy(g_variant_get_string(data, NULL)));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1537,7 +1537,7 @@ handle_set_config(PodVmProxmoxModule *self,
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             *result = g_variant_builder_end(&rb);
             g_free(errmsg);
         }
@@ -1668,7 +1668,7 @@ handle_list_vms(PodVmProxmoxModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "vms",
-                              g_variant_new_string(filtered_str));
+                              pod_variant_new_string_lossy(filtered_str));
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_uint32(count));
         *result = g_variant_builder_end(&rb);
@@ -1745,13 +1745,13 @@ handle_get_task_status(PodVmProxmoxModule *self,
                 obj = json_node_get_object(json_root);
 
                 g_variant_builder_add(&rb, "{sv}", "status",
-                    g_variant_new_string(
+                    pod_variant_new_string_lossy(
                         json_object_get_string_member_with_default(obj, "status", "unknown")));
                 g_variant_builder_add(&rb, "{sv}", "exit_status",
-                    g_variant_new_string(
+                    pod_variant_new_string_lossy(
                         json_object_get_string_member_with_default(obj, "exitstatus", "")));
                 g_variant_builder_add(&rb, "{sv}", "task_type",
-                    g_variant_new_string(
+                    pod_variant_new_string_lossy(
                         json_object_get_string_member_with_default(obj, "type", "")));
 
                 {
@@ -1760,7 +1760,7 @@ handle_get_task_status(PodVmProxmoxModule *self,
                     start_str = g_strdup_printf("%" G_GINT64_FORMAT,
                         json_object_get_int_member_with_default(obj, "starttime", 0));
                     g_variant_builder_add(&rb, "{sv}", "start_time",
-                        g_variant_new_string(start_str));
+                        pod_variant_new_string_lossy(start_str));
                     g_free(start_str);
                 }
             }
@@ -1881,9 +1881,9 @@ handle_wait_for_task(PodVmProxmoxModule *self,
                 g_variant_builder_add(&rb, "{sv}", "success",
                                       g_variant_new_boolean(success));
                 g_variant_builder_add(&rb, "{sv}", "exit_status",
-                                      g_variant_new_string(exit_status));
+                                      pod_variant_new_string_lossy(exit_status));
                 g_variant_builder_add(&rb, "{sv}", "error",
-                                      g_variant_new_string(
+                                      pod_variant_new_string_lossy(
                                           success ? "" : exit_status));
                 *result = g_variant_builder_end(&rb);
             }

@@ -1000,11 +1000,11 @@ handle_start_span(PodOtelModule  *self,
 
 		g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
 		g_variant_builder_add(&rb, "{sv}", "trace_id",
-		                      g_variant_new_string(span->trace_id));
+		                      pod_variant_new_string_lossy(span->trace_id));
 		g_variant_builder_add(&rb, "{sv}", "span_id",
-		                      g_variant_new_string(span->span_id));
+		                      pod_variant_new_string_lossy(span->span_id));
 		g_variant_builder_add(&rb, "{sv}", "start_time",
-		                      g_variant_new_string(time_buf));
+		                      pod_variant_new_string_lossy(time_buf));
 		*result = g_variant_builder_end(&rb);
 	}
 
@@ -1300,9 +1300,9 @@ handle_record_span(PodOtelModule  *self,
 
 		g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
 		g_variant_builder_add(&rb, "{sv}", "trace_id",
-		                      g_variant_new_string(trace_id));
+		                      pod_variant_new_string_lossy(trace_id));
 		g_variant_builder_add(&rb, "{sv}", "span_id",
-		                      g_variant_new_string(span_id));
+		                      pod_variant_new_string_lossy(span_id));
 		g_variant_builder_add(&rb, "{sv}", "success",
 		                      g_variant_new_boolean(TRUE));
 		*result = g_variant_builder_end(&rb);

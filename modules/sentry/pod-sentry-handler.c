@@ -174,7 +174,7 @@ handle_resolve_issue(PodSentryModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "issue_id",
-                              g_variant_new_string(issue_id));
+                              pod_variant_new_string_lossy(issue_id));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -224,7 +224,7 @@ handle_ignore_issue(PodSentryModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "issue_id",
-                              g_variant_new_string(issue_id));
+                              pod_variant_new_string_lossy(issue_id));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -272,7 +272,7 @@ handle_delete_issue(PodSentryModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "issue_id",
-                              g_variant_new_string(issue_id));
+                              pod_variant_new_string_lossy(issue_id));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -348,9 +348,9 @@ handle_assign_issue(PodSentryModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "issue_id",
-                              g_variant_new_string(issue_id));
+                              pod_variant_new_string_lossy(issue_id));
         g_variant_builder_add(&rb, "{sv}", "assignee",
-                              g_variant_new_string(assignee));
+                              pod_variant_new_string_lossy(assignee));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -443,7 +443,7 @@ handle_list_issues(PodSentryModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -522,10 +522,10 @@ handle_add_comment(PodSentryModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "issue_id",
-                              g_variant_new_string(issue_id));
+                              pod_variant_new_string_lossy(issue_id));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 

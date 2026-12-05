@@ -154,17 +154,17 @@ emit_failed_event(PodDlqModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "event_name",
-                          g_variant_new_string(event_name != NULL ? event_name : ""));
+                          pod_variant_new_string_lossy(event_name != NULL ? event_name : ""));
     g_variant_builder_add(&builder, "{sv}", "handler_name",
-                          g_variant_new_string(handler_name != NULL ? handler_name : ""));
+                          pod_variant_new_string_lossy(handler_name != NULL ? handler_name : ""));
     g_variant_builder_add(&builder, "{sv}", "error",
-                          g_variant_new_string(error_msg != NULL ? error_msg : ""));
+                          pod_variant_new_string_lossy(error_msg != NULL ? error_msg : ""));
     g_variant_builder_add(&builder, "{sv}", "timestamp",
-                          g_variant_new_string(timestamp != NULL ? timestamp : ""));
+                          pod_variant_new_string_lossy(timestamp != NULL ? timestamp : ""));
     g_variant_builder_add(&builder, "{sv}", "params",
-                          g_variant_new_string(params_str != NULL ? params_str : ""));
+                          pod_variant_new_string_lossy(params_str != NULL ? params_str : ""));
     g_variant_builder_add(&builder, "{sv}", "attempt_count",
-                          g_variant_new_string(attempt_count_str != NULL ? attempt_count_str : "0"));
+                          pod_variant_new_string_lossy(attempt_count_str != NULL ? attempt_count_str : "0"));
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", "on_failed_event", event_data);
@@ -337,7 +337,7 @@ handle_store(PodDlqModule  *self,
         g_variant_builder_add(&rb, "{sv}", "stored",
                               g_variant_new_boolean(ok));
         g_variant_builder_add(&rb, "{sv}", "path",
-                              g_variant_new_string(self->store_path));
+                              pod_variant_new_string_lossy(self->store_path));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -397,7 +397,7 @@ handle_replay(PodDlqModule  *self,
         g_variant_builder_add(&rb, "{sv}", "replayed",
                               g_variant_new_int32((gint32)entries->len));
         g_variant_builder_add(&rb, "{sv}", "path",
-                              g_variant_new_string(self->store_path));
+                              pod_variant_new_string_lossy(self->store_path));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -428,7 +428,7 @@ handle_list(PodDlqModule  *self,
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_int32((gint32)entries->len));
         g_variant_builder_add(&rb, "{sv}", "path",
-                              g_variant_new_string(self->store_path));
+                              pod_variant_new_string_lossy(self->store_path));
         *result = g_variant_builder_end(&rb);
     }
 

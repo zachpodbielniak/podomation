@@ -165,9 +165,9 @@ handle_publish(PodNtfyModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "topic",
-                              g_variant_new_string(topic));
+                              pod_variant_new_string_lossy(topic));
         g_variant_builder_add(&rb, "{sv}", "message",
-                              g_variant_new_string(message));
+                              pod_variant_new_string_lossy(message));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -205,7 +205,7 @@ handle_subscribe(PodNtfyModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "topic",
-                              g_variant_new_string(topic));
+                              pod_variant_new_string_lossy(topic));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -243,7 +243,7 @@ handle_unsubscribe(PodNtfyModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "topic",
-                              g_variant_new_string(topic));
+                              pod_variant_new_string_lossy(topic));
         *result = g_variant_builder_end(&rb);
     }
 

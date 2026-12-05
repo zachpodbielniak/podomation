@@ -189,9 +189,9 @@ pod_state_store_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "key",
-                                  g_variant_new_string(key));
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "value",
-                                  g_variant_new_string(value));
+                                  pod_variant_new_string_lossy(value));
             g_variant_builder_add(&rb, "{sv}", "stored",
                                   g_variant_new_boolean(TRUE));
             *result = g_variant_builder_end(&rb);
@@ -215,9 +215,9 @@ pod_state_store_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "key",
-                                  g_variant_new_string(key));
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "value",
-                                  g_variant_new_string(found ? value : ""));
+                                  pod_variant_new_string_lossy(found ? value : ""));
             g_variant_builder_add(&rb, "{sv}", "found",
                                   g_variant_new_boolean(found));
             *result = g_variant_builder_end(&rb);
@@ -239,7 +239,7 @@ pod_state_store_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "key",
-                                  g_variant_new_string(key));
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "deleted",
                                   g_variant_new_boolean(deleted));
             *result = g_variant_builder_end(&rb);
@@ -269,9 +269,9 @@ pod_state_store_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "key",
-                                  g_variant_new_string(key));
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "value",
-                                  g_variant_new_string(new_str));
+                                  pod_variant_new_string_lossy(new_str));
             g_variant_builder_add(&rb, "{sv}", "new_value",
                                   g_variant_new_int32((gint32)num_value));
             *result = g_variant_builder_end(&rb);
@@ -293,7 +293,7 @@ pod_state_store_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "key",
-                                  g_variant_new_string(key));
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "exists",
                                   g_variant_new_boolean(exists));
             *result = g_variant_builder_end(&rb);

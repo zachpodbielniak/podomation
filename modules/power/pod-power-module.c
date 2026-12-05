@@ -388,7 +388,7 @@ pod_power_ppd_set_profile(PodPowerModule  *self,
         proxy,
         "org.freedesktop.DBus.Properties.Set",
         g_variant_new("(ssv)", iface, "ActiveProfile",
-                      g_variant_new_string(profile)),
+                      pod_variant_new_string_lossy(profile)),
         G_DBUS_CALL_FLAGS_NONE,
         -1,
         NULL,
@@ -495,17 +495,17 @@ pod_power_build_status(PodPowerModule *self)
     if (percent >= 0)
         g_variant_builder_add(&b, "{sv}", "percent",
                               g_variant_new_int32(percent));
-    g_variant_builder_add(&b, "{sv}", "state", g_variant_new_string(state));
+    g_variant_builder_add(&b, "{sv}", "state", pod_variant_new_string_lossy(state));
     g_variant_builder_add(&b, "{sv}", "on_battery",
-                          g_variant_new_string(on_battery ? "true" : "false"));
+                          pod_variant_new_string_lossy(on_battery ? "true" : "false"));
     g_variant_builder_add(&b, "{sv}", "on_ac",
-                          g_variant_new_string(on_battery ? "false" : "true"));
+                          pod_variant_new_string_lossy(on_battery ? "false" : "true"));
     g_variant_builder_add(&b, "{sv}", "profile",
-                          g_variant_new_string(profile != NULL ? profile : ""));
+                          pod_variant_new_string_lossy(profile != NULL ? profile : ""));
     g_variant_builder_add(&b, "{sv}", "ups_present",
-                          g_variant_new_string(ups_present ? "true" : "false"));
+                          pod_variant_new_string_lossy(ups_present ? "true" : "false"));
     g_variant_builder_add(&b, "{sv}", "power_source",
-                          g_variant_new_string(source));
+                          pod_variant_new_string_lossy(source));
     g_variant_builder_add(&b, "{sv}", "watts", g_variant_new_int32(watts));
 
     {

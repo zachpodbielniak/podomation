@@ -82,7 +82,7 @@ pod_clip_status(void)
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "text",
-                          g_variant_new_string(text != NULL ? text : ""));
+                          pod_variant_new_string_lossy(text != NULL ? text : ""));
     g_variant_builder_add(&b, "{sv}", "length",
                           g_variant_new_int32(text != NULL
                                                   ? (gint)strlen(text) : 0));

@@ -404,13 +404,13 @@ handle_run_command(PodSshModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "stdout",
-                          g_variant_new_string(stdout_str ? stdout_str : ""));
+                          pod_variant_new_string_lossy(stdout_str ? stdout_str : ""));
     g_variant_builder_add(&builder, "{sv}", "stderr",
-                          g_variant_new_string(stderr_str ? stderr_str : ""));
+                          pod_variant_new_string_lossy(stderr_str ? stderr_str : ""));
     g_variant_builder_add(&builder, "{sv}", "exit_code",
                           g_variant_new_int64((gint64)exit_code));
     g_variant_builder_add(&builder, "{sv}", "host",
-                          g_variant_new_string(effective_host));
+                          pod_variant_new_string_lossy(effective_host));
 
     result = g_variant_ref_sink(g_variant_builder_end(&builder));
 
@@ -479,11 +479,11 @@ handle_upload_file(PodSshModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "remote_path",
-                          g_variant_new_string(remote_path));
+                          pod_variant_new_string_lossy(remote_path));
     g_variant_builder_add(&builder, "{sv}", "size",
                           g_variant_new_int64((gint64)file_len));
     g_variant_builder_add(&builder, "{sv}", "host",
-                          g_variant_new_string(effective_host));
+                          pod_variant_new_string_lossy(effective_host));
 
     result = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_free(file_data);
@@ -547,11 +547,11 @@ handle_download_file(PodSshModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "local_path",
-                          g_variant_new_string(local_path));
+                          pod_variant_new_string_lossy(local_path));
     g_variant_builder_add(&builder, "{sv}", "size",
                           g_variant_new_int64((gint64)file_len));
     g_variant_builder_add(&builder, "{sv}", "host",
-                          g_variant_new_string(effective_host));
+                          pod_variant_new_string_lossy(effective_host));
 
     result = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_free(file_data);
@@ -612,13 +612,13 @@ handle_read_file(PodSshModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "content",
-                          g_variant_new_string(content));
+                          pod_variant_new_string_lossy(content));
     g_variant_builder_add(&builder, "{sv}", "size",
                           g_variant_new_int64((gint64)file_len));
     g_variant_builder_add(&builder, "{sv}", "remote_path",
-                          g_variant_new_string(remote_path));
+                          pod_variant_new_string_lossy(remote_path));
     g_variant_builder_add(&builder, "{sv}", "host",
-                          g_variant_new_string(effective_host));
+                          pod_variant_new_string_lossy(effective_host));
 
     result = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_free(content);
@@ -678,11 +678,11 @@ handle_write_file(PodSshModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "remote_path",
-                          g_variant_new_string(remote_path));
+                          pod_variant_new_string_lossy(remote_path));
     g_variant_builder_add(&builder, "{sv}", "size",
                           g_variant_new_int64((gint64)content_len));
     g_variant_builder_add(&builder, "{sv}", "host",
-                          g_variant_new_string(effective_host));
+                          pod_variant_new_string_lossy(effective_host));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -739,11 +739,11 @@ handle_restart_service(PodSshModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "service",
-                          g_variant_new_string(service));
+                          pod_variant_new_string_lossy(service));
     g_variant_builder_add(&builder, "{sv}", "exit_code",
                           g_variant_new_int64((gint64)exit_code));
     g_variant_builder_add(&builder, "{sv}", "host",
-                          g_variant_new_string(effective_host));
+                          pod_variant_new_string_lossy(effective_host));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -829,13 +829,13 @@ handle_run_script(PodSshModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "stdout",
-                          g_variant_new_string(stdout_str ? stdout_str : ""));
+                          pod_variant_new_string_lossy(stdout_str ? stdout_str : ""));
     g_variant_builder_add(&builder, "{sv}", "stderr",
-                          g_variant_new_string(stderr_str ? stderr_str : ""));
+                          pod_variant_new_string_lossy(stderr_str ? stderr_str : ""));
     g_variant_builder_add(&builder, "{sv}", "exit_code",
                           g_variant_new_int64((gint64)exit_code));
     g_variant_builder_add(&builder, "{sv}", "host",
-                          g_variant_new_string(effective_host));
+                          pod_variant_new_string_lossy(effective_host));
 
     result = g_variant_ref_sink(g_variant_builder_end(&builder));
 

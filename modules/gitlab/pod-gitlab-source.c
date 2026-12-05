@@ -125,30 +125,30 @@ build_push_data(JsonObject *root)
 
     ref = json_object_get_string_member_with_default(root, "ref", "");
     g_variant_builder_add(&builder, "{sv}", "ref",
-                          g_variant_new_string(ref));
+                          pod_variant_new_string_lossy(ref));
 
     branch = ref_to_branch(ref);
     g_variant_builder_add(&builder, "{sv}", "branch",
-                          g_variant_new_string(branch));
+                          pod_variant_new_string_lossy(branch));
     g_free(branch);
 
     g_variant_builder_add(&builder, "{sv}", "before",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_object_get_string_member_with_default(root, "before", "")));
     g_variant_builder_add(&builder, "{sv}", "after",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_object_get_string_member_with_default(root, "after", "")));
     g_variant_builder_add(&builder, "{sv}", "checkout_sha",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_object_get_string_member_with_default(
                 root, "checkout_sha", "")));
 
     g_variant_builder_add(&builder, "{sv}", "user_name",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_object_get_string_member_with_default(
                 root, "user_name", "")));
     g_variant_builder_add(&builder, "{sv}", "user_username",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_object_get_string_member_with_default(
                 root, "user_username", "")));
 
@@ -158,10 +158,10 @@ build_push_data(JsonObject *root)
                           g_variant_new_int64(project_id));
 
     g_variant_builder_add(&builder, "{sv}", "project_name",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_deep_string(root, "project", "name", "")));
     g_variant_builder_add(&builder, "{sv}", "project_path",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_deep_string(root, "project", "path_with_namespace", "")));
 
     g_variant_builder_add(&builder, "{sv}", "commit_count",
@@ -184,7 +184,7 @@ build_push_data(JsonObject *root)
         json_generator_set_root(gen, arr_node);
         commits_str = json_generator_to_data(gen, NULL);
         g_variant_builder_add(&builder, "{sv}", "commits",
-                              g_variant_new_string(commits_str));
+                              pod_variant_new_string_lossy(commits_str));
         g_free(commits_str);
         g_object_unref(gen);
         json_node_unref(arr_node);
@@ -220,7 +220,7 @@ build_merge_request_data(JsonObject *root)
         ? json_object_get_string_member_with_default(attrs, "action", "")
         : "";
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action));
+                          pod_variant_new_string_lossy(action));
 
     g_variant_builder_add(&builder, "{sv}", "iid",
         g_variant_new_uint32(attrs != NULL
@@ -228,43 +228,43 @@ build_merge_request_data(JsonObject *root)
                   attrs, "iid", 0)
             : 0));
     g_variant_builder_add(&builder, "{sv}", "title",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(attrs, "title", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "description",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(
                   attrs, "description", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "state",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(attrs, "state", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "source_branch",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(
                   attrs, "source_branch", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "target_branch",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(
                   attrs, "target_branch", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "url",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(attrs, "url", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "merge_status",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(
                   attrs, "merge_status", "")
             : ""));
 
     g_variant_builder_add(&builder, "{sv}", "user_name",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_deep_string(root, "user", "name", "")));
     g_variant_builder_add(&builder, "{sv}", "user_username",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_deep_string(root, "user", "username", "")));
 
     g_variant_builder_add(&builder, "{sv}", "project_id",
@@ -275,7 +275,7 @@ build_merge_request_data(JsonObject *root)
                       "id", 0)
                 : 0));
     g_variant_builder_add(&builder, "{sv}", "project_path",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_deep_string(root, "project", "path_with_namespace", "")));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
@@ -303,7 +303,7 @@ build_issue_data(JsonObject *root)
         ? json_object_get_string_member_with_default(attrs, "action", "")
         : "";
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action));
+                          pod_variant_new_string_lossy(action));
 
     g_variant_builder_add(&builder, "{sv}", "iid",
         g_variant_new_uint32(attrs != NULL
@@ -311,25 +311,25 @@ build_issue_data(JsonObject *root)
                   attrs, "iid", 0)
             : 0));
     g_variant_builder_add(&builder, "{sv}", "title",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(attrs, "title", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "description",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(
                   attrs, "description", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "state",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(attrs, "state", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "url",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(attrs, "url", "")
             : ""));
 
     g_variant_builder_add(&builder, "{sv}", "user_name",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_deep_string(root, "user", "name", "")));
 
     g_variant_builder_add(&builder, "{sv}", "project_id",
@@ -340,7 +340,7 @@ build_issue_data(JsonObject *root)
                       "id", 0)
                 : 0));
     g_variant_builder_add(&builder, "{sv}", "project_path",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_deep_string(root, "project", "path_with_namespace", "")));
 
     /* Join labels into comma-separated string */
@@ -368,7 +368,7 @@ build_issue_data(JsonObject *root)
             g_string_append(label_str, ltitle);
         }
         g_variant_builder_add(&builder, "{sv}", "labels",
-                              g_variant_new_string(label_str->str));
+                              pod_variant_new_string_lossy(label_str->str));
         g_string_free(label_str, TRUE);
     }
     else
@@ -398,16 +398,16 @@ build_note_data(JsonObject *root)
         attrs = json_object_get_object_member(root, "object_attributes");
 
     g_variant_builder_add(&builder, "{sv}", "noteable_type",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(
                   attrs, "noteable_type", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "note",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(attrs, "note", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "url",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(attrs, "url", "")
             : ""));
 
@@ -432,7 +432,7 @@ build_note_data(JsonObject *root)
     }
 
     g_variant_builder_add(&builder, "{sv}", "user_name",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_deep_string(root, "user", "name", "")));
 
     g_variant_builder_add(&builder, "{sv}", "project_id",
@@ -440,7 +440,7 @@ build_note_data(JsonObject *root)
             json_object_get_int_member_with_default(
                 root, "project_id", 0)));
     g_variant_builder_add(&builder, "{sv}", "project_path",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_deep_string(root, "project", "path_with_namespace", "")));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
@@ -464,7 +464,7 @@ build_pipeline_data(JsonObject *root)
         attrs = json_object_get_object_member(root, "object_attributes");
 
     g_variant_builder_add(&builder, "{sv}", "status",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(
                   attrs, "status", "")
             : ""));
@@ -473,11 +473,11 @@ build_pipeline_data(JsonObject *root)
             ? json_object_get_int_member_with_default(attrs, "id", 0)
             : 0));
     g_variant_builder_add(&builder, "{sv}", "ref",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(attrs, "ref", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "sha",
-        g_variant_new_string(attrs != NULL
+        pod_variant_new_string_lossy(attrs != NULL
             ? json_object_get_string_member_with_default(attrs, "sha", "")
             : ""));
     g_variant_builder_add(&builder, "{sv}", "duration",
@@ -494,7 +494,7 @@ build_pipeline_data(JsonObject *root)
                       "id", 0)
                 : 0));
     g_variant_builder_add(&builder, "{sv}", "project_path",
-        g_variant_new_string(
+        pod_variant_new_string_lossy(
             json_deep_string(root, "project", "path_with_namespace", "")));
 
     /* Join stages into comma-separated string */
@@ -517,7 +517,7 @@ build_pipeline_data(JsonObject *root)
                 json_array_get_string_element(stages, i));
         }
         g_variant_builder_add(&builder, "{sv}", "stages",
-                              g_variant_new_string(stage_str->str));
+                              pod_variant_new_string_lossy(stage_str->str));
         g_string_free(stage_str, TRUE);
     }
     else
@@ -542,7 +542,7 @@ build_generic_data(JsonObject *root, const gchar *event_type)
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
     g_variant_builder_add(&builder, "{sv}", "event_type",
-                          g_variant_new_string(event_type));
+                          pod_variant_new_string_lossy(event_type));
 
     /* Include full JSON body as a string */
     node = json_node_new(JSON_NODE_OBJECT);
@@ -551,7 +551,7 @@ build_generic_data(JsonObject *root, const gchar *event_type)
     json_generator_set_root(gen, node);
     raw = json_generator_to_data(gen, NULL);
     g_variant_builder_add(&builder, "{sv}", "raw_body",
-                          g_variant_new_string(raw));
+                          pod_variant_new_string_lossy(raw));
     g_free(raw);
     g_object_unref(gen);
     json_node_unref(node);

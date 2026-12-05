@@ -21,11 +21,11 @@ registry_emit_tag(PodRegistryModule *self, const gchar *event_name,
 	g_autoptr(GVariant) data = NULL;
 	g_autofree gchar *parameterized = g_strdup_printf("%s(%s)", event_name, tag);
 	g_variant_builder_init(&builder, G_VARIANT_TYPE_VARDICT);
-	g_variant_builder_add(&builder, "{sv}", "registry", g_variant_new_string(self->base_url));
-	g_variant_builder_add(&builder, "{sv}", "repo", g_variant_new_string(self->repo));
-	g_variant_builder_add(&builder, "{sv}", "tag", g_variant_new_string(tag));
-	g_variant_builder_add(&builder, "{sv}", "digest", g_variant_new_string(digest != NULL ? digest : ""));
-	g_variant_builder_add(&builder, "{sv}", "previous_digest", g_variant_new_string(previous != NULL ? previous : ""));
+	g_variant_builder_add(&builder, "{sv}", "registry", pod_variant_new_string_lossy(self->base_url));
+	g_variant_builder_add(&builder, "{sv}", "repo", pod_variant_new_string_lossy(self->repo));
+	g_variant_builder_add(&builder, "{sv}", "tag", pod_variant_new_string_lossy(tag));
+	g_variant_builder_add(&builder, "{sv}", "digest", pod_variant_new_string_lossy(digest != NULL ? digest : ""));
+	g_variant_builder_add(&builder, "{sv}", "previous_digest", pod_variant_new_string_lossy(previous != NULL ? previous : ""));
 	data = g_variant_ref_sink(g_variant_builder_end(&builder));
 	g_signal_emit_by_name(self, "event-fired", event_name, data);
 	if (generation == self->generation)
@@ -77,11 +77,11 @@ registry_health(PodRegistryModule *self, gboolean failed, gint status,
 	if (self->failed == failed) return;
 	self->failed = failed;
 	g_variant_builder_init(&builder, G_VARIANT_TYPE_VARDICT);
-	g_variant_builder_add(&builder, "{sv}", "registry", g_variant_new_string(self->base_url));
-	g_variant_builder_add(&builder, "{sv}", "repo", g_variant_new_string(self->repo));
+	g_variant_builder_add(&builder, "{sv}", "registry", pod_variant_new_string_lossy(self->base_url));
+	g_variant_builder_add(&builder, "{sv}", "repo", pod_variant_new_string_lossy(self->repo));
 	g_variant_builder_add(&builder, "{sv}", "status_code", g_variant_new_int32(status));
 	g_variant_builder_add(&builder, "{sv}", "retry_after", g_variant_new_int32((gint)retry_after));
-	g_variant_builder_add(&builder, "{sv}", "message", g_variant_new_string(message));
+	g_variant_builder_add(&builder, "{sv}", "message", pod_variant_new_string_lossy(message));
 	data = g_variant_ref_sink(g_variant_builder_end(&builder));
 	g_signal_emit_by_name(self, "event-fired", failed ? "on_poll_failed" : "on_recovered", data);
 }

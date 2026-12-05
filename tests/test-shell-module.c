@@ -337,6 +337,43 @@ test_shell_module_handler_params_unknown(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Test: output that is not UTF-8 survives (VENTURE #144)              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A command printing 0xff 0xfe: stdout used to hit
+ * g_variant_new_string() unvalidated, a fatal critical under the test
+ * runner and a missing "stdout" key in a daemon. Now each bad byte
+ * reads as U+FFFD and the key is there.
+ */
+static void
+test_shell_module_exec_invalid_utf8(void)
+{
+	PodShellModule      *m;
+	g_autoptr(GVariant)  params = NULL;
+	g_autoptr(GVariant)  result = NULL;
+	const gchar         *out = NULL;
+	gboolean             ret;
+
+	m = g_object_new(POD_TYPE_SHELL_MODULE, NULL);
+	params = g_variant_ref_sink(
+		g_variant_new("(s)", "printf '\\377\\376'; printf '\\377' >&2"));
+
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "exec", NULL, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+	g_variant_ref_sink(result);
+
+	g_assert_true(g_variant_lookup(result, "stdout", "&s", &out));
+	g_assert_cmpstr(out, ==, "\xef\xbf\xbd\xef\xbf\xbd");
+	g_assert_true(g_variant_lookup(result, "stderr", "&s", &out));
+	g_assert_cmpstr(out, ==, "\xef\xbf\xbd");
+
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -375,6 +412,8 @@ main(int   argc,
 	                test_shell_module_handler_params_exec);
 	g_test_add_func("/shell-module/handler-params/unknown",
 	                test_shell_module_handler_params_unknown);
+	g_test_add_func("/shell-module/exec-invalid-utf8",
+	                test_shell_module_exec_invalid_utf8);
 
 	return g_test_run();
 }

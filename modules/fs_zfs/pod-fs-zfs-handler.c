@@ -242,7 +242,7 @@ handle_create_snapshot(PodFsZfsModule *self,
             g_variant_builder_add(&rb, "{sv}", "snapshot_name",
                                   g_variant_new_string(""));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             *result = g_variant_builder_end(&rb);
             g_free(errmsg);
         }
@@ -258,7 +258,7 @@ handle_create_snapshot(PodFsZfsModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "snapshot_name",
-                              g_variant_new_string(snap_name));
+                              pod_variant_new_string_lossy(snap_name));
         g_variant_builder_add(&rb, "{sv}", "error",
                               g_variant_new_string(""));
         *result = g_variant_builder_end(&rb);
@@ -316,7 +316,7 @@ handle_destroy_snapshot(PodFsZfsModule *self,
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             *result = g_variant_builder_end(&rb);
             g_free(errmsg);
         }
@@ -389,7 +389,7 @@ handle_list_snapshots(PodFsZfsModule *self,
                 fields = g_strsplit(lines[i], "\t", -1);
                 if (fields[0] != NULL)
                 {
-                    g_variant_builder_add(&arr, "s", fields[0]);
+                    g_variant_builder_add(&arr, "@s", pod_variant_new_string_lossy(fields[0]));
                     count++;
                 }
                 g_strfreev(fields);
@@ -455,7 +455,7 @@ handle_rollback_snapshot(PodFsZfsModule *self,
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             *result = g_variant_builder_end(&rb);
             g_free(errmsg);
         }
@@ -525,7 +525,7 @@ handle_start_scrub(PodFsZfsModule *self,
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             *result = g_variant_builder_end(&rb);
             g_free(errmsg);
         }
@@ -607,7 +607,7 @@ handle_get_property(PodFsZfsModule *self,
         {
             g_strstrip(output);
             g_variant_builder_add(&rb, "{sv}", "value",
-                                  g_variant_new_string(output));
+                                  pod_variant_new_string_lossy(output));
         }
         else
         {
@@ -675,7 +675,7 @@ handle_set_property(PodFsZfsModule *self,
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             *result = g_variant_builder_end(&rb);
             g_free(errmsg);
         }
@@ -762,24 +762,24 @@ handle_get_pool_status(PodFsZfsModule  *self,
                 guint32 cap_pct;
 
                 g_variant_builder_add(&rb, "{sv}", "name",
-                                      g_variant_new_string(fields[0]));
+                                      pod_variant_new_string_lossy(fields[0]));
                 g_variant_builder_add(&rb, "{sv}", "health",
-                                      g_variant_new_string(fields[1]));
+                                      pod_variant_new_string_lossy(fields[1]));
                 g_variant_builder_add(&rb, "{sv}", "size",
-                                      g_variant_new_string(fields[2]));
+                                      pod_variant_new_string_lossy(fields[2]));
                 g_variant_builder_add(&rb, "{sv}", "allocated",
-                                      g_variant_new_string(fields[3]));
+                                      pod_variant_new_string_lossy(fields[3]));
                 g_variant_builder_add(&rb, "{sv}", "free",
-                                      g_variant_new_string(fields[4]));
+                                      pod_variant_new_string_lossy(fields[4]));
 
                 cap_pct = (guint32)strtoul(fields[5], NULL, 10);
                 g_variant_builder_add(&rb, "{sv}", "capacity_percent",
                                       g_variant_new_uint32(cap_pct));
 
                 g_variant_builder_add(&rb, "{sv}", "dedup_ratio",
-                                      g_variant_new_string(fields[6]));
+                                      pod_variant_new_string_lossy(fields[6]));
                 g_variant_builder_add(&rb, "{sv}", "fragmentation",
-                                      g_variant_new_string(fields[7]));
+                                      pod_variant_new_string_lossy(fields[7]));
             }
 
             g_strfreev(fields);
@@ -838,7 +838,7 @@ handle_import_pool(PodFsZfsModule *self,
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             *result = g_variant_builder_end(&rb);
             g_free(errmsg);
         }
@@ -908,7 +908,7 @@ handle_export_pool(PodFsZfsModule *self,
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             *result = g_variant_builder_end(&rb);
             g_free(errmsg);
         }

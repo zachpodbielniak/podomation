@@ -93,7 +93,7 @@ json_node_to_result(JsonNode *node)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "json",
-        g_variant_new_string(str));
+        pod_variant_new_string_lossy(str));
     g_free(str);
 
     return g_variant_builder_end(&builder);

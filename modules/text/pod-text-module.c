@@ -279,7 +279,7 @@ make_value_result(const gchar *value)
 
     g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&rb, "{sv}", "value",
-                          g_variant_new_string(value != NULL ? value : ""));
+                          pod_variant_new_string_lossy(value != NULL ? value : ""));
     return g_variant_builder_end(&rb);
 }
 
@@ -300,7 +300,7 @@ make_count_result(gint count)
     g_variant_builder_add(&rb, "{sv}", "count",
                           g_variant_new_int32(count));
     g_variant_builder_add(&rb, "{sv}", "value",
-                          g_variant_new_string(buf));
+                          pod_variant_new_string_lossy(buf));
     return g_variant_builder_end(&rb);
 }
 
@@ -319,7 +319,7 @@ make_bool_result(gboolean flag)
     g_variant_builder_add(&rb, "{sv}", "result",
                           g_variant_new_boolean(flag));
     g_variant_builder_add(&rb, "{sv}", "value",
-                          g_variant_new_string(flag ? "true" : "false"));
+                          pod_variant_new_string_lossy(flag ? "true" : "false"));
     return g_variant_builder_end(&rb);
 }
 
@@ -706,9 +706,9 @@ handle_extract(const gchar *handler_name,
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(matches_json));
+                              pod_variant_new_string_lossy(matches_json));
         g_variant_builder_add(&rb, "{sv}", "first",
-                              g_variant_new_string(first));
+                              pod_variant_new_string_lossy(first));
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_int32(count));
         g_variant_builder_add(&rb, "{sv}", "found",
@@ -1157,7 +1157,7 @@ handle_split(GVariant *event_data, GVariant *params, GVariant **result)
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(json->str));
+                              pod_variant_new_string_lossy(json->str));
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_int32(count));
         g_variant_builder_add(&rb, "{sv}", "parts",
@@ -1635,7 +1635,7 @@ handle_json_to_yaml(GVariant *event_data, GVariant *params, GVariant **result)
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(yaml_str != NULL ? yaml_str : ""));
+                              pod_variant_new_string_lossy(yaml_str != NULL ? yaml_str : ""));
         g_variant_builder_add(&rb, "{sv}", "ok",
                               g_variant_new_boolean(ok && yaml_str != NULL));
         *result = g_variant_builder_end(&rb);
@@ -1690,7 +1690,7 @@ handle_yaml_to_json(GVariant *event_data, GVariant *params, GVariant **result)
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(json_str != NULL ? json_str : ""));
+                              pod_variant_new_string_lossy(json_str != NULL ? json_str : ""));
         g_variant_builder_add(&rb, "{sv}", "ok",
                               g_variant_new_boolean(ok && json_str != NULL));
         *result = g_variant_builder_end(&rb);
@@ -1772,7 +1772,7 @@ handle_csv_to_json(GVariant *event_data, GVariant *params, GVariant **result)
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(json->str));
+                              pod_variant_new_string_lossy(json->str));
         g_variant_builder_add(&rb, "{sv}", "ok",
                               g_variant_new_boolean(ok));
         *result = g_variant_builder_end(&rb);
@@ -1911,7 +1911,7 @@ handle_json_to_csv(GVariant *event_data, GVariant *params, GVariant **result)
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(csv->str));
+                              pod_variant_new_string_lossy(csv->str));
         g_variant_builder_add(&rb, "{sv}", "ok",
                               g_variant_new_boolean(ok));
         *result = g_variant_builder_end(&rb);

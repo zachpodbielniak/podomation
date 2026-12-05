@@ -136,7 +136,7 @@ build_error_result(const gchar *error_msg)
     g_variant_builder_add(&rb, "{sv}", "sent",
                           g_variant_new_boolean(FALSE));
     g_variant_builder_add(&rb, "{sv}", "error",
-                          g_variant_new_string(error_msg));
+                          pod_variant_new_string_lossy(error_msg));
     return g_variant_builder_end(&rb);
 }
 
@@ -149,7 +149,7 @@ build_success_result(const gchar *event_id)
     g_variant_builder_add(&rb, "{sv}", "sent",
                           g_variant_new_boolean(TRUE));
     g_variant_builder_add(&rb, "{sv}", "event_id",
-                          g_variant_new_string(event_id != NULL ? event_id : ""));
+                          pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
     return g_variant_builder_end(&rb);
 }
 
@@ -369,22 +369,22 @@ emit_message_event(PodMatrixModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "sender",
-                          g_variant_new_string(sender != NULL ? sender : ""));
+                          pod_variant_new_string_lossy(sender != NULL ? sender : ""));
     g_variant_builder_add(&builder, "{sv}", "body",
-                          g_variant_new_string(body != NULL ? body : ""));
+                          pod_variant_new_string_lossy(body != NULL ? body : ""));
     g_variant_builder_add(&builder, "{sv}", "room_id",
-                          g_variant_new_string(self->room_id != NULL ? self->room_id : ""));
+                          pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
     g_variant_builder_add(&builder, "{sv}", "event_id",
-                          g_variant_new_string(event_id != NULL ? event_id : ""));
+                          pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
     g_variant_builder_add(&builder, "{sv}", "msgtype",
-                          g_variant_new_string(msgtype != NULL ? msgtype : "m.text"));
+                          pod_variant_new_string_lossy(msgtype != NULL ? msgtype : "m.text"));
 
     if (format != NULL)
         g_variant_builder_add(&builder, "{sv}", "format",
-                              g_variant_new_string(format));
+                              pod_variant_new_string_lossy(format));
     if (formatted_body != NULL)
         g_variant_builder_add(&builder, "{sv}", "formatted_body",
-                              g_variant_new_string(formatted_body));
+                              pod_variant_new_string_lossy(formatted_body));
 
     /* Extract mentioned user IDs from m.mentions */
     if (mentions_obj != NULL && json_object_has_member(mentions_obj, "user_ids"))
@@ -404,7 +404,7 @@ emit_message_event(PodMatrixModule *self,
                     json_array_get_string_element(uids, m));
             }
             g_variant_builder_add(&builder, "{sv}", "mentioned_users",
-                                  g_variant_new_string(mention_str->str));
+                                  pod_variant_new_string_lossy(mention_str->str));
             g_string_free(mention_str, TRUE);
         }
     }
@@ -541,15 +541,15 @@ process_room_events(PodMatrixModule *self,
 
                     g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&eb, "{sv}", "sender",
-                                          g_variant_new_string(sender != NULL ? sender : ""));
+                                          pod_variant_new_string_lossy(sender != NULL ? sender : ""));
                     g_variant_builder_add(&eb, "{sv}", "body",
-                                          g_variant_new_string(body));
+                                          pod_variant_new_string_lossy(body));
                     g_variant_builder_add(&eb, "{sv}", "event_id",
-                                          g_variant_new_string(event_id != NULL ? event_id : ""));
+                                          pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
                     g_variant_builder_add(&eb, "{sv}", "original_event_id",
-                                          g_variant_new_string(orig_event_id));
+                                          pod_variant_new_string_lossy(orig_event_id));
                     g_variant_builder_add(&eb, "{sv}", "room_id",
-                                          g_variant_new_string(self->room_id != NULL ? self->room_id : ""));
+                                          pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
 
                     edata = g_variant_ref_sink(g_variant_builder_end(&eb));
                     g_signal_emit_by_name(self, "event-fired", "on_edit", edata);
@@ -584,15 +584,15 @@ process_room_events(PodMatrixModule *self,
 
                 g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&rb, "{sv}", "sender",
-                                      g_variant_new_string(sender != NULL ? sender : ""));
+                                      pod_variant_new_string_lossy(sender != NULL ? sender : ""));
                 g_variant_builder_add(&rb, "{sv}", "event_id",
-                                      g_variant_new_string(event_id != NULL ? event_id : ""));
+                                      pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
                 g_variant_builder_add(&rb, "{sv}", "target_event_id",
-                                      g_variant_new_string(target_event_id));
+                                      pod_variant_new_string_lossy(target_event_id));
                 g_variant_builder_add(&rb, "{sv}", "key",
-                                      g_variant_new_string(key));
+                                      pod_variant_new_string_lossy(key));
                 g_variant_builder_add(&rb, "{sv}", "room_id",
-                                      g_variant_new_string(self->room_id != NULL ? self->room_id : ""));
+                                      pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
 
                 rdata = g_variant_ref_sink(g_variant_builder_end(&rb));
                 g_signal_emit_by_name(self, "event-fired", "on_reaction", rdata);
@@ -614,15 +614,15 @@ process_room_events(PodMatrixModule *self,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "sender",
-                                  g_variant_new_string(sender != NULL ? sender : ""));
+                                  pod_variant_new_string_lossy(sender != NULL ? sender : ""));
             g_variant_builder_add(&rb, "{sv}", "event_id",
-                                  g_variant_new_string(event_id != NULL ? event_id : ""));
+                                  pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
             g_variant_builder_add(&rb, "{sv}", "redacted_event_id",
-                                  g_variant_new_string(redacts));
+                                  pod_variant_new_string_lossy(redacts));
             g_variant_builder_add(&rb, "{sv}", "reason",
-                                  g_variant_new_string(reason));
+                                  pod_variant_new_string_lossy(reason));
             g_variant_builder_add(&rb, "{sv}", "room_id",
-                                  g_variant_new_string(self->room_id != NULL ? self->room_id : ""));
+                                  pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
 
             rdata = g_variant_ref_sink(g_variant_builder_end(&rb));
             g_signal_emit_by_name(self, "event-fired", "on_redaction", rdata);
@@ -640,10 +640,10 @@ process_room_events(PodMatrixModule *self,
                 displayname = json_object_get_string_member(content, "displayname");
 
             g_variant_builder_init(&mb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&mb, "{sv}", "sender",       g_variant_new_string(sender != NULL ? sender : ""));
-            g_variant_builder_add(&mb, "{sv}", "room_id",      g_variant_new_string(self->room_id != NULL ? self->room_id : ""));
-            g_variant_builder_add(&mb, "{sv}", "event_id",     g_variant_new_string(event_id != NULL ? event_id : ""));
-            g_variant_builder_add(&mb, "{sv}", "display_name", g_variant_new_string(displayname));
+            g_variant_builder_add(&mb, "{sv}", "sender",       pod_variant_new_string_lossy(sender != NULL ? sender : ""));
+            g_variant_builder_add(&mb, "{sv}", "room_id",      pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
+            g_variant_builder_add(&mb, "{sv}", "event_id",     pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
+            g_variant_builder_add(&mb, "{sv}", "display_name", pod_variant_new_string_lossy(displayname));
             mdata = g_variant_ref_sink(g_variant_builder_end(&mb));
 
             if (g_strcmp0(membership, "join") == 0)
@@ -663,10 +663,10 @@ process_room_events(PodMatrixModule *self,
             GVariant *tdata;
 
             g_variant_builder_init(&tb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&tb, "{sv}", "sender",   g_variant_new_string(sender != NULL ? sender : ""));
-            g_variant_builder_add(&tb, "{sv}", "room_id",  g_variant_new_string(self->room_id != NULL ? self->room_id : ""));
-            g_variant_builder_add(&tb, "{sv}", "event_id", g_variant_new_string(event_id != NULL ? event_id : ""));
-            g_variant_builder_add(&tb, "{sv}", "topic",    g_variant_new_string(topic));
+            g_variant_builder_add(&tb, "{sv}", "sender",   pod_variant_new_string_lossy(sender != NULL ? sender : ""));
+            g_variant_builder_add(&tb, "{sv}", "room_id",  pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
+            g_variant_builder_add(&tb, "{sv}", "event_id", pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
+            g_variant_builder_add(&tb, "{sv}", "topic",    pod_variant_new_string_lossy(topic));
             tdata = g_variant_ref_sink(g_variant_builder_end(&tb));
             g_signal_emit_by_name(self, "event-fired", "on_topic_change", tdata);
             g_variant_unref(tdata);
@@ -679,10 +679,10 @@ process_room_events(PodMatrixModule *self,
             GVariant *ndata;
 
             g_variant_builder_init(&nb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&nb, "{sv}", "sender",   g_variant_new_string(sender != NULL ? sender : ""));
-            g_variant_builder_add(&nb, "{sv}", "room_id",  g_variant_new_string(self->room_id != NULL ? self->room_id : ""));
-            g_variant_builder_add(&nb, "{sv}", "event_id", g_variant_new_string(event_id != NULL ? event_id : ""));
-            g_variant_builder_add(&nb, "{sv}", "name",     g_variant_new_string(name));
+            g_variant_builder_add(&nb, "{sv}", "sender",   pod_variant_new_string_lossy(sender != NULL ? sender : ""));
+            g_variant_builder_add(&nb, "{sv}", "room_id",  pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
+            g_variant_builder_add(&nb, "{sv}", "event_id", pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
+            g_variant_builder_add(&nb, "{sv}", "name",     pod_variant_new_string_lossy(name));
             ndata = g_variant_ref_sink(g_variant_builder_end(&nb));
             g_signal_emit_by_name(self, "event-fired", "on_room_name_change", ndata);
             g_variant_unref(ndata);
@@ -805,8 +805,8 @@ pod_matrix_module_do_sync(PodMatrixModule *self)
                                         GVariantBuilder tyb;
                                         GVariant *tydata;
                                         g_variant_builder_init(&tyb, G_VARIANT_TYPE("a{sv}"));
-                                        g_variant_builder_add(&tyb, "{sv}", "user_ids", g_variant_new_string(uid_str->str));
-                                        g_variant_builder_add(&tyb, "{sv}", "room_id",  g_variant_new_string(self->room_id != NULL ? self->room_id : ""));
+                                        g_variant_builder_add(&tyb, "{sv}", "user_ids", pod_variant_new_string_lossy(uid_str->str));
+                                        g_variant_builder_add(&tyb, "{sv}", "room_id",  pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
                                         tydata = g_variant_ref_sink(g_variant_builder_end(&tyb));
                                         g_signal_emit_by_name(self, "event-fired", "on_typing", tydata);
                                         g_variant_unref(tydata);
@@ -1157,9 +1157,9 @@ handle_send_image(PodMatrixModule *self, GVariant *params, GVariant **result)
             g_variant_builder_add(&rb, "{sv}", "sent",
                                   g_variant_new_boolean(TRUE));
             g_variant_builder_add(&rb, "{sv}", "event_id",
-                                  g_variant_new_string(eid != NULL ? eid : ""));
+                                  pod_variant_new_string_lossy(eid != NULL ? eid : ""));
             g_variant_builder_add(&rb, "{sv}", "content_uri",
-                                  g_variant_new_string(content_uri));
+                                  pod_variant_new_string_lossy(content_uri));
             *result = g_variant_builder_end(&rb);
         }
         else
@@ -1306,7 +1306,7 @@ handle_read_history(PodMatrixModule *self, GVariant *params, GVariant **result)
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(TRUE));
             g_variant_builder_add(&rb, "{sv}", "messages",
-                                  g_variant_new_string(resp));
+                                  pod_variant_new_string_lossy(resp));
             *result = g_variant_builder_end(&rb);
         }
         else
@@ -1349,7 +1349,7 @@ handle_get_members(PodMatrixModule *self, GVariant *params, GVariant **result)
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(TRUE));
             g_variant_builder_add(&rb, "{sv}", "members",
-                                  g_variant_new_string(resp));
+                                  pod_variant_new_string_lossy(resp));
             *result = g_variant_builder_end(&rb);
         }
         else
@@ -1853,7 +1853,7 @@ handle_join_room(PodMatrixModule *self, GVariant *params, GVariant **result)
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "success", g_variant_new_boolean(ok));
         if (ok && resp != NULL)
-            g_variant_builder_add(&rb, "{sv}", "response", g_variant_new_string(resp));
+            g_variant_builder_add(&rb, "{sv}", "response", pod_variant_new_string_lossy(resp));
         else if (!ok)
             g_variant_builder_add(&rb, "{sv}", "error", g_variant_new_string("join failed"));
         *result = g_variant_builder_end(&rb);
@@ -1994,7 +1994,7 @@ handle_get_event(PodMatrixModule *self, GVariant *params, GVariant **result)
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "success", g_variant_new_boolean(ok));
         if (ok && resp != NULL)
-            g_variant_builder_add(&rb, "{sv}", "response", g_variant_new_string(resp));
+            g_variant_builder_add(&rb, "{sv}", "response", pod_variant_new_string_lossy(resp));
         else if (!ok)
             g_variant_builder_add(&rb, "{sv}", "error", g_variant_new_string("get_event failed"));
         *result = g_variant_builder_end(&rb);
@@ -2094,7 +2094,7 @@ handle_upload_file(PodMatrixModule *self, GVariant *params, GVariant **result)
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "success", g_variant_new_boolean(ok));
         if (ok && content_uri != NULL)
-            g_variant_builder_add(&rb, "{sv}", "content_uri", g_variant_new_string(content_uri));
+            g_variant_builder_add(&rb, "{sv}", "content_uri", pod_variant_new_string_lossy(content_uri));
         else if (!ok)
             g_variant_builder_add(&rb, "{sv}", "error", g_variant_new_string("upload failed"));
         *result = g_variant_builder_end(&rb);
@@ -2139,7 +2139,7 @@ handle_get_profile(PodMatrixModule *self, GVariant *params, GVariant **result)
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "success", g_variant_new_boolean(ok));
         if (ok && resp != NULL)
-            g_variant_builder_add(&rb, "{sv}", "response", g_variant_new_string(resp));
+            g_variant_builder_add(&rb, "{sv}", "response", pod_variant_new_string_lossy(resp));
         else if (!ok)
             g_variant_builder_add(&rb, "{sv}", "error", g_variant_new_string("get_profile failed"));
         *result = g_variant_builder_end(&rb);
@@ -2175,7 +2175,7 @@ handle_get_room_info(PodMatrixModule *self, GVariant *params, GVariant **result)
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "success", g_variant_new_boolean(ok));
         if (ok && resp != NULL)
-            g_variant_builder_add(&rb, "{sv}", "response", g_variant_new_string(resp));
+            g_variant_builder_add(&rb, "{sv}", "response", pod_variant_new_string_lossy(resp));
         else if (!ok)
             g_variant_builder_add(&rb, "{sv}", "error", g_variant_new_string("get_room_info failed"));
         *result = g_variant_builder_end(&rb);
@@ -2221,7 +2221,7 @@ handle_resolve_alias(PodMatrixModule *self, GVariant *params, GVariant **result)
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "success", g_variant_new_boolean(ok));
         if (ok && resp != NULL)
-            g_variant_builder_add(&rb, "{sv}", "response", g_variant_new_string(resp));
+            g_variant_builder_add(&rb, "{sv}", "response", pod_variant_new_string_lossy(resp));
         else if (!ok)
             g_variant_builder_add(&rb, "{sv}", "error", g_variant_new_string("resolve_alias failed"));
         *result = g_variant_builder_end(&rb);

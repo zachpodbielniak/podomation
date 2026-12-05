@@ -44,7 +44,7 @@ display_event_data(PodDisplayModule *self)
     g_variant_builder_add(&b, "{sv}", "count",
                           g_variant_new_int32(self->monitor_count));
     g_variant_builder_add(&b, "{sv}", "monitors",
-                          g_variant_new_string(self->monitor_sig != NULL
+                          pod_variant_new_string_lossy(self->monitor_sig != NULL
                                                    ? self->monitor_sig : ""));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }

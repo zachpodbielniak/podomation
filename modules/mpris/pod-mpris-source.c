@@ -75,15 +75,15 @@ mpris_player_data(MprisPlayer *p)
     GVariantBuilder b;
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "player",
-                          g_variant_new_string(p->identity ? p->identity : ""));
+                          pod_variant_new_string_lossy(p->identity ? p->identity : ""));
     g_variant_builder_add(&b, "{sv}", "status",
-                          g_variant_new_string(p->status ? p->status : ""));
+                          pod_variant_new_string_lossy(p->status ? p->status : ""));
     g_variant_builder_add(&b, "{sv}", "title",
-                          g_variant_new_string(p->title ? p->title : ""));
+                          pod_variant_new_string_lossy(p->title ? p->title : ""));
     g_variant_builder_add(&b, "{sv}", "artist",
-                          g_variant_new_string(p->artist ? p->artist : ""));
+                          pod_variant_new_string_lossy(p->artist ? p->artist : ""));
     g_variant_builder_add(&b, "{sv}", "album",
-                          g_variant_new_string(p->album ? p->album : ""));
+                          pod_variant_new_string_lossy(p->album ? p->album : ""));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }
 

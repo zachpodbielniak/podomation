@@ -41,13 +41,13 @@ sd_unit_data(const gchar *unit, const gchar *state, const gchar *sub,
     GVariantBuilder b;
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "unit",
-                          g_variant_new_string(unit != NULL ? unit : ""));
+                          pod_variant_new_string_lossy(unit != NULL ? unit : ""));
     g_variant_builder_add(&b, "{sv}", "active_state",
-                          g_variant_new_string(state != NULL ? state : ""));
+                          pod_variant_new_string_lossy(state != NULL ? state : ""));
     g_variant_builder_add(&b, "{sv}", "sub_state",
-                          g_variant_new_string(sub != NULL ? sub : ""));
+                          pod_variant_new_string_lossy(sub != NULL ? sub : ""));
     g_variant_builder_add(&b, "{sv}", "result",
-                          g_variant_new_string(result != NULL ? result : ""));
+                          pod_variant_new_string_lossy(result != NULL ? result : ""));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }
 

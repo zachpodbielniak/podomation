@@ -343,7 +343,7 @@ handle_create_silence(PodAlertmanagerModule *self,
 
         if (silence_id != NULL && silence_id[0] != '\0')
             g_variant_builder_add(&rb, "{sv}", "silence_id",
-                                  g_variant_new_string(silence_id));
+                                  pod_variant_new_string_lossy(silence_id));
         g_free(silence_id);
         *result = g_variant_builder_end(&rb);
     }
@@ -425,7 +425,7 @@ handle_list_silences(PodAlertmanagerModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -483,7 +483,7 @@ handle_list_alerts(PodAlertmanagerModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -523,7 +523,7 @@ handle_get_status(PodAlertmanagerModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 

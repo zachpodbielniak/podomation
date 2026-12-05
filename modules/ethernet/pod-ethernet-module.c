@@ -393,21 +393,21 @@ pod_ethernet_build_status(PodEthernetModule *self,
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "interface",
-                          g_variant_new_string(ifname));
+                          pod_variant_new_string_lossy(ifname));
     g_variant_builder_add(&b, "{sv}", "connected",
-                          g_variant_new_string(connected ? "true" : "false"));
+                          pod_variant_new_string_lossy(connected ? "true" : "false"));
     g_variant_builder_add(&b, "{sv}", "carrier",
-                          g_variant_new_string(carrier ? "true" : "false"));
+                          pod_variant_new_string_lossy(carrier ? "true" : "false"));
     g_variant_builder_add(&b, "{sv}", "state",
-                          g_variant_new_string(
+                          pod_variant_new_string_lossy(
                               pod_ethernet_state_string((guint)state)));
     if (speed > 0)
         g_variant_builder_add(&b, "{sv}", "speed",
                               g_variant_new_int32(speed));
     g_variant_builder_add(&b, "{sv}", "ip4",
-                          g_variant_new_string(ip4 != NULL ? ip4 : ""));
+                          pod_variant_new_string_lossy(ip4 != NULL ? ip4 : ""));
     g_variant_builder_add(&b, "{sv}", "connectivity",
-                          g_variant_new_string(
+                          pod_variant_new_string_lossy(
                               pod_ethernet_connectivity_string(conn)));
 
     g_free(ip4);

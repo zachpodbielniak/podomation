@@ -94,7 +94,7 @@ pod_display_get_monitors(PodDisplayModule *self)
     g_variant_builder_add(&b, "{sv}", "count",
                           g_variant_new_int32(n >= 0 ? n : 0));
     g_variant_builder_add(&b, "{sv}", "monitors",
-                          g_variant_new_string(sig != NULL ? sig : ""));
+                          pod_variant_new_string_lossy(sig != NULL ? sig : ""));
     g_free(sig);
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }

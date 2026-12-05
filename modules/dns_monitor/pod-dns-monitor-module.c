@@ -258,13 +258,13 @@ emit:
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "hostname",
-        g_variant_new_string(self->hostname != NULL ? self->hostname : ""));
+        pod_variant_new_string_lossy(self->hostname != NULL ? self->hostname : ""));
     g_variant_builder_add(&builder, "{sv}", "record_type",
-        g_variant_new_string(self->record_type != NULL ? self->record_type : "A"));
+        pod_variant_new_string_lossy(self->record_type != NULL ? self->record_type : "A"));
     g_variant_builder_add(&builder, "{sv}", "current",
-        g_variant_new_string(current_result != NULL ? current_result : ""));
+        pod_variant_new_string_lossy(current_result != NULL ? current_result : ""));
     g_variant_builder_add(&builder, "{sv}", "previous",
-        g_variant_new_string(self->last_result != NULL ? self->last_result : ""));
+        pod_variant_new_string_lossy(self->last_result != NULL ? self->last_result : ""));
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);

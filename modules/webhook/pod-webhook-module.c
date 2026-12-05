@@ -318,9 +318,9 @@ pod_webhook_module_handle_event(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "status_code",
                                   g_variant_new_uint32(status_code));
             g_variant_builder_add(&rb, "{sv}", "url",
-                                  g_variant_new_string(url));
+                                  pod_variant_new_string_lossy(url));
             g_variant_builder_add(&rb, "{sv}", "response_body",
-                                  g_variant_new_string(
+                                  pod_variant_new_string_lossy(
                                       resp_text != NULL ? resp_text : ""));
             *result = g_variant_builder_end(&rb);
         }

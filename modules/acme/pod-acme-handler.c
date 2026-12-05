@@ -285,9 +285,9 @@ pod_acme_module_handle_event(PodEventHandler  *handler,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "cert_path",
-                              g_variant_new_string(cert_path));
+                              pod_variant_new_string_lossy(cert_path));
         g_variant_builder_add(&rb, "{sv}", "not_after",
-                              g_variant_new_string(not_after));
+                              pod_variant_new_string_lossy(not_after));
         g_variant_builder_add(&rb, "{sv}", "ok",
                               g_variant_new_string("true"));
 

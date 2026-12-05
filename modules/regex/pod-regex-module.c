@@ -229,7 +229,7 @@ handle_match(GVariant  *event_data,
             g_variant_builder_add(&rb, "{sv}", "matched",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(error->message));
+                                  pod_variant_new_string_lossy(error->message));
             *result = g_variant_builder_end(&rb);
         }
         g_warning("Regex: invalid pattern '%s': %s", pattern, error->message);
@@ -259,7 +259,7 @@ handle_match(GVariant  *event_data,
             n_groups   = g_match_info_get_match_count(match_info);
 
             g_variant_builder_add(&rb, "{sv}", "match",
-                                  g_variant_new_string(full_match != NULL ? full_match : ""));
+                                  pod_variant_new_string_lossy(full_match != NULL ? full_match : ""));
 
             /* Build capture groups array (groups 1..n) */
             groups_arr = g_ptr_array_new_with_free_func(g_free);
@@ -286,8 +286,8 @@ handle_match(GVariant  *event_data,
                     gchar *val = g_match_info_fetch_named(match_info, *np);
                     if (val != NULL)
                     {
-                        g_variant_builder_add(&rb, "{sv}", *np,
-                                              g_variant_new_string(val));
+                        g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(*np),
+                                              pod_variant_new_string_lossy(val));
                         g_free(val);
                     }
                 }
@@ -401,7 +401,7 @@ handle_replace(GVariant  *event_data,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "value",
-                                  g_variant_new_string(output));
+                                  pod_variant_new_string_lossy(output));
             g_variant_builder_add(&rb, "{sv}", "count",
                                   g_variant_new_int32(count));
             *result = g_variant_builder_end(&rb);
@@ -635,7 +635,7 @@ handle_extract_named(GVariant  *event_data,
             g_variant_builder_add(&rb, "{sv}", "matched",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(error->message));
+                                  pod_variant_new_string_lossy(error->message));
             *result = g_variant_builder_end(&rb);
         }
         g_warning("Regex: invalid pattern '%s': %s", pattern, error->message);
@@ -664,8 +664,8 @@ handle_extract_named(GVariant  *event_data,
                 gchar *val = g_match_info_fetch_named(match_info, *np);
                 if (val != NULL)
                 {
-                    g_variant_builder_add(&rb, "{sv}", *np,
-                                          g_variant_new_string(val));
+                    g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(*np),
+                                          pod_variant_new_string_lossy(val));
                     g_free(val);
                 }
             }

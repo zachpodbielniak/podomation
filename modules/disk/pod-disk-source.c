@@ -36,14 +36,14 @@ disk_event(const gchar *mount, gdouble pct, const gchar *device,
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "mount",
-                          g_variant_new_string(mount != NULL ? mount : ""));
+                          pod_variant_new_string_lossy(mount != NULL ? mount : ""));
     g_variant_builder_add(&b, "{sv}", "used_percent",
                           g_variant_new_double(pct));
     g_variant_builder_add(&b, "{sv}", "free_gb", g_variant_new_double(free_gb));
     g_variant_builder_add(&b, "{sv}", "device",
-                          g_variant_new_string(device != NULL ? device : ""));
+                          pod_variant_new_string_lossy(device != NULL ? device : ""));
     g_variant_builder_add(&b, "{sv}", "label",
-                          g_variant_new_string(label != NULL ? label : ""));
+                          pod_variant_new_string_lossy(label != NULL ? label : ""));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }
 

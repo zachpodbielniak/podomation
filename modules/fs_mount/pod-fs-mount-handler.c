@@ -259,7 +259,7 @@ handle_mount(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "success",
                 g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                g_variant_new_string(error != NULL ? error->message :
+                pod_variant_new_string_lossy(error != NULL ? error->message :
                                      "spawn failed"));
             *result = g_variant_builder_end(&rb);
         }
@@ -277,7 +277,7 @@ handle_mount(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "success",
                 g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                g_variant_new_string((std_err != NULL && std_err[0] != '\0')
+                pod_variant_new_string_lossy((std_err != NULL && std_err[0] != '\0')
                                      ? std_err : "mount failed"));
             *result = g_variant_builder_end(&rb);
         }
@@ -338,7 +338,7 @@ handle_unmount_impl(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "success",
                 g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                g_variant_new_string(g_strerror(errno)));
+                pod_variant_new_string_lossy(g_strerror(errno)));
         }
 
         *result = g_variant_builder_end(&rb);
@@ -410,7 +410,7 @@ handle_remount(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "success",
                 g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                g_variant_new_string(std_err != NULL ? std_err :
+                pod_variant_new_string_lossy(std_err != NULL ? std_err :
                     (error != NULL ? error->message : "remount failed")));
         }
         else
@@ -469,7 +469,7 @@ handle_bind_mount(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "success",
                 g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                g_variant_new_string(g_strerror(errno)));
+                pod_variant_new_string_lossy(g_strerror(errno)));
         }
 
         *result = g_variant_builder_end(&rb);
@@ -527,11 +527,11 @@ handle_is_mounted(PodEventHandler  *handler,
         if (found)
         {
             g_variant_builder_add(&rb, "{sv}", "device",
-                g_variant_new_string(entry->device));
+                pod_variant_new_string_lossy(entry->device));
             g_variant_builder_add(&rb, "{sv}", "fstype",
-                g_variant_new_string(entry->fstype));
+                pod_variant_new_string_lossy(entry->fstype));
             g_variant_builder_add(&rb, "{sv}", "options",
-                g_variant_new_string(entry->options));
+                pod_variant_new_string_lossy(entry->options));
         }
 
         *result = g_variant_builder_end(&rb);
@@ -602,15 +602,15 @@ handle_get_info(PodEventHandler  *handler,
         g_variant_builder_add(&rb, "{sv}", "found",
             g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "mount_id",
-            g_variant_new_string(entry->mount_id));
+            pod_variant_new_string_lossy(entry->mount_id));
         g_variant_builder_add(&rb, "{sv}", "device",
-            g_variant_new_string(entry->device));
+            pod_variant_new_string_lossy(entry->device));
         g_variant_builder_add(&rb, "{sv}", "mountpoint",
-            g_variant_new_string(entry->mountpoint));
+            pod_variant_new_string_lossy(entry->mountpoint));
         g_variant_builder_add(&rb, "{sv}", "fstype",
-            g_variant_new_string(entry->fstype));
+            pod_variant_new_string_lossy(entry->fstype));
         g_variant_builder_add(&rb, "{sv}", "options",
-            g_variant_new_string(entry->options));
+            pod_variant_new_string_lossy(entry->options));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -651,7 +651,7 @@ handle_get_usage(PodEventHandler  *handler,
         {
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "error",
-                g_variant_new_string(g_strerror(errno)));
+                pod_variant_new_string_lossy(g_strerror(errno)));
             *result = g_variant_builder_end(&rb);
         }
         return FALSE;

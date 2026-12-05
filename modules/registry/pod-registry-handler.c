@@ -42,7 +42,7 @@ pod_registry_module_handle_event(PodEventHandler *handler, const gchar *event_na
 		{
 			GVariantBuilder builder;
 			g_variant_builder_init(&builder, G_VARIANT_TYPE_VARDICT);
-			g_variant_builder_add(&builder, "{sv}", "ok", g_variant_new_string(accepted ? "true" : "false"));
+			g_variant_builder_add(&builder, "{sv}", "ok", pod_variant_new_string_lossy(accepted ? "true" : "false"));
 			*result = g_variant_ref_sink(g_variant_builder_end(&builder));
 		}
 		return accepted;

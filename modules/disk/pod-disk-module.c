@@ -39,7 +39,7 @@ pod_disk_usage_variant(PodDiskModule *self, const gchar *mount)
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "mount",
-                          g_variant_new_string(mount != NULL ? mount : ""));
+                          pod_variant_new_string_lossy(mount != NULL ? mount : ""));
     g_variant_builder_add(&b, "{sv}", "used_percent",
                           g_variant_new_double(used >= 0 ? used : 0));
     g_variant_builder_add(&b, "{sv}", "free_gb",

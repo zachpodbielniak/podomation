@@ -76,7 +76,7 @@ sse_dispatch_event(SseState    *s,
 
         g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&eb, "{sv}", "topic",
-                              g_variant_new_string(s->topic));
+                              pod_variant_new_string_lossy(s->topic));
         event_data = g_variant_ref_sink(g_variant_builder_end(&eb));
         g_signal_emit_by_name(self, "event-fired", "on_connected", event_data);
         g_variant_unref(event_data);
@@ -134,25 +134,25 @@ sse_dispatch_event(SseState    *s,
 
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&builder, "{sv}", "topic",
-                                  g_variant_new_string(topic_str));
+                                  pod_variant_new_string_lossy(topic_str));
             g_variant_builder_add(&builder, "{sv}", "id",
-                                  g_variant_new_string(id_str));
+                                  pod_variant_new_string_lossy(id_str));
             g_variant_builder_add(&builder, "{sv}", "time",
                                   g_variant_new_int64(ts));
             g_variant_builder_add(&builder, "{sv}", "event",
-                                  g_variant_new_string(ev));
+                                  pod_variant_new_string_lossy(ev));
             g_variant_builder_add(&builder, "{sv}", "title",
-                                  g_variant_new_string(title));
+                                  pod_variant_new_string_lossy(title));
             g_variant_builder_add(&builder, "{sv}", "message",
-                                  g_variant_new_string(message));
+                                  pod_variant_new_string_lossy(message));
             g_variant_builder_add(&builder, "{sv}", "priority",
                                   g_variant_new_int64(priority));
             g_variant_builder_add(&builder, "{sv}", "tags",
-                                  g_variant_new_string(tags));
+                                  pod_variant_new_string_lossy(tags));
             g_variant_builder_add(&builder, "{sv}", "click",
-                                  g_variant_new_string(click));
+                                  pod_variant_new_string_lossy(click));
             g_variant_builder_add(&builder, "{sv}", "attachment_url",
-                                  g_variant_new_string(attach_url));
+                                  pod_variant_new_string_lossy(attach_url));
 
             event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
             g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
@@ -294,7 +294,7 @@ on_read_ready(GObject      *source,
 
             g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&eb, "{sv}", "topic",
-                                  g_variant_new_string(s->topic));
+                                  pod_variant_new_string_lossy(s->topic));
             ev = g_variant_ref_sink(g_variant_builder_end(&eb));
             g_signal_emit_by_name(self, "event-fired", "on_disconnected", ev);
             g_variant_unref(ev);
@@ -321,7 +321,7 @@ on_read_ready(GObject      *source,
 
         g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&eb, "{sv}", "topic",
-                              g_variant_new_string(s->topic));
+                              pod_variant_new_string_lossy(s->topic));
         ev = g_variant_ref_sink(g_variant_builder_end(&eb));
         g_signal_emit_by_name(self, "event-fired", "on_disconnected", ev);
         g_variant_unref(ev);
@@ -399,7 +399,7 @@ on_sse_response(GObject      *source,
 
             g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&eb, "{sv}", "topic",
-                                  g_variant_new_string(s->topic));
+                                  pod_variant_new_string_lossy(s->topic));
             ev = g_variant_ref_sink(g_variant_builder_end(&eb));
             g_signal_emit_by_name(self, "event-fired", "on_disconnected", ev);
             g_variant_unref(ev);

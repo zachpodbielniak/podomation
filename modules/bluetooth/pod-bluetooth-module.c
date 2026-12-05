@@ -70,7 +70,7 @@ pod_bt_build_device_list(PodBluetoothModule *self)
 
     g_variant_builder_add(&b, "{sv}", "count", g_variant_new_int32((gint)n));
     g_variant_builder_add(&b, "{sv}", "devices",
-                          g_variant_new_string(names->str));
+                          pod_variant_new_string_lossy(names->str));
     g_string_free(names, TRUE);
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }

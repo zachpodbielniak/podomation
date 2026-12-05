@@ -164,7 +164,7 @@ handle_trigger(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "triggered",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             *result = g_variant_builder_end(&rb);
             g_free(errmsg);
         }
@@ -254,7 +254,7 @@ handle_get_property(PodEventHandler  *handler,
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(udev_safe_str(value)));
+                              pod_variant_new_string_lossy(udev_safe_str(value)));
         g_variant_builder_add(&rb, "{sv}", "found",
                               g_variant_new_boolean(value != NULL));
         *result = g_variant_builder_end(&rb);
@@ -309,22 +309,22 @@ handle_get_device_info(PodEventHandler  *handler,
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "subsystem",
-                              g_variant_new_string(udev_safe_str(
+                              pod_variant_new_string_lossy(udev_safe_str(
                                   udev_device_get_subsystem(dev))));
         g_variant_builder_add(&rb, "{sv}", "devtype",
-                              g_variant_new_string(udev_safe_str(
+                              pod_variant_new_string_lossy(udev_safe_str(
                                   udev_device_get_devtype(dev))));
         g_variant_builder_add(&rb, "{sv}", "devnode",
-                              g_variant_new_string(udev_safe_str(
+                              pod_variant_new_string_lossy(udev_safe_str(
                                   udev_device_get_devnode(dev))));
         g_variant_builder_add(&rb, "{sv}", "devpath",
-                              g_variant_new_string(udev_safe_str(
+                              pod_variant_new_string_lossy(udev_safe_str(
                                   udev_device_get_devpath(dev))));
         g_variant_builder_add(&rb, "{sv}", "syspath",
-                              g_variant_new_string(udev_safe_str(
+                              pod_variant_new_string_lossy(udev_safe_str(
                                   udev_device_get_syspath(dev))));
         g_variant_builder_add(&rb, "{sv}", "driver",
-                              g_variant_new_string(udev_safe_str(
+                              pod_variant_new_string_lossy(udev_safe_str(
                                   udev_device_get_driver(dev))));
 
         /* Build properties dict */
@@ -332,9 +332,10 @@ handle_get_device_info(PodEventHandler  *handler,
         props = udev_device_get_properties_list_entry(dev);
         udev_list_entry_foreach(entry, props)
         {
-            g_variant_builder_add(&props_builder, "{ss}",
-                                  udev_list_entry_get_name(entry),
-                                  udev_safe_str(udev_list_entry_get_value(entry)));
+            g_variant_builder_add(&props_builder, "{@s@s}",
+                                  pod_variant_new_string_lossy(udev_list_entry_get_name(entry)),
+                                  pod_variant_new_string_lossy(udev_safe_str(
+                                      udev_list_entry_get_value(entry))));
         }
         g_variant_builder_add(&rb, "{sv}", "properties",
                               g_variant_builder_end(&props_builder));
@@ -416,17 +417,17 @@ handle_list_devices(PodEventHandler  *handler,
 
             g_variant_builder_init(&dev_builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&dev_builder, "{sv}", "subsystem",
-                g_variant_new_string(udev_safe_str(udev_device_get_subsystem(dev))));
+                pod_variant_new_string_lossy(udev_safe_str(udev_device_get_subsystem(dev))));
             g_variant_builder_add(&dev_builder, "{sv}", "devtype",
-                g_variant_new_string(udev_safe_str(udev_device_get_devtype(dev))));
+                pod_variant_new_string_lossy(udev_safe_str(udev_device_get_devtype(dev))));
             g_variant_builder_add(&dev_builder, "{sv}", "devnode",
-                g_variant_new_string(udev_safe_str(udev_device_get_devnode(dev))));
+                pod_variant_new_string_lossy(udev_safe_str(udev_device_get_devnode(dev))));
             g_variant_builder_add(&dev_builder, "{sv}", "devpath",
-                g_variant_new_string(udev_safe_str(udev_device_get_devpath(dev))));
+                pod_variant_new_string_lossy(udev_safe_str(udev_device_get_devpath(dev))));
             g_variant_builder_add(&dev_builder, "{sv}", "syspath",
-                g_variant_new_string(udev_safe_str(udev_device_get_syspath(dev))));
+                pod_variant_new_string_lossy(udev_safe_str(udev_device_get_syspath(dev))));
             g_variant_builder_add(&dev_builder, "{sv}", "driver",
-                g_variant_new_string(udev_safe_str(udev_device_get_driver(dev))));
+                pod_variant_new_string_lossy(udev_safe_str(udev_device_get_driver(dev))));
 
             g_variant_builder_add(&arr, "a{sv}",
                                   &dev_builder);
@@ -535,10 +536,10 @@ handle_wait_for_device(PodEventHandler  *handler,
                     g_variant_builder_add(&rb, "{sv}", "found",
                                           g_variant_new_boolean(TRUE));
                     g_variant_builder_add(&rb, "{sv}", "devpath",
-                                          g_variant_new_string(udev_safe_str(
+                                          pod_variant_new_string_lossy(udev_safe_str(
                                               udev_device_get_devpath(dev))));
                     g_variant_builder_add(&rb, "{sv}", "devnode",
-                                          g_variant_new_string(udev_safe_str(
+                                          pod_variant_new_string_lossy(udev_safe_str(
                                               udev_device_get_devnode(dev))));
                     g_variant_builder_add(&rb, "{sv}", "error",
                                           g_variant_new_string(""));
@@ -614,10 +615,10 @@ handle_wait_for_device(PodEventHandler  *handler,
                     g_variant_builder_add(&rb, "{sv}", "found",
                                           g_variant_new_boolean(TRUE));
                     g_variant_builder_add(&rb, "{sv}", "devpath",
-                                          g_variant_new_string(udev_safe_str(
+                                          pod_variant_new_string_lossy(udev_safe_str(
                                               udev_device_get_devpath(dev))));
                     g_variant_builder_add(&rb, "{sv}", "devnode",
-                                          g_variant_new_string(udev_safe_str(
+                                          pod_variant_new_string_lossy(udev_safe_str(
                                               udev_device_get_devnode(dev))));
                     g_variant_builder_add(&rb, "{sv}", "error",
                                           g_variant_new_string(""));

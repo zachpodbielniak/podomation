@@ -54,9 +54,9 @@ pod_idle_build_status(PodIdleModule *self)
     g_variant_builder_add(&b, "{sv}", "idle_seconds",
                           g_variant_new_int32(secs >= 0 ? secs : 0));
     g_variant_builder_add(&b, "{sv}", "locked",
-                          g_variant_new_string(self->locked ? "true" : "false"));
+                          pod_variant_new_string_lossy(self->locked ? "true" : "false"));
     g_variant_builder_add(&b, "{sv}", "inhibited",
-                          g_variant_new_string(self->inhibit_fd >= 0 ? "true"
+                          pod_variant_new_string_lossy(self->inhibit_fd >= 0 ? "true"
                                                                      : "false"));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }

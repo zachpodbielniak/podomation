@@ -51,7 +51,7 @@ tg_ok_result(const gchar *ok_value)
     GVariantBuilder rb;
     g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&rb, "{sv}", "ok",
-                          g_variant_new_string(ok_value));
+                          pod_variant_new_string_lossy(ok_value));
     return g_variant_ref_sink(g_variant_builder_end(&rb));
 }
 

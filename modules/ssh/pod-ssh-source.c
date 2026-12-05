@@ -112,9 +112,9 @@ process_stdout_chunk(PodSshModule *self,
 
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&builder, "{sv}", "line",
-                                  g_variant_new_string(line));
+                                  pod_variant_new_string_lossy(line));
             g_variant_builder_add(&builder, "{sv}", "host",
-                                  g_variant_new_string(effective_host));
+                                  pod_variant_new_string_lossy(effective_host));
             event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
             emit_event_from_thread(self, context, "on_line", event_data);
@@ -130,11 +130,11 @@ process_stdout_chunk(PodSshModule *self,
         /* Emit the raw chunk as-is */
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "data",
-                              g_variant_new_string(buf));
+                              pod_variant_new_string_lossy(buf));
         g_variant_builder_add(&builder, "{sv}", "size",
                               g_variant_new_int64((gint64)nread));
         g_variant_builder_add(&builder, "{sv}", "host",
-                              g_variant_new_string(effective_host));
+                              pod_variant_new_string_lossy(effective_host));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         emit_event_from_thread(self, context, "on_data", event_data);
@@ -175,10 +175,10 @@ watch_thread_run_once(PodSshModule *self,
     {
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "message",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   error ? error->message : "socket error"));
         g_variant_builder_add(&builder, "{sv}", "host",
-                              g_variant_new_string(effective_host));
+                              pod_variant_new_string_lossy(effective_host));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
         emit_event_from_thread(self, context, "on_error", event_data);
         g_variant_unref(event_data);
@@ -191,10 +191,10 @@ watch_thread_run_once(PodSshModule *self,
     {
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "message",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   error ? error->message : "session error"));
         g_variant_builder_add(&builder, "{sv}", "host",
-                              g_variant_new_string(effective_host));
+                              pod_variant_new_string_lossy(effective_host));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
         emit_event_from_thread(self, context, "on_error", event_data);
         g_variant_unref(event_data);
@@ -211,7 +211,7 @@ watch_thread_run_once(PodSshModule *self,
         g_variant_builder_add(&builder, "{sv}", "message",
                               g_variant_new_string("failed to open channel"));
         g_variant_builder_add(&builder, "{sv}", "host",
-                              g_variant_new_string(effective_host));
+                              pod_variant_new_string_lossy(effective_host));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
         emit_event_from_thread(self, context, "on_error", event_data);
         g_variant_unref(event_data);
@@ -225,7 +225,7 @@ watch_thread_run_once(PodSshModule *self,
         g_variant_builder_add(&builder, "{sv}", "message",
                               g_variant_new_string("failed to exec command"));
         g_variant_builder_add(&builder, "{sv}", "host",
-                              g_variant_new_string(effective_host));
+                              pod_variant_new_string_lossy(effective_host));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
         emit_event_from_thread(self, context, "on_error", event_data);
         g_variant_unref(event_data);
@@ -237,9 +237,9 @@ watch_thread_run_once(PodSshModule *self,
     /* Emit on_connected */
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "host",
-                          g_variant_new_string(effective_host));
+                          pod_variant_new_string_lossy(effective_host));
     g_variant_builder_add(&builder, "{sv}", "user",
-                          g_variant_new_string(effective_user));
+                          pod_variant_new_string_lossy(effective_user));
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     emit_event_from_thread(self, context, "on_connected", event_data);
     g_variant_unref(event_data);
@@ -301,9 +301,9 @@ watch_thread_run_once(PodSshModule *self,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "line",
-                              g_variant_new_string(line));
+                              pod_variant_new_string_lossy(line));
         g_variant_builder_add(&builder, "{sv}", "host",
-                              g_variant_new_string(effective_host));
+                              pod_variant_new_string_lossy(effective_host));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
         emit_event_from_thread(self, context, "on_line", event_data);
         g_variant_unref(event_data);
@@ -326,7 +326,7 @@ watch_thread_run_once(PodSshModule *self,
     g_variant_builder_add(&builder, "{sv}", "exit_code",
                           g_variant_new_int64((gint64)exit_code));
     g_variant_builder_add(&builder, "{sv}", "host",
-                          g_variant_new_string(effective_host));
+                          pod_variant_new_string_lossy(effective_host));
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     emit_event_from_thread(self, context, "on_command_exit", event_data);
     g_variant_unref(event_data);
@@ -337,7 +337,7 @@ watch_thread_run_once(PodSshModule *self,
     /* Emit on_disconnected */
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "host",
-                          g_variant_new_string(effective_host));
+                          pod_variant_new_string_lossy(effective_host));
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     emit_event_from_thread(self, context, "on_disconnected", event_data);
     g_variant_unref(event_data);

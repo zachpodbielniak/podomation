@@ -436,6 +436,46 @@ test_bash_module_handler_params_unknown(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Test: script output that is not UTF-8 survives (VENTURE #144)       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * run_inline parses key=value lines from stdout, so the bad bytes can
+ * be a key, a value, and part of the raw stdout. Each used to reach
+ * g_variant_new_string() unvalidated; now all three are present with
+ * U+FFFD in place of each bad byte.
+ */
+static void
+test_bash_module_run_inline_invalid_utf8(void)
+{
+	PodBashModule       *m;
+	g_autoptr(GVariant)  params = NULL;
+	g_autoptr(GVariant)  result = NULL;
+	const gchar         *val = NULL;
+	gboolean             ret;
+
+	m = g_object_new(POD_TYPE_BASH_MODULE, NULL);
+	params = g_variant_ref_sink(g_variant_new("(s)",
+		"printf 'v=\\377\\n'\n"
+		"printf 'k\\376=x\\n'\n"));
+
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "run_inline", NULL, params, &result);
+	g_assert_true(ret);
+	g_assert_nonnull(result);
+	g_variant_ref_sink(result);
+
+	g_assert_true(g_variant_lookup(result, "v", "&s", &val));
+	g_assert_cmpstr(val, ==, "\xef\xbf\xbd");
+	g_assert_true(g_variant_lookup(result, "k\xef\xbf\xbd", "&s", &val));
+	g_assert_cmpstr(val, ==, "x");
+	g_assert_true(g_variant_lookup(result, "stdout", "&s", &val));
+	g_assert_true(g_utf8_validate(val, -1, NULL));
+
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -482,6 +522,8 @@ main(int   argc,
 	                test_bash_module_handler_params_run_inline);
 	g_test_add_func("/bash-module/handler-params-unknown",
 	                test_bash_module_handler_params_unknown);
+	g_test_add_func("/bash-module/run-inline-invalid-utf8",
+	                test_bash_module_run_inline_invalid_utf8);
 
 	return g_test_run();
 }

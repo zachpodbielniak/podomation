@@ -124,10 +124,10 @@ pod_octoprint_status_variant(PodOctoprintModule *self)
     GVariantBuilder b;
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "state",
-                          g_variant_new_string(
+                          pod_variant_new_string_lossy(
                               self->cur.state != NULL ? self->cur.state : ""));
     g_variant_builder_add(&b, "{sv}", "job",
-                          g_variant_new_string(
+                          pod_variant_new_string_lossy(
                               self->cur.job_name != NULL
                                   ? self->cur.job_name : ""));
     g_variant_builder_add(&b, "{sv}", "completion",

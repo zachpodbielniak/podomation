@@ -278,9 +278,9 @@ parse_kv_output(const gchar *stdout_text,
                 g_strstrip(eq + 1);
                 if (lines[i][0] != '\0')
                 {
-                    g_variant_builder_add(&builder, "{sv}",
-                                          lines[i],
-                                          g_variant_new_string(eq + 1));
+                    g_variant_builder_add(&builder, "{@sv}",
+                                          pod_variant_new_string_lossy(lines[i]),
+                                          pod_variant_new_string_lossy(eq + 1));
                 }
             }
         }
@@ -289,10 +289,10 @@ parse_kv_output(const gchar *stdout_text,
 
     /* Always include raw stdout, stderr, exit_code */
     g_variant_builder_add(&builder, "{sv}", "stdout",
-                          g_variant_new_string(stdout_text != NULL
+                          pod_variant_new_string_lossy(stdout_text != NULL
                                                ? stdout_text : ""));
     g_variant_builder_add(&builder, "{sv}", "stderr",
-                          g_variant_new_string(stderr_text != NULL
+                          pod_variant_new_string_lossy(stderr_text != NULL
                                                ? stderr_text : ""));
     g_variant_builder_add(&builder, "{sv}", "exit_code",
                           g_variant_new_int32(exit_code));
@@ -599,7 +599,7 @@ source_stdout_watch_cb(GIOChannel   *channel,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "line",
-                              g_variant_new_string(line));
+                              pod_variant_new_string_lossy(line));
         event_data = g_variant_builder_end(&builder);
 
         g_signal_emit_by_name(self, "event-fired",

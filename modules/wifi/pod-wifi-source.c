@@ -80,16 +80,16 @@ wifi_event_data(WifiDevice  *dev,
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "interface",
-                          g_variant_new_string(dev->interface != NULL
+                          pod_variant_new_string_lossy(dev->interface != NULL
                                                    ? dev->interface : ""));
     g_variant_builder_add(&b, "{sv}", "connected",
-                          g_variant_new_string(dev->connected ? "true"
+                          pod_variant_new_string_lossy(dev->connected ? "true"
                                                               : "false"));
     g_variant_builder_add(&b, "{sv}", "ssid",
-                          g_variant_new_string(dev->ssid != NULL
+                          pod_variant_new_string_lossy(dev->ssid != NULL
                                                    ? dev->ssid : ""));
     g_variant_builder_add(&b, "{sv}", "bssid",
-                          g_variant_new_string(dev->bssid != NULL
+                          pod_variant_new_string_lossy(dev->bssid != NULL
                                                    ? dev->bssid : ""));
     if (dev->signal >= 0)
         g_variant_builder_add(&b, "{sv}", "signal",
@@ -98,17 +98,17 @@ wifi_event_data(WifiDevice  *dev,
         g_variant_builder_add(&b, "{sv}", "frequency",
                               g_variant_new_int32(dev->frequency));
     g_variant_builder_add(&b, "{sv}", "security",
-                          g_variant_new_string(dev->security != NULL
+                          pod_variant_new_string_lossy(dev->security != NULL
                                                    ? dev->security : ""));
     g_variant_builder_add(&b, "{sv}", "connectivity",
-                          g_variant_new_string(
+                          pod_variant_new_string_lossy(
                               pod_wifi_connectivity_string(
                                   (guint)dev->module->connectivity)));
     if (previous_ssid != NULL)
         g_variant_builder_add(&b, "{sv}", "previous_ssid",
-                              g_variant_new_string(previous_ssid));
+                              pod_variant_new_string_lossy(previous_ssid));
     g_variant_builder_add(&b, "{sv}", "initial",
-                          g_variant_new_string(initial ? "true" : "false"));
+                          pod_variant_new_string_lossy(initial ? "true" : "false"));
     if (threshold >= 0)
         g_variant_builder_add(&b, "{sv}", "threshold",
                               g_variant_new_int32(threshold));
@@ -240,14 +240,14 @@ wifi_apply_state(WifiDevice  *dev,
 
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&b, "{sv}", "interface",
-                              g_variant_new_string(dev->interface != NULL
+                              pod_variant_new_string_lossy(dev->interface != NULL
                                                        ? dev->interface : ""));
         g_variant_builder_add(&b, "{sv}", "ssid",
-                              g_variant_new_string(dev->ssid));
+                              pod_variant_new_string_lossy(dev->ssid));
         g_variant_builder_add(&b, "{sv}", "bssid",
-                              g_variant_new_string(dev->bssid));
+                              pod_variant_new_string_lossy(dev->bssid));
         g_variant_builder_add(&b, "{sv}", "previous_bssid",
-                              g_variant_new_string(old_bssid));
+                              pod_variant_new_string_lossy(old_bssid));
         if (signal >= 0)
             g_variant_builder_add(&b, "{sv}", "signal",
                                   g_variant_new_int32(signal));
@@ -258,7 +258,7 @@ wifi_apply_state(WifiDevice  *dev,
             g_variant_builder_add(&b, "{sv}", "previous_frequency",
                                   g_variant_new_int32(old_frequency));
         g_variant_builder_add(&b, "{sv}", "connectivity",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   pod_wifi_connectivity_string(
                                       (guint)self->connectivity)));
         d = g_variant_ref_sink(g_variant_builder_end(&b));
@@ -308,9 +308,9 @@ wifi_apply_scan(WifiDevice *dev,
 
                 g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&b, "{sv}", "interface",
-                                      g_variant_new_string(ifname));
+                                      pod_variant_new_string_lossy(ifname));
                 g_variant_builder_add(&b, "{sv}", "ssid",
-                                      g_variant_new_string((const gchar *)k));
+                                      pod_variant_new_string_lossy((const gchar *)k));
                 g_variant_builder_add(&b, "{sv}", "signal",
                                       g_variant_new_int32(GPOINTER_TO_INT(v)));
                 d = g_variant_ref_sink(g_variant_builder_end(&b));
@@ -336,9 +336,9 @@ wifi_apply_scan(WifiDevice *dev,
 
                 g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&b, "{sv}", "interface",
-                                      g_variant_new_string(ifname));
+                                      pod_variant_new_string_lossy(ifname));
                 g_variant_builder_add(&b, "{sv}", "ssid",
-                                      g_variant_new_string((const gchar *)k));
+                                      pod_variant_new_string_lossy((const gchar *)k));
                 d = g_variant_ref_sink(g_variant_builder_end(&b));
 
                 g_signal_emit_by_name(self, "event-fired",
@@ -357,7 +357,7 @@ wifi_apply_scan(WifiDevice *dev,
 
             g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&b, "{sv}", "interface",
-                                  g_variant_new_string(ifname));
+                                  pod_variant_new_string_lossy(ifname));
             g_variant_builder_add(&b, "{sv}", "count",
                                   g_variant_new_int32(
                                       (gint)g_hash_table_size(nets)));
@@ -400,10 +400,10 @@ wifi_apply_global(PodWifiModule *self,
 
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&b, "{sv}", "connectivity",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   pod_wifi_connectivity_string((guint)connectivity)));
         g_variant_builder_add(&b, "{sv}", "previous",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   pod_wifi_connectivity_string((guint)old_conn)));
         d = g_variant_ref_sink(g_variant_builder_end(&b));
         g_signal_emit_by_name(self, "event-fired", "on_connectivity_change", d);
@@ -431,7 +431,7 @@ wifi_apply_global(PodWifiModule *self,
 
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&b, "{sv}", "enabled",
-                              g_variant_new_string(radio ? "true" : "false"));
+                              pod_variant_new_string_lossy(radio ? "true" : "false"));
         d = g_variant_ref_sink(g_variant_builder_end(&b));
         g_signal_emit_by_name(self, "event-fired", "on_radio_change", d);
         g_variant_unref(d);

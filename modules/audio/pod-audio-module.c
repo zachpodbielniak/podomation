@@ -93,10 +93,10 @@ pod_audio_status(PodAudioModule *self)
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "sink",
-                          g_variant_new_string(name != NULL ? name : ""));
+                          pod_variant_new_string_lossy(name != NULL ? name : ""));
     g_variant_builder_add(&b, "{sv}", "volume", g_variant_new_int32(vol));
     g_variant_builder_add(&b, "{sv}", "muted",
-                          g_variant_new_string(muted ? "true" : "false"));
+                          pod_variant_new_string_lossy(muted ? "true" : "false"));
     g_free(name);
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }

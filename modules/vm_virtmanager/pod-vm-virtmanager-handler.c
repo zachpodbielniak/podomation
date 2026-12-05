@@ -363,7 +363,7 @@ build_error_result(GVariant   **result,
     g_variant_builder_add(&rb, "{sv}", "success",
                           g_variant_new_boolean(FALSE));
     g_variant_builder_add(&rb, "{sv}", "error",
-                          g_variant_new_string(msg != NULL ? msg : ""));
+                          pod_variant_new_string_lossy(msg != NULL ? msg : ""));
     *result = g_variant_builder_end(&rb);
 }
 
@@ -949,7 +949,7 @@ handle_list_snapshots(PodVmVirtmanagerModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "snapshots",
-                              g_variant_new_string(json->str));
+                              pod_variant_new_string_lossy(json->str));
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_uint32((guint32)n_snaps));
         *result = g_variant_builder_end(&rb);
@@ -1062,15 +1062,15 @@ handle_get_info(PodVmVirtmanagerModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "state",
-            g_variant_new_string(domain_state_str(info.state)));
+            pod_variant_new_string_lossy(domain_state_str(info.state)));
         g_variant_builder_add(&rb, "{sv}", "max_memory_kb",
-            g_variant_new_string(max_mem_str));
+            pod_variant_new_string_lossy(max_mem_str));
         g_variant_builder_add(&rb, "{sv}", "memory_kb",
-            g_variant_new_string(mem_str));
+            pod_variant_new_string_lossy(mem_str));
         g_variant_builder_add(&rb, "{sv}", "nr_virt_cpus",
             g_variant_new_uint32((guint32)info.nrVirtCpu));
         g_variant_builder_add(&rb, "{sv}", "cpu_time_ns",
-            g_variant_new_string(cpu_time_str));
+            pod_variant_new_string_lossy(cpu_time_str));
         g_variant_builder_add(&rb, "{sv}", "autostart",
             g_variant_new_boolean(autostart_val != 0));
         g_variant_builder_add(&rb, "{sv}", "persistent",
@@ -1128,7 +1128,7 @@ handle_get_xml(PodVmVirtmanagerModule *self,
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "xml",
-            g_variant_new_string(xml));
+            pod_variant_new_string_lossy(xml));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1588,7 +1588,7 @@ handle_list_domains(PodVmVirtmanagerModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "domains",
-                              g_variant_new_string(json->str));
+                              pod_variant_new_string_lossy(json->str));
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_uint32((guint32)n_doms));
         *result = g_variant_builder_end(&rb);
@@ -1639,7 +1639,7 @@ handle_define_xml(PodVmVirtmanagerModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "domain_name",
-                              g_variant_new_string(name != NULL ? name : ""));
+                              pod_variant_new_string_lossy(name != NULL ? name : ""));
         g_variant_builder_add(&rb, "{sv}", "error",
                               g_variant_new_string(""));
         *result = g_variant_builder_end(&rb);

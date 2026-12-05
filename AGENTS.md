@@ -462,6 +462,11 @@ make test                           # Run all
 
 ## Conventions
 
+- **Never pass a non-literal string to `g_variant_new_string()`.** Use
+  `pod_variant_new_string_lossy()` (`core/pod-util.h`): invalid UTF-8 is a
+  GLib-CRITICAL and a dropped key, and command output, file data, headers and
+  query strings can hold any bytes. A key from outside text uses `"{@sv}"`
+  with the helper. See `docs/module-development.org#strings-you-did-not-write`.
 - **Never reach for the default `GMainContext`.** `g_timeout_add()`,
   `g_idle_add()`, `g_io_add_watch()`, `g_unix_fd_add()`,
   `g_unix_signal_add()` and `g_source_remove()` all operate on the

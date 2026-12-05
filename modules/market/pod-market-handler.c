@@ -95,7 +95,7 @@ pod_market_module_handle_event(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "ok",
                                   g_variant_new_string("true"));
             g_variant_builder_add(&rb, "{sv}", "symbol",
-                                  g_variant_new_string(sym));
+                                  pod_variant_new_string_lossy(sym));
             *result = g_variant_ref_sink(g_variant_builder_end(&rb));
         }
         g_free(sym); g_free(op); g_free(val);

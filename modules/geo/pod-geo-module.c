@@ -57,10 +57,10 @@ pod_geo_location_data(PodGeoModule *self)
     g_variant_builder_add(&b, "{sv}", "accuracy",
                           g_variant_new_double(self->accuracy));
     g_variant_builder_add(&b, "{sv}", "source",
-                          g_variant_new_string(self->source != NULL
+                          pod_variant_new_string_lossy(self->source != NULL
                                                    ? self->source : ""));
     g_variant_builder_add(&b, "{sv}", "city",
-                          g_variant_new_string(self->city != NULL
+                          pod_variant_new_string_lossy(self->city != NULL
                                                    ? self->city : ""));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }

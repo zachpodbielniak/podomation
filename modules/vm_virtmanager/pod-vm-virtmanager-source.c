@@ -692,13 +692,13 @@ on_lifecycle_cb(virConnectPtr            conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "event_type",
-        g_variant_new_string(lifecycle_event_type_str(event)));
+        pod_variant_new_string_lossy(lifecycle_event_type_str(event)));
     g_variant_builder_add(&builder, "{sv}", "detail",
-        g_variant_new_string(lifecycle_detail_str(event, detail)));
+        pod_variant_new_string_lossy(lifecycle_detail_str(event, detail)));
 
     emit_event(self, "on_lifecycle", g_variant_builder_end(&builder));
 
@@ -722,9 +722,9 @@ on_reboot_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
 
     emit_event(self, "on_reboot", g_variant_builder_end(&builder));
 
@@ -759,15 +759,15 @@ on_io_error_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "src_path",
-        g_variant_new_string(src_path != NULL ? src_path : ""));
+        pod_variant_new_string_lossy(src_path != NULL ? src_path : ""));
     g_variant_builder_add(&builder, "{sv}", "dev_alias",
-        g_variant_new_string(dev_alias != NULL ? dev_alias : ""));
+        pod_variant_new_string_lossy(dev_alias != NULL ? dev_alias : ""));
     g_variant_builder_add(&builder, "{sv}", "action",
-        g_variant_new_string(action_str));
+        pod_variant_new_string_lossy(action_str));
 
     emit_event(self, "on_io_error", g_variant_builder_end(&builder));
 
@@ -805,11 +805,11 @@ on_watchdog_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "action",
-        g_variant_new_string(action_str));
+        pod_variant_new_string_lossy(action_str));
 
     emit_event(self, "on_watchdog", g_variant_builder_end(&builder));
 
@@ -857,17 +857,17 @@ on_graphics_cb(virConnectPtr              conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "phase",
-        g_variant_new_string(phase_str));
+        pod_variant_new_string_lossy(phase_str));
     g_variant_builder_add(&builder, "{sv}", "local_address",
-        g_variant_new_string(local_addr));
+        pod_variant_new_string_lossy(local_addr));
     g_variant_builder_add(&builder, "{sv}", "remote_address",
-        g_variant_new_string(remote_addr));
+        pod_variant_new_string_lossy(remote_addr));
     g_variant_builder_add(&builder, "{sv}", "auth_scheme",
-        g_variant_new_string(auth_scheme != NULL ? auth_scheme : ""));
+        pod_variant_new_string_lossy(auth_scheme != NULL ? auth_scheme : ""));
 
     emit_event(self, "on_graphics", g_variant_builder_end(&builder));
 
@@ -893,11 +893,11 @@ on_device_added_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "device_alias",
-        g_variant_new_string(dev_alias != NULL ? dev_alias : ""));
+        pod_variant_new_string_lossy(dev_alias != NULL ? dev_alias : ""));
 
     emit_event(self, "on_device_added", g_variant_builder_end(&builder));
 
@@ -921,11 +921,11 @@ on_device_removed_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "device_alias",
-        g_variant_new_string(dev_alias != NULL ? dev_alias : ""));
+        pod_variant_new_string_lossy(dev_alias != NULL ? dev_alias : ""));
 
     emit_event(self, "on_device_removed", g_variant_builder_end(&builder));
 
@@ -949,11 +949,11 @@ on_device_removal_failed_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "device_alias",
-        g_variant_new_string(dev_alias != NULL ? dev_alias : ""));
+        pod_variant_new_string_lossy(dev_alias != NULL ? dev_alias : ""));
 
     emit_event(self, "on_device_removal_failed", g_variant_builder_end(&builder));
 
@@ -992,17 +992,17 @@ on_disk_change_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "old_src_path",
-        g_variant_new_string(old_src_path != NULL ? old_src_path : ""));
+        pod_variant_new_string_lossy(old_src_path != NULL ? old_src_path : ""));
     g_variant_builder_add(&builder, "{sv}", "new_src_path",
-        g_variant_new_string(new_src_path != NULL ? new_src_path : ""));
+        pod_variant_new_string_lossy(new_src_path != NULL ? new_src_path : ""));
     g_variant_builder_add(&builder, "{sv}", "dev_alias",
-        g_variant_new_string(dev_alias != NULL ? dev_alias : ""));
+        pod_variant_new_string_lossy(dev_alias != NULL ? dev_alias : ""));
     g_variant_builder_add(&builder, "{sv}", "reason",
-        g_variant_new_string(reason_str));
+        pod_variant_new_string_lossy(reason_str));
 
     emit_event(self, "on_disk_change", g_variant_builder_end(&builder));
 
@@ -1036,13 +1036,13 @@ on_tray_change_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "dev_alias",
-        g_variant_new_string(dev_alias != NULL ? dev_alias : ""));
+        pod_variant_new_string_lossy(dev_alias != NULL ? dev_alias : ""));
     g_variant_builder_add(&builder, "{sv}", "reason",
-        g_variant_new_string(reason_str));
+        pod_variant_new_string_lossy(reason_str));
 
     emit_event(self, "on_tray_change", g_variant_builder_end(&builder));
 
@@ -1090,15 +1090,15 @@ on_block_job_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "disk_path",
-        g_variant_new_string(disk != NULL ? disk : ""));
+        pod_variant_new_string_lossy(disk != NULL ? disk : ""));
     g_variant_builder_add(&builder, "{sv}", "job_type",
-        g_variant_new_string(type_str));
+        pod_variant_new_string_lossy(type_str));
     g_variant_builder_add(&builder, "{sv}", "status",
-        g_variant_new_string(status_str));
+        pod_variant_new_string_lossy(status_str));
 
     emit_event(self, "on_block_job", g_variant_builder_end(&builder));
 
@@ -1148,13 +1148,13 @@ on_agent_lifecycle_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "state",
-        g_variant_new_string(state_str));
+        pod_variant_new_string_lossy(state_str));
     g_variant_builder_add(&builder, "{sv}", "reason",
-        g_variant_new_string(reason_str));
+        pod_variant_new_string_lossy(reason_str));
 
     emit_event(self, "on_agent_lifecycle", g_variant_builder_end(&builder));
 
@@ -1209,15 +1209,15 @@ on_memory_failure_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "recipient",
-        g_variant_new_string(recipient_str));
+        pod_variant_new_string_lossy(recipient_str));
     g_variant_builder_add(&builder, "{sv}", "action",
-        g_variant_new_string(action_str));
+        pod_variant_new_string_lossy(action_str));
     g_variant_builder_add(&builder, "{sv}", "flags",
-        g_variant_new_string(flags_str));
+        pod_variant_new_string_lossy(flags_str));
 
     emit_event(self, "on_memory_failure", g_variant_builder_end(&builder));
 
@@ -1245,11 +1245,11 @@ on_migration_iteration_cb(virConnectPtr conn,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "domain_name",
-        g_variant_new_string(virDomainGetName(dom)));
+        pod_variant_new_string_lossy(virDomainGetName(dom)));
     g_variant_builder_add(&builder, "{sv}", "domain_uuid",
-        g_variant_new_string(uuid));
+        pod_variant_new_string_lossy(uuid));
     g_variant_builder_add(&builder, "{sv}", "iteration",
-        g_variant_new_string(iter_str));
+        pod_variant_new_string_lossy(iter_str));
 
     emit_event(self, "on_migration_iteration", g_variant_builder_end(&builder));
 

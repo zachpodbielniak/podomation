@@ -116,11 +116,11 @@ parse_gotify_message(JsonObject *obj, gint64 *out_id)
     g_variant_builder_add(&builder, "{sv}", "priority",
                           g_variant_new_int64(priority));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
     g_variant_builder_add(&builder, "{sv}", "title",
-                          g_variant_new_string(title));
+                          pod_variant_new_string_lossy(title));
     g_variant_builder_add(&builder, "{sv}", "date",
-                          g_variant_new_string(date));
+                          pod_variant_new_string_lossy(date));
 
     /* Include extras if present */
     if (json_object_has_member(obj, "extras") &&
@@ -146,8 +146,8 @@ parse_gotify_message(JsonObject *obj, gint64 *out_id)
             {
                 val_str = json_node_get_string(val_node);
                 if (val_str != NULL)
-                    g_variant_builder_add(&extras_builder, "{sv}", key,
-                                          g_variant_new_string(val_str));
+                    g_variant_builder_add(&extras_builder, "{@sv}", pod_variant_new_string_lossy(key),
+                                          pod_variant_new_string_lossy(val_str));
             }
         }
         g_list_free(members);

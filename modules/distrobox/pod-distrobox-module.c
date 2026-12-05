@@ -187,9 +187,9 @@ run_distrobox(GPtrArray  *argv,
 
     g_variant_builder_init(&rb, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&rb, "{sv}", "stdout",
-                          g_variant_new_string(out != NULL ? out : ""));
+                          pod_variant_new_string_lossy(out != NULL ? out : ""));
     g_variant_builder_add(&rb, "{sv}", "stderr",
-                          g_variant_new_string(err != NULL ? err : ""));
+                          pod_variant_new_string_lossy(err != NULL ? err : ""));
     g_variant_builder_add(&rb, "{sv}", "exit_code",
                           g_variant_new_int32(
                               WIFEXITED(status) ? WEXITSTATUS(status)
@@ -242,7 +242,7 @@ parse_list_names(const gchar *listing)
             g_strstrip(fields[1]);
 
             if (fields[1][0] != '\0')
-                g_variant_builder_add(&nb, "s", fields[1]);
+                g_variant_builder_add(&nb, "@s", pod_variant_new_string_lossy(fields[1]));
         }
 
         g_strfreev(fields);
@@ -535,7 +535,7 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
 
         while (g_variant_iter_next(&iter, "{&sv}", &key, &value))
         {
-            g_variant_builder_add(&rb, "{sv}", key, value);
+            g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(key), value);
             g_variant_unref(value);
         }
 
@@ -563,7 +563,7 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
              * against.
              */
             g_variant_builder_add(&rb, "{sv}", "exists",
-                                  g_variant_new_string(found ? "true"
+                                  pod_variant_new_string_lossy(found ? "true"
                                                              : "false"));
             ok = TRUE;
         }

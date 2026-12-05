@@ -74,12 +74,12 @@ pod_notif_build_data(const gchar *app, const gchar *summary,
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "app",
-                          g_variant_new_string(app != NULL ? app : ""));
+                          pod_variant_new_string_lossy(app != NULL ? app : ""));
     g_variant_builder_add(&b, "{sv}", "summary",
-                          g_variant_new_string(summary != NULL ? summary : ""));
+                          pod_variant_new_string_lossy(summary != NULL ? summary : ""));
     g_variant_builder_add(&b, "{sv}", "body",
-                          g_variant_new_string(text != NULL ? text : ""));
-    g_variant_builder_add(&b, "{sv}", "urgency", g_variant_new_string(urg));
+                          pod_variant_new_string_lossy(text != NULL ? text : ""));
+    g_variant_builder_add(&b, "{sv}", "urgency", pod_variant_new_string_lossy(urg));
     g_variant_builder_add(&b, "{sv}", "id", g_variant_new_int32((gint)id));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }

@@ -495,7 +495,7 @@ pod_cmacs_add_sv(GVariantBuilder *b,
 {
     if (value == NULL)
     {
-        g_variant_builder_add(b, "{sv}", name, g_variant_new_string(""));
+        g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name), g_variant_new_string(""));
         return;
     }
 
@@ -503,53 +503,53 @@ pod_cmacs_add_sv(GVariantBuilder *b,
         g_variant_is_of_type(value, G_VARIANT_TYPE_OBJECT_PATH) ||
         g_variant_is_of_type(value, G_VARIANT_TYPE_SIGNATURE))
     {
-        g_variant_builder_add(b, "{sv}", name,
-                              g_variant_new_string(g_variant_get_string(value, NULL)));
+        g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name),
+                              pod_variant_new_string_lossy(g_variant_get_string(value, NULL)));
     }
     else if (g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN))
     {
-        g_variant_builder_add(b, "{sv}", name,
-                              g_variant_new_string(g_variant_get_boolean(value)
+        g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name),
+                              pod_variant_new_string_lossy(g_variant_get_boolean(value)
                                                        ? "true" : "false"));
     }
     else if (g_variant_is_of_type(value, G_VARIANT_TYPE_INT32))
     {
-        g_variant_builder_add(b, "{sv}", name,
+        g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name),
                               g_variant_new_int32(g_variant_get_int32(value)));
     }
     else if (g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32))
     {
-        g_variant_builder_add(b, "{sv}", name,
+        g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name),
                               g_variant_new_int32((gint)g_variant_get_uint32(value)));
     }
     else if (g_variant_is_of_type(value, G_VARIANT_TYPE_INT64))
     {
-        g_variant_builder_add(b, "{sv}", name,
+        g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name),
                               g_variant_new_int32((gint)g_variant_get_int64(value)));
     }
     else if (g_variant_is_of_type(value, G_VARIANT_TYPE_UINT64))
     {
-        g_variant_builder_add(b, "{sv}", name,
+        g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name),
                               g_variant_new_int32((gint)g_variant_get_uint64(value)));
     }
     else if (g_variant_is_of_type(value, G_VARIANT_TYPE_DOUBLE))
     {
         gchar *s = g_strdup_printf("%g", g_variant_get_double(value));
-        g_variant_builder_add(b, "{sv}", name, g_variant_new_string(s));
+        g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name), pod_variant_new_string_lossy(s));
         g_free(s);
     }
     else if (g_variant_is_of_type(value, G_VARIANT_TYPE_STRING_ARRAY))
     {
         gchar **sv     = g_variant_dup_strv(value, NULL);
         gchar  *joined = g_strjoinv("\n", sv);
-        g_variant_builder_add(b, "{sv}", name, g_variant_new_string(joined));
+        g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name), pod_variant_new_string_lossy(joined));
         g_free(joined);
         g_strfreev(sv);
     }
     else
     {
         gchar *p = g_variant_print(value, FALSE);
-        g_variant_builder_add(b, "{sv}", name, g_variant_new_string(p));
+        g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name), pod_variant_new_string_lossy(p));
         g_free(p);
     }
 }

@@ -627,18 +627,18 @@ caldav_process_events(PodCaldavModule *self,
                 {
                     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&builder, "{sv}", "uid",
-                                          g_variant_new_string(ev->uid));
+                                          pod_variant_new_string_lossy(ev->uid));
                     g_variant_builder_add(&builder, "{sv}", "summary",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->summary ? ev->summary : ""));
                     g_variant_builder_add(&builder, "{sv}", "description",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->description ? ev->description : ""));
                     g_variant_builder_add(&builder, "{sv}", "location",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->location ? ev->location : ""));
                     g_variant_builder_add(&builder, "{sv}", "date",
-                                          g_variant_new_string(ev->date_str));
+                                          pod_variant_new_string_lossy(ev->date_str));
 
                     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
                     g_signal_emit_by_name(self, "event-fired",
@@ -666,14 +666,14 @@ caldav_process_events(PodCaldavModule *self,
 
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&builder, "{sv}", "uid",
-                                  g_variant_new_string(ev->uid));
+                                  pod_variant_new_string_lossy(ev->uid));
             g_variant_builder_add(&builder, "{sv}", "summary",
-                                  g_variant_new_string(
+                                  pod_variant_new_string_lossy(
                                       ev->summary ? ev->summary : ""));
             g_variant_builder_add(&builder, "{sv}", "dtstart",
-                                  g_variant_new_string(dtstart_iso));
+                                  pod_variant_new_string_lossy(dtstart_iso));
             g_variant_builder_add(&builder, "{sv}", "dtend",
-                                  g_variant_new_string(dtend_iso));
+                                  pod_variant_new_string_lossy(dtend_iso));
 
             event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
             g_signal_emit_by_name(self, "event-fired", "on_new_event", event_data);
@@ -700,22 +700,22 @@ caldav_process_events(PodCaldavModule *self,
 
                     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&builder, "{sv}", "uid",
-                                          g_variant_new_string(ev->uid));
+                                          pod_variant_new_string_lossy(ev->uid));
                     g_variant_builder_add(&builder, "{sv}", "summary",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->summary ? ev->summary : ""));
                     g_variant_builder_add(&builder, "{sv}", "description",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->description ? ev->description : ""));
                     g_variant_builder_add(&builder, "{sv}", "location",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->location ? ev->location : ""));
                     g_variant_builder_add(&builder, "{sv}", "dtstart",
-                                          g_variant_new_string(dtstart_iso));
+                                          pod_variant_new_string_lossy(dtstart_iso));
                     g_variant_builder_add(&builder, "{sv}", "dtend",
-                                          g_variant_new_string(dtend_iso));
+                                          pod_variant_new_string_lossy(dtend_iso));
                     g_variant_builder_add(&builder, "{sv}", "organizer",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->organizer ? ev->organizer : ""));
                     g_variant_builder_add(&builder, "{sv}", "minutes_until",
                                           g_variant_new_int64(minutes_until));
@@ -747,20 +747,20 @@ caldav_process_events(PodCaldavModule *self,
 
                     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&builder, "{sv}", "uid",
-                                          g_variant_new_string(ev->uid));
+                                          pod_variant_new_string_lossy(ev->uid));
                     g_variant_builder_add(&builder, "{sv}", "summary",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->summary ? ev->summary : ""));
                     g_variant_builder_add(&builder, "{sv}", "description",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->description ? ev->description : ""));
                     g_variant_builder_add(&builder, "{sv}", "location",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->location ? ev->location : ""));
                     g_variant_builder_add(&builder, "{sv}", "dtstart",
-                                          g_variant_new_string(dtstart_iso));
+                                          pod_variant_new_string_lossy(dtstart_iso));
                     g_variant_builder_add(&builder, "{sv}", "dtend",
-                                          g_variant_new_string(dtend_iso));
+                                          pod_variant_new_string_lossy(dtend_iso));
 
                     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
                     g_signal_emit_by_name(self, "event-fired",
@@ -789,12 +789,12 @@ caldav_process_events(PodCaldavModule *self,
 
                     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&builder, "{sv}", "uid",
-                                          g_variant_new_string(ev->uid));
+                                          pod_variant_new_string_lossy(ev->uid));
                     g_variant_builder_add(&builder, "{sv}", "summary",
-                                          g_variant_new_string(
+                                          pod_variant_new_string_lossy(
                                               ev->summary ? ev->summary : ""));
                     g_variant_builder_add(&builder, "{sv}", "dtend",
-                                          g_variant_new_string(dtend_iso));
+                                          pod_variant_new_string_lossy(dtend_iso));
 
                     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
                     g_signal_emit_by_name(self, "event-fired",

@@ -820,17 +820,17 @@ build_event_data(const gchar *container_id,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "container_id",
-                          g_variant_new_string(container_id   != NULL ? container_id   : ""));
+                          pod_variant_new_string_lossy(container_id   != NULL ? container_id   : ""));
     g_variant_builder_add(&builder, "{sv}", "container_name",
-                          g_variant_new_string(container_name != NULL ? container_name : ""));
+                          pod_variant_new_string_lossy(container_name != NULL ? container_name : ""));
     g_variant_builder_add(&builder, "{sv}", "image",
-                          g_variant_new_string(image          != NULL ? image          : ""));
+                          pod_variant_new_string_lossy(image          != NULL ? image          : ""));
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action         != NULL ? action         : ""));
+                          pod_variant_new_string_lossy(action         != NULL ? action         : ""));
     g_variant_builder_add(&builder, "{sv}", "status",
-                          g_variant_new_string(status         != NULL ? status         : ""));
+                          pod_variant_new_string_lossy(status         != NULL ? status         : ""));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(message        != NULL ? message        : ""));
+                          pod_variant_new_string_lossy(message        != NULL ? message        : ""));
     return g_variant_builder_end(&builder);
 }
 
@@ -1757,9 +1757,9 @@ build_simple_result(const gchar *key_name,
     g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
     if (container_id != NULL)
         g_variant_builder_add(&rb, "{sv}", "container_id",
-                              g_variant_new_string(container_id));
-    g_variant_builder_add(&rb, "{sv}", key_name,
-                          g_variant_new_string(success ? "true" : "false"));
+                              pod_variant_new_string_lossy(container_id));
+    g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(key_name),
+                          pod_variant_new_string_lossy(success ? "true" : "false"));
     return g_variant_builder_end(&rb);
 }
 
@@ -1906,9 +1906,9 @@ handle_list(PodContainerModule *self,
                               g_variant_new_take_string(
                                   g_strdup_printf("%u", count)));
         g_variant_builder_add(&rb, "{sv}", "names",
-                              g_variant_new_string(names->str));
+                              pod_variant_new_string_lossy(names->str));
         g_variant_builder_add(&rb, "{sv}", "ids",
-                              g_variant_new_string(ids->str));
+                              pod_variant_new_string_lossy(ids->str));
 
         if (result != NULL)
             *result = g_variant_builder_end(&rb);
@@ -2026,25 +2026,25 @@ handle_inspect(PodContainerModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "container_id",
-                              g_variant_new_string(id      != NULL ? id      : target));
+                              pod_variant_new_string_lossy(id      != NULL ? id      : target));
         g_variant_builder_add(&rb, "{sv}", "name",
-                              g_variant_new_string(name    != NULL ? name    : ""));
+                              pod_variant_new_string_lossy(name    != NULL ? name    : ""));
         g_variant_builder_add(&rb, "{sv}", "image",
-                              g_variant_new_string(image   != NULL ? image   : ""));
+                              pod_variant_new_string_lossy(image   != NULL ? image   : ""));
         g_variant_builder_add(&rb, "{sv}", "state",
-                              g_variant_new_string(status  != NULL ? status  : ""));
+                              pod_variant_new_string_lossy(status  != NULL ? status  : ""));
         g_variant_builder_add(&rb, "{sv}", "status",
-                              g_variant_new_string(status  != NULL ? status  : ""));
+                              pod_variant_new_string_lossy(status  != NULL ? status  : ""));
         g_variant_builder_add(&rb, "{sv}", "pid",
-                              g_variant_new_string(pid_str));
+                              pod_variant_new_string_lossy(pid_str));
         g_variant_builder_add(&rb, "{sv}", "created",
-                              g_variant_new_string(created != NULL ? created : ""));
+                              pod_variant_new_string_lossy(created != NULL ? created : ""));
         g_variant_builder_add(&rb, "{sv}", "exit_code",
-                              g_variant_new_string(exit_code_str));
+                              pod_variant_new_string_lossy(exit_code_str));
         g_variant_builder_add(&rb, "{sv}", "oom_killed",
-                              g_variant_new_string(oom_killed ? "true" : "false"));
+                              pod_variant_new_string_lossy(oom_killed ? "true" : "false"));
         g_variant_builder_add(&rb, "{sv}", "finished_at",
-                              g_variant_new_string(finished != NULL ? finished : ""));
+                              pod_variant_new_string_lossy(finished != NULL ? finished : ""));
 
         if (result != NULL)
             *result = g_variant_builder_end(&rb);
@@ -2158,11 +2158,11 @@ handle_logs(PodContainerModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "container_id",
-                              g_variant_new_string(target));
+                              pod_variant_new_string_lossy(target));
         g_variant_builder_add(&rb, "{sv}", "stdout",
-                              g_variant_new_string(out->str));
+                              pod_variant_new_string_lossy(out->str));
         g_variant_builder_add(&rb, "{sv}", "stderr",
-                              g_variant_new_string(err->str));
+                              pod_variant_new_string_lossy(err->str));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2200,9 +2200,9 @@ handle_stats(PodContainerModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "cpu_percent",
-                              g_variant_new_string(cpu != NULL ? cpu : "0"));
+                              pod_variant_new_string_lossy(cpu != NULL ? cpu : "0"));
         g_variant_builder_add(&rb, "{sv}", "memory_percent",
-                              g_variant_new_string(mem != NULL ? mem : "0"));
+                              pod_variant_new_string_lossy(mem != NULL ? mem : "0"));
 
         if (result != NULL)
             *result = g_variant_builder_end(&rb);
@@ -2442,13 +2442,13 @@ handle_exec(PodContainerModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "container_id",
-                              g_variant_new_string(target));
+                              pod_variant_new_string_lossy(target));
         g_variant_builder_add(&rb, "{sv}", "exit_code",
-                              g_variant_new_string(code_str));
+                              pod_variant_new_string_lossy(code_str));
         g_variant_builder_add(&rb, "{sv}", "stdout",
-                              g_variant_new_string(out->str));
+                              pod_variant_new_string_lossy(out->str));
         g_variant_builder_add(&rb, "{sv}", "stderr",
-                              g_variant_new_string(err->str));
+                              pod_variant_new_string_lossy(err->str));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -2930,9 +2930,9 @@ handle_pull(PodContainerModule *self,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "image",
-                              g_variant_new_string(image != NULL ? image : ""));
+                              pod_variant_new_string_lossy(image != NULL ? image : ""));
         g_variant_builder_add(&rb, "{sv}", "pulled",
-                              g_variant_new_string(ok ? "true" : "false"));
+                              pod_variant_new_string_lossy(ok ? "true" : "false"));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -3017,7 +3017,7 @@ result_add_error(
         {
             if (g_strcmp0(key, "error") != 0)
             {
-                g_variant_builder_add(&rb, "{sv}", key, value);
+                g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(key), value);
             }
 
             g_variant_unref(value);
@@ -3027,7 +3027,7 @@ result_add_error(
     }
 
     g_variant_builder_add(&rb, "{sv}", "error",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
 
     *result = g_variant_builder_end(&rb);
 }

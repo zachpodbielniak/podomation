@@ -52,9 +52,9 @@ pod_http_module_handle_event(PodEventHandler  *handler,
             GVariantBuilder rb;
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "body",
-                g_variant_new_string(text));
+                pod_variant_new_string_lossy(text));
             g_variant_builder_add(&rb, "{sv}", "content-type",
-                g_variant_new_string(content_type));
+                pod_variant_new_string_lossy(content_type));
             g_variant_builder_add(&rb, "{sv}", "status",
                 g_variant_new_uint32(200));
             *result = g_variant_builder_end(&rb);
@@ -96,9 +96,9 @@ pod_http_module_handle_event(PodEventHandler  *handler,
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "body",
-                g_variant_new_string(contents));
+                pod_variant_new_string_lossy(contents));
             g_variant_builder_add(&rb, "{sv}", "content-type",
-                g_variant_new_string(
+                pod_variant_new_string_lossy(
                     ct != NULL ? ct : "application/octet-stream"));
             g_variant_builder_add(&rb, "{sv}", "status",
                 g_variant_new_uint32(200));
@@ -146,7 +146,7 @@ pod_http_module_handle_event(PodEventHandler  *handler,
             GVariantBuilder rb;
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "body",
-                g_variant_new_string(listing->str));
+                pod_variant_new_string_lossy(listing->str));
             g_variant_builder_add(&rb, "{sv}", "content-type",
                 g_variant_new_string("text/html"));
             g_variant_builder_add(&rb, "{sv}", "status",

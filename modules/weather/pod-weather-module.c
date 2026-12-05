@@ -95,7 +95,7 @@ pod_weather_data_variant(const WeatherData *d)
     g_variant_builder_add(&b, "{sv}", "temperature",
                           g_variant_new_double(d->temp));
     g_variant_builder_add(&b, "{sv}", "condition",
-                          g_variant_new_string(d->condition != NULL
+                          pod_variant_new_string_lossy(d->condition != NULL
                                                    ? d->condition : ""));
     g_variant_builder_add(&b, "{sv}", "wind", g_variant_new_double(d->wind));
     g_variant_builder_add(&b, "{sv}", "humidity",

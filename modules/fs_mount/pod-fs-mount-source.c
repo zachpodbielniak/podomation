@@ -265,15 +265,15 @@ build_mount_event_data(const MountEntry *entry)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "device",
-        g_variant_new_string(entry->device));
+        pod_variant_new_string_lossy(entry->device));
     g_variant_builder_add(&builder, "{sv}", "mountpoint",
-        g_variant_new_string(entry->mountpoint));
+        pod_variant_new_string_lossy(entry->mountpoint));
     g_variant_builder_add(&builder, "{sv}", "fstype",
-        g_variant_new_string(entry->fstype));
+        pod_variant_new_string_lossy(entry->fstype));
     g_variant_builder_add(&builder, "{sv}", "options",
-        g_variant_new_string(entry->options));
+        pod_variant_new_string_lossy(entry->options));
     g_variant_builder_add(&builder, "{sv}", "mount_id",
-        g_variant_new_string(entry->mount_id));
+        pod_variant_new_string_lossy(entry->mount_id));
 
     return g_variant_builder_end(&builder);
 }
@@ -285,13 +285,13 @@ build_unmount_event_data(const MountEntry *entry)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "device",
-        g_variant_new_string(entry->device));
+        pod_variant_new_string_lossy(entry->device));
     g_variant_builder_add(&builder, "{sv}", "mountpoint",
-        g_variant_new_string(entry->mountpoint));
+        pod_variant_new_string_lossy(entry->mountpoint));
     g_variant_builder_add(&builder, "{sv}", "fstype",
-        g_variant_new_string(entry->fstype));
+        pod_variant_new_string_lossy(entry->fstype));
     g_variant_builder_add(&builder, "{sv}", "mount_id",
-        g_variant_new_string(entry->mount_id));
+        pod_variant_new_string_lossy(entry->mount_id));
 
     return g_variant_builder_end(&builder);
 }
@@ -305,15 +305,15 @@ build_remount_event_data(const MountEntry *entry,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "device",
-        g_variant_new_string(entry->device));
+        pod_variant_new_string_lossy(entry->device));
     g_variant_builder_add(&builder, "{sv}", "mountpoint",
-        g_variant_new_string(entry->mountpoint));
+        pod_variant_new_string_lossy(entry->mountpoint));
     g_variant_builder_add(&builder, "{sv}", "old_options",
-        g_variant_new_string(old_options));
+        pod_variant_new_string_lossy(old_options));
     g_variant_builder_add(&builder, "{sv}", "new_options",
-        g_variant_new_string(new_options));
+        pod_variant_new_string_lossy(new_options));
     g_variant_builder_add(&builder, "{sv}", "mount_id",
-        g_variant_new_string(entry->mount_id));
+        pod_variant_new_string_lossy(entry->mount_id));
 
     return g_variant_builder_end(&builder);
 }
@@ -325,11 +325,11 @@ build_readonly_event_data(const MountEntry *entry)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "device",
-        g_variant_new_string(entry->device));
+        pod_variant_new_string_lossy(entry->device));
     g_variant_builder_add(&builder, "{sv}", "mountpoint",
-        g_variant_new_string(entry->mountpoint));
+        pod_variant_new_string_lossy(entry->mountpoint));
     g_variant_builder_add(&builder, "{sv}", "mount_id",
-        g_variant_new_string(entry->mount_id));
+        pod_variant_new_string_lossy(entry->mount_id));
 
     return g_variant_builder_end(&builder);
 }

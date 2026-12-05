@@ -69,17 +69,17 @@ emit_pod_crash(PodKubernetesModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "pod",
-                          g_variant_new_string(pod_name));
+                          pod_variant_new_string_lossy(pod_name));
     g_variant_builder_add(&builder, "{sv}", "namespace",
-                          g_variant_new_string(ns));
+                          pod_variant_new_string_lossy(ns));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
     g_variant_builder_add(&builder, "{sv}", "count",
                           g_variant_new_int64(count));
     g_variant_builder_add(&builder, "{sv}", "node",
-                          g_variant_new_string(node));
+                          pod_variant_new_string_lossy(node));
     g_variant_builder_add(&builder, "{sv}", "last_timestamp",
-                          g_variant_new_string(last_ts));
+                          pod_variant_new_string_lossy(last_ts));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_pod_crash", event_data);
@@ -105,13 +105,13 @@ emit_pod_oom(PodKubernetesModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "pod",
-                          g_variant_new_string(pod_name));
+                          pod_variant_new_string_lossy(pod_name));
     g_variant_builder_add(&builder, "{sv}", "namespace",
-                          g_variant_new_string(ns));
+                          pod_variant_new_string_lossy(ns));
     g_variant_builder_add(&builder, "{sv}", "count",
                           g_variant_new_int64(count));
     g_variant_builder_add(&builder, "{sv}", "last_timestamp",
-                          g_variant_new_string(last_ts));
+                          pod_variant_new_string_lossy(last_ts));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_pod_oom", event_data);
@@ -135,11 +135,11 @@ emit_deployment_updated(PodKubernetesModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "deployment",
-                          g_variant_new_string(deployment));
+                          pod_variant_new_string_lossy(deployment));
     g_variant_builder_add(&builder, "{sv}", "namespace",
-                          g_variant_new_string(ns));
+                          pod_variant_new_string_lossy(ns));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_deployment_updated", event_data);
@@ -163,11 +163,11 @@ emit_node_not_ready(PodKubernetesModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "node",
-                          g_variant_new_string(node));
+                          pod_variant_new_string_lossy(node));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
     g_variant_builder_add(&builder, "{sv}", "last_timestamp",
-                          g_variant_new_string(last_ts));
+                          pod_variant_new_string_lossy(last_ts));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_node_not_ready", event_data);
@@ -221,13 +221,13 @@ emit_image_pull_error(PodKubernetesModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "pod",
-                          g_variant_new_string(pod_name));
+                          pod_variant_new_string_lossy(pod_name));
     g_variant_builder_add(&builder, "{sv}", "namespace",
-                          g_variant_new_string(ns));
+                          pod_variant_new_string_lossy(ns));
     g_variant_builder_add(&builder, "{sv}", "image",
-                          g_variant_new_string(image));
+                          pod_variant_new_string_lossy(image));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_image_pull_error", event_data);
@@ -259,19 +259,19 @@ emit_warning(PodKubernetesModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "object_kind",
-                          g_variant_new_string(object_kind));
+                          pod_variant_new_string_lossy(object_kind));
     g_variant_builder_add(&builder, "{sv}", "object_name",
-                          g_variant_new_string(object_name));
+                          pod_variant_new_string_lossy(object_name));
     g_variant_builder_add(&builder, "{sv}", "namespace",
-                          g_variant_new_string(ns));
+                          pod_variant_new_string_lossy(ns));
     g_variant_builder_add(&builder, "{sv}", "reason",
-                          g_variant_new_string(reason));
+                          pod_variant_new_string_lossy(reason));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
     g_variant_builder_add(&builder, "{sv}", "count",
                           g_variant_new_int64(count));
     g_variant_builder_add(&builder, "{sv}", "last_timestamp",
-                          g_variant_new_string(last_ts));
+                          pod_variant_new_string_lossy(last_ts));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_warning", event_data);
@@ -299,15 +299,15 @@ emit_normal(PodKubernetesModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "object_kind",
-                          g_variant_new_string(object_kind));
+                          pod_variant_new_string_lossy(object_kind));
     g_variant_builder_add(&builder, "{sv}", "object_name",
-                          g_variant_new_string(object_name));
+                          pod_variant_new_string_lossy(object_name));
     g_variant_builder_add(&builder, "{sv}", "namespace",
-                          g_variant_new_string(ns));
+                          pod_variant_new_string_lossy(ns));
     g_variant_builder_add(&builder, "{sv}", "reason",
-                          g_variant_new_string(reason));
+                          pod_variant_new_string_lossy(reason));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_normal", event_data);
@@ -333,13 +333,13 @@ emit_hpa_scaled(PodKubernetesModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "hpa",
-                          g_variant_new_string(hpa));
+                          pod_variant_new_string_lossy(hpa));
     g_variant_builder_add(&builder, "{sv}", "namespace",
-                          g_variant_new_string(ns));
+                          pod_variant_new_string_lossy(ns));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
     g_variant_builder_add(&builder, "{sv}", "reason",
-                          g_variant_new_string(reason));
+                          pod_variant_new_string_lossy(reason));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_hpa_scaled", event_data);
@@ -526,19 +526,19 @@ emit_pod_phase_event(PodKubernetesModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "pod",
-                          g_variant_new_string(pod_name));
+                          pod_variant_new_string_lossy(pod_name));
     g_variant_builder_add(&builder, "{sv}", "namespace",
-                          g_variant_new_string(ns));
+                          pod_variant_new_string_lossy(ns));
     g_variant_builder_add(&builder, "{sv}", "node",
-                          g_variant_new_string(node));
+                          pod_variant_new_string_lossy(node));
     g_variant_builder_add(&builder, "{sv}", "phase",
-                          g_variant_new_string(phase));
+                          pod_variant_new_string_lossy(phase));
     g_variant_builder_add(&builder, "{sv}", "ready",
                           g_variant_new_boolean(ready));
     g_variant_builder_add(&builder, "{sv}", "reason",
-                          g_variant_new_string(reason));
+                          pod_variant_new_string_lossy(reason));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
@@ -770,9 +770,9 @@ emit_job_event(PodKubernetesModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "job",
-                          g_variant_new_string(job_name));
+                          pod_variant_new_string_lossy(job_name));
     g_variant_builder_add(&builder, "{sv}", "namespace",
-                          g_variant_new_string(ns));
+                          pod_variant_new_string_lossy(ns));
     g_variant_builder_add(&builder, "{sv}", "completions",
                           g_variant_new_int64(completions));
     g_variant_builder_add(&builder, "{sv}", "failed",

@@ -43,8 +43,8 @@ geo_ok(const gchar *key, const gchar *val)
     g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&rb, "{sv}", "ok", g_variant_new_string("true"));
     if (key != NULL)
-        g_variant_builder_add(&rb, "{sv}", key,
-                              g_variant_new_string(val != NULL ? val : ""));
+        g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(key),
+                              pod_variant_new_string_lossy(val != NULL ? val : ""));
     return g_variant_ref_sink(g_variant_builder_end(&rb));
 }
 

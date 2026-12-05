@@ -287,17 +287,17 @@ poll_cluster_resources(PodVmProxmoxModule *self)
             {
                 g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&builder, "{sv}", "vm_id",
-                    g_variant_new_string(vm_id_str));
+                    pod_variant_new_string_lossy(vm_id_str));
                 g_variant_builder_add(&builder, "{sv}", "vm_name",
-                    g_variant_new_string(vm_name));
+                    pod_variant_new_string_lossy(vm_name));
                 g_variant_builder_add(&builder, "{sv}", "node",
-                    g_variant_new_string(node_name));
+                    pod_variant_new_string_lossy(node_name));
                 g_variant_builder_add(&builder, "{sv}", "old_state",
-                    g_variant_new_string(old_state));
+                    pod_variant_new_string_lossy(old_state));
                 g_variant_builder_add(&builder, "{sv}", "new_state",
-                    g_variant_new_string(status));
+                    pod_variant_new_string_lossy(status));
                 g_variant_builder_add(&builder, "{sv}", "vm_type",
-                    g_variant_new_string(res_type));
+                    pod_variant_new_string_lossy(res_type));
 
                 emit_event(self, "on_vm_state_change",
                            g_variant_builder_end(&builder));
@@ -316,9 +316,9 @@ poll_cluster_resources(PodVmProxmoxModule *self)
                 {
                     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&builder, "{sv}", "vm_id",
-                        g_variant_new_string(vm_id_str));
+                        pod_variant_new_string_lossy(vm_id_str));
                     g_variant_builder_add(&builder, "{sv}", "vm_name",
-                        g_variant_new_string(vm_name));
+                        pod_variant_new_string_lossy(vm_name));
                     g_variant_builder_add(&builder, "{sv}", "resource_type",
                         g_variant_new_string("cpu"));
                     g_variant_builder_add(&builder, "{sv}", "current_value",
@@ -326,7 +326,7 @@ poll_cluster_resources(PodVmProxmoxModule *self)
                     g_variant_builder_add(&builder, "{sv}", "threshold",
                         g_variant_new_uint32(self->resource_threshold_cpu));
                     g_variant_builder_add(&builder, "{sv}", "node",
-                        g_variant_new_string(node_name));
+                        pod_variant_new_string_lossy(node_name));
 
                     emit_event(self, "on_resource_threshold",
                                g_variant_builder_end(&builder));
@@ -342,9 +342,9 @@ poll_cluster_resources(PodVmProxmoxModule *self)
                 {
                     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&builder, "{sv}", "vm_id",
-                        g_variant_new_string(vm_id_str));
+                        pod_variant_new_string_lossy(vm_id_str));
                     g_variant_builder_add(&builder, "{sv}", "vm_name",
-                        g_variant_new_string(vm_name));
+                        pod_variant_new_string_lossy(vm_name));
                     g_variant_builder_add(&builder, "{sv}", "resource_type",
                         g_variant_new_string("memory"));
                     g_variant_builder_add(&builder, "{sv}", "current_value",
@@ -352,7 +352,7 @@ poll_cluster_resources(PodVmProxmoxModule *self)
                     g_variant_builder_add(&builder, "{sv}", "threshold",
                         g_variant_new_uint32(self->resource_threshold_memory));
                     g_variant_builder_add(&builder, "{sv}", "node",
-                        g_variant_new_string(node_name));
+                        pod_variant_new_string_lossy(node_name));
 
                     emit_event(self, "on_resource_threshold",
                                g_variant_builder_end(&builder));
@@ -376,11 +376,11 @@ poll_cluster_resources(PodVmProxmoxModule *self)
             {
                 g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&builder, "{sv}", "node",
-                    g_variant_new_string(node_name));
+                    pod_variant_new_string_lossy(node_name));
                 g_variant_builder_add(&builder, "{sv}", "old_status",
-                    g_variant_new_string(old_status));
+                    pod_variant_new_string_lossy(old_status));
                 g_variant_builder_add(&builder, "{sv}", "new_status",
-                    g_variant_new_string(status));
+                    pod_variant_new_string_lossy(status));
 
                 emit_event(self, "on_node_status_change",
                            g_variant_builder_end(&builder));

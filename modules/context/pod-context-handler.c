@@ -86,7 +86,7 @@ pod_context_module_handle_event(PodEventHandler  *handler,
     {
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&b, "{sv}", "state",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   self->current != NULL ? self->current : ""));
         if (result != NULL)
             *result = g_variant_ref_sink(g_variant_builder_end(&b));
@@ -114,7 +114,7 @@ pod_context_module_handle_event(PodEventHandler  *handler,
         g_variant_builder_add(&b, "{sv}", "ok",
                               g_variant_new_string("true"));
         g_variant_builder_add(&b, "{sv}", "state",
-                              g_variant_new_string(name));
+                              pod_variant_new_string_lossy(name));
         if (result != NULL)
             *result = g_variant_ref_sink(g_variant_builder_end(&b));
         else

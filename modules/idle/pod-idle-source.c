@@ -48,7 +48,7 @@ idle_event_data(PodIdleModule *self)
                           g_variant_new_int32(self->idle_seconds >= 0
                                                   ? self->idle_seconds : 0));
     g_variant_builder_add(&b, "{sv}", "locked",
-                          g_variant_new_string(self->locked ? "true" : "false"));
+                          pod_variant_new_string_lossy(self->locked ? "true" : "false"));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }
 

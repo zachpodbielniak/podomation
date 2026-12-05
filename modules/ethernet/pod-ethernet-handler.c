@@ -56,8 +56,8 @@ eth_ok_result(const gchar *extra_key,
     g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&rb, "{sv}", "ok", g_variant_new_string("true"));
     if (extra_key != NULL)
-        g_variant_builder_add(&rb, "{sv}", extra_key,
-                              g_variant_new_string(extra_val != NULL
+        g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(extra_key),
+                              pod_variant_new_string_lossy(extra_val != NULL
                                                        ? extra_val : ""));
     return g_variant_ref_sink(g_variant_builder_end(&rb));
 }
@@ -189,9 +189,9 @@ eth_do_set_managed(PodEthernetModule  *self,
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "ok", g_variant_new_string("true"));
         g_variant_builder_add(&rb, "{sv}", "interface",
-                              g_variant_new_string(dev->interface));
+                              pod_variant_new_string_lossy(dev->interface));
         g_variant_builder_add(&rb, "{sv}", "managed",
-                              g_variant_new_string(managed ? "true" : "false"));
+                              pod_variant_new_string_lossy(managed ? "true" : "false"));
         *result = g_variant_ref_sink(g_variant_builder_end(&rb));
     }
     return TRUE;
@@ -234,7 +234,7 @@ eth_do_list_devices(PodEthernetModule  *self,
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_int32(count));
         g_variant_builder_add(&rb, "{sv}", "interfaces",
-                              g_variant_new_string(ifaces->str));
+                              pod_variant_new_string_lossy(ifaces->str));
         g_variant_builder_add(&rb, "{sv}", "connected_count",
                               g_variant_new_int32(connected_count));
         *result = g_variant_ref_sink(g_variant_builder_end(&rb));

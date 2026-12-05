@@ -1068,7 +1068,9 @@ g_variant_builder_add(&builder, "{@sv}",
                       pod_variant_new_string_lossy(value));
 #+end_src
 
-Literals and text you built yourself (names, numbers formatted with =g_strdup_printf()=, ="true"=/="false"=) can keep using =g_variant_new_string()=. The engine applies the helper to script handler results (bash, bacon, crispy), interpolated arguments (=${ENV}=, =$(command)=, ={pipe->...}=), variable declarations, regex captures and the =self= stores.
+Literals can keep using =g_variant_new_string()=. The engine applies the helper to script handler results (bash, bacon, crispy), interpolated arguments (=${ENV}=, =$(command)=, ={pipe->...}=), variable declarations, regex captures and the =self= stores, and every shipped module uses it for every string that is not a literal, including names and printf'd numbers, because a rule that is the same everywhere cannot drift.
+
+The same applies to the other ways a string gets into a variant: a dict key from outside text (="{@sv}"= or ="{@s@s}"= with the helper for each part, as the HTTP source does for query parameters and headers), and an =as= element (="@s"=). Reading is unaffected: =g_variant_iter_next()= and =g_variant_lookup()= keep their plain formats.
 
 ** Testing Modules
 :PROPERTIES:

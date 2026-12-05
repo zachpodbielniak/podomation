@@ -122,7 +122,7 @@ pod_ai_claude_code_module_build_result(PodAiModule     *ai_module,
     if (sid != NULL)
     {
         g_variant_builder_add(builder, "{sv}", "session_id",
-                              g_variant_new_string(sid));
+                              pod_variant_new_string_lossy(sid));
 
         /* Update our local copy if it changed (new session was created) */
         if (g_strcmp0(sid, self->session_id) != 0)

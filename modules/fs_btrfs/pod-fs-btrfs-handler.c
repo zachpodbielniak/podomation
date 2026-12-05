@@ -268,7 +268,7 @@ handle_create_snapshot(PodFsBtrfsModule *self,
         {
             errmsg = make_error_string(stderr_buf, "snapshot creation failed");
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             g_free(errmsg);
         }
         else
@@ -336,7 +336,7 @@ handle_delete_snapshot(PodFsBtrfsModule *self,
         {
             errmsg = make_error_string(stderr_buf, "snapshot deletion failed");
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             g_free(errmsg);
         }
         else
@@ -439,7 +439,7 @@ handle_list_snapshots(PodFsBtrfsModule *self,
 
                 g_variant_builder_init(&entry, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&entry, "{sv}", "path",
-                                      g_variant_new_string(path_val));
+                                      pod_variant_new_string_lossy(path_val));
                 g_variant_builder_add(&entry, "{sv}", "id",
                                       g_variant_new_uint32((guint32)id_val));
 
@@ -511,7 +511,7 @@ handle_start_scrub(PodFsBtrfsModule *self,
         {
             errmsg = make_error_string(stderr_buf, "scrub start failed");
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             g_free(errmsg);
         }
         else
@@ -587,7 +587,7 @@ handle_start_balance(PodFsBtrfsModule *self,
         {
             errmsg = make_error_string(stderr_buf, "balance start failed");
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             g_free(errmsg);
         }
         else
@@ -655,7 +655,7 @@ handle_defrag(PodFsBtrfsModule *self,
         {
             errmsg = make_error_string(stderr_buf, "defrag failed");
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             g_free(errmsg);
         }
         else
@@ -716,7 +716,7 @@ handle_get_property(PodFsBtrfsModule *self,
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   output != NULL ? g_strstrip(output) : ""));
         g_variant_builder_add(&rb, "{sv}", "found",
                               g_variant_new_boolean(success));
@@ -782,7 +782,7 @@ handle_set_property(PodFsBtrfsModule *self,
         {
             errmsg = make_error_string(stderr_buf, "set property failed");
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(errmsg));
+                                  pod_variant_new_string_lossy(errmsg));
             g_free(errmsg);
         }
         else
@@ -980,7 +980,7 @@ handle_list_subvolumes(PodFsBtrfsModule *self,
 
                 g_variant_builder_init(&entry, G_VARIANT_TYPE("a{sv}"));
                 g_variant_builder_add(&entry, "{sv}", "path",
-                                      g_variant_new_string(path_val));
+                                      pod_variant_new_string_lossy(path_val));
                 g_variant_builder_add(&entry, "{sv}", "id",
                                       g_variant_new_uint32((guint32)id_val));
                 g_variant_builder_add(&entry, "{sv}", "gen",

@@ -71,28 +71,28 @@ eth_device_data(WiredDevice *dev,
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "interface",
-                          g_variant_new_string(dev->interface != NULL
+                          pod_variant_new_string_lossy(dev->interface != NULL
                                                    ? dev->interface : ""));
     g_variant_builder_add(&b, "{sv}", "connected",
-                          g_variant_new_string(dev->connected ? "true"
+                          pod_variant_new_string_lossy(dev->connected ? "true"
                                                               : "false"));
     g_variant_builder_add(&b, "{sv}", "carrier",
-                          g_variant_new_string(dev->carrier ? "true"
+                          pod_variant_new_string_lossy(dev->carrier ? "true"
                                                             : "false"));
     g_variant_builder_add(&b, "{sv}", "state",
-                          g_variant_new_string(
+                          pod_variant_new_string_lossy(
                               pod_ethernet_state_string((guint)dev->state)));
     if (dev->speed > 0)
         g_variant_builder_add(&b, "{sv}", "speed",
                               g_variant_new_int32(dev->speed));
     g_variant_builder_add(&b, "{sv}", "ip4",
-                          g_variant_new_string(dev->ip4 != NULL
+                          pod_variant_new_string_lossy(dev->ip4 != NULL
                                                    ? dev->ip4 : ""));
     if (previous_ip != NULL)
         g_variant_builder_add(&b, "{sv}", "previous_ip",
-                              g_variant_new_string(previous_ip));
+                              pod_variant_new_string_lossy(previous_ip));
     g_variant_builder_add(&b, "{sv}", "initial",
-                          g_variant_new_string(initial ? "true" : "false"));
+                          pod_variant_new_string_lossy(initial ? "true" : "false"));
 
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }
@@ -214,10 +214,10 @@ eth_apply_connectivity(PodEthernetModule *self,
 
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&b, "{sv}", "connectivity",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   pod_ethernet_connectivity_string((guint)conn)));
         g_variant_builder_add(&b, "{sv}", "previous",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   pod_ethernet_connectivity_string((guint)old)));
         d = g_variant_ref_sink(g_variant_builder_end(&b));
         g_signal_emit_by_name(self, "event-fired", "on_connectivity_change", d);

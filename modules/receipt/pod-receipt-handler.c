@@ -99,11 +99,11 @@ receipt_result(PodReceiptModule *self, gboolean sent, gsize bytes)
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
     g_variant_builder_add(&builder, "{sv}", "sent",
-        g_variant_new_string(sent ? "true" : "false"));
+        pod_variant_new_string_lossy(sent ? "true" : "false"));
     g_variant_builder_add(&builder, "{sv}", "bytes",
         g_variant_new_int32((gint32)bytes));
     g_variant_builder_add(&builder, "{sv}", "host",
-        g_variant_new_string(self->host != NULL ? self->host : ""));
+        pod_variant_new_string_lossy(self->host != NULL ? self->host : ""));
     g_variant_builder_add(&builder, "{sv}", "port",
         g_variant_new_int32((gint32)self->port));
 
@@ -293,15 +293,15 @@ receipt_do_get_status(PodReceiptModule *self, GVariant **result)
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
     g_variant_builder_add(&builder, "{sv}", "sent",
-        g_variant_new_string(reachable ? "true" : "false"));
+        pod_variant_new_string_lossy(reachable ? "true" : "false"));
     g_variant_builder_add(&builder, "{sv}", "reachable",
-        g_variant_new_string(reachable ? "true" : "false"));
+        pod_variant_new_string_lossy(reachable ? "true" : "false"));
     g_variant_builder_add(&builder, "{sv}", "online",
-        g_variant_new_string((reachable && online) ? "true" : "false"));
+        pod_variant_new_string_lossy((reachable && online) ? "true" : "false"));
     g_variant_builder_add(&builder, "{sv}", "paper",
-        g_variant_new_string(pod_receipt_paper_string(paper)));
+        pod_variant_new_string_lossy(pod_receipt_paper_string(paper)));
     g_variant_builder_add(&builder, "{sv}", "host",
-        g_variant_new_string(self->host != NULL ? self->host : ""));
+        pod_variant_new_string_lossy(self->host != NULL ? self->host : ""));
     g_variant_builder_add(&builder, "{sv}", "port",
         g_variant_new_int32((gint32)self->port));
 

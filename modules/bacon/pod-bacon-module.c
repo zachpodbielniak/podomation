@@ -563,10 +563,10 @@ handle_run_file(PodBaconModule  *self,
         g_variant_builder_add(&builder, "{sv}", "exit_code",
                               g_variant_new_int32(exit_code));
         g_variant_builder_add(&builder, "{sv}", "stdout",
-                              g_variant_new_string(std_out != NULL
+                              pod_variant_new_string_lossy(std_out != NULL
                                                    ? std_out : ""));
         g_variant_builder_add(&builder, "{sv}", "stderr",
-                              g_variant_new_string(std_err != NULL
+                              pod_variant_new_string_lossy(std_err != NULL
                                                    ? std_err : ""));
         *result = g_variant_builder_end(&builder);
     }
@@ -677,10 +677,10 @@ handle_run_inline(PodBaconModule  *self,
         g_variant_builder_add(&builder, "{sv}", "exit_code",
                               g_variant_new_int32(exit_code));
         g_variant_builder_add(&builder, "{sv}", "stdout",
-                              g_variant_new_string(std_out != NULL
+                              pod_variant_new_string_lossy(std_out != NULL
                                                    ? std_out : ""));
         g_variant_builder_add(&builder, "{sv}", "stderr",
-                              g_variant_new_string(std_err != NULL
+                              pod_variant_new_string_lossy(std_err != NULL
                                                    ? std_err : ""));
         *result = g_variant_builder_end(&builder);
     }

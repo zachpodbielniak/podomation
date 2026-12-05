@@ -100,11 +100,11 @@ build_health_event_data(PodHealthcheckModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "url",
-                          g_variant_new_string(self->url != NULL ? self->url : ""));
+                          pod_variant_new_string_lossy(self->url != NULL ? self->url : ""));
     g_variant_builder_add(&builder, "{sv}", "status_code",
                           g_variant_new_uint32(status_code));
     g_variant_builder_add(&builder, "{sv}", "state",
-                          g_variant_new_string(
+                          pod_variant_new_string_lossy(
                               health_state_to_string(self->current_state)));
     g_variant_builder_add(&builder, "{sv}", "consecutive_failures",
                           g_variant_new_uint32(self->consecutive_failures));
@@ -116,7 +116,7 @@ build_health_event_data(PodHealthcheckModule *self,
     if (error_msg != NULL)
     {
         g_variant_builder_add(&builder, "{sv}", "error",
-                              g_variant_new_string(error_msg));
+                              pod_variant_new_string_lossy(error_msg));
     }
 
     return g_variant_builder_end(&builder);

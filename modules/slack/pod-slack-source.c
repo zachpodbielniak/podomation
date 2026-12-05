@@ -109,22 +109,22 @@ parse_message_event(JsonObject *event_obj)
     channel = json_object_get_string_member_with_default(
         event_obj, "channel", "");
     g_variant_builder_add(&builder, "{sv}", "channel",
-                          g_variant_new_string(channel));
+                          pod_variant_new_string_lossy(channel));
 
     user = json_object_get_string_member_with_default(
         event_obj, "user", "");
     g_variant_builder_add(&builder, "{sv}", "user",
-                          g_variant_new_string(user));
+                          pod_variant_new_string_lossy(user));
 
     text = json_object_get_string_member_with_default(
         event_obj, "text", "");
     g_variant_builder_add(&builder, "{sv}", "text",
-                          g_variant_new_string(text));
+                          pod_variant_new_string_lossy(text));
 
     ts = json_object_get_string_member_with_default(
         event_obj, "ts", "");
     g_variant_builder_add(&builder, "{sv}", "ts",
-                          g_variant_new_string(ts));
+                          pod_variant_new_string_lossy(ts));
 
     /* thread_ts is optional */
     if (json_object_has_member(event_obj, "thread_ts") &&
@@ -133,13 +133,13 @@ parse_message_event(JsonObject *event_obj)
         thread_ts = json_object_get_string_member_with_default(
             event_obj, "thread_ts", "");
         g_variant_builder_add(&builder, "{sv}", "thread_ts",
-                              g_variant_new_string(thread_ts));
+                              pod_variant_new_string_lossy(thread_ts));
     }
 
     channel_type = json_object_get_string_member_with_default(
         event_obj, "channel_type", "channel");
     g_variant_builder_add(&builder, "{sv}", "channel_type",
-                          g_variant_new_string(channel_type));
+                          pod_variant_new_string_lossy(channel_type));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -163,22 +163,22 @@ parse_app_mention_event(JsonObject *event_obj)
     channel = json_object_get_string_member_with_default(
         event_obj, "channel", "");
     g_variant_builder_add(&builder, "{sv}", "channel",
-                          g_variant_new_string(channel));
+                          pod_variant_new_string_lossy(channel));
 
     user = json_object_get_string_member_with_default(
         event_obj, "user", "");
     g_variant_builder_add(&builder, "{sv}", "user",
-                          g_variant_new_string(user));
+                          pod_variant_new_string_lossy(user));
 
     text = json_object_get_string_member_with_default(
         event_obj, "text", "");
     g_variant_builder_add(&builder, "{sv}", "text",
-                          g_variant_new_string(text));
+                          pod_variant_new_string_lossy(text));
 
     ts = json_object_get_string_member_with_default(
         event_obj, "ts", "");
     g_variant_builder_add(&builder, "{sv}", "ts",
-                          g_variant_new_string(ts));
+                          pod_variant_new_string_lossy(ts));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -204,12 +204,12 @@ parse_reaction_added_event(JsonObject *event_obj)
     reaction = json_object_get_string_member_with_default(
         event_obj, "reaction", "");
     g_variant_builder_add(&builder, "{sv}", "reaction",
-                          g_variant_new_string(reaction));
+                          pod_variant_new_string_lossy(reaction));
 
     user = json_object_get_string_member_with_default(
         event_obj, "user", "");
     g_variant_builder_add(&builder, "{sv}", "user",
-                          g_variant_new_string(user));
+                          pod_variant_new_string_lossy(user));
 
     /* item object contains type, channel, ts */
     item_type    = "";
@@ -231,11 +231,11 @@ parse_reaction_added_event(JsonObject *event_obj)
     }
 
     g_variant_builder_add(&builder, "{sv}", "item_type",
-                          g_variant_new_string(item_type));
+                          pod_variant_new_string_lossy(item_type));
     g_variant_builder_add(&builder, "{sv}", "item_channel",
-                          g_variant_new_string(item_channel));
+                          pod_variant_new_string_lossy(item_channel));
     g_variant_builder_add(&builder, "{sv}", "item_ts",
-                          g_variant_new_string(item_ts));
+                          pod_variant_new_string_lossy(item_ts));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -257,12 +257,12 @@ parse_reaction_removed_event(JsonObject *event_obj)
     reaction = json_object_get_string_member_with_default(
         event_obj, "reaction", "");
     g_variant_builder_add(&builder, "{sv}", "reaction",
-                          g_variant_new_string(reaction));
+                          pod_variant_new_string_lossy(reaction));
 
     user = json_object_get_string_member_with_default(
         event_obj, "user", "");
     g_variant_builder_add(&builder, "{sv}", "user",
-                          g_variant_new_string(user));
+                          pod_variant_new_string_lossy(user));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -302,11 +302,11 @@ parse_channel_created_event(JsonObject *event_obj)
     }
 
     g_variant_builder_add(&builder, "{sv}", "channel_id",
-                          g_variant_new_string(channel_id));
+                          pod_variant_new_string_lossy(channel_id));
     g_variant_builder_add(&builder, "{sv}", "name",
-                          g_variant_new_string(name));
+                          pod_variant_new_string_lossy(name));
     g_variant_builder_add(&builder, "{sv}", "creator",
-                          g_variant_new_string(creator));
+                          pod_variant_new_string_lossy(creator));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -328,12 +328,12 @@ parse_member_joined_event(JsonObject *event_obj)
     channel = json_object_get_string_member_with_default(
         event_obj, "channel", "");
     g_variant_builder_add(&builder, "{sv}", "channel",
-                          g_variant_new_string(channel));
+                          pod_variant_new_string_lossy(channel));
 
     user = json_object_get_string_member_with_default(
         event_obj, "user", "");
     g_variant_builder_add(&builder, "{sv}", "user",
-                          g_variant_new_string(user));
+                          pod_variant_new_string_lossy(user));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }

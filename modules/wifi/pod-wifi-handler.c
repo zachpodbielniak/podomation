@@ -58,8 +58,8 @@ wifi_ok_result(const gchar *extra_key, const gchar *extra_val)
     g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&rb, "{sv}", "ok", g_variant_new_string("true"));
     if (extra_key != NULL)
-        g_variant_builder_add(&rb, "{sv}", extra_key,
-                              g_variant_new_string(extra_val != NULL
+        g_variant_builder_add(&rb, "{@sv}", pod_variant_new_string_lossy(extra_key),
+                              pod_variant_new_string_lossy(extra_val != NULL
                                                        ? extra_val : ""));
     return g_variant_ref_sink(g_variant_builder_end(&rb));
 }
@@ -137,7 +137,7 @@ wifi_do_connect(PodWifiModule  *self,
     g_variant_builder_init(&s_conn, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&s_conn, "{sv}", "type",
                           g_variant_new_string("802-11-wireless"));
-    g_variant_builder_add(&s_conn, "{sv}", "id", g_variant_new_string(ssid));
+    g_variant_builder_add(&s_conn, "{sv}", "id", pod_variant_new_string_lossy(ssid));
     g_variant_builder_add(&conn, "{s@a{sv}}", "connection",
                           g_variant_builder_end(&s_conn));
 
@@ -158,7 +158,7 @@ wifi_do_connect(PodWifiModule  *self,
         g_variant_builder_add(&s_sec, "{sv}", "key-mgmt",
                               g_variant_new_string("wpa-psk"));
         g_variant_builder_add(&s_sec, "{sv}", "psk",
-                              g_variant_new_string(password));
+                              pod_variant_new_string_lossy(password));
         g_variant_builder_add(&conn, "{s@a{sv}}", "802-11-wireless-security",
                               g_variant_builder_end(&s_sec));
     }
@@ -253,9 +253,9 @@ wifi_do_set_managed(PodWifiModule *self, const gchar *iface, gboolean managed,
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "ok", g_variant_new_string("true"));
         g_variant_builder_add(&rb, "{sv}", "interface",
-                              g_variant_new_string(dev->interface));
+                              pod_variant_new_string_lossy(dev->interface));
         g_variant_builder_add(&rb, "{sv}", "managed",
-                              g_variant_new_string(managed ? "true" : "false"));
+                              pod_variant_new_string_lossy(managed ? "true" : "false"));
         *result = g_variant_ref_sink(g_variant_builder_end(&rb));
     }
     return TRUE;
@@ -342,14 +342,14 @@ wifi_do_list_networks(PodWifiModule *self, const gchar *iface,
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "interface",
-                              g_variant_new_string(dev->interface));
+                              pod_variant_new_string_lossy(dev->interface));
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_int32(
                                   (gint)g_hash_table_size(nets)));
         g_variant_builder_add(&rb, "{sv}", "ssids",
-                              g_variant_new_string(joined->str));
+                              pod_variant_new_string_lossy(joined->str));
         g_variant_builder_add(&rb, "{sv}", "strongest",
-                              g_variant_new_string(strongest != NULL
+                              pod_variant_new_string_lossy(strongest != NULL
                                                        ? strongest : ""));
         g_variant_builder_add(&rb, "{sv}", "strongest_signal",
                               g_variant_new_int32(strongest_sig < 0

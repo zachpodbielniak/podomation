@@ -27,7 +27,7 @@ build_connection_data(const gchar *remote_address, guint remote_port)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "remote_address",
-        g_variant_new_string(remote_address != NULL ? remote_address : ""));
+        pod_variant_new_string_lossy(remote_address != NULL ? remote_address : ""));
     g_variant_builder_add(&builder, "{sv}", "remote_port",
         g_variant_new_uint32(remote_port));
 
@@ -120,9 +120,9 @@ pod_socket_module_read_line_cb(GObject      *source_object,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "message",
-            g_variant_new_string(line));
+            pod_variant_new_string_lossy(line));
         g_variant_builder_add(&builder, "{sv}", "remote_address",
-            g_variant_new_string(client->remote_address != NULL
+            pod_variant_new_string_lossy(client->remote_address != NULL
                                  ? client->remote_address : ""));
         g_variant_builder_add(&builder, "{sv}", "remote_port",
             g_variant_new_uint32(client->remote_port));

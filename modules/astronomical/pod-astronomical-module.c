@@ -286,7 +286,7 @@ emit_simple_event(PodAstronomicalModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "time",
-                          g_variant_new_string(iso_time));
+                          pod_variant_new_string_lossy(iso_time));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
@@ -333,7 +333,7 @@ emit_horizon_event(PodAstronomicalModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "time",
-                          g_variant_new_string(iso_time));
+                          pod_variant_new_string_lossy(iso_time));
     g_variant_builder_add(&builder, "{sv}", "azimuth",
                           g_variant_new_double(azimuth));
 
@@ -364,7 +364,7 @@ emit_solar_noon_event(PodAstronomicalModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "time",
-                          g_variant_new_string(iso_time));
+                          pod_variant_new_string_lossy(iso_time));
     g_variant_builder_add(&builder, "{sv}", "elevation",
                           g_variant_new_double(elevation));
 
@@ -420,7 +420,7 @@ astro_emit_moon(PodAstronomicalModule *self, gdouble jd)
     GVariant       *data;
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&b, "{sv}", "phase", g_variant_new_string(name));
+    g_variant_builder_add(&b, "{sv}", "phase", pod_variant_new_string_lossy(name));
     g_variant_builder_add(&b, "{sv}", "illumination",
                           g_variant_new_double(illum));
     g_variant_builder_add(&b, "{sv}", "age_days", g_variant_new_double(age));

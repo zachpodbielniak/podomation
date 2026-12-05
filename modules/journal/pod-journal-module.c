@@ -119,15 +119,15 @@ pod_journal_module_process_line(PodJournalModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "message",
-        g_variant_new_string(message != NULL ? message : ""));
+        pod_variant_new_string_lossy(message != NULL ? message : ""));
     g_variant_builder_add(&builder, "{sv}", "unit",
-        g_variant_new_string(unit != NULL ? unit : ""));
+        pod_variant_new_string_lossy(unit != NULL ? unit : ""));
     g_variant_builder_add(&builder, "{sv}", "priority",
-        g_variant_new_string(priority != NULL ? priority : ""));
+        pod_variant_new_string_lossy(priority != NULL ? priority : ""));
     g_variant_builder_add(&builder, "{sv}", "identifier",
-        g_variant_new_string(identifier != NULL ? identifier : ""));
+        pod_variant_new_string_lossy(identifier != NULL ? identifier : ""));
     g_variant_builder_add(&builder, "{sv}", "pid",
-        g_variant_new_string(pid != NULL ? pid : ""));
+        pod_variant_new_string_lossy(pid != NULL ? pid : ""));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 

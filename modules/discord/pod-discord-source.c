@@ -267,9 +267,9 @@ extract_interaction_user(JsonObject      *root,
     }
 
     g_variant_builder_add(builder, "{sv}", "user_id",
-                          g_variant_new_string(user_id));
+                          pod_variant_new_string_lossy(user_id));
     g_variant_builder_add(builder, "{sv}", "username",
-                          g_variant_new_string(username));
+                          pod_variant_new_string_lossy(username));
 }
 
 /* --- Parse APPLICATION_COMMAND (slash command) interaction --- */
@@ -295,26 +295,26 @@ parse_slash_command(JsonObject *root)
 
     id = json_object_get_string_member_with_default(root, "id", "");
     g_variant_builder_add(&builder, "{sv}", "id",
-                          g_variant_new_string(id));
+                          pod_variant_new_string_lossy(id));
 
     token = json_object_get_string_member_with_default(root, "token", "");
     g_variant_builder_add(&builder, "{sv}", "token",
-                          g_variant_new_string(token));
+                          pod_variant_new_string_lossy(token));
 
     application_id = json_object_get_string_member_with_default(
         root, "application_id", "");
     g_variant_builder_add(&builder, "{sv}", "application_id",
-                          g_variant_new_string(application_id));
+                          pod_variant_new_string_lossy(application_id));
 
     guild_id = json_object_get_string_member_with_default(
         root, "guild_id", "");
     g_variant_builder_add(&builder, "{sv}", "guild_id",
-                          g_variant_new_string(guild_id));
+                          pod_variant_new_string_lossy(guild_id));
 
     channel_id = json_object_get_string_member_with_default(
         root, "channel_id", "");
     g_variant_builder_add(&builder, "{sv}", "channel_id",
-                          g_variant_new_string(channel_id));
+                          pod_variant_new_string_lossy(channel_id));
 
     extract_interaction_user(root, &builder);
 
@@ -344,7 +344,7 @@ parse_slash_command(JsonObject *root)
                 g_object_unref(gen);
 
                 g_variant_builder_add(&builder, "{sv}", "options",
-                                      g_variant_new_string(opts_json));
+                                      pod_variant_new_string_lossy(opts_json));
                 g_free(opts_json);
             }
             else
@@ -356,7 +356,7 @@ parse_slash_command(JsonObject *root)
     }
 
     g_variant_builder_add(&builder, "{sv}", "command_name",
-                          g_variant_new_string(command_name));
+                          pod_variant_new_string_lossy(command_name));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -379,16 +379,16 @@ parse_button_click(JsonObject *root)
 
     id = json_object_get_string_member_with_default(root, "id", "");
     g_variant_builder_add(&builder, "{sv}", "id",
-                          g_variant_new_string(id));
+                          pod_variant_new_string_lossy(id));
 
     token = json_object_get_string_member_with_default(root, "token", "");
     g_variant_builder_add(&builder, "{sv}", "token",
-                          g_variant_new_string(token));
+                          pod_variant_new_string_lossy(token));
 
     channel_id = json_object_get_string_member_with_default(
         root, "channel_id", "");
     g_variant_builder_add(&builder, "{sv}", "channel_id",
-                          g_variant_new_string(channel_id));
+                          pod_variant_new_string_lossy(channel_id));
 
     extract_interaction_user(root, &builder);
 
@@ -404,7 +404,7 @@ parse_button_click(JsonObject *root)
         }
     }
     g_variant_builder_add(&builder, "{sv}", "custom_id",
-                          g_variant_new_string(custom_id));
+                          pod_variant_new_string_lossy(custom_id));
 
     /* message_id from message object */
     message_id = "";
@@ -418,7 +418,7 @@ parse_button_click(JsonObject *root)
         }
     }
     g_variant_builder_add(&builder, "{sv}", "message_id",
-                          g_variant_new_string(message_id));
+                          pod_variant_new_string_lossy(message_id));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -446,26 +446,26 @@ parse_generic_interaction(JsonObject *root)
 
     id = json_object_get_string_member_with_default(root, "id", "");
     g_variant_builder_add(&builder, "{sv}", "id",
-                          g_variant_new_string(id));
+                          pod_variant_new_string_lossy(id));
 
     token = json_object_get_string_member_with_default(root, "token", "");
     g_variant_builder_add(&builder, "{sv}", "token",
-                          g_variant_new_string(token));
+                          pod_variant_new_string_lossy(token));
 
     application_id = json_object_get_string_member_with_default(
         root, "application_id", "");
     g_variant_builder_add(&builder, "{sv}", "application_id",
-                          g_variant_new_string(application_id));
+                          pod_variant_new_string_lossy(application_id));
 
     guild_id = json_object_get_string_member_with_default(
         root, "guild_id", "");
     g_variant_builder_add(&builder, "{sv}", "guild_id",
-                          g_variant_new_string(guild_id));
+                          pod_variant_new_string_lossy(guild_id));
 
     channel_id = json_object_get_string_member_with_default(
         root, "channel_id", "");
     g_variant_builder_add(&builder, "{sv}", "channel_id",
-                          g_variant_new_string(channel_id));
+                          pod_variant_new_string_lossy(channel_id));
 
     extract_interaction_user(root, &builder);
 
@@ -491,7 +491,7 @@ parse_generic_interaction(JsonObject *root)
                 g_object_unref(gen);
 
                 g_variant_builder_add(&builder, "{sv}", "options",
-                                      g_variant_new_string(opts_json));
+                                      pod_variant_new_string_lossy(opts_json));
                 g_free(opts_json);
             }
             else
@@ -503,7 +503,7 @@ parse_generic_interaction(JsonObject *root)
     }
 
     g_variant_builder_add(&builder, "{sv}", "command_name",
-                          g_variant_new_string(command_name));
+                          pod_variant_new_string_lossy(command_name));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }

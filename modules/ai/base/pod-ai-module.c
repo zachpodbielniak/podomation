@@ -70,15 +70,15 @@ build_response_variant(PodAiModule *self,
 
     text = ai_response_get_text(response);
     g_variant_builder_add(&builder, "{sv}", "text",
-                          g_variant_new_string(text != NULL ? text : ""));
+                          pod_variant_new_string_lossy(text != NULL ? text : ""));
 
     model = ai_response_get_model(response);
     if (model != NULL)
         g_variant_builder_add(&builder, "{sv}", "model",
-                              g_variant_new_string(model));
+                              pod_variant_new_string_lossy(model));
 
     g_variant_builder_add(&builder, "{sv}", "stop_reason",
-                          g_variant_new_string(
+                          pod_variant_new_string_lossy(
                               ai_stop_reason_to_string(
                                   ai_response_get_stop_reason(response))));
 
@@ -140,10 +140,10 @@ on_chat_complete(GObject      *source,
 
         g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&eb, "{sv}", "error",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   error != NULL ? error->message : "unknown error"));
         g_variant_builder_add(&eb, "{sv}", "event_name",
-                              g_variant_new_string(data->event_name));
+                              pod_variant_new_string_lossy(data->event_name));
 
         event_data = g_variant_ref_sink(g_variant_builder_end(&eb));
         g_signal_emit_by_name(self, "event-fired", "on_error", event_data);

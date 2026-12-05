@@ -398,7 +398,7 @@ build_http_response(SoupMessage *msg, GBytes *response_body)
         : g_strdup("");
     g_variant_builder_add(&builder, "{sv}",
                           "message_body",
-                          g_variant_new_string(body_copy));
+                          pod_variant_new_string_lossy(body_copy));
     g_free(body_copy);
 
     /* response_header as a{ss} */
@@ -408,8 +408,9 @@ build_http_response(SoupMessage *msg, GBytes *response_body)
     soup_message_headers_iter_init(&iter, resp_headers);
     while (soup_message_headers_iter_next(&iter, &hdr_name, &hdr_value))
     {
-        g_variant_builder_add(&header_builder, "{ss}",
-                              hdr_name, hdr_value);
+        g_variant_builder_add(&header_builder, "{@s@s}",
+                              pod_variant_new_string_lossy(hdr_name),
+                              pod_variant_new_string_lossy(hdr_value));
     }
 
     g_variant_builder_add(&builder, "{sv}",
@@ -639,7 +640,7 @@ handle_download(PodNetworkModule  *self,
                               g_variant_new_uint64(success ? body_len : 0));
         g_variant_builder_add(&builder, "{sv}",
                               "content_type",
-                              g_variant_new_string(ct != NULL ? ct : ""));
+                              pod_variant_new_string_lossy(ct != NULL ? ct : ""));
         *result = g_variant_builder_end(&builder);
     }
 
@@ -841,7 +842,7 @@ handle_oauth2_refresh(PodNetworkModule  *self,
                     if (json_object_has_member(obj, "access_token"))
                         g_variant_builder_add(&builder, "{sv}",
                             "access_token",
-                            g_variant_new_string(
+                            pod_variant_new_string_lossy(
                                 json_object_get_string_member(
                                     obj, "access_token")));
 
@@ -855,7 +856,7 @@ handle_oauth2_refresh(PodNetworkModule  *self,
                     if (json_object_has_member(obj, "token_type"))
                         g_variant_builder_add(&builder, "{sv}",
                             "token_type",
-                            g_variant_new_string(
+                            pod_variant_new_string_lossy(
                                 json_object_get_string_member(
                                     obj, "token_type")));
                 }
@@ -1054,7 +1055,7 @@ handle_paginate(PodNetworkModule  *self,
             ? g_strndup(body_data, body_len)
             : g_strdup("");
 
-        g_variant_builder_add(&pages_builder, "s", body_copy);
+        g_variant_builder_add(&pages_builder, "@s", pod_variant_new_string_lossy(body_copy));
 
         /* Determine next page URL */
         g_free(current_url);
@@ -1216,7 +1217,7 @@ normalize_params(const gchar *event_name,
         GVariantBuilder builder;
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "url",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   g_variant_get_string(params, NULL)));
         return g_variant_builder_end(&builder);
     }

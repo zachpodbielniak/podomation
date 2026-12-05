@@ -295,7 +295,7 @@ digest_handle_event(PodEventHandler  *handler,
     /* Build result GVariant */
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "summary",
-                          g_variant_new_string(summary));
+                          pod_variant_new_string_lossy(summary));
     g_free(summary);
 
     if (result != NULL)

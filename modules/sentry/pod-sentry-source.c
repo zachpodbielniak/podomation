@@ -64,7 +64,7 @@ emit_webhook_error(PodSentryModule *self,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "error",
-                          g_variant_new_string(message));
+                          pod_variant_new_string_lossy(message));
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_webhook_error", event_data);
     g_variant_unref(event_data);
@@ -90,35 +90,35 @@ extract_issue_fields(JsonObject      *issue_obj,
 
     id = json_object_get_string_member_with_default(issue_obj, "id", "");
     g_variant_builder_add(builder, "{sv}", "issue_id",
-                          g_variant_new_string(id));
+                          pod_variant_new_string_lossy(id));
 
     title = json_object_get_string_member_with_default(issue_obj, "title", "");
     g_variant_builder_add(builder, "{sv}", "title",
-                          g_variant_new_string(title));
+                          pod_variant_new_string_lossy(title));
 
     level = json_object_get_string_member_with_default(issue_obj, "level", "");
     g_variant_builder_add(builder, "{sv}", "level",
-                          g_variant_new_string(level));
+                          pod_variant_new_string_lossy(level));
 
     platform = json_object_get_string_member_with_default(
         issue_obj, "platform", "");
     g_variant_builder_add(builder, "{sv}", "platform",
-                          g_variant_new_string(platform));
+                          pod_variant_new_string_lossy(platform));
 
     first_seen = json_object_get_string_member_with_default(
         issue_obj, "firstSeen", "");
     g_variant_builder_add(builder, "{sv}", "first_seen",
-                          g_variant_new_string(first_seen));
+                          pod_variant_new_string_lossy(first_seen));
 
     last_seen = json_object_get_string_member_with_default(
         issue_obj, "lastSeen", "");
     g_variant_builder_add(builder, "{sv}", "last_seen",
-                          g_variant_new_string(last_seen));
+                          pod_variant_new_string_lossy(last_seen));
 
     permalink = json_object_get_string_member_with_default(
         issue_obj, "permalink", "");
     g_variant_builder_add(builder, "{sv}", "permalink",
-                          g_variant_new_string(permalink));
+                          pod_variant_new_string_lossy(permalink));
 
     count = json_object_get_int_member_with_default(issue_obj, "count", 0);
     g_variant_builder_add(builder, "{sv}", "count",
@@ -141,7 +141,7 @@ extract_issue_fields(JsonObject      *issue_obj,
         }
     }
     g_variant_builder_add(builder, "{sv}", "project",
-                          g_variant_new_string(project_slug));
+                          pod_variant_new_string_lossy(project_slug));
 }
 
 /* --- Soup request handler for webhooks --- */
@@ -307,17 +307,17 @@ pod_sentry_webhook_handler(SoupServer        *server,
 
             id = json_object_get_string_member_with_default(issue_obj, "id", "");
             g_variant_builder_add(&builder, "{sv}", "issue_id",
-                                  g_variant_new_string(id));
+                                  pod_variant_new_string_lossy(id));
 
             title = json_object_get_string_member_with_default(
                 issue_obj, "title", "");
             g_variant_builder_add(&builder, "{sv}", "title",
-                                  g_variant_new_string(title));
+                                  pod_variant_new_string_lossy(title));
 
             level = json_object_get_string_member_with_default(
                 issue_obj, "level", "");
             g_variant_builder_add(&builder, "{sv}", "level",
-                                  g_variant_new_string(level));
+                                  pod_variant_new_string_lossy(level));
 
             project_slug = "";
             if (json_object_has_member(issue_obj, "project"))
@@ -328,7 +328,7 @@ pod_sentry_webhook_handler(SoupServer        *server,
                         project_obj, "slug", "");
             }
             g_variant_builder_add(&builder, "{sv}", "project",
-                                  g_variant_new_string(project_slug));
+                                  pod_variant_new_string_lossy(project_slug));
         }
 
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
@@ -347,12 +347,12 @@ pod_sentry_webhook_handler(SoupServer        *server,
 
             id = json_object_get_string_member_with_default(issue_obj, "id", "");
             g_variant_builder_add(&builder, "{sv}", "issue_id",
-                                  g_variant_new_string(id));
+                                  pod_variant_new_string_lossy(id));
 
             title = json_object_get_string_member_with_default(
                 issue_obj, "title", "");
             g_variant_builder_add(&builder, "{sv}", "title",
-                                  g_variant_new_string(title));
+                                  pod_variant_new_string_lossy(title));
 
             project_slug = "";
             if (json_object_has_member(issue_obj, "project"))
@@ -363,7 +363,7 @@ pod_sentry_webhook_handler(SoupServer        *server,
                         project_obj, "slug", "");
             }
             g_variant_builder_add(&builder, "{sv}", "project",
-                                  g_variant_new_string(project_slug));
+                                  pod_variant_new_string_lossy(project_slug));
         }
 
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
@@ -420,13 +420,13 @@ pod_sentry_webhook_handler(SoupServer        *server,
         }
 
         g_variant_builder_add(&builder, "{sv}", "issue_id",
-                              g_variant_new_string(issue_id));
+                              pod_variant_new_string_lossy(issue_id));
         g_variant_builder_add(&builder, "{sv}", "title",
-                              g_variant_new_string(title));
+                              pod_variant_new_string_lossy(title));
         g_variant_builder_add(&builder, "{sv}", "count",
                               g_variant_new_int64(count));
         g_variant_builder_add(&builder, "{sv}", "level",
-                              g_variant_new_string(level));
+                              pod_variant_new_string_lossy(level));
 
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
         event_name = "on_error_spike";

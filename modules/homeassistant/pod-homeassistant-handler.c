@@ -328,12 +328,12 @@ handle_call_service(PodHomeassistantModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "domain",
-                              g_variant_new_string(domain));
+                              pod_variant_new_string_lossy(domain));
         g_variant_builder_add(&rb, "{sv}", "service",
-                              g_variant_new_string(service));
+                              pod_variant_new_string_lossy(service));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -385,9 +385,9 @@ handle_turn_on_off_toggle(PodHomeassistantModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "entity_id",
-                              g_variant_new_string(entity_id));
+                              pod_variant_new_string_lossy(entity_id));
         g_variant_builder_add(&rb, "{sv}", "action",
-                              g_variant_new_string(action));
+                              pod_variant_new_string_lossy(action));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -444,9 +444,9 @@ handle_set_state(PodHomeassistantModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "entity_id",
-                              g_variant_new_string(entity_id));
+                              pod_variant_new_string_lossy(entity_id));
         g_variant_builder_add(&rb, "{sv}", "state",
-                              g_variant_new_string(state));
+                              pod_variant_new_string_lossy(state));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -495,7 +495,7 @@ handle_fire_event(PodHomeassistantModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "event_type",
-                              g_variant_new_string(event_type));
+                              pod_variant_new_string_lossy(event_type));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -661,7 +661,7 @@ handle_notify(PodHomeassistantModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "message",
-                              g_variant_new_string(message));
+                              pod_variant_new_string_lossy(message));
         *result = g_variant_builder_end(&rb);
     }
 

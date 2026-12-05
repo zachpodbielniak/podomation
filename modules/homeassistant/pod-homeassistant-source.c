@@ -123,28 +123,28 @@ json_object_to_variant(JsonObject *obj)
             if (vtype == G_TYPE_STRING)
             {
                 g_variant_builder_add(
-                    &builder, "{sv}", member_name,
-                    g_variant_new_string(
+                    &builder, "{@sv}", pod_variant_new_string_lossy(member_name),
+                    pod_variant_new_string_lossy(
                         json_node_get_string(member_node)));
             }
             else if (vtype == G_TYPE_INT64)
             {
                 g_variant_builder_add(
-                    &builder, "{sv}", member_name,
+                    &builder, "{@sv}", pod_variant_new_string_lossy(member_name),
                     g_variant_new_int64(
                         json_node_get_int(member_node)));
             }
             else if (vtype == G_TYPE_DOUBLE)
             {
                 g_variant_builder_add(
-                    &builder, "{sv}", member_name,
+                    &builder, "{@sv}", pod_variant_new_string_lossy(member_name),
                     g_variant_new_double(
                         json_node_get_double(member_node)));
             }
             else if (vtype == G_TYPE_BOOLEAN)
             {
                 g_variant_builder_add(
-                    &builder, "{sv}", member_name,
+                    &builder, "{@sv}", pod_variant_new_string_lossy(member_name),
                     g_variant_new_boolean(
                         json_node_get_boolean(member_node)));
             }
@@ -152,7 +152,7 @@ json_object_to_variant(JsonObject *obj)
         else if (JSON_NODE_HOLDS_NULL(member_node))
         {
             g_variant_builder_add(
-                &builder, "{sv}", member_name,
+                &builder, "{@sv}", pod_variant_new_string_lossy(member_name),
                 g_variant_new_string("null"));
         }
         else if (JSON_NODE_HOLDS_OBJECT(member_node))
@@ -162,7 +162,7 @@ json_object_to_variant(JsonObject *obj)
 
             nested = json_object_to_variant(
                 json_node_get_object(member_node));
-            g_variant_builder_add(&builder, "{sv}", member_name, nested);
+            g_variant_builder_add(&builder, "{@sv}", pod_variant_new_string_lossy(member_name), nested);
         }
         else if (JSON_NODE_HOLDS_ARRAY(member_node))
         {
@@ -174,8 +174,8 @@ json_object_to_variant(JsonObject *obj)
             json_generator_set_root(gen, member_node);
             arr_str = json_generator_to_data(gen, NULL);
             g_variant_builder_add(
-                &builder, "{sv}", member_name,
-                g_variant_new_string(arr_str));
+                &builder, "{@sv}", pod_variant_new_string_lossy(member_name),
+                pod_variant_new_string_lossy(arr_str));
             g_free(arr_str);
             g_object_unref(gen);
         }
@@ -230,7 +230,7 @@ ha_process_event(PodHomeassistantModule *self,
 
     /* Always include the raw event_type */
     g_variant_builder_add(&builder, "{sv}", "event_type",
-                          g_variant_new_string(event_type));
+                          pod_variant_new_string_lossy(event_type));
 
     /* Include the event data if present */
     if (json_object_has_member(event_obj, "data"))
@@ -250,7 +250,7 @@ ha_process_event(PodHomeassistantModule *self,
                 entity_id = json_object_get_string_member_with_default(
                     data_obj, "entity_id", "");
                 g_variant_builder_add(&builder, "{sv}", "entity_id",
-                                      g_variant_new_string(entity_id));
+                                      pod_variant_new_string_lossy(entity_id));
 
                 if (json_object_has_member(data_obj, "new_state"))
                 {
@@ -263,7 +263,7 @@ ha_process_event(PodHomeassistantModule *self,
                         new_state, "state", "");
                     g_variant_builder_add(
                         &builder, "{sv}", "new_state",
-                        g_variant_new_string(state_val));
+                        pod_variant_new_string_lossy(state_val));
 
                     /* Include attributes as nested dict */
                     if (json_object_has_member(new_state, "attributes"))
@@ -301,7 +301,7 @@ ha_process_event(PodHomeassistantModule *self,
                         old_state, "state", "");
                     g_variant_builder_add(
                         &builder, "{sv}", "old_state",
-                        g_variant_new_string(old_val));
+                        pod_variant_new_string_lossy(old_val));
                 }
             }
             else
@@ -320,7 +320,7 @@ ha_process_event(PodHomeassistantModule *self,
     {
         g_variant_builder_add(
             &builder, "{sv}", "origin",
-            g_variant_new_string(
+            pod_variant_new_string_lossy(
                 json_object_get_string_member_with_default(
                     event_obj, "origin", "")));
     }
@@ -329,7 +329,7 @@ ha_process_event(PodHomeassistantModule *self,
     {
         g_variant_builder_add(
             &builder, "{sv}", "time_fired",
-            g_variant_new_string(
+            pod_variant_new_string_lossy(
                 json_object_get_string_member_with_default(
                     event_obj, "time_fired", "")));
     }

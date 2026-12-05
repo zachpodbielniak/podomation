@@ -74,7 +74,7 @@ extract_repo_info(JsonObject      *root,
     full_name = json_object_get_string_member_with_default(
         repo_obj, "full_name", "");
     g_variant_builder_add(builder, "{sv}", "repo",
-                          g_variant_new_string(full_name));
+                          pod_variant_new_string_lossy(full_name));
 }
 
 /* --- Helper: extract sender login --- */
@@ -96,7 +96,7 @@ extract_sender(JsonObject      *root,
     login = json_object_get_string_member_with_default(
         sender_obj, "login", "");
     g_variant_builder_add(builder, "{sv}", "sender",
-                          g_variant_new_string(login));
+                          pod_variant_new_string_lossy(login));
 }
 
 /* --- Parse push event --- */
@@ -120,13 +120,13 @@ parse_push_event(JsonObject *root)
 
     ref = json_object_get_string_member_with_default(root, "ref", "");
     g_variant_builder_add(&builder, "{sv}", "ref",
-                          g_variant_new_string(ref));
+                          pod_variant_new_string_lossy(ref));
 
     branch = ref;
     if (g_str_has_prefix(ref, "refs/heads/"))
         branch = ref + 11;
     g_variant_builder_add(&builder, "{sv}", "branch",
-                          g_variant_new_string(branch));
+                          pod_variant_new_string_lossy(branch));
 
     /* Pusher name */
     pusher_name = "";
@@ -138,7 +138,7 @@ parse_push_event(JsonObject *root)
                 pusher_obj, "login", "");
     }
     g_variant_builder_add(&builder, "{sv}", "pusher",
-                          g_variant_new_string(pusher_name));
+                          pod_variant_new_string_lossy(pusher_name));
 
     /* Commit count */
     commit_count = 0;
@@ -167,13 +167,13 @@ parse_push_event(JsonObject *root)
         sha = json_object_get_string_member_with_default(
             head_commit_obj, "id", "");
         g_variant_builder_add(&builder, "{sv}", "head_commit_sha",
-                              g_variant_new_string(sha));
+                              pod_variant_new_string_lossy(sha));
     }
 
     compare_url = json_object_get_string_member_with_default(
         root, "compare", "");
     g_variant_builder_add(&builder, "{sv}", "compare_url",
-                          g_variant_new_string(compare_url));
+                          pod_variant_new_string_lossy(compare_url));
 
     extract_repo_info(root, &builder);
     extract_sender(root, &builder);
@@ -197,7 +197,7 @@ parse_pull_request_event(JsonObject *root)
 
     action = json_object_get_string_member_with_default(root, "action", "");
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action));
+                          pod_variant_new_string_lossy(action));
 
     pr_obj = NULL;
     if (json_object_has_member(root, "pull_request"))
@@ -222,12 +222,12 @@ parse_pull_request_event(JsonObject *root)
         title = json_object_get_string_member_with_default(
             pr_obj, "title", "");
         g_variant_builder_add(&builder, "{sv}", "title",
-                              g_variant_new_string(title));
+                              pod_variant_new_string_lossy(title));
 
         state = json_object_get_string_member_with_default(
             pr_obj, "state", "");
         g_variant_builder_add(&builder, "{sv}", "state",
-                              g_variant_new_string(state));
+                              pod_variant_new_string_lossy(state));
 
         merged = FALSE;
         if (json_object_has_member(pr_obj, "merged"))
@@ -245,7 +245,7 @@ parse_pull_request_event(JsonObject *root)
                     head_obj, "label", "");
         }
         g_variant_builder_add(&builder, "{sv}", "head_branch",
-                              g_variant_new_string(head_branch));
+                              pod_variant_new_string_lossy(head_branch));
 
         /* Base branch */
         base_branch = "";
@@ -257,7 +257,7 @@ parse_pull_request_event(JsonObject *root)
                     base_obj, "label", "");
         }
         g_variant_builder_add(&builder, "{sv}", "base_branch",
-                              g_variant_new_string(base_branch));
+                              pod_variant_new_string_lossy(base_branch));
     }
 
     extract_repo_info(root, &builder);
@@ -282,7 +282,7 @@ parse_issue_event(JsonObject *root)
 
     action = json_object_get_string_member_with_default(root, "action", "");
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action));
+                          pod_variant_new_string_lossy(action));
 
     issue_obj = NULL;
     if (json_object_has_member(root, "issue"))
@@ -304,12 +304,12 @@ parse_issue_event(JsonObject *root)
         title = json_object_get_string_member_with_default(
             issue_obj, "title", "");
         g_variant_builder_add(&builder, "{sv}", "title",
-                              g_variant_new_string(title));
+                              pod_variant_new_string_lossy(title));
 
         state = json_object_get_string_member_with_default(
             issue_obj, "state", "");
         g_variant_builder_add(&builder, "{sv}", "state",
-                              g_variant_new_string(state));
+                              pod_variant_new_string_lossy(state));
 
         user_login = "";
         if (json_object_has_member(issue_obj, "user"))
@@ -320,7 +320,7 @@ parse_issue_event(JsonObject *root)
                     user_obj, "login", "");
         }
         g_variant_builder_add(&builder, "{sv}", "user",
-                              g_variant_new_string(user_login));
+                              pod_variant_new_string_lossy(user_login));
     }
 
     extract_repo_info(root, &builder);
@@ -350,7 +350,7 @@ parse_issue_comment_event(JsonObject *root)
 
     action = json_object_get_string_member_with_default(root, "action", "");
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action));
+                          pod_variant_new_string_lossy(action));
 
     /* Issue number */
     issue_number = 0;
@@ -376,7 +376,7 @@ parse_issue_comment_event(JsonObject *root)
                 comment_obj, "body", "");
     }
     g_variant_builder_add(&builder, "{sv}", "comment",
-                          g_variant_new_string(comment_body));
+                          pod_variant_new_string_lossy(comment_body));
 
     /* User who commented */
     user_login = "";
@@ -388,7 +388,7 @@ parse_issue_comment_event(JsonObject *root)
                 user_obj, "login", "");
     }
     g_variant_builder_add(&builder, "{sv}", "user",
-                          g_variant_new_string(user_login));
+                          pod_variant_new_string_lossy(user_login));
 
     extract_repo_info(root, &builder);
     extract_sender(root, &builder);
@@ -422,12 +422,12 @@ parse_release_event(JsonObject *root)
         tag = json_object_get_string_member_with_default(
             release_obj, "tag_name", "");
         g_variant_builder_add(&builder, "{sv}", "tag",
-                              g_variant_new_string(tag));
+                              pod_variant_new_string_lossy(tag));
 
         name = json_object_get_string_member_with_default(
             release_obj, "name", "");
         g_variant_builder_add(&builder, "{sv}", "name",
-                              g_variant_new_string(name));
+                              pod_variant_new_string_lossy(name));
 
         prerelease = FALSE;
         if (json_object_has_member(release_obj, "prerelease"))
@@ -462,16 +462,16 @@ parse_create_delete_event(JsonObject  *root,
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
     g_variant_builder_add(&builder, "{sv}", "event_type",
-                          g_variant_new_string(event_type));
+                          pod_variant_new_string_lossy(event_type));
 
     ref_type = json_object_get_string_member_with_default(
         root, "ref_type", "");
     g_variant_builder_add(&builder, "{sv}", "ref_type",
-                          g_variant_new_string(ref_type));
+                          pod_variant_new_string_lossy(ref_type));
 
     ref = json_object_get_string_member_with_default(root, "ref", "");
     g_variant_builder_add(&builder, "{sv}", "ref",
-                          g_variant_new_string(ref));
+                          pod_variant_new_string_lossy(ref));
 
     extract_repo_info(root, &builder);
     extract_sender(root, &builder);
@@ -503,7 +503,7 @@ parse_fork_event(JsonObject *root)
                 forkee_obj, "full_name", "");
     }
     g_variant_builder_add(&builder, "{sv}", "forkee",
-                          g_variant_new_string(forkee_name));
+                          pod_variant_new_string_lossy(forkee_name));
 
     extract_repo_info(root, &builder);
     extract_sender(root, &builder);
@@ -528,7 +528,7 @@ parse_star_event(JsonObject *root)
 
     action = json_object_get_string_member_with_default(root, "action", "");
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action));
+                          pod_variant_new_string_lossy(action));
 
     user_login = "";
     if (json_object_has_member(root, "sender"))
@@ -539,7 +539,7 @@ parse_star_event(JsonObject *root)
                 sender_obj, "login", "");
     }
     g_variant_builder_add(&builder, "{sv}", "user",
-                          g_variant_new_string(user_login));
+                          pod_variant_new_string_lossy(user_login));
 
     extract_repo_info(root, &builder);
     extract_sender(root, &builder);
@@ -626,7 +626,7 @@ pod_gitea_webhook_handler(SoupServer        *server,
                                   g_variant_new_string(
                                       "HMAC-SHA256 signature mismatch"));
             g_variant_builder_add(&err_builder, "{sv}", "remote_addr",
-                                  g_variant_new_string(remote_addr));
+                                  pod_variant_new_string_lossy(remote_addr));
             err_data = g_variant_ref_sink(
                 g_variant_builder_end(&err_builder));
             g_signal_emit_by_name(self, "event-fired",
@@ -714,7 +714,7 @@ pod_gitea_webhook_handler(SoupServer        *server,
 
         g_variant_builder_init(&gen_builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&gen_builder, "{sv}", "event_type",
-                              g_variant_new_string(event_header));
+                              pod_variant_new_string_lossy(event_header));
         event_data = g_variant_ref_sink(g_variant_builder_end(&gen_builder));
     }
 

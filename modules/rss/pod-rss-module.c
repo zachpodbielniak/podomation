@@ -273,19 +273,19 @@ parse_feed_item(const gchar  *item_text,
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
     g_variant_builder_add(&builder, "{sv}", "url",
-                          g_variant_new_string(feed_url));
+                          pod_variant_new_string_lossy(feed_url));
     g_variant_builder_add(&builder, "{sv}", "guid",
-                          g_variant_new_string(guid));
+                          pod_variant_new_string_lossy(guid));
     g_variant_builder_add(&builder, "{sv}", "title",
-                          g_variant_new_string(title != NULL ? title : ""));
+                          pod_variant_new_string_lossy(title != NULL ? title : ""));
     g_variant_builder_add(&builder, "{sv}", "link",
-                          g_variant_new_string(link != NULL ? link : ""));
+                          pod_variant_new_string_lossy(link != NULL ? link : ""));
     g_variant_builder_add(&builder, "{sv}", "description",
-                          g_variant_new_string(description != NULL ? description : ""));
+                          pod_variant_new_string_lossy(description != NULL ? description : ""));
     g_variant_builder_add(&builder, "{sv}", "pub_date",
-                          g_variant_new_string(pub_date != NULL ? pub_date : ""));
+                          pod_variant_new_string_lossy(pub_date != NULL ? pub_date : ""));
     g_variant_builder_add(&builder, "{sv}", "author",
-                          g_variant_new_string(author != NULL ? author : ""));
+                          pod_variant_new_string_lossy(author != NULL ? author : ""));
 
     if (out_guid != NULL)
         *out_guid = guid;
@@ -398,9 +398,9 @@ on_feed_response(GObject      *source,
 
         g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&eb, "{sv}", "url",
-                              g_variant_new_string(fd->url));
+                              pod_variant_new_string_lossy(fd->url));
         g_variant_builder_add(&eb, "{sv}", "error",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   error != NULL ? error->message : "unknown"));
 
         {
@@ -937,7 +937,7 @@ handle_add_feed(PodRssModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "url",
-                              g_variant_new_string(url));
+                              pod_variant_new_string_lossy(url));
         g_variant_builder_add(&rb, "{sv}", "already_registered",
                               g_variant_new_boolean(already));
         *result = g_variant_builder_end(&rb);
@@ -985,7 +985,7 @@ handle_remove_feed(PodRssModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(found));
         g_variant_builder_add(&rb, "{sv}", "url",
-                              g_variant_new_string(url));
+                              pod_variant_new_string_lossy(url));
         *result = g_variant_builder_end(&rb);
     }
 

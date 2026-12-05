@@ -127,7 +127,8 @@ cmacs_build_insert_org(GVariant *params)
             {
                 gchar *k = g_strndup(pairs[i], (gsize)(eq - pairs[i]));
                 g_strstrip(k);
-                g_variant_builder_add(&ob, "{ss}", k, g_strstrip(eq + 1));
+                g_variant_builder_add(&ob, "{@s@s}", pod_variant_new_string_lossy(k),
+                                      pod_variant_new_string_lossy(g_strstrip(eq + 1)));
                 g_free(k);
             }
         }
@@ -177,7 +178,7 @@ cmacs_build_input(const CmacsHandlerDesc *desc,
         {
         case 's': case 'o': case 'g':
             g_variant_builder_add_value(&b,
-                g_variant_new_string(s != NULL ? s : ""));
+                pod_variant_new_string_lossy(s != NULL ? s : ""));
             break;
         case 'b':
             g_variant_builder_add_value(&b,
@@ -205,7 +206,7 @@ cmacs_build_input(const CmacsHandlerDesc *desc,
             break;
         default:
             g_variant_builder_add_value(&b,
-                g_variant_new_string(s != NULL ? s : ""));
+                pod_variant_new_string_lossy(s != NULL ? s : ""));
             break;
         }
 
@@ -325,7 +326,7 @@ cmacs_do_generic_call(PodCmacsModule  *self,
         gchar          *printed = g_variant_print(reply, FALSE);
 
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&b, "{sv}", "result", g_variant_new_string(printed));
+        g_variant_builder_add(&b, "{sv}", "result", pod_variant_new_string_lossy(printed));
         *result = g_variant_ref_sink(g_variant_builder_end(&b));
         g_free(printed);
     }

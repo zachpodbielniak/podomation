@@ -213,10 +213,10 @@ handle_send_message(PodGotifyModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "message",
-                              g_variant_new_string(message));
+                              pod_variant_new_string_lossy(message));
         if (title != NULL)
             g_variant_builder_add(&rb, "{sv}", "title",
-                                  g_variant_new_string(title));
+                                  pod_variant_new_string_lossy(title));
         g_variant_builder_add(&rb, "{sv}", "priority",
                               g_variant_new_int64(priority));
 
@@ -394,7 +394,7 @@ handle_list_messages(PodGotifyModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -435,7 +435,7 @@ handle_health(PodGotifyModule *self,
                               g_variant_new_boolean(TRUE));
         if (response_text != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         *result = g_variant_builder_end(&rb);
     }
 

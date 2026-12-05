@@ -103,13 +103,13 @@ handle_read_secret(PodVaultModule *self,
         if (data_str != NULL)
         {
             g_variant_builder_add(&rb, "{sv}", "data",
-                                  g_variant_new_string(data_str));
+                                  pod_variant_new_string_lossy(data_str));
             g_free(data_str);
         }
         else if (response_text != NULL)
         {
             g_variant_builder_add(&rb, "{sv}", "data",
-                                  g_variant_new_string(response_text));
+                                  pod_variant_new_string_lossy(response_text));
         }
 
         *result = g_variant_builder_end(&rb);
@@ -310,7 +310,7 @@ handle_list_secrets(PodVaultModule *self,
         if (keys_str != NULL)
         {
             g_variant_builder_add(&rb, "{sv}", "keys",
-                                  g_variant_new_string(keys_str));
+                                  pod_variant_new_string_lossy(keys_str));
             g_free(keys_str);
         }
 
@@ -390,7 +390,7 @@ handle_rotate_secret(PodVaultModule *self,
                             ro, "lease_duration", 0);
 
                         g_variant_builder_add(&rb, "{sv}", "lease_id",
-                                              g_variant_new_string(lease_id));
+                                              pod_variant_new_string_lossy(lease_id));
                         g_variant_builder_add(&rb, "{sv}", "lease_duration",
                                               g_variant_new_int64(lease_dur));
                     }
@@ -410,9 +410,9 @@ handle_rotate_secret(PodVaultModule *self,
                             password = json_object_get_string_member_with_default(
                                 data_obj, "password", "");
                             g_variant_builder_add(&rb, "{sv}", "username",
-                                                  g_variant_new_string(username));
+                                                  pod_variant_new_string_lossy(username));
                             g_variant_builder_add(&rb, "{sv}", "password",
-                                                  g_variant_new_string(password));
+                                                  pod_variant_new_string_lossy(password));
                         }
                     }
                 }
@@ -617,7 +617,7 @@ handle_login_approle(PodVaultModule *self,
                                   g_variant_new_boolean(TRUE));
             if (new_token != NULL)
                 g_variant_builder_add(&rb, "{sv}", "token",
-                                      g_variant_new_string(new_token));
+                                      pod_variant_new_string_lossy(new_token));
             g_variant_builder_add(&rb, "{sv}", "ttl",
                                   g_variant_new_int64(ttl));
             *result = g_variant_builder_end(&rb);

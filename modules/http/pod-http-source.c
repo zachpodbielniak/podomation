@@ -88,14 +88,14 @@ build_request_data(SoupServerMessage *msg, const gchar *path,
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
     g_variant_builder_add(&builder, "{sv}", "method",
-        g_variant_new_string(soup_server_message_get_method(msg)));
+        pod_variant_new_string_lossy(soup_server_message_get_method(msg)));
     g_variant_builder_add(&builder, "{sv}", "path",
-        g_variant_new_string(path));
+        pod_variant_new_string_lossy(path));
 
     uri       = soup_server_message_get_uri(msg);
     query_str = g_uri_get_query(uri);
     g_variant_builder_add(&builder, "{sv}", "query",
-        g_variant_new_string(query_str != NULL ? query_str : ""));
+        pod_variant_new_string_lossy(query_str != NULL ? query_str : ""));
 
     if (query_str != NULL && *query_str != '\0')
     {
@@ -108,8 +108,9 @@ build_request_data(SoupServerMessage *msg, const gchar *path,
         g_hash_table_iter_init(&qp_iter, params);
         while (g_hash_table_iter_next(&qp_iter, &qp_key, &qp_val))
         {
-            g_variant_builder_add(&qp_builder, "{ss}",
-                (const gchar *)qp_key, (const gchar *)qp_val);
+            g_variant_builder_add(&qp_builder, "{@s@s}",
+                pod_variant_new_string_lossy((const gchar *)qp_key),
+                pod_variant_new_string_lossy((const gchar *)qp_val));
         }
         g_variant_builder_add(&builder, "{sv}", "query_params",
             g_variant_builder_end(&qp_builder));
@@ -123,7 +124,9 @@ build_request_data(SoupServerMessage *msg, const gchar *path,
         req_headers = soup_server_message_get_request_headers(msg);
         soup_message_headers_iter_init(&iter, req_headers);
         while (soup_message_headers_iter_next(&iter, &hdr_name, &hdr_value))
-            g_variant_builder_add(&hdr_builder, "{ss}", hdr_name, hdr_value);
+            g_variant_builder_add(&hdr_builder, "{@s@s}",
+                                  pod_variant_new_string_lossy(hdr_name),
+                                  pod_variant_new_string_lossy(hdr_value));
         g_variant_builder_add(&builder, "{sv}", "headers",
             g_variant_builder_end(&hdr_builder));
     }
@@ -140,7 +143,7 @@ build_request_data(SoupServerMessage *msg, const gchar *path,
         {
             gchar *body_copy = g_strndup(body_str, body_len);
             g_variant_builder_add(&builder, "{sv}", "body",
-                g_variant_new_string(body_copy));
+                pod_variant_new_string_lossy(body_copy));
             g_free(body_copy);
         }
         else

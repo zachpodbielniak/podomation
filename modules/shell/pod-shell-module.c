@@ -149,9 +149,9 @@ pod_shell_module_handle_event(PodEventHandler  *handler,
     {
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "stdout",
-                              g_variant_new_string(stdout_str ? stdout_str : ""));
+                              pod_variant_new_string_lossy(stdout_str ? stdout_str : ""));
         g_variant_builder_add(&rb, "{sv}", "stderr",
-                              g_variant_new_string(stderr_str ? stderr_str : ""));
+                              pod_variant_new_string_lossy(stderr_str ? stderr_str : ""));
         g_variant_builder_add(&rb, "{sv}", "exit_code",
                               g_variant_new_int32(exit_status));
         *result = g_variant_builder_end(&rb);

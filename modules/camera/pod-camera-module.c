@@ -152,10 +152,10 @@ pod_camera_status(PodCameraModule *self)
     (void)self;
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "camera_in_use",
-                          g_variant_new_string(pod_camera_detect_video()
+                          pod_variant_new_string_lossy(pod_camera_detect_video()
                                                    ? "true" : "false"));
     g_variant_builder_add(&b, "{sv}", "mic_active",
-                          g_variant_new_string(pod_camera_detect_mic()
+                          pod_variant_new_string_lossy(pod_camera_detect_mic()
                                                    ? "true" : "false"));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }

@@ -257,14 +257,14 @@ emit_on_message(PodNatsModule *self, const gchar *subject,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "subject",
-                          g_variant_new_string(subject));
+                          pod_variant_new_string_lossy(subject));
     g_variant_builder_add(&builder, "{sv}", "data",
-                          g_variant_new_string(data));
+                          pod_variant_new_string_lossy(data));
     if (reply_to != NULL && reply_to[0] != '\0')
         g_variant_builder_add(&builder, "{sv}", "reply_to",
-                              g_variant_new_string(reply_to));
+                              pod_variant_new_string_lossy(reply_to));
     g_variant_builder_add(&builder, "{sv}", "sid",
-                          g_variant_new_string(sid));
+                          pod_variant_new_string_lossy(sid));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
@@ -281,13 +281,13 @@ emit_on_connect(PodNatsModule *self, const gchar *server_id,
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     if (server_id != NULL)
         g_variant_builder_add(&builder, "{sv}", "server_id",
-                              g_variant_new_string(server_id));
+                              pod_variant_new_string_lossy(server_id));
     if (version != NULL)
         g_variant_builder_add(&builder, "{sv}", "version",
-                              g_variant_new_string(version));
+                              pod_variant_new_string_lossy(version));
     if (host != NULL)
         g_variant_builder_add(&builder, "{sv}", "host",
-                              g_variant_new_string(host));
+                              pod_variant_new_string_lossy(host));
     g_variant_builder_add(&builder, "{sv}", "port",
                           g_variant_new_int64((gint64)port));
 
@@ -304,7 +304,7 @@ emit_on_disconnect(PodNatsModule *self, const gchar *reason)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "reason",
-                          g_variant_new_string(reason ? reason : "unknown"));
+                          pod_variant_new_string_lossy(reason ? reason : "unknown"));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_disconnect", event_data);
@@ -319,7 +319,7 @@ emit_on_error(PodNatsModule *self, const gchar *error_msg)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "error",
-                          g_variant_new_string(error_msg ? error_msg : "unknown"));
+                          pod_variant_new_string_lossy(error_msg ? error_msg : "unknown"));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(self, "event-fired", "on_error", event_data);
@@ -975,7 +975,7 @@ handle_subscribe(PodNatsModule *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "sid",
-                              g_variant_new_string(sid_str));
+                              pod_variant_new_string_lossy(sid_str));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1237,10 +1237,10 @@ handle_request(PodNatsModule *self,
                               g_variant_new_boolean(TRUE));
         if (ctx.response != NULL)
             g_variant_builder_add(&rb, "{sv}", "response",
-                                  g_variant_new_string(ctx.response));
+                                  pod_variant_new_string_lossy(ctx.response));
         if (ctx.response_subject != NULL)
             g_variant_builder_add(&rb, "{sv}", "response_subject",
-                                  g_variant_new_string(ctx.response_subject));
+                                  pod_variant_new_string_lossy(ctx.response_subject));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -1297,7 +1297,7 @@ handle_status(PodNatsModule *self,
 
     if (self->server_id != NULL)
         g_variant_builder_add(&rb, "{sv}", "server_id",
-                              g_variant_new_string(self->server_id));
+                              pod_variant_new_string_lossy(self->server_id));
 
     g_variant_builder_add(&rb, "{sv}", "subscriptions",
                           g_variant_new_int64(

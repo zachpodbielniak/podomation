@@ -108,9 +108,9 @@ emit_change_idle(gpointer user_data)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "table",
-                          g_variant_new_string(cd->table));
+                          pod_variant_new_string_lossy(cd->table));
     g_variant_builder_add(&builder, "{sv}", "operation",
-                          g_variant_new_string(cd->operation));
+                          pod_variant_new_string_lossy(cd->operation));
     g_variant_builder_add(&builder, "{sv}", "rowid",
                           g_variant_new_int64(cd->rowid));
 
@@ -324,30 +324,30 @@ pod_sqlite_module_db_query(PodDbModule  *module,
             switch (col_type)
             {
             case SQLITE_INTEGER:
-                g_variant_builder_add(&row_builder, "{sv}", col_name,
+                g_variant_builder_add(&row_builder, "{@sv}", pod_variant_new_string_lossy(col_name),
                                       g_variant_new_int64(sqlite3_column_int64(stmt, i)));
                 break;
             case SQLITE_FLOAT:
-                g_variant_builder_add(&row_builder, "{sv}", col_name,
+                g_variant_builder_add(&row_builder, "{@sv}", pod_variant_new_string_lossy(col_name),
                                       g_variant_new_double(sqlite3_column_double(stmt, i)));
                 break;
             case SQLITE_TEXT:
-                g_variant_builder_add(&row_builder, "{sv}", col_name,
-                                      g_variant_new_string((const gchar *)sqlite3_column_text(stmt, i)));
+                g_variant_builder_add(&row_builder, "{@sv}", pod_variant_new_string_lossy(col_name),
+                                      pod_variant_new_string_lossy((const gchar *)sqlite3_column_text(stmt, i)));
                 break;
             case SQLITE_BLOB:
             {
                 const void *blob = sqlite3_column_blob(stmt, i);
                 int         blob_size = sqlite3_column_bytes(stmt, i);
 
-                g_variant_builder_add(&row_builder, "{sv}", col_name,
+                g_variant_builder_add(&row_builder, "{@sv}", pod_variant_new_string_lossy(col_name),
                                       g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE,
                                                                 blob, (gsize)blob_size, 1));
                 break;
             }
             case SQLITE_NULL:
             default:
-                g_variant_builder_add(&row_builder, "{sv}", col_name,
+                g_variant_builder_add(&row_builder, "{@sv}", pod_variant_new_string_lossy(col_name),
                                       g_variant_new_maybe(G_VARIANT_TYPE_STRING, NULL));
                 break;
             }
@@ -719,7 +719,7 @@ handle_backup(PodSqliteModule  *self,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "destination",
-                              g_variant_new_string(dest_path));
+                              pod_variant_new_string_lossy(dest_path));
         *result = g_variant_builder_end(&rb);
     }
 

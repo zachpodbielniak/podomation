@@ -103,15 +103,15 @@ pod_inotify_module_changed(GFileMonitor      *monitor,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "path",
-        g_variant_new_string(file_path != NULL ? file_path : ""));
+        pod_variant_new_string_lossy(file_path != NULL ? file_path : ""));
     g_variant_builder_add(&builder, "{sv}", "event_type",
-        g_variant_new_string(event_name));
+        pod_variant_new_string_lossy(event_name));
 
     if (other_file != NULL)
     {
         gchar *other_path = g_file_get_path(other_file);
         g_variant_builder_add(&builder, "{sv}", "other_path",
-            g_variant_new_string(other_path != NULL ? other_path : ""));
+            pod_variant_new_string_lossy(other_path != NULL ? other_path : ""));
         g_free(other_path);
     }
 

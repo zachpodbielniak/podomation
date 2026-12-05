@@ -431,12 +431,12 @@ emit_on_message_idle(gpointer user_data)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "channel",
-                          g_variant_new_string(data->channel));
+                          pod_variant_new_string_lossy(data->channel));
     g_variant_builder_add(&builder, "{sv}", "message",
-                          g_variant_new_string(data->message));
+                          pod_variant_new_string_lossy(data->message));
     if (data->pattern != NULL)
         g_variant_builder_add(&builder, "{sv}", "pattern",
-                              g_variant_new_string(data->pattern));
+                              pod_variant_new_string_lossy(data->pattern));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(data->self, "event-fired", "on_message", event_data);
@@ -455,7 +455,7 @@ emit_on_subscribe_idle(gpointer user_data)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "channel",
-                          g_variant_new_string(data->channel));
+                          pod_variant_new_string_lossy(data->channel));
     g_variant_builder_add(&builder, "{sv}", "subscription_count",
                           g_variant_new_int64(data->subscription_count));
 
@@ -476,7 +476,7 @@ emit_on_error_idle(gpointer user_data)
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "error",
-                          g_variant_new_string(data->error_msg));
+                          pod_variant_new_string_lossy(data->error_msg));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
     g_signal_emit_by_name(data->self, "event-fired", "on_error", event_data);

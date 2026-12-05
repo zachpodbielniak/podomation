@@ -145,21 +145,21 @@ emit_individual_alerts(PodAlertmanagerModule *self,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "alertname",
-                              g_variant_new_string(alertname));
+                              pod_variant_new_string_lossy(alertname));
         g_variant_builder_add(&builder, "{sv}", "status",
-                              g_variant_new_string(status));
+                              pod_variant_new_string_lossy(status));
         g_variant_builder_add(&builder, "{sv}", "severity",
-                              g_variant_new_string(severity));
+                              pod_variant_new_string_lossy(severity));
         g_variant_builder_add(&builder, "{sv}", "instance",
-                              g_variant_new_string(instance));
+                              pod_variant_new_string_lossy(instance));
         g_variant_builder_add(&builder, "{sv}", "description",
-                              g_variant_new_string(description));
+                              pod_variant_new_string_lossy(description));
         g_variant_builder_add(&builder, "{sv}", "starts_at",
-                              g_variant_new_string(starts_at));
+                              pod_variant_new_string_lossy(starts_at));
         g_variant_builder_add(&builder, "{sv}", "ends_at",
-                              g_variant_new_string(ends_at));
+                              pod_variant_new_string_lossy(ends_at));
         g_variant_builder_add(&builder, "{sv}", "generator_url",
-                              g_variant_new_string(generator_url));
+                              pod_variant_new_string_lossy(generator_url));
 
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
         g_signal_emit_by_name(self, "event-fired", "on_alert", event_data);
@@ -300,17 +300,17 @@ pod_alertmanager_webhook_handler(SoupServer        *server,
     /* Emit on_firing or on_resolved at the group level */
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "receiver",
-                          g_variant_new_string(receiver));
+                          pod_variant_new_string_lossy(receiver));
     g_variant_builder_add(&builder, "{sv}", "alertname",
-                          g_variant_new_string(alertname));
+                          pod_variant_new_string_lossy(alertname));
     g_variant_builder_add(&builder, "{sv}", "status",
-                          g_variant_new_string(status));
+                          pod_variant_new_string_lossy(status));
     g_variant_builder_add(&builder, "{sv}", "severity",
-                          g_variant_new_string(severity));
+                          pod_variant_new_string_lossy(severity));
     g_variant_builder_add(&builder, "{sv}", "group_key",
-                          g_variant_new_string(group_key));
+                          pod_variant_new_string_lossy(group_key));
     g_variant_builder_add(&builder, "{sv}", "external_url",
-                          g_variant_new_string(external_url));
+                          pod_variant_new_string_lossy(external_url));
 
     if (g_strcmp0(status, "firing") == 0)
     {

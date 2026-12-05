@@ -88,11 +88,11 @@ pod_cert_monitor_module_check(gpointer user_data)
         /* Fire on_error */
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "hostname",
-            g_variant_new_string(self->hostname != NULL ? self->hostname : ""));
+            pod_variant_new_string_lossy(self->hostname != NULL ? self->hostname : ""));
         g_variant_builder_add(&builder, "{sv}", "port",
             g_variant_new_uint32(self->port));
         g_variant_builder_add(&builder, "{sv}", "error",
-            g_variant_new_string(error != NULL ? error->message : "connection failed"));
+            pod_variant_new_string_lossy(error != NULL ? error->message : "connection failed"));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", "on_error", event_data);
@@ -117,7 +117,7 @@ pod_cert_monitor_module_check(gpointer user_data)
     {
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "hostname",
-            g_variant_new_string(self->hostname != NULL ? self->hostname : ""));
+            pod_variant_new_string_lossy(self->hostname != NULL ? self->hostname : ""));
         g_variant_builder_add(&builder, "{sv}", "port",
             g_variant_new_uint32(self->port));
         g_variant_builder_add(&builder, "{sv}", "error",
@@ -168,17 +168,17 @@ pod_cert_monitor_module_check(gpointer user_data)
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "hostname",
-            g_variant_new_string(self->hostname != NULL ? self->hostname : ""));
+            pod_variant_new_string_lossy(self->hostname != NULL ? self->hostname : ""));
         g_variant_builder_add(&builder, "{sv}", "port",
             g_variant_new_uint32(self->port));
         g_variant_builder_add(&builder, "{sv}", "days_remaining",
             g_variant_new_int32(days_remaining));
         g_variant_builder_add(&builder, "{sv}", "expiry_date",
-            g_variant_new_string(expiry_str != NULL ? expiry_str : ""));
+            pod_variant_new_string_lossy(expiry_str != NULL ? expiry_str : ""));
         g_variant_builder_add(&builder, "{sv}", "issuer",
-            g_variant_new_string(issuer_str != NULL ? issuer_str : ""));
+            pod_variant_new_string_lossy(issuer_str != NULL ? issuer_str : ""));
         g_variant_builder_add(&builder, "{sv}", "subject",
-            g_variant_new_string(subject_str != NULL ? subject_str : ""));
+            pod_variant_new_string_lossy(subject_str != NULL ? subject_str : ""));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
         g_signal_emit_by_name(self, "event-fired", event_name, event_data);

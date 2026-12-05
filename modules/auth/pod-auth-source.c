@@ -208,15 +208,15 @@ pod_auth_handle_line(PodAuthModule *self, const gchar *line)
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "user",
-                          g_variant_new_string(user    != NULL ? user    : ""));
+                          pod_variant_new_string_lossy(user    != NULL ? user    : ""));
     g_variant_builder_add(&b, "{sv}", "ip",
-                          g_variant_new_string(ip      != NULL ? ip      : ""));
+                          pod_variant_new_string_lossy(ip      != NULL ? ip      : ""));
     g_variant_builder_add(&b, "{sv}", "command",
-                          g_variant_new_string(command != NULL ? command : ""));
+                          pod_variant_new_string_lossy(command != NULL ? command : ""));
     g_variant_builder_add(&b, "{sv}", "service",
-                          g_variant_new_string(service));
+                          pod_variant_new_string_lossy(service));
     g_variant_builder_add(&b, "{sv}", "message",
-                          g_variant_new_string(line));
+                          pod_variant_new_string_lossy(line));
     data = g_variant_ref_sink(g_variant_builder_end(&b));
 
     g_signal_emit_by_name(self, "event-fired", event_name, data);

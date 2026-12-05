@@ -156,7 +156,7 @@ pod_exec_pipe_module_line_ready(GObject      *source,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "line",
-        g_variant_new_string(line));
+        pod_variant_new_string_lossy(line));
     g_variant_builder_add(&builder, "{sv}", "line_number",
         g_variant_new_uint32(self->line_count));
 

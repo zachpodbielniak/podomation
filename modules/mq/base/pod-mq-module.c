@@ -11,6 +11,7 @@
 #include "pod-enums.h"
 
 #include "core/pod-params.h"
+#include "core/pod-util.h"
 
 /**
  * SECTION:pod-mq-module
@@ -69,9 +70,9 @@ on_broker_message_received(PodMessageBroker *broker,
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "topic",
-                          g_variant_new_string(topic));
+                          pod_variant_new_string_lossy(topic));
     g_variant_builder_add(&builder, "{sv}", "payload",
-                          g_variant_new_string(payload != NULL ? payload : ""));
+                          pod_variant_new_string_lossy(payload != NULL ? payload : ""));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
@@ -196,9 +197,9 @@ pod_mq_module_handler_handle_event(PodEventHandler  *handler,
             g_variant_builder_add(&rb, "{sv}", "success",
                                   g_variant_new_boolean(FALSE));
             g_variant_builder_add(&rb, "{sv}", "topic",
-                                  g_variant_new_string(topic));
+                                  pod_variant_new_string_lossy(topic));
             g_variant_builder_add(&rb, "{sv}", "error",
-                                  g_variant_new_string(
+                                  pod_variant_new_string_lossy(
                                       error != NULL ? error->message : "unknown error"));
             *result = g_variant_builder_end(&rb);
         }
@@ -212,7 +213,7 @@ pod_mq_module_handler_handle_event(PodEventHandler  *handler,
         g_variant_builder_add(&rb, "{sv}", "success",
                               g_variant_new_boolean(TRUE));
         g_variant_builder_add(&rb, "{sv}", "topic",
-                              g_variant_new_string(topic));
+                              pod_variant_new_string_lossy(topic));
         *result = g_variant_builder_end(&rb);
     }
 

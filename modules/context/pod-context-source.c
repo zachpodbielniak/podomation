@@ -63,9 +63,9 @@ pod_context_apply(PodContextModule *self,
     /* Build the shared event payload: {state, previous}. */
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "state",
-                          g_variant_new_string(new_state));
+                          pod_variant_new_string_lossy(new_state));
     g_variant_builder_add(&b, "{sv}", "previous",
-                          g_variant_new_string(old != NULL ? old : ""));
+                          pod_variant_new_string_lossy(old != NULL ? old : ""));
     data = g_variant_ref_sink(g_variant_builder_end(&b));
 
     /* Update state before emitting so handlers that read get_context

@@ -26,10 +26,10 @@ cam_event_data(PodCameraModule *self)
     GVariantBuilder b;
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "camera_in_use",
-                          g_variant_new_string(self->cam_in_use ? "true"
+                          pod_variant_new_string_lossy(self->cam_in_use ? "true"
                                                                 : "false"));
     g_variant_builder_add(&b, "{sv}", "mic_active",
-                          g_variant_new_string(self->mic_active ? "true"
+                          pod_variant_new_string_lossy(self->mic_active ? "true"
                                                                 : "false"));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }

@@ -11,6 +11,7 @@
 #include "pod-enums.h"
 
 #include "core/pod-params.h"
+#include "core/pod-util.h"
 
 /**
  * SECTION:pod-db-module
@@ -68,7 +69,7 @@ build_error_result(const gchar *message)
     g_variant_builder_add(&rb, "{sv}", "success",
                           g_variant_new_boolean(FALSE));
     g_variant_builder_add(&rb, "{sv}", "error",
-                          g_variant_new_string(message != NULL ? message : "unknown error"));
+                          pod_variant_new_string_lossy(message != NULL ? message : "unknown error"));
     return g_variant_builder_end(&rb);
 }
 

@@ -334,7 +334,7 @@ pod_firewall_module_handle_event(PodEventHandler  *handler,
             GVariantBuilder rb;
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "table",
-                                  g_variant_new_string(out != NULL ? out : ""));
+                                  pod_variant_new_string_lossy(out != NULL ? out : ""));
             *result = g_variant_ref_sink(g_variant_builder_end(&rb));
         }
         g_free(out);

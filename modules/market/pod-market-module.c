@@ -44,7 +44,7 @@ pod_market_price_data(const gchar *symbol, gdouble price, gdouble change,
     GVariantBuilder b;
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "symbol",
-                          g_variant_new_string(symbol != NULL ? symbol : ""));
+                          pod_variant_new_string_lossy(symbol != NULL ? symbol : ""));
     g_variant_builder_add(&b, "{sv}", "price", g_variant_new_double(price));
     g_variant_builder_add(&b, "{sv}", "change_24h",
                           g_variant_new_double(change));

@@ -79,19 +79,19 @@ pod_mpris_now_playing(PodMprisModule *self, const gchar *want)
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "player",
-                          g_variant_new_string(p != NULL && p->identity != NULL
+                          pod_variant_new_string_lossy(p != NULL && p->identity != NULL
                                                    ? p->identity : ""));
     g_variant_builder_add(&b, "{sv}", "status",
-                          g_variant_new_string(p != NULL && p->status != NULL
+                          pod_variant_new_string_lossy(p != NULL && p->status != NULL
                                                    ? p->status : ""));
     g_variant_builder_add(&b, "{sv}", "title",
-                          g_variant_new_string(p != NULL && p->title != NULL
+                          pod_variant_new_string_lossy(p != NULL && p->title != NULL
                                                    ? p->title : ""));
     g_variant_builder_add(&b, "{sv}", "artist",
-                          g_variant_new_string(p != NULL && p->artist != NULL
+                          pod_variant_new_string_lossy(p != NULL && p->artist != NULL
                                                    ? p->artist : ""));
     g_variant_builder_add(&b, "{sv}", "album",
-                          g_variant_new_string(p != NULL && p->album != NULL
+                          pod_variant_new_string_lossy(p != NULL && p->album != NULL
                                                    ? p->album : ""));
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }

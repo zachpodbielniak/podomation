@@ -79,7 +79,7 @@ extract_repo_info(JsonObject      *root,
     full_name = json_object_get_string_member_with_default(
         repo_obj, "full_name", "");
     g_variant_builder_add(builder, "{sv}", "full_name",
-                          g_variant_new_string(full_name));
+                          pod_variant_new_string_lossy(full_name));
 
     /* Split full_name into owner and repo */
     {
@@ -89,9 +89,9 @@ extract_repo_info(JsonObject      *root,
         if (parts[0] != NULL && parts[1] != NULL)
         {
             g_variant_builder_add(builder, "{sv}", "owner",
-                                  g_variant_new_string(parts[0]));
+                                  pod_variant_new_string_lossy(parts[0]));
             g_variant_builder_add(builder, "{sv}", "repo",
-                                  g_variant_new_string(parts[1]));
+                                  pod_variant_new_string_lossy(parts[1]));
         }
         g_strfreev(parts);
     }
@@ -108,7 +108,7 @@ extract_repo_info(JsonObject      *root,
                 owner_obj, "login", "");
             if (owner_login[0] != '\0')
                 g_variant_builder_add(builder, "{sv}", "owner",
-                                      g_variant_new_string(owner_login));
+                                      pod_variant_new_string_lossy(owner_login));
         }
     }
 }
@@ -132,7 +132,7 @@ extract_sender(JsonObject      *root,
     login = json_object_get_string_member_with_default(
         sender_obj, "login", "");
     g_variant_builder_add(builder, "{sv}", "sender",
-                          g_variant_new_string(login));
+                          pod_variant_new_string_lossy(login));
 }
 
 /* --- Parse push event --- */
@@ -158,22 +158,22 @@ parse_push_event(JsonObject *root)
 
     ref = json_object_get_string_member_with_default(root, "ref", "");
     g_variant_builder_add(&builder, "{sv}", "ref",
-                          g_variant_new_string(ref));
+                          pod_variant_new_string_lossy(ref));
 
     /* Extract branch name from refs/heads/... */
     branch = ref;
     if (g_str_has_prefix(ref, "refs/heads/"))
         branch = ref + 11;
     g_variant_builder_add(&builder, "{sv}", "branch",
-                          g_variant_new_string(branch));
+                          pod_variant_new_string_lossy(branch));
 
     before = json_object_get_string_member_with_default(root, "before", "");
     g_variant_builder_add(&builder, "{sv}", "before",
-                          g_variant_new_string(before));
+                          pod_variant_new_string_lossy(before));
 
     after = json_object_get_string_member_with_default(root, "after", "");
     g_variant_builder_add(&builder, "{sv}", "after",
-                          g_variant_new_string(after));
+                          pod_variant_new_string_lossy(after));
 
     forced = FALSE;
     if (json_object_has_member(root, "forced"))
@@ -184,7 +184,7 @@ parse_push_event(JsonObject *root)
     compare_url = json_object_get_string_member_with_default(
         root, "compare", "");
     g_variant_builder_add(&builder, "{sv}", "compare_url",
-                          g_variant_new_string(compare_url));
+                          pod_variant_new_string_lossy(compare_url));
 
     /* Commit count */
     if (json_object_has_member(root, "commits"))
@@ -216,9 +216,9 @@ parse_push_event(JsonObject *root)
         hc_msg = json_object_get_string_member_with_default(
             head_commit_obj, "message", "");
         g_variant_builder_add(&builder, "{sv}", "head_commit",
-                              g_variant_new_string(hc_id));
+                              pod_variant_new_string_lossy(hc_id));
         g_variant_builder_add(&builder, "{sv}", "head_message",
-                              g_variant_new_string(hc_msg));
+                              pod_variant_new_string_lossy(hc_msg));
     }
 
     /* Pusher */
@@ -231,7 +231,7 @@ parse_push_event(JsonObject *root)
                 pusher_obj, "name", "");
     }
     g_variant_builder_add(&builder, "{sv}", "pusher",
-                          g_variant_new_string(pusher_name));
+                          pod_variant_new_string_lossy(pusher_name));
 
     extract_repo_info(root, &builder);
     extract_sender(root, &builder);
@@ -255,7 +255,7 @@ parse_pull_request_event(JsonObject *root)
 
     action = json_object_get_string_member_with_default(root, "action", "");
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action));
+                          pod_variant_new_string_lossy(action));
 
     pr_obj = NULL;
     if (json_object_has_member(root, "pull_request"))
@@ -282,22 +282,22 @@ parse_pull_request_event(JsonObject *root)
         title = json_object_get_string_member_with_default(
             pr_obj, "title", "");
         g_variant_builder_add(&builder, "{sv}", "title",
-                              g_variant_new_string(title));
+                              pod_variant_new_string_lossy(title));
 
         pr_body = json_object_get_string_member_with_default(
             pr_obj, "body", "");
         g_variant_builder_add(&builder, "{sv}", "body",
-                              g_variant_new_string(pr_body != NULL ? pr_body : ""));
+                              pod_variant_new_string_lossy(pr_body != NULL ? pr_body : ""));
 
         state = json_object_get_string_member_with_default(
             pr_obj, "state", "");
         g_variant_builder_add(&builder, "{sv}", "state",
-                              g_variant_new_string(state));
+                              pod_variant_new_string_lossy(state));
 
         html_url = json_object_get_string_member_with_default(
             pr_obj, "html_url", "");
         g_variant_builder_add(&builder, "{sv}", "html_url",
-                              g_variant_new_string(html_url));
+                              pod_variant_new_string_lossy(html_url));
 
         merged = FALSE;
         if (json_object_has_member(pr_obj, "merged"))
@@ -315,7 +315,7 @@ parse_pull_request_event(JsonObject *root)
                     user_obj, "login", "");
         }
         g_variant_builder_add(&builder, "{sv}", "user",
-                              g_variant_new_string(user_login));
+                              pod_variant_new_string_lossy(user_login));
 
         /* Head and base branches */
         head_sha = "";
@@ -329,11 +329,11 @@ parse_pull_request_event(JsonObject *root)
                 head_ref = json_object_get_string_member_with_default(
                     head_obj, "ref", "");
                 g_variant_builder_add(&builder, "{sv}", "head_branch",
-                                      g_variant_new_string(head_ref));
+                                      pod_variant_new_string_lossy(head_ref));
                 head_sha = json_object_get_string_member_with_default(
                     head_obj, "sha", "");
                 g_variant_builder_add(&builder, "{sv}", "head_sha",
-                                      g_variant_new_string(head_sha));
+                                      pod_variant_new_string_lossy(head_sha));
             }
         }
 
@@ -347,7 +347,7 @@ parse_pull_request_event(JsonObject *root)
                 base_ref = json_object_get_string_member_with_default(
                     base_obj, "ref", "");
                 g_variant_builder_add(&builder, "{sv}", "base_branch",
-                                      g_variant_new_string(base_ref));
+                                      pod_variant_new_string_lossy(base_ref));
             }
         }
 
@@ -385,7 +385,7 @@ parse_issues_event(JsonObject *root)
 
     action = json_object_get_string_member_with_default(root, "action", "");
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action));
+                          pod_variant_new_string_lossy(action));
 
     issue_obj = NULL;
     if (json_object_has_member(root, "issue"))
@@ -409,23 +409,23 @@ parse_issues_event(JsonObject *root)
         title = json_object_get_string_member_with_default(
             issue_obj, "title", "");
         g_variant_builder_add(&builder, "{sv}", "title",
-                              g_variant_new_string(title));
+                              pod_variant_new_string_lossy(title));
 
         issue_body = json_object_get_string_member_with_default(
             issue_obj, "body", "");
         g_variant_builder_add(&builder, "{sv}", "body",
-                              g_variant_new_string(
+                              pod_variant_new_string_lossy(
                                   issue_body != NULL ? issue_body : ""));
 
         state = json_object_get_string_member_with_default(
             issue_obj, "state", "");
         g_variant_builder_add(&builder, "{sv}", "state",
-                              g_variant_new_string(state));
+                              pod_variant_new_string_lossy(state));
 
         html_url = json_object_get_string_member_with_default(
             issue_obj, "html_url", "");
         g_variant_builder_add(&builder, "{sv}", "html_url",
-                              g_variant_new_string(html_url));
+                              pod_variant_new_string_lossy(html_url));
 
         /* User */
         user_login = "";
@@ -437,7 +437,7 @@ parse_issues_event(JsonObject *root)
                     user_obj, "login", "");
         }
         g_variant_builder_add(&builder, "{sv}", "user",
-                              g_variant_new_string(user_login));
+                              pod_variant_new_string_lossy(user_login));
 
         /* Labels as comma-separated string */
         if (json_object_has_member(issue_obj, "labels"))
@@ -465,7 +465,7 @@ parse_issues_event(JsonObject *root)
             }
 
             g_variant_builder_add(&builder, "{sv}", "labels",
-                                  g_variant_new_string(label_str->str));
+                                  pod_variant_new_string_lossy(label_str->str));
             g_string_free(label_str, TRUE);
         }
     }
@@ -492,7 +492,7 @@ parse_ping_event(JsonObject *root)
 
     zen = json_object_get_string_member_with_default(root, "zen", "");
     g_variant_builder_add(&builder, "{sv}", "zen",
-                          g_variant_new_string(zen));
+                          pod_variant_new_string_lossy(zen));
 
     hook_id = json_object_get_int_member_with_default(root, "hook_id", 0);
     g_variant_builder_add(&builder, "{sv}", "hook_id",
@@ -513,11 +513,11 @@ parse_generic_event(JsonObject  *root,
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
     g_variant_builder_add(&builder, "{sv}", "event_type",
-                          g_variant_new_string(event_type));
+                          pod_variant_new_string_lossy(event_type));
 
     action = json_object_get_string_member_with_default(root, "action", "");
     g_variant_builder_add(&builder, "{sv}", "action",
-                          g_variant_new_string(action));
+                          pod_variant_new_string_lossy(action));
 
     extract_repo_info(root, &builder);
     extract_sender(root, &builder);

@@ -256,13 +256,13 @@ process_commits(PodGiteaPollModule *self,
                      : "";
 
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&b, "{sv}", "repo",           g_variant_new_string(repo));
-        g_variant_builder_add(&b, "{sv}", "branch",         g_variant_new_string(branch));
-        g_variant_builder_add(&b, "{sv}", "commit_sha",     g_variant_new_string(sha));
-        g_variant_builder_add(&b, "{sv}", "commit_message", g_variant_new_string(message));
-        g_variant_builder_add(&b, "{sv}", "author_name",    g_variant_new_string(author_name));
-        g_variant_builder_add(&b, "{sv}", "author_email",   g_variant_new_string(author_email));
-        g_variant_builder_add(&b, "{sv}", "pushed_at",      g_variant_new_string(date));
+        g_variant_builder_add(&b, "{sv}", "repo",           pod_variant_new_string_lossy(repo));
+        g_variant_builder_add(&b, "{sv}", "branch",         pod_variant_new_string_lossy(branch));
+        g_variant_builder_add(&b, "{sv}", "commit_sha",     pod_variant_new_string_lossy(sha));
+        g_variant_builder_add(&b, "{sv}", "commit_message", pod_variant_new_string_lossy(message));
+        g_variant_builder_add(&b, "{sv}", "author_name",    pod_variant_new_string_lossy(author_name));
+        g_variant_builder_add(&b, "{sv}", "author_email",   pod_variant_new_string_lossy(author_email));
+        g_variant_builder_add(&b, "{sv}", "pushed_at",      pod_variant_new_string_lossy(date));
         ev = g_variant_ref_sink(g_variant_builder_end(&b));
         g_signal_emit_by_name(self, "event-fired", "on_push", ev);
         g_variant_unref(ev);
@@ -321,13 +321,13 @@ process_pulls(PodGiteaPollModule *self,
         number   = json_object_get_int_member_with_default(item, "number", 0);
 
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&b, "{sv}", "repo",       g_variant_new_string(repo));
+        g_variant_builder_add(&b, "{sv}", "repo",       pod_variant_new_string_lossy(repo));
         g_variant_builder_add(&b, "{sv}", "number",     g_variant_new_int64(number));
-        g_variant_builder_add(&b, "{sv}", "title",      g_variant_new_string(title));
-        g_variant_builder_add(&b, "{sv}", "state",      g_variant_new_string(state));
-        g_variant_builder_add(&b, "{sv}", "author",     g_variant_new_string(author));
-        g_variant_builder_add(&b, "{sv}", "url",        g_variant_new_string(url));
-        g_variant_builder_add(&b, "{sv}", "updated_at", g_variant_new_string(updated_at));
+        g_variant_builder_add(&b, "{sv}", "title",      pod_variant_new_string_lossy(title));
+        g_variant_builder_add(&b, "{sv}", "state",      pod_variant_new_string_lossy(state));
+        g_variant_builder_add(&b, "{sv}", "author",     pod_variant_new_string_lossy(author));
+        g_variant_builder_add(&b, "{sv}", "url",        pod_variant_new_string_lossy(url));
+        g_variant_builder_add(&b, "{sv}", "updated_at", pod_variant_new_string_lossy(updated_at));
         ev = g_variant_ref_sink(g_variant_builder_end(&b));
         g_signal_emit_by_name(self, "event-fired", "on_pull_request", ev);
         g_variant_unref(ev);
@@ -383,13 +383,13 @@ process_issues(PodGiteaPollModule *self,
         number   = json_object_get_int_member_with_default(item, "number", 0);
 
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&b, "{sv}", "repo",       g_variant_new_string(repo));
+        g_variant_builder_add(&b, "{sv}", "repo",       pod_variant_new_string_lossy(repo));
         g_variant_builder_add(&b, "{sv}", "number",     g_variant_new_int64(number));
-        g_variant_builder_add(&b, "{sv}", "title",      g_variant_new_string(title));
-        g_variant_builder_add(&b, "{sv}", "state",      g_variant_new_string(state));
-        g_variant_builder_add(&b, "{sv}", "author",     g_variant_new_string(author));
-        g_variant_builder_add(&b, "{sv}", "url",        g_variant_new_string(url));
-        g_variant_builder_add(&b, "{sv}", "updated_at", g_variant_new_string(updated_at));
+        g_variant_builder_add(&b, "{sv}", "title",      pod_variant_new_string_lossy(title));
+        g_variant_builder_add(&b, "{sv}", "state",      pod_variant_new_string_lossy(state));
+        g_variant_builder_add(&b, "{sv}", "author",     pod_variant_new_string_lossy(author));
+        g_variant_builder_add(&b, "{sv}", "url",        pod_variant_new_string_lossy(url));
+        g_variant_builder_add(&b, "{sv}", "updated_at", pod_variant_new_string_lossy(updated_at));
         ev = g_variant_ref_sink(g_variant_builder_end(&b));
         g_signal_emit_by_name(self, "event-fired", "on_issue", ev);
         g_variant_unref(ev);
@@ -452,12 +452,12 @@ process_releases(PodGiteaPollModule *self,
         prerelease = json_object_get_boolean_member_with_default(item, "prerelease", FALSE);
 
         g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&b, "{sv}", "repo",         g_variant_new_string(repo));
-        g_variant_builder_add(&b, "{sv}", "tag_name",     g_variant_new_string(tag_name));
-        g_variant_builder_add(&b, "{sv}", "name",         g_variant_new_string(name));
+        g_variant_builder_add(&b, "{sv}", "repo",         pod_variant_new_string_lossy(repo));
+        g_variant_builder_add(&b, "{sv}", "tag_name",     pod_variant_new_string_lossy(tag_name));
+        g_variant_builder_add(&b, "{sv}", "name",         pod_variant_new_string_lossy(name));
         g_variant_builder_add(&b, "{sv}", "prerelease",   g_variant_new_boolean(prerelease));
-        g_variant_builder_add(&b, "{sv}", "url",          g_variant_new_string(url));
-        g_variant_builder_add(&b, "{sv}", "published_at", g_variant_new_string(published_at));
+        g_variant_builder_add(&b, "{sv}", "url",          pod_variant_new_string_lossy(url));
+        g_variant_builder_add(&b, "{sv}", "published_at", pod_variant_new_string_lossy(published_at));
         ev = g_variant_ref_sink(g_variant_builder_end(&b));
         g_signal_emit_by_name(self, "event-fired", "on_release", ev);
         g_variant_unref(ev);
