@@ -608,6 +608,44 @@ test_standalone_parallel_block_fires(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: an engine that took a program's statements frees a sync block */
+/*                                                                     */
+/* A statement the engine dispatches itself (here the var declaration) */
+/* makes it take program->statements over, and then the engine, not   */
+/* pod_dsl_program_free(), frees them. Its two teardown lists (dispose */
+/* and reload) were written by hand and both left out sync, so the     */
+/* block and its body leaked; only LeakSanitizer under                 */
+/* make DEBUG=1 ASAN=1 test can fail this case (VENTURE #732). Both    */
+/* lists are one function now, so this dispose case covers reload's.  */
+/* ------------------------------------------------------------------ */
+
+static void
+test_engine_frees_sync_block(void)
+{
+	PodEngine           *engine;
+	PodMockEventSource  *source;
+	PodMockEventHandler *handler;
+	GPtrArray           *calls;
+	const gchar         *dsl =
+		"var greeting = \"hi\";\n"
+		"pod my_pod = mock_source->New();\n"
+		"sync {\n"
+		"    my_pod -> on_test => mock_handler->in_sync(\"{greeting}\");\n"
+		"};\n";
+
+	engine  = setup_engine(dsl);
+	source  = find_pod_source(engine, "my_pod");
+	handler = get_mock_handler(engine);
+
+	run_engine_with_event(engine, source, "on_test", NULL);
+
+	calls = pod_mock_event_handler_get_calls(handler);
+	g_assert_cmpuint(calls->len, ==, 1);
+
+	g_object_unref(engine);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -637,6 +675,8 @@ main(int   argc,
 	                test_standalone_sync_block_fires);
 	g_test_add_func("/integration/standalone-parallel-block-fires",
 	                test_standalone_parallel_block_fires);
+	g_test_add_func("/integration/engine-frees-sync-block",
+	                test_engine_frees_sync_block);
 
 	return g_test_run();
 }

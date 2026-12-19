@@ -5079,6 +5079,109 @@ pod_engine_get_property(GObject    *object,
     }
 }
 
+/*
+ * engine_program_stmts_free:
+ * @self: a #PodEngine
+ *
+ * Frees the statements pod_engine_parse_dsl() took over from a program
+ * and clears self->program_stmts. A block statement owns its block and
+ * is freed with it; a binding, var or config statement is a wrapper
+ * around a pointer owned elsewhere (dsl_bindings_owned, var_decls, the
+ * config), so only the wrapper goes.
+ *
+ * Dispose and the hot reload each used to carry a hand-written copy of
+ * this list. Both had left out sync and the reload copy had also left
+ * out the crispy, bash and bacon statements, so those blocks and their
+ * whole bodies leaked whenever the engine owned the statements
+ * (VENTURE #732). One list, with a switch that names every kind and no
+ * default, so -Wswitch names the next kind that is added.
+ */
+static void
+engine_program_stmts_free(PodEngine *self)
+{
+    guint s;
+
+    if (self->program_stmts == NULL)
+        return;
+
+    for (s = 0; s < self->program_stmts->len; s++)
+    {
+        PodDslStatement *stmt;
+
+        stmt = g_ptr_array_index(self->program_stmts, s);
+        switch (stmt->kind)
+        {
+        case POD_DSL_STMT_CONDITIONAL:
+            pod_dsl_conditional_free(stmt->conditional);
+            break;
+        case POD_DSL_STMT_RETRY:
+            pod_dsl_retry_block_free(stmt->retry_block);
+            break;
+        case POD_DSL_STMT_PARALLEL:
+            pod_dsl_parallel_block_free(stmt->parallel_block);
+            break;
+        case POD_DSL_STMT_SYNC:
+            pod_dsl_sync_block_free(stmt->sync_block);
+            break;
+        case POD_DSL_STMT_SEQUENTIAL:
+            pod_dsl_sequential_block_free(stmt->sequential_block);
+            break;
+        case POD_DSL_STMT_FOREACH:
+            pod_dsl_foreach_block_free(stmt->foreach_block);
+            break;
+        case POD_DSL_STMT_SWITCH:
+            pod_dsl_switch_block_free(stmt->switch_block);
+            break;
+        case POD_DSL_STMT_WAIT:
+            pod_dsl_wait_stmt_free(stmt->wait_stmt);
+            break;
+        case POD_DSL_STMT_INCLUDE:
+            pod_dsl_include_stmt_free(stmt->include_stmt);
+            break;
+        case POD_DSL_STMT_TRY:
+            pod_dsl_try_block_free(stmt->try_block);
+            break;
+        case POD_DSL_STMT_FUNC_DECL:
+            pod_dsl_func_decl_free(stmt->func_decl);
+            break;
+        case POD_DSL_STMT_FUNC_CALL:
+            pod_dsl_func_call_free(stmt->func_call);
+            break;
+        case POD_DSL_STMT_RETURN:
+            pod_dsl_return_stmt_free(stmt->return_stmt);
+            break;
+        case POD_DSL_STMT_CRISPY_INCLUDE:
+            pod_dsl_crispy_include_free(stmt->crispy_include);
+            break;
+        case POD_DSL_STMT_CRISPY_SOURCE:
+            pod_dsl_crispy_source_free(stmt->crispy_source);
+            break;
+        case POD_DSL_STMT_BASH_INCLUDE:
+            pod_dsl_bash_include_free(stmt->bash_include);
+            break;
+        case POD_DSL_STMT_BASH_SOURCE:
+            pod_dsl_bash_source_free(stmt->bash_source);
+            break;
+        case POD_DSL_STMT_BACON_INCLUDE:
+            pod_dsl_bacon_include_free(stmt->bacon_include);
+            break;
+        case POD_DSL_STMT_BACON_SOURCE:
+            pod_dsl_bacon_source_free(stmt->bacon_source);
+            break;
+        case POD_DSL_STMT_BINDING:
+        case POD_DSL_STMT_VAR_DECL:
+        case POD_DSL_STMT_CONFIG:
+        case POD_DSL_STMT_BREAK:
+        case POD_DSL_STMT_CONTINUE:
+            /* a wrapper only: the data is owned elsewhere, or there is none */
+            break;
+        }
+        g_free(stmt);
+    }
+    g_ptr_array_unref(self->program_stmts);
+    self->program_stmts = NULL;
+}
+
 static void
 pod_engine_dispose(GObject *object)
 {
@@ -5126,115 +5229,8 @@ pod_engine_dispose(GObject *object)
     g_clear_pointer(&self->pods_by_name, g_hash_table_unref);
     g_clear_pointer(&self->pod_instances, g_ptr_array_unref);
 
-    /* Free stolen statements: conditionals own their data, binding
-     * wrappers just need the wrapper freed (binding data is in
-     * dsl_bindings_owned) */
-    if (self->program_stmts != NULL)
-    {
-        guint s;
-        for (s = 0; s < self->program_stmts->len; s++)
-        {
-            PodDslStatement *stmt;
-
-            stmt = g_ptr_array_index(self->program_stmts, s);
-            if (stmt->kind == POD_DSL_STMT_CONDITIONAL)
-            {
-                pod_dsl_conditional_free(stmt->conditional);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_RETRY)
-            {
-                pod_dsl_retry_block_free(stmt->retry_block);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_PARALLEL)
-            {
-                pod_dsl_parallel_block_free(stmt->parallel_block);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_SEQUENTIAL)
-            {
-                pod_dsl_sequential_block_free(stmt->sequential_block);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_FOREACH)
-            {
-                pod_dsl_foreach_block_free(stmt->foreach_block);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_SWITCH)
-            {
-                pod_dsl_switch_block_free(stmt->switch_block);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_WAIT)
-            {
-                pod_dsl_wait_stmt_free(stmt->wait_stmt);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_INCLUDE)
-            {
-                pod_dsl_include_stmt_free(stmt->include_stmt);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_TRY)
-            {
-                pod_dsl_try_block_free(stmt->try_block);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_FUNC_DECL)
-            {
-                pod_dsl_func_decl_free(stmt->func_decl);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_FUNC_CALL)
-            {
-                pod_dsl_func_call_free(stmt->func_call);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_RETURN)
-            {
-                pod_dsl_return_stmt_free(stmt->return_stmt);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_CRISPY_INCLUDE)
-            {
-                pod_dsl_crispy_include_free(stmt->crispy_include);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_CRISPY_SOURCE)
-            {
-                pod_dsl_crispy_source_free(stmt->crispy_source);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_BASH_INCLUDE)
-            {
-                pod_dsl_bash_include_free(stmt->bash_include);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_BASH_SOURCE)
-            {
-                pod_dsl_bash_source_free(stmt->bash_source);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_BACON_INCLUDE)
-            {
-                pod_dsl_bacon_include_free(stmt->bacon_include);
-                g_free(stmt);
-            }
-            else if (stmt->kind == POD_DSL_STMT_BACON_SOURCE)
-            {
-                pod_dsl_bacon_source_free(stmt->bacon_source);
-                g_free(stmt);
-            }
-            else
-            {
-                g_free(stmt);
-            }
-        }
-        g_ptr_array_unref(self->program_stmts);
-        self->program_stmts = NULL;
-    }
+    /* Free the stolen statements: see engine_program_stmts_free() */
+    engine_program_stmts_free(self);
     g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
     g_clear_pointer(&self->var_decls, g_ptr_array_unref);
     g_clear_pointer(&self->func_decls, g_hash_table_unref);
@@ -7687,43 +7683,7 @@ pod_engine_reload_config(PodEngine  *self,
         g_ptr_array_set_size(self->pod_instances, 0);
 
         /* 3. Clear old statements and bindings */
-        if (self->program_stmts != NULL)
-        {
-            guint s;
-            for (s = 0; s < self->program_stmts->len; s++)
-            {
-                PodDslStatement *stmt;
-
-                stmt = g_ptr_array_index(self->program_stmts, s);
-                if (stmt->kind == POD_DSL_STMT_CONDITIONAL)
-                    pod_dsl_conditional_free(stmt->conditional);
-                else if (stmt->kind == POD_DSL_STMT_RETRY)
-                    pod_dsl_retry_block_free(stmt->retry_block);
-                else if (stmt->kind == POD_DSL_STMT_PARALLEL)
-                    pod_dsl_parallel_block_free(stmt->parallel_block);
-                else if (stmt->kind == POD_DSL_STMT_SEQUENTIAL)
-                    pod_dsl_sequential_block_free(stmt->sequential_block);
-                else if (stmt->kind == POD_DSL_STMT_FOREACH)
-                    pod_dsl_foreach_block_free(stmt->foreach_block);
-                else if (stmt->kind == POD_DSL_STMT_SWITCH)
-                    pod_dsl_switch_block_free(stmt->switch_block);
-                else if (stmt->kind == POD_DSL_STMT_WAIT)
-                    pod_dsl_wait_stmt_free(stmt->wait_stmt);
-                else if (stmt->kind == POD_DSL_STMT_INCLUDE)
-                    pod_dsl_include_stmt_free(stmt->include_stmt);
-                else if (stmt->kind == POD_DSL_STMT_TRY)
-                    pod_dsl_try_block_free(stmt->try_block);
-                else if (stmt->kind == POD_DSL_STMT_FUNC_DECL)
-                    pod_dsl_func_decl_free(stmt->func_decl);
-                else if (stmt->kind == POD_DSL_STMT_FUNC_CALL)
-                    pod_dsl_func_call_free(stmt->func_call);
-                else if (stmt->kind == POD_DSL_STMT_RETURN)
-                    pod_dsl_return_stmt_free(stmt->return_stmt);
-                g_free(stmt);
-            }
-            g_ptr_array_unref(self->program_stmts);
-            self->program_stmts = NULL;
-        }
+        engine_program_stmts_free(self);
         g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
         g_clear_pointer(&self->var_decls, g_ptr_array_unref);
         g_clear_pointer(&self->func_decls, g_hash_table_unref);
