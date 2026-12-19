@@ -217,7 +217,7 @@ FORCE:
 .PHONY: version
 version: $(OUTDIR)/pod-version.h
 
-$(OUTDIR)/pod-version.h: $(SRCDIR)/pod-version.h.in | $(OUTDIR)
+$(OUTDIR)/pod-version.h: $(SRCDIR)/pod-version.h.in config.mk | $(OUTDIR)
 	@echo "Generating pod-version.h..."
 	@sed -e 's/@VERSION_MAJOR@/$(VERSION_MAJOR)/g' \
 	     -e 's/@VERSION_MINOR@/$(VERSION_MINOR)/g' \
