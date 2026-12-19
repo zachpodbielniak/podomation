@@ -431,6 +431,9 @@ test_matrix_handle_no_config(void)
 			NULL, NULL, &result);
 		g_test_assert_expected_messages();
 		g_assert_false(ret);
+
+		/* the error result is (transfer full) even on failure */
+		g_clear_pointer(&result, g_variant_unref);
 	}
 
 	g_object_unref(m);

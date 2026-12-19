@@ -16,6 +16,7 @@
  * translation unit without requiring a separate Makefile rule.
  */
 #include "pod-test-context.h"
+#include "pod-test-variant.h"
 
 #include "../modules/otel/pod-otel-module.c"
 
@@ -658,7 +659,8 @@ make_params(const gchar *first_key, ...)
 	}
 	va_end(args);
 
-	return g_variant_builder_end(&builder);
+	/* the handler takes it (transfer none): see pod-test-variant.h */
+	return pod_test_variant_owned(g_variant_builder_end(&builder));
 }
 
 /* ------------------------------------------------------------------ */

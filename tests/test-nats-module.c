@@ -10,6 +10,7 @@
 #include <podomation.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
+#include "pod-test-variant.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -1155,7 +1156,7 @@ test_nats_handler_subscribe_offline(void)
 
     m = pod_nats_module_new();
 
-    params = g_variant_new_parsed("{'subject': <'test.events'>}");
+    params = pod_test_variant_owned(g_variant_new_parsed("{'subject': <'test.events'>}"));
     ok = pod_event_handler_handle_event(
         POD_EVENT_HANDLER(m), "subscribe", NULL, params, &result);
 
@@ -1186,8 +1187,8 @@ test_nats_handler_publish_not_connected(void)
 
     m = pod_nats_module_new();
 
-    params = g_variant_new_parsed(
-        "{'subject': <'test.pub'>, 'data': <'hello'>}");
+    params = pod_test_variant_owned(g_variant_new_parsed(
+        "{'subject': <'test.pub'>, 'data': <'hello'>}"));
     g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
                           "nats: publish: not connected");
     ok = pod_event_handler_handle_event(
@@ -1212,7 +1213,7 @@ test_nats_handler_subscribe_no_subject(void)
 
     m = pod_nats_module_new();
 
-    params = g_variant_new_parsed("{'queue_group': <'workers'>}");
+    params = pod_test_variant_owned(g_variant_new_parsed("{'queue_group': <'workers'>}"));
     g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
                           "nats: subscribe requires*");
     ok = pod_event_handler_handle_event(
@@ -1260,7 +1261,7 @@ test_nats_handler_publish_no_subject(void)
 
     m = pod_nats_module_new();
 
-    params = g_variant_new_parsed("{'data': <'hello'>}");
+    params = pod_test_variant_owned(g_variant_new_parsed("{'data': <'hello'>}"));
     g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
                           "nats: publish requires*");
     ok = pod_event_handler_handle_event(
@@ -1331,8 +1332,8 @@ test_nats_handler_request_not_connected(void)
 
     m = pod_nats_module_new();
 
-    params = g_variant_new_parsed(
-        "{'subject': <'test.req'>, 'data': <'ping'>}");
+    params = pod_test_variant_owned(g_variant_new_parsed(
+        "{'subject': <'test.req'>, 'data': <'ping'>}"));
     g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
                           "nats: request: not connected");
     ok = pod_event_handler_handle_event(
@@ -1361,7 +1362,7 @@ test_nats_handler_unsubscribe_removes(void)
     m = pod_nats_module_new();
 
     /* Subscribe first */
-    params = g_variant_new_parsed("{'subject': <'test.topic'>}");
+    params = pod_test_variant_owned(g_variant_new_parsed("{'subject': <'test.topic'>}"));
     ok = pod_event_handler_handle_event(
         POD_EVENT_HANDLER(m), "subscribe", NULL, params, &sub_result);
     g_assert_true(ok);
@@ -1371,7 +1372,7 @@ test_nats_handler_unsubscribe_removes(void)
     g_assert_cmpuint(g_hash_table_size(m->subscriptions), ==, 1);
 
     /* Unsubscribe */
-    unsub_params = g_variant_new_parsed("{'sid': <'1'>}");
+    unsub_params = pod_test_variant_owned(g_variant_new_parsed("{'sid': <'1'>}"));
     ok = pod_event_handler_handle_event(
         POD_EVENT_HANDLER(m), "unsubscribe", NULL, unsub_params, NULL);
     g_assert_true(ok);
@@ -1399,12 +1400,12 @@ test_nats_handler_subscribe_increments_sid(void)
 
     m = pod_nats_module_new();
 
-    params = g_variant_new_parsed("{'subject': <'sub.one'>}");
+    params = pod_test_variant_owned(g_variant_new_parsed("{'subject': <'sub.one'>}"));
     ok = pod_event_handler_handle_event(
         POD_EVENT_HANDLER(m), "subscribe", NULL, params, &result1);
     g_assert_true(ok);
 
-    params = g_variant_new_parsed("{'subject': <'sub.two'>}");
+    params = pod_test_variant_owned(g_variant_new_parsed("{'subject': <'sub.two'>}"));
     ok = pod_event_handler_handle_event(
         POD_EVENT_HANDLER(m), "subscribe", NULL, params, &result2);
     g_assert_true(ok);

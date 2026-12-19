@@ -333,10 +333,23 @@ par_handler_activate(PodModule *m) { (void)m; return TRUE; }
 static void
 par_handler_deactivate(PodModule *m) { (void)m; }
 
+/* The handler owns its record; without this it leaked (VENTURE #732). */
+static void
+test_par_handler_finalize(GObject *object)
+{
+    TestParHandler *self = TEST_PAR_HANDLER(object);
+
+    g_string_free(self->order, TRUE);
+
+    G_OBJECT_CLASS(test_par_handler_parent_class)->finalize(object);
+}
+
 static void
 test_par_handler_class_init(TestParHandlerClass *klass)
 {
     PodModuleClass *mc = POD_MODULE_CLASS(klass);
+
+    G_OBJECT_CLASS(klass)->finalize = test_par_handler_finalize;
 
     mc->get_name        = par_handler_name;
     mc->get_description = par_handler_desc;

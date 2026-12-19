@@ -9,6 +9,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include "pod-test-variant.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -28,7 +29,8 @@ make_string_event_data(const gchar *input)
 	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 	g_variant_builder_add(&builder, "{sv}", "body",
 	                      g_variant_new_string(input));
-	return g_variant_builder_end(&builder);
+	/* the handler takes it (transfer none): see pod-test-variant.h */
+	return pod_test_variant_owned(g_variant_builder_end(&builder));
 }
 
 static GVariant *
@@ -39,7 +41,8 @@ make_value_event_data(const gchar *input)
 	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 	g_variant_builder_add(&builder, "{sv}", "value",
 	                      g_variant_new_string(input));
-	return g_variant_builder_end(&builder);
+	/* the handler takes it (transfer none): see pod-test-variant.h */
+	return pod_test_variant_owned(g_variant_builder_end(&builder));
 }
 
 /* ------------------------------------------------------------------ */
@@ -206,7 +209,7 @@ test_match_basic(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("hello world 42");
-	params = g_variant_new("(s)", "[0-9]+");
+	params = pod_test_variant_owned(g_variant_new("(s)", "[0-9]+"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -260,7 +263,7 @@ test_match_finds_the_value_key(void)
 
 	/* No "body" and no "message", so only the "value" rung can answer. */
 	event_data = make_value_event_data("order 17 shipped");
-	params = g_variant_new("(s)", "[0-9]+");
+	params = pod_test_variant_owned(g_variant_new("(s)", "[0-9]+"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -313,9 +316,9 @@ test_match_prefers_value_over_the_first_string(void)
 	                      g_variant_new_string("no digits here"));
 	g_variant_builder_add(&builder, "{sv}", "value",
 	                      g_variant_new_string("order 17 shipped"));
-	event_data = g_variant_builder_end(&builder);
+	event_data = pod_test_variant_owned(g_variant_builder_end(&builder));
 
-	params = g_variant_new("(s)", "[0-9]+");
+	params = pod_test_variant_owned(g_variant_new("(s)", "[0-9]+"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -354,7 +357,7 @@ test_match_no_match(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("no numbers here");
-	params = g_variant_new("(s)", "[0-9]+");
+	params = pod_test_variant_owned(g_variant_new("(s)", "[0-9]+"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -386,7 +389,7 @@ test_match_invalid_regex(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("test");
-	params = g_variant_new("(s)", "[invalid");
+	params = pod_test_variant_owned(g_variant_new("(s)", "[invalid"));
 
 	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
 	                      "*invalid pattern*");
@@ -427,7 +430,7 @@ test_match_empty_input(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("");
-	params = g_variant_new("(s)", ".*");
+	params = pod_test_variant_owned(g_variant_new("(s)", ".*"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -459,7 +462,7 @@ test_match_no_capture_groups(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("abc");
-	params = g_variant_new("(s)", "abc");
+	params = pod_test_variant_owned(g_variant_new("(s)", "abc"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -491,7 +494,7 @@ test_match_with_capture_groups(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("version: 3.14.1");
-	params = g_variant_new("(s)", "(\\d+)\\.(\\d+)\\.(\\d+)");
+	params = pod_test_variant_owned(g_variant_new("(s)", "(\\d+)\\.(\\d+)\\.(\\d+)"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -513,9 +516,10 @@ test_match_with_capture_groups(void)
 		n = g_variant_n_children(groups);
 		g_assert_cmpuint(n, ==, 3);
 
-		g0 = g_variant_get_string(g_variant_get_child_value(groups, 0), NULL);
-		g1 = g_variant_get_string(g_variant_get_child_value(groups, 1), NULL);
-		g2 = g_variant_get_string(g_variant_get_child_value(groups, 2), NULL);
+		/* "&s" borrows from @groups; a child value would be a reference */
+		g_variant_get_child(groups, 0, "&s", &g0);
+		g_variant_get_child(groups, 1, "&s", &g1);
+		g_variant_get_child(groups, 2, "&s", &g2);
 		g_assert_cmpstr(g0, ==, "3");
 		g_assert_cmpstr(g1, ==, "14");
 		g_assert_cmpstr(g2, ==, "1");
@@ -541,7 +545,7 @@ test_match_named_capture_groups(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("ERROR: disk full");
-	params = g_variant_new("(s)", "(?P<level>\\w+): (?P<msg>.*)");
+	params = pod_test_variant_owned(g_variant_new("(s)", "(?P<level>\\w+): (?P<msg>.*)"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -584,7 +588,7 @@ test_match_unicode_input(void)
 
 	/* UTF-8 string with accented chars */
 	event_data = make_string_event_data("caf\xc3\xa9 cr\xc3\xa8me");
-	params = g_variant_new("(s)", "caf\xc3\xa9");
+	params = pod_test_variant_owned(g_variant_new("(s)", "caf\xc3\xa9"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -617,7 +621,7 @@ test_match_special_regex_chars(void)
 
 	event_data = make_string_event_data("price is $42.00");
 	/* Escaped special chars in the pattern */
-	params = g_variant_new("(s)", "\\$\\d+\\.\\d+");
+	params = pod_test_variant_owned(g_variant_new("(s)", "\\$\\d+\\.\\d+"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -657,7 +661,7 @@ test_match_case_insensitive(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("Hello WORLD");
-	params = g_variant_new("(s)", "(?i)hello world");
+	params = pod_test_variant_owned(g_variant_new("(s)", "(?i)hello world"));
 
 	ret = pod_event_handler_handle_event(handler, "match",
 	                                     event_data, params, &result);
@@ -693,7 +697,7 @@ test_replace_basic(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("hello world 123");
-	params = g_variant_new("(ss)", "[0-9]+", "NUM");
+	params = pod_test_variant_owned(g_variant_new("(ss)", "[0-9]+", "NUM"));
 
 	ret = pod_event_handler_handle_event(handler, "replace",
 	                                     event_data, params, &result);
@@ -729,7 +733,7 @@ test_replace_backreferences(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("John Smith");
-	params = g_variant_new("(ss)", "(\\w+) (\\w+)", "\\2, \\1");
+	params = pod_test_variant_owned(g_variant_new("(ss)", "(\\w+) (\\w+)", "\\2, \\1"));
 
 	ret = pod_event_handler_handle_event(handler, "replace",
 	                                     event_data, params, &result);
@@ -765,7 +769,7 @@ test_replace_no_match(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("no numbers here");
-	params = g_variant_new("(ss)", "[0-9]+", "X");
+	params = pod_test_variant_owned(g_variant_new("(ss)", "[0-9]+", "X"));
 
 	ret = pod_event_handler_handle_event(handler, "replace",
 	                                     event_data, params, &result);
@@ -805,7 +809,7 @@ test_replace_empty_replacement(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("hello 42 world");
-	params = g_variant_new("(ss)", " \\d+ ", " ");
+	params = pod_test_variant_owned(g_variant_new("(ss)", " \\d+ ", " "));
 
 	ret = pod_event_handler_handle_event(handler, "replace",
 	                                     event_data, params, &result);
@@ -841,7 +845,7 @@ test_replace_multiple_matches(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("a1 b2 c3");
-	params = g_variant_new("(ss)", "[0-9]", "X");
+	params = pod_test_variant_owned(g_variant_new("(ss)", "[0-9]", "X"));
 
 	ret = pod_event_handler_handle_event(handler, "replace",
 	                                     event_data, params, &result);
@@ -880,7 +884,7 @@ test_replace_invalid_regex(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("test");
-	params = g_variant_new("(ss)", "[invalid", "X");
+	params = pod_test_variant_owned(g_variant_new("(ss)", "[invalid", "X"));
 
 	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
 	                      "*invalid pattern*");
@@ -907,7 +911,7 @@ test_replace_empty_input(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("");
-	params = g_variant_new("(ss)", ".*", "replaced");
+	params = pod_test_variant_owned(g_variant_new("(ss)", ".*", "replaced"));
 
 	ret = pod_event_handler_handle_event(handler, "replace",
 	                                     event_data, params, &result);
@@ -947,7 +951,7 @@ test_split_basic(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("a,b,c");
-	params = g_variant_new("(s)", ",");
+	params = pod_test_variant_owned(g_variant_new("(s)", ","));
 
 	ret = pod_event_handler_handle_event(handler, "split",
 	                                     event_data, params, &result);
@@ -986,7 +990,7 @@ test_split_no_match(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("noseparator");
-	params = g_variant_new("(s)", ",");
+	params = pod_test_variant_owned(g_variant_new("(s)", ","));
 
 	ret = pod_event_handler_handle_event(handler, "split",
 	                                     event_data, params, &result);
@@ -1026,7 +1030,7 @@ test_split_single_char_delimiter(void)
 
 	event_data = make_string_event_data("a-b-c");
 	/* Split on single character */
-	params = g_variant_new("(s)", "-");
+	params = pod_test_variant_owned(g_variant_new("(s)", "-"));
 
 	ret = pod_event_handler_handle_event(handler, "split",
 	                                     event_data, params, &result);
@@ -1065,7 +1069,7 @@ test_split_empty_input(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("");
-	params = g_variant_new("(s)", ",");
+	params = pod_test_variant_owned(g_variant_new("(s)", ","));
 
 	ret = pod_event_handler_handle_event(handler, "split",
 	                                     event_data, params, &result);
@@ -1090,7 +1094,7 @@ test_split_consecutive_delimiters(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("a,,b,,,c");
-	params = g_variant_new("(s)", ",");
+	params = pod_test_variant_owned(g_variant_new("(s)", ","));
 
 	ret = pod_event_handler_handle_event(handler, "split",
 	                                     event_data, params, &result);
@@ -1134,7 +1138,7 @@ test_find_all_multiple(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("abc 123 def 456 ghi");
-	params = g_variant_new("(s)", "[0-9]+");
+	params = pod_test_variant_owned(g_variant_new("(s)", "[0-9]+"));
 
 	ret = pod_event_handler_handle_event(handler, "find_all",
 	                                     event_data, params, &result);
@@ -1173,7 +1177,7 @@ test_find_all_no_matches(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("no numbers here");
-	params = g_variant_new("(s)", "[0-9]+");
+	params = pod_test_variant_owned(g_variant_new("(s)", "[0-9]+"));
 
 	ret = pod_event_handler_handle_event(handler, "find_all",
 	                                     event_data, params, &result);
@@ -1212,7 +1216,7 @@ test_find_all_single_match(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("hello 42 world");
-	params = g_variant_new("(s)", "[0-9]+");
+	params = pod_test_variant_owned(g_variant_new("(s)", "[0-9]+"));
 
 	ret = pod_event_handler_handle_event(handler, "find_all",
 	                                     event_data, params, &result);
@@ -1248,8 +1252,8 @@ test_extract_named_basic(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("2026-03-07 ERROR disk full");
-	params = g_variant_new("(s)",
-	                       "(?P<date>\\S+) (?P<level>\\w+) (?P<msg>.*)");
+	params = pod_test_variant_owned(g_variant_new("(s)",
+	                       "(?P<date>\\S+) (?P<level>\\w+) (?P<msg>.*)"));
 
 	ret = pod_event_handler_handle_event(handler, "extract_named",
 	                                     event_data, params, &result);
@@ -1298,7 +1302,7 @@ test_extract_named_no_named_groups(void)
 
 	event_data = make_string_event_data("abc 123");
 	/* Pattern with unnamed groups only */
-	params = g_variant_new("(s)", "(\\w+) (\\d+)");
+	params = pod_test_variant_owned(g_variant_new("(s)", "(\\w+) (\\d+)"));
 
 	ret = pod_event_handler_handle_event(handler, "extract_named",
 	                                     event_data, params, &result);
@@ -1332,7 +1336,7 @@ test_extract_named_mixed_groups(void)
 
 	event_data = make_string_event_data("version 3.14");
 	/* Mix of named and unnamed groups */
-	params = g_variant_new("(s)", "(\\w+) (?P<version>[\\d.]+)");
+	params = pod_test_variant_owned(g_variant_new("(s)", "(\\w+) (?P<version>[\\d.]+)"));
 
 	ret = pod_event_handler_handle_event(handler, "extract_named",
 	                                     event_data, params, &result);
@@ -1371,7 +1375,7 @@ test_extract_named_no_match(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_string_event_data("no match here");
-	params = g_variant_new("(s)", "(?P<num>\\d+)");
+	params = pod_test_variant_owned(g_variant_new("(s)", "(?P<num>\\d+)"));
 
 	ret = pod_event_handler_handle_event(handler, "extract_named",
 	                                     event_data, params, &result);

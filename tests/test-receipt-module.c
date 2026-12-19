@@ -147,6 +147,20 @@ fake_printer_free(FakePrinter *printer)
     g_main_loop_quit(printer->loop);
     g_thread_join(printer->thread);
 
+    /*
+     * Drain the printer's context before dropping it. Stopping the
+     * service completes its pending accept, and GTask delivers that from
+     * an idle on this context -- which the loop, already told to quit,
+     * never dispatched. Context, idle source and task then held each
+     * other and LeakSanitizer reported the whole socket stack under
+     * make DEBUG=1 ASAN=1 test (VENTURE #732). Pushed, so anything the
+     * completion attaches lands here too and is drained with it.
+     */
+    g_main_context_push_thread_default(printer->ctx);
+    while (g_main_context_iteration(printer->ctx, FALSE))
+        ;
+    g_main_context_pop_thread_default(printer->ctx);
+
     g_object_unref(printer->service);
     g_main_loop_unref(printer->loop);
     g_main_context_unref(printer->ctx);

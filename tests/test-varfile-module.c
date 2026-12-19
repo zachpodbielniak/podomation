@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <json-glib/json-glib.h>
+#include "pod-test-variant.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -61,13 +62,14 @@ call_handler_ok(PodVarfileModule *mod,
 static GVariant *
 make_str_params_1(const gchar *s0)
 {
-    return g_variant_new("(s)", s0);
+    /* the handler takes it (transfer none): see pod-test-variant.h */
+    return pod_test_variant_owned(g_variant_new("(s)", s0));
 }
 
 static GVariant *
 make_str_params_2(const gchar *s0, const gchar *s1)
 {
-    return g_variant_new("(ss)", s0, s1);
+    return pod_test_variant_owned(g_variant_new("(ss)", s0, s1));
 }
 
 static const gchar *

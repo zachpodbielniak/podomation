@@ -9,6 +9,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include "pod-test-variant.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -200,7 +201,7 @@ test_transform_to_upper_interface(void)
 	m = g_object_new(POD_TYPE_TRANSFORM_MODULE, NULL);
 	handler = POD_EVENT_HANDLER(m);
 
-	params = g_variant_new("(s)", "hello world");
+	params = pod_test_variant_owned(g_variant_new("(s)", "hello world"));
 	ret = pod_event_handler_handle_event(handler, "to_upper",
 	                                     NULL, params, &result);
 	g_assert_true(ret);
@@ -238,7 +239,7 @@ test_transform_to_lower_interface(void)
 	m = g_object_new(POD_TYPE_TRANSFORM_MODULE, NULL);
 	handler = POD_EVENT_HANDLER(m);
 
-	params = g_variant_new("(s)", "HELLO WORLD");
+	params = pod_test_variant_owned(g_variant_new("(s)", "HELLO WORLD"));
 	ret = pod_event_handler_handle_event(handler, "to_lower",
 	                                     NULL, params, &result);
 	g_assert_true(ret);
@@ -331,7 +332,8 @@ make_event_data_with_field(const gchar *field_name,
 	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 	g_variant_builder_add(&builder, "{sv}", field_name,
 	                      g_variant_new_string(field_value));
-	return g_variant_builder_end(&builder);
+	/* the handler takes it (transfer none): see pod-test-variant.h */
+	return pod_test_variant_owned(g_variant_builder_end(&builder));
 }
 
 /* ------------------------------------------------------------------ */
@@ -352,7 +354,7 @@ test_transform_filter_matches_pass(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_event_data_with_field("path", "/api/v2/users");
-	params = g_variant_new("(sss)", "path", "matches", "^/api/v[0-9]+/");
+	params = pod_test_variant_owned(g_variant_new("(sss)", "path", "matches", "^/api/v[0-9]+/"));
 
 	ret = pod_event_handler_handle_event(handler, "filter",
 	                                     event_data, params, &result);
@@ -391,7 +393,7 @@ test_transform_filter_matches_fail(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_event_data_with_field("path", "/web/static/index.html");
-	params = g_variant_new("(sss)", "path", "matches", "^/api/v[0-9]+/");
+	params = pod_test_variant_owned(g_variant_new("(sss)", "path", "matches", "^/api/v[0-9]+/"));
 
 	ret = pod_event_handler_handle_event(handler, "filter",
 	                                     event_data, params, &result);
@@ -431,7 +433,7 @@ test_transform_filter_matches_invalid_regex(void)
 
 	event_data = make_event_data_with_field("msg", "some text");
 	/* g_regex_match_simple returns FALSE for invalid regex */
-	params = g_variant_new("(sss)", "msg", "matches", "[invalid");
+	params = pod_test_variant_owned(g_variant_new("(sss)", "msg", "matches", "[invalid"));
 
 	ret = pod_event_handler_handle_event(handler, "filter",
 	                                     event_data, params, &result);
@@ -471,7 +473,7 @@ test_transform_filter_matches_case_insensitive(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	event_data = make_event_data_with_field("level", "ERROR");
-	params = g_variant_new("(sss)", "level", "matches", "(?i)error");
+	params = pod_test_variant_owned(g_variant_new("(sss)", "level", "matches", "(?i)error"));
 
 	ret = pod_event_handler_handle_event(handler, "filter",
 	                                     event_data, params, &result);

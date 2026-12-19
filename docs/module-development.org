@@ -570,6 +570,8 @@ struct _PodEventHandlerInterface
 | =handle_event=           | Yes      | Process an incoming event. =event_name= is the handler function name (e.g. "StringLine"), =event_data= is the payload from the source, =params= are the DSL arguments as a GVariant tuple. Return TRUE on success. Optionally set =*result=. |
 | =get_supported_handlers= | Yes      | Return a NULL-terminated array of handler function names (e.g. ={"StringLine", "String", NULL}=).                                                                                                                                            |
 
+=event_data= and =params= are lent to the handler (transfer none): read them, and take a reference of your own (=g_variant_ref()=) to keep one past the call; never unref one you did not ref. A caller that builds them, a test included, releases them itself. =*result= is (transfer full) and belongs to the caller, on failure too.
+
 *** PodLifecycleHook
 :PROPERTIES:
 :CUSTOM_ID: podlifecyclehook
@@ -1120,6 +1122,10 @@ int main(int argc, char *argv[])
     return g_test_run();
 }
 #+end_src
+
+*** Tests own what they build
+
+=make DEBUG=1 ASAN=1 test= runs every binary under AddressSanitizer and LeakSanitizer, and a leak fails the binary. Most of what it found were tests that called a handler with a floating =g_variant_new()= and never released it. Build a handler's arguments with =pod_test_variant_owned()= (=tests/pod-test-variant.h=), which sinks the value and releases it when the test case ends, release every =*result=, and free what a test's own module types allocate in =finalize=. Fix a leak where it is; never suppress one.
 
 *** Tests stay hermetic
 :PROPERTIES:

@@ -13,6 +13,7 @@
 #include <podomation.h>
 #include <string.h>
 #include <unistd.h>
+#include "pod-test-variant.h"
 
 #include "../modules/fileio/pod-fileio-module.c"
 
@@ -44,7 +45,8 @@ make_params (const gchar *first, ...)
         va_end (ap);
     }
 
-    return g_variant_builder_end (&b);
+    /* the handler takes it (transfer none): see pod-test-variant.h */
+    return pod_test_variant_owned (g_variant_builder_end (&b));
 }
 
 /*

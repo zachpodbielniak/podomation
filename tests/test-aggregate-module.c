@@ -9,6 +9,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include "pod-test-variant.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -262,7 +263,7 @@ test_aggregate_flush_empty(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	/* Flush a key that does not exist yet */
-	params = g_variant_new("(s)", "nonexistent_key");
+	params = pod_test_variant_owned(g_variant_new("(s)", "nonexistent_key"));
 	ret = pod_event_handler_handle_event(handler, "flush",
 	                                     NULL, params, &result);
 	g_assert_true(ret);
@@ -298,7 +299,7 @@ test_aggregate_unknown_event(void)
 	m = g_object_new(POD_TYPE_AGGREGATE_MODULE, NULL);
 	handler = POD_EVENT_HANDLER(m);
 
-	params = g_variant_new("(s)", "some_key");
+	params = pod_test_variant_owned(g_variant_new("(s)", "some_key"));
 
 	g_test_expect_message("Podomation",
 	                      G_LOG_LEVEL_WARNING,

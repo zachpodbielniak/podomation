@@ -9,6 +9,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include "pod-test-variant.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -185,7 +186,7 @@ test_rate_limiter_handle_event_interface(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	/* Build params tuple: ("test_key") */
-	params = g_variant_new("(s)", "test_key");
+	params = pod_test_variant_owned(g_variant_new("(s)", "test_key"));
 
 	ret = pod_event_handler_handle_event(handler, "check",
 	                                     NULL, params, &result);
@@ -211,7 +212,7 @@ test_rate_limiter_unknown_event(void)
 	m = g_object_new(POD_TYPE_RATE_LIMITER_MODULE, NULL);
 	handler = POD_EVENT_HANDLER(m);
 
-	params = g_variant_new("(s)", "test_key");
+	params = pod_test_variant_owned(g_variant_new("(s)", "test_key"));
 
 	g_test_expect_message("Podomation",
 	                      G_LOG_LEVEL_WARNING,

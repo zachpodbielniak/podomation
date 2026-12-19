@@ -1141,8 +1141,8 @@ test_rss_module_parse_feed_item_variant_keys(void)
 
 typedef struct
 {
-	gint         count;
-	const gchar *last_event_name;
+	gint   count;
+	gchar *last_event_name;  /* owned; freed by the test that set it up */
 } SignalCapture;
 
 static void
@@ -1157,7 +1157,7 @@ on_event_fired(GObject     *source,
 	(void)event_data;
 
 	cap->count++;
-	g_free((gchar *)cap->last_event_name);
+	g_free(cap->last_event_name);
 	cap->last_event_name = g_strdup(event_name);
 }
 
@@ -1198,6 +1198,7 @@ test_rss_module_process_feed_body_rss(void)
 	g_assert_cmpstr(cap.last_event_name, ==, "on_new_item");
 
 	g_object_unref(m);
+	g_free(cap.last_event_name);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1234,6 +1235,7 @@ test_rss_module_process_feed_body_atom(void)
 	g_assert_cmpstr(cap.last_event_name, ==, "on_new_item");
 
 	g_object_unref(m);
+	g_free(cap.last_event_name);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1272,6 +1274,7 @@ test_rss_module_process_feed_body_dedup(void)
 	g_assert_cmpint(cap.count, ==, 1);
 
 	g_object_unref(m);
+	g_free(cap.last_event_name);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1310,6 +1313,7 @@ test_rss_module_process_feed_body_max_items(void)
 	g_assert_cmpint(cap.count, ==, 2);
 
 	g_object_unref(m);
+	g_free(cap.last_event_name);
 }
 
 /* ------------------------------------------------------------------ */

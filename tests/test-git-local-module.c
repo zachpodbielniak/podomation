@@ -751,6 +751,7 @@ test_git_diff_invalid_utf8(void)
 	g_autofree gchar     *repo = NULL;
 	g_autofree gchar     *rm_cmd = NULL;
 	g_autofree gchar     *file = NULL;
+	g_autofree gchar     *git = NULL;
 	g_autoptr(GVariant)   params = NULL;
 	g_autoptr(GVariant)   result = NULL;
 	const gchar          *out = NULL;
@@ -763,7 +764,9 @@ test_git_diff_invalid_utf8(void)
 		"-m", "init", NULL
 	};
 
-	if (g_find_program_in_path("git") == NULL)
+	/* the path is a new string; only asking whether it is NULL leaked it */
+	git = g_find_program_in_path("git");
+	if (git == NULL)
 	{
 		g_test_skip("git is not installed");
 		return;

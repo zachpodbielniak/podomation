@@ -9,6 +9,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include "pod-test-variant.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -193,7 +194,7 @@ test_metrics_counter_interface(void)
 	handler = POD_EVENT_HANDLER(m);
 
 	/* Build params tuple: ("requests_total", 1.0) */
-	params = g_variant_new("(sd)", "requests_total", 1.0);
+	params = pod_test_variant_owned(g_variant_new("(sd)", "requests_total", 1.0));
 	ret = pod_event_handler_handle_event(handler, "counter",
 	                                     NULL, params, &result);
 	g_assert_true(ret);
@@ -237,7 +238,7 @@ test_metrics_gauge_interface(void)
 	m = g_object_new(POD_TYPE_METRICS_MODULE, NULL);
 	handler = POD_EVENT_HANDLER(m);
 
-	params = g_variant_new("(sd)", "cpu_usage", 75.5);
+	params = pod_test_variant_owned(g_variant_new("(sd)", "cpu_usage", 75.5));
 	ret = pod_event_handler_handle_event(handler, "gauge",
 	                                     NULL, params, &result);
 	g_assert_true(ret);
