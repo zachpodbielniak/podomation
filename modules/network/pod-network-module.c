@@ -1192,21 +1192,27 @@ normalize_params(const gchar *event_name,
 
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
+        /*
+         * A "v" in g_variant_builder_add() takes its own reference to a
+         * value that is not floating, and a child from
+         * g_variant_get_child_value() is not, so each child is released
+         * here whether or not it was added. Releasing it only when it
+         * was not added leaked the url and the body of every legacy
+         * tuple call (VENTURE #732, found by LeakSanitizer).
+         */
         if (n > 0)
         {
             GVariant *v0 = g_variant_get_child_value(params, 0);
             if (g_variant_is_of_type(v0, G_VARIANT_TYPE_STRING))
                 g_variant_builder_add(&builder, "{sv}", "url", v0);
-            else
-                g_variant_unref(v0);
+            g_variant_unref(v0);
         }
         if (n > 1 && g_strcmp0(event_name, "http_get") != 0)
         {
             GVariant *v1 = g_variant_get_child_value(params, 1);
             if (g_variant_is_of_type(v1, G_VARIANT_TYPE_STRING))
                 g_variant_builder_add(&builder, "{sv}", "body", v1);
-            else
-                g_variant_unref(v1);
+            g_variant_unref(v1);
         }
         return g_variant_builder_end(&builder);
     }
