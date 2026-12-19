@@ -4992,6 +4992,19 @@ pod_dsl_program_free(PodDslProgram *program)
                 pod_dsl_sync_block_free(stmt->sync_block);
                 g_free(stmt);
             }
+            else if (stmt->kind == POD_DSL_STMT_SEQUENTIAL)
+            {
+                /*
+                 * A top-level `{ ... };` owns its block like every other
+                 * block statement. This branch was missing, so the
+                 * catch-all below freed only the shell and every program
+                 * with a sequential block leaked the block and its whole
+                 * body (VENTURE #732). The engine's own teardown, which
+                 * takes program->statements over, always had it.
+                 */
+                pod_dsl_sequential_block_free(stmt->sequential_block);
+                g_free(stmt);
+            }
             else if (stmt->kind == POD_DSL_STMT_FOREACH)
             {
                 pod_dsl_foreach_block_free(stmt->foreach_block);
