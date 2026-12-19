@@ -4366,26 +4366,42 @@ dispatch_asan_left(void *save)
 #define dispatch_asan_left(save) ((void)(save))
 #endif
 
-/* Whether @addr lies on @d's stack. */
-static gboolean
-dispatch_owns_address(PodDispatch   *d,
-                      gconstpointer  addr)
+/*
+ * An address on the stack the caller is running on.
+ *
+ * The frame address, never the address of a local: under AddressSanitizer
+ * a local whose address is taken lives in a "fake stack" frame on ASan's
+ * own heap (detect_stack_use_after_return, on by default), so `&marker`
+ * named no stack at all. Every dispatch then looked like it was running
+ * somewhere else: pod_pending_begin() answered NULL on the dispatch's own
+ * stack, the handler could not park, and /pending/resumes-pipe failed --
+ * every time, not by timing -- under make DEBUG=1 ASAN=1 test
+ * (VENTURE #732). A frame address is the real stack in every build. Not
+ * inlined, so the frame is this function's, pushed on the caller's stack.
+ */
+G_GNUC_NO_INLINE static gconstpointer
+dispatch_stack_here(void)
 {
+    return __builtin_frame_address(0);
+}
+
+/* Whether the calling code runs on @d's stack. */
+static gboolean
+dispatch_runs_here(PodDispatch *d)
+{
+    const guchar *addr;
     const guchar *low;
 
-    low = d->mapping + POD_DISPATCH_GUARD_SIZE;
-    return (const guchar *)addr >= low &&
-           (const guchar *)addr < low + POD_DISPATCH_STACK_SIZE;
+    addr = dispatch_stack_here();
+    low  = d->mapping + POD_DISPATCH_GUARD_SIZE;
+    return addr >= low && addr < low + POD_DISPATCH_STACK_SIZE;
 }
 
 /* Whether the calling code runs on @self's live dispatch. */
 static gboolean
 engine_on_dispatch_stack(PodEngine *self)
 {
-    gint marker = 0;   /* only its address is used */
-
-    return self->dispatch != NULL &&
-           dispatch_owns_address(self->dispatch, &marker);
+    return self->dispatch != NULL && dispatch_runs_here(self->dispatch);
 }
 
 static gboolean
@@ -4790,7 +4806,6 @@ pod_pending_begin(guint timeout_ms)
 {
     PodDispatch *d = NULL;
     PodPending  *self;
-    gint         marker = 0;   /* only its address is used */
     guint        i;
 
     G_LOCK(dispatches);
@@ -4798,7 +4813,7 @@ pod_pending_begin(guint timeout_ms)
     {
         PodDispatch *live = g_ptr_array_index(dispatch_live, i);
 
-        if (dispatch_owns_address(live, &marker))
+        if (dispatch_runs_here(live))
         {
             d = live;
             break;
@@ -4849,12 +4864,10 @@ pod_pending_wait(PodPending  *self,
     PodDispatch *d;
     GVariant    *answer;
     GError      *failure;
-    gint         marker = 0;   /* only its address is used */
 
     g_return_val_if_fail(self != NULL, FALSE);
     d = self->dispatch;
-    g_return_val_if_fail(d != NULL && dispatch_owns_address(d, &marker),
-                         FALSE);
+    g_return_val_if_fail(d != NULL && dispatch_runs_here(d), FALSE);
 
     g_mutex_lock(&self->lock);
     if (!self->completed)
