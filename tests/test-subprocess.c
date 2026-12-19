@@ -13,6 +13,11 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
+
+#include <signal.h>
+#include <string.h>
+#include <sys/types.h>
 
 /* Long enough that a passing test never hits it, short enough that a
  * regression fails the suite quickly rather than hanging it. */
@@ -261,6 +266,205 @@ test_subprocess_async_success(void)
     g_main_loop_unref(ctx.loop);
 }
 
+/* ------------------------------------------------------------------ */
+/* Process-table helpers                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Whether @pid is a live process: there, and not a zombie waiting for
+ * whoever adopted it.  Read from /proc rather than kill(pid, 0), which
+ * succeeds on a zombie.
+ */
+static gboolean
+process_is_alive(pid_t pid)
+{
+    g_autofree gchar *path = NULL;
+    g_autofree gchar *stat = NULL;
+    const gchar      *close_paren;
+
+    path = g_strdup_printf("/proc/%d/stat", (gint)pid);
+
+    if (!g_file_get_contents(path, &stat, NULL, NULL))
+        return FALSE;
+
+    /* "pid (comm) S ...": the state follows the last ')'. */
+    close_paren = strrchr(stat, ')');
+
+    if (close_paren == NULL || close_paren[1] == '\0')
+        return FALSE;
+
+    return close_paren[2] != 'Z' && close_paren[2] != 'X';
+}
+
+/*
+ * Waits up to @timeout_ms for @pid to be gone.  A SIGKILLed process is
+ * gone at once, but whoever adopted it reaps it on its own schedule, and
+ * this must not turn into a flaky assertion about somebody else's loop.
+ */
+static gboolean
+process_gone_within(pid_t pid, guint timeout_ms)
+{
+    gint64 deadline;
+
+    deadline = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+
+    while (process_is_alive(pid))
+    {
+        if (g_get_monotonic_time() > deadline)
+            return FALSE;
+
+        g_usleep(20 * 1000);
+    }
+
+    return TRUE;
+}
+
+/*
+ * Reads a pid a fixture shell wrote, waiting a little for it: the shell
+ * writes it before the deadline, but a loaded machine can start the
+ * shell late.
+ */
+static pid_t
+read_pid_file(const gchar *path)
+{
+    gint64 deadline;
+
+    deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+
+    for (;;)
+    {
+        g_autofree gchar *text = NULL;
+
+        if (g_file_get_contents(path, &text, NULL, NULL) && text[0] != '\0')
+        {
+            gint64 value = g_ascii_strtoll(text, NULL, 10);
+
+            if (value > 0)
+                return (pid_t)value;
+        }
+
+        if (g_get_monotonic_time() > deadline)
+            return 0;
+
+        g_usleep(20 * 1000);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: the deadline kills what the child started, not just the child */
+/*                                                                     */
+/* VENTURE #725. Before 1.1.1 the timeout killed the direct child and  */
+/* cancelled the reads, so the call returned on time -- and a `sleep &` */
+/* the child had started ran on, holding the pipe, long after the      */
+/* caller had been told the command was over.                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_subprocess_timeout_kills_the_group(void)
+{
+    g_autofree gchar *dir = NULL;
+    g_autofree gchar *pid_file = NULL;
+    const gchar      *argv[6];
+    GError           *error = NULL;
+    gboolean          ok;
+    gint64            start;
+    gint64            elapsed_ms;
+    pid_t             grandchild;
+    gboolean          gone;
+
+    dir = g_dir_make_tmp("pod-subprocess-group-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    pid_file = g_build_filename(dir, "grandchild", NULL);
+
+    /* The background sleep inherits stdout, as any real descendant does. */
+    argv[0] = "/bin/sh";
+    argv[1] = "-c";
+    argv[2] = "sleep 3600 & echo $! > \"$1\"; sleep 3600";
+    argv[3] = "sh";
+    argv[4] = pid_file;
+    argv[5] = NULL;
+
+    start = g_get_monotonic_time();
+    ok = pod_subprocess_run_sync(argv, NULL, TEST_TIMEOUT_MS,
+                                 NULL, NULL, NULL, &error);
+    elapsed_ms = (g_get_monotonic_time() - start) / 1000;
+
+    grandchild = read_pid_file(pid_file);
+
+    /*
+     * Whatever the outcome, nothing this test started outlives it: a
+     * failing run is cleaned up before the assertion aborts.
+     */
+    gone = grandchild > 0 && process_gone_within(grandchild, 3000);
+
+    if (grandchild > 0 && !gone)
+        kill(grandchild, SIGKILL);
+
+    g_unlink(pid_file);
+    g_rmdir(dir);
+
+    g_assert_false(ok);
+    g_assert_error(error, POD_ERROR, POD_ERROR_SUBPROCESS_TIMEOUT);
+    g_assert_cmpint(elapsed_ms, <, TEST_TIMEOUT_MS * 4);
+    g_assert_cmpint(grandchild, >, 0);
+    g_assert_true(gone);
+
+    g_error_free(error);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: invalid UTF-8 fails by default and is repaired on request      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_subprocess_repairs_utf8_on_request(void)
+{
+    static const gchar *const argv[] = {
+        "/bin/sh", "-c", "printf 'a\\377b'", NULL
+    };
+    gchar    *out = NULL;
+    GError   *error = NULL;
+    gboolean  ok;
+
+    /* Strict, as g_subprocess_communicate_utf8() always was. */
+    ok = pod_subprocess_run_sync(argv, NULL, TEST_TIMEOUT_MS,
+                                 &out, NULL, NULL, &error);
+    g_assert_false(ok);
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+    g_assert_null(out);
+    g_clear_error(&error);
+
+    ok = pod_subprocess_run_sync_full(argv, NULL, TEST_TIMEOUT_MS, TRUE,
+                                      &out, NULL, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_true(ok);
+    g_assert_true(g_utf8_validate(out, -1, NULL));
+    g_assert_cmpstr(out, ==, "a\xef\xbf\xbd" "b");
+    g_free(out);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: NO_TIMEOUT sets no deadline                                    */
+/* ------------------------------------------------------------------ */
+
+static void
+test_subprocess_no_timeout_waits(void)
+{
+    static const gchar *const argv[] = {
+        "/bin/sh", "-c", "sleep 0.3; echo late", NULL
+    };
+    gchar    *out = NULL;
+    GError   *error = NULL;
+    gboolean  ok;
+
+    ok = pod_subprocess_run_sync(argv, NULL, POD_SUBPROCESS_NO_TIMEOUT,
+                                 &out, NULL, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_true(ok);
+    g_assert_cmpstr(out, ==, "late\n");
+    g_free(out);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -274,6 +478,12 @@ main(int argc, char *argv[])
                     test_subprocess_writes_stdin);
     g_test_add_func("/bounded-exec/sync-times-out",
                     test_subprocess_sync_times_out);
+    g_test_add_func("/bounded-exec/timeout-kills-the-group",
+                    test_subprocess_timeout_kills_the_group);
+    g_test_add_func("/bounded-exec/repairs-utf8-on-request",
+                    test_subprocess_repairs_utf8_on_request);
+    g_test_add_func("/bounded-exec/no-timeout-waits",
+                    test_subprocess_no_timeout_waits);
     g_test_add_func("/bounded-exec/spawn-failure",
                     test_subprocess_spawn_failure);
     g_test_add_func("/bounded-exec/async-does-not-block-loop",

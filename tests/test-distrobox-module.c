@@ -8,7 +8,10 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
+#include <signal.h>
 #include <string.h>
+#include <sys/types.h>
 
 /*
  * Included directly so the test is one translation unit, and so the
@@ -733,6 +736,288 @@ test_an_action_without_a_name_builds_nothing(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* A bounded exec leaves nothing running (VENTURE #725)               */
+/*                                                                     */
+/* Against a fake distrobox: a script on PATH that starts two sleeps   */
+/* in the background and waits on them, so it overruns any deadline    */
+/* and its descendants hold its stdout -- the shape of a real          */
+/* `distrobox enter` driving podman. No podman, no box, no network.    */
+/* ------------------------------------------------------------------ */
+
+/* The fake writes one pid per file, so the test can find all three. */
+static const gchar *const fake_pid_names[] = {
+    "child", "background", "waited", NULL
+};
+
+typedef struct
+{
+    PodDistroboxModule *module;
+    GVariant           *params;
+    GVariant           *result;
+    gboolean            ok;
+    gboolean            done;
+    GMutex              lock;
+    GCond               cond;
+} ExecRun;
+
+static gpointer
+exec_run_thread(gpointer data)
+{
+    ExecRun  *run = data;
+    GVariant *result = NULL;
+    gboolean  ok;
+
+    ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(run->module),
+                                        "exec", NULL, run->params, &result);
+
+    g_mutex_lock(&run->lock);
+    run->ok = ok;
+    run->result = result;
+    run->done = TRUE;
+    g_cond_signal(&run->cond);
+    g_mutex_unlock(&run->lock);
+
+    return NULL;
+}
+
+/* Live and not a zombie; kill(pid, 0) succeeds on a zombie. */
+static gboolean
+pid_is_alive(pid_t pid)
+{
+    g_autofree gchar *path = NULL;
+    g_autofree gchar *stat = NULL;
+    const gchar      *close_paren;
+
+    path = g_strdup_printf("/proc/%d/stat", (gint)pid);
+
+    if (!g_file_get_contents(path, &stat, NULL, NULL))
+        return FALSE;
+
+    close_paren = strrchr(stat, ')');
+
+    if (close_paren == NULL || close_paren[1] == '\0')
+        return FALSE;
+
+    return close_paren[2] != 'Z' && close_paren[2] != 'X';
+}
+
+static pid_t
+read_fake_pid(const gchar *dir, const gchar *name)
+{
+    g_autofree gchar *path = g_build_filename(dir, name, NULL);
+    g_autofree gchar *text = NULL;
+
+    if (!g_file_get_contents(path, &text, NULL, NULL))
+        return 0;
+
+    return (pid_t)g_ascii_strtoll(text, NULL, 10);
+}
+
+static void
+test_a_timed_out_exec_leaves_nothing_running(void)
+{
+    g_autofree gchar *dir = NULL;
+    g_autofree gchar *fake = NULL;
+    g_autofree gchar *script = NULL;
+    g_autofree gchar *old_path = NULL;
+    g_autofree gchar *new_path = NULL;
+    g_autoptr(GVariant) result = NULL;
+    ExecRun   run;
+    GThread  *thread;
+    gint64    start;
+    gint64    elapsed_ms;
+    gint64    watchdog;
+    gboolean  returned;
+    gboolean  all_gone = TRUE;
+    pid_t     pids[3];
+    guint     i;
+
+    dir = g_dir_make_tmp("pod-fake-distrobox-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+
+    /*
+     * Every pid is written before anything sleeps, so a pid file that is
+     * missing at the end means the script never ran, not that it ran
+     * late.  `wait` keeps the script itself alive past the deadline as
+     * well as its children.
+     */
+    script = g_strdup_printf("#!/bin/sh\n"
+                             "echo $$ > '%s/child'\n"
+                             "sleep 3600 &\n"
+                             "echo $! > '%s/background'\n"
+                             "sleep 3600 &\n"
+                             "echo $! > '%s/waited'\n"
+                             "wait\n",
+                             dir, dir, dir);
+    fake = g_build_filename(dir, "distrobox", NULL);
+    g_assert_true(g_file_set_contents(fake, script, -1, NULL));
+    g_assert_cmpint(g_chmod(fake, 0755), ==, 0);
+
+    old_path = g_strdup(g_getenv("PATH"));
+    new_path = g_strdup_printf("%s:%s", dir,
+                               old_path != NULL ? old_path : "/usr/bin:/bin");
+    g_setenv("PATH", new_path, TRUE);
+
+    run.module = g_object_new(POD_TYPE_DISTROBOX_MODULE, NULL);
+    run.params = tuple_of("box", "true", "1", NULL);
+    run.result = NULL;
+    run.ok = TRUE;
+    run.done = FALSE;
+    g_mutex_init(&run.lock);
+    g_cond_init(&run.cond);
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*exec failed*time budget*");
+
+    /*
+     * On a thread, with a watchdog: without the deadline this call never
+     * returns, and a test that hangs is worse than one that fails.
+     */
+    start = g_get_monotonic_time();
+    thread = g_thread_new("fake-distrobox-exec", exec_run_thread, &run);
+
+    watchdog = start + 20 * G_TIME_SPAN_SECOND;
+    g_mutex_lock(&run.lock);
+    while (!run.done)
+    {
+        if (!g_cond_wait_until(&run.cond, &run.lock, watchdog))
+            break;
+    }
+    returned = run.done;
+    g_mutex_unlock(&run.lock);
+    elapsed_ms = (g_get_monotonic_time() - start) / 1000;
+
+    for (i = 0; fake_pid_names[i] != NULL; i++)
+        pids[i] = read_fake_pid(dir, fake_pid_names[i]);
+
+    /*
+     * Give an adopter a moment to reap what the deadline killed, then
+     * kill whatever is still there ourselves -- before any assertion,
+     * because a failed one aborts and would leave a sleep running for an
+     * hour.  Once they are dead the stuck call (the unfixed module)
+     * returns and the thread can be joined.
+     */
+    for (i = 0; fake_pid_names[i] != NULL; i++)
+    {
+        gint64 settle = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
+
+        if (pids[i] <= 0)
+            continue;
+
+        while (pid_is_alive(pids[i]) && g_get_monotonic_time() < settle)
+            g_usleep(20 * 1000);
+
+        if (pid_is_alive(pids[i]))
+        {
+            all_gone = FALSE;
+            kill(pids[i], SIGKILL);
+        }
+    }
+
+    g_thread_join(thread);
+
+    if (old_path != NULL)
+        g_setenv("PATH", old_path, TRUE);
+    else
+        g_unsetenv("PATH");
+
+    for (i = 0; fake_pid_names[i] != NULL; i++)
+    {
+        g_autofree gchar *path = g_build_filename(dir, fake_pid_names[i],
+                                                  NULL);
+
+        g_unlink(path);
+    }
+    g_unlink(fake);
+    g_rmdir(dir);
+
+    result = run.result;
+    g_variant_unref(run.params);
+    g_object_unref(run.module);
+    g_mutex_clear(&run.lock);
+    g_cond_clear(&run.cond);
+
+    /* Returned at its deadline, not at the watchdog's. */
+    g_assert_true(returned);
+    g_assert_cmpint(elapsed_ms, <, 10000);
+    g_test_assert_expected_messages();
+
+    /* And left nothing behind: the script, and both of its children. */
+    for (i = 0; fake_pid_names[i] != NULL; i++)
+        g_assert_cmpint(pids[i], >, 0);
+    g_assert_true(all_gone);
+
+    /* Reported as an overrun, not as a command that ran and failed. */
+    g_assert_false(run.ok);
+    g_assert_nonnull(result);
+    {
+        const gchar *timed_out = NULL;
+        gint32       exit_code = 0;
+
+        g_assert_true(g_variant_lookup(result, "timed_out", "&s",
+                                       &timed_out));
+        g_assert_cmpstr(timed_out, ==, "true");
+        g_assert_true(g_variant_lookup(result, "exit_code", "i",
+                                       &exit_code));
+        g_assert_cmpint(exit_code, ==, -1);
+    }
+}
+
+/*
+ * A timeout that is not a number is refused before anything runs, not
+ * read as 0 -- which would be "wait for ever", the very thing a caller
+ * passing one is trying to rule out.
+ */
+static void
+test_a_malformed_timeout_is_refused(void)
+{
+    g_autoptr(PodDistroboxModule) module =
+        g_object_new(POD_TYPE_DISTROBOX_MODULE, NULL);
+    g_autoptr(GVariant) params = tuple_of("box", "true", "soon", NULL);
+    g_autofree gchar *dir = NULL;
+    g_autofree gchar *fake = NULL;
+    g_autofree gchar *old_path = NULL;
+    g_autofree gchar *new_path = NULL;
+    g_autofree gchar *marker = NULL;
+    g_autofree gchar *script = NULL;
+    GVariant *result = NULL;
+    gboolean  ok;
+
+    /* A fake that would leave a mark if it were ever run. */
+    dir = g_dir_make_tmp("pod-fake-distrobox-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    marker = g_build_filename(dir, "ran", NULL);
+    script = g_strdup_printf("#!/bin/sh\ntouch '%s'\n", marker);
+    fake = g_build_filename(dir, "distrobox", NULL);
+    g_assert_true(g_file_set_contents(fake, script, -1, NULL));
+    g_assert_cmpint(g_chmod(fake, 0755), ==, 0);
+
+    old_path = g_strdup(g_getenv("PATH"));
+    new_path = g_strdup_printf("%s:%s", dir,
+                               old_path != NULL ? old_path : "/usr/bin:/bin");
+    g_setenv("PATH", new_path, TRUE);
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*timeout must be a whole number*");
+    ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(module), "exec",
+                                        NULL, params, &result);
+    g_test_assert_expected_messages();
+
+    if (old_path != NULL)
+        g_setenv("PATH", old_path, TRUE);
+    else
+        g_unsetenv("PATH");
+
+    g_assert_false(ok);
+    g_assert_null(result);
+    g_assert_false(g_file_test(marker, G_FILE_TEST_EXISTS));
+
+    g_unlink(marker);
+    g_unlink(fake);
+    g_rmdir(dir);
+}
+
+/* ------------------------------------------------------------------ */
 /* Against the real thing                                             */
 /* ------------------------------------------------------------------ */
 
@@ -982,6 +1267,10 @@ main(int argc, char *argv[])
                     test_an_unknown_action_is_refused);
     g_test_add_func("/distrobox/no-name-is-refused-before-spawning",
                     test_an_action_without_a_name_is_refused_before_spawning);
+    g_test_add_func("/distrobox/timed-out-exec-leaves-nothing-running",
+                    test_a_timed_out_exec_leaves_nothing_running);
+    g_test_add_func("/distrobox/malformed-timeout-is-refused",
+                    test_a_malformed_timeout_is_refused);
     g_test_add_func("/distrobox/exec-without-a-command-is-refused",
                     test_exec_without_a_command_is_refused);
     g_test_add_func("/distrobox/omitted-parameter-is-not-empty",

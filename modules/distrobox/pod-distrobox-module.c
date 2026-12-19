@@ -26,7 +26,6 @@
  */
 
 #include <podomation.h>
-#include <sys/wait.h>	/* WIFEXITED, WEXITSTATUS: POSIX puts them here; glibc also has them in stdlib.h */
 
 #include "pod-distrobox-module.h"
 
@@ -142,58 +141,88 @@ find_distrobox(GError **error)
  * semicolon or a backtick is an argument and not a second command.  The
  * one place a shell appears is inside exec(), where it is the *guest's*
  * shell and running it is the point.
+ *
+ * @timeout_seconds of 0 waits for ever, which every action but a bounded
+ * exec() does.  At the deadline distrobox is killed with its whole
+ * process group and the pipe reads are cancelled, through
+ * pod_subprocess_run_sync_full().  This used to be a g_spawn_sync() with
+ * no deadline at all, so a caller holding its own deadline (clawtilla's
+ * computer backend) could only stop waiting: distrobox and the command
+ * under it ran on, holding their pipes and the thread that waited on
+ * them (VENTURE #725).
+ *
+ * @result is set on a timeout too, with "timed_out" "true", so a caller
+ * can tell a command that overran from one that could not be started.
  */
 static gboolean
 run_distrobox(GPtrArray  *argv,
+              guint       timeout_seconds,
               GVariant  **result,
               GError    **error)
 {
     GVariantBuilder  rb;
     gchar           *out = NULL;
     gchar           *err = NULL;
-    gint             status = 0;
-    gboolean         spawned;
-    gboolean         ok;
+    gint             exit_status = -1;
+    guint            timeout_ms;
+    gboolean         ran;
+    gboolean         timed_out = FALSE;
+    GError          *local_error = NULL;
 
     g_ptr_array_add(argv, NULL);
 
-    spawned = g_spawn_sync(NULL,
-                           (gchar **)argv->pdata,
-                           NULL,
-                           G_SPAWN_SEARCH_PATH,
-                           NULL, NULL,
-                           &out, &err,
-                           &status,
-                           error);
-
-    if (!spawned)
-    {
-        if (result != NULL)
-            *result = NULL;
-        return FALSE;
-    }
+    timeout_ms = (timeout_seconds == 0) ? POD_SUBPROCESS_NO_TIMEOUT
+                                        : timeout_seconds * 1000;
 
     /*
-     * g_spawn_check_wait_status() reports a signal death as an error,
-     * which is right: a box killed mid-command has not merely returned
-     * non-zero.  The status is still reported either way, because a
-     * caller that only wanted the exit code should not have to parse a
-     * message to get it.
+     * Lossy rather than strict: exec() runs whatever the caller wrote,
+     * and `cat` of a binary is still an answer.  The string reaches a
+     * GVariant through pod_variant_new_string_lossy() either way.
      */
-    ok = g_spawn_check_wait_status(status, NULL);
+    ran = pod_subprocess_run_sync_full((const gchar *const *)argv->pdata,
+                                       NULL, timeout_ms, TRUE,
+                                       &out, &err, &exit_status,
+                                       &local_error);
+
+    if (!ran)
+    {
+        timed_out = g_error_matches(local_error, POD_ERROR,
+                                    POD_ERROR_SUBPROCESS_TIMEOUT);
+
+        g_propagate_error(error, local_error);
+
+        /* Not started at all: there is no command to report on. */
+        if (!timed_out)
+        {
+            if (result != NULL)
+                *result = NULL;
+
+            return FALSE;
+        }
+
+        g_clear_pointer(&out, g_free);
+        g_clear_pointer(&err, g_free);
+        exit_status = -1;
+    }
 
     if (out != NULL)
         g_strchomp(out);
 
+    /*
+     * exit_code is -1 for a box killed by a signal, the deadline's
+     * included: a box killed mid-command has not merely returned
+     * non-zero, and a caller testing for 0 must not read it as success.
+     */
     g_variant_builder_init(&rb, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&rb, "{sv}", "stdout",
                           pod_variant_new_string_lossy(out != NULL ? out : ""));
     g_variant_builder_add(&rb, "{sv}", "stderr",
                           pod_variant_new_string_lossy(err != NULL ? err : ""));
     g_variant_builder_add(&rb, "{sv}", "exit_code",
-                          g_variant_new_int32(
-                              WIFEXITED(status) ? WEXITSTATUS(status)
-                                                : status));
+                          g_variant_new_int32(exit_status));
+    g_variant_builder_add(&rb, "{sv}", "timed_out",
+                          pod_variant_new_string_lossy(timed_out ? "true"
+                                                                 : "false"));
 
     if (result != NULL)
         *result = g_variant_ref_sink(g_variant_builder_end(&rb));
@@ -203,7 +232,32 @@ run_distrobox(GPtrArray  *argv,
     g_free(out);
     g_free(err);
 
-    return ok;
+    return ran && exit_status == 0;
+}
+
+/*
+ * exec()'s timeout, in seconds.  Empty and "0" are no deadline; anything
+ * that is not a whole number is refused rather than read as 0, because a
+ * typo silently becoming "wait for ever" is the failure this parameter
+ * exists to prevent.
+ */
+static gboolean
+parse_timeout(const gchar *text,
+              guint       *timeout_seconds)
+{
+    guint64 value = 0;
+
+    *timeout_seconds = 0;
+
+    if (text == NULL)
+        return TRUE;
+
+    if (!g_ascii_string_to_unsigned(text, 10, 0, G_MAXUINT / 1000, &value,
+                                    NULL))
+        return FALSE;
+
+    *timeout_seconds = (guint)value;
+    return TRUE;
 }
 
 /*
@@ -457,6 +511,7 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
     GError      *err = NULL;
     g_autofree gchar *program = NULL;
     const gchar *name;
+    guint        timeout_seconds = 0;
     gboolean     ok;
 
     (void)handler;
@@ -493,7 +548,20 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
     }
 
     name = param_string(params, 0, "name");
-    ok = run_distrobox(argv, result, &err);
+
+    /* Only exec() takes a deadline; the rest wait as they always have. */
+    if (g_strcmp0(event_name, "exec") == 0 &&
+        !parse_timeout(param_string(params, 2, "timeout"), &timeout_seconds))
+    {
+        g_warning("Distrobox: exec's timeout must be a whole number of "
+                  "seconds, not '%s'", param_string(params, 2, "timeout"));
+        g_ptr_array_unref(argv);
+        if (result != NULL)
+            *result = NULL;
+        return FALSE;
+    }
+
+    ok = run_distrobox(argv, timeout_seconds, result, &err);
 
     if (err != NULL)
     {
@@ -617,7 +685,10 @@ pod_distrobox_module_get_handler_params(PodEventHandler  *self,
     static const PodHandlerParamInfo exec_params[] = {
         { "name", "string", "Name of the box", TRUE },
         { "command", "string",
-          "Command line, run through the guest's shell", TRUE }
+          "Command line, run through the guest's shell", TRUE },
+        { "timeout", "string",
+          "Seconds before distrobox and everything it started are killed; "
+          "empty or 0 waits for ever", FALSE }
     };
 
     (void)self;
@@ -657,6 +728,14 @@ pod_distrobox_module_get_handler_return_fields(PodEventHandler  *self,
         { "stderr", "string", "Captured standard error" },
         { "exit_code", "integer", "Exit status of the distrobox command" }
     };
+    static const PodHandlerReturnInfo exec_fields[] = {
+        { "stdout", "string", "Captured standard output, trailing newlines stripped" },
+        { "stderr", "string", "Captured standard error" },
+        { "exit_code", "integer",
+          "Exit status of the distrobox command; -1 when it was killed" },
+        { "timed_out", "boolean",
+          "\"true\" when the timeout killed it with its process group" }
+    };
     static const PodHandlerReturnInfo list_fields[] = {
         { "stdout", "string", "The raw listing" },
         { "stderr", "string", "Captured standard error" },
@@ -684,6 +763,12 @@ pod_distrobox_module_get_handler_return_fields(PodEventHandler  *self,
     {
         *n_fields = G_N_ELEMENTS(exists_fields);
         return exists_fields;
+    }
+
+    if (g_strcmp0(handler_name, "exec") == 0)
+    {
+        *n_fields = G_N_ELEMENTS(exec_fields);
+        return exec_fields;
     }
 
     *n_fields = G_N_ELEMENTS(common_fields);
@@ -756,14 +841,15 @@ pod_distrobox_module_get_help(PodModule *module)
         "  remove   Delete a box\n"
         "    Params: name (required)\n"
         "  exec     Run a command line in a box, through the guest's shell\n"
-        "    Params: name (required), command (required)\n"
+        "    Params: name (required), command (required), timeout\n"
         "  list     Every box on this machine\n"
         "    Params: none\n"
         "  exists   Whether a named box is there\n"
         "    Params: name (required)\n"
         "\n"
         "  All of them return stdout, stderr and exit_code. list and exists\n"
-        "  add names (a string list); exists adds exists (\"true\"/\"false\").\n"
+        "  add names (a string list); exists adds exists (\"true\"/\"false\");\n"
+        "  exec adds timed_out (\"true\"/\"false\").\n"
         "\n"
         /*
          * Every line below comes back "Configuration is valid." from
@@ -797,6 +883,13 @@ pod_distrobox_module_get_help(PodModule *module)
         "  - exec runs its command through the guest's shell, so pipes,\n"
         "    redirection and `&&` work. A caller wanting argv semantics\n"
         "    should quote each argument before joining them.\n"
+        "  - exec's timeout is in seconds; empty or 0 waits for ever. At\n"
+        "    the deadline distrobox is killed with its whole process\n"
+        "    group, the call returns with timed_out \"true\" and\n"
+        "    exit_code -1, and nothing it started on this side is left\n"
+        "    running. The command inside the box is the container\n"
+        "    runtime's child, not ours, so a guest process that ignores\n"
+        "    its closed pipes can outlive the deadline there.\n"
         "  - A missing distrobox binary is reported as such, naming the\n"
         "    package. It is not the same condition as a missing box, and\n"
         "    reading it that way sends people to inspect podman.\n"

@@ -43,7 +43,7 @@ every_hour->on_schedule => distrobox->exec("builder", "make -C /src");
 | =start=   | =name= (required)                                                                      | bring a box up                             |
 | =stop=    | =name= (required)                                                                      | stop a box                                 |
 | =remove=  | =name= (required)                                                                      | delete a box                               |
-| =exec=    | =name= (required), =command= (required)                                                | run a command line inside a box            |
+| =exec=    | =name= (required), =command= (required), =timeout=                                     | run a command line inside a box            |
 | =list=    | ---                                                                                    | every box on this machine                  |
 | =exists=  | =name= (required)                                                                      | whether a named box is there               |
 
@@ -55,6 +55,7 @@ a space in it stays one mount rather than becoming two that both fail.
 - every action → =a{sv}= with =stdout=, =stderr=, =exit_code=
 - =list= additionally → =names= (string list)
 - =exists= additionally → =names=, and =exists= (=​"true"= / =​"false"=)
+- =exec= additionally → =timed_out= (=​"true"= / =​"false"=)
 
 =exists= answers a question rather than reporting a failure, so a box
 that is not there is =TRUE= with =exists= =​"false"=, never an error.
@@ -87,6 +88,25 @@ boot->on_startup =>
 cloud-init-style first-boot semantics do not apply here: a box's home is
 fixed when it is created, so changing it means removing the box and
 making it again.
+
+--------------
+
+** A timed-out exec leaves nothing running
+:PROPERTIES:
+:CUSTOM_ID: exec-timeout
+:END:
+=exec='s =timeout= is in whole seconds; empty or =0= waits for ever, and anything that is not a whole number is refused before distrobox runs --- a typo silently meaning "for ever" is exactly what a caller passing one is trying to rule out.  The other actions take no deadline.
+
+At the deadline the call:
+
+1. kills =distrobox= *with its whole process group* --- it is spawned as the leader of a group of its own, so everything it started on this side (the =podman exec= it drives, anything a wrapper backgrounded) goes with it;
+2. cancels the reads of its stdout and stderr, so a descendant that left the group and still holds a pipe cannot keep the call waiting;
+3. reaps =distrobox= before returning;
+4. returns =FALSE= with =timed_out= =​"true"=, =exit_code= =-1= and empty =stdout= / =stderr=, and logs a warning naming the overrun.
+
+Before 1.1.1 there was no deadline here at all: the module ran =distrobox= with =g_spawn_sync()=, so a caller holding its own deadline (clawtilla's distrobox computer) could only stop /waiting/.  =distrobox= and everything under it ran on, holding their pipes and the thread blocked on them (VENTURE #725).  The run goes through =pod_subprocess_run_sync_full()= now, which is where the group and the cancelled reads live --- see [[file:../module-development.org::#shelling-out][Shelling out to external tools]].
+
+The limit of what this can reach: the command /inside/ the box is the container runtime's child (conmon's), not ours, so killing the host side ends =podman exec= and closes the command's pipes but cannot signal the guest process itself.  One that ignores its closed stdout/stderr can outlive the deadline inside the box.
 
 --------------
 

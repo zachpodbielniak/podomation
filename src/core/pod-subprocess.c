@@ -10,6 +10,11 @@
 #include "pod-subprocess.h"
 #include "pod-error.h"
 
+#include <signal.h>
+#include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
+
 /**
  * SECTION:pod-subprocess
  * @title: PodSubprocess
@@ -37,6 +42,13 @@ typedef struct _RunState
      * EOF. Cancelling tears down the read regardless.
      */
     GCancellable *io_cancellable;
+    /*
+     * The child's process group, which is its own pid: it is spawned as
+     * the leader of a new group, so everything it starts lands in the
+     * same group unless it deliberately leaves.  0 when unknown.
+     */
+    pid_t         pgid;
+    gboolean      repair_utf8;
     gboolean      timed_out;
 } RunState;
 
@@ -71,13 +83,29 @@ run_state_clear_timeout(RunState *state)
 }
 
 /*
+ * Runs in the child between fork and exec: make it the leader of a new
+ * process group, so the deadline can kill everything it started with
+ * one kill(2).  setpgid() is async-signal-safe, which is all a child
+ * setup function may call.
+ */
+static void
+child_setup_new_group(gpointer user_data)
+{
+    (void)user_data;
+    setpgid(0, 0);
+}
+
+/*
  * The child overran its budget.
  *
- * Kill it, then cancel the pending communicate call. Both steps are
- * needed: force_exit() reaps the direct child, but any grandchildren it
- * spawned inherit the stdout pipe and keep it open, so communicate()
- * alone could still wait forever. Cancelling guarantees the callback
- * runs, and on_communicate_done() then reports the timeout.
+ * Kill its whole process group, then cancel the pending communicate
+ * call. Killing only the direct child -- which is what force_exit()
+ * does, and all this did before 1.1.1 -- left whatever it had started
+ * running: a `sleep &` in a shell, or the podman a wrapper script drove,
+ * kept going after the caller had been told the command was over, and
+ * kept the pipes open too. Cancelling the read is still needed on top
+ * of the kill, because a descendant that put itself in another group
+ * can hold the pipe as well, and communicate() would wait for it.
  */
 static gboolean
 on_timeout(gpointer user_data)
@@ -87,6 +115,19 @@ on_timeout(gpointer user_data)
 
     state->timed_out = TRUE;
 
+    /*
+     * A process group id stays reserved while any member of the group is
+     * alive, and while communicate() is pending somebody usually is: the
+     * child, or a descendant holding its pipe.  The one gap is a pipe
+     * holder that left the group (setsid) after the child and the rest
+     * of the group had exited -- then the number is free, and only a
+     * process that was given that very pid *and* made itself a group
+     * leader in the meantime would be hit.  ESRCH means nobody was left.
+     */
+    if (state->pgid > 0)
+        kill(-state->pgid, SIGKILL);
+
+    /* The direct child too, in case it died before its setpgid(). */
     if (state->proc != NULL)
         g_subprocess_force_exit(state->proc);
 
@@ -117,63 +158,127 @@ run_result_free(gpointer data)
     g_free(result);
 }
 
+/*
+ * One captured stream as text.
+ *
+ * Read as bytes and converted here rather than through
+ * g_subprocess_communicate_utf8(), so a caller can choose what invalid
+ * UTF-8 means.  By default it is the error communicate_utf8() raised;
+ * with @repair it is replaced with U+FFFD, because for a command that
+ * runs whatever somebody typed (distrobox's exec) the bytes are the
+ * answer and refusing them would turn `cat` of a binary into a failure.
+ */
+static gboolean
+bytes_to_text(GBytes    *bytes,
+              gboolean   repair,
+              gchar    **text,
+              GError   **error)
+{
+    const gchar *data;
+    gsize        length = 0;
+
+    *text = NULL;
+
+    if (bytes == NULL)
+        return TRUE;
+
+    data = g_bytes_get_data(bytes, &length);
+
+    if (g_utf8_validate_len(data, length, NULL))
+    {
+        *text = g_strndup(data, length);
+        return TRUE;
+    }
+
+    if (repair)
+    {
+        *text = g_utf8_make_valid(data, (gssize)length);
+        return TRUE;
+    }
+
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                        "Invalid UTF-8");
+    return FALSE;
+}
+
+/*
+ * The killed child has been reaped; only now is the timeout reported,
+ * so a caller that returns from the call is not left racing a process
+ * that is still on its way out.
+ */
+static void
+on_reaped_after_timeout(GObject      *source_object,
+                        GAsyncResult *res,
+                        gpointer      user_data)
+{
+    GTask *task = G_TASK(user_data);
+
+    g_subprocess_wait_finish(G_SUBPROCESS(source_object), res, NULL);
+
+    g_task_return_new_error(task, POD_ERROR,
+                            POD_ERROR_SUBPROCESS_TIMEOUT,
+                            "child process exceeded its time budget "
+                            "and was killed with its process group");
+    g_object_unref(task);
+}
+
 static void
 on_communicate_done(GObject      *source_object,
                     GAsyncResult *res,
                     gpointer      user_data)
 {
-    GTask      *task   = G_TASK(user_data);
-    RunState   *state  = g_task_get_task_data(task);
-    GSubprocess *proc  = G_SUBPROCESS(source_object);
-    RunResult  *result;
-    gchar      *out    = NULL;
-    gchar      *err    = NULL;
-    GError     *error  = NULL;
+    GTask       *task   = G_TASK(user_data);
+    RunState    *state  = g_task_get_task_data(task);
+    GSubprocess *proc   = G_SUBPROCESS(source_object);
+    RunResult   *result;
+    GBytes      *out    = NULL;
+    GBytes      *err    = NULL;
+    GError      *error  = NULL;
+    gboolean     ok;
 
     run_state_clear_timeout(state);
 
-    if (!g_subprocess_communicate_utf8_finish(proc, res, &out, &err, &error))
-    {
-        /* A killed child usually surfaces as a communicate failure. Report
-         * the timeout as the cause, since that is what the caller needs
-         * to know, and discard the downstream error. */
-        if (state->timed_out)
-        {
-            g_clear_error(&error);
-            g_task_return_new_error(task, POD_ERROR,
-                                    POD_ERROR_SUBPROCESS_TIMEOUT,
-                                    "child process exceeded its time budget "
-                                    "and was killed");
-        }
-        else
-        {
-            g_task_return_error(task, error);
-        }
+    ok = g_subprocess_communicate_finish(proc, res, &out, &err, &error);
 
-        g_free(out);
-        g_free(err);
-        g_object_unref(task);
+    /*
+     * A timeout is a failure whatever communicate() made of it: a killed
+     * child usually surfaces as a cancelled read, and force_exit() can
+     * also let communicate() succeed with whatever was read before the
+     * kill, which is incomplete.  Wait for the child before answering.
+     */
+    if (state->timed_out)
+    {
+        g_clear_error(&error);
+        g_clear_pointer(&out, g_bytes_unref);
+        g_clear_pointer(&err, g_bytes_unref);
+        g_subprocess_wait_async(proc, NULL, on_reaped_after_timeout, task);
         return;
     }
 
-    /* force_exit() can also let communicate() succeed with whatever was
-     * read before the kill. That output is incomplete, so a timeout is
-     * still a failure. */
-    if (state->timed_out)
+    if (!ok)
     {
-        g_free(out);
-        g_free(err);
-        g_task_return_new_error(task, POD_ERROR,
-                                POD_ERROR_SUBPROCESS_TIMEOUT,
-                                "child process exceeded its time budget "
-                                "and was killed");
+        g_task_return_error(task, error);
         g_object_unref(task);
         return;
     }
 
     result = g_new0(RunResult, 1);
-    result->stdout_text = out;
-    result->stderr_text = err;
+
+    if (!bytes_to_text(out, state->repair_utf8, &result->stdout_text,
+                       &error) ||
+        !bytes_to_text(err, state->repair_utf8, &result->stderr_text,
+                       &error))
+    {
+        run_result_free(result);
+        g_clear_pointer(&out, g_bytes_unref);
+        g_clear_pointer(&err, g_bytes_unref);
+        g_task_return_error(task, error);
+        g_object_unref(task);
+        return;
+    }
+
+    g_clear_pointer(&out, g_bytes_unref);
+    g_clear_pointer(&err, g_bytes_unref);
 
     /* A child killed by a signal has no exit code; report -1 so callers
      * that test for 0 do not mistake it for success. */
@@ -185,21 +290,26 @@ on_communicate_done(GObject      *source_object,
     g_object_unref(task);
 }
 
-void
-pod_subprocess_run_async(const gchar *const  *argv,
-                         const gchar         *stdin_text,
-                         guint                timeout_ms,
-                         GCancellable        *cancellable,
-                         GAsyncReadyCallback  callback,
-                         gpointer             user_data)
+/*
+ * The one implementation behind both public entry points.
+ */
+static void
+run_async_internal(const gchar *const  *argv,
+                   const gchar         *stdin_text,
+                   guint                timeout_ms,
+                   gboolean             repair_utf8,
+                   GCancellable        *cancellable,
+                   GAsyncReadyCallback  callback,
+                   gpointer             user_data)
 {
-    GTask         *task;
-    RunState      *state;
-    GSubprocess   *proc;
-    GMainContext  *context;
-    GError        *error = NULL;
-
-    g_return_if_fail(argv != NULL && argv[0] != NULL);
+    GTask              *task;
+    RunState           *state;
+    GSubprocess        *proc;
+    GSubprocessLauncher *launcher;
+    GMainContext       *context;
+    GBytes             *stdin_bytes = NULL;
+    const gchar        *identifier;
+    GError             *error = NULL;
 
     task = g_task_new(NULL, cancellable, callback, user_data);
     g_task_set_source_tag(task, pod_subprocess_run_async);
@@ -207,11 +317,14 @@ pod_subprocess_run_async(const gchar *const  *argv,
     if (timeout_ms == 0)
         timeout_ms = POD_SUBPROCESS_DEFAULT_TIMEOUT_MS;
 
-    proc = g_subprocess_newv(argv,
-                             G_SUBPROCESS_FLAGS_STDIN_PIPE |
-                                 G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                                 G_SUBPROCESS_FLAGS_STDERR_PIPE,
-                             &error);
+    launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDIN_PIPE |
+                                         G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                         G_SUBPROCESS_FLAGS_STDERR_PIPE);
+    g_subprocess_launcher_set_child_setup(launcher, child_setup_new_group,
+                                          NULL, NULL);
+    proc = g_subprocess_launcher_spawnv(launcher, argv, &error);
+    g_object_unref(launcher);
+
     if (proc == NULL)
     {
         g_task_return_error(task, error);
@@ -222,7 +335,24 @@ pod_subprocess_run_async(const gchar *const  *argv,
     state = g_new0(RunState, 1);
     state->proc = proc;   /* takes ownership */
     state->io_cancellable = g_cancellable_new();
+    state->repair_utf8 = repair_utf8;
     g_task_set_task_data(task, state, run_state_free);
+
+    /*
+     * The group is the child's pid.  Set from this side as well as the
+     * child's: whichever runs first wins, and the second fails harmlessly
+     * (EACCES once the child has exec'd), so a deadline arriving before
+     * the child got as far as its setup still finds the group made.
+     */
+    identifier = g_subprocess_get_identifier(proc);
+
+    if (identifier != NULL)
+    {
+        state->pgid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
+
+        if (state->pgid > 0)
+            setpgid(state->pgid, state->pgid);
+    }
 
     /*
      * Attach the timeout to the thread-default context explicitly.
@@ -230,20 +360,47 @@ pod_subprocess_run_async(const gchar *const  *argv,
      * is the wrong loop when a caller has pushed its own -- notably
      * pod_subprocess_run_sync() below.
      */
-    context = g_main_context_get_thread_default();
+    if (timeout_ms != POD_SUBPROCESS_NO_TIMEOUT)
+    {
+        context = g_main_context_get_thread_default();
 
-    state->timeout_source = g_timeout_source_new(timeout_ms);
-    g_source_set_callback(state->timeout_source, on_timeout, task, NULL);
-    g_source_attach(state->timeout_source, context);
+        state->timeout_source = g_timeout_source_new(timeout_ms);
+        g_source_set_callback(state->timeout_source, on_timeout, task, NULL);
+        g_source_attach(state->timeout_source, context);
+    }
+
+    /*
+     * stdin is always a pipe, and the bytes form asserts on a NULL buffer
+     * for a pipe: empty is "close it at once", which is what NULL meant.
+     */
+    stdin_bytes = (stdin_text != NULL)
+                ? g_bytes_new(stdin_text, strlen(stdin_text))
+                : g_bytes_new_static("", 0);
 
     /*
      * The caller's cancellable stays on the GTask, so a cancelled call is
      * still reported as cancelled by run_finish(). The I/O itself is torn
      * down through our own cancellable, which the timeout owns.
      */
-    g_subprocess_communicate_utf8_async(proc, stdin_text,
-                                        state->io_cancellable,
-                                        on_communicate_done, task);
+    g_subprocess_communicate_async(proc, stdin_bytes,
+                                   state->io_cancellable,
+                                   on_communicate_done, task);
+
+    g_bytes_unref(stdin_bytes);
+}
+
+void
+pod_subprocess_run_async(const gchar *const  *argv,
+                         const gchar         *stdin_text,
+                         guint                timeout_ms,
+                         GCancellable        *cancellable,
+                         GAsyncReadyCallback  callback,
+                         gpointer             user_data)
+{
+    g_return_if_fail(argv != NULL && argv[0] != NULL);
+
+    run_async_internal(argv, stdin_text, timeout_ms, FALSE, cancellable,
+                       callback, user_data);
 }
 
 gboolean
@@ -318,6 +475,23 @@ pod_subprocess_run_sync(const gchar *const  *argv,
                         gint                *exit_status,
                         GError             **error)
 {
+    g_return_val_if_fail(argv != NULL && argv[0] != NULL, FALSE);
+
+    return pod_subprocess_run_sync_full(argv, stdin_text, timeout_ms, FALSE,
+                                        stdout_text, stderr_text,
+                                        exit_status, error);
+}
+
+gboolean
+pod_subprocess_run_sync_full(const gchar *const  *argv,
+                             const gchar         *stdin_text,
+                             guint                timeout_ms,
+                             gboolean             repair_utf8,
+                             gchar              **stdout_text,
+                             gchar              **stderr_text,
+                             gint                *exit_status,
+                             GError             **error)
+{
     GMainContext *context;
     SyncCtx       ctx;
 
@@ -339,8 +513,8 @@ pod_subprocess_run_sync(const gchar *const  *argv,
     context = g_main_context_new();
     g_main_context_push_thread_default(context);
 
-    pod_subprocess_run_async(argv, stdin_text, timeout_ms, NULL,
-                             on_sync_done, &ctx);
+    run_async_internal(argv, stdin_text, timeout_ms, repair_utf8, NULL,
+                       on_sync_done, &ctx);
 
     while (!ctx.done)
         g_main_context_iteration(context, TRUE);

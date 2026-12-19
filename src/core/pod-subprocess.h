@@ -12,8 +12,11 @@
  * unresponsive selection owner, a hung network tool, a stuck container
  * runtime) freezes every pod in the engine, not just the caller.
  *
- * These wrappers add a hard time budget and kill the child when it is
- * exceeded. Use the async form on anything reached from a main-loop
+ * These wrappers add a hard time budget and, when it is exceeded, kill
+ * the child together with everything it started: each child is spawned
+ * as the leader of its own process group, and the deadline kills the
+ * group and cancels the pipe reads, then reaps the child before the
+ * call returns. Use the async form on anything reached from a main-loop
  * callback -- a poll timeout, an event source -- so the loop keeps
  * running while the child works. The sync form is for call sites that
  * genuinely need a blocking answer; it still bounds the wait, and it
@@ -40,19 +43,35 @@ G_BEGIN_DECLS
 #define POD_SUBPROCESS_DEFAULT_TIMEOUT_MS (5000)
 
 /**
+ * POD_SUBPROCESS_NO_TIMEOUT:
+ *
+ * A @timeout_ms that sets no deadline at all: the call waits for the
+ * child however long it takes. For a caller that is handed its budget
+ * by somebody else and was told "none" (0 already means the default).
+ * The child is still spawned in a group of its own.
+ */
+#define POD_SUBPROCESS_NO_TIMEOUT (G_MAXUINT)
+
+/**
  * pod_subprocess_run_sync:
  * @argv: (array zero-terminated=1): NULL-terminated command and arguments
  * @stdin_text: (nullable): text to write to the child's stdin, or %NULL
  * @timeout_ms: time budget in milliseconds; 0 uses
- *   %POD_SUBPROCESS_DEFAULT_TIMEOUT_MS
+ *   %POD_SUBPROCESS_DEFAULT_TIMEOUT_MS, %POD_SUBPROCESS_NO_TIMEOUT waits
+ *   for ever
  * @stdout_text: (out) (optional) (nullable): child stdout, or %NULL to discard
  * @stderr_text: (out) (optional) (nullable): child stderr, or %NULL to discard
  * @exit_status: (out) (optional): child exit status, or -1 if it was
  *   terminated by a signal; %NULL to ignore
  * @error: (out) (optional): return location for a #GError
  *
- * Runs @argv to completion, bounded by @timeout_ms. On expiry the child
- * is killed and the call fails with %POD_ERROR_SUBPROCESS_TIMEOUT.
+ * Runs @argv to completion, bounded by @timeout_ms. On expiry the
+ * child's process group is killed -- the child and every descendant
+ * that did not leave the group -- the pipe reads are cancelled, the
+ * child is reaped, and the call fails with %POD_ERROR_SUBPROCESS_TIMEOUT.
+ *
+ * Output that is not valid UTF-8 fails the call; see
+ * pod_subprocess_run_sync_full() to repair it instead.
  *
  * A non-zero exit status is NOT an error here -- the call succeeds and
  * reports the status through @exit_status. Check it when the child's
@@ -73,11 +92,43 @@ gboolean pod_subprocess_run_sync(const gchar *const  *argv,
                                  GError             **error);
 
 /**
+ * pod_subprocess_run_sync_full:
+ * @argv: (array zero-terminated=1): NULL-terminated command and arguments
+ * @stdin_text: (nullable): text to write to the child's stdin, or %NULL
+ * @timeout_ms: time budget in milliseconds; 0 uses
+ *   %POD_SUBPROCESS_DEFAULT_TIMEOUT_MS, %POD_SUBPROCESS_NO_TIMEOUT waits
+ *   for ever
+ * @repair_utf8: %TRUE to replace invalid UTF-8 in the output with
+ *   U+FFFD rather than failing the call
+ * @stdout_text: (out) (optional) (nullable): child stdout, or %NULL to discard
+ * @stderr_text: (out) (optional) (nullable): child stderr, or %NULL to discard
+ * @exit_status: (out) (optional): child exit status, or -1 if it was
+ *   terminated by a signal; %NULL to ignore
+ * @error: (out) (optional): return location for a #GError
+ *
+ * pod_subprocess_run_sync() for a command whose output is whatever it
+ * happens to be -- a command line somebody else wrote, run in a box --
+ * where bytes that are not UTF-8 are still the answer. Everything else,
+ * the process group and the deadline included, is the same.
+ *
+ * Returns: %TRUE if the child ran to completion within the budget
+ */
+gboolean pod_subprocess_run_sync_full(const gchar *const  *argv,
+                                      const gchar         *stdin_text,
+                                      guint                timeout_ms,
+                                      gboolean             repair_utf8,
+                                      gchar              **stdout_text,
+                                      gchar              **stderr_text,
+                                      gint                *exit_status,
+                                      GError             **error);
+
+/**
  * pod_subprocess_run_async:
  * @argv: (array zero-terminated=1): NULL-terminated command and arguments
  * @stdin_text: (nullable): text to write to the child's stdin, or %NULL
  * @timeout_ms: time budget in milliseconds; 0 uses
- *   %POD_SUBPROCESS_DEFAULT_TIMEOUT_MS
+ *   %POD_SUBPROCESS_DEFAULT_TIMEOUT_MS, %POD_SUBPROCESS_NO_TIMEOUT waits
+ *   for ever
  * @cancellable: (nullable): a #GCancellable, or %NULL
  * @callback: (scope async): called when the child finishes, is killed on
  *   timeout, or is cancelled
@@ -106,7 +157,8 @@ void pod_subprocess_run_async(const gchar *const  *argv,
  * @error: (out) (optional): return location for a #GError
  *
  * Completes a pod_subprocess_run_async() call. A child killed for
- * exceeding its budget fails with %POD_ERROR_SUBPROCESS_TIMEOUT.
+ * exceeding its budget -- with its process group, and reaped before the
+ * callback runs -- fails with %POD_ERROR_SUBPROCESS_TIMEOUT.
  *
  * As with the sync form, a non-zero exit status is reported through
  * @exit_status rather than as an error.

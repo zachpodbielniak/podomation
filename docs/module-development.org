@@ -897,7 +897,7 @@ my_capture(const gchar *const *argv)
 }
 #+end_src
 
-On expiry the child is killed and the call fails with =POD_ERROR_SUBPROCESS_TIMEOUT=. A non-zero exit is *not* an error -- it comes back through the =exit_status= out-parameter, so a =wait_check=-style caller writes:
+On expiry the child's *process group* is killed, the pipe reads are cancelled, the child is reaped, and the call fails with =POD_ERROR_SUBPROCESS_TIMEOUT=. Every child is spawned as the leader of a group of its own for this: killing only the child --- all the helper did before 1.1.1 --- returned on time and left whatever it had started (a =sleep &=, the =podman= a wrapper drove) running and holding the pipe (VENTURE #725). Cancelling the reads still matters on top of the kill, because a descendant that left the group can hold the pipe too. A child in its own group also no longer receives a terminal's =^C= aimed at the engine; the deadline is what ends it. A non-zero exit is *not* an error -- it comes back through the =exit_status= out-parameter, so a =wait_check=-style caller writes:
 
 #+begin_src C
 gint exit_status = -1;
@@ -908,6 +908,11 @@ if (!pod_subprocess_run_sync(argv, NULL, POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
 
 return (exit_status == 0);
 #+end_src
+
+Two variations, for a caller handed its work by somebody else:
+
+- =POD_SUBPROCESS_NO_TIMEOUT= as =timeout_ms= sets no deadline at all (=0= already means the default). The process group is still made.
+- =pod_subprocess_run_sync_full()= takes a =repair_utf8= flag. The plain forms fail on output that is not valid UTF-8, as =g_subprocess_communicate_utf8()= did; with the flag it is replaced with U+FFFD instead, which is right for a command line a user wrote, where the bytes are the answer. The distrobox module's =exec= uses it.
 
 Pick a timeout that matches the work. =POD_SUBPROCESS_DEFAULT_TIMEOUT_MS= (5s) suits a local query; a module doing real remote work should define its own, as the acme module does with =ACME_TIMEOUT_MS=.
 
