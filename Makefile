@@ -167,7 +167,14 @@ all: deps version shared static binary modules lsp repl
 
 # Build bundled dependencies
 # Force DEBUG=0 for deps so they always build to build/release/ regardless
-# of the top-level DEBUG setting.
+# of the top-level DEBUG setting -- and ASAN=0 UBSAN=0 with it, because a
+# variable given on the command line reaches every sub-make. Pinning only
+# DEBUG meant `make DEBUG=1 ASAN=1` rebuilt yaml-glib and bacon *into
+# build/release/* with AddressSanitizer, where the next release build kept
+# them (nothing tracks flags) and check-gir's scanner, which links without
+# libasan, failed on undefined __asan_* symbols (VENTURE #732). The
+# sanitized engine still catches the deps' leaks: LeakSanitizer intercepts
+# every malloc in the process, instrumented or not.
 .PHONY: deps
 deps: $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(BACON_STATIC) $(MCP_GLIB_STATIC) $(AI_GLIB_STATIC)
 
@@ -185,23 +192,23 @@ deps: $(YAML_GLIB_STATIC) $(CRISPY_STATIC) $(BACON_STATIC) $(MCP_GLIB_STATIC) $(
 # The sub-makes are cheap no-ops when nothing changed.
 $(YAML_GLIB_STATIC): FORCE
 	@echo "Building yaml-glib..."
-	$(MAKE) -C $(YAML_GLIB_DIR) lib DEBUG=0
+	$(MAKE) -C $(YAML_GLIB_DIR) lib DEBUG=0 ASAN=0 UBSAN=0
 
 $(CRISPY_STATIC): FORCE
 	@echo "Building crispy..."
-	$(MAKE) -C $(CRISPY_DIR) lib DEBUG=0
+	$(MAKE) -C $(CRISPY_DIR) lib DEBUG=0 ASAN=0 UBSAN=0
 
 $(BACON_STATIC): FORCE
 	@echo "Building bacon..."
-	$(MAKE) -C $(BACON_DIR) lib DEBUG=0
+	$(MAKE) -C $(BACON_DIR) lib DEBUG=0 ASAN=0 UBSAN=0
 
 $(MCP_GLIB_STATIC): FORCE
 	@echo "Building mcp-glib..."
-	$(MAKE) -C $(MCP_GLIB_DIR) DEBUG=0
+	$(MAKE) -C $(MCP_GLIB_DIR) DEBUG=0 ASAN=0 UBSAN=0
 
 $(AI_GLIB_STATIC): FORCE
 	@echo "Building ai-glib..."
-	$(MAKE) -C $(AI_GLIB_DIR) static DEBUG=0
+	$(MAKE) -C $(AI_GLIB_DIR) static DEBUG=0 ASAN=0 UBSAN=0
 
 .PHONY: FORCE
 FORCE:

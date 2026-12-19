@@ -252,6 +252,8 @@ make help
 
 Output lands in `build/release/` (or `build/debug/` with `DEBUG=1`).
 
+The bundled dependencies always build to their own `build/release/` and are never sanitized: `ASAN` and `UBSAN` instrument podomation itself, and LeakSanitizer still sees every allocation in the process.
+
 ## AI Agent Skill
 
 `skills/podomation-dsl/` is an [agent skill](skills/podomation-dsl/SKILL.md) that teaches
