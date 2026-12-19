@@ -279,8 +279,14 @@ asvdict_to_str(PodTracer *self, GVariant *data)
     buf   = g_string_new("{");
     first = TRUE;
 
+    /*
+     * "{&sv}", not "{sv}": a plain "s" makes g_variant_iter_next() hand
+     * back a fresh copy of every key, and @key is a borrowed const
+     * pointer nobody frees -- so every traced a{sv} payload leaked one
+     * string per field (VENTURE #732, found by LeakSanitizer).
+     */
     g_variant_iter_init(&iter, data);
-    while (g_variant_iter_next(&iter, "{sv}", &key, &val))
+    while (g_variant_iter_next(&iter, "{&sv}", &key, &val))
     {
         gchar *vstr;
 

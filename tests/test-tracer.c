@@ -1386,7 +1386,7 @@ test_null_safety_all_entry_points(void)
     pod_tracer_trace_done(t, "pod", "mod", "fn", FALSE, 0, NULL);
     pod_tracer_trace_scope(t, "pod", scope);
 
-    capture_end(tmp, saved);  /* discard output */
+    g_free(capture_end(tmp, saved));  /* discard output */
 
     g_hash_table_unref(scope);
     g_object_unref(t);
@@ -1405,7 +1405,7 @@ test_null_safety_event_null_source(void)
     /* NULL source/event names must not crash */
     tmp = capture_begin(&saved);
     pod_tracer_trace_event(t, NULL, NULL, NULL);
-    capture_end(tmp, saved);
+    g_free(capture_end(tmp, saved));  /* discard output */
 
     g_object_unref(t);
 }
