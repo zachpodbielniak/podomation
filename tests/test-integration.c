@@ -13,6 +13,7 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 
 #include "mock-event-source.h"
 #include "mock-event-handler.h"
@@ -649,12 +650,85 @@ test_engine_frees_sync_block(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Test: a var is evaluated once, not per event (VENTURE #892)         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * `var x = "$(cmd)"` is documented as config-time. It ran cmd on every
+ * event, twice (the engine-wide scope and the pod's), synchronously on
+ * the engine loop. Three events must run it once, and a var built from
+ * another must still see its value.
+ */
+static void
+test_var_evaluated_once(void)
+{
+	PodEngine           *engine;
+	PodMockEventSource  *source;
+	PodMockEventHandler *handler;
+	GPtrArray           *calls;
+	PodMockHandlerCall  *call;
+	GError              *error = NULL;
+	g_autofree gchar    *dir = NULL;
+	g_autofree gchar    *log = NULL;
+	g_autofree gchar    *dsl = NULL;
+	g_autofree gchar    *quoted = NULL;
+	gchar               *contents = NULL;
+	gchar              **lines;
+	GVariant            *v0;
+	gint                 i;
+
+	pod_config_get_default()->modules.shell.enabled = TRUE;
+
+	dir = g_dir_make_tmp("pod-var-once-XXXXXX", &error);
+	g_assert_no_error(error);
+	log = g_build_filename(dir, "runs.log", NULL);
+	quoted = g_shell_quote(log);
+
+	dsl = g_strdup_printf(
+		"var stamp = \"$(echo run >> %s; echo x)\";\n"
+		"var after = \"{stamp}-y\";\n"
+		"pod my_pod = mock_source->New();\n"
+		"my_pod->on_test => mock_handler->do_thing(\"{after}\");\n",
+		quoted);
+
+	engine  = setup_engine(dsl);
+	g_assert_true(pod_engine_start_embedded(engine, &error));
+	g_assert_no_error(error);
+	source  = find_pod_source(engine, "my_pod");
+	handler = get_mock_handler(engine);
+
+	for (i = 0; i < 3; i++)
+		pod_mock_event_source_fire(source, "on_test", NULL);
+
+	calls = pod_mock_event_handler_get_calls(handler);
+	g_assert_cmpuint(calls->len, ==, 3);
+	call = g_ptr_array_index(calls, 2);
+	v0 = g_variant_get_child_value(call->params, 0);
+	g_assert_cmpstr(g_variant_get_string(v0, NULL), ==, "x-y");
+	g_variant_unref(v0);
+
+	g_assert_true(g_file_get_contents(log, &contents, NULL, NULL));
+	lines = g_strsplit(g_strstrip(contents), "\n", -1);
+	g_assert_cmpuint(g_strv_length(lines), ==, 1);
+	g_strfreev(lines);
+	g_free(contents);
+
+	pod_engine_stop(engine);
+	g_object_unref(engine);
+
+	g_assert_cmpint(g_unlink(log), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int
 main(int   argc,
      char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
 
+	g_test_add_func("/integration/var-evaluated-once",
+	                test_var_evaluated_once);
 	g_test_add_func("/integration/source-fires-handler-receives",
 	                test_source_fires_handler_receives);
 	g_test_add_func("/integration/result-capture-chain",

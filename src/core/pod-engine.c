@@ -130,6 +130,8 @@ struct _PodEngine
 
     /* Context injection */
     GVariant         *app_context;       /* application context dict (nullable) */
+    GHashTable       *var_cache;         /* pod name ("" for none) -> VarCacheEntry*:
+                                          * DSL var values, evaluated once */
 
     /* Error recovery */
     /*
@@ -2907,6 +2909,17 @@ dispatch_statements(PodEngine      *self,
                 PodDslVarDecl *decl = stmt->var_decl;
                 gchar         *evaluated;
 
+                /*
+                 * A top-level declaration is also in var_decls (the same
+                 * pointer), and inject_variables() has already put its
+                 * once-evaluated value in this scope. Evaluating it here
+                 * too ran its `$(cmd)` on every event (VENTURE #892).
+                 * Only a var declared inside a block is a runtime one.
+                 */
+                if (self->var_decls != NULL &&
+                    g_ptr_array_find(self->var_decls, decl, NULL))
+                    break;
+
                 evaluated = pod_interpolate_string(decl->value,
                                                    result_scope);
                 g_hash_table_insert(result_scope,
@@ -3878,6 +3891,115 @@ dispatch_statements(PodEngine      *self,
     return POD_DISPATCH_OK;
 }
 
+/*
+ * VarCacheEntry:
+ *
+ * The evaluated DSL `var` values for one pod (or for none), as
+ * name/value pairs in declaration order: the globals, and the
+ * non-globals, which are injected on either side of the YAML pod vars.
+ */
+typedef struct {
+    GPtrArray *globals;   /* gchar* name, gchar* value, ... */
+    GPtrArray *locals;    /* gchar* name, gchar* value, ... */
+} VarCacheEntry;
+
+static void
+var_cache_entry_free(gpointer data)
+{
+    VarCacheEntry *entry = data;
+
+    g_ptr_array_unref(entry->globals);
+    g_ptr_array_unref(entry->locals);
+    g_free(entry);
+}
+
+/*
+ * engine_var_cache_clear:
+ *
+ * Forgets every evaluated `var`. Called wherever what a var could have
+ * read changes: the declarations (a parse or a reload, which also reads
+ * the YAML vars again) and the application context.
+ */
+static void
+engine_var_cache_clear(PodEngine *self)
+{
+    if (self->var_cache != NULL)
+        g_hash_table_remove_all(self->var_cache);
+}
+
+static void
+scope_insert_yaml_vars(GHashTable *scope,
+                       GHashTable *vars)
+{
+    GHashTableIter iter;
+    gpointer       key;
+    gpointer       value;
+
+    if (vars == NULL)
+        return;
+
+    g_hash_table_iter_init(&iter, vars);
+    while (g_hash_table_iter_next(&iter, &key, &value))
+    {
+        g_hash_table_insert(scope,
+                            g_strdup((const gchar *)key),
+                            g_variant_ref_sink(
+                                pod_variant_new_string_lossy(
+                                    (const gchar *)value)));
+    }
+}
+
+static void
+scope_insert_pairs(GHashTable *scope,
+                   GPtrArray  *pairs)
+{
+    guint i;
+
+    for (i = 0; i + 1 < pairs->len; i += 2)
+    {
+        g_hash_table_insert(scope,
+                            g_strdup(g_ptr_array_index(pairs, i)),
+                            g_variant_ref_sink(
+                                pod_variant_new_string_lossy(
+                                    g_ptr_array_index(pairs, i + 1))));
+    }
+}
+
+/*
+ * Evaluate the DSL vars of one scope tier into @scope and @pairs.
+ * Each var may read the ones before it, so each goes into @scope as
+ * soon as it is known.
+ */
+static void
+evaluate_var_tier(GHashTable *scope,
+                  GPtrArray  *var_decls,
+                  gboolean    global,
+                  GPtrArray  *pairs)
+{
+    guint i;
+
+    if (var_decls == NULL)
+        return;
+
+    for (i = 0; i < var_decls->len; i++)
+    {
+        PodDslVarDecl *decl;
+        gchar         *evaluated;
+
+        decl = g_ptr_array_index(var_decls, i);
+        if ((decl->is_global ? TRUE : FALSE) != global)
+            continue;
+
+        evaluated = pod_interpolate_string(decl->value, scope);
+        g_hash_table_insert(scope,
+                            g_strdup(decl->name),
+                            g_variant_ref_sink(
+                                pod_variant_new_string_lossy(evaluated)));
+        g_ptr_array_add(pairs, g_strdup(decl->name));
+        g_ptr_array_add(pairs, evaluated);
+    }
+}
+
 /**
  * inject_variables:
  *
@@ -3885,105 +4007,76 @@ dispatch_statements(PodEngine      *self,
  * Resolution order (later wins): YAML global -> DSL global -> YAML pod ->
  * DSL non-global.  Called before event data injection so that event data
  * takes precedence over variables.
+ *
+ * A DSL `var` is evaluated once per pod, the first time it is needed,
+ * and its value kept: the documentation has always said vars are
+ * evaluated at config time, once, and a `var x = "$(cmd)"` used to run
+ * cmd on every event -- twice, since this is called for the engine-wide
+ * scope and again for the pod's -- synchronously on the engine loop
+ * (VENTURE #892). A var reads the YAML vars, the vars declared before it
+ * and the application context; it does not read results or events,
+ * which do not exist at config time. engine_var_cache_clear() forgets
+ * the values when any of those inputs changes.
  */
 static void
-inject_variables(GHashTable  *scope,
-                 PodConfig   *config,
-                 GPtrArray   *var_decls,
+inject_variables(PodEngine   *self,
+                 GHashTable  *scope,
                  const gchar *pod_name)
 {
+    PodConfig     *config = self->config;
+    VarCacheEntry *entry;
+    GHashTable    *pod_vars = NULL;
+    const gchar   *key;
+
+    /*
+     * The values differ between pods only when a pod has YAML vars of
+     * its own for a var to read; every other pod shares one evaluation,
+     * so a `$(cmd)` runs once per program, not once per pod.
+     */
+    if (config != NULL && pod_name != NULL)
+        pod_vars = pod_config_get_pod_vars(config, pod_name);
+    key = (pod_vars != NULL && g_hash_table_size(pod_vars) > 0)
+          ? pod_name : "";
+
+    entry = g_hash_table_lookup(self->var_cache, key);
+    if (entry == NULL && self->var_decls != NULL && self->var_decls->len > 0)
+    {
+        GHashTable *eval_scope;
+
+        entry = g_new0(VarCacheEntry, 1);
+        entry->globals = g_ptr_array_new_with_free_func(g_free);
+        entry->locals  = g_ptr_array_new_with_free_func(g_free);
+
+        eval_scope = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                           (GDestroyNotify)g_variant_unref);
+        if (self->app_context != NULL)
+            g_hash_table_insert(eval_scope, g_strdup("context"),
+                                g_variant_ref(self->app_context));
+        if (config != NULL)
+            scope_insert_yaml_vars(eval_scope,
+                                   pod_config_get_global_vars(config));
+        evaluate_var_tier(eval_scope, self->var_decls, TRUE, entry->globals);
+        scope_insert_yaml_vars(eval_scope, pod_vars);
+        evaluate_var_tier(eval_scope, self->var_decls, FALSE, entry->locals);
+        g_hash_table_unref(eval_scope);
+
+        g_hash_table_insert(self->var_cache, g_strdup(key), entry);
+    }
+
     /* 1. YAML global variables (lowest priority) */
     if (config != NULL)
-    {
-        GHashTable     *yaml_globals;
-        GHashTableIter  iter;
-        gpointer        key;
-        gpointer        value;
-
-        yaml_globals = pod_config_get_global_vars(config);
-        if (yaml_globals != NULL)
-        {
-            g_hash_table_iter_init(&iter, yaml_globals);
-            while (g_hash_table_iter_next(&iter, &key, &value))
-            {
-                g_hash_table_insert(scope,
-                                    g_strdup((const gchar *)key),
-                                    g_variant_ref_sink(
-                                        pod_variant_new_string_lossy(
-                                            (const gchar *)value)));
-            }
-        }
-    }
+        scope_insert_yaml_vars(scope, pod_config_get_global_vars(config));
 
     /* 2. DSL global var declarations */
-    if (var_decls != NULL)
-    {
-        guint i;
-
-        for (i = 0; i < var_decls->len; i++)
-        {
-            PodDslVarDecl *decl;
-            gchar         *evaluated;
-
-            decl = g_ptr_array_index(var_decls, i);
-            if (decl->is_global)
-            {
-                evaluated = pod_interpolate_string(decl->value, scope);
-                g_hash_table_insert(scope,
-                                    g_strdup(decl->name),
-                                    g_variant_ref_sink(
-                                        pod_variant_new_string_lossy(evaluated)));
-                g_free(evaluated);
-            }
-        }
-    }
+    if (entry != NULL)
+        scope_insert_pairs(scope, entry->globals);
 
     /* 3. YAML pod-scoped variables */
-    if (config != NULL && pod_name != NULL)
-    {
-        GHashTable *yaml_pod_vars;
-
-        yaml_pod_vars = pod_config_get_pod_vars(config, pod_name);
-        if (yaml_pod_vars != NULL)
-        {
-            GHashTableIter iter;
-            gpointer       key;
-            gpointer       value;
-
-            g_hash_table_iter_init(&iter, yaml_pod_vars);
-            while (g_hash_table_iter_next(&iter, &key, &value))
-            {
-                g_hash_table_insert(scope,
-                                    g_strdup((const gchar *)key),
-                                    g_variant_ref_sink(
-                                        pod_variant_new_string_lossy(
-                                            (const gchar *)value)));
-            }
-        }
-    }
+    scope_insert_yaml_vars(scope, pod_vars);
 
     /* 4. DSL non-global (program-wide) var declarations */
-    if (var_decls != NULL)
-    {
-        guint i;
-
-        for (i = 0; i < var_decls->len; i++)
-        {
-            PodDslVarDecl *decl;
-            gchar         *evaluated;
-
-            decl = g_ptr_array_index(var_decls, i);
-            if (!decl->is_global)
-            {
-                evaluated = pod_interpolate_string(decl->value, scope);
-                g_hash_table_insert(scope,
-                                    g_strdup(decl->name),
-                                    g_variant_ref_sink(
-                                        pod_variant_new_string_lossy(evaluated)));
-                g_free(evaluated);
-            }
-        }
-    }
+    if (entry != NULL)
+        scope_insert_pairs(scope, entry->locals);
 }
 
 /* Forward declaration */
@@ -4169,8 +4262,7 @@ engine_dispatch_event(PodEventSource *source,
 
         /* Inject variables (YAML + DSL) before event data so that
          * event data can shadow variable names if they collide. */
-        inject_variables(result_scope, self->config, self->var_decls,
-                         NULL);
+        inject_variables(self, result_scope, NULL);
 
         /* Inject event data so handler args can use {event->field} */
         if (event_data != NULL)
@@ -4251,8 +4343,7 @@ engine_dispatch_event(PodEventSource *source,
                                 g_variant_ref(self->app_context));
 
         /* Inject variables with pod-scoped overrides */
-        inject_variables(result_scope, self->config, self->var_decls,
-                         pod_name);
+        inject_variables(self, result_scope, pod_name);
 
         /* Inject event data so handler args can use {event->field} */
         if (event_data != NULL)
@@ -5345,6 +5436,7 @@ pod_engine_dispose(GObject *object)
     engine_program_stmts_free(self);
     g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
     g_clear_pointer(&self->var_decls, g_ptr_array_unref);
+    g_clear_pointer(&self->var_cache, g_hash_table_unref);
     g_clear_pointer(&self->func_decls, g_hash_table_unref);
     g_clear_pointer(&self->persistent_scope, g_hash_table_unref);
     g_clear_pointer(&self->circuit_breakers, g_hash_table_unref);
@@ -5587,6 +5679,9 @@ pod_engine_init(PodEngine *self)
     self->sighup_source       = NULL;
     self->event_store_fp      = NULL;
     self->app_context         = NULL;
+    self->var_cache           = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                      g_free,
+                                                      var_cache_entry_free);
     self->recovery_timers     = g_hash_table_new_full(
         g_direct_hash, g_direct_equal, NULL,
         (GDestroyNotify)pod_engine_destroy_source);
@@ -7129,6 +7224,7 @@ pod_engine_parse_dsl(PodEngine   *self,
         g_clear_pointer(&self->var_decls, g_ptr_array_unref);
         self->var_decls = program->var_decls;
         program->var_decls = NULL;
+        engine_var_cache_clear(self);
     }
 
     /*
@@ -7798,6 +7894,7 @@ pod_engine_reload_config(PodEngine  *self,
         engine_program_stmts_free(self);
         g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
         g_clear_pointer(&self->var_decls, g_ptr_array_unref);
+        engine_var_cache_clear(self);
         g_clear_pointer(&self->func_decls, g_hash_table_unref);
         g_hash_table_remove_all(self->circuit_breakers);
 
@@ -7900,6 +7997,7 @@ pod_engine_set_context(PodEngine *self,
     g_return_if_fail(POD_IS_ENGINE(self));
 
     g_clear_pointer(&self->app_context, g_variant_unref);
+    engine_var_cache_clear(self);
 
     if (context != NULL)
         self->app_context = g_variant_ref_sink(context);

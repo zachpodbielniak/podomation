@@ -199,6 +199,14 @@ Per-pod scoping is available via YAML config (see below). The resolution order f
 5. Event data (={event->field}=)
 6. Handler results (={result->prop}=)
 
+*** When a value is evaluated
+:PROPERTIES:
+:CUSTOM_ID: var-evaluation-time
+:END:
+A top-level =var= or =global var= is evaluated *once*, the first time an event needs it, and the value is kept until the program is reloaded or the application context changes. It can read the YAML variables, the variables declared before it, ={context->...}= and =${ENV}=, and a =$(command)= in it runs once --- not per event. It cannot read an event or a handler result: there is none at that point, and such a reference resolves empty.
+
+Before VENTURE #892 every top-level =var= was evaluated on every event, two or three times over, so =var region = "$(aws configure get region)"= forked =aws= on every tick, synchronously on the engine loop. A value that should follow each event belongs in the binding's own string, or in a =var= declared inside a block (=if=, =foreach=, a function), which is evaluated each time the block runs.
+
 *** DSL Syntax
 :PROPERTIES:
 :CUSTOM_ID: dsl-syntax
@@ -1839,7 +1847,7 @@ The ternary operator selects between two values based on a condition:
 
 #+begin_example
 var label = "{status ? status : "unknown"}";
-var msg = "{r->count > 0 ? "has items" : "empty"}";
+t->on_tick => print->string_line("{r->count > 0 ? "has items" : "empty"}");
 t->on_tick => print->string_line("state: {r->active ? "ON" : "OFF"}");
 #+end_example
 
@@ -1871,7 +1879,7 @@ t->on_tick => print->string_line("user: {r->username ?? "guest"}");
 Both operators can be combined with pipe filters. The filter applies to the final resolved value:
 
 #+begin_example
-var display = "{r->name ?? "N/A" | upper()}";
+t->on_tick => print->string_line("{r->name ?? "N/A" | upper()}");
 var label = "{status ? status : "pending" | lower()}";
 #+end_example
 
@@ -1900,7 +1908,7 @@ if r->status_code != "200" {
 }
 
 # Null coalescing chain (nested — inner resolves first)
-var display_name = "{r->nickname ?? "{r->username ?? "anonymous"}"}";
+t->on_tick => print->string_line("{r->nickname ?? "{r->username ?? "anonymous"}"}");
 #+end_example
 
 ** Functions

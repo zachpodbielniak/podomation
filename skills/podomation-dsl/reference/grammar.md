@@ -74,7 +74,11 @@ global var env_name = "${DEPLOY_ENV}";
 ```
 
 The value **must be a string literal**. `var x = $("cmd");` is a lexer error — the
-`$(...)` must be inside the quotes. `var` values are evaluated once at config load.
+`$(...)` must be inside the quotes. A top-level `var` is evaluated once, when it is
+first needed, and kept: its `$(...)` runs once, not per event. It reads YAML vars,
+earlier vars, `{context->...}` and `${ENV}`, never an event or a result (those resolve
+empty). For a per-event value, interpolate in the binding's own string, or declare
+the `var` inside a block (`if`, `foreach`, a function), which runs each time.
 
 ### Bindings
 

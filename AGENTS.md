@@ -215,7 +215,7 @@ shell:
   on_error: warn          # empty | warn | fatal (fatal never exits the engine)
 ```
 
-`var` declarations are evaluated **config-time** (once at startup).
+`var` declarations at top level are evaluated **config-time**: once, when first needed, and kept (a `var` inside a block runs each time the block does).
 Strings inside bindings are evaluated **bind-time** (per event dispatch).
 
 ### Regex Operators (=~ and !~)
