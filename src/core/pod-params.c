@@ -138,6 +138,15 @@ pod_params_get_int64(GVariant    *params,
     if (child == NULL)
         return default_value;
 
+    /*
+     * Every branch keeps @default_value for a value that is not an
+     * integer in range, as the documentation always said it did
+     * (VENTURE #832).  It did not: "12abc" read as 12 and "abc" as 0,
+     * twenty digits clamped to G_MAXINT64, a uint64 above G_MAXINT64
+     * wrapped negative -- G_MAXUINT64 became -1 -- and a NaN or
+     * out-of-range double was undefined behaviour.  A caller asking for
+     * an id, a count or a limit then acted on a number nobody wrote.
+     */
     if (g_variant_is_of_type(child, G_VARIANT_TYPE_INT64))
         result = g_variant_get_int64(child);
     else if (g_variant_is_of_type(child, G_VARIANT_TYPE_INT32))
@@ -145,16 +154,44 @@ pod_params_get_int64(GVariant    *params,
     else if (g_variant_is_of_type(child, G_VARIANT_TYPE_UINT32))
         result = (gint64)g_variant_get_uint32(child);
     else if (g_variant_is_of_type(child, G_VARIANT_TYPE_UINT64))
-        result = (gint64)g_variant_get_uint64(child);
+    {
+        guint64 value = g_variant_get_uint64(child);
+
+        if (value <= (guint64)G_MAXINT64)
+            result = (gint64)value;
+        else
+            g_warning("pod-params: '%s' is %" G_GUINT64_FORMAT ", beyond "
+                      "the largest integer a handler takes", name, value);
+    }
     else if (g_variant_is_of_type(child, G_VARIANT_TYPE_DOUBLE))
-        result = (gint64)g_variant_get_double(child);
+    {
+        gdouble value = g_variant_get_double(child);
+
+        /* NaN fails both comparisons; the bounds are exact doubles. */
+        if (value >= -9223372036854775808.0 && value < 9223372036854775808.0)
+            result = (gint64)value;
+        else
+            g_warning("pod-params: '%s' is %g, not an integer a handler "
+                      "can take", name, value);
+    }
     else if (g_variant_is_of_type(child, G_VARIANT_TYPE_STRING))
     {
         /* Every DSL argument is a string, including the numbers. */
         const gchar *text = params_present(g_variant_get_string(child, NULL));
 
         if (text != NULL)
-            result = g_ascii_strtoll(text, NULL, 10);
+        {
+            g_autofree gchar *trimmed = g_strstrip(g_strdup(text));
+            gint64            value = 0;
+
+            /* The whole string, in range: no trailing junk, no clamping. */
+            if (g_ascii_string_to_signed(trimmed, 10, G_MININT64, G_MAXINT64,
+                                         &value, NULL))
+                result = value;
+            else
+                g_warning("pod-params: '%s' is \"%s\", not a whole number "
+                          "in range; using the default", name, text);
+        }
     }
 
     g_variant_unref(child);

@@ -1036,7 +1036,7 @@ silent  = pod_params_get_boolean(params, "silent", 2, FALSE);
 |------------------------------+-------------------------------------------------|
 | =pod_params_get_string=      | string, %NULL when absent                       |
 | =pod_params_get_string_or=   | string, keeps the caller's current value        |
-| =pod_params_get_int64=       | integer; accepts a decimal string               |
+| =pod_params_get_int64=       | integer; accepts a whole decimal string         |
 | =pod_params_get_boolean=     | boolean; accepts "true"/"yes"/"1" and negatives |
 | =pod_params_has=             | was the parameter supplied at all                |
 
@@ -1048,6 +1048,15 @@ your variable untouched when the parameter is absent, matching what
 #+begin_src C
 mode = pod_params_get_int64(params, "mode", 2, mode);   /* default preserved */
 #+end_src
+
+The integer helpers are strict: a string must be a whole decimal number in
+range (spaces around it are fine), so ="12abc"=, ="abc"=, ="1.5"= and a number
+past the 64-bit range return the default and log a warning naming the
+parameter. A =uint64= above =G_MAXINT64= and a NaN or out-of-range =double= do
+the same. Before 1.1.4 those read as 12, 0, 1, a clamped =G_MAXINT64=, =-1=
+and undefined behaviour --- a number nobody wrote, used as an id or a limit.
+Check a value's range yourself before casting it to a narrower or unsigned
+type: =-1= is a valid =gint64= and becomes 4294967295 as a =guint32=.
 
 Keep the indexes and the declared array in sync. If you add a parameter in the
 middle of a list, every later index shifts.

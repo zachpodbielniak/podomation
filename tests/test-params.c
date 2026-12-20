@@ -408,6 +408,67 @@ test_lookup_value_missing(void)
     g_assert_cmpstr(g_variant_get_string(value, NULL), ==, "alerts");
 }
 
+/* Reads @value as the only parameter, "n", expecting @warning if non-NULL. */
+static gint64
+int64_of(GVariant    *value,
+         const gchar *warning)
+{
+    GVariant *params = g_variant_ref_sink(g_variant_new_tuple(&value, 1));
+    gint64    result;
+
+    if (warning != NULL)
+        g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, warning);
+
+    result = pod_params_get_int64(params, "n", 0, 42);
+
+    if (warning != NULL)
+        g_test_assert_expected_messages();
+
+    g_variant_unref(params);
+    return result;
+}
+
+/*
+ * An integer parameter is a whole number in range or it is the default
+ * (VENTURE #832, item 4).
+ *
+ * The string branch was g_ascii_strtoll() with no end check, so "12abc"
+ * was 12, "abc" was 0 and twenty digits clamped to G_MAXINT64; a uint64
+ * above G_MAXINT64 was cast, so G_MAXUINT64 arrived as -1; and a NaN
+ * double was cast too, which is undefined.  The header always said
+ * "@default_value when absent or unparsable".
+ */
+static void
+test_get_int64_is_strict(void)
+{
+    /* What is a number still is, padded or signed. */
+    g_assert_cmpint(int64_of(g_variant_new_string("17"), NULL), ==, 17);
+    g_assert_cmpint(int64_of(g_variant_new_string(" -3 "), NULL), ==, -3);
+    g_assert_cmpint(int64_of(g_variant_new_string("+8"), NULL), ==, 8);
+    g_assert_cmpint(int64_of(g_variant_new_string("9223372036854775807"),
+                             NULL), ==, G_MAXINT64);
+    g_assert_cmpint(int64_of(g_variant_new_uint64(5), NULL), ==, 5);
+    g_assert_cmpint(int64_of(g_variant_new_double(7.9), NULL), ==, 7);
+    g_assert_cmpint(int64_of(g_variant_new_uint32(G_MAXUINT32), NULL), ==,
+                    (gint64)G_MAXUINT32);
+
+    /* What is not, is the default -- and says so. */
+    g_assert_cmpint(int64_of(g_variant_new_string("12abc"),
+                             "*not a whole number*"), ==, 42);
+    g_assert_cmpint(int64_of(g_variant_new_string("abc"),
+                             "*not a whole number*"), ==, 42);
+    g_assert_cmpint(int64_of(g_variant_new_string("99999999999999999999"),
+                             "*not a whole number*"), ==, 42);
+    g_assert_cmpint(int64_of(g_variant_new_string("1.5"),
+                             "*not a whole number*"), ==, 42);
+    g_assert_cmpint(int64_of(g_variant_new_uint64(G_MAXUINT64),
+                             "*beyond the largest integer*"), ==, 42);
+    g_assert_cmpint(int64_of(g_variant_new_double(1e300),
+                             "*not an integer*"), ==, 42);
+    g_assert_cmpint(int64_of(g_variant_new_double(0.0 / 0.0),
+                             "*not an integer*"), ==, 42);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -431,6 +492,7 @@ main(int argc, char *argv[])
                     test_lookup_takes_index_from_declaration);
     g_test_add_func("/params/lookup-or-falls-back-on-padding",
                     test_lookup_or_falls_back_on_padding);
+    g_test_add_func("/params/get-int64-is-strict", test_get_int64_is_strict);
     g_test_add_func("/params/null-params-are-safe",
                     test_null_params_are_safe);
 

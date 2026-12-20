@@ -88,7 +88,11 @@ const gchar *pod_params_get_string_or(GVariant    *params,
  * @default_value: returned when the parameter is absent or unparsable
  *
  * Accepts a real integer or a decimal string, since positional arguments
- * reach a handler as strings.
+ * reach a handler as strings.  A string must be a whole decimal number in
+ * range, with surrounding spaces allowed: "12abc", "abc" and a number past
+ * the 64-bit range are unparsable, not 12, 0 or a clamped value.  A
+ * uint64 above %G_MAXINT64 and a non-finite or out-of-range double are
+ * unparsable too.  An unparsable value logs a warning naming @name.
  *
  * Returns: the value, or @default_value
  */
