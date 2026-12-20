@@ -263,6 +263,18 @@ apostrophe in a `# don't` comment caused this too, and the position was `line 0,
 
 ---
 
+## Nesting deeper than 128 levels
+
+```
+Error: line 130, column 4: blocks and conditions nest more than 128 deep
+```
+
+Block bodies and `!`/`(` in conditions count together. Real files nest a handful of levels;
+this is a generated or corrupted file. Before 1.1.4 the parser had no limit and a deep
+enough file crashed `podomation validate` with a segmentation fault.
+
+---
+
 ## Missing semicolon
 
 ```pod-bad

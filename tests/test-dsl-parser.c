@@ -1926,6 +1926,110 @@ test_parser_sync_deep_nesting(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Parses @source, which must fail with the nesting error.
+ */
+static void
+assert_nesting_refused(const gchar *source)
+{
+    PodDslParser  *parser = pod_dsl_parser_new();
+    PodDslProgram *program;
+    GError        *error = NULL;
+
+    program = pod_dsl_parser_parse(parser, source, &error);
+    g_assert_null(program);
+    g_assert_nonnull(error);
+    g_assert_nonnull(strstr(error->message, "nest more than 128 deep"));
+
+    g_clear_error(&error);
+    g_object_unref(parser);
+}
+
+/*
+ * Nesting is bounded, so a deep file is an error and not a crash
+ * (VENTURE #832, item 2).
+ *
+ * The parser recursed once per nested block and once per "!" or "(" in a
+ * condition, with nothing counting: 40,000 nested `if` from a fuzzer
+ * overflowed the stack and `podomation validate` died with SIGSEGV.  A
+ * subprocess, because the failure being guarded against kills the
+ * process.
+ */
+static void
+test_parser_deep_nesting_is_an_error(void)
+{
+    const guint  n = 100000;
+    GString     *src;
+    guint        i;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 120 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    /* Blocks. */
+    src = g_string_new("pod t = timer->new(1000);\n");
+    for (i = 0; i < n; i++)
+        g_string_append(src, "if a->b == \"x\" {\n");
+    assert_nesting_refused(src->str);
+    g_string_free(src, TRUE);
+
+    /* "!" in a guard. */
+    src = g_string_new("pod t = timer->new(1000);\nt->on_tick where ");
+    for (i = 0; i < n; i++)
+        g_string_append_c(src, '!');
+    g_string_append(src, "a->b == \"x\" => log->write_info(\"x\");\n");
+    assert_nesting_refused(src->str);
+    g_string_free(src, TRUE);
+
+    /* "(" in a guard. */
+    src = g_string_new("pod t = timer->new(1000);\nt->on_tick where ");
+    for (i = 0; i < n; i++)
+        g_string_append_c(src, '(');
+    g_string_append(src, "a->b == \"x\"");
+    for (i = 0; i < n; i++)
+        g_string_append_c(src, ')');
+    g_string_append(src, " => log->write_info(\"x\");\n");
+    assert_nesting_refused(src->str);
+    g_string_free(src, TRUE);
+}
+
+/* Nesting well past anything hand-written still parses. */
+static void
+test_parser_ordinary_nesting_parses(void)
+{
+    PodDslParser  *parser = pod_dsl_parser_new();
+    PodDslProgram *program;
+    GError        *error = NULL;
+    GString       *src;
+    guint          i;
+
+    src = g_string_new("pod t = timer->new(1000);\n");
+    for (i = 0; i < 100; i++)
+        g_string_append(src, "if a->b == \"x\" {\n");
+    g_string_append(src, "t->on_tick where !(!(a->b == \"x\")) => "
+                         "log->write_info(\"x\");\n");
+    for (i = 0; i < 100; i++)
+        g_string_append(src, "}\n");
+
+    program = pod_dsl_parser_parse(parser, src->str, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    /* And the parser is reusable: the count starts again at zero. */
+    pod_dsl_program_free(program);
+    program = pod_dsl_parser_parse(parser, src->str, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(program);
+
+    pod_dsl_program_free(program);
+    g_string_free(src, TRUE);
+    g_object_unref(parser);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1933,6 +2037,10 @@ main(int   argc,
     g_test_init(&argc, &argv, NULL);
 
     g_test_add_func("/dsl/parser/empty-input", test_parser_empty_input);
+    g_test_add_func("/dsl/parser/deep-nesting-is-an-error",
+                    test_parser_deep_nesting_is_an_error);
+    g_test_add_func("/dsl/parser/ordinary-nesting-parses",
+                    test_parser_ordinary_nesting_parses);
     g_test_add_func("/dsl/parser/whitespace-and-comments",
                     test_parser_whitespace_and_comments);
     g_test_add_func("/dsl/parser/simple-pod-decl", test_parser_simple_pod_decl);

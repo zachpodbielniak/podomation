@@ -34,10 +34,24 @@
  * ]|
  */
 
+/*
+ * How deep blocks and conditions may nest.
+ *
+ * The parser is recursive descent, and nothing bounded the recursion: a
+ * file of forty thousand nested `if ... {` -- 850 KB, produced by a
+ * fuzzer in seconds -- overflowed the stack, and `podomation validate`,
+ * the LSP and the engine's own load died with SIGSEGV instead of an
+ * error (VENTURE #832).  Hand-written DSL nests a handful of levels; 128
+ * is far past any real file and far short of a thread's stack, ASan's
+ * larger frames included.
+ */
+#define POD_DSL_MAX_NESTING (128)
+
 struct _PodDslParser
 {
     GObject      parent_instance;
     PodDslLexer *lexer;  /* active lexer for current parse, NULL between parses */
+    guint        depth;  /* current block + condition nesting; see above */
 };
 
 G_DEFINE_FINAL_TYPE(PodDslParser, pod_dsl_parser, G_TYPE_OBJECT)
@@ -1775,8 +1789,38 @@ parse_single_statement(PodDslParser  *self,
  * Returns a GPtrArray of PodDslStatement*, or NULL on error.
  */
 static GPtrArray *
+parse_block_statements_inner(PodDslParser  *self,
+                             GError       **error);
+
+/*
+ * Every block body comes through here, so this is where block nesting
+ * is counted and bounded -- see POD_DSL_MAX_NESTING.
+ */
+static GPtrArray *
 parse_block_statements(PodDslParser  *self,
                        GError       **error)
+{
+    GPtrArray *stmts;
+
+    if (self->depth >= POD_DSL_MAX_NESTING)
+    {
+        PodToken *peek = pod_dsl_lexer_peek_token(self->lexer);
+
+        parser_error(error, peek, "blocks and conditions nest more than %d "
+                     "deep", POD_DSL_MAX_NESTING);
+        return NULL;
+    }
+
+    self->depth++;
+    stmts = parse_block_statements_inner(self, error);
+    self->depth--;
+
+    return stmts;
+}
+
+static GPtrArray *
+parse_block_statements_inner(PodDslParser  *self,
+                             GError       **error)
 {
     GPtrArray *stmts;
     PodToken  *peek;
@@ -1890,8 +1934,38 @@ parse_cond_primary(PodDslParser  *self,
  *   unary := "!" unary | primary
  */
 static PodDslCondNode *
+parse_cond_unary_inner(PodDslParser  *self,
+                       GError       **error);
+
+/*
+ * Both ways a condition recurses -- "!" and "(" -- come through here, so
+ * this bounds them, on the same count as blocks (POD_DSL_MAX_NESTING).
+ */
+static PodDslCondNode *
 parse_cond_unary(PodDslParser  *self,
                  GError       **error)
+{
+    PodDslCondNode *node;
+
+    if (self->depth >= POD_DSL_MAX_NESTING)
+    {
+        PodToken *peek = pod_dsl_lexer_peek_token(self->lexer);
+
+        parser_error(error, peek, "blocks and conditions nest more than %d "
+                     "deep", POD_DSL_MAX_NESTING);
+        return NULL;
+    }
+
+    self->depth++;
+    node = parse_cond_unary_inner(self, error);
+    self->depth--;
+
+    return node;
+}
+
+static PodDslCondNode *
+parse_cond_unary_inner(PodDslParser  *self,
+                       GError       **error)
 {
     PodToken *peek;
 
@@ -4845,6 +4919,7 @@ pod_dsl_parser_parse(PodDslParser  *self,
     g_clear_object(&self->lexer);
 
     self->lexer = pod_dsl_lexer_new(source);
+    self->depth = 0;
     program = parse_program(self, error);
 
     /* Clean up lexer after parse completes */

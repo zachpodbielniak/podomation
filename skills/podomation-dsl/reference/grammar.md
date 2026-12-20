@@ -162,6 +162,11 @@ evaluation.
 
 `if/elif/else` is the **only** block with no trailing semicolon.
 
+Blocks and conditions nest at most 128 deep, counted together: each block body, and each
+`!` or `(` in a `where` or `if` condition, is one level. Deeper is a parse error,
+`blocks and conditions nest more than 128 deep`, at the token where the limit was
+reached.
+
 ```pod
 pod t = timer->new(1000);
 res r := t->on_tick => network->http_get("https://example.com/");
