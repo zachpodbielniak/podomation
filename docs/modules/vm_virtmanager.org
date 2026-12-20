@@ -248,7 +248,7 @@ Create a domain snapshot.
 | =domain= | =string= | yes | Domain name or UUID |
 | =name= | =string= | yes | Snapshot name |
 | =description= | =string= | no | Snapshot description |
-| =include_memory= | =boolean= | no | Include memory state in snapshot |
+| =include_memory= | =boolean= | no | Unset: libvirt's internal snapshot. =true=: disks and memory. =false=: disks only, which on a running domain is external |
 
 *Returns:* =success= (=boolean=) --- Whether the operation succeeded, =error= (=string=) --- Error message on failure
 
@@ -523,8 +523,19 @@ allows one implementation to be registered.
 :PROPERTIES:
 :CUSTOM_ID: notes
 :END:
-- Snapshots are disk-only unless =include_memory= is set. A memory snapshot of a
-  running domain is much larger and much slower.
+- =create_snapshot= with no =include_memory= takes libvirt's default *internal*
+  snapshot: it lives inside the qcow2 and adds no file. For a shut-off domain
+  that is a disk snapshot; for a running one it is a full checkpoint (disks and
+  memory), which is larger and slower, and which QEMU refuses for a domain with a
+  device that cannot be migrated, such as a virtiofs share. Take a disk
+  snapshot of a running VM by shutting it off first, or pass
+  =include_memory: false=, which libvirt can only do *externally*: it writes a new
+  overlay beside each disk and switches the domain onto it, so repeating it
+  grows the backing chain by a file each time. Before VENTURE #893 that
+  external snapshot was the default. Internal snapshots accumulate inside the
+  image too; delete the ones you no longer need.
+- The snapshot name and description are XML-escaped, so a value carried in from
+  an event is text, never markup (VENTURE #894).
 - =migrate= uses =VIR_MIGRATE_LIVE= with =VIR_MIGRATE_PEER2PEER=.
 - =set_vcpus= and =set_memory= apply to the running domain by default. Pass
   =config: "true"= to persist the change as well, or it is lost at the next boot.

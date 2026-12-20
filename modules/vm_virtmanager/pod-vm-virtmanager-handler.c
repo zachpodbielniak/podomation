@@ -133,7 +133,7 @@ static const PodHandlerParamInfo create_snapshot_params[] = {
     { "domain",         "string",  "Domain name or UUID",                  TRUE },
     { "name",           "string",  "Snapshot name",                         TRUE },
     { "description",    "string",  "Snapshot description",                  FALSE },
-    { "include_memory", "boolean", "Include memory state in snapshot",      FALSE }
+    { "include_memory", "boolean", "true: disks and memory; false: disks only (external on a running domain); unset: libvirt's internal snapshot", FALSE }
 };
 
 static const PodHandlerParamInfo delete_snapshot_params[] = {
@@ -712,6 +712,73 @@ handle_restore(PodVmVirtmanagerModule *self,
     return TRUE;
 }
 
+/*
+ * build_snapshot_xml:
+ * @name: the snapshot name
+ * @description: (nullable): its description
+ *
+ * The <domainsnapshot> document for create_snapshot. Both values are
+ * handler parameters, so they can carry event data, and they were
+ * printf'd in raw: a name of
+ * `x</name><memory snapshot='external' file='/home/u/.bashrc'/><name>y`
+ * added elements, pointing libvirt's memory or disk output at a path the
+ * hypervisor's user could write, which it then overwrote (VENTURE #894).
+ * Escaped as build_filesystem_xml() always did.
+ *
+ * Returns: (transfer full): the XML
+ */
+static gchar *
+build_snapshot_xml(const gchar *name,
+                   const gchar *description)
+{
+    g_autofree gchar *name_esc = g_markup_escape_text(name, -1);
+    g_autofree gchar *desc_esc = NULL;
+
+    if (description == NULL)
+        return g_strdup_printf(
+            "<domainsnapshot><name>%s</name></domainsnapshot>", name_esc);
+
+    desc_esc = g_markup_escape_text(description, -1);
+
+    return g_strdup_printf(
+        "<domainsnapshot><name>%s</name>"
+        "<description>%s</description></domainsnapshot>",
+        name_esc, desc_esc);
+}
+
+/*
+ * snapshot_create_flags:
+ * @include_memory: 1 or 0 when the caller said, -1 when it did not
+ * @running: whether the domain is running
+ *
+ * The flags for virDomainSnapshotCreateXML(). The default used to be
+ * VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY, which on a running domain is an
+ * *external* snapshot: libvirt writes a new overlay file beside each
+ * disk and switches the live and persistent definition onto it. A
+ * caller taking one per boot (clawtilla's snapshot_on_start) grew the
+ * backing chain by a file per session, and nothing removed them
+ * (VENTURE #893).
+ *
+ * Unless the caller says otherwise the snapshot is now libvirt's
+ * default, internal one (flags 0): inside the qcow2, no new file. For a
+ * shut-off domain that is a disk snapshot; for a running one it is a
+ * full checkpoint, disks and memory. An explicit include_memory of
+ * false on a running domain still asks for disk-only, and libvirt can
+ * only do that externally, so it still adds an overlay -- the caller
+ * asked for it by name.
+ *
+ * Returns: the flags
+ */
+static guint
+snapshot_create_flags(gint     include_memory,
+                      gboolean running)
+{
+    if (include_memory == 0 && running)
+        return VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY;
+
+    return 0;
+}
+
 static gboolean
 handle_create_snapshot(PodVmVirtmanagerModule *self,
                        const gchar            *event_name,
@@ -721,7 +788,7 @@ handle_create_snapshot(PodVmVirtmanagerModule *self,
     const gchar            *domain_id;
     const gchar            *name;
     const gchar            *description;
-    gboolean                include_memory;
+    gint                    include_memory;
     virDomainPtr            dom;
     virDomainSnapshotPtr    snap;
     gchar                  *xml;
@@ -743,27 +810,22 @@ handle_create_snapshot(PodVmVirtmanagerModule *self,
         return FALSE;
     }
 
-    description    = get_string_param(self, event_name, params, "description");
-    include_memory = get_bool_param(self, event_name, params,
-                                    "include_memory", FALSE);
+    description = get_string_param(self, event_name, params, "description");
 
-    if (description != NULL)
-    {
-        xml = g_strdup_printf(
-            "<domainsnapshot><name>%s</name>"
-            "<description>%s</description></domainsnapshot>",
-            name, description);
-    }
+    /*
+     * Absent and false differ here (see snapshot_create_flags()), and an
+     * absent parameter answers with whichever default it is given.
+     */
+    if (get_bool_param(self, event_name, params, "include_memory", TRUE) !=
+        get_bool_param(self, event_name, params, "include_memory", FALSE))
+        include_memory = -1;
     else
-    {
-        xml = g_strdup_printf(
-            "<domainsnapshot><name>%s</name></domainsnapshot>",
-            name);
-    }
+        include_memory = get_bool_param(self, event_name, params,
+                                        "include_memory", FALSE) ? 1 : 0;
 
-    flags = 0;
-    if (!include_memory)
-        flags |= VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY;
+    xml   = build_snapshot_xml(name, description);
+    flags = snapshot_create_flags(include_memory,
+                                  virDomainIsActive(dom) == 1);
 
     snap = virDomainSnapshotCreateXML(dom, xml, flags);
     g_free(xml);

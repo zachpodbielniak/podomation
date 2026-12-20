@@ -2126,6 +2126,108 @@ test_vm_event_loop_concurrent_remove(void)
     event_loop_registered = saved_registered;
 }
 
+/* ------------------------------------------------------------------ */
+/* create_snapshot: the XML is escaped, the default is internal        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * VENTURE #894: a name carrying markup added elements to the snapshot
+ * document -- a <memory file=...> aimed libvirt's output at any path.
+ * The document is parsed back here: one <name> holding the literal
+ * text, one <description>, and no other element.
+ */
+typedef struct {
+    gint   elements;
+    gint   names;
+    GString *name;
+    gboolean in_name;
+} SnapXmlSeen;
+
+static void
+snapxml_start(GMarkupParseContext *ctx, const gchar *element,
+              const gchar **attr_names, const gchar **attr_values,
+              gpointer user_data, GError **error)
+{
+    SnapXmlSeen *seen = user_data;
+
+    (void)ctx; (void)attr_names; (void)attr_values; (void)error;
+    seen->elements++;
+    if (g_strcmp0(element, "name") == 0)
+    {
+        seen->names++;
+        seen->in_name = TRUE;
+    }
+}
+
+static void
+snapxml_end(GMarkupParseContext *ctx, const gchar *element,
+            gpointer user_data, GError **error)
+{
+    SnapXmlSeen *seen = user_data;
+
+    (void)ctx; (void)element; (void)error;
+    seen->in_name = FALSE;
+}
+
+static void
+snapxml_text(GMarkupParseContext *ctx, const gchar *text, gsize len,
+             gpointer user_data, GError **error)
+{
+    SnapXmlSeen *seen = user_data;
+
+    (void)ctx; (void)error;
+    if (seen->in_name)
+        g_string_append_len(seen->name, text, (gssize)len);
+}
+
+static void
+test_vm_virtmanager_snapshot_xml_escaped(void)
+{
+    static const GMarkupParser parser = {
+        snapxml_start, snapxml_end, snapxml_text, NULL, NULL
+    };
+    const gchar         *hostile =
+        "x</name><memory snapshot='external' file='/tmp/owned'/><name>y";
+    GMarkupParseContext *ctx;
+    SnapXmlSeen          seen = { 0, 0, NULL, FALSE };
+    GError              *error = NULL;
+    gchar               *xml;
+
+    xml = build_snapshot_xml(hostile, "a & <b>");
+    seen.name = g_string_new(NULL);
+
+    ctx = g_markup_parse_context_new(&parser, 0, &seen, NULL);
+    g_assert_true(g_markup_parse_context_parse(ctx, xml, -1, &error));
+    g_assert_true(g_markup_parse_context_end_parse(ctx, &error));
+    g_assert_no_error(error);
+    g_markup_parse_context_free(ctx);
+
+    /* domainsnapshot, name, description: nothing else */
+    g_assert_cmpint(seen.elements, ==, 3);
+    g_assert_cmpint(seen.names, ==, 1);
+    g_assert_cmpstr(seen.name->str, ==, hostile);
+
+    g_string_free(seen.name, TRUE);
+    g_free(xml);
+}
+
+/*
+ * VENTURE #893: with no include_memory the snapshot was DISK_ONLY, which
+ * for a running domain is an external overlay added per call. The
+ * default is libvirt's internal snapshot now; only an explicit false on
+ * a running domain asks for disk-only.
+ */
+static void
+test_vm_virtmanager_snapshot_default_is_internal(void)
+{
+    g_assert_cmpuint(snapshot_create_flags(-1, TRUE), ==, 0);
+    g_assert_cmpuint(snapshot_create_flags(-1, FALSE), ==, 0);
+    g_assert_cmpuint(snapshot_create_flags(1, TRUE), ==, 0);
+    g_assert_cmpuint(snapshot_create_flags(0, FALSE), ==, 0);
+    g_assert_cmpuint(snapshot_create_flags(0, TRUE), ==,
+                     VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -2302,6 +2404,10 @@ main(int   argc,
                     test_handler_params_single_domain_handlers);
     g_test_add_func("/vm_virtmanager/handler/return-success-error-pattern",
                     test_handler_return_success_error_pattern);
+    g_test_add_func("/vm_virtmanager/handler/snapshot-xml-escaped",
+                    test_vm_virtmanager_snapshot_xml_escaped);
+    g_test_add_func("/vm_virtmanager/handler/snapshot-default-is-internal",
+                    test_vm_virtmanager_snapshot_default_is_internal);
     g_test_add_func("/vm_virtmanager/source/event-fields-common-prefix",
                     test_event_fields_common_prefix);
 
