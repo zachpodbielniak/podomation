@@ -431,6 +431,50 @@ test_shell_module_exec_timeout_and_code(void)
 	g_object_unref(m);
 }
 
+/*
+ * shell->exec's output is bounded (VENTURE #910). With timeout_ms 0 the
+ * only bound was none: `yes` grew the heap for ever. It is cut at the
+ * bound (lowered here), killed, and the result says so.
+ */
+static void
+test_shell_module_exec_output_is_bounded(void)
+{
+	PodShellModule      *m;
+	g_autoptr(GVariant)  params = NULL;
+	GVariant            *result = NULL;
+	const gchar         *value = NULL;
+	gint32               code = 0;
+	gboolean             ret;
+
+	if (!g_test_subprocess())
+	{
+		g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC,
+		                       G_TEST_SUBPROCESS_DEFAULT);
+		g_test_trap_assert_passed();
+		return;
+	}
+
+	pod_config_get_default()->modules.shell.enabled    = TRUE;
+	pod_config_get_default()->modules.shell.timeout_ms = 0;
+	shell_max_output_bytes = 64 * 1024;
+	m = g_object_new(POD_TYPE_SHELL_MODULE, NULL);
+
+	params = g_variant_ref_sink(g_variant_new("(s)", "yes"));
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "exec", NULL, params, &result);
+	g_assert_false(ret);
+	g_assert_nonnull(result);
+	g_assert_true(g_variant_lookup(result, "truncated", "&s", &value));
+	g_assert_cmpstr(value, ==, "true");
+	g_assert_true(g_variant_lookup(result, "exit_code", "i", &code));
+	g_assert_cmpint(code, ==, -1);
+	g_assert_true(g_variant_lookup(result, "stdout", "&s", &value));
+	g_assert_cmpuint(strlen(value), <=, 64 * 1024);
+	g_clear_pointer(&result, g_variant_unref);
+
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -469,6 +513,8 @@ main(int   argc,
 	                test_shell_module_handler_params_exec);
 	g_test_add_func("/shell-module/handler-params/unknown",
 	                test_shell_module_handler_params_unknown);
+	g_test_add_func("/shell-module/exec-output-is-bounded",
+	                test_shell_module_exec_output_is_bounded);
 	g_test_add_func("/shell-module/exec-timeout-and-code",
 	                test_shell_module_exec_timeout_and_code);
 	g_test_add_func("/shell-module/exec-invalid-utf8",

@@ -914,7 +914,7 @@ return (exit_status == 0);
 Two variations, for a caller handed its work by somebody else:
 
 - =POD_SUBPROCESS_NO_TIMEOUT= as =timeout_ms= sets no deadline at all (=0= already means the default). The process group is still made.
-- =pod_subprocess_run_sync_capped()= also takes a bound on the output kept, checked as it accumulates: at the bound the child's group is killed and the call returns what it kept, flagged =truncated=. Use it for a command somebody else wrote, whose output has no natural size; distrobox's =exec= does, at 256 MiB (VENTURE #910).
+- =pod_subprocess_run_sync_capped()= also takes a bound on the output kept, checked as it accumulates: at the bound the child's group is killed and the call returns what it kept, flagged =truncated=. Use it for a command somebody else wrote, whose output has no natural size; distrobox's =exec= and =shell->exec= do, at 256 MiB, and report =truncated= (VENTURE #910).
 - =pod_subprocess_run_sync_full()= takes a =repair_utf8= flag. The plain forms fail on output that is not valid UTF-8, as =g_subprocess_communicate_utf8()= did; with the flag it is replaced with U+FFFD instead, which is right for a command line a user wrote, where the bytes are the answer. The distrobox module's =exec= uses it.
 
 Pick a timeout that matches the work. =POD_SUBPROCESS_DEFAULT_TIMEOUT_MS= (5s) suits a local query; a module doing real remote work should define its own, as the acme module does with =ACME_TIMEOUT_MS=.

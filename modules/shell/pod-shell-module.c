@@ -36,6 +36,15 @@ static const gchar *const supported_handlers[] = {
 /* PodEventHandler interface                                          */
 /* ------------------------------------------------------------------ */
 
+/*
+ * The most stdout and stderr together keep. The only bound used to be
+ * time (shell.timeout_ms, which may be 0): a command that never stops
+ * writing grew the engine's heap until its deadline, or for ever (VENTURE
+ * #910, the same shape as distrobox's exec). Not const, so the single-TU
+ * test can lower it.
+ */
+static gsize shell_max_output_bytes = 256 * 1024 * 1024;
+
 static gboolean
 pod_shell_module_handle_event(PodEventHandler  *handler,
                               const gchar      *event_name,
@@ -54,6 +63,7 @@ pod_shell_module_handle_event(PodEventHandler  *handler,
     gint            exit_status = 0;
     GError         *err = NULL;
     gboolean        spawn_ok;
+    gboolean        truncated = FALSE;
     GVariantBuilder rb;
     gchar          *end;
 
@@ -121,12 +131,15 @@ pod_shell_module_handle_event(PodEventHandler  *handler,
      * ever.  0 waits for ever.  The status is the exit code proper --
      * g_spawn_sync() gave the raw wait status, so `exit 1` read as 256.
      */
-    spawn_ok = pod_subprocess_run_sync_full((const gchar *const *)argv, NULL,
-                                            shell_cfg->timeout_ms == 0
-                                            ? POD_SUBPROCESS_NO_TIMEOUT
-                                            : shell_cfg->timeout_ms,
-                                            TRUE, &stdout_str, &stderr_str,
-                                            &exit_status, &err);
+    spawn_ok = pod_subprocess_run_sync_capped((const gchar *const *)argv,
+                                              NULL,
+                                              shell_cfg->timeout_ms == 0
+                                              ? POD_SUBPROCESS_NO_TIMEOUT
+                                              : shell_cfg->timeout_ms,
+                                              TRUE, shell_max_output_bytes,
+                                              &stdout_str, &stderr_str,
+                                              &exit_status, &truncated,
+                                              &err);
 
     if (!spawn_ok)
     {
@@ -157,6 +170,9 @@ pod_shell_module_handle_event(PodEventHandler  *handler,
                               pod_variant_new_string_lossy(stderr_str ? stderr_str : ""));
         g_variant_builder_add(&rb, "{sv}", "exit_code",
                               g_variant_new_int32(exit_status));
+        g_variant_builder_add(&rb, "{sv}", "truncated",
+                              pod_variant_new_string_lossy(truncated ? "true"
+                                                                     : "false"));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -253,7 +269,9 @@ pod_shell_module_get_help(PodModule *module)
         "    Returns: a{sv} dict with keys:\n"
         "      stdout    (string) — captured standard output, trailing newlines stripped\n"
         "      stderr    (string) — captured standard error\n"
-        "      exit_code (int32)  — exit status of the command\n"
+        "      exit_code (int32)  — exit status of the command; -1 if killed\n"
+        "      truncated (string) — \"true\" when output reached 256 MiB and\n"
+        "                          the command was killed there\n"
         "    Returns FALSE if the process exits non-zero or spawn fails.\n"
         "\n"
         "EXAMPLES\n"
