@@ -83,9 +83,14 @@ check_basic_auth(PodAlertmanagerModule *self,
     parts = g_strsplit(decoded, ":", 2);
     g_free(decoded);
 
-    ok = (parts[0] != NULL && parts[1] != NULL &&
-          g_strcmp0(parts[0], self->auth_user) == 0 &&
-          g_strcmp0(parts[1], self->auth_pass) == 0);
+    /* Each compared in constant time, both always. */
+    ok = (parts[0] != NULL && parts[1] != NULL);
+    if (ok)
+    {
+        gboolean user_ok = pod_secret_equal(parts[0], self->auth_user);
+
+        ok = pod_secret_equal(parts[1], self->auth_pass) && user_ok;
+    }
 
     g_strfreev(parts);
     return ok;

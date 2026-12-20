@@ -82,7 +82,12 @@ slack_verify_signature(const gchar *signing_secret,
     g_free(basestring);
 
     expected_sig = g_strdup_printf("v0=%s", computed_hex);
-    ok = (g_ascii_strcasecmp(sig_header, expected_sig) == 0);
+    /* Constant time; the hex is lowered as the old casecmp allowed. */
+    {
+        g_autofree gchar *given = g_ascii_strdown(sig_header, -1);
+
+        ok = pod_secret_equal(given, expected_sig);
+    }
 
     g_free(computed_hex);
     g_free(expected_sig);

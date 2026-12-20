@@ -33,7 +33,7 @@ gitlab_verify_token(const gchar *expected, const gchar *received)
         return TRUE;    /* no secret configured => accept all */
     if (received == NULL)
         return FALSE;
-    return g_strcmp0(expected, received) == 0;
+    return pod_secret_equal(expected, received);   /* constant time */
 }
 
 /* --- Map X-Gitlab-Event header to event name --- */

@@ -59,8 +59,9 @@ validate_basic_auth(const gchar *auth_header,
     header_pass = g_strndup(colon + 1,
                             decoded_len - (gsize)(colon - (gchar *)decoded) - 1);
 
-    ok = (g_strcmp0(header_user, expected_user) == 0 &&
-          g_strcmp0(header_pass, expected_pass) == 0);
+    /* Both compared, each in constant time (no && short cut either). */
+    ok = pod_secret_equal(header_user, expected_user);
+    ok = pod_secret_equal(header_pass, expected_pass) && ok;
 
     g_free(header_user);
     g_free(header_pass);

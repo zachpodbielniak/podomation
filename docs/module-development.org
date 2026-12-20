@@ -981,6 +981,9 @@ A handler parameter that names a thing -- a dataset, a path, a branch, a service
 
 A parameter documented as a command (=shell->exec=, =ssh->run_command=, =distrobox->exec=) is the exception, and says so in its help.
 
+*** Comparing a secret
+A webhook signature, a token or a basic-auth password presented by a peer is compared with =pod_secret_equal()= (=core/pod-util.h=), never =strcmp()= or =g_ascii_strcasecmp()=, which stop at the first byte that differs and so tell whoever times them how much of a guess was right. It hashes both sides and compares every byte. A hex digest that may arrive in either case is lowered with =g_ascii_strdown()= first. The github, gitlab, gitea, forgejo, sentry and slack signatures and the http and alertmanager basic auth use it (VENTURE #910).
+
 ** Outbound HTTP: a credential never follows a redirect
 :PROPERTIES:
 :CUSTOM_ID: outbound-http

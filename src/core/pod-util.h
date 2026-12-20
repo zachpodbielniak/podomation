@@ -73,4 +73,26 @@ gchar *pod_shell_join_argv(const gchar *const *argv);
  */
 gboolean pod_shell_word_is_option(const gchar *word);
 
+/**
+ * pod_secret_equal:
+ * @a: (nullable): a secret, or a value presented as one
+ * @b: (nullable): the other
+ *
+ * Compares two secrets in time that does not depend on where they
+ * differ, or on how long either is. Webhook signatures and basic-auth
+ * credentials were compared with strcmp(), which returns at the first
+ * byte that differs: a listener reachable from the network told whoever
+ * timed it how much of their guess was right (VENTURE #910). Both are
+ * hashed with SHA-256 and the digests compared with no early exit, so
+ * the length of the right answer does not leak either. %NULL compares
+ * as the empty string.
+ *
+ * A hex digest compared case-insensitively is lowered with
+ * g_ascii_strdown() first; that does not depend on the secret.
+ *
+ * Returns: %TRUE when @a and @b are the same string
+ */
+gboolean pod_secret_equal(const gchar *a,
+                          const gchar *b);
+
 G_END_DECLS

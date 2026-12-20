@@ -69,3 +69,32 @@ pod_shell_word_is_option(const gchar *word)
 {
     return word != NULL && word[0] == '-';
 }
+
+gboolean
+pod_secret_equal(const gchar *a,
+                 const gchar *b)
+{
+    guint8  da[32];
+    guint8  db[32];
+    gsize   la = sizeof(da);
+    gsize   lb = sizeof(db);
+    guint8  diff = 0;
+    guint   i;
+    GChecksum *ca;
+    GChecksum *cb;
+
+    ca = g_checksum_new(G_CHECKSUM_SHA256);
+    cb = g_checksum_new(G_CHECKSUM_SHA256);
+    g_checksum_update(ca, (const guchar *)(a != NULL ? a : ""), -1);
+    g_checksum_update(cb, (const guchar *)(b != NULL ? b : ""), -1);
+    g_checksum_get_digest(ca, da, &la);
+    g_checksum_get_digest(cb, db, &lb);
+    g_checksum_free(ca);
+    g_checksum_free(cb);
+
+    /* No early exit: every byte is looked at whatever the earlier ones were. */
+    for (i = 0; i < sizeof(da); i++)
+        diff |= (guint8)(da[i] ^ db[i]);
+
+    return diff == 0;
+}

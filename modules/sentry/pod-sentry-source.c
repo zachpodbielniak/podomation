@@ -48,7 +48,12 @@ sentry_verify_signature(const gchar *secret,
         (const guchar *)secret, strlen(secret),
         (const guchar *)body, body_len);
 
-    ok = (g_ascii_strcasecmp(signature_header, computed) == 0);
+    /* Constant time; the hex is lowered as the old casecmp allowed. */
+    {
+        g_autofree gchar *given = g_ascii_strdown(signature_header, -1);
+
+        ok = pod_secret_equal(given, computed);
+    }
 
     g_free(computed);
     return ok;

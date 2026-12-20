@@ -52,8 +52,13 @@ github_verify_signature(const gchar *secret,
         (const guchar *)secret, strlen(secret),
         (const guchar *)body, body_len);
 
+    /* Constant time; the hex is lowered as the old casecmp allowed. */
     expected = g_strdup_printf("sha256=%s", computed);
-    ok = (g_ascii_strcasecmp(signature_header, expected) == 0);
+    {
+        g_autofree gchar *given = g_ascii_strdown(signature_header, -1);
+
+        ok = pod_secret_equal(given, expected);
+    }
 
     g_free(computed);
     g_free(expected);
