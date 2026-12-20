@@ -190,8 +190,20 @@ container_build_request(const gchar *method,
                          const gchar *host,
                          const gchar *body)
 {
-    GString *req = g_string_new(NULL);
+    GString *req;
     gsize    body_len = (body != NULL) ? strlen(body) : 0;
+
+    /*
+     * The backstop under container_encode_part(): anything reaching here
+     * with a CR or LF -- a TCP host from the config, a path some future
+     * handler forgot to encode -- is refused rather than written to the
+     * socket as a split line (VENTURE #819).
+     */
+    if (strpbrk(method, "\r\n") != NULL || strpbrk(path, "\r\n") != NULL ||
+        strpbrk(host, "\r\n") != NULL)
+        return NULL;
+
+    req = g_string_new(NULL);
 
     g_string_append_printf(req, "%s %s HTTP/1.1\r\n", method, path);
     g_string_append_printf(req, "Host: %s\r\n", host);
@@ -211,6 +223,58 @@ container_build_request(const gchar *method,
         g_string_append(req, body);
 
     return g_string_free(req, FALSE);
+}
+
+/*
+ * One value a caller supplied, made safe to put in a request line.
+ *
+ * Targets, signals, image references and exec ids were printed into the
+ * path as they came (VENTURE #819).  A CR/LF in a container name ended
+ * the request line and let the rest of the string write headers -- or a
+ * second request -- onto podman's socket; an '&' or '?' added query
+ * parameters the caller never chose; a '/' or "../" walked to a
+ * different endpoint; and the fixed 512-byte buffer they were printed
+ * into silently dropped whatever came after a long name, "?force=true"
+ * included.
+ *
+ * A control character is refused rather than escaped: no container,
+ * image or signal is named with one, so it can only be a mistake or an
+ * attack, and either deserves to be heard about.  Everything else is
+ * percent-encoded, '/' and ':' too -- podman decodes a path segment and
+ * a query value before it looks either up.
+ *
+ * Returns: (transfer full) (nullable): the encoded value, or NULL with
+ * @error set.
+ */
+static gchar *
+container_encode_part(const gchar  *what,
+                      const gchar  *value,
+                      GError      **error)
+{
+    const gchar *p;
+
+    if (value == NULL || value[0] == '\0')
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "container: the %s is empty", what);
+        return NULL;
+    }
+
+    for (p = value; *p != '\0'; p++)
+    {
+        guchar c = (guchar)*p;
+
+        if (c < 0x20 || c == 0x7f)
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                        "container: the %s holds a control character "
+                        "(0x%02x); no container, image or signal is named "
+                        "with one", what, (guint)c);
+            return NULL;
+        }
+    }
+
+    return g_uri_escape_string(value, NULL, FALSE);
 }
 
 /*
@@ -721,6 +785,15 @@ container_http_exchange(PodContainerModule *self,
            : "localhost";
 
     req_str = container_build_request(method, path, host, body);
+    if (req_str == NULL)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "container: refusing a request line with a "
+                            "CR or LF in it");
+        g_io_stream_close(stream, NULL, NULL);
+        g_object_unref(stream);
+        return -1;
+    }
 
     if (!g_output_stream_write_all(out, req_str, strlen(req_str),
                                    &written, NULL, error))
@@ -831,6 +904,15 @@ container_http_request(PodContainerModule *self,
            : "localhost";
 
     req_str = container_build_request(method, path, host, body);
+    if (req_str == NULL)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "container: refusing a request line with a "
+                            "CR or LF in it");
+        g_io_stream_close(stream, NULL, NULL);
+        g_object_unref(stream);
+        return NULL;
+    }
 
     if (!g_output_stream_write_all(out, req_str, strlen(req_str),
                                    &written, NULL, error))
@@ -957,6 +1039,15 @@ container_http_stream(PodContainerModule *self,
            : "localhost";
 
     req_str = container_build_request("GET", path, host, NULL);
+    if (req_str == NULL)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "container: refusing a request line with a "
+                            "CR or LF in it");
+        g_io_stream_close(stream, NULL, NULL);
+        g_object_unref(stream);
+        return NULL;
+    }
 
     if (!g_output_stream_write_all(out, req_str, strlen(req_str),
                                    &written, NULL, error))
@@ -1970,12 +2061,20 @@ handle_start(PodContainerModule *self,
               GError            **error)
 {
     GVariant *resp;
-    gchar     path[512];
+    g_autofree gchar *id = NULL;
+    g_autofree gchar *path = NULL;
     gboolean  success;
     const gchar *id_str = NULL;
 
-    g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s/start", target);
+    id = container_encode_part("target", target, error);
+    if (id == NULL)
+    {
+        if (result != NULL)
+            *result = build_simple_result("started", FALSE, target);
+        return FALSE;
+    }
+
+    path = g_strdup_printf("/v4.0.0/libpod/containers/%s/start", id);
 
     resp = container_http_post(self, path, NULL, error);
     success = (resp != NULL);
@@ -2000,11 +2099,19 @@ handle_stop(PodContainerModule *self,
              GError            **error)
 {
     GVariant *resp;
-    gchar     path[512];
+    g_autofree gchar *id = NULL;
+    g_autofree gchar *path = NULL;
     gboolean  success;
 
-    g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s/stop", target);
+    id = container_encode_part("target", target, error);
+    if (id == NULL)
+    {
+        if (result != NULL)
+            *result = build_simple_result("stopped", FALSE, target);
+        return FALSE;
+    }
+
+    path = g_strdup_printf("/v4.0.0/libpod/containers/%s/stop", id);
 
     resp    = container_http_post(self, path, NULL, error);
     success = (resp != NULL);
@@ -2025,11 +2132,19 @@ handle_restart(PodContainerModule *self,
                 GError            **error)
 {
     GVariant *resp;
-    gchar     path[512];
+    g_autofree gchar *id = NULL;
+    g_autofree gchar *path = NULL;
     gboolean  success;
 
-    g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s/restart", target);
+    id = container_encode_part("target", target, error);
+    if (id == NULL)
+    {
+        if (result != NULL)
+            *result = build_simple_result("restarted", FALSE, target);
+        return FALSE;
+    }
+
+    path = g_strdup_printf("/v4.0.0/libpod/containers/%s/restart", id);
 
     resp    = container_http_post(self, path, NULL, error);
     success = (resp != NULL);
@@ -2131,11 +2246,20 @@ handle_inspect(PodContainerModule *self,
                 GError            **error)
 {
     GVariant *resp;
-    gchar     path[512];
+    g_autofree gchar *target_part = NULL;
+    g_autofree gchar *path = NULL;
     gboolean  ok = FALSE;
 
-    g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s/json", target);
+    target_part = container_encode_part("target", target, error);
+    if (target_part == NULL)
+    {
+        if (result != NULL)
+            *result = NULL;
+        return FALSE;
+    }
+
+    path = g_strdup_printf("/v4.0.0/libpod/containers/%s/json",
+                           target_part);
 
     resp = container_http_get(self, path, error);
     if (resp != NULL)
@@ -2284,6 +2408,7 @@ handle_logs(PodContainerModule *self,
              GVariant          **result,
              GError            **error)
 {
+    g_autofree gchar *id = NULL;
     g_autofree gchar *path = NULL;
     g_autofree gchar *since_query = NULL;
     g_autofree gchar *body = NULL;
@@ -2326,9 +2451,13 @@ handle_logs(PodContainerModule *self,
         since_query = g_strdup_printf("&since=%s", escaped);
     }
 
+    id = container_encode_part("target", target, error);
+    if (id == NULL)
+        return FALSE;
+
     path = g_strdup_printf("/v4.0.0/libpod/containers/%s/logs"
                            "?stdout=true&stderr=true&tail=%s%s",
-                           target, tail,
+                           id, tail,
                            since_query != NULL ? since_query : "");
 
     status = container_http_exchange(self, "GET", path, NULL,
@@ -2375,11 +2504,20 @@ handle_stats(PodContainerModule *self,
               GError            **error)
 {
     GVariant *resp;
-    gchar     path[512];
+    g_autofree gchar *id = NULL;
+    g_autofree gchar *path = NULL;
     gboolean  ok = FALSE;
 
-    g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s/stats?stream=false", target);
+    id = container_encode_part("target", target, error);
+    if (id == NULL)
+    {
+        if (result != NULL)
+            *result = NULL;
+        return FALSE;
+    }
+
+    path = g_strdup_printf("/v4.0.0/libpod/containers/%s/stats?stream=false",
+                           id);
 
     resp = container_http_get(self, path, error);
     if (resp != NULL)
@@ -2501,7 +2639,9 @@ container_exec_exit_code(PodContainerModule *self,
 
     *code_out = -1;
 
-    escaped = g_uri_escape_string(exec_id, NULL, FALSE);
+    escaped = container_encode_part("exec id", exec_id, error);
+    if (escaped == NULL)
+        return FALSE;
     path = g_strdup_printf("/v4.0.0/libpod/exec/%s/json", escaped);
 
     status = container_http_exchange(self, "GET", path, NULL, &body, NULL,
@@ -2572,8 +2712,9 @@ handle_exec(PodContainerModule *self,
              GError            **error)
 {
     GVariant   *resp;
-    gchar       create_path[512];
-    gchar       start_path[512];
+    g_autofree gchar *id = NULL;
+    g_autofree gchar *create_path = NULL;
+    g_autofree gchar *start_path = NULL;
     g_autofree gchar *body = NULL;
     g_autofree gchar *stream_body = NULL;
     g_autoptr(JsonBuilder) builder = json_builder_new();
@@ -2589,8 +2730,15 @@ handle_exec(PodContainerModule *self,
     gboolean    exited;
 
     /* Step 1: create the exec instance. */
-    g_snprintf(create_path, sizeof(create_path),
-               "/v4.0.0/libpod/containers/%s/exec", target);
+    id = container_encode_part("target", target, error);
+    if (id == NULL)
+    {
+        if (result != NULL)
+            *result = build_simple_result("exit_code", FALSE, target);
+        return FALSE;
+    }
+
+    create_path = g_strdup_printf("/v4.0.0/libpod/containers/%s/exec", id);
 
     /*
      * Built with json-glib rather than printf.  The command was
@@ -2644,8 +2792,21 @@ handle_exec(PodContainerModule *self,
         return FALSE;
     }
 
-    g_snprintf(start_path, sizeof(start_path),
-               "/v4.0.0/libpod/exec/%s/start", exec_id);
+    {
+        /* podman's own id, but still a string read off a socket. */
+        g_autofree gchar *eid = container_encode_part("exec id", exec_id,
+                                                      error);
+
+        if (eid == NULL)
+        {
+            g_variant_unref(resp);
+            if (result != NULL)
+                *result = build_simple_result("exit_code", FALSE, target);
+            return FALSE;
+        }
+
+        start_path = g_strdup_printf("/v4.0.0/libpod/exec/%s/start", eid);
+    }
 
     /*
      * Read raw.  podman hijacks the connection for a non-detached exec
@@ -3111,13 +3272,28 @@ handle_kill(PodContainerModule *self,
              GError            **error)
 {
     GVariant *resp;
-    gchar     path[512];
+    g_autofree gchar *id = NULL;
+    g_autofree gchar *path = NULL;
     gboolean  ok;
 
-    g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s/kill?signal=%s",
-               target,
-               (signal != NULL && signal[0] != '\0') ? signal : "SIGKILL");
+    g_autofree gchar *sig = NULL;
+
+    id  = container_encode_part("target", target, error);
+    sig = (id != NULL)
+          ? container_encode_part("signal",
+                                  (signal != NULL && signal[0] != '\0')
+                                  ? signal : "SIGKILL",
+                                  error)
+          : NULL;
+    if (sig == NULL)
+    {
+        if (result != NULL)
+            *result = build_simple_result("killed", FALSE, target);
+        return FALSE;
+    }
+
+    path = g_strdup_printf("/v4.0.0/libpod/containers/%s/kill?signal=%s",
+                           id, sig);
 
     resp = container_http_post(self, path, NULL, error);
     ok   = (resp != NULL);
@@ -3138,11 +3314,19 @@ handle_pause(PodContainerModule *self,
               GError            **error)
 {
     GVariant *resp;
-    gchar     path[512];
+    g_autofree gchar *id = NULL;
+    g_autofree gchar *path = NULL;
     gboolean  ok;
 
-    g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s/pause", target);
+    id = container_encode_part("target", target, error);
+    if (id == NULL)
+    {
+        if (result != NULL)
+            *result = build_simple_result("paused", FALSE, target);
+        return FALSE;
+    }
+
+    path = g_strdup_printf("/v4.0.0/libpod/containers/%s/pause", id);
 
     resp = container_http_post(self, path, NULL, error);
     ok   = (resp != NULL);
@@ -3163,11 +3347,19 @@ handle_unpause(PodContainerModule *self,
                 GError            **error)
 {
     GVariant *resp;
-    gchar     path[512];
+    g_autofree gchar *id = NULL;
+    g_autofree gchar *path = NULL;
     gboolean  ok;
 
-    g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s/unpause", target);
+    id = container_encode_part("target", target, error);
+    if (id == NULL)
+    {
+        if (result != NULL)
+            *result = build_simple_result("unpaused", FALSE, target);
+        return FALSE;
+    }
+
+    path = g_strdup_printf("/v4.0.0/libpod/containers/%s/unpause", id);
 
     resp = container_http_post(self, path, NULL, error);
     ok   = (resp != NULL);
@@ -3189,12 +3381,23 @@ handle_pull(PodContainerModule *self,
 {
     GVariant *resp;
     gchar    *path;
+    g_autofree gchar *ref = NULL;
     gboolean  ok;
 
-    path = g_strdup_printf("/v4.0.0/libpod/images/pull?reference=%s", image);
-    resp = container_http_post(self, path, NULL, error);
-    g_free(path);
-    ok = (resp != NULL);
+    ref = container_encode_part("image", image, error);
+    if (ref == NULL)
+    {
+        resp = NULL;
+        ok   = FALSE;
+    }
+    else
+    {
+        path = g_strdup_printf("/v4.0.0/libpod/images/pull?reference=%s",
+                               ref);
+        resp = container_http_post(self, path, NULL, error);
+        g_free(path);
+        ok = (resp != NULL);
+    }
 
     if (result != NULL)
     {
@@ -3222,7 +3425,8 @@ handle_remove(PodContainerModule *self,
                GError            **error)
 {
     GVariant *resp;
-    gchar     path[512];
+    g_autofree gchar *id = NULL;
+    g_autofree gchar *path = NULL;
     gboolean  ok;
 
     /*
@@ -3231,9 +3435,16 @@ handle_remove(PodContainerModule *self,
      * that had already been stopped -- and a caller that wanted the
      * container gone had no way to say so.
      */
-    g_snprintf(path, sizeof(path),
-               "/v4.0.0/libpod/containers/%s%s", target,
-               force ? "?force=true" : "");
+    id = container_encode_part("target", target, error);
+    if (id == NULL)
+    {
+        if (result != NULL)
+            *result = build_simple_result("removed", FALSE, target);
+        return FALSE;
+    }
+
+    path = g_strdup_printf("/v4.0.0/libpod/containers/%s%s", id,
+                           force ? "?force=true" : "");
 
     resp = container_http_delete(self, path, error);
     ok   = (resp != NULL);

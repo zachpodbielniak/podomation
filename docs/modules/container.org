@@ -111,6 +111,15 @@ both.  =target= is a container name or ID; =start= starts an *existing*
 container rather than creating one, which is what =create= and =pull= are
 for.
 
+=target=, =signal= and =image= are percent-encoded before they go into
+the request, so a name is only ever a name: an =&= cannot add a query
+parameter, a =/= or =../= cannot reach another endpoint, and a long name
+no longer pushes =?force=true= off the end of the request.  A value
+holding a control character --- a CR or LF above all, which would end the
+request line and write the rest onto podman's socket as headers or as a
+second request --- is refused before anything is sent, with the reason in
+=error=.  Before 1.1.4 all three were printed into the path as they came.
+
 *** The success flags are strings
 :PROPERTIES:
 :CUSTOM_ID: success-flags-are-strings

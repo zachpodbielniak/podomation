@@ -3445,6 +3445,138 @@ test_container_lengths_that_are_fine(void)
     }
 }
 
+/*
+ * Runs one handler against a podman that answers 200 {} and returns the
+ * request line it was sent.
+ */
+static gchar *
+request_line_for(const gchar *handler,
+                 GVariant    *params)
+{
+    ScriptServer       *ss = script_server_new();
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    gchar              *line;
+    gboolean            ok;
+
+    script_server_add(ss, json_response(200, "{}"), FALSE);
+    script_server_start(ss);
+
+    m  = script_module(ss, 5);
+    ok = pod_container_module_handle_event(POD_EVENT_HANDLER(m), handler,
+                                           NULL, params, &result);
+    g_assert_true(ok);
+
+    g_assert_cmpuint(ss->requests->len, ==, 1);
+    line = g_strdup(g_ptr_array_index(ss->requests, 0));
+
+    g_clear_pointer(&result, g_variant_unref);
+    g_object_unref(m);
+    script_server_free(ss);
+    return line;
+}
+
+/*
+ * Every caller-supplied piece of the path is encoded (VENTURE #819).
+ *
+ * They were printed in as they came: an '&' in a target added a query
+ * parameter, a '/' walked to another endpoint, and a name long enough
+ * pushed "?force=true" off the end of a 512-byte buffer, so a forced
+ * remove was sent as an ordinary one.
+ */
+static void
+test_container_request_parts_are_encoded(void)
+{
+    g_autofree gchar *long_name = g_strnfill(600, 'a');
+    g_autofree gchar *expect_tail = NULL;
+    gchar            *line;
+
+    line = request_line_for("kill",
+                            g_variant_new("(ss)", "web&signal=SIGTERM",
+                                          "SIGHUP&all=true"));
+    g_assert_cmpstr(line, ==,
+                    "POST /v4.0.0/libpod/containers/web%26signal%3DSIGTERM"
+                    "/kill?signal=SIGHUP%26all%3Dtrue HTTP/1.1");
+    g_free(line);
+
+    line = request_line_for("start",
+                            g_variant_new("(s)", "../../images/x"));
+    g_assert_cmpstr(line, ==,
+                    "POST /v4.0.0/libpod/containers/..%2F..%2Fimages%2Fx"
+                    "/start HTTP/1.1");
+    g_free(line);
+
+    line = request_line_for("pull",
+                            g_variant_new("(s)",
+                                          "docker.io/library/alpine:3?x=1"));
+    g_assert_cmpstr(line, ==,
+                    "POST /v4.0.0/libpod/images/pull?reference="
+                    "docker.io%2Flibrary%2Falpine%3A3%3Fx%3D1 HTTP/1.1");
+    g_free(line);
+
+    line = request_line_for("remove",
+                            g_variant_new("(ss)", long_name, "true"));
+    expect_tail = g_strdup_printf("/containers/%s?force=true HTTP/1.1",
+                                  long_name);
+    g_assert_true(g_str_has_suffix(line, expect_tail));
+    g_free(line);
+}
+
+/*
+ * A CR or LF in anything bound for the request line is refused before a
+ * connection is made (VENTURE #819).  Printed in, it ended the request
+ * line and wrote the rest as headers -- or as a second request.
+ */
+static void
+test_container_request_refuses_crlf(void)
+{
+    static const gchar *const handlers[] = {
+        "start", "stop", "inspect", "logs", "exec", "kill", "remove", "pull",
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(handlers); i++)
+    {
+        ScriptServer       *ss = script_server_new();
+        PodContainerModule *m;
+        GVariant           *result = NULL;
+        GVariant           *params;
+        const gchar        *message = NULL;
+        gboolean            ok;
+
+        script_server_add(ss, json_response(200, "{}"), FALSE);
+        script_server_start(ss);
+
+        params = g_variant_new("(ss)",
+                               "web HTTP/1.1\r\nHost: x\r\n\r\n"
+                               "DELETE /v4.0.0/libpod/containers/db",
+                               "");
+
+        m  = script_module(ss, 5);
+        ok = pod_container_module_handle_event(POD_EVENT_HANDLER(m),
+                                               handlers[i], NULL,
+                                               params, &result);
+
+        g_assert_false(ok);
+        g_assert_nonnull(result);
+        g_assert_true(g_variant_lookup(result, "error", "&s", &message));
+        g_test_message("%s: %s", handlers[i], message);
+        g_assert_nonnull(strstr(message, "control character"));
+
+        /* Nothing reached the socket at all. */
+        g_assert_cmpuint(ss->requests->len, ==, 0);
+
+        g_variant_unref(result);
+        g_object_unref(m);
+        script_server_free(ss);
+    }
+
+    /* And the backstop: a request line is never built with one. */
+    g_assert_null(container_build_request("GET", "/a\r\nX: y", "localhost",
+                                          NULL));
+    g_assert_null(container_build_request("GET", "/a", "h\nX: y", NULL));
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -3648,6 +3780,11 @@ main(int   argc,
                     test_container_untrusted_lengths_are_refused);
     g_test_add_func("/container/lengths-that-are-fine",
                     test_container_lengths_that_are_fine);
+
+    g_test_add_func("/container/request-parts-are-encoded",
+                    test_container_request_parts_are_encoded);
+    g_test_add_func("/container/request-refuses-crlf",
+                    test_container_request_refuses_crlf);
 
     return g_test_run();
 }
