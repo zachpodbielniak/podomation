@@ -141,7 +141,12 @@ Naming the context is enough; it does not have to be pushed as well. The engine
 pushes it itself around everything that attaches to the thread-default: a
 handler's dispatch (=g_task_new()= delivers a completion to the thread-default,
 so before VENTURE #854 a named, unpushed context had the completion queued on
-the global default and the dispatch hung).
+the global default and the dispatch hung), and every =pod_event_source_start()=
+(a =SoupServer= or =GSocketService= attaches its accept source to the
+thread-default, so a listener bound its port and never answered, VENTURE #896).
+A source that attaches more later, from its own callbacks --- a read scheduled
+from an accept --- keeps the context =start()= was given and pushes it there
+itself; the socket source does.
 
 **** The handler timeout
 :PROPERTIES:

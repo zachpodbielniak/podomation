@@ -187,4 +187,38 @@ GBytes *pod_http_send_and_read_finish(SoupSession   *session,
                                       GAsyncResult  *result,
                                       GError       **error);
 
+/**
+ * pod_http_server_listen:
+ * @server: the server
+ * @bind_address: (nullable): the address to listen on
+ * @port: the port, or 0 for any
+ * @context: (nullable): the context the listener's sources belong to;
+ *   %NULL for the thread-default
+ * @error: return location for a #GError
+ *
+ * Starts @server listening the way every event source's `bind_address`
+ * says it does. Nine webhook sources accepted, documented and stored a
+ * bind_address and then called soup_server_listen_all(), so a listener
+ * an operator had pinned to 127.0.0.1 answered on every interface
+ * (VENTURE #891).
+ *
+ * %NULL, the empty string and the wildcards `0.0.0.0` and `::` listen on
+ * every interface, IPv4 and IPv6, as before. Any other value must be a
+ * literal IP address and is bound exactly; a host name is refused rather
+ * than resolved, so the answer cannot depend on DNS.
+ *
+ * The listen happens with @context pushed. A #SoupServer attaches its
+ * accept sources to the thread-default context, and the engine starts a
+ * source with its context named but not necessarily pushed, so a
+ * listener whose start ignored @context bound the port on a loop nobody
+ * ran and never answered (VENTURE #896).
+ *
+ * Returns: %TRUE when listening
+ */
+gboolean pod_http_server_listen(SoupServer    *server,
+                                const gchar   *bind_address,
+                                guint          port,
+                                GMainContext  *context,
+                                GError       **error);
+
 G_END_DECLS

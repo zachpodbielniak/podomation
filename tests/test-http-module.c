@@ -16,6 +16,7 @@
  * translation unit without requiring a separate Makefile rule.
  */
 #include "pod-test-quiet.h"
+#include "pod-test-loopback.h"
 
 #include "../modules/http/pod-http-source.c"
 #include "../modules/http/pod-http-handler.c"
@@ -707,6 +708,115 @@ test_http_module_positional_serve_file(void)
     g_free(body);
 }
 
+/* ------------------------------------------------------------------ */
+/* bind_address and the start context (VENTURE #891, #896)             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A bind_address that is not an IP address is refused at start, before
+ * anything is bound. It used to be ignored along with every other
+ * bind_address: the listener answered on every interface.
+ */
+static void
+test_http_bind_address_not_an_ip(void)
+{
+	PodHttpModule *m;
+	GError        *error = NULL;
+
+	/* Port 1: an old build that ignored the address could not bind it
+	 * unprivileged either, so this test never leaves a listener. */
+	m = pod_http_module_new(1);
+	g_object_set(m, "bind-address", "not-an-ip", NULL);
+
+	g_assert_false(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
+
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	g_object_unref(m);
+}
+
+static void
+on_http_fired(PodEventSource *source,
+              const gchar    *event_name,
+              GVariant       *event_data,
+              gpointer        user_data)
+{
+	gboolean *fired = user_data;
+
+	(void)source;
+	(void)event_name;
+	(void)event_data;
+	*fired = TRUE;
+}
+
+/*
+ * Started with bind_address 127.0.0.1 on a context that is named and not
+ * pushed: every listening socket is on 127.0.0.1 (not the wildcard), and
+ * a request is accepted and answered while only that context runs.
+ */
+static void
+test_http_listens_where_and_how_it_is_told(void)
+{
+	PodHttpModule         *m;
+	GMainContext          *ctx;
+	GSList                *listeners;
+	GSList                *l;
+	PodTestLoopbackClient  client;
+	GThread               *thread;
+	GError                *error = NULL;
+	gboolean               fired = FALSE;
+	guint16                port;
+	const gchar            request[] = "GET /hook HTTP/1.0\r\n\r\n";
+
+	if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+	{
+		g_test_skip("loopback listener: set POD_TEST_INTEGRATION=1");
+		return;
+	}
+
+	port = pod_test_loopback_free_port();
+	m = pod_http_module_new(port);
+	g_object_set(m, "bind-address", "127.0.0.1", NULL);
+	g_signal_connect(m, "event-fired", G_CALLBACK(on_http_fired), &fired);
+
+	ctx = g_main_context_new();
+	g_assert_true(g_main_context_get_thread_default() == NULL);
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), ctx, &error));
+	g_assert_no_error(error);
+
+	listeners = soup_server_get_listeners(m->server);
+	g_assert_nonnull(listeners);
+	for (l = listeners; l != NULL; l = l->next)
+	{
+		GSocketAddress *local;
+		gchar          *host;
+
+		local = g_socket_get_local_address(G_SOCKET(l->data), &error);
+		g_assert_no_error(error);
+		host = g_inet_address_to_string(
+			g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(local)));
+		g_assert_cmpstr(host, ==, "127.0.0.1");
+		g_free(host);
+		g_object_unref(local);
+	}
+	g_slist_free(listeners);
+
+	thread = pod_test_loopback_client_start(&client, port, request,
+	                                        strlen(request));
+	g_assert_true(pod_test_loopback_iterate_until(ctx, &fired, 5000));
+	g_thread_join(thread);
+	g_assert_true(client.connected);
+	g_assert_true(g_str_has_prefix(client.reply->str, "HTTP/1.0 200"));
+	pod_test_loopback_client_clear(&client);
+
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	g_object_unref(m);
+	while (g_main_context_iteration(ctx, FALSE))
+		;
+	g_main_context_unref(ctx);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -760,6 +870,10 @@ main(int   argc,
 	g_test_add_func("/http-module/handler-params/unknown",
 	                test_http_module_handler_params_unknown);
 
+	g_test_add_func("/http-module/bind-address-not-an-ip",
+	                test_http_bind_address_not_an_ip);
+	g_test_add_func("/http-module/listens-where-and-how-it-is-told",
+	                test_http_listens_where_and_how_it_is_told);
 	g_test_add_func("/http-module/positional-serve-text",
 	                test_http_module_positional_serve_text);
 	g_test_add_func("/http-module/kwargs-serve-text",

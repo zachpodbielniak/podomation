@@ -15,6 +15,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-alertmanager-private.h"
@@ -350,7 +351,6 @@ pod_alertmanager_module_start(PodEventSource  *source,
     GError                *local_error = NULL;
     gboolean               ok;
 
-    (void)context;
 
     if (self->listening)
         return TRUE;
@@ -367,8 +367,9 @@ pod_alertmanager_module_start(PodEventSource  *source,
     soup_server_add_handler(self->server, self->webhook_path,
                             pod_alertmanager_webhook_handler, self, NULL);
 
-    ok = soup_server_listen_all(self->server, self->listen_port,
-                                0, &local_error);
+    /* bind_address and the engine's context: see pod_http_server_listen() */
+    ok = pod_http_server_listen(self->server, self->bind_address,
+                                self->listen_port, context, &local_error);
     if (!ok)
     {
         g_propagate_error(error, local_error);

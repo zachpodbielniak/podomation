@@ -64,6 +64,27 @@ pod_event_source_start(PodEventSource  *self,
     iface = POD_EVENT_SOURCE_GET_IFACE(self);
     g_return_val_if_fail(iface->start != NULL, FALSE);
 
+    /*
+     * Start with @context pushed. A SoupServer, a GSocketService, a
+     * GSubprocess wait or any *_async() call made during start attaches
+     * to the thread-default context, not to the one passed here, and
+     * the engine names its context without necessarily pushing it -- so
+     * a source that read only its argument for the sources it attached
+     * itself still bound a port, or started a read, on a loop nobody ran
+     * (VENTURE #896). A source that attaches more later, from its own
+     * callbacks, has to keep @context and push it there too.
+     */
+    if (context != NULL)
+    {
+        gboolean ok;
+
+        g_main_context_push_thread_default(context);
+        ok = iface->start(self, context, error);
+        g_main_context_pop_thread_default(context);
+
+        return ok;
+    }
+
     return iface->start(self, context, error);
 }
 

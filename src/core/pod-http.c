@@ -261,3 +261,45 @@ pod_http_send_and_read_finish(SoupSession   *session,
 
     return (GBytes *)g_steal_pointer(&body);
 }
+
+gboolean
+pod_http_server_listen(SoupServer    *server,
+                       const gchar   *bind_address,
+                       guint          port,
+                       GMainContext  *context,
+                       GError       **error)
+{
+    g_autoptr(GInetAddress)  address = NULL;
+    g_autoptr(GSocketAddress) socket_address = NULL;
+    gboolean                 ok;
+
+    g_return_val_if_fail(SOUP_IS_SERVER(server), FALSE);
+
+    if (bind_address != NULL && bind_address[0] != '\0' &&
+        g_strcmp0(bind_address, "0.0.0.0") != 0 &&
+        g_strcmp0(bind_address, "::") != 0)
+    {
+        address = g_inet_address_new_from_string(bind_address);
+        if (address == NULL)
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                        "bind_address '%s' is not an IP address",
+                        bind_address);
+            return FALSE;
+        }
+        socket_address = g_inet_socket_address_new(address, (guint16)port);
+    }
+
+    if (context != NULL)
+        g_main_context_push_thread_default(context);
+
+    if (socket_address != NULL)
+        ok = soup_server_listen(server, socket_address, 0, error);
+    else
+        ok = soup_server_listen_all(server, port, 0, error);
+
+    if (context != NULL)
+        g_main_context_pop_thread_default(context);
+
+    return ok;
+}

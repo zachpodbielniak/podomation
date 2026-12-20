@@ -123,6 +123,8 @@ modules:
 If =auth_user= is set, all requests must include a valid =Authorization: Basic ...= header
 or a =401 Unauthorized= response is returned automatically.
 
+=bind_address= is where the listener answers. Empty, =0.0.0.0= or =::= means every interface, IPv4 and IPv6; anything else must be a literal IP address (=127.0.0.1= keeps an unauthenticated trigger on this machine) and a host name is refused at start. The same holds for every webhook source that takes a =bind_address= --- alertmanager, discord, forgejo, gitea, github, gitlab, sentry and slack. Before VENTURE #891 the key was accepted and ignored by all nine, which listened on every interface whatever it said.
+
 --------------
 
 ** Example
