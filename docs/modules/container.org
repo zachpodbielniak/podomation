@@ -303,6 +303,14 @@ finished, and was reported as a success.  A body that ends before its
 answer.  Raise the timeout above the longest silence a command you run is
 allowed, or set it to =0=.
 
+The lengths in an answer are checked before they are believed.  A
+=Content-Length= must be plain decimal digits, two of them must agree, and
+a chunk size must be hex; any answer, however it is framed, is capped at
+256 MiB and read in pieces, so the peer's number decides how long the
+module reads, never how much memory it asks for.  Before 1.1.4 a
+=Content-Length= of =-1= or twenty digits made GLib abort the whole engine
+over the allocation.
+
 The exit code itself is read from podman's exec inspect, and an exec that
 podman still calls =Running= is a failure there too --- podman reports
 =ExitCode= =0= until the command ends.  Either way the output that did

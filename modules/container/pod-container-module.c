@@ -289,6 +289,147 @@ container_open_stream(PodContainerModule *self,
 }
 
 /*
+ * The most a single answer from the API socket may hold.
+ *
+ * The reader used to believe the peer: a Content-Length or a chunk size
+ * went straight into g_new0(), so a header of 99999999999999999999 (atol
+ * clamps it) asked for an allocation GLib aborts the process over, and a
+ * chunk size of ffffffffffffffff wrapped "size + 1" to zero and read into
+ * NULL (VENTURE #832).  Bodies are now read in pieces into a buffer that
+ * grows with what actually arrives, and the total is capped here.  An
+ * exec's whole output or a log of this size is already far past anything
+ * a caller can use as a string.
+ */
+#define CONTAINER_MAX_RESPONSE_BYTES ((gsize)256 * 1024 * 1024)
+
+/* Hex digits a chunk size may have: enough for the cap, and no more. */
+#define CONTAINER_MAX_CHUNK_DIGITS (8)
+
+/*
+ * Reads exactly @count bytes onto @body, in pieces.
+ *
+ * Nothing is allocated up front for @count: the peer's number decides how
+ * long we read, never how much memory we ask for.  Fewer bytes than
+ * promised is an error -- read_all() reports end-of-stream as success
+ * with a short count (VENTURE #764).
+ */
+static gboolean
+container_read_exact(GInputStream  *in,
+                     GString       *body,
+                     gsize          count,
+                     GError       **error)
+{
+    gchar tmp[16384];
+
+    if (count > CONTAINER_MAX_RESPONSE_BYTES - body->len)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                    "container: the API answer is larger than %"
+                    G_GSIZE_FORMAT " bytes", CONTAINER_MAX_RESPONSE_BYTES);
+        return FALSE;
+    }
+
+    while (count > 0)
+    {
+        gsize want = MIN(count, sizeof(tmp));
+        gsize got  = 0;
+
+        if (!g_input_stream_read_all(in, tmp, want, &got, NULL, error))
+            return FALSE;
+
+        g_string_append_len(body, tmp, (gssize)got);
+        count -= got;
+
+        if (got < want)
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT,
+                        "container: the API socket closed %" G_GSIZE_FORMAT
+                        " bytes short of the length it promised", count);
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
+/*
+ * A Content-Length value: decimal digits only, within the cap.
+ *
+ * atol() took "-1" as a huge gsize and "12abc" as 12; either way the
+ * peer, not the response, decided how much we read.
+ */
+static gboolean
+container_parse_content_length(const gchar  *value,
+                               gsize        *length_out,
+                               GError      **error)
+{
+    g_autofree gchar *trimmed = g_strstrip(g_strdup(value));
+    guint64           parsed = 0;
+    const gchar      *p;
+
+    for (p = trimmed; *p != '\0'; p++)
+    {
+        if (!g_ascii_isdigit(*p))
+            break;
+    }
+
+    if (trimmed[0] == '\0' || *p != '\0' ||
+        !g_ascii_string_to_unsigned(trimmed, 10, 0,
+                                    CONTAINER_MAX_RESPONSE_BYTES,
+                                    &parsed, NULL))
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                    "container: the API sent an unusable Content-Length "
+                    "\"%s\" (at most %" G_GSIZE_FORMAT " bytes)",
+                    trimmed, CONTAINER_MAX_RESPONSE_BYTES);
+        return FALSE;
+    }
+
+    *length_out = (gsize)parsed;
+    return TRUE;
+}
+
+/*
+ * A chunk-size line: hex digits, optionally followed by ";extension".
+ *
+ * strtoul() accepted anything, including a size whose "+ 1" wraps.  At
+ * most CONTAINER_MAX_CHUNK_DIGITS digits, so the value cannot overflow
+ * before the cap is checked.
+ */
+static gboolean
+container_parse_chunk_size(const gchar  *line,
+                           gsize        *size_out,
+                           GError      **error)
+{
+    const gchar *p = line;
+    gsize        size = 0;
+    guint        digits = 0;
+
+    while (g_ascii_isxdigit(*p))
+    {
+        if (++digits > CONTAINER_MAX_CHUNK_DIGITS)
+            break;
+        size = (size << 4) | (gsize)g_ascii_xdigit_value(*p);
+        p++;
+    }
+
+    while (*p == ' ' || *p == '\t')
+        p++;
+
+    if (digits == 0 || digits > CONTAINER_MAX_CHUNK_DIGITS ||
+        (*p != '\0' && *p != ';') || size > CONTAINER_MAX_RESPONSE_BYTES)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                    "container: the API sent an unusable chunk size \"%s\"",
+                    line);
+        return FALSE;
+    }
+
+    *size_out = size;
+    return TRUE;
+}
+
+/*
  * Parse HTTP response from a GDataInputStream.
  * Reads status line, headers, then body.
  * Returns the HTTP status code, or -1 on error.
@@ -304,6 +445,7 @@ container_read_http_response_full(GDataInputStream  *din,
     gsize   len     = 0;
     gint    status  = -1;
     gsize   content_length = 0;
+    gboolean have_length = FALSE;
     gboolean chunked = FALSE;
     GString *body;
 
@@ -345,14 +487,45 @@ container_read_http_response_full(GDataInputStream  *din,
     {
         line = g_data_input_stream_read_line(din, &len, NULL, error);
         if (line == NULL)
+        {
+            if (error != NULL && *error == NULL)
+            {
+                g_set_error_literal(error, G_IO_ERROR,
+                                    G_IO_ERROR_CONNECTION_CLOSED,
+                                    "container: the API socket closed "
+                                    "inside the response headers");
+            }
             return -1;
+        }
         if (line[0] == '\0')
         {
             g_free(line);
             break;
         }
         if (g_ascii_strncasecmp(line, "Content-Length:", 15) == 0)
-            content_length = (gsize)atol(line + 15);
+        {
+            gsize value = 0;
+
+            /*
+             * Two lengths that disagree are two answers; picking one is
+             * how a response gets smuggled past whoever picked the other.
+             */
+            if (!container_parse_content_length(line + 15, &value, error) ||
+                (have_length && value != content_length))
+            {
+                if (error != NULL && *error == NULL)
+                {
+                    g_set_error_literal(error, G_IO_ERROR,
+                                        G_IO_ERROR_INVALID_DATA,
+                                        "container: the API sent two "
+                                        "different Content-Lengths");
+                }
+                g_free(line);
+                return -1;
+            }
+            content_length = value;
+            have_length    = TRUE;
+        }
         if (g_ascii_strncasecmp(line, "Transfer-Encoding:", 18) == 0 &&
             strstr(line + 18, "chunked") != NULL)
             chunked = TRUE;
@@ -366,50 +539,38 @@ container_read_http_response_full(GDataInputStream  *din,
         /* Read chunked body */
         for (;;)
         {
-            gsize chunk_size;
+            gsize chunk_size = 0;
 
             line = g_data_input_stream_read_line(din, &len, NULL, error);
             if (line == NULL)
             {
+                if (error != NULL && *error == NULL)
+                {
+                    g_set_error_literal(error, G_IO_ERROR,
+                                        G_IO_ERROR_CONNECTION_CLOSED,
+                                        "container: the API socket closed "
+                                        "inside a chunked response");
+                }
                 g_string_free(body, TRUE);
                 return -1;
             }
-            chunk_size = (gsize)strtoul(line, NULL, 16);
+
+            if (!container_parse_chunk_size(line, &chunk_size, error))
+            {
+                g_free(line);
+                g_string_free(body, TRUE);
+                return -1;
+            }
             g_free(line);
 
             if (chunk_size == 0)
                 break;
 
+            if (!container_read_exact(G_INPUT_STREAM(din), body, chunk_size,
+                                      error))
             {
-                gchar *chunk_data = g_new0(gchar, chunk_size + 1);
-                gsize  bytes_read = 0;
-
-                if (!g_input_stream_read_all(G_INPUT_STREAM(din),
-                                             chunk_data, chunk_size,
-                                             &bytes_read, NULL, error))
-                {
-                    g_free(chunk_data);
-                    g_string_free(body, TRUE);
-                    return -1;
-                }
-
-                /*
-                 * read_all() succeeds at end-of-stream with fewer bytes
-                 * than asked for.  A chunk the peer cut short is a broken
-                 * answer, not a shorter one (VENTURE #764).
-                 */
-                if (bytes_read < chunk_size)
-                {
-                    g_set_error(error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT,
-                                "container: the API socket closed after %"
-                                G_GSIZE_FORMAT " of a %" G_GSIZE_FORMAT
-                                "-byte chunk", bytes_read, chunk_size);
-                    g_free(chunk_data);
-                    g_string_free(body, TRUE);
-                    return -1;
-                }
-                g_string_append_len(body, chunk_data, (gssize)bytes_read);
-                g_free(chunk_data);
+                g_string_free(body, TRUE);
+                return -1;
             }
 
             /*
@@ -439,33 +600,14 @@ container_read_http_response_full(GDataInputStream  *din,
             g_free(line);
         }
     }
-    else if (content_length > 0)
+    else if (have_length)
     {
-        gchar *buf = g_new0(gchar, content_length + 1);
-        gsize  bytes_read = 0;
-
-        if (!g_input_stream_read_all(G_INPUT_STREAM(din),
-                                     buf, content_length,
-                                     &bytes_read, NULL, error))
+        if (!container_read_exact(G_INPUT_STREAM(din), body, content_length,
+                                  error))
         {
-            g_free(buf);
             g_string_free(body, TRUE);
             return -1;
         }
-
-        /* Same as a short chunk: fewer bytes than promised is no answer. */
-        if (bytes_read < content_length)
-        {
-            g_set_error(error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT,
-                        "container: the API socket closed after %"
-                        G_GSIZE_FORMAT " of %" G_GSIZE_FORMAT
-                        " promised bytes", bytes_read, content_length);
-            g_free(buf);
-            g_string_free(body, TRUE);
-            return -1;
-        }
-        g_string_append_len(body, buf, (gssize)bytes_read);
-        g_free(buf);
     }
     else
     {
@@ -480,11 +622,11 @@ container_read_http_response_full(GDataInputStream  *din,
          * so far, and the exit code read next was from a command that
          * was still running.  clawtilla's computer_exec reported that as
          * success (VENTURE #764).  A read error is an error; only a read
-         * of zero bytes ends the body.
+         * of zero bytes ends the body.  Bounded like the framed bodies.
          */
         for (;;)
         {
-            gchar tmp[4096];
+            gchar tmp[16384];
             gssize n;
 
             n = g_input_stream_read(G_INPUT_STREAM(din), tmp, sizeof(tmp),
@@ -496,6 +638,15 @@ container_read_http_response_full(GDataInputStream  *din,
             }
             if (n == 0)
                 break;
+            if ((gsize)n > CONTAINER_MAX_RESPONSE_BYTES - body->len)
+            {
+                g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                            "container: the API answer is larger than %"
+                            G_GSIZE_FORMAT " bytes",
+                            CONTAINER_MAX_RESPONSE_BYTES);
+                g_string_free(body, TRUE);
+                return -1;
+            }
             g_string_append_len(body, tmp, n);
         }
     }

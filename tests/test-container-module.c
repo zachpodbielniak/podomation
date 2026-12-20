@@ -3346,6 +3346,105 @@ test_container_exec_reports_output_and_code(void)
     script_server_free(ss);
 }
 
+/*
+ * A length the peer states is checked before it is believed (VENTURE #832).
+ *
+ * Each of these used to go to g_new0() as it stood: atol() turned the
+ * twenty-digit length and the negative one into a request GLib aborts
+ * the process over, "12abc" read twelve bytes of a body that was not
+ * twelve bytes, and a chunk size of sixteen f's wrapped "size + 1" to an
+ * empty allocation that was then read into.  In a subprocess, because
+ * the failure being tested for is the process dying.
+ */
+static void
+test_container_untrusted_lengths_are_refused(void)
+{
+    static const gchar *const answers[] = {
+        "HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2abc\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 9\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "ffffffffffffffff\r\n{}\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "zz\r\n{}\r\n0\r\n\r\n",
+    };
+    guint i;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    for (i = 0; i < G_N_ELEMENTS(answers); i++)
+    {
+        ScriptServer       *ss = script_server_new();
+        PodContainerModule *m;
+        GError             *error = NULL;
+        gchar              *body = NULL;
+        gint                status;
+
+        script_server_add(ss, g_bytes_new_static(answers[i],
+                                                 strlen(answers[i])), FALSE);
+        script_server_start(ss);
+
+        m = script_module(ss, 5);
+        status = container_http_exchange(m, "GET", "/v4.0.0/libpod/info",
+                                         NULL, &body, NULL, &error);
+
+        g_test_message("answer %u: status %d, %s", i, status,
+                       error != NULL ? error->message : "(no error)");
+        g_assert_cmpint(status, ==, -1);
+        g_assert_nonnull(error);
+        g_assert_null(body);
+
+        g_clear_error(&error);
+        g_object_unref(m);
+        script_server_free(ss);
+    }
+}
+
+/* A chunk extension and a padded length are still lengths. */
+static void
+test_container_lengths_that_are_fine(void)
+{
+    static const gchar *const answers[] = {
+        "HTTP/1.1 200 OK\r\nContent-Length:  2 \r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "2;name=value\r\n{}\r\n0\r\n\r\n",
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(answers); i++)
+    {
+        ScriptServer       *ss = script_server_new();
+        PodContainerModule *m;
+        GError             *error = NULL;
+        gchar              *body = NULL;
+        gint                status;
+
+        script_server_add(ss, g_bytes_new_static(answers[i],
+                                                 strlen(answers[i])), FALSE);
+        script_server_start(ss);
+
+        m = script_module(ss, 5);
+        status = container_http_exchange(m, "GET", "/v4.0.0/libpod/info",
+                                         NULL, &body, NULL, &error);
+
+        g_assert_no_error(error);
+        g_assert_cmpint(status, ==, 200);
+        g_assert_cmpstr(body, ==, "{}");
+
+        g_free(body);
+        g_object_unref(m);
+        script_server_free(ss);
+    }
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -3544,6 +3643,11 @@ main(int   argc,
                     test_container_exec_still_running_has_no_exit_code);
     g_test_add_func("/container/exec-reports-output-and-code",
                     test_container_exec_reports_output_and_code);
+
+    g_test_add_func("/container/untrusted-lengths-are-refused",
+                    test_container_untrusted_lengths_are_refused);
+    g_test_add_func("/container/lengths-that-are-fine",
+                    test_container_lengths_that_are_fine);
 
     return g_test_run();
 }
