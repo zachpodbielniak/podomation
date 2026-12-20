@@ -1182,17 +1182,23 @@ parse_binding_body(PodDslParser  *self,
 
                 pod_token_free(crispy_tok);
 
-                /* Consume the '{' */
+                /*
+                 * Consume the '{', and keep it: an unterminated block is
+                 * reported where it opened.  NULL here said "line 0,
+                 * column 0", which is nowhere (VENTURE #832).
+                 */
                 tok = pod_dsl_lexer_next_token(self->lexer);
-                pod_token_free(tok);
 
                 raw_code = pod_dsl_lexer_read_raw_block(self->lexer);
                 if (!raw_code)
                 {
-                    parser_error(error, NULL,
-                                 "unterminated crispy inline block");
+                    parser_error(error, tok,
+                                 "unterminated crispy inline block "
+                                 "(no closing '}' for this '{')");
+                    pod_token_free(tok);
                     goto fail;
                 }
+                pod_token_free(tok);
 
                 binding->handler_crispy_code = raw_code;
 
@@ -1229,15 +1235,18 @@ parse_binding_body(PodDslParser  *self,
                 pod_token_free(bash_tok);
 
                 tok = pod_dsl_lexer_next_token(self->lexer);
-                pod_token_free(tok);
 
-                raw_code = pod_dsl_lexer_read_raw_block(self->lexer);
+                /* A shell's quotes and comments, not C's (VENTURE #832). */
+                raw_code = pod_dsl_lexer_read_shell_block(self->lexer);
                 if (!raw_code)
                 {
-                    parser_error(error, NULL,
-                                 "unterminated bash inline block");
+                    parser_error(error, tok,
+                                 "unterminated bash inline block "
+                                 "(no closing '}' for this '{')");
+                    pod_token_free(tok);
                     goto fail;
                 }
+                pod_token_free(tok);
 
                 binding->handler_bash_code = raw_code;
 
@@ -1273,15 +1282,17 @@ parse_binding_body(PodDslParser  *self,
                 pod_token_free(bacon_tok);
 
                 tok = pod_dsl_lexer_next_token(self->lexer);
-                pod_token_free(tok);
 
-                raw_code = pod_dsl_lexer_read_raw_block(self->lexer);
+                raw_code = pod_dsl_lexer_read_bacon_block(self->lexer);
                 if (!raw_code)
                 {
-                    parser_error(error, NULL,
-                                 "unterminated bacon inline block");
+                    parser_error(error, tok,
+                                 "unterminated bacon inline block "
+                                 "(no closing '}' for this '{')");
+                    pod_token_free(tok);
                     goto fail;
                 }
+                pod_token_free(tok);
 
                 binding->handler_bacon_code = raw_code;
 

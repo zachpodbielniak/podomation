@@ -263,6 +263,36 @@ gchar *pod_dsl_lexer_read_regex(PodDslLexer *self);
 gchar *pod_dsl_lexer_read_raw_block(PodDslLexer *self);
 
 /**
+ * pod_dsl_lexer_read_shell_block:
+ * @self: a #PodDslLexer
+ *
+ * Reads the body of a `bash { ... }` block, as
+ * pod_dsl_lexer_read_raw_block() does, but with a shell's rules for what
+ * hides a brace: single quotes (no escapes), double quotes and `$'...'`
+ * (backslash escapes), a backslash outside quotes, and a `#` comment that
+ * starts a word.  The C rules read an apostrophe in a `# don't` comment as
+ * an unterminated character literal. A heredoc body is not special: its
+ * braces and quotes count as they would anywhere else.
+ *
+ * Returns: (transfer full) (nullable): the block content without the
+ *   outer braces, or %NULL if the block is unterminated
+ */
+gchar *pod_dsl_lexer_read_shell_block(PodDslLexer *self);
+
+/**
+ * pod_dsl_lexer_read_bacon_block:
+ * @self: a #PodDslLexer
+ *
+ * Reads the body of a `bacon { ... }` block: the C rules of
+ * pod_dsl_lexer_read_raw_block(), since bacon embeds C, plus a `#`
+ * comment that starts a word, since bacon is a shell too.
+ *
+ * Returns: (transfer full) (nullable): the block content without the
+ *   outer braces, or %NULL if the block is unterminated
+ */
+gchar *pod_dsl_lexer_read_bacon_block(PodDslLexer *self);
+
+/**
  * pod_token_free:
  * @token: (nullable): a #PodToken to free
  *

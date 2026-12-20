@@ -750,6 +750,122 @@ test_free_binding_bacon_code(void)
 /* Main                                                                */
 /* ================================================================== */
 
+/* ================================================================== */
+/* Parser: a bash block is read with a shell's rules (VENTURE #832)   */
+/* ================================================================== */
+
+/* Returns the bash body of the only binding in @source. */
+static gchar *
+bash_body_of(const gchar *source)
+{
+	PodDslProgram   *program;
+	PodDslBinding   *binding;
+	gchar           *body;
+
+	program = parse_ok(source);
+	g_assert_cmpuint(program->bindings->len, ==, 1);
+	binding = g_ptr_array_index(program->bindings, 0);
+	g_assert_nonnull(binding->handler_bash_code);
+	body = g_strdup(binding->handler_bash_code);
+	pod_dsl_program_free(program);
+	return body;
+}
+
+/*
+ * The bash block was read with C's rules: an apostrophe in a "# don't"
+ * comment opened a character literal that never closed, swallowed the
+ * closing brace, and the file failed as "unterminated bash inline block"
+ * at line 0, column 0.  Each of these is ordinary bash.
+ */
+static void
+test_parser_inline_bash_shell_rules(void)
+{
+	static const gchar *const bodies[] = {
+		"\n    # don't panic\n    echo hi\n",
+		"\n    echo 'a } b'\n",
+		"\n    echo \"x { y\" \"it's\"\n",
+		"\n    echo $# ${#arr[@]} a#b\n",
+		"\n    echo \\} \\{\n",
+		"\n    printf $'tab\\t}\\n'\n",
+		"\n    echo hi # closing } in a comment\n",
+		"\n    if true; then { echo a; }; fi\n",
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(bodies); i++)
+	{
+		gchar *source;
+		gchar *body;
+
+		source = g_strdup_printf("pod t = timer_event->new(1000);\n"
+		                         "t -> on_tick => bash {%s};", bodies[i]);
+		g_test_message("body %u: %s", i, bodies[i]);
+		body = bash_body_of(source);
+
+		/* Read verbatim, to the brace that really closes it. */
+		g_assert_cmpstr(body, ==, bodies[i]);
+
+		g_free(body);
+		g_free(source);
+	}
+}
+
+/*
+ * An unterminated block is reported where it opened, not at line 0,
+ * column 0 (VENTURE #832).
+ */
+static void
+test_parser_inline_block_unterminated_location(void)
+{
+	static const gchar *const kinds[] = { "bash", "bacon", "crispy" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(kinds); i++)
+	{
+		PodDslParser  *parser = pod_dsl_parser_new();
+		PodDslProgram *program;
+		GError        *error = NULL;
+		gchar         *source;
+
+		source = g_strdup_printf("pod t = timer_event->new(1000);\n"
+		                         "t -> on_tick => %s {\n"
+		                         "    echo \"never closed\n", kinds[i]);
+		program = pod_dsl_parser_parse(parser, source, &error);
+		g_assert_null(program);
+		g_assert_nonnull(error);
+		g_test_message("%s: %s", kinds[i], error->message);
+		g_assert_true(g_str_has_prefix(error->message, "line 2, column "));
+		g_assert_nonnull(strstr(error->message, "unterminated"));
+
+		g_clear_error(&error);
+		g_free(source);
+		g_object_unref(parser);
+	}
+}
+
+/* A bacon block takes # comments as bash does, apostrophes included. */
+static void
+test_parser_inline_bacon_hash_comment(void)
+{
+	PodDslProgram   *program;
+	PodDslBinding   *binding;
+
+	program = parse_ok(
+		"pod t = timer_event->new(1000);\n"
+		"t -> on_tick => bacon {\n"
+		"    # it's C and shell at once\n"
+		"    echo \"n=$#\"\n"
+		"    <- printf(\"%c\\n\", '}');\n"
+		"};");
+
+	binding = g_ptr_array_index(program->bindings, 0);
+	g_assert_nonnull(binding->handler_bacon_code);
+	g_assert_nonnull(strstr(binding->handler_bacon_code, "it's C"));
+	g_assert_nonnull(strstr(binding->handler_bacon_code, "'}'"));
+
+	pod_dsl_program_free(program);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -846,6 +962,12 @@ main(int argc, char **argv)
 	                test_free_bacon_source_null);
 	g_test_add_func("/bash-bacon/free/binding-bash-code",
 	                test_free_binding_bash_code);
+	g_test_add_func("/bash-bacon/parser/inline-bash-shell-rules",
+	                test_parser_inline_bash_shell_rules);
+	g_test_add_func("/bash-bacon/parser/inline-block-unterminated-location",
+	                test_parser_inline_block_unterminated_location);
+	g_test_add_func("/bash-bacon/parser/inline-bacon-hash-comment",
+	                test_parser_inline_bacon_hash_comment);
 	g_test_add_func("/bash-bacon/free/binding-bacon-code",
 	                test_free_binding_bacon_code);
 

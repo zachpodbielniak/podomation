@@ -143,6 +143,10 @@ name->event => parallel {
 };
 ```
 
+Inline `bash { }`, `crispy { }` and `bacon { }` bodies are read verbatim to the matching
+brace, using that language's own quotes and comments to decide which braces count: a
+`# don't` comment is fine in `bash` and `bacon`. See `reference/grammar.md`.
+
 Every statement ends in `;` except `if/elif/else`. Other blocks — `parallel`, `sync`, bare
 sequential `{ }`, `retry`, `foreach`, `switch`, `try/on_error` — end with `};` or `;`.
 

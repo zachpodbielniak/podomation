@@ -351,6 +351,30 @@ t->on_tick => crispy {
 
 `c { ... }` is an accepted alias for `crispy { ... }`. `bacon { ... }` is also supported.
 
+The closing brace is found with the block's own language's rules, so a brace inside a
+quote or a comment does not count:
+
+| Block | Hides a brace |
+|---|---|
+| `bash { }` | `'...'` (no escapes), `"..."` and `$'...'` (backslash escapes), `\}` outside quotes, and a `#` comment that starts a word (`$#` and `${#x}` are not comments) |
+| `crispy { }`, `c { }` | `"..."`, `'c'`, `/* */`, `//` |
+| `bacon { }` | the C rules, plus a `#` comment that starts a word |
+
+So an apostrophe in a bash comment is fine:
+
+```pod
+pod t = timer->new(1000);
+
+t->on_tick => bash {
+    # don't stop on a quiet tick
+    echo "tick"
+};
+```
+
+A heredoc body is not special: its braces and quotes count like any others, so keep
+them balanced or move the text to a file. An unterminated block is reported at the
+line and column of its opening `{`.
+
 File-level forms (top-level statements):
 
 ```

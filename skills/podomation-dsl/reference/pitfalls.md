@@ -243,6 +243,26 @@ Only `"` opens a string.
 
 ---
 
+## Unbalanced braces or quotes in an inline block
+
+```pod-bad
+pod t = timer->new(1000);
+t->on_tick => bash {
+    echo "never closed
+};
+```
+
+```
+Error: line 2, column 20: unterminated bash inline block (no closing '}' for this '{')
+```
+
+The position is the block's opening `{`. The body is read with the block language's own
+quoting and comment rules (see grammar.md, "Embedded languages"), so the cause is an
+unclosed quote or an extra `{` inside it. Before 1.1.4 a `bash` block used C's rules, so an
+apostrophe in a `# don't` comment caused this too, and the position was `line 0, column 0`.
+
+---
+
 ## Missing semicolon
 
 ```pod-bad

@@ -879,20 +879,87 @@ pod_dsl_lexer_read_regex(PodDslLexer *self)
 }
 
 /*
- * pod_dsl_lexer_read_raw_block:
- * @self: a #PodDslLexer
- *
- * Reads a raw block of text between matching braces.  The caller must
- * have already consumed the opening '{' token.  Characters are read
- * verbatim, tracking nested braces while respecting double-quoted
- * strings, single-quoted character literals, C-style block comments,
- * and C++ line comments so that braces inside them are not counted.
- *
- * Returns: (transfer full) (nullable): the block content (without the
- *   outer braces), or %NULL if the block is unterminated
+ * How a raw block's text is read while looking for its closing brace.
+ * The block is kept verbatim either way; this only decides which braces
+ * count, so it has to agree with the language about what is a quote and
+ * what is a comment.
  */
-gchar *
-pod_dsl_lexer_read_raw_block(PodDslLexer *self)
+typedef enum
+{
+    RAW_BLOCK_C,      /* crispy: C strings, char literals, C comments */
+    RAW_BLOCK_SHELL,  /* bash: shell quoting and # comments */
+    RAW_BLOCK_BACON   /* bacon: the C rules, plus # comments as in bash */
+} RawBlockSyntax;
+
+/*
+ * Whether a '#' after @body starts a comment: in a shell only at the
+ * start of a word, so "$#", "${#x}" and "a#b" are not comments.
+ */
+static gboolean
+raw_block_hash_starts_comment(const GString *body)
+{
+    gchar prev;
+
+    if (body->len == 0)
+        return TRUE;
+
+    prev = body->str[body->len - 1];
+    return g_ascii_isspace(prev) || prev == ';' || prev == '&' ||
+           prev == '|' || prev == '(' || prev == ')';
+}
+
+/*
+ * Copies a quoted run, the opening quote included, up to and including
+ * its closing @quote.  @escapes says whether a backslash protects the
+ * character after it (it does in "..." and $'...', not in '...').
+ *
+ * Returns: FALSE if the input ended first.
+ */
+static gboolean
+raw_block_copy_quoted(PodDslLexer *self,
+                      GString     *body,
+                      gchar        quote,
+                      gboolean     escapes)
+{
+    g_string_append_c(body, lexer_current(self));
+    lexer_advance(self);
+
+    while (!lexer_at_end(self))
+    {
+        gchar c = lexer_current(self);
+
+        g_string_append_c(body, c);
+        lexer_advance(self);
+
+        if (escapes && c == '\\' && !lexer_at_end(self))
+        {
+            g_string_append_c(body, lexer_current(self));
+            lexer_advance(self);
+        }
+        else if (c == quote)
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+/* Copies a comment through to (not including) the end of its line. */
+static void
+raw_block_copy_line(PodDslLexer *self,
+                    GString     *body)
+{
+    while (!lexer_at_end(self) && lexer_current(self) != '\n')
+    {
+        g_string_append_c(body, lexer_current(self));
+        lexer_advance(self);
+    }
+}
+
+static gchar *
+lexer_read_raw_block_syntax(PodDslLexer    *self,
+                            RawBlockSyntax  syntax)
 {
     GString *body;
     gint     depth = 1;
@@ -911,59 +978,87 @@ pod_dsl_lexer_read_raw_block(PodDslLexer *self)
     while (!lexer_at_end(self) && depth > 0)
     {
         gchar c = lexer_current(self);
+        gchar next = self->source[self->pos + 1];
 
-        /* Double-quoted string */
-        if (c == '"')
+        if (syntax == RAW_BLOCK_SHELL)
         {
-            g_string_append_c(body, c);
-            lexer_advance(self);
-            while (!lexer_at_end(self))
+            /*
+             * A shell's rules, not C's (VENTURE #832).  Under the C rules
+             * an apostrophe in a "# don't" comment opened a character
+             * literal that never closed, the closing brace was swallowed,
+             * and the block was reported unterminated -- at line 0,
+             * column 0 -- and a "//" in a URL hid the rest of its line.
+             */
+            if (c == '\\')
             {
-                c = lexer_current(self);
                 g_string_append_c(body, c);
                 lexer_advance(self);
-                if (c == '\\' && !lexer_at_end(self))
+                if (!lexer_at_end(self))
                 {
                     g_string_append_c(body, lexer_current(self));
                     lexer_advance(self);
                 }
-                else if (c == '"')
-                {
-                    break;
-                }
+                continue;
             }
-            continue;
-        }
 
-        /* Single-quoted character literal */
-        if (c == '\'')
-        {
-            g_string_append_c(body, c);
-            lexer_advance(self);
-            while (!lexer_at_end(self))
+            if (c == '\'')
             {
-                c = lexer_current(self);
+                if (!raw_block_copy_quoted(self, body, '\'', FALSE))
+                    break;
+                continue;
+            }
+
+            if (c == '$' && next == '\'')
+            {
+                /* ANSI-C quoting: $'...' takes backslash escapes. */
                 g_string_append_c(body, c);
                 lexer_advance(self);
-                if (c == '\\' && !lexer_at_end(self))
-                {
-                    g_string_append_c(body, lexer_current(self));
-                    lexer_advance(self);
-                }
-                else if (c == '\'')
-                {
+                if (!raw_block_copy_quoted(self, body, '\'', TRUE))
                     break;
-                }
+                continue;
             }
-            continue;
+
+            if (c == '"')
+            {
+                if (!raw_block_copy_quoted(self, body, '"', TRUE))
+                    break;
+                continue;
+            }
+
+            if (c == '#' && raw_block_hash_starts_comment(body))
+            {
+                raw_block_copy_line(self, body);
+                continue;
+            }
         }
-
-        /* C-style block comment */
-        if (c == '/' && !lexer_at_end(self))
+        else
         {
-            gchar next = self->source[self->pos + 1];
+            /* Double-quoted string */
+            if (c == '"')
+            {
+                if (!raw_block_copy_quoted(self, body, '"', TRUE))
+                    break;
+                continue;
+            }
 
-            if (next == '*')
+            /* Single-quoted character literal */
+            if (c == '\'')
+            {
+                if (!raw_block_copy_quoted(self, body, '\'', TRUE))
+                    break;
+                continue;
+            }
+
+            /* bacon's shell half: a # comment, as in bash */
+            if (syntax == RAW_BLOCK_BACON && c == '#' &&
+                raw_block_hash_starts_comment(body))
+            {
+                raw_block_copy_line(self, body);
+                continue;
+            }
+
+            /* C-style block comment */
+            if (c == '/' && next == '*')
             {
                 g_string_append(body, "/*");
                 lexer_advance(self);
@@ -985,16 +1080,9 @@ pod_dsl_lexer_read_raw_block(PodDslLexer *self)
             }
 
             /* C++ line comment */
-            if (next == '/')
+            if (c == '/' && next == '/')
             {
-                g_string_append(body, "//");
-                lexer_advance(self);
-                lexer_advance(self);
-                while (!lexer_at_end(self) && lexer_current(self) != '\n')
-                {
-                    g_string_append_c(body, lexer_current(self));
-                    lexer_advance(self);
-                }
+                raw_block_copy_line(self, body);
                 continue;
             }
         }
@@ -1024,6 +1112,49 @@ pod_dsl_lexer_read_raw_block(PodDslLexer *self)
     }
 
     return g_string_free(body, FALSE);
+}
+
+/*
+ * pod_dsl_lexer_read_raw_block:
+ * @self: a #PodDslLexer
+ *
+ * Reads a raw block of text between matching braces.  The caller must
+ * have already consumed the opening '{' token.  Characters are read
+ * verbatim, tracking nested braces while respecting double-quoted
+ * strings, single-quoted character literals, C-style block comments,
+ * and C++ line comments so that braces inside them are not counted.
+ *
+ * Returns: (transfer full) (nullable): the block content (without the
+ *   outer braces), or %NULL if the block is unterminated
+ */
+gchar *
+pod_dsl_lexer_read_raw_block(PodDslLexer *self)
+{
+    return lexer_read_raw_block_syntax(self, RAW_BLOCK_C);
+}
+
+/*
+ * pod_dsl_lexer_read_shell_block:
+ * @self: a #PodDslLexer
+ *
+ * pod_dsl_lexer_read_raw_block() with a shell's quoting and comments.
+ */
+gchar *
+pod_dsl_lexer_read_shell_block(PodDslLexer *self)
+{
+    return lexer_read_raw_block_syntax(self, RAW_BLOCK_SHELL);
+}
+
+/*
+ * pod_dsl_lexer_read_bacon_block:
+ * @self: a #PodDslLexer
+ *
+ * pod_dsl_lexer_read_raw_block() with bacon's '#' comments as well.
+ */
+gchar *
+pod_dsl_lexer_read_bacon_block(PodDslLexer *self)
+{
+    return lexer_read_raw_block_syntax(self, RAW_BLOCK_BACON);
 }
 
 /*
