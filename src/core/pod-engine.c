@@ -118,6 +118,7 @@ struct _PodEngine
     GPtrArray        *pod_instances;       /* per-pod source module instances (owned) */
     GPtrArray        *program_stmts;      /* GPtrArray of PodDslStatement* (nullable) */
     GPtrArray        *dsl_bindings_owned; /* GPtrArray of PodDslBinding* (nullable) */
+    GPtrArray        *failure_bindings;  /* retry on_failure PodBinding*, owned */
     GPtrArray        *var_decls;         /* GPtrArray of PodDslVarDecl* (nullable) */
     GHashTable       *persistent_scope;  /* persistent result variables across events */
     GHashTable       *circuit_breakers;  /* PodBinding* -> PodCircuitBreakerCtx* */
@@ -3042,11 +3043,28 @@ dispatch_statements(PodEngine      *self,
                         retry->on_failure->rt_binding != NULL &&
                         !engine_dispatch_aborting(self))
                     {
+                        const gchar *fail_pod_name = NULL;
+                        guint        pi;
+
+                        /* It runs for the pod whose event this was. */
+                        for (pi = 0; pi < self->pods->len; pi++)
+                        {
+                            PodPod *pp = g_ptr_array_index(self->pods, pi);
+
+                            if (firing_source != NULL &&
+                                pod_pod_get_source(pp) ==
+                                    POD_MODULE(firing_source))
+                            {
+                                fail_pod_name = pod_pod_get_name(pp);
+                                break;
+                            }
+                        }
+
                         dispatch_binding(
                             self,
                             POD_BINDING(retry->on_failure->rt_binding),
                             event_name,
-                            retry->on_failure->pod_name,
+                            fail_pod_name,
                             event_data, result_scope);
                     }
                 }
@@ -4117,6 +4135,8 @@ inject_variables(PodEngine   *self,
 
 /* Forward declaration */
 static gboolean on_pod_recovery_timeout(gpointer user_data);
+static PodModule *engine_resolve_handler_module(PodEngine   *self,
+                                                const gchar *handler_name);
 
 /**
  * on_pod_health_changed:
@@ -5471,6 +5491,7 @@ pod_engine_dispose(GObject *object)
     /* Free the stolen statements: see engine_program_stmts_free() */
     engine_program_stmts_free(self);
     g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
+    g_clear_pointer(&self->failure_bindings, g_ptr_array_unref);
     g_clear_pointer(&self->var_decls, g_ptr_array_unref);
     g_clear_pointer(&self->var_cache, g_hash_table_unref);
     g_clear_pointer(&self->func_decls, g_hash_table_unref);
@@ -5703,6 +5724,7 @@ pod_engine_init(PodEngine *self)
     self->pod_instances       = g_ptr_array_new_with_free_func(g_object_unref);
     self->program_stmts       = NULL;
     self->dsl_bindings_owned  = NULL;
+    self->failure_bindings    = g_ptr_array_new_with_free_func(g_object_unref);
     self->persistent_scope    = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                        g_free,
                                                        (GDestroyNotify)g_variant_unref);
@@ -6146,40 +6168,36 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                 }
             }
 
-            /* Also create binding for on_failure handler if present */
+            /*
+             * The on_failure call gets a binding of its own, kept by the
+             * engine and resolved in Step 4b like any other handler call.
+             * It used to be attached to the pod whose *name* was the
+             * handler's module name and made only when such a pod
+             * existed, so `on_failure => log->write_error(...)` was
+             * silently dropped unless a pod was called "log" -- and it
+             * was made with the event name "on_failure", which the
+             * dispatch then compared with the real event and skipped
+             * (VENTURE #855). Its event is "*": it runs whenever the
+             * retry block that owns it gives up, whatever the event.
+             */
             if (retry->on_failure != NULL &&
-                retry->on_failure->rt_binding == NULL)
+                retry->on_failure->rt_binding == NULL &&
+                retry->on_failure->module_name != NULL &&
+                retry->on_failure->handler_name != NULL)
             {
-                PodPod *fail_pod;
+                PodBinding *fb;
 
-                /* on_failure bindings use module_name as the pod
-                 * reference for handler resolution. The pod_name is
-                 * set to module_name for lookup purposes. */
-                if (retry->on_failure->pod_name == NULL)
-                    retry->on_failure->pod_name =
-                        g_strdup(retry->on_failure->module_name);
+                fb = pod_binding_new(
+                    "*",
+                    retry->on_failure->module_name,
+                    retry->on_failure->handler_name,
+                    retry->on_failure->args);
+                if (retry->on_failure->kwargs != NULL)
+                    pod_binding_set_handler_kwargs(
+                        fb, retry->on_failure->kwargs);
 
-                fail_pod = g_hash_table_lookup(
-                    self->pods_by_name,
-                    retry->on_failure->pod_name);
-
-                if (fail_pod != NULL)
-                {
-                    PodBinding *fb;
-
-                    fb = pod_binding_new(
-                        "on_failure",
-                        retry->on_failure->module_name,
-                        retry->on_failure->handler_name,
-                        retry->on_failure->args);
-                    if (retry->on_failure->kwargs != NULL)
-                        pod_binding_set_handler_kwargs(
-                            fb, retry->on_failure->kwargs);
-
-                    pod_pod_add_binding(fail_pod, fb);
-                    retry->on_failure->rt_binding = fb;
-                    g_object_unref(fb);
-                }
+                g_ptr_array_add(self->failure_bindings, fb);
+                retry->on_failure->rt_binding = fb;
             }
         }
         else if (stmt->kind == POD_DSL_STMT_PARALLEL)
@@ -7167,47 +7185,8 @@ pod_engine_parse_dsl(PodEngine   *self,
 
             binding = g_ptr_array_index(bindings, j);
             handler_name = pod_binding_get_handler_module_name(binding);
-            handler_module = NULL;
-
-            /* 1. Try exact pod name match */
-            {
-                PodPod *handler_pod;
-
-                handler_pod = g_hash_table_lookup(self->pods_by_name,
-                                                  handler_name);
-                if (handler_pod != NULL)
-                    handler_module = pod_pod_get_source(handler_pod);
-            }
-
-            /* 2. Try pod instance by module type name */
-            if (handler_module == NULL)
-            {
-                guint k;
-
-                for (k = 0; k < self->pods->len; k++)
-                {
-                    PodPod    *candidate;
-                    PodModule *candidate_src;
-
-                    candidate = g_ptr_array_index(self->pods, k);
-                    candidate_src = pod_pod_get_source(candidate);
-
-                    if (candidate_src != NULL &&
-                        g_strcmp0(pod_module_get_name(candidate_src),
-                                  handler_name) == 0)
-                    {
-                        handler_module = candidate_src;
-                        break;
-                    }
-                }
-            }
-
-            /* 3. Fall back to template from module manager */
-            if (handler_module == NULL)
-            {
-                handler_module = pod_module_manager_get_module(
-                    self->module_manager, handler_name);
-            }
+            handler_module = engine_resolve_handler_module(self,
+                                                           handler_name);
 
             if (handler_module == NULL)
             {
@@ -7224,6 +7203,32 @@ pod_engine_parse_dsl(PodEngine   *self,
 
             pod_binding_set_handler(binding, handler_module);
         }
+    }
+
+    /* The same resolution for each retry block's on_failure call. */
+    for (i = 0; i < self->failure_bindings->len; i++)
+    {
+        PodBinding  *binding = g_ptr_array_index(self->failure_bindings, i);
+        const gchar *handler_name;
+        PodModule   *handler_module;
+
+        if (pod_binding_get_handler(binding) != NULL)
+            continue;
+
+        handler_name = pod_binding_get_handler_module_name(binding);
+        handler_module = engine_resolve_handler_module(self, handler_name);
+        if (handler_module == NULL)
+        {
+            g_set_error(error,
+                        POD_ERROR,
+                        POD_ERROR_DSL_UNKNOWN_MODULE,
+                        "A retry block's on_failure references unknown "
+                        "handler module '%s'", handler_name);
+            pod_dsl_program_free(program);
+            return FALSE;
+        }
+
+        pod_binding_set_handler(binding, handler_module);
     }
 
     /* Step 4c: Initialize circuit breakers for bindings that request them */
@@ -7425,6 +7430,45 @@ pod_engine_parse_dsl(PodEngine   *self,
 
     pod_dsl_program_free(program);
     return TRUE;
+}
+
+/*
+ * engine_resolve_handler_module:
+ *
+ * The module a handler call names, in the order every binding resolves
+ * it: a pod of that name, then a pod whose source module has that name,
+ * then the module manager's template (stateless handlers like log).
+ * Returns NULL when nothing answers to @handler_name.
+ */
+static PodModule *
+engine_resolve_handler_module(PodEngine   *self,
+                              const gchar *handler_name)
+{
+    PodPod *handler_pod;
+    guint   k;
+
+    /* 1. Try exact pod name match */
+    handler_pod = g_hash_table_lookup(self->pods_by_name, handler_name);
+    if (handler_pod != NULL && pod_pod_get_source(handler_pod) != NULL)
+        return pod_pod_get_source(handler_pod);
+
+    /* 2. Try pod instance by module type name */
+    for (k = 0; k < self->pods->len; k++)
+    {
+        PodPod    *candidate;
+        PodModule *candidate_src;
+
+        candidate = g_ptr_array_index(self->pods, k);
+        candidate_src = pod_pod_get_source(candidate);
+
+        if (candidate_src != NULL &&
+            g_strcmp0(pod_module_get_name(candidate_src),
+                      handler_name) == 0)
+            return candidate_src;
+    }
+
+    /* 3. Fall back to template from module manager */
+    return pod_module_manager_get_module(self->module_manager, handler_name);
 }
 
 /* --- Admin and metrics servers --- */
@@ -8001,6 +8045,7 @@ pod_engine_reload_config(PodEngine  *self,
         /* 3. Clear old statements and bindings */
         engine_program_stmts_free(self);
         g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
+        g_ptr_array_set_size(self->failure_bindings, 0);
         g_clear_pointer(&self->var_decls, g_ptr_array_unref);
         engine_var_cache_clear(self);
         g_clear_pointer(&self->func_decls, g_hash_table_unref);

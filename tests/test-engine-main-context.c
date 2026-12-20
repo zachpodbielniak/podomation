@@ -457,7 +457,33 @@ static const gchar retry_dsl_text[] =
     "pod my_pod = mock_source->New();\n"
     "retry(3) {\n"
     "    my_pod->on_test => mock_handler->slow_thing(\"x\");\n"
-    "};\n";
+    "} on_failure => mock_handler->failed(\"{error->message}\");\n"
+    "my_pod->on_test => mock_handler->after(\"y\");\n";
+
+/* The first argument of every call to @name, in order. */
+static GPtrArray *
+calls_named(PodMockEventHandler *handler,
+            const gchar         *name)
+{
+    GPtrArray *calls = pod_mock_event_handler_get_calls(handler);
+    GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+    guint      i;
+
+    for (i = 0; i < calls->len; i++)
+    {
+        PodMockHandlerCall *call = g_ptr_array_index(calls, i);
+
+        if (g_strcmp0(call->handler_name, name) == 0)
+        {
+            GVariant *v0 = g_variant_get_child_value(call->params, 0);
+
+            g_ptr_array_add(out, g_variant_dup_string(v0, NULL));
+            g_variant_unref(v0);
+        }
+    }
+
+    return out;
+}
 
 static void
 timed_out_handler_is_not_retried(void)
@@ -467,14 +493,13 @@ timed_out_handler_is_not_retried(void)
     PodModuleManager    *mgr;
     PodMockEventSource  *source;
     PodMockEventHandler *handler;
-    GPtrArray           *calls;
-    PodMockHandlerCall  *call;
+    GPtrArray           *slow;
+    GPtrArray           *failed;
+    GPtrArray           *after;
     GError              *error = NULL;
     GSource             *ceiling;
     gboolean             reached = FALSE;
     gint64               deadline;
-    guint                i;
-    guint                slow = 0;
 
     g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
 
@@ -515,16 +540,24 @@ timed_out_handler_is_not_retried(void)
     g_source_destroy(ceiling);
     g_source_unref(ceiling);
 
-    calls = pod_mock_event_handler_get_calls(handler);
-    for (i = 0; i < calls->len; i++)
-    {
-        call = g_ptr_array_index(calls, i);
-        if (g_strcmp0(call->handler_name, "slow_thing") == 0)
-            slow++;
-    }
+    slow   = calls_named(handler, "slow_thing");
+    failed = calls_named(handler, "failed");
+    after  = calls_named(handler, "after");
 
     /* One attempt, not four. */
-    g_assert_cmpuint(slow, ==, 1);
+    g_assert_cmpuint(slow->len, ==, 1);
+
+    /* on_failure ran, and says why (VENTURE #855). */
+    g_assert_cmpuint(failed->len, ==, 1);
+    g_assert_nonnull(strstr(g_ptr_array_index(failed, 0),
+                            "may still be acting"));
+
+    /* And the chain carried on after the block, as an exhausted one does. */
+    g_assert_cmpuint(after->len, ==, 1);
+
+    g_ptr_array_unref(slow);
+    g_ptr_array_unref(failed);
+    g_ptr_array_unref(after);
 
     pod_engine_stop(engine);
     g_object_unref(engine);
@@ -566,7 +599,7 @@ test_failed_handler_is_still_retried(void)
         "pod my_pod = mock_source->New();\n"
         "retry(2) {\n"
         "    my_pod->on_test => mock_handler->bad(\"x\");\n"
-        "};\n";
+        "} on_failure => mock_handler->gave_up(\"{error->message}\");\n";
 
     engine = pod_engine_new();
     pod_config_set_handler_timeout_seconds(pod_engine_get_config(engine), 5);
@@ -587,9 +620,19 @@ test_failed_handler_is_still_retried(void)
     pod_mock_event_source_fire(source_of(engine), "on_test", NULL);
     g_log_set_always_fatal(fatal);
 
-    calls = pod_mock_event_handler_get_calls(handler);
+    calls = calls_named(handler, "bad");
     g_assert_cmpuint(calls->len, ==, 3);
+    g_ptr_array_unref(calls);
     g_assert_cmpuint(pod_engine_get_stats(engine)->retries_attempted, ==, 2);
+
+    /*
+     * on_failure runs with the exhausted message. It was silently dropped
+     * unless a pod happened to be named after the handler's module.
+     */
+    calls = calls_named(handler, "gave_up");
+    g_assert_cmpuint(calls->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(calls, 0), ==, "retry exhausted");
+    g_ptr_array_unref(calls);
     g_assert_cmpuint(pod_engine_get_stats(engine)->handler_timeouts, ==, 0);
 
     pod_engine_stop(engine);

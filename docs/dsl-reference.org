@@ -1140,7 +1140,8 @@ A retry block wraps one or more statements with automatic retry logic.
 
 - =max_retries=: maximum number of retry attempts
 - =backoff=: optional -- ="none"= (default), ="linear"=, or ="exponential"=
-- =on_failure=: optional handler invoked when all retries are exhausted; ={error}= contains the last error
+- =on_failure=: optional handler invoked when the block gives up (retries exhausted, or skipped as below); ={error}= says why. It is resolved like any other handler call, so =on_failure => log->write_error(...)= reaches the log module. Before VENTURE #855 it was made only when some pod was *named* after the handler's module, and otherwise dropped in silence.
+- After the block gives up, the chain carries on with the next statement.
 
 An attempt whose handler *timed out* is not retried. The handler timeout (=handler_timeout_seconds=) abandons a handler that cannot stop, and it may still be acting --- creating the container, sending the message --- so running the body again would do it twice. When an attempt abandons a handler the block stops there: the event fails with a warning, and ={error}= has =type= =retry_skipped_abandoned= and a =message= saying the first call may still be acting and the retry was skipped for that reason. A handler that returned a failure in time is retried as before (VENTURE #855).
 

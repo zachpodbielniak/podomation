@@ -197,6 +197,10 @@ Only `backoff` and `delay` are accepted; any other name is an error. Defaults:
 `backoff: "none"`, `delay: 1000`. `retry` is a **statement**, never a handler — it can
 never appear on the right of `=>`.
 
+`on_failure` runs whenever the block gives up, resolved like any other handler call;
+`{error->message}` and `{error->type}` say why. The chain then carries on with the
+next statement.
+
 A failure is retried only if the handler *returned* it. An attempt whose handler hit
 `handler_timeout_seconds` is not retried: the timed-out handler is abandoned, not
 stopped, and may still be acting, so a retry would repeat its side effects. The block
