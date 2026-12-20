@@ -582,6 +582,10 @@ test_container_conn_type_named(void)
     m->conn_type = CONTAINER_CONN_UNIX; /* reset */
     container_apply_connection_uri(m, "myremoteconn");
     g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_NAMED);
+
+    /* The name is not a path, and is never stored as one (VENTURE #820). */
+    g_assert_cmpstr(m->named_connection, ==, "myremoteconn");
+    g_assert_cmpstr(m->socket_path, ==, "/run/podman/podman.sock");
     g_object_unref(m);
 }
 
@@ -3577,6 +3581,230 @@ test_container_request_refuses_crlf(void)
     g_assert_null(container_build_request("GET", "/a", "h\nX: y", NULL));
 }
 
+/*
+ * Writes an executable script @name into @dir with @body after a shebang.
+ * The tests below put a fake `podman` or `ssh` first on PATH with it, in
+ * a subprocess, so nothing real is ever run.
+ */
+static void
+write_fake_tool(const gchar *dir,
+                const gchar *name,
+                const gchar *body)
+{
+    g_autofree gchar *path = g_build_filename(dir, name, NULL);
+    g_autofree gchar *text = g_strdup_printf("#!/bin/sh\n%s\n", body);
+
+    g_assert_true(g_file_set_contents(path, text, -1, NULL));
+    g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+}
+
+static void
+prepend_path(const gchar *dir)
+{
+    g_autofree gchar *path = g_strdup_printf("%s:%s", dir,
+                                             g_getenv("PATH") != NULL
+                                             ? g_getenv("PATH") : "/usr/bin");
+
+    g_setenv("PATH", path, TRUE);
+}
+
+/*
+ * A named connection is resolved by the first request, whoever makes it
+ * (VENTURE #820).
+ *
+ * The name used to sit in socket_path until the event-stream thread
+ * resolved it, so a handler called with no stream running -- the
+ * ordinary case for a pod used only as a handler -- connected to the
+ * connection's *name* as a socket path relative to the working
+ * directory.  Here that directory holds a socket of that name, answering
+ * as an impostor; podman says the connection is the scripted server.
+ */
+static void
+test_container_named_connection_resolves_for_handlers(void)
+{
+    ScriptServer       *real;
+    ScriptServer       *impostor;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    g_autofree gchar   *bin = NULL;
+    g_autofree gchar   *work = NULL;
+    g_autofree gchar   *script = NULL;
+    g_autofree gchar   *impostor_path = NULL;
+    const gchar        *names = NULL;
+    gboolean            ok;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    real = script_server_new();
+    script_server_add(real, json_response(200,
+                      "[{\"Id\":\"r1\",\"Names\":\"real\"}]"), FALSE);
+    script_server_start(real);
+
+    impostor = script_server_new();
+    script_server_add(impostor, json_response(200,
+                      "[{\"Id\":\"i1\",\"Names\":\"impostor\"}]"), FALSE);
+    script_server_start(impostor);
+
+    /* The working directory holds a socket named after the connection. */
+    work = g_dir_make_tmp("podomation-named-cwd-XXXXXX", NULL);
+    g_assert_nonnull(work);
+    impostor_path = g_build_filename(work, "myconn", NULL);
+    g_assert_cmpint(symlink(impostor->sock, impostor_path), ==, 0);
+    g_assert_cmpint(g_chdir(work), ==, 0);
+
+    bin = g_dir_make_tmp("podomation-fake-podman-XXXXXX", NULL);
+    g_assert_nonnull(bin);
+    script = g_strdup_printf("printf '[{\"Name\":\"myconn\","
+                             "\"URI\":\"unix://%s\"}]'", real->sock);
+    write_fake_tool(bin, "podman", script);
+    prepend_path(bin);
+
+    m = pod_container_module_new_with_connection("myconn");
+    m->request_timeout = 5;
+    g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_NAMED);
+
+    ok = handle_list(m, &result, NULL);
+    g_assert_true(ok);
+    g_assert_true(g_variant_lookup(result, "names", "&s", &names));
+    g_assert_cmpstr(names, ==, "real");
+    g_assert_cmpuint(impostor->requests->len, ==, 0);
+
+    /* Resolved once; the next request goes straight to the socket. */
+    g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_UNIX);
+    g_assert_cmpstr(m->socket_path, ==, real->sock);
+
+    g_variant_unref(result);
+    g_object_unref(m);
+    script_server_free(real);
+    script_server_free(impostor);
+}
+
+/*
+ * A named connection podman cannot resolve fails the request; it never
+ * falls back to treating the name as a path (VENTURE #820).
+ */
+static void
+test_container_named_connection_unresolved_fails(void)
+{
+    ScriptServer       *impostor;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GError             *error = NULL;
+    g_autofree gchar   *bin = NULL;
+    g_autofree gchar   *work = NULL;
+    g_autofree gchar   *impostor_path = NULL;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    impostor = script_server_new();
+    script_server_add(impostor, json_response(200, "[]"), FALSE);
+    script_server_start(impostor);
+
+    work = g_dir_make_tmp("podomation-named-cwd-XXXXXX", NULL);
+    g_assert_nonnull(work);
+    impostor_path = g_build_filename(work, "myconn", NULL);
+    g_assert_cmpint(symlink(impostor->sock, impostor_path), ==, 0);
+    g_assert_cmpint(g_chdir(work), ==, 0);
+
+    bin = g_dir_make_tmp("podomation-fake-podman-XXXXXX", NULL);
+    g_assert_nonnull(bin);
+    write_fake_tool(bin, "podman", "echo 'no such connection' >&2; exit 125");
+    prepend_path(bin);
+
+    m = pod_container_module_new_with_connection("myconn");
+    m->request_timeout = 5;
+
+    g_assert_false(handle_list(m, &result, &error));
+    g_assert_nonnull(error);
+    g_assert_cmpuint(impostor->requests->len, ==, 0);
+    g_assert_cmpint(m->conn_type, ==, CONTAINER_CONN_NAMED);
+
+    g_clear_error(&error);
+    g_object_unref(m);
+    script_server_free(impostor);
+}
+
+static gpointer
+named_list_thread(gpointer data)
+{
+    PodContainerModule *m = data;
+    GVariant           *result = NULL;
+    gboolean            ok;
+
+    ok = handle_list(m, &result, NULL);
+    g_clear_pointer(&result, g_variant_unref);
+    return GINT_TO_POINTER(ok);
+}
+
+/*
+ * Eight first requests at once resolve the connection once, and all of
+ * them reach it (VENTURE #820).  The resolve rewrites the endpoint, so
+ * it runs under the lock every reader takes; unlocked, it freed
+ * socket_path while other threads were connecting to it.
+ */
+static void
+test_container_named_connection_resolves_once(void)
+{
+    ScriptServer       *real;
+    PodContainerModule *m;
+    GThread            *threads[8];
+    g_autofree gchar   *bin = NULL;
+    g_autofree gchar   *script = NULL;
+    g_autofree gchar   *count_file = NULL;
+    g_autofree gchar   *count = NULL;
+    guint               i;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    real = script_server_new();
+    for (i = 0; i < G_N_ELEMENTS(threads); i++)
+        script_server_add(real, json_response(200, "[]"), FALSE);
+    script_server_start(real);
+
+    bin = g_dir_make_tmp("podomation-fake-podman-XXXXXX", NULL);
+    g_assert_nonnull(bin);
+    count_file = g_build_filename(bin, "calls", NULL);
+    script = g_strdup_printf("echo x >> '%s'\n"
+                             "printf '[{\"Name\":\"myconn\","
+                             "\"URI\":\"unix://%s\"}]'",
+                             count_file, real->sock);
+    write_fake_tool(bin, "podman", script);
+    prepend_path(bin);
+
+    m = pod_container_module_new_with_connection("myconn");
+    m->request_timeout = 10;
+
+    for (i = 0; i < G_N_ELEMENTS(threads); i++)
+        threads[i] = g_thread_new("named", named_list_thread, m);
+    for (i = 0; i < G_N_ELEMENTS(threads); i++)
+        g_assert_true(GPOINTER_TO_INT(g_thread_join(threads[i])));
+
+    g_assert_true(g_file_get_contents(count_file, &count, NULL, NULL));
+    g_assert_cmpstr(count, ==, "x\n");
+    g_assert_cmpuint(real->requests->len, ==, G_N_ELEMENTS(threads));
+
+    g_object_unref(m);
+    script_server_free(real);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -3785,6 +4013,14 @@ main(int   argc,
                     test_container_request_parts_are_encoded);
     g_test_add_func("/container/request-refuses-crlf",
                     test_container_request_refuses_crlf);
+
+    g_test_add_func("/container/named-connection-resolves-for-handlers",
+                    test_container_named_connection_resolves_for_handlers);
+    g_test_add_func("/container/named-connection-unresolved-fails",
+                    test_container_named_connection_unresolved_fails);
+
+    g_test_add_func("/container/named-connection-resolves-once",
+                    test_container_named_connection_resolves_once);
 
     return g_test_run();
 }

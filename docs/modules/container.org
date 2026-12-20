@@ -48,6 +48,16 @@ unencrypted key file.  Host key policy itself is left to the operator's
 The local socket is named from a hash of the whole URI, so two connections
 never share one tunnel.
 
+A *named* connection is resolved with =podman system connection inspect=
+by the first request the pod makes --- a handler call or the event
+stream, whichever comes first --- and the answer is kept.  If podman
+cannot resolve it the request fails, and the next one asks again; the
+name is never used as a socket path.  Before 1.1.4 only the event-stream
+thread resolved it, so a pod used purely as a handler connected to a
+socket *named after the connection* in the engine's working directory,
+and the stream's resolve could free the socket path another thread was
+connecting to.  The endpoint is now read and rewritten under one lock.
+
 --------------
 
 ** Events (Source)

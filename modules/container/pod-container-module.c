@@ -60,9 +60,21 @@ struct _PodContainerModule
 {
     PodModule       parent_instance;
 
+    /*
+     * Where requests go.  Everything from here to ssh_tunnel_socket is
+     * guarded by endpoint_lock (VENTURE #820): the event-stream thread
+     * and every handler call read it, the first request on a named
+     * connection rewrites it, and that rewrite used to g_free() a
+     * socket_path another thread was in the middle of connecting to.
+     * Readers take a copy under the lock (container_endpoint_snapshot())
+     * and connect to the copy.
+     */
+    GMutex          endpoint_lock;
+
     /* Connection config */
     gchar          *connection_uri;      /* resolved/effective URI */
     gchar          *socket_path;         /* unix socket path (default or resolved) */
+    gchar          *named_connection;    /* podman connection name, until resolved */
     gchar          *tcp_host;            /* TCP host */
     guint16         tcp_port;            /* TCP port */
     ContainerConnType conn_type;
@@ -277,19 +289,101 @@ container_encode_part(const gchar  *what,
     return g_uri_escape_string(value, NULL, FALSE);
 }
 
+static gboolean container_resolve_named_connection(PodContainerModule *self,
+                                                   const gchar        *name,
+                                                   GError            **error);
+
+/*
+ * Where one request goes, copied out from under endpoint_lock.
+ */
+typedef struct
+{
+    ContainerConnType  conn_type;
+    gchar             *tcp_host;
+    guint16            tcp_port;
+    gchar             *sock_path;
+} ContainerEndpoint;
+
+static void
+container_endpoint_clear(ContainerEndpoint *ep)
+{
+    g_clear_pointer(&ep->tcp_host, g_free);
+    g_clear_pointer(&ep->sock_path, g_free);
+}
+
+/*
+ * Resolves a named connection if that is still outstanding, then copies
+ * the endpoint out.
+ *
+ * Both under endpoint_lock.  The name used to be stored in socket_path
+ * and resolved only by the event-stream thread, so a handler called
+ * before -- or without -- a running stream connected to the connection
+ * *name* as if it were a relative socket path, and the stream thread's
+ * resolve freed socket_path while handlers on other threads were reading
+ * it (VENTURE #820).  Now the first request of any kind resolves it,
+ * once, and a failed resolve fails the request instead of falling back
+ * to the name.
+ */
+static gboolean
+container_endpoint_snapshot(PodContainerModule  *self,
+                            ContainerEndpoint   *ep,
+                            GError             **error)
+{
+    gboolean ok = TRUE;
+
+    memset(ep, 0, sizeof(*ep));
+
+    g_mutex_lock(&self->endpoint_lock);
+
+    if (self->conn_type == CONTAINER_CONN_NAMED)
+    {
+        g_autofree gchar *name = g_strdup(self->named_connection);
+
+        ok = container_resolve_named_connection(self, name, error);
+    }
+
+    if (ok && self->conn_type == CONTAINER_CONN_SSH)
+    {
+        /* An ssh:// URI whose tunnel did not come up has no socket. */
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED,
+                            "container: the SSH tunnel is not running");
+        ok = FALSE;
+    }
+
+    if (ok)
+    {
+        ep->conn_type = self->conn_type;
+        ep->tcp_host  = g_strdup(self->tcp_host);
+        ep->tcp_port  = self->tcp_port;
+        ep->sock_path = g_strdup(self->ssh_tunnel_socket != NULL
+                                 ? self->ssh_tunnel_socket
+                                 : self->socket_path);
+    }
+
+    g_mutex_unlock(&self->endpoint_lock);
+
+    return ok;
+}
+
 /*
  * Open a GIOStream to the container API endpoint.
  * For unix sockets uses GUnixSocketAddress; for TCP uses GSocketClient.
+ * @host_out receives the Host header the request should carry.
  * Returns (transfer full) IOStream on success, NULL on error.
  */
 static GIOStream *
 container_open_stream(PodContainerModule *self,
                       GCancellable       *cancellable,
                       guint               io_timeout,
+                      gchar             **host_out,
                       GError            **error)
 {
     GSocketClient *client;
     GSocketConnection *conn = NULL;
+    ContainerEndpoint  ep;
+
+    if (!container_endpoint_snapshot(self, &ep, error))
+        return NULL;
 
     client = g_socket_client_new();
 
@@ -303,32 +397,28 @@ container_open_stream(PodContainerModule *self,
         g_socket_client_set_timeout(client, self->request_timeout);
     }
 
-    if (self->conn_type == CONTAINER_CONN_TCP)
+    if (ep.conn_type == CONTAINER_CONN_TCP)
     {
         conn = g_socket_client_connect_to_host(client,
-                                               self->tcp_host,
-                                               self->tcp_port,
+                                               ep.tcp_host,
+                                               ep.tcp_port,
                                                cancellable, error);
     }
     else
     {
         /* Unix socket — ssh_tunnel_socket or socket_path */
-        const gchar *sock_path;
         GSocketAddress *addr;
 
-        sock_path = (self->ssh_tunnel_socket != NULL)
-                    ? self->ssh_tunnel_socket
-                    : self->socket_path;
-
-        if (sock_path == NULL || sock_path[0] == '\0')
+        if (ep.sock_path == NULL || ep.sock_path[0] == '\0')
         {
             g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                                 "container: no socket path configured");
             g_object_unref(client);
+            container_endpoint_clear(&ep);
             return NULL;
         }
 
-        addr = g_unix_socket_address_new(sock_path);
+        addr = g_unix_socket_address_new(ep.sock_path);
         conn = g_socket_client_connect(client, G_SOCKET_CONNECTABLE(addr),
                                        cancellable, error);
         g_object_unref(addr);
@@ -337,7 +427,15 @@ container_open_stream(PodContainerModule *self,
     g_object_unref(client);
 
     if (conn == NULL)
+    {
+        container_endpoint_clear(&ep);
         return NULL;
+    }
+
+    *host_out = g_strdup((ep.conn_type == CONTAINER_CONN_TCP &&
+                          ep.tcp_host != NULL)
+                         ? ep.tcp_host : "localhost");
+    container_endpoint_clear(&ep);
 
     /*
      * Said again on the socket itself, because the two kinds of caller
@@ -757,7 +855,7 @@ container_http_exchange(PodContainerModule *self,
     GInputStream     *in;
     GDataInputStream *din;
     gchar            *req_str;
-    const gchar      *host;
+    g_autofree gchar *host = NULL;
     gsize             written;
     gint              status;
 
@@ -771,7 +869,8 @@ container_http_exchange(PodContainerModule *self,
         *length_out = 0;
     }
 
-    stream = container_open_stream(self, NULL, self->request_timeout, error);
+    stream = container_open_stream(self, NULL, self->request_timeout,
+                                   &host, error);
     if (stream == NULL)
     {
         return -1;
@@ -780,9 +879,6 @@ container_http_exchange(PodContainerModule *self,
     out = g_io_stream_get_output_stream(stream);
     in  = g_io_stream_get_input_stream(stream);
 
-    host = (self->conn_type == CONTAINER_CONN_TCP && self->tcp_host != NULL)
-           ? self->tcp_host
-           : "localhost";
 
     req_str = container_build_request(method, path, host, body);
     if (req_str == NULL)
@@ -885,23 +981,21 @@ container_http_request(PodContainerModule *self,
     GInputStream     *in;
     GDataInputStream *din;
     gchar            *req_str;
-    const gchar      *host;
+    g_autofree gchar *host = NULL;
     gsize             written;
     gint              status;
     gchar            *resp_body = NULL;
     GVariant         *result    = NULL;
     JsonParser       *parser;
 
-    stream = container_open_stream(self, NULL, self->request_timeout, error);
+    stream = container_open_stream(self, NULL, self->request_timeout,
+                                   &host, error);
     if (stream == NULL)
         return NULL;
 
     out = g_io_stream_get_output_stream(stream);
     in  = g_io_stream_get_input_stream(stream);
 
-    host = (self->conn_type == CONTAINER_CONN_TCP && self->tcp_host != NULL)
-           ? self->tcp_host
-           : "localhost";
 
     req_str = container_build_request(method, path, host, body);
     if (req_str == NULL)
@@ -1023,20 +1117,18 @@ container_http_stream(PodContainerModule *self,
     GInputStream  *in;
     GDataInputStream *din;
     gchar         *req_str;
-    const gchar   *host;
+    g_autofree gchar *host = NULL;
     gsize          written;
     gchar         *line;
     gsize          len;
 
-    stream = container_open_stream(self, self->stream_cancel, 0, error);
+    stream = container_open_stream(self, self->stream_cancel, 0, &host,
+                                   error);
     if (stream == NULL)
         return NULL;
 
     out  = g_io_stream_get_output_stream(stream);
     in   = g_io_stream_get_input_stream(stream);
-    host = (self->conn_type == CONTAINER_CONN_TCP && self->tcp_host != NULL)
-           ? self->tcp_host
-           : "localhost";
 
     req_str = container_build_request("GET", path, host, NULL);
     if (req_str == NULL)
@@ -1520,6 +1612,10 @@ container_start_ssh_tunnel(PodContainerModule *self,
  * Resolve a Podman named connection to a URI by running:
  *   podman system connection inspect NAME --format json
  * Then sets up self->socket_path or SSH tunnel accordingly.
+ *
+ * Called with endpoint_lock held, by container_endpoint_snapshot().  On
+ * failure the connection stays NAMED, so the next request asks again
+ * rather than using anything left over.
  */
 static gboolean
 container_resolve_named_connection(PodContainerModule *self,
@@ -1531,6 +1627,7 @@ container_resolve_named_connection(PodContainerModule *self,
         NULL, "--format", "json", NULL
     };
     gchar       *stdout_buf = NULL;
+    gint         exit_status = 0;
     gboolean     ok;
     JsonParser  *parser;
     gchar       *resolved_uri = NULL;
@@ -1540,10 +1637,23 @@ container_resolve_named_connection(PodContainerModule *self,
     /* Bounded: podman can block on an unreachable remote connection. */
     ok = pod_subprocess_run_sync(argv, NULL,
                                  POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
-                                 &stdout_buf, NULL, NULL, error);
+                                 &stdout_buf, NULL, &exit_status, error);
 
-    if (!ok || stdout_buf == NULL)
+    if (!ok)
     {
+        g_free(stdout_buf);
+        return FALSE;
+    }
+
+    /*
+     * A podman that ran and refused (no such connection) used to return
+     * FALSE here with no error set, so the failure had no words.
+     */
+    if (exit_status != 0 || stdout_buf == NULL)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                    "container: podman could not resolve the named "
+                    "connection '%s' (exit status %d)", name, exit_status);
         g_free(stdout_buf);
         return FALSE;
     }
@@ -1578,6 +1688,8 @@ container_resolve_named_connection(PodContainerModule *self,
     if (g_str_has_prefix(resolved_uri, "ssh://"))
     {
         ok = container_start_ssh_tunnel(self, resolved_uri, error);
+        if (!ok)
+            self->conn_type = CONTAINER_CONN_NAMED;
     }
     else if (g_str_has_prefix(resolved_uri, "unix://"))
     {
@@ -1681,9 +1793,14 @@ container_classify_connection_uri(PodContainerModule *self,
     if (g_str_has_prefix(uri, "ssh://"))
         return CONTAINER_CONN_SSH;
 
-    /* Anything else: Podman named connection — store it for deferred resolve */
-    g_free(self->socket_path);
-    self->socket_path = g_strdup(uri);
+    /*
+     * Anything else: a Podman named connection, resolved by the first
+     * request.  Kept apart from socket_path: stored there, it was used
+     * as a relative socket path by every request made before the
+     * event-stream thread got round to resolving it (VENTURE #820).
+     */
+    g_free(self->named_connection);
+    self->named_connection = g_strdup(uri);
     return CONTAINER_CONN_NAMED;
 }
 
@@ -1695,6 +1812,8 @@ static void
 container_apply_connection_uri(PodContainerModule *self,
                                  const gchar        *uri)
 {
+    g_mutex_lock(&self->endpoint_lock);
+
     self->conn_type = container_classify_connection_uri(self, uri);
 
     if (self->conn_type == CONTAINER_CONN_SSH)
@@ -1708,6 +1827,8 @@ container_apply_connection_uri(PodContainerModule *self,
             g_error_free(ssh_error);
         }
     }
+
+    g_mutex_unlock(&self->endpoint_lock);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1735,16 +1856,12 @@ container_stream_thread_func(gpointer user_data)
             "/v4.0.0/libpod/events?stream=true"
             "&filters=%7B%22type%22%3A%5B%22container%22%2C%22image%22%2C%22network%22%5D%7D";
 
-        /* If using a named connection, resolve it first */
-        if (self->conn_type == CONTAINER_CONN_NAMED)
-        {
-            if (!container_resolve_named_connection(self, self->socket_path, &error))
-            {
-                g_info("ContainerModule: resolve named connection failed: %s",
-                       error != NULL ? error->message : "unknown");
-                g_clear_error(&error);
-            }
-        }
+        /*
+         * A named connection is resolved inside container_open_stream(),
+         * under the endpoint lock, by whichever request comes first --
+         * this thread's or a handler's.  Resolving it here, unlocked,
+         * freed socket_path under the handlers' feet (VENTURE #820).
+         */
 
         stream = container_http_stream(self, events_path, &error);
         if (stream == NULL)
@@ -4110,8 +4227,10 @@ pod_container_module_configure_impl(PodModule *module,
 
     if (cc->socket_path != NULL)
     {
+        g_mutex_lock(&self->endpoint_lock);
         g_free(self->socket_path);
         self->socket_path = g_strdup(cc->socket_path);
+        g_mutex_unlock(&self->endpoint_lock);
     }
 
     if (cc->reconnect_delay_ms > 0)
@@ -4250,8 +4369,10 @@ pod_container_module_finalize(GObject *object)
 
     g_free(self->connection_uri);
     g_free(self->socket_path);
+    g_free(self->named_connection);
     g_free(self->tcp_host);
     g_free(self->ssh_tunnel_socket);
+    g_mutex_clear(&self->endpoint_lock);
 
     G_OBJECT_CLASS(pod_container_module_parent_class)->finalize(object);
 }
@@ -4333,8 +4454,10 @@ pod_container_module_class_init(PodContainerModuleClass *klass)
 static void
 pod_container_module_init(PodContainerModule *self)
 {
+    g_mutex_init(&self->endpoint_lock);
     self->connection_uri     = NULL;
     self->socket_path        = g_strdup("/run/podman/podman.sock");
+    self->named_connection   = NULL;
     self->tcp_host           = NULL;
     self->tcp_port           = 2375;
     self->conn_type          = CONTAINER_CONN_UNIX;
