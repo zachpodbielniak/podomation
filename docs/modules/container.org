@@ -34,7 +34,9 @@ named connection.  An =ssh://= URI spawns its own tunnel:
 
 #+begin_example
 ssh -N -o BatchMode=yes -o ConnectTimeout=10 \
-    -L /tmp/podman-HASH.sock:/run/podman/podman.sock [user@]host -p port
+    -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes \
+    -L $XDG_RUNTIME_DIR/podomation-ssh-XXXXXX/podman.sock:/run/podman/podman.sock \
+    -p port -- [user@]host
 #+end_example
 
 =BatchMode= is not optional: nothing is watching a tunnel the engine opens,
@@ -45,8 +47,19 @@ already be in =known_hosts= and its key already usable by =ssh-agent= or an
 unencrypted key file.  Host key policy itself is left to the operator's
 =ssh_config=.
 
-The local socket is named from a hash of the whole URI, so two connections
-never share one tunnel.
+The local socket lives in a directory made for that tunnel alone, with
+=mkdtemp()= --- mode =0700=, owned by the engine's user, under
+=$XDG_RUNTIME_DIR= (or the temporary directory when there is none) --- so
+two connections never share one, and nothing can be waiting there before
+ssh binds it.  The tunnel counts as up only when its socket accepts a
+connection: an ssh that exits first (an unknown host, a refused key, a
+forward it could not bind, which =ExitOnForwardFailure= turns into an
+exit) fails the start with ssh's exit status, and one that has not
+forwarded within fifteen seconds is stopped and fails it too.  Stopping
+the pod stops ssh and removes the socket and its directory.  Before 1.1.4
+the socket was =/tmp/podman-HASH.sock=, a name any user could compute and
+create first, a socket left by a crashed run broke every request after
+it, and the tunnel was given half a second and then assumed to work.
 
 A *named* connection is resolved with =podman system connection inspect=
 by the first request the pod makes --- a handler call or the event

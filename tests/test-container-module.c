@@ -502,13 +502,20 @@ test_container_ssh_tunnel_argv(void)
     g_assert_cmpstr(argv[3],  ==, "BatchMode=yes");
     g_assert_cmpstr(argv[4],  ==, "-o");
     g_assert_cmpstr(argv[5],  ==, "ConnectTimeout=10");
-    g_assert_cmpstr(argv[6],  ==, "-L");
-    g_assert_cmpstr(argv[7],  ==,
+    /* A forward that cannot be set up is an exit, not a quiet ssh. */
+    g_assert_cmpstr(argv[6],  ==, "-o");
+    g_assert_cmpstr(argv[7],  ==, "ExitOnForwardFailure=yes");
+    g_assert_cmpstr(argv[8],  ==, "-o");
+    g_assert_cmpstr(argv[9],  ==, "StreamLocalBindUnlink=yes");
+    g_assert_cmpstr(argv[10], ==, "-L");
+    g_assert_cmpstr(argv[11], ==,
                     "/tmp/podman-deadbeef.sock:/run/podman/podman.sock");
-    g_assert_cmpstr(argv[8],  ==, "admin@myhost");
-    g_assert_cmpstr(argv[9],  ==, "-p");
-    g_assert_cmpstr(argv[10], ==, "2222");
-    g_assert_null(argv[11]);
+    g_assert_cmpstr(argv[12], ==, "-p");
+    g_assert_cmpstr(argv[13], ==, "2222");
+    /* Options end before the destination: a "-host" is a host. */
+    g_assert_cmpstr(argv[14], ==, "--");
+    g_assert_cmpstr(argv[15], ==, "admin@myhost");
+    g_assert_null(argv[16]);
 
     g_strfreev(argv);
 }
@@ -545,27 +552,57 @@ test_container_ssh_tunnel_argv_no_host(void)
 
 /*
  * Two connections must not share one local socket, or the second host's
- * requests are answered by the first host's tunnel.
+ * requests are answered by the first host's tunnel -- and the socket must
+ * live somewhere nobody else can have put something first (VENTURE #821).
+ *
+ * It was /tmp/podman-HASH.sock: computable from the URI by any user on
+ * the machine, who could create it before the tunnel did, and "stable so
+ * a restart finds it" meant a restart found the dead socket of the last
+ * run, which ssh could not bind over.  Now each tunnel gets a fresh
+ * mkdtemp() directory: ours, 0700, and empty.
  */
 static void
 test_container_ssh_tunnel_socket_distinct(void)
 {
-    gchar *a;
-    gchar *b;
-    gchar *a2;
+    const gchar *uris[] = {
+        "ssh://root@alpha/s.sock",
+        "ssh://root@beta/s.sock",
+        "ssh://root@alpha/s.sock",
+    };
+    gchar       *paths[G_N_ELEMENTS(uris)];
+    guint        i;
 
-    a  = container_ssh_tunnel_socket_path("ssh://root@alpha/s.sock");
-    b  = container_ssh_tunnel_socket_path("ssh://root@beta/s.sock");
-    a2 = container_ssh_tunnel_socket_path("ssh://root@alpha/s.sock");
+    for (i = 0; i < G_N_ELEMENTS(uris); i++)
+    {
+        g_autofree gchar *dir = NULL;
+        GStatBuf          st;
 
-    g_assert_cmpstr(a, !=, b);
-    g_assert_cmpstr(a, ==, a2);   /* and stable, so a restart finds it */
-    g_assert_true(g_str_has_prefix(a, "/tmp/podman-"));
-    g_assert_true(g_str_has_suffix(a, ".sock"));
+        paths[i] = container_ssh_tunnel_socket_path(uris[i]);
+        g_assert_nonnull(paths[i]);
+        g_assert_true(g_str_has_suffix(paths[i], ".sock"));
 
-    g_free(a);
-    g_free(b);
-    g_free(a2);
+        /* The socket itself does not exist yet: ssh makes it. */
+        g_assert_false(g_file_test(paths[i], G_FILE_TEST_EXISTS));
+
+        dir = g_path_get_dirname(paths[i]);
+        g_assert_cmpint(g_lstat(dir, &st), ==, 0);
+        g_assert_true(S_ISDIR(st.st_mode));
+        g_assert_cmpuint(st.st_mode & 07777, ==, 0700);
+        g_assert_cmpuint(st.st_uid, ==, getuid());
+    }
+
+    /* Distinct per tunnel -- the same URI twice included. */
+    g_assert_cmpstr(paths[0], !=, paths[1]);
+    g_assert_cmpstr(paths[0], !=, paths[2]);
+
+    for (i = 0; i < G_N_ELEMENTS(uris); i++)
+    {
+        g_autofree gchar *dir = g_path_get_dirname(paths[i]);
+
+        container_ssh_tunnel_remove_socket(paths[i]);
+        g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+        g_free(paths[i]);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -756,7 +793,7 @@ test_container_ssh_tunnel_live(void)
     g_object_unref(m);
 
     g_assert_false(prompted);
-    /* apply() sleeps 500ms by design; anything near a minute is a hang. */
+    /* apply() waits for ssh to exit or forward; a minute is a hang. */
     g_assert_cmpint(elapsed_ms, <, 10000);
 
     g_remove(marker);
@@ -3805,6 +3842,199 @@ test_container_named_connection_resolves_once(void)
     script_server_free(real);
 }
 
+/*
+ * Points XDG_RUNTIME_DIR at a fresh directory, before anything has asked
+ * GLib for it, so the tunnel's private directory lands where the test can
+ * see it -- and see that it is gone afterwards.
+ */
+static gchar *
+private_runtime_dir(void)
+{
+    gchar *dir = g_dir_make_tmp("podomation-runtime-XXXXXX", NULL);
+
+    g_assert_nonnull(dir);
+    g_setenv("XDG_RUNTIME_DIR", dir, TRUE);
+    g_assert_cmpstr(g_get_user_runtime_dir(), ==, dir);
+    return dir;
+}
+
+static gboolean
+dir_is_empty(const gchar *path)
+{
+    GDir     *dir = g_dir_open(path, 0, NULL);
+    gboolean  empty;
+
+    g_assert_nonnull(dir);
+    empty = (g_dir_read_name(dir) == NULL);
+    g_dir_close(dir);
+    return empty;
+}
+
+/*
+ * An ssh that exits is a failed tunnel, said at once (VENTURE #821).
+ *
+ * The tunnel used to be given half a second and reported up whatever
+ * ssh had done in it, so an unknown host or a refused key showed up
+ * later as every request failing to connect to a socket nobody had made.
+ */
+static void
+test_container_ssh_tunnel_exit_is_failure(void)
+{
+    PodContainerModule *m;
+    GError             *error = NULL;
+    g_autofree gchar   *runtime = NULL;
+    g_autofree gchar   *bin = NULL;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    runtime = private_runtime_dir();
+    bin = g_dir_make_tmp("podomation-fake-ssh-XXXXXX", NULL);
+    g_assert_nonnull(bin);
+    write_fake_tool(bin, "ssh", "echo 'Host key verification failed.' >&2\n"
+                                "exit 255");
+    prepend_path(bin);
+
+    m = pod_container_module_new();
+    g_assert_false(container_start_ssh_tunnel(m, "ssh://u@h/run/p.sock",
+                                              &error));
+    g_assert_nonnull(error);
+    g_assert_nonnull(strstr(error->message, "ssh exited (status 255)"));
+    g_assert_null(m->ssh_proc);
+    g_assert_null(m->ssh_tunnel_socket);
+    g_clear_error(&error);
+
+    /* Nothing is left behind: no directory, no socket. */
+    g_assert_true(dir_is_empty(runtime));
+
+    g_object_unref(m);
+}
+
+/* An ssh that neither forwards nor exits is a failure after the timeout. */
+static void
+test_container_ssh_tunnel_never_ready_times_out(void)
+{
+    PodContainerModule *m;
+    GError             *error = NULL;
+    g_autofree gchar   *runtime = NULL;
+    g_autofree gchar   *bin = NULL;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    runtime = private_runtime_dir();
+    bin = g_dir_make_tmp("podomation-fake-ssh-XXXXXX", NULL);
+    g_assert_nonnull(bin);
+    write_fake_tool(bin, "ssh", "exec sleep 30");
+    prepend_path(bin);
+
+    m = pod_container_module_new();
+    m->tunnel_ready_timeout_ms = 300;
+    g_assert_false(container_start_ssh_tunnel(m, "ssh://u@h/run/p.sock",
+                                              &error));
+    g_assert_true(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT));
+    g_clear_error(&error);
+    g_assert_null(m->ssh_proc);
+    g_assert_true(dir_is_empty(runtime));
+
+    g_object_unref(m);
+}
+
+/*
+ * A tunnel that comes up is used, and taken down with its socket
+ * (VENTURE #821).  The fake ssh is a few lines of Python that binds the
+ * -L socket and answers every connection as podman would.
+ */
+static void
+test_container_ssh_tunnel_ready_and_removed(void)
+{
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GError             *error = NULL;
+    g_autofree gchar   *runtime = NULL;
+    g_autofree gchar   *bin = NULL;
+    g_autofree gchar   *python = g_find_program_in_path("python3");
+    g_autofree gchar   *script = NULL;
+    g_autofree gchar   *tunnel_dir = NULL;
+    const gchar        *count = NULL;
+
+    if (python == NULL)
+    {
+        g_test_skip("needs python3 for the fake ssh");
+        return;
+    }
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    runtime = private_runtime_dir();
+    bin = g_dir_make_tmp("podomation-fake-ssh-XXXXXX", NULL);
+    g_assert_nonnull(bin);
+    script = g_strdup_printf(
+        "exec '%s' -I -c '\n"
+        "import socket, sys\n"
+        "a = sys.argv[1:]\n"
+        "assert \"ExitOnForwardFailure=yes\" in a\n"
+        "local = a[a.index(\"-L\") + 1].rsplit(\":\", 1)[0]\n"
+        "s = socket.socket(socket.AF_UNIX)\n"
+        "s.bind(local)\n"
+        "s.listen(8)\n"
+        "while True:\n"
+        "    c, _ = s.accept()\n"
+        "    data = b\"\"\n"
+        "    while b\"\\r\\n\\r\\n\" not in data:\n"
+        "        chunk = c.recv(4096)\n"
+        "        if not chunk:\n"
+        "            break\n"
+        "        data += chunk\n"
+        "    try:\n"
+        "        if data:\n"
+        "            c.sendall(b\"HTTP/1.1 200 OK\\r\\n\""
+        " b\"Content-Length: 2\\r\\n\\r\\n[]\")\n"
+        "    except OSError:\n"
+        "        pass\n"
+        "    c.close()\n"
+        "' \"$@\"", python);
+    write_fake_tool(bin, "ssh", script);
+    prepend_path(bin);
+
+    m = pod_container_module_new();
+    m->request_timeout = 5;
+    g_assert_true(container_start_ssh_tunnel(m, "ssh://u@h/run/p.sock",
+                                             &error));
+    g_assert_no_error(error);
+    g_assert_nonnull(m->ssh_tunnel_socket);
+    g_assert_true(g_str_has_prefix(m->ssh_tunnel_socket, runtime));
+    tunnel_dir = g_path_get_dirname(m->ssh_tunnel_socket);
+
+    g_assert_true(handle_list(m, &result, &error));
+    g_assert_no_error(error);
+    g_assert_true(g_variant_lookup(result, "count", "&s", &count));
+    g_assert_cmpstr(count, ==, "0");
+    g_variant_unref(result);
+
+    g_object_unref(m);
+
+    /* Disposed: the ssh is gone and so is its directory. */
+    g_assert_false(g_file_test(tunnel_dir, G_FILE_TEST_EXISTS));
+    g_assert_true(dir_is_empty(runtime));
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -4021,6 +4251,13 @@ main(int   argc,
 
     g_test_add_func("/container/named-connection-resolves-once",
                     test_container_named_connection_resolves_once);
+
+    g_test_add_func("/container/ssh-tunnel-exit-is-failure",
+                    test_container_ssh_tunnel_exit_is_failure);
+    g_test_add_func("/container/ssh-tunnel-never-ready-times-out",
+                    test_container_ssh_tunnel_never_ready_times_out);
+    g_test_add_func("/container/ssh-tunnel-ready-and-removed",
+                    test_container_ssh_tunnel_ready_and_removed);
 
     return g_test_run();
 }

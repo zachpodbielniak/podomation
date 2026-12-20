@@ -22,6 +22,8 @@
 #include <gio/gio.h>
 #include <gio/gunixsocketaddress.h>
 #include <json-glib/json-glib.h>
+#include <glib/gstdio.h>
+#include <errno.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -52,6 +54,12 @@ typedef enum {
  */
 #define CONTAINER_DEFAULT_REQUEST_TIMEOUT (60)
 
+/*
+ * How long an SSH tunnel has to start accepting connections: ssh's own
+ * ConnectTimeout of ten seconds, and the handshake after it.
+ */
+#define CONTAINER_TUNNEL_READY_TIMEOUT_MS (15000)
+
 /* ------------------------------------------------------------------ */
 /* PodContainerModule instance                                        */
 /* ------------------------------------------------------------------ */
@@ -81,7 +89,8 @@ struct _PodContainerModule
 
     /* SSH tunnel state */
     GSubprocess    *ssh_proc;            /* ssh -N -L process */
-    gchar          *ssh_tunnel_socket;   /* /tmp/podman-HASH.sock */
+    gchar          *ssh_tunnel_socket;   /* <private 0700 dir>/podman.sock */
+    guint           tunnel_ready_timeout_ms;
 
     /* Reconnect config */
     guint           reconnect_delay_ms;
@@ -1467,25 +1476,70 @@ parse_ssh_uri(const gchar *uri,
 }
 
 /*
- * The local socket the tunnel listens on, derived from the whole URI so
- * that two connections cannot share one: a second machine reusing the
- * first machine's tunnel answers every request with the wrong host's
- * containers, which looks like podman lying rather than like a name
- * collision.
+ * The local socket the tunnel listens on, in a directory made for it.
  *
- * Returns: (transfer full) the socket path.
+ * It used to be /tmp/podman-HASH.sock, a name anyone could compute from
+ * the URI (VENTURE #821).  Another user could create it first -- a socket
+ * of their own that every request then went to, or a plain file -- and
+ * a socket left behind by a crashed run was just as fatal: ssh could not
+ * bind over it, kept running without the forward, and every request hit
+ * the dead socket.  A directory from mkdtemp() is 0700, ours, and new,
+ * so nothing can be waiting in it, and two tunnels -- two URIs, or the
+ * same one twice -- never share a socket.  It goes under
+ * XDG_RUNTIME_DIR when there is one (per-user and cleared at logout),
+ * else the temporary directory.
+ *
+ * @ssh_uri is not part of the name any more; it is only what the warning
+ * names when the directory cannot be made.
+ *
+ * Returns: (transfer full) (nullable): the socket path, or NULL.
  */
 static gchar *
 container_ssh_tunnel_socket_path(const gchar *ssh_uri)
 {
-    return g_strdup_printf("/tmp/podman-%08x.sock", g_str_hash(ssh_uri));
+    const gchar      *base = g_get_user_runtime_dir();
+    g_autofree gchar *tmpl = NULL;
+    gchar            *dir;
+
+    if (base == NULL || !g_file_test(base, G_FILE_TEST_IS_DIR))
+        base = g_get_tmp_dir();
+
+    tmpl = g_build_filename(base, "podomation-ssh-XXXXXX", NULL);
+    dir  = g_mkdtemp_full(tmpl, 0700);
+    if (dir == NULL)
+    {
+        g_warning("ContainerModule: cannot make a private directory for the "
+                  "SSH tunnel to %s under %s: %s", ssh_uri, base,
+                  g_strerror(errno));
+        return NULL;
+    }
+
+    return g_build_filename(dir, "podman.sock", NULL);
+}
+
+/*
+ * Removes a tunnel's socket and the private directory around it.
+ */
+static void
+container_ssh_tunnel_remove_socket(const gchar *tunnel_sock)
+{
+    g_autofree gchar *dir = NULL;
+
+    if (tunnel_sock == NULL)
+        return;
+
+    dir = g_path_get_dirname(tunnel_sock);
+    g_unlink(tunnel_sock);
+    g_rmdir(dir);
 }
 
 /*
  * Build the tunnel's command line:
  *
  *   ssh -N -o BatchMode=yes -o ConnectTimeout=10
- *       -L /tmp/podman-HASH.sock:remote_sock [user@]host -p port
+ *       -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes
+ *       -L $RUNTIME/podomation-ssh-XXXXXX/podman.sock:remote_sock
+ *       -p port -- [user@]host
  *
  * Split out of container_start_ssh_tunnel() and kept pure so the command
  * line can be asserted on with no ssh anywhere.  The test that covered
@@ -1508,6 +1562,13 @@ container_ssh_tunnel_socket_path(const gchar *ssh_uri)
  *
  * ConnectTimeout bounds the other way this hangs: a host that accepts
  * nothing, where ssh would otherwise sit out the kernel's TCP timeout.
+ *
+ * ExitOnForwardFailure makes a forward that cannot be set up an exit
+ * rather than an ssh that stays up forwarding nothing, which is what lets
+ * container_wait_for_tunnel() tell the two apart (VENTURE #821).
+ * StreamLocalBindUnlink lets it bind in its own fresh directory even if
+ * something was put there.  "--" ends the options, so a host or user from
+ * the URI that begins with '-' is a name, never an option.
  *
  * Returns: (transfer full) (nullable) a NULL-terminated argv, or NULL
  * when the URI names no host.
@@ -1544,16 +1605,21 @@ container_build_ssh_tunnel_argv(const gchar *ssh_uri,
     g_ptr_array_add(argv, g_strdup("BatchMode=yes"));
     g_ptr_array_add(argv, g_strdup("-o"));
     g_ptr_array_add(argv, g_strdup("ConnectTimeout=10"));
+    g_ptr_array_add(argv, g_strdup("-o"));
+    g_ptr_array_add(argv, g_strdup("ExitOnForwardFailure=yes"));
+    g_ptr_array_add(argv, g_strdup("-o"));
+    g_ptr_array_add(argv, g_strdup("StreamLocalBindUnlink=yes"));
     g_ptr_array_add(argv, g_strdup("-L"));
     g_ptr_array_add(argv, g_strdup_printf("%s:%s", tunnel_socket, remote_sock));
+    g_ptr_array_add(argv, g_strdup("-p"));
+    g_ptr_array_add(argv, g_strdup_printf("%u", (guint)port));
+    g_ptr_array_add(argv, g_strdup("--"));
 
     if (user != NULL && user[0] != '\0')
         g_ptr_array_add(argv, g_strdup_printf("%s@%s", user, host));
     else
         g_ptr_array_add(argv, g_strdup(host));
 
-    g_ptr_array_add(argv, g_strdup("-p"));
-    g_ptr_array_add(argv, g_strdup_printf("%u", (guint)port));
     g_ptr_array_add(argv, NULL);
 
     g_free(user);
@@ -1564,9 +1630,98 @@ container_build_ssh_tunnel_argv(const gchar *ssh_uri,
 }
 
 /*
- * Spawn the SSH tunnel built above.
+ * Stops the tunnel, if there is one, and removes its socket.
+ *
+ * Waits for the ssh to be reaped: force_exit() only sends the signal, and
+ * the socket must not be removed while a process could still bind it.
+ */
+static void
+container_stop_ssh_tunnel(PodContainerModule *self)
+{
+    if (self->ssh_proc != NULL)
+    {
+        g_subprocess_force_exit(self->ssh_proc);
+        g_subprocess_wait(self->ssh_proc, NULL, NULL);
+        g_clear_object(&self->ssh_proc);
+    }
+
+    container_ssh_tunnel_remove_socket(self->ssh_tunnel_socket);
+    g_clear_pointer(&self->ssh_tunnel_socket, g_free);
+}
+
+/*
+ * Waits until the tunnel's socket accepts a connection.
+ *
+ * The tunnel used to be given half a second and then trusted.  An ssh
+ * that had already exited -- a refused key, an unknown host, a forward
+ * it could not bind -- was reported as a working tunnel, and the failure
+ * surfaced later as every request failing to connect, with nothing
+ * naming ssh.  A slow handshake failed the same way the other way round
+ * (VENTURE #821).  Now: ready when a connect succeeds; failed, with the
+ * exit status, when ssh exits first; failed when @timeout_ms passes.
+ * Polled at 50 ms -- ssh offers nothing to wait on, and this runs once
+ * per tunnel.
+ */
+static gboolean
+container_wait_for_tunnel(GSubprocess  *proc,
+                          const gchar  *tunnel_sock,
+                          guint         timeout_ms,
+                          GError      **error)
+{
+    gint64 deadline = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+
+    for (;;)
+    {
+        GSocketAddress    *addr;
+        GSocketClient     *client;
+        GSocketConnection *conn;
+
+        /* NULL once the child has been reaped: ssh has given up. */
+        if (g_subprocess_get_identifier(proc) == NULL)
+        {
+            g_subprocess_wait(proc, NULL, NULL);
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_CONNECTION_REFUSED,
+                        "container: ssh exited (status %d) before the "
+                        "tunnel was up",
+                        g_subprocess_get_if_exited(proc)
+                        ? g_subprocess_get_exit_status(proc) : -1);
+            return FALSE;
+        }
+
+        if (g_file_test(tunnel_sock, G_FILE_TEST_EXISTS))
+        {
+            client = g_socket_client_new();
+            addr   = g_unix_socket_address_new(tunnel_sock);
+            conn   = g_socket_client_connect(client,
+                                             G_SOCKET_CONNECTABLE(addr),
+                                             NULL, NULL);
+            g_object_unref(addr);
+            g_object_unref(client);
+
+            if (conn != NULL)
+            {
+                g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
+                g_object_unref(conn);
+                return TRUE;
+            }
+        }
+
+        if (g_get_monotonic_time() >= deadline)
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
+                        "container: the SSH tunnel was not up after %u ms",
+                        timeout_ms);
+            return FALSE;
+        }
+
+        g_usleep(50 * 1000);
+    }
+}
+
+/*
+ * Spawn the SSH tunnel built above and wait for it to be usable.
  * Sets self->ssh_proc and self->ssh_tunnel_socket.
- * Returns TRUE on success.
+ * Returns TRUE on success; on failure nothing is left running or on disk.
  */
 static gboolean
 container_start_ssh_tunnel(PodContainerModule *self,
@@ -1577,13 +1732,24 @@ container_start_ssh_tunnel(PodContainerModule *self,
     gchar      **argv;
     GSubprocess *proc;
 
+    /* A second URI replaces the first tunnel rather than leaking it. */
+    container_stop_ssh_tunnel(self);
+
     tunnel_sock = container_ssh_tunnel_socket_path(ssh_uri);
+    if (tunnel_sock == NULL)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "container: cannot make a private directory "
+                            "for the SSH tunnel");
+        return FALSE;
+    }
 
     argv = container_build_ssh_tunnel_argv(ssh_uri, tunnel_sock);
     if (argv == NULL)
     {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                     "container: cannot parse SSH URI: %s", ssh_uri);
+        container_ssh_tunnel_remove_socket(tunnel_sock);
         g_free(tunnel_sock);
         return FALSE;
     }
@@ -1594,12 +1760,21 @@ container_start_ssh_tunnel(PodContainerModule *self,
 
     if (proc == NULL)
     {
+        container_ssh_tunnel_remove_socket(tunnel_sock);
         g_free(tunnel_sock);
         return FALSE;
     }
 
-    /* Give the tunnel a moment to establish */
-    g_usleep(500000);
+    if (!container_wait_for_tunnel(proc, tunnel_sock,
+                                   self->tunnel_ready_timeout_ms, error))
+    {
+        g_subprocess_force_exit(proc);
+        g_subprocess_wait(proc, NULL, NULL);
+        g_object_unref(proc);
+        container_ssh_tunnel_remove_socket(tunnel_sock);
+        g_free(tunnel_sock);
+        return FALSE;
+    }
 
     self->ssh_proc          = proc;
     self->ssh_tunnel_socket = tunnel_sock;
@@ -4352,12 +4527,8 @@ pod_container_module_dispose(GObject *object)
 
     g_clear_object(&self->stream_cancel);
 
-    /* Terminate SSH tunnel if running */
-    if (self->ssh_proc != NULL)
-    {
-        g_subprocess_force_exit(self->ssh_proc);
-        g_clear_object(&self->ssh_proc);
-    }
+    /* Terminate SSH tunnel if running, and take its socket with it */
+    container_stop_ssh_tunnel(self);
 
     G_OBJECT_CLASS(pod_container_module_parent_class)->dispose(object);
 }
@@ -4463,6 +4634,7 @@ pod_container_module_init(PodContainerModule *self)
     self->conn_type          = CONTAINER_CONN_UNIX;
     self->ssh_proc           = NULL;
     self->ssh_tunnel_socket  = NULL;
+    self->tunnel_ready_timeout_ms = CONTAINER_TUNNEL_READY_TIMEOUT_MS;
     self->reconnect_delay_ms = 5000;
     self->max_reconnects     = 0;
     self->request_timeout    = CONTAINER_DEFAULT_REQUEST_TIMEOUT;
