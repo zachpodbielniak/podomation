@@ -3503,9 +3503,11 @@ request_line_for(const gchar *handler,
     script_server_add(ss, json_response(200, "{}"), FALSE);
     script_server_start(ss);
 
+    g_variant_ref_sink(params);
     m  = script_module(ss, 5);
     ok = pod_container_module_handle_event(POD_EVENT_HANDLER(m), handler,
                                            NULL, params, &result);
+    g_variant_unref(params);
     g_assert_true(ok);
 
     g_assert_cmpuint(ss->requests->len, ==, 1);
@@ -3588,10 +3590,10 @@ test_container_request_refuses_crlf(void)
         script_server_add(ss, json_response(200, "{}"), FALSE);
         script_server_start(ss);
 
-        params = g_variant_new("(ss)",
+        params = g_variant_ref_sink(g_variant_new("(ss)",
                                "web HTTP/1.1\r\nHost: x\r\n\r\n"
                                "DELETE /v4.0.0/libpod/containers/db",
-                               "");
+                               ""));
 
         m  = script_module(ss, 5);
         ok = pod_container_module_handle_event(POD_EVENT_HANDLER(m),
@@ -3608,6 +3610,7 @@ test_container_request_refuses_crlf(void)
         g_assert_cmpuint(ss->requests->len, ==, 0);
 
         g_variant_unref(result);
+        g_variant_unref(params);
         g_object_unref(m);
         script_server_free(ss);
     }
