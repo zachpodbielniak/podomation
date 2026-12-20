@@ -1154,7 +1154,7 @@ typedef struct _PodVaultConfig {
  * @executable: shell executable path (default "/bin/bash")
  * @flag: flag to pass the command string (default "-c")
  * @timeout_ms: timeout in milliseconds before killing the process, 0 = no timeout (default 5000)
- * @on_error: what to do when shell command fails — "empty", "warn", or "fatal" (default "warn")
+ * @on_error: what to do when shell command fails — "empty", "warn", or "fatal" (default "warn"); "fatal" fails strict interpolation and never ends the process
  *
  * Configuration for the $() shell substitution feature in string interpolation.
  */

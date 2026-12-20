@@ -10,6 +10,7 @@
 
 #include "pod-interpolation.h"
 #include "pod-error.h"
+#include "pod-subprocess.h"
 #include "config/pod-config.h"
 
 #include <math.h>
@@ -1449,129 +1450,311 @@ resolve_expression(const gchar *expr,
 
 /* --- Shell substitution helpers --- */
 
-/**
- * pod_shell_exec:
- * @command: the shell command to execute
- * @shell_exe: path to the shell executable (e.g. "/bin/bash")
- * @shell_flag: flag to pass the command string (e.g. "-c")
- * @on_error: error behaviour — "empty", "warn", or "fatal"
+/*
+ * Where in a shell command an expansion lands, which decides how its
+ * value has to be quoted to stay one literal word.
+ */
+typedef enum
+{
+    SHELL_UNQUOTED,
+    SHELL_SINGLE,
+    SHELL_DOUBLE
+} ShellQuoteState;
+
+/*
+ * Appends @value to @out quoted for @state, so that the shell reads it as
+ * literal text and nothing else.
  *
- * Runs @command by invoking `@shell_exe @shell_flag @command` via
- * g_spawn_sync(). Captures stdout; stderr is discarded. Strips all
- * trailing newlines from stdout, matching standard shell `$()` behaviour.
+ * `{var}` inside `$( )` used to be pasted into the command as it was,
+ * and the command goes to `bash -c` (VENTURE #818).  A value is data --
+ * an event field, a webhook body, a file name -- and with that paste a
+ * `;`, a `$( )` or a backquote in it ran as code on the engine's host.
+ * Quoting depends on the context the expansion sits in, because the
+ * command around it may already be quoting:
  *
- * If the spawn fails or the command exits non-zero, behaviour is
- * determined by @on_error:
- *   - "empty": return an empty string silently
- *   - "warn": log a g_warning() and return an empty string
- *   - "fatal": call g_error() (program terminates)
+ *   unquoted   g_shell_quote(): the value becomes one single-quoted word
+ *   '...'      each ' becomes '\'' -- close, escaped quote, reopen
+ *   "..."      \, ", $ and ` are backslash-escaped
  *
- * Returns: (transfer full): the captured stdout with trailing newlines
- *   stripped. Never %NULL. Free with g_free().
+ * So `$(systemctl is-active {svc})`, `$(echo "{msg}")` and
+ * `$(grep '{pat}' f)` all keep working, and none can be broken out of.
+ */
+static void
+shell_append_quoted(GString         *out,
+                    const gchar     *value,
+                    ShellQuoteState  state)
+{
+    const gchar *p;
+
+    switch (state)
+    {
+    case SHELL_UNQUOTED:
+        {
+            gchar *quoted = g_shell_quote(value);
+
+            g_string_append(out, quoted);
+            g_free(quoted);
+        }
+        break;
+
+    case SHELL_SINGLE:
+        for (p = value; *p != '\0'; p++)
+        {
+            if (*p == '\'')
+                g_string_append(out, "'\\''");
+            else
+                g_string_append_c(out, *p);
+        }
+        break;
+
+    case SHELL_DOUBLE:
+        for (p = value; *p != '\0'; p++)
+        {
+            if (*p == '\\' || *p == '"' || *p == '$' || *p == '`')
+                g_string_append_c(out, '\\');
+            g_string_append_c(out, *p);
+        }
+        break;
+    }
+}
+
+/*
+ * Expands the inside of a `$( )` -- @raw, a command -- for the shell.
+ *
+ * Every `{expr}`, `${ENV}` and nested `$( )` is resolved exactly as
+ * anywhere else, then inserted quoted for the quoting context it sits in
+ * (shell_append_quoted()), so each value is exactly one literal word.
+ * The command's own text is copied as written.  A backslash outside
+ * single quotes copies itself and the character after it, so `\{` and
+ * `\$` stay literal for the shell rather than being expanded here.
+ *
+ * @strict selects pod_interpolate_string_strict() for the expansions;
+ * then NULL is returned with @error set when one of them fails.
+ *
+ * Returns: (transfer full) (nullable): the command to run
  */
 static gchar *
-pod_shell_exec(const gchar *command,
-               const gchar *shell_exe,
-               const gchar *shell_flag,
-               const gchar *on_error)
+shell_expand_command(const gchar  *raw,
+                     GHashTable   *result_scope,
+                     gboolean      strict,
+                     GError      **error)
 {
-    gchar    *argv[4];
-    gchar    *stdout_str = NULL;
-    gint      exit_status = 0;
-    GError   *err = NULL;
-    gboolean  ok;
-    gchar    *end;
+    GString         *out = g_string_new(NULL);
+    ShellQuoteState  state = SHELL_UNQUOTED;
+    const gchar     *p = raw;
 
-    argv[0] = (gchar *)shell_exe;
-    argv[1] = (gchar *)shell_flag;
-    argv[2] = (gchar *)command;
+    while (*p != '\0')
+    {
+        const gchar *close = NULL;
+
+        /* Quoting state, as the shell will read it. */
+        if (state != SHELL_SINGLE && *p == '\\' && p[1] != '\0')
+        {
+            g_string_append_len(out, p, 2);
+            p += 2;
+            continue;
+        }
+
+        if (*p == '\'' && state != SHELL_DOUBLE)
+        {
+            state = (state == SHELL_SINGLE) ? SHELL_UNQUOTED : SHELL_SINGLE;
+            g_string_append_c(out, *p++);
+            continue;
+        }
+
+        if (*p == '"' && state != SHELL_SINGLE)
+        {
+            state = (state == SHELL_DOUBLE) ? SHELL_UNQUOTED : SHELL_DOUBLE;
+            g_string_append_c(out, *p++);
+            continue;
+        }
+
+        /* The three expansions; each ends at @close, inclusive. */
+        if (*p == '$' && p[1] == '(')
+            close = find_closing_paren(p + 2);
+        else if (*p == '$' && p[1] == '{')
+            close = strchr(p + 2, '}');
+        else if (*p == '{' && result_scope != NULL)
+            close = find_closing_brace(p + 1);
+        else
+        {
+            g_string_append_c(out, *p++);
+            continue;
+        }
+
+        if (close == NULL)
+        {
+            /* Unclosed: the rest is literal, as it always was. */
+            g_string_append(out, p);
+            break;
+        }
+
+        {
+            gchar *token = g_strndup(p, (gsize)(close - p + 1));
+            gchar *value;
+
+            value = strict
+                    ? pod_interpolate_string_strict(token, result_scope, error)
+                    : pod_interpolate_string(token, result_scope);
+            g_free(token);
+
+            if (value == NULL)
+            {
+                g_string_free(out, TRUE);
+                return NULL;
+            }
+
+            shell_append_quoted(out, value, state);
+            g_free(value);
+        }
+
+        p = close + 1;
+    }
+
+    return g_string_free(out, FALSE);
+}
+
+/*
+ * Runs @command as `@shell_exe @shell_flag @command`, bounded.
+ *
+ * It was g_spawn_sync() with no deadline, so a `$(...)` that never
+ * finished -- a network call with no timeout of its own, a command
+ * waiting on stdin -- held the dispatch, and with it every pod, for ever
+ * (VENTURE #818).  shell.timeout_ms is enforced now: the command's
+ * whole process group is killed at the deadline and the substitution
+ * fails.  0 waits for ever, as the config documents.  Output that is
+ * not UTF-8 is repaired rather than refused: it is the answer.
+ *
+ * Returns: TRUE with *@stdout_out set (trailing newlines stripped, as
+ * `$()` does) when the command ran and exited 0; FALSE with @error set
+ * otherwise.
+ */
+static gboolean
+shell_run(const gchar  *command,
+          const gchar  *shell_exe,
+          const gchar  *shell_flag,
+          guint         timeout_ms,
+          gchar       **stdout_out,
+          GError      **error)
+{
+    const gchar *argv[4];
+    gchar       *out = NULL;
+    gint         exit_status = 0;
+    gchar       *end;
+
+    argv[0] = shell_exe;
+    argv[1] = shell_flag;
+    argv[2] = command;
     argv[3] = NULL;
 
-    ok = g_spawn_sync(NULL,
-                      argv,
-                      NULL,
-                      G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
-                      NULL,
-                      NULL,
-                      &stdout_str,
-                      NULL,
-                      &exit_status,
-                      &err);
+    *stdout_out = NULL;
 
-    if (!ok)
+    if (!pod_subprocess_run_sync_full(argv, NULL,
+                                      timeout_ms == 0
+                                      ? POD_SUBPROCESS_NO_TIMEOUT : timeout_ms,
+                                      TRUE, &out, NULL, &exit_status, error))
     {
-        if (g_strcmp0(on_error, "fatal") == 0)
-            g_error("pod-interpolation: shell spawn failed: %s", err->message);
-        else if (g_strcmp0(on_error, "empty") != 0)
-            g_warning("pod-interpolation: shell spawn failed: %s", err->message);
-
-        g_error_free(err);
-        g_free(stdout_str);
-        return g_strdup("");
+        g_free(out);
+        g_prefix_error(error, "shell command failed: ");
+        return FALSE;
     }
 
     if (exit_status != 0)
     {
-        if (g_strcmp0(on_error, "fatal") == 0)
-            g_error("pod-interpolation: shell command exited with status %d: %s",
+        g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL,
+                    "shell command exited with status %d: %s",
                     exit_status, command);
-        else if (g_strcmp0(on_error, "empty") != 0)
-            g_warning("pod-interpolation: shell command exited with status %d: %s",
-                      exit_status, command);
-
-        g_free(stdout_str);
-        return g_strdup("");
+        g_free(out);
+        return FALSE;
     }
 
-    if (stdout_str == NULL)
-        return g_strdup("");
+    if (out == NULL)
+        out = g_strdup("");
 
     /* Strip ALL trailing newlines (matching bash $() behaviour) */
-    end = stdout_str + strlen(stdout_str);
-    while (end > stdout_str && *(end - 1) == '\n')
+    end = out + strlen(out);
+    while (end > out && *(end - 1) == '\n')
         end--;
     *end = '\0';
 
-    return stdout_str;
+    *stdout_out = out;
+    return TRUE;
 }
 
 /**
  * pod_run_shell_substitution:
  * @command: the pre-expanded shell command to run
+ * @fatal_error: (out) (optional): when non-%NULL and the configured
+ *   on_error is "fatal", receives the failure instead of it being logged
  *
- * Reads the shell configuration from pod_config_get_default() and
- * invokes pod_shell_exec() with the configured executable, flag, and
- * on_error policy. Falls back to safe defaults if the config fields
- * are unset. If the shell module is disabled, returns an empty string.
+ * Reads the shell configuration from pod_config_get_default() and runs
+ * @command with the configured executable, flag and timeout.
  *
- * Returns: (transfer full): the captured and stripped stdout, or an
- *   empty string if shell is disabled or the command fails. Free with
- *   g_free().
+ * On failure, on_error decides: "empty" returns an empty string
+ * silently, "warn" logs a warning and returns an empty string.  "fatal"
+ * fails the interpolation: with @fatal_error that is the strict path's
+ * error, which fails the handler call.  Without it -- the lenient path,
+ * which has no way to fail -- it is a critical and an empty string.  It
+ * used to be g_error(), which aborted the whole engine, and an engine is
+ * often somebody else's process (VENTURE #818).
+ *
+ * Returns: (transfer full) (nullable): the captured and stripped stdout,
+ *   an empty string when the command failed or shell substitution is
+ *   disabled, or %NULL with @fatal_error set.
  */
 static gchar *
-pod_run_shell_substitution(const gchar *command)
+pod_run_shell_substitution(const gchar  *command,
+                           GError      **fatal_error)
 {
     PodConfig       *cfg;
     PodShellConfig  *shell_cfg;
     const gchar     *exe;
     const gchar     *flag;
     const gchar     *on_error;
+    gboolean         fatal;
+    gchar           *result = NULL;
+    GError          *err = NULL;
 
     cfg = pod_config_get_default();
     shell_cfg = &cfg->modules.shell;
 
+    exe      = (shell_cfg->executable != NULL) ? shell_cfg->executable : "/bin/bash";
+    flag     = (shell_cfg->flag      != NULL) ? shell_cfg->flag      : "-c";
+    on_error = (shell_cfg->on_error  != NULL) ? shell_cfg->on_error  : "warn";
+    fatal    = (g_strcmp0(on_error, "fatal") == 0);
+
     if (!shell_cfg->enabled)
     {
+        if (fatal && fatal_error != NULL)
+        {
+            g_set_error_literal(fatal_error, POD_ERROR,
+                                POD_ERROR_INTERPOLATION_SHELL,
+                                "shell substitution is disabled");
+            return NULL;
+        }
+
         g_warning("pod-interpolation: shell substitution is disabled, "
                   "skipping command: %s", command);
         return g_strdup("");
     }
 
-    exe      = (shell_cfg->executable != NULL) ? shell_cfg->executable : "/bin/bash";
-    flag     = (shell_cfg->flag      != NULL) ? shell_cfg->flag      : "-c";
-    on_error = (shell_cfg->on_error  != NULL) ? shell_cfg->on_error  : "warn";
+    if (shell_run(command, exe, flag, shell_cfg->timeout_ms, &result, &err))
+        return result;
 
-    return pod_shell_exec(command, exe, flag, on_error);
+    if (fatal && fatal_error != NULL)
+    {
+        g_propagate_error(fatal_error, err);
+        return NULL;
+    }
+
+    if (fatal)
+        g_critical("pod-interpolation: %s (on_error is fatal; the "
+                   "substitution is empty)", err->message);
+    else if (g_strcmp0(on_error, "empty") != 0)
+        g_warning("pod-interpolation: %s", err->message);
+
+    g_error_free(err);
+    return g_strdup("");
 }
 
 /* --- Public API --- */
@@ -1620,11 +1803,12 @@ pod_interpolate_string(const gchar *input,
 
                 raw_cmd = g_strndup(cmd_start, (gsize)(close - cmd_start));
 
-                /* Expand inner {var} and ${ENV} expressions first */
-                expanded_cmd = pod_interpolate_string(raw_cmd, result_scope);
+                /* Expand inner {var} and ${ENV}, each quoted as one word */
+                expanded_cmd = shell_expand_command(raw_cmd, result_scope,
+                                                    FALSE, NULL);
                 g_free(raw_cmd);
 
-                shell_result = pod_run_shell_substitution(expanded_cmd);
+                shell_result = pod_run_shell_substitution(expanded_cmd, NULL);
                 g_free(expanded_cmd);
 
                 g_string_append(output, shell_result);
@@ -2209,10 +2393,9 @@ pod_interpolate_string_strict(const gchar *input,
 
                 raw_cmd = g_strndup(cmd_start, (gsize)(close - cmd_start));
 
-                /* Expand inner {var} and ${ENV} expressions strictly */
-                expanded_cmd = pod_interpolate_string_strict(raw_cmd,
-                                                              result_scope,
-                                                              error);
+                /* Expand inner {var} and ${ENV} strictly, each one word */
+                expanded_cmd = shell_expand_command(raw_cmd, result_scope,
+                                                    TRUE, error);
                 g_free(raw_cmd);
 
                 if (expanded_cmd == NULL)
@@ -2221,104 +2404,17 @@ pod_interpolate_string_strict(const gchar *input,
                     return NULL;
                 }
 
-                /* Use on_error="fatal" only if the config says so;
-                 * otherwise delegate to pod_run_shell_substitution */
+                /*
+                 * on_error: fatal fails this interpolation with an error;
+                 * anything else behaves as the lenient path does.
+                 */
+                shell_result = pod_run_shell_substitution(expanded_cmd, error);
+                g_free(expanded_cmd);
+
+                if (shell_result == NULL)
                 {
-                    PodConfig      *cfg      = pod_config_get_default();
-                    PodShellConfig *shell_cfg = &cfg->modules.shell;
-                    const gchar    *on_error;
-
-                    on_error = (shell_cfg->on_error != NULL)
-                                   ? shell_cfg->on_error : "warn";
-
-                    if (g_strcmp0(on_error, "fatal") == 0)
-                    {
-                        /* In strict mode with on_error="fatal": run directly
-                         * so spawn errors set GError rather than g_error() */
-                        const gchar *exe  = (shell_cfg->executable != NULL)
-                                                ? shell_cfg->executable
-                                                : "/bin/bash";
-                        const gchar *flag = (shell_cfg->flag != NULL)
-                                                ? shell_cfg->flag : "-c";
-
-                        if (!shell_cfg->enabled)
-                        {
-                            g_set_error(error,
-                                        POD_ERROR,
-                                        POD_ERROR_INTERPOLATION_SHELL,
-                                        "shell substitution is disabled");
-                            g_free(expanded_cmd);
-                            g_string_free(output, TRUE);
-                            return NULL;
-                        }
-
-                        {
-                            gchar    *argv_strict[4];
-                            gchar    *stdout_str   = NULL;
-                            gint      exit_status  = 0;
-                            GError   *spawn_err    = NULL;
-                            gboolean  spawn_ok;
-
-                            argv_strict[0] = (gchar *)exe;
-                            argv_strict[1] = (gchar *)flag;
-                            argv_strict[2] = expanded_cmd;
-                            argv_strict[3] = NULL;
-
-                            spawn_ok = g_spawn_sync(
-                                NULL,
-                                argv_strict,
-                                NULL,
-                                G_SPAWN_SEARCH_PATH |
-                                G_SPAWN_STDERR_TO_DEV_NULL,
-                                NULL, NULL,
-                                &stdout_str, NULL,
-                                &exit_status, &spawn_err);
-
-                            g_free(expanded_cmd);
-
-                            if (!spawn_ok)
-                            {
-                                g_set_error(error,
-                                            POD_ERROR,
-                                            POD_ERROR_INTERPOLATION_SHELL,
-                                            "shell spawn failed: %s",
-                                            spawn_err->message);
-                                g_error_free(spawn_err);
-                                g_free(stdout_str);
-                                g_string_free(output, TRUE);
-                                return NULL;
-                            }
-
-                            if (exit_status != 0)
-                            {
-                                g_set_error(error,
-                                            POD_ERROR,
-                                            POD_ERROR_INTERPOLATION_SHELL,
-                                            "shell command exited with "
-                                            "status %d",
-                                            exit_status);
-                                g_free(stdout_str);
-                                g_string_free(output, TRUE);
-                                return NULL;
-                            }
-
-                            if (stdout_str != NULL)
-                            {
-                                gchar *end = stdout_str + strlen(stdout_str);
-                                while (end > stdout_str && *(end - 1) == '\n')
-                                    end--;
-                                *end = '\0';
-                            }
-
-                            shell_result = (stdout_str != NULL)
-                                               ? stdout_str : g_strdup("");
-                        }
-                    }
-                    else
-                    {
-                        shell_result = pod_run_shell_substitution(expanded_cmd);
-                        g_free(expanded_cmd);
-                    }
+                    g_string_free(output, TRUE);
+                    return NULL;
                 }
 
                 g_string_append(output, shell_result);

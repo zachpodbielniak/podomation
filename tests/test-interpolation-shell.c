@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 
 /* ------------------------------------------------------------------ */
 /* Test helpers                                                        */
@@ -450,6 +451,169 @@ test_shell_double_quoted_arg(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* VENTURE #818: values are data, the command is bounded, fatal is not */
+/* an abort                                                            */
+/* ------------------------------------------------------------------ */
+
+/* A scope holding x = @value. */
+static GHashTable *
+scope_with_x(const gchar *value)
+{
+    GHashTable *scope = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                              (GDestroyNotify)g_variant_unref);
+
+    g_hash_table_insert(scope, g_strdup("x"),
+                        g_variant_ref_sink(g_variant_new_string(value)));
+    return scope;
+}
+
+/*
+ * A value inside $( ) is one literal word, whatever it holds and wherever
+ * it sits.  It was pasted into the command for `bash -c`, so a `;`, a
+ * `$( )` or a quote in an event field ran as code on the host.  Each case
+ * here would create the marker file under the old paste; each must print
+ * the value back instead, byte for byte.
+ */
+static void
+test_shell_values_are_data(void)
+{
+    g_autofree gchar *dir = g_dir_make_tmp("podomation-shell-XXXXXX", NULL);
+    g_autofree gchar *marker = NULL;
+    gchar            *payloads[4];
+    const gchar      *templates[] = {
+        "$(printf %s {x})",
+        "$(printf %s \"{x}\")",
+        "$(printf %s '{x}')",
+        "$(printf %s pre-{x}-post)",
+    };
+    guint i;
+    guint j;
+
+    g_assert_nonnull(dir);
+    marker = g_build_filename(dir, "pwned", NULL);
+    setup_shell_config();
+    POD_CONFIG_SET_STRING(pod_config_get_default()->modules.shell.on_error,
+                          "warn");
+
+    payloads[0] = g_strdup_printf("a; touch %s", marker);
+    payloads[1] = g_strdup_printf("$(touch %s)`touch %s`", marker, marker);
+    payloads[2] = g_strdup_printf("\"; touch %s; echo \"", marker);
+    payloads[3] = g_strdup_printf("it's'; touch %s; '", marker);
+
+    for (i = 0; i < G_N_ELEMENTS(templates); i++)
+    {
+        for (j = 0; j < G_N_ELEMENTS(payloads); j++)
+        {
+            GHashTable       *scope = scope_with_x(payloads[j]);
+            g_autofree gchar *result = NULL;
+            g_autofree gchar *expect = NULL;
+
+            result = pod_interpolate_string(templates[i], scope);
+            expect = (i == 3)
+                     ? g_strdup_printf("pre-%s-post", payloads[j])
+                     : g_strdup(payloads[j]);
+
+            g_test_message("%s with %s -> %s", templates[i], payloads[j],
+                           result);
+            g_assert_cmpstr(result, ==, expect);
+            g_assert_false(g_file_test(marker, G_FILE_TEST_EXISTS));
+
+            g_hash_table_unref(scope);
+        }
+    }
+
+    /* One word, spaces and all: printf %s prints two words run together. */
+    {
+        GHashTable       *scope = scope_with_x("a b");
+        g_autofree gchar *result = pod_interpolate_string("$(printf %s {x})",
+                                                          scope);
+
+        g_assert_cmpstr(result, ==, "a b");
+        g_hash_table_unref(scope);
+    }
+
+    for (j = 0; j < G_N_ELEMENTS(payloads); j++)
+        g_free(payloads[j]);
+    g_rmdir(dir);
+}
+
+/*
+ * shell.timeout_ms is enforced: a command that does not finish is killed
+ * and the substitution is empty, with the reason logged.  It was
+ * "reserved -- not yet enforced", and a $(...) that never returned held
+ * the engine's dispatch with it.
+ */
+static void
+test_shell_timeout_is_enforced(void)
+{
+    PodConfig *cfg = pod_config_get_default();
+    gchar     *result;
+    gint64     began;
+    gint64     took;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    setup_shell_config();
+    POD_CONFIG_SET_STRING(cfg->modules.shell.on_error, "warn");
+    cfg->modules.shell.timeout_ms = 300;
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "pod-interpolation: shell command failed: *");
+
+    began  = g_get_monotonic_time();
+    result = pod_interpolate_string("$(sleep 30)", NULL);
+    took   = g_get_monotonic_time() - began;
+
+    g_test_assert_expected_messages();
+    g_assert_cmpstr(result, ==, "");
+    g_assert_cmpint(took, <, 20 * G_USEC_PER_SEC);
+    g_free(result);
+}
+
+/*
+ * on_error: fatal never aborts the engine (it was g_error()).  The strict
+ * path fails the interpolation with an error; the lenient path, which
+ * has no error to return, logs a critical and substitutes nothing.  In a
+ * subprocess, because the defect is the process ending.
+ */
+static void
+test_shell_fatal_does_not_abort(void)
+{
+    PodConfig *cfg = pod_config_get_default();
+    GError    *error = NULL;
+    gchar     *result;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    setup_shell_config();
+    POD_CONFIG_SET_STRING(cfg->modules.shell.on_error, "fatal");
+
+    result = pod_interpolate_string_strict("$(exit 3)", NULL, &error);
+    g_assert_null(result);
+    g_assert_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL);
+    g_clear_error(&error);
+
+    g_test_expect_message("Podomation", G_LOG_LEVEL_CRITICAL,
+                          "*exited with status 3*on_error is fatal*");
+    result = pod_interpolate_string("$(exit 3)", NULL);
+    g_test_assert_expected_messages();
+    g_assert_cmpstr(result, ==, "");
+    g_free(result);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -494,6 +658,13 @@ main(int   argc,
                     test_shell_empty_command);
     g_test_add_func("/interpolation-shell/double-quoted-arg",
                     test_shell_double_quoted_arg);
+
+    g_test_add_func("/interpolation-shell/values-are-data",
+                    test_shell_values_are_data);
+    g_test_add_func("/interpolation-shell/timeout-is-enforced",
+                    test_shell_timeout_is_enforced);
+    g_test_add_func("/interpolation-shell/fatal-does-not-abort",
+                    test_shell_fatal_does_not_abort);
 
     return g_test_run();
 }

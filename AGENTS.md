@@ -192,7 +192,9 @@ Runs a shell command and inlines its stdout (trailing newlines stripped, matchin
 **`$(...)` only works inside a string literal.** `$` is not a token on its own, so a bare
 `var x = $("cmd");` is a lexer error: `unexpected character '$' (0x24)`.
 
-Inner `{var}` and `${ENV}` are expanded before the shell sees the command:
+Inner `{var}` and `${ENV}` are expanded before the shell sees the command, each inserted
+quoted for where it sits (bare, `'...'` or `"..."`), so a value is always one literal word
+and never code:
 
 ```
 var region  = "$(aws configure get region)";
@@ -209,8 +211,8 @@ shell:
   enabled: true
   executable: /bin/bash   # default
   flag: "-c"              # default
-  timeout_ms: 5000        # reserved — not yet enforced
-  on_error: warn          # empty | warn | fatal
+  timeout_ms: 5000        # enforced; 0 waits for ever
+  on_error: warn          # empty | warn | fatal (fatal never exits the engine)
 ```
 
 `var` declarations are evaluated **config-time** (once at startup).

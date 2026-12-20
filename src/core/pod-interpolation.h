@@ -41,9 +41,12 @@ G_BEGIN_DECLS
  *   - `$(command)` — runs @command via the configured shell (default
  *     `/bin/bash -c`), capturing stdout. Trailing newlines are stripped,
  *     matching standard shell `$()` behaviour. Inner `{var}` and `${ENV}`
- *     expressions are expanded before the command is executed. Shell
+ *     expressions are expanded before the command is executed, each
+ *     inserted quoted for its context so that it is one literal word. The
+ *     command is killed after `PodShellConfig.timeout_ms`. Shell
  *     behaviour on error is controlled by `PodShellConfig.on_error` in the
- *     YAML config under `shell:`.
+ *     YAML config under `shell:`; "fatal" logs a critical here and never
+ *     ends the process.
  *
  * If @input contains no `{` or `$` characters, returns a copy of @input
  * immediately (fast path). Unresolvable result expressions produce a warning

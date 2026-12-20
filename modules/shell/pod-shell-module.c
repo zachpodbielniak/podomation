@@ -114,20 +114,23 @@ pod_shell_module_handle_event(PodEventHandler  *handler,
     argv[2] = (gchar *)command;
     argv[3] = NULL;
 
-    spawn_ok = g_spawn_sync(NULL,
-                            argv,
-                            NULL,
-                            G_SPAWN_SEARCH_PATH,
-                            NULL,
-                            NULL,
-                            &stdout_str,
-                            &stderr_str,
-                            &exit_status,
-                            &err);
+    /*
+     * Bounded by shell.timeout_ms, as $( ) is (VENTURE #818): the key was
+     * documented as the time before the process is killed and read by
+     * nothing, so a command that never finished held the dispatch for
+     * ever.  0 waits for ever.  The status is the exit code proper --
+     * g_spawn_sync() gave the raw wait status, so `exit 1` read as 256.
+     */
+    spawn_ok = pod_subprocess_run_sync_full((const gchar *const *)argv, NULL,
+                                            shell_cfg->timeout_ms == 0
+                                            ? POD_SUBPROCESS_NO_TIMEOUT
+                                            : shell_cfg->timeout_ms,
+                                            TRUE, &stdout_str, &stderr_str,
+                                            &exit_status, &err);
 
     if (!spawn_ok)
     {
-        g_warning("Shell: exec spawn failed: %s", err->message);
+        g_warning("Shell: exec failed: %s", err->message);
         g_error_free(err);
         g_free(stdout_str);
         g_free(stderr_str);
@@ -279,15 +282,21 @@ pod_shell_module_get_help(PodModule *module)
         "    before running the command, so variables are resolved at runtime.\n"
         "  - Trailing newlines are stripped from stdout in both $() and exec,\n"
         "    matching standard shell command substitution behaviour.\n"
+        "  - Inside $(), each {var}, ${ENV} and nested $() value is inserted\n"
+        "    quoted for where it sits (bare, '...' or \"...\"), so it is one\n"
+        "    literal word: a ; or $( ) in an event field never runs.\n"
         "  - on_error controls $() behaviour on failure:\n"
         "      empty  — silently expand to empty string\n"
         "      warn   — emit a g_warning() and expand to empty string (default)\n"
-        "      fatal  — abort with g_error() (strict mode uses GError instead)\n"
+        "      fatal  — strict interpolation fails the handler call; lenient\n"
+        "               interpolation logs a critical and expands to empty.\n"
+        "               The engine never exits over it.\n"
         "  - The exec handler captures stderr separately; $() discards stderr.\n"
         "  - Security: shell commands run with the podomation process UID.\n"
-        "    Avoid interpolating untrusted input directly into $() expressions.\n"
-        "  - timeout_ms is reserved for future use; the field is parsed from\n"
-        "    config but process killing is not yet implemented.\n";
+        "    The exec handler's command is run as written: do not build it\n"
+        "    from untrusted input.\n"
+        "  - timeout_ms bounds both $() and exec: at the deadline the command's\n"
+        "    process group is killed and the call fails. 0 waits for ever.\n";
 }
 
 static gboolean

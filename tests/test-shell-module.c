@@ -374,6 +374,63 @@ test_shell_module_exec_invalid_utf8(void)
 	g_object_unref(m);
 }
 
+/* ------------------------------------------------------------------ */
+/* Test: exec honours shell.timeout_ms and reports the exit code       */
+/* (VENTURE #818)                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * shell.timeout_ms was documented as the time before the command is
+ * killed and read by nothing: exec waited for ever.  And exit_code was
+ * g_spawn_sync()'s raw wait status, so `exit 3` read as 768.  In a
+ * subprocess, because the config is process-wide.
+ */
+static void
+test_shell_module_exec_timeout_and_code(void)
+{
+	PodShellModule      *m;
+	g_autoptr(GVariant)  params = NULL;
+	GVariant            *result = NULL;
+	gint32               code = -1;
+	gboolean             ret;
+	gint64               began;
+
+	if (!g_test_subprocess())
+	{
+		g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+		                       G_TEST_SUBPROCESS_DEFAULT);
+		g_test_trap_assert_passed();
+		return;
+	}
+
+	pod_config_get_default()->modules.shell.enabled    = TRUE;
+	pod_config_get_default()->modules.shell.timeout_ms = 300;
+	m = g_object_new(POD_TYPE_SHELL_MODULE, NULL);
+
+	params = g_variant_ref_sink(g_variant_new("(s)", "exit 3"));
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "exec", NULL, params, &result);
+	g_assert_false(ret);
+	g_assert_nonnull(result);
+	g_assert_true(g_variant_lookup(result, "exit_code", "i", &code));
+	g_assert_cmpint(code, ==, 3);
+	g_clear_pointer(&result, g_variant_unref);
+	g_clear_pointer(&params, g_variant_unref);
+
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "Shell: exec failed: *");
+	params = g_variant_ref_sink(g_variant_new("(s)", "sleep 30"));
+	began = g_get_monotonic_time();
+	ret = pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "exec", NULL, params, &result);
+	g_test_assert_expected_messages();
+	g_assert_false(ret);
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 20 * G_USEC_PER_SEC);
+	g_clear_pointer(&result, g_variant_unref);
+
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -412,6 +469,8 @@ main(int   argc,
 	                test_shell_module_handler_params_exec);
 	g_test_add_func("/shell-module/handler-params/unknown",
 	                test_shell_module_handler_params_unknown);
+	g_test_add_func("/shell-module/exec-timeout-and-code",
+	                test_shell_module_exec_timeout_and_code);
 	g_test_add_func("/shell-module/exec-invalid-utf8",
 	                test_shell_module_exec_invalid_utf8);
 

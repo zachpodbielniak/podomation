@@ -21,14 +21,29 @@ t->on_tick => log->write_info("host=$(hostname -s) user=${USER} kernel={kernel}"
 **`$(...)` and `${...}` only work inside a string literal.** A bare
 `var x = $("cmd");` is a lexer error — `$` is not a token outside strings.
 
-Inner `{var}` and `${ENV}` are expanded before the shell sees the command, so this
-composes:
+Inner `{var}`, `${ENV}` and nested `$(...)` are expanded before the shell sees the
+command, so this composes:
 
 ```pod
 pod t = timer->new(1000);
 var service = "sshd";
 t->on_tick => log->write_info("state=$(systemctl is-active {service})");
 ```
+
+**Each inner value is inserted quoted, as exactly one literal word.** A `;`, `$( )`,
+backquote or quote in a value is text, never code. The quoting follows where the value
+sits in the command, so all three spellings work:
+
+| Written | `{x}` inserted as |
+|---|---|
+| `$(cmd {x})` | one single-quoted word (`'a b'`) |
+| `$(cmd "{x}")` | escaped for double quotes (`\`, `"`, `$`, backquote) |
+| `$(cmd '{x}')` | with each `'` written `'\''` |
+
+So a value with spaces is one argument, not several: to pass several, write several
+`{}`. A backslash outside single quotes keeps the next character for the shell, so
+`\{` and `\$` are not expanded. Before 1.1.4 values were pasted in unquoted, and an
+event field reached `bash -c` as code.
 
 Shell substitution is governed by config:
 
@@ -37,9 +52,15 @@ shell:
   enabled: true
   executable: /bin/bash   # default
   flag: "-c"              # default
-  timeout_ms: 5000        # reserved — not yet enforced
+  timeout_ms: 5000        # 0 waits for ever
   on_error: warn          # empty | warn | fatal
 ```
+
+`timeout_ms` is enforced: at the deadline the command's whole process group is killed
+and the substitution fails, which `on_error` then handles. `on_error: fatal` fails a
+strict interpolation (and with it the handler call); in lenient interpolation it logs a
+critical and substitutes nothing. It never stops the engine — before 1.1.4 it aborted
+the process.
 
 ## Scope expressions
 

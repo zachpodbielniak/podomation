@@ -475,6 +475,40 @@ res r := healthcheck->on_tick => network->http_get("${API_BASE_URL}/health");
 healthcheck->on_tick => log->write_info("host=${API_BASE_URL} status={r->status_code}");
 #+end_example
 
+*** Shell Substitution
+:PROPERTIES:
+:CUSTOM_ID: shell-substitution
+:END:
+=$(command)= inside a string runs =command= with the configured shell
+(=shell.executable= and =shell.flag=, =/bin/bash -c= by default) and inserts
+its standard output, trailing newlines stripped:
+
+#+begin_example
+pod ticker = timer->new(5000);
+var service = "sshd";
+ticker->on_tick => log->write_info("state=$(systemctl is-active {service})");
+#+end_example
+
+Every ={expr}=, =${VAR}= and nested =$( )= inside the command is resolved
+first and inserted *quoted*, as exactly one literal word, whatever it holds.
+The quoting follows where it sits: bare, it becomes one single-quoted word;
+inside ="..."= its =\=, ="=, =$= and backquote are escaped; inside ='...'=
+each ='= is written ='\''=.  A value with spaces is therefore one argument,
+and a =;=, =$( )= or quote in an event field is text, not code.  A backslash
+outside single quotes keeps the next character for the shell, so =\{= and
+=\$= are not expanded.  Before 1.1.4 values were pasted in as they were, and
+the command went to =bash -c= --- anything that could put text in a field
+could run a command on the engine's host.
+
+=shell.timeout_ms= (default 5000; =0= waits for ever) bounds the command: at
+the deadline its whole process group is killed and the substitution fails.
+A failure --- the timeout, a non-zero exit, a shell that cannot start --- is
+handled by =shell.on_error=: =empty= substitutes nothing, =warn= (the
+default) logs a warning and substitutes nothing, and =fatal= fails a strict
+interpolation and with it the handler call.  Lenient interpolation has no
+failure to return, so there =fatal= logs a critical and substitutes nothing.
+Nothing stops the engine; =fatal= used to abort the whole process.
+
 *** Strict Interpolation Mode
 :PROPERTIES:
 :CUSTOM_ID: strict-interpolation-mode
