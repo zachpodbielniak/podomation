@@ -66,4 +66,14 @@ gboolean pod_admin_server_start(PodAdminServer  *self,
  */
 void pod_admin_server_stop(PodAdminServer *self);
 
+/**
+ * pod_admin_server_default_socket_path:
+ *
+ * The admin socket used when `engine.admin.socket_path` is empty:
+ * `podomation/admin.sock` under the user's runtime directory.
+ *
+ * Returns: (transfer full): the path
+ */
+gchar *pod_admin_server_default_socket_path(void);
+
 G_END_DECLS

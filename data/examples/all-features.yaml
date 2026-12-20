@@ -22,7 +22,7 @@ engine:
 
   admin:
     enabled: true
-    socket_path: "/tmp/podomation-admin.sock"
+    # socket_path defaults to $XDG_RUNTIME_DIR/podomation/admin.sock
 
   secrets:
     enabled: true

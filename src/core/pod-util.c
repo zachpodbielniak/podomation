@@ -98,3 +98,107 @@ pod_secret_equal(const gchar *a,
 
     return diff == 0;
 }
+
+typedef struct
+{
+    gint               ref_count;
+    GMutex             lock;
+    GCond              cond;
+    gboolean           done;
+    gboolean           abandoned;
+    PodContextCallFunc func;
+    gpointer           data;
+    GDestroyNotify     data_free;
+    GDestroyNotify     result_free;
+    gpointer           result;
+} ContextCall;
+
+static void
+context_call_unref(ContextCall *call)
+{
+    if (!g_atomic_int_dec_and_test(&call->ref_count))
+        return;
+
+    if (call->result != NULL && call->result_free != NULL)
+        call->result_free(call->result);
+    /* A context destroyed before dispatching still frees the data. */
+    if (call->data != NULL && call->data_free != NULL)
+        call->data_free(call->data);
+    g_mutex_clear(&call->lock);
+    g_cond_clear(&call->cond);
+    g_free(call);
+}
+
+static gboolean
+context_call_dispatch(gpointer user_data)
+{
+    ContextCall *call = user_data;
+    gpointer     result;
+
+    result = call->func(call->data);
+    if (call->data_free != NULL)
+        call->data_free(call->data);
+    call->data = NULL;
+
+    g_mutex_lock(&call->lock);
+    call->result = result;
+    call->done   = TRUE;
+    g_cond_signal(&call->cond);
+    g_mutex_unlock(&call->lock);
+
+    return G_SOURCE_REMOVE;
+}
+
+gpointer
+pod_context_call_sync(GMainContext       *context,
+                      PodContextCallFunc  func,
+                      gpointer            data,
+                      GDestroyNotify      data_free,
+                      GDestroyNotify      result_free,
+                      guint               timeout_ms)
+{
+    ContextCall *call;
+    GSource     *source;
+    gint64       deadline;
+    gpointer     result = NULL;
+
+    g_return_val_if_fail(func != NULL, NULL);
+
+    call = g_new0(ContextCall, 1);
+    call->ref_count   = 2;     /* ours, and the source's */
+    call->func        = func;
+    call->data        = data;
+    call->data_free   = data_free;
+    call->result_free = result_free;
+    g_mutex_init(&call->lock);
+    g_cond_init(&call->cond);
+
+    source = g_idle_source_new();
+    g_source_set_callback(source, context_call_dispatch, call,
+                          (GDestroyNotify)context_call_unref);
+    g_source_attach(source, context);
+    g_source_unref(source);
+
+    deadline = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+
+    g_mutex_lock(&call->lock);
+    while (!call->done)
+    {
+        if (!g_cond_wait_until(&call->cond, &call->lock, deadline))
+            break;
+    }
+    if (call->done)
+    {
+        result = call->result;
+        call->result = NULL;
+    }
+    else
+    {
+        call->abandoned = TRUE;
+    }
+    g_mutex_unlock(&call->lock);
+
+    context_call_unref(call);
+
+    return result;
+}

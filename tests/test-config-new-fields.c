@@ -143,8 +143,12 @@ static void
 test_config_admin_socket_path_default(void)
 {
     g_autoptr(PodConfig) config = pod_config_new();
-    g_assert_cmpstr(pod_config_get_admin_socket_path(config), ==,
-                    "/tmp/podomation-admin.sock");
+    g_autofree gchar *expected = g_build_filename(g_get_user_runtime_dir(),
+                                                  "podomation", "admin.sock",
+                                                  NULL);
+
+    /* The user's runtime directory, not a shared name in /tmp (VENTURE #897) */
+    g_assert_cmpstr(pod_config_get_admin_socket_path(config), ==, expected);
 }
 
 static void

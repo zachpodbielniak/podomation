@@ -414,7 +414,10 @@ pod_config_set_defaults(PodConfig *self)
 	self->metrics_bind_address   = g_strdup("127.0.0.1");
 	self->metrics_port           = 9090;
 	self->admin_enabled          = FALSE;
-	self->admin_socket_path      = g_strdup("/tmp/podomation-admin.sock");
+	/* Private to the user, not a fixed name in /tmp (VENTURE #897). */
+	self->admin_socket_path      = g_build_filename(g_get_user_runtime_dir(),
+	                                                "podomation", "admin.sock",
+	                                                NULL);
 	self->secrets_enabled        = FALSE;
 	self->secrets_provider       = g_strdup("env");
 	self->tracing_enabled        = FALSE;
@@ -1399,7 +1402,7 @@ pod_config_set_admin_enabled(PodConfig *self, gboolean enabled)
 const gchar *
 pod_config_get_admin_socket_path(PodConfig *self)
 {
-	g_return_val_if_fail(POD_IS_CONFIG(self), "/tmp/podomation-admin.sock");
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
 	return self->admin_socket_path;
 }
 

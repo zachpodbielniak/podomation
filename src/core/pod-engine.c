@@ -37,6 +37,8 @@
 #include "pod-self.h"
 #include "pod-util.h"
 #include "pod-pending.h"
+#include "pod-admin-server.h"
+#include "pod-metrics-server.h"
 
 #if defined(__SANITIZE_ADDRESS__)
 #define POD_DISPATCH_ASAN (1)
@@ -130,6 +132,8 @@ struct _PodEngine
 
     /* Context injection */
     GVariant         *app_context;       /* application context dict (nullable) */
+    PodAdminServer   *admin_server;      /* engine.admin.enabled (nullable) */
+    PodMetricsServer *metrics_server;    /* engine.metrics.enabled (nullable) */
     GHashTable       *var_cache;         /* pod name ("" for none) -> VarCacheEntry*:
                                           * DSL var values, evaluated once */
 
@@ -7391,6 +7395,73 @@ pod_engine_parse_dsl(PodEngine   *self,
     return TRUE;
 }
 
+/* --- Admin and metrics servers --- */
+
+/*
+ * The admin and metrics servers had no caller outside the tests: the
+ * config keys were read by nothing, and `podomation admin` -- advertised
+ * in --help -- always failed to connect (VENTURE #897). They start here,
+ * behind engine.admin.enabled and engine.metrics.enabled, with the
+ * engine's context pushed so their accepts go to the engine's loop.
+ * Each is a convenience beside the engine, so one that cannot start is
+ * a warning that names why, not a failed engine.
+ */
+static void
+engine_servers_start(PodEngine *self)
+{
+    GError *error = NULL;
+
+    if (self->config == NULL)
+        return;
+
+    g_main_context_push_thread_default(self->context);
+
+    if (pod_config_get_admin_enabled(self->config) &&
+        self->admin_server == NULL)
+    {
+        self->admin_server = pod_admin_server_new(self);
+        if (!pod_admin_server_start(self->admin_server, &error))
+        {
+            g_warning("pod-engine: admin server not started: %s",
+                      error->message);
+            g_clear_error(&error);
+            g_clear_object(&self->admin_server);
+        }
+    }
+
+    if (pod_config_get_metrics_enabled(self->config) &&
+        self->metrics_server == NULL)
+    {
+        self->metrics_server = pod_metrics_server_new(self->config,
+                                                      self->stats);
+        if (!pod_metrics_server_start(self->metrics_server, &error))
+        {
+            g_warning("pod-engine: metrics server not started: %s",
+                      error->message);
+            g_clear_error(&error);
+            g_clear_object(&self->metrics_server);
+        }
+    }
+
+    g_main_context_pop_thread_default(self->context);
+}
+
+static void
+engine_servers_stop(PodEngine *self)
+{
+    if (self->admin_server != NULL)
+    {
+        pod_admin_server_stop(self->admin_server);
+        g_clear_object(&self->admin_server);
+    }
+
+    if (self->metrics_server != NULL)
+    {
+        pod_metrics_server_stop(self->metrics_server);
+        g_clear_object(&self->metrics_server);
+    }
+}
+
 /* --- Pod management --- */
 
 PodPod *
@@ -7632,6 +7703,8 @@ pod_engine_setup(PodEngine  *self,
         }
     }
 
+    engine_servers_start(self);
+
     /* Emit engine-started */
     g_signal_emit(self, engine_signals[SIGNAL_ENGINE_STARTED], 0);
 
@@ -7706,6 +7779,9 @@ pod_engine_stop(PodEngine *self)
 
     /* Transition to SHUTTING_DOWN */
     pod_engine_set_state(self, POD_ENGINE_STATE_SHUTTING_DOWN);
+
+    /* Nobody asks a stopping engine anything more. */
+    engine_servers_stop(self);
 
     /*
      * No pipe stays parked past this point and none parks again until the

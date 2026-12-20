@@ -131,7 +131,7 @@ static GOptionEntry entries[] =
     },
     {
         "admin-socket", 0, 0, G_OPTION_ARG_FILENAME, &opt_admin_socket,
-        "Admin Unix socket path (default: /tmp/podomation-admin.sock)",
+        "Admin Unix socket path (default: $XDG_RUNTIME_DIR/podomation/admin.sock)",
         "PATH"
     },
     {
@@ -879,6 +879,58 @@ cmd_simulate(GError **error)
 }
 
 /*
+ * admin_build_request:
+ * @method: the JSON-RPC method
+ * @value: (nullable): the value a trace.set_* method takes
+ *
+ * One request line, built with json-glib. It was printf'd, so a value
+ * with a quote in it was invalid JSON; and the value went out as
+ * "value", which no trace.set_* handler reads -- each reads "level",
+ * "format" or "filter" (VENTURE #897).
+ *
+ * Returns: (transfer full): the request, newline-terminated
+ */
+static gchar *
+admin_build_request(const gchar *method,
+                    const gchar *value)
+{
+    g_autoptr(JsonBuilder)   builder = json_builder_new();
+    g_autoptr(JsonGenerator) generator = json_generator_new();
+    g_autoptr(JsonNode)      root = NULL;
+    g_autofree gchar        *text = NULL;
+
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "jsonrpc");
+    json_builder_add_string_value(builder, "2.0");
+    json_builder_set_member_name(builder, "method");
+    json_builder_add_string_value(builder, method);
+    if (value != NULL)
+    {
+        const gchar *key = "filter";
+
+        if (strcmp(method, "trace.set_level") == 0)
+            key = "level";
+        else if (strcmp(method, "trace.set_format") == 0)
+            key = "format";
+
+        json_builder_set_member_name(builder, "params");
+        json_builder_begin_object(builder);
+        json_builder_set_member_name(builder, key);
+        json_builder_add_string_value(builder, value);
+        json_builder_end_object(builder);
+    }
+    json_builder_set_member_name(builder, "id");
+    json_builder_add_int_value(builder, 1);
+    json_builder_end_object(builder);
+
+    root = json_builder_get_root(builder);
+    json_generator_set_root(generator, root);
+    text = json_generator_to_data(generator, NULL);
+
+    return g_strconcat(text, "\n", NULL);
+}
+
+/*
  * cmd_admin:
  * @argc: remaining argument count (after GOption parsing)
  * @argv: remaining argument vector
@@ -901,6 +953,7 @@ cmd_admin(gint     argc,
 {
     const gchar *method_arg;
     const gchar *socket_path;
+    g_autofree gchar *default_socket = NULL;
     const gchar *rpc_method;
     g_autoptr(GSocketClient) client = NULL;
     g_autoptr(GSocketAddress) address = NULL;
@@ -973,7 +1026,11 @@ cmd_admin(gint     argc,
     if (socket_path == NULL)
         socket_path = g_getenv("PODOMATION_ADMIN_SOCKET");
     if (socket_path == NULL)
-        socket_path = "/tmp/podomation-admin.sock";
+    {
+        /* The engine's default; see pod_admin_server_default_socket_path() */
+        default_socket = pod_admin_server_default_socket_path();
+        socket_path = default_socket;
+    }
 
     /* Connect to Unix socket */
     address = g_unix_socket_address_new(socket_path);
@@ -1007,16 +1064,11 @@ cmd_admin(gint     argc,
         }
 
         value = argv[3];
-        request = g_strdup_printf(
-            "{\"jsonrpc\":\"2.0\",\"method\":\"%s\","
-            "\"params\":{\"value\":\"%s\"},\"id\":1}\n",
-            rpc_method, value);
+        request = admin_build_request(rpc_method, value);
     }
     else
     {
-        request = g_strdup_printf(
-            "{\"jsonrpc\":\"2.0\",\"method\":\"%s\",\"id\":1}\n",
-            rpc_method);
+        request = admin_build_request(rpc_method, NULL);
     }
 
     if (!g_output_stream_write_all(out, request, strlen(request),

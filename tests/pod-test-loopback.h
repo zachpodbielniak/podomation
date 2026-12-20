@@ -30,6 +30,8 @@ typedef struct {
     GString *reply;        /* everything read until EOF or timeout */
     gboolean connected;
     gboolean shutdown_write; /* half-close after sending */
+    guint    timeout_s;      /* socket timeout; 0 for 5 s */
+    gboolean done;           /* atomic: the thread has finished */
 } PodTestLoopbackClient;
 
 /* Reserve a free loopback port: bind, read it back, close. */
@@ -75,7 +77,7 @@ pod_test_loopback_client_thread(gpointer data)
     gssize                 n;
 
     client = g_socket_client_new();
-    g_socket_client_set_timeout(client, 5);
+    g_socket_client_set_timeout(client, c->timeout_s != 0 ? c->timeout_s : 5);
     conn = g_socket_client_connect_to_host(client, "127.0.0.1", c->port,
                                            NULL, NULL);
     if (conn != NULL)
@@ -96,6 +98,7 @@ pod_test_loopback_client_thread(gpointer data)
     }
     g_object_unref(client);
 
+    g_atomic_int_set(&c->done, TRUE);
     return NULL;
 }
 
@@ -110,7 +113,8 @@ pod_test_loopback_client_start(PodTestLoopbackClient *c,
     c->payload_len = payload_len;
     c->reply = g_string_new(NULL);
     c->connected = FALSE;
-    /* shutdown_write is the caller's, set before this */
+    c->done = FALSE;
+    /* shutdown_write and timeout_s are the caller's, set before this */
 
     return g_thread_new("loopback-client", pod_test_loopback_client_thread,
                         c);

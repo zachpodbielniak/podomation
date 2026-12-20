@@ -69,7 +69,8 @@ engine:
   # Admin API (JSON-RPC 2.0 over Unix socket)
   admin:
     enabled: false
-    socket_path: "/tmp/podomation-admin.sock"
+    # Default: $XDG_RUNTIME_DIR/podomation/admin.sock
+    socket_path: ""
 
   # Secrets management
   secrets:
@@ -399,6 +400,17 @@ This catches misconfiguration at startup rather than at 3 AM when a cron job fir
 | =XDG_CONFIG_HOME= | Base directory for per-user config files. Defaults to =~/.config=. Config is searched at =$XDG_CONFIG_HOME/podomation/config.yaml= and =config.c=. |
 | =POD_MODULE_PATH= | Not used directly by the engine. Use YAML =module_paths= or =--module-path= CLI flag instead.                                                      |
 
+** The admin and metrics servers
+:PROPERTIES:
+:CUSTOM_ID: admin-and-metrics-servers
+:END:
+=engine.admin.enabled= and =engine.metrics.enabled= start the two servers with the engine, on its context, and stop them first when it stops. Before VENTURE #897 nothing started either: the keys were read by nothing and =podomation admin= always failed with "Cannot connect to admin socket". One that cannot start (a port in use, a socket another engine holds) is a warning naming why; the engine runs on without it.
+
+- *Admin* is JSON-RPC 2.0, one request per line, on a Unix socket: by default =podomation/admin.sock= under =$XDG_RUNTIME_DIR=, a directory only the user can enter (it was =/tmp/podomation-admin.sock=, shared by every user). The engine holds =<socket>.lock= with =flock()=; a second engine on the same path is refused rather than unlinking the first one's live socket, and a socket left by a dead engine is replaced. Requests are parsed as JSON, and the reply's =id= is the request's, re-encoded.
+- *Metrics* is =GET /metrics= in Prometheus text format, on =bind_address:port=.
+
+Both read each connection on a thread of their own, bounded (64 KiB a request line for admin, 8 KiB of request for metrics) and timed out when idle (30 s, 10 s), and run the request itself on the engine's thread. They used to read on the engine's loop until the client went away, so one client that connected and said nothing froze every pod.
+
 ** Default Values
 :PROPERTIES:
 :CUSTOM_ID: default-values
@@ -417,7 +429,7 @@ This catches misconfiguration at startup rather than at 3 AM when a cron job fir
 | =engine.metrics.bind_address=        | =127.0.0.1=                  |
 | =engine.metrics.port=                | =9090=                       |
 | =engine.admin.enabled=               | =false=                      |
-| =engine.admin.socket_path=           | =/tmp/podomation-admin.sock= |
+| =engine.admin.socket_path=           | =$XDG_RUNTIME_DIR/podomation/admin.sock= |
 | =engine.secrets.enabled=             | =false=                      |
 | =engine.secrets.provider=            | =env=                        |
 | =modules.timer.enabled=              | =true=                       |

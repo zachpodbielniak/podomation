@@ -412,7 +412,7 @@ Options:
   -M, --module-path DIR Extra module search directory (repeatable)
   -l, --log-level LEVEL Override log level (debug, info, warning, error)
   --generate-config     Print default YAML config to stdout and exit
-  --admin-socket PATH   Admin Unix socket path (default: /tmp/podomation-admin.sock)
+  --admin-socket PATH   Admin Unix socket path (default: $XDG_RUNTIME_DIR/podomation/admin.sock)
   --from TIMESTAMP      Replay events starting from ISO 8601 timestamp
   --to TIMESTAMP        Replay events up to ISO 8601 timestamp
   --store PATH          Path to JSONL event store file (overrides config)

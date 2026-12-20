@@ -16,6 +16,16 @@
 #include "pod-engine-stats.h"
 #include "config/pod-config.h"
 #include "pod-error.h"
+#include "pod-util.h"
+
+/* The most a request's line and headers may hold together. */
+#define METRICS_MAX_REQUEST_BYTES (8 * 1024)
+
+/* How long a connection may take to send its request. */
+#define METRICS_IDLE_TIMEOUT_S    (10)
+
+/* How long the engine's loop has to format the answer. */
+#define METRICS_FORMAT_TIMEOUT_MS (5000)
 
 /**
  * SECTION:pod-metrics-server
@@ -37,6 +47,7 @@ struct _PodMetricsServer
     PodConfig            *config;        /* weak ref, owned by engine */
     const PodEngineStats *stats;         /* weak ref, owned by engine */
     GSocketService       *socket_service;
+    GMainContext         *context;       /* the stats' thread, from start */
     gboolean              running;
 };
 
@@ -260,69 +271,107 @@ send_response(GOutputStream *out,
                               NULL, NULL, NULL);
 }
 
-/**
- * handle_incoming:
+/*
+ * The stats belong to the engine's thread, so they are read there --
+ * and only while the server runs, since stop() (on that thread) is what
+ * an engine does before its stats go away.
+ */
+static gpointer
+metrics_format_run(gpointer data)
+{
+    PodMetricsServer *self = POD_METRICS_SERVER(data);
+
+    if (!self->running)
+        return NULL;
+
+    return pod_metrics_format_prometheus(self->stats);
+}
+
+/*
+ * One connection, on a GThreadedSocketService worker thread.
  *
- * GSocketService "incoming" signal handler.  Reads the HTTP request
- * line, serves /metrics, and returns 404 for everything else.
+ * This ran on the engine's main loop and read the request with blocking
+ * g_data_input_stream_read_line() calls, so a client that connected and
+ * sent nothing held every pod still until it went away (VENTURE #897).
+ * The read is on a thread of its own now, bounded in size and in time,
+ * and the stats are formatted on the engine's context.
  */
 static gboolean
-handle_incoming(GSocketService    *service,
-                GSocketConnection *connection,
-                GObject           *source_object,
-                gpointer           user_data)
+handle_run(GThreadedSocketService *service,
+           GSocketConnection      *connection,
+           GObject                *source_object,
+           gpointer                user_data)
 {
     PodMetricsServer *self = POD_METRICS_SERVER(user_data);
     GInputStream     *in;
     GOutputStream    *out;
-    g_autoptr(GDataInputStream) data_in = NULL;
-    g_autofree gchar *request_line = NULL;
-    gsize             line_len;
+    g_autoptr(GString) request = g_string_new(NULL);
+    gchar             buf[1024];
 
     (void)service;
     (void)source_object;
 
+    g_socket_set_timeout(g_socket_connection_get_socket(connection),
+                         METRICS_IDLE_TIMEOUT_S);
+
     in  = g_io_stream_get_input_stream(G_IO_STREAM(connection));
     out = g_io_stream_get_output_stream(G_IO_STREAM(connection));
 
-    data_in = g_data_input_stream_new(in);
-    g_data_input_stream_set_newline_type(data_in,
-                                         G_DATA_STREAM_NEWLINE_TYPE_CR_LF);
+    /* The request line and headers, to the blank line, bounded. */
+    while (strstr(request->str, "\r\n\r\n") == NULL &&
+           strstr(request->str, "\n\n") == NULL)
+    {
+        gssize n;
 
-    /* Read the HTTP request line (e.g. "GET /metrics HTTP/1.1") */
-    request_line = g_data_input_stream_read_line(data_in, &line_len,
-                                                 NULL, NULL);
-    if (request_line == NULL) {
-        send_response(out, 400, "Bad Request",
-                      "text/plain", "Bad Request\n");
-        return TRUE;
+        if (request->len > METRICS_MAX_REQUEST_BYTES)
+        {
+            send_response(out, 431, "Request Header Fields Too Large",
+                          "text/plain", "Request too large\n");
+            return TRUE;
+        }
+
+        n = g_input_stream_read(in, buf, sizeof(buf), NULL, NULL);
+        if (n <= 0)
+        {
+            if (request->len > 0)
+                send_response(out, 400, "Bad Request",
+                              "text/plain", "Bad Request\n");
+            return TRUE;
+        }
+        g_string_append_len(request, buf, n);
     }
 
-    /* Drain remaining headers — we don't need them */
-    for (;;) {
-        g_autofree gchar *header = NULL;
-        gsize hdr_len;
+    /* Only serve GET /metrics (or with a query) */
+    if (g_str_has_prefix(request->str, "GET /metrics ") ||
+        g_str_has_prefix(request->str, "GET /metrics?"))
+    {
+        gchar *body;
 
-        header = g_data_input_stream_read_line(data_in, &hdr_len,
-                                               NULL, NULL);
-        if (header == NULL || hdr_len == 0)
-            break;
-    }
-
-    /* Only serve GET /metrics */
-    if (g_str_has_prefix(request_line, "GET /metrics")) {
-        g_autofree gchar *body = NULL;
-
-        body = pod_metrics_format_prometheus(self->stats);
-        send_response(out, 200, "OK",
-                      "text/plain; version=0.0.4; charset=utf-8",
-                      body);
+        body = pod_context_call_sync(self->context, metrics_format_run,
+                                     g_object_ref(self), g_object_unref,
+                                     g_free, METRICS_FORMAT_TIMEOUT_MS);
+        if (body != NULL)
+            send_response(out, 200, "OK",
+                          "text/plain; version=0.0.4; charset=utf-8",
+                          body);
+        else
+            send_response(out, 503, "Service Unavailable", "text/plain",
+                          "The engine did not answer in time\n");
+        g_free(body);
     } else {
         send_response(out, 404, "Not Found",
                       "text/plain", "Not Found\n");
     }
 
     return TRUE;
+}
+
+static void
+metrics_server_closure_unref(gpointer  data,
+                             GClosure *closure)
+{
+    (void)closure;
+    g_object_unref(data);
 }
 
 /* ------------------------------------------------------------------ */
@@ -340,11 +389,22 @@ pod_metrics_server_dispose(GObject *object)
 }
 
 static void
+pod_metrics_server_finalize(GObject *object)
+{
+    PodMetricsServer *self = POD_METRICS_SERVER(object);
+
+    g_clear_pointer(&self->context, g_main_context_unref);
+
+    G_OBJECT_CLASS(pod_metrics_server_parent_class)->finalize(object);
+}
+
+static void
 pod_metrics_server_class_init(PodMetricsServerClass *klass)
 {
     GObjectClass *object_class = G_OBJECT_CLASS(klass);
 
-    object_class->dispose = pod_metrics_server_dispose;
+    object_class->dispose  = pod_metrics_server_dispose;
+    object_class->finalize = pod_metrics_server_finalize;
 }
 
 static void
@@ -353,6 +413,7 @@ pod_metrics_server_init(PodMetricsServer *self)
     self->config         = NULL;
     self->stats          = NULL;
     self->socket_service = NULL;
+    self->context        = NULL;
     self->running        = FALSE;
 }
 
@@ -402,7 +463,14 @@ pod_metrics_server_start(PodMetricsServer  *self,
 
     address = g_inet_socket_address_new(inet_addr, port);
 
-    self->socket_service = g_socket_service_new();
+    /*
+     * The stats are read on the context this was started under -- the
+     * engine pushes its own around the call -- and so is the accept.
+     */
+    g_clear_pointer(&self->context, g_main_context_unref);
+    self->context = g_main_context_ref_thread_default();
+
+    self->socket_service = g_threaded_socket_service_new(2);
 
     if (!g_socket_listener_add_address(
             G_SOCKET_LISTENER(self->socket_service),
@@ -417,8 +485,9 @@ pod_metrics_server_start(PodMetricsServer  *self,
         return FALSE;
     }
 
-    g_signal_connect(self->socket_service, "incoming",
-                     G_CALLBACK(handle_incoming), self);
+    g_signal_connect_data(self->socket_service, "run",
+                          G_CALLBACK(handle_run), g_object_ref(self),
+                          metrics_server_closure_unref, 0);
 
     g_socket_service_start(self->socket_service);
     self->running = TRUE;

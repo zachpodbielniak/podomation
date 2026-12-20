@@ -74,7 +74,7 @@ struct _PodConfig
 
 	/* Admin API settings */
 	gboolean          admin_enabled;            /* enable admin API (default: FALSE) */
-	gchar            *admin_socket_path;        /* Unix socket path (default: /tmp/podomation-admin.sock) */
+	gchar            *admin_socket_path;        /* Unix socket path (default: $XDG_RUNTIME_DIR/podomation/admin.sock) */
 
 	/* Secrets management settings */
 	gboolean          secrets_enabled;          /* enable secrets management (default: FALSE) */

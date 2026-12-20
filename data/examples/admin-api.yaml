@@ -7,14 +7,16 @@ engine:
 
   admin:
     enabled: true
-    socket_path: "/tmp/podomation-admin.sock"
+    # Default: $XDG_RUNTIME_DIR/podomation/admin.sock, private to the user.
+    # socket_path: "/run/user/1000/podomation/admin.sock"
 
 pods: |
   pod heartbeat = timer->new(5000);
   heartbeat->on_tick => print->string_line("alive");
 
   # Usage:
-  #   podomation admin status --socket /tmp/podomation-admin.sock
+  #   podomation admin status
+  #   podomation --admin-socket /path/to/admin.sock admin status
   #   podomation admin stats
   #   podomation admin reload
   #   podomation admin stop

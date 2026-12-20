@@ -95,4 +95,44 @@ gboolean pod_shell_word_is_option(const gchar *word);
 gboolean pod_secret_equal(const gchar *a,
                           const gchar *b);
 
+/**
+ * PodContextCallFunc:
+ * @data: the data handed to pod_context_call_sync()
+ *
+ * Work to run on a context's own thread.
+ *
+ * Returns: (transfer full) (nullable): the answer, freed with the
+ *   result_free given to pod_context_call_sync() if nobody takes it
+ */
+typedef gpointer (*PodContextCallFunc)(gpointer data);
+
+/**
+ * pod_context_call_sync:
+ * @context: the context @func must run on: the engine's
+ * @func: (scope async): the work
+ * @data: (transfer full) (nullable): its data, freed with @data_free
+ *   after @func has run
+ * @data_free: (nullable): frees @data
+ * @result_free: (nullable): frees an answer that arrived too late
+ * @timeout_ms: how long to wait
+ *
+ * Runs @func on @context and waits, on the calling thread, for its
+ * answer. For a server thread that reads its clients with blocking I/O
+ * -- so that an idle client holds a thread, not the engine's loop -- and
+ * then has to touch engine state, which belongs to the engine's thread.
+ *
+ * When @timeout_ms passes first (a context nobody is iterating) the
+ * call returns %NULL; @func still runs when the context next does, and
+ * its answer is then freed with @result_free.
+ *
+ * Returns: (transfer full) (nullable): what @func returned, or %NULL on
+ *   a timeout
+ */
+gpointer pod_context_call_sync(GMainContext       *context,
+                               PodContextCallFunc  func,
+                               gpointer            data,
+                               GDestroyNotify      data_free,
+                               GDestroyNotify      result_free,
+                               guint               timeout_ms);
+
 G_END_DECLS
