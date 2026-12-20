@@ -138,7 +138,13 @@ Read a field with =​{event->container_name}=.
 | =list=     | =filters=                                    | =count=, =names=, =ids=                                |
 
 Only the first parameter of each is required, except =exec=, which needs
-both.  =target= is a container name or ID; =start= starts an *existing*
+both.
+
+=exec='s =exit_code= is podman's answer once the command has ended. Podman can
+still call the exec running for a moment after its output stream closes, so a
+running answer is asked again for about a second before =exec= fails with "still
+running"; an =exec= that is cut short keeps the output that did arrive, including
+the tail of a frame the cut fell in (VENTURE #910).  =target= is a container name or ID; =start= starts an *existing*
 container rather than creating one, which is what =create= and =pull= are
 for.
 

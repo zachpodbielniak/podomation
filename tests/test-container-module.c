@@ -1675,13 +1675,30 @@ test_container_demux_stream(void)
     g_assert_cmpstr(out->str, ==, "plain output");
     g_assert_cmpstr(err->str, ==, "");
 
-    /* A truncated frame does not read past the end. */
+    /*
+     * A truncated frame does not read past the end, and what did arrive
+     * of it is kept (VENTURE #910 item 4). This asserted "hello " --
+     * the cut frame's "wo" dropped -- which was the defect, written down
+     * as the intention.
+     */
     g_string_truncate(out, 0);
     g_string_truncate(err, 0);
     g_byte_array_set_size(buf, buf->len - 3);
     pod_container_module_demux_stream((const gchar *)buf->data, buf->len,
                                        out, err);
-    g_assert_cmpstr(out->str, ==, "hello ");
+    g_assert_cmpstr(out->str, ==, "hello wo");
+    g_assert_cmpstr(err->str, ==, "a warning");
+
+    /* A header cut short after whole frames carries nothing to keep. */
+    g_string_truncate(out, 0);
+    g_string_truncate(err, 0);
+    g_byte_array_set_size(buf, 0);
+    frame(buf, 1, "whole");
+    g_byte_array_append(buf, (const guchar *)"\x02\0\0", 3);
+    pod_container_module_demux_stream((const gchar *)buf->data, buf->len,
+                                       out, err);
+    g_assert_cmpstr(out->str, ==, "whole");
+    g_assert_cmpstr(err->str, ==, "");
 
     g_byte_array_unref(buf);
     g_string_free(out, TRUE);
@@ -3332,8 +3349,15 @@ test_container_exec_still_running_has_no_exit_code(void)
     ss = script_server_new();
     script_server_add(ss, json_response(201, "{\"Id\":\"e2\"}"), FALSE);
     script_server_add(ss, raw_stream_response("half\n"), FALSE);
-    script_server_add(ss, json_response(200, "{\"ExitCode\":0,"
-                                             "\"Running\":true}"), FALSE);
+    {
+        guint i;
+
+        /* Asked again a few times before it is believed (VENTURE #910). */
+        for (i = 0; i < CONTAINER_EXEC_SETTLE_TRIES; i++)
+            script_server_add(ss, json_response(200, "{\"ExitCode\":0,"
+                                                     "\"Running\":true}"),
+                              FALSE);
+    }
     script_server_start(ss);
 
     m  = script_module(ss, 5);
@@ -4250,6 +4274,45 @@ test_container_gave_up_thread_is_joined(void)
     g_object_unref(m);
 }
 
+/*
+ * An exec podman calls running for a moment after its stream closed is
+ * asked again (VENTURE #910 item 7). The attach stream ending and podman
+ * recording the exit are two events; an inspect between them said
+ * Running true, and a finished command was reported as still running.
+ */
+static void
+test_container_exec_settles_after_the_stream(void)
+{
+    ScriptServer       *ss;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GError             *error = NULL;
+    const gchar        *value = NULL;
+    gboolean            ok;
+
+    ss = script_server_new();
+    script_server_add(ss, json_response(201, "{\"Id\":\"e3\"}"), FALSE);
+    script_server_add(ss, raw_stream_response("done\n"), FALSE);
+    script_server_add(ss, json_response(200, "{\"ExitCode\":0,"
+                                             "\"Running\":true}"), FALSE);
+    script_server_add(ss, json_response(200, "{\"ExitCode\":3,"
+                                             "\"Running\":false}"), FALSE);
+    script_server_start(ss);
+
+    m  = script_module(ss, 5);
+    ok = handle_exec(m, "box", "false", &result, &error);
+
+    g_assert_no_error(error);
+    g_assert_true(ok);
+    g_assert_nonnull(result);
+    g_assert_true(g_variant_lookup(result, "exit_code", "&s", &value));
+    g_assert_cmpstr(value, ==, "3");
+
+    g_variant_unref(result);
+    g_object_unref(m);
+    script_server_free(ss);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -4469,6 +4532,8 @@ main(int   argc,
 
     g_test_add_func("/container/ssh-tunnel-exit-is-failure",
                     test_container_ssh_tunnel_exit_is_failure);
+    g_test_add_func("/container/exec-settles-after-the-stream",
+                    test_container_exec_settles_after_the_stream);
     g_test_add_func("/container/gave-up-thread-is-joined",
                     test_container_gave_up_thread_is_joined);
     g_test_add_func("/container/event-stream-keeps-first-event",

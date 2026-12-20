@@ -3147,7 +3147,16 @@ pod_container_module_demux_stream(const gchar *data,
 
         if (offset + 8 + size > length)
         {
-            break;
+            /*
+             * A trailing partial frame -- the output was cut, by the
+             * size cap or by the stream ending. Its header is whole, so
+             * keep the payload that did arrive, on the stream it names.
+             * This used to be dropped whenever a complete frame came
+             * before it, despite the comment below (VENTURE #910).
+             */
+            g_string_append_len(kind == 2 ? err : out, data + offset + 8,
+                                (gssize)(length - offset - 8));
+            return;
         }
 
         g_string_append_len(kind == 2 ? err : out, data + offset + 8,
@@ -3155,50 +3164,40 @@ pod_container_module_demux_stream(const gchar *data,
         offset += 8 + size;
     }
 
-    /* Not framed, or a trailing partial frame: keep whatever is left. */
-    if (offset == 0 && length > 0)
+    /*
+     * Not framed: keep whatever is left as raw stdout. Fewer than eight
+     * bytes after complete frames are a header cut short, with no
+     * payload to keep.
+     */
+    if (offset < length && (offset == 0 || length - offset >= 8))
     {
-        g_string_append_len(out, data, (gssize)length);
+        g_string_append_len(out, data + offset, (gssize)(length - offset));
     }
 }
 
+/* How often, and how far apart, a still-running exec is asked again. */
+#define CONTAINER_EXEC_SETTLE_TRIES    (10)
+#define CONTAINER_EXEC_SETTLE_DELAY_MS (100)
+
 /*
- * Asks podman what an exec actually exited with.
- *
- * The exit code used to be "0" whenever the HTTP call succeeded, which
- * made every failing command look successful -- the one thing a caller
- * runs a command to find out.
- *
- * And then it was whatever ExitCode said, which for an exec that is
- * still running is a 0 nobody has earned: podman reports Running true
- * and ExitCode 0 until the command ends.  The stream read before this
- * now fails rather than ending early, so a running exec should not reach
- * here; this is the second wall, because "it exited 0" is the claim a
- * caller acts on (VENTURE #764).
- *
- * Returns: TRUE with *code_out set when the exec has ended and said how;
- * FALSE with @error set when it has not, or podman would not say.
+ * One inspect of the exec: whether podman still calls it running and,
+ * if it said, the exit code. FALSE with @error set when podman did not
+ * answer usably.
  */
 static gboolean
-container_exec_exit_code(PodContainerModule *self,
-                          const gchar        *exec_id,
-                          gint               *code_out,
-                          GError            **error)
+container_exec_inspect(PodContainerModule *self,
+                       const gchar        *path,
+                       gboolean           *running,
+                       gboolean           *found,
+                       gint               *code_out,
+                       GError            **error)
 {
-    g_autofree gchar *path = NULL;
-    g_autofree gchar *escaped = NULL;
     g_autofree gchar *body = NULL;
     JsonParser  *parser;
-    gboolean     found = FALSE;
-    gboolean     running = FALSE;
     gint         status;
 
-    *code_out = -1;
-
-    escaped = container_encode_part("exec id", exec_id, error);
-    if (escaped == NULL)
-        return FALSE;
-    path = g_strdup_printf("/v4.0.0/libpod/exec/%s/json", escaped);
+    *running = FALSE;
+    *found   = FALSE;
 
     status = container_http_exchange(self, "GET", path, NULL, &body, NULL,
                                      error);
@@ -3227,18 +3226,79 @@ container_exec_exit_code(PodContainerModule *self,
 
             if (json_object_has_member(obj, "Running"))
             {
-                running = json_object_get_boolean_member(obj, "Running");
+                *running = json_object_get_boolean_member(obj, "Running");
             }
 
             if (json_object_has_member(obj, "ExitCode"))
             {
                 *code_out = (gint)json_object_get_int_member(obj, "ExitCode");
-                found = TRUE;
+                *found = TRUE;
             }
         }
     }
 
     g_object_unref(parser);
+
+    return TRUE;
+}
+
+/*
+ * Asks podman what an exec actually exited with.
+ *
+ * The exit code used to be "0" whenever the HTTP call succeeded, which
+ * made every failing command look successful -- the one thing a caller
+ * runs a command to find out.
+ *
+ * And then it was whatever ExitCode said, which for an exec that is
+ * still running is a 0 nobody has earned: podman reports Running true
+ * and ExitCode 0 until the command ends.  The stream read before this
+ * now fails rather than ending early, so a running exec should not reach
+ * here; this is the second wall, because "it exited 0" is the claim a
+ * caller acts on (VENTURE #764).
+ *
+ * Returns: TRUE with *code_out set when the exec has ended and said how;
+ * FALSE with @error set when it has not, or podman would not say.
+ */
+static gboolean
+container_exec_exit_code(PodContainerModule *self,
+                          const gchar        *exec_id,
+                          gint               *code_out,
+                          GError            **error)
+{
+    g_autofree gchar *path = NULL;
+    g_autofree gchar *escaped = NULL;
+    gboolean     found = FALSE;
+    gboolean     running = FALSE;
+    guint        attempt;
+
+    *code_out = -1;
+
+    escaped = container_encode_part("exec id", exec_id, error);
+    if (escaped == NULL)
+        return FALSE;
+    path = g_strdup_printf("/v4.0.0/libpod/exec/%s/json", escaped);
+
+    /*
+     * The attach stream closing and podman recording the exit are two
+     * events, and an inspect made between them says Running true. That
+     * is a command that has finished, failed as "still running" -- so
+     * a running answer is asked again, a few times over about a second,
+     * before it is believed (VENTURE #910 item 7). A command that really
+     * is still running is still refused, just a second later.
+     */
+    for (attempt = 0; attempt < CONTAINER_EXEC_SETTLE_TRIES; attempt++)
+    {
+        if (attempt > 0)
+            g_usleep(CONTAINER_EXEC_SETTLE_DELAY_MS * 1000);
+
+        *code_out = -1;
+        if (!container_exec_inspect(self, path, &running, &found, code_out,
+                                    error))
+            return FALSE;
+
+        if (!running)
+            break;
+    }
 
     if (running)
     {
