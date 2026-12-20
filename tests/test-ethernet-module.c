@@ -774,8 +774,18 @@ test_eth_initial_via_start(void)
     g_assert_null(m->initial_source);
 
     pod_event_source_stop(POD_EVENT_SOURCE(m));
-    g_main_context_unref(ctx);
     eth_free_with_log(m, &log, id);
+
+    /*
+     * The NetworkManager proxies made at start belong to ctx, since
+     * pod_event_source_start() pushes the context it is given (VENTURE
+     * #896); dropping them queues their signal-subscription teardown
+     * there. Iterate it before letting it go, or ASan reports what that
+     * teardown would have freed.
+     */
+    while (g_main_context_iteration(ctx, FALSE))
+        ;
+    g_main_context_unref(ctx);
 }
 
 /* ------------------------------------------------------------------ */

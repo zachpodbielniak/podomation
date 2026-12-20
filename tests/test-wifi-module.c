@@ -1044,8 +1044,17 @@ test_wifi_initial_via_start(void)
     g_assert_null(m->initial_source);
 
     pod_event_source_stop(POD_EVENT_SOURCE(m));
-    g_main_context_unref(ctx);
     wifi_free_with_log(m, &log, id);
+
+    /*
+     * The D-Bus proxies made at start belong to ctx, since
+     * pod_event_source_start() pushes the context it is given (VENTURE
+     * #896); dropping them queues their teardown there. Iterate it before
+     * letting it go.
+     */
+    while (g_main_context_iteration(ctx, FALSE))
+        ;
+    g_main_context_unref(ctx);
 }
 
 /* ------------------------------------------------------------------ */

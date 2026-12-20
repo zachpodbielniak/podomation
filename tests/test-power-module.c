@@ -1271,8 +1271,17 @@ test_power_module_start_schedules_initial(void)
 
     pod_event_source_stop(POD_EVENT_SOURCE(m));
 
-    g_main_context_unref(ctx);
     power_free_with_log(m, &log, id);
+
+    /*
+     * The D-Bus proxies made at start belong to ctx, since
+     * pod_event_source_start() pushes the context it is given (VENTURE
+     * #896); dropping them queues their teardown there. Iterate it before
+     * letting it go.
+     */
+    while (g_main_context_iteration(ctx, FALSE))
+        ;
+    g_main_context_unref(ctx);
 }
 
 static void
@@ -1295,8 +1304,17 @@ test_power_module_stop_cancels_initial(void)
     g_assert_cmpuint(log_count(&log, "on_ac"), ==, 0);
     g_assert_cmpuint(log_count(&log, "on_battery"), ==, 0);
 
-    g_main_context_unref(ctx);
     power_free_with_log(m, &log, id);
+
+    /*
+     * The D-Bus proxies made at start belong to ctx, since
+     * pod_event_source_start() pushes the context it is given (VENTURE
+     * #896); dropping them queues their teardown there. Iterate it before
+     * letting it go.
+     */
+    while (g_main_context_iteration(ctx, FALSE))
+        ;
+    g_main_context_unref(ctx);
 }
 
 /* ------------------------------------------------------------------ */
