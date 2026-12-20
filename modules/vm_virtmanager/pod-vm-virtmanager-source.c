@@ -160,14 +160,28 @@ static const PodEventDataFieldInfo migration_iteration_fields[] = {
 static gboolean event_loop_registered = FALSE;
 
 /*
- * The context the sources go on. Not owned, and written once by
- * ensure_event_loop_registered() before libvirt has any of the callbacks
- * below, so the shims read it without the mutexes. virEventRegisterImpl
- * is process-global: the first module to start decides, and a second one
- * on another context is refused a change rather than moving libvirt's
- * live sources out from under it.
+ * The context the sources go on. Owned -- a reference taken by
+ * ensure_event_loop_registered() and never dropped -- and written once,
+ * before libvirt has any of the callbacks below, so the shims read it
+ * without the mutexes. virEventRegisterImpl is process-global: the first
+ * module to start decides, and a second one on another context is
+ * refused a change rather than moving libvirt's live sources out from
+ * under it.
+ *
+ * It used to be borrowed from whichever start() came first, so an engine
+ * that freed its context and made another (a reload, a test, an embedder
+ * running two engines in turn) left libvirt attaching sources to freed
+ * memory; and a start() handed NULL -- a worker thread asking for the
+ * thread-default -- pinned NULL, the *global default*, which under an
+ * embedded engine is a loop nobody runs (VENTURE #832).  libvirt keeps
+ * the registration for the life of the process, so the reference is held
+ * for the life of the process too: that is what makes it safe, not a
+ * leak.
  */
 static GMainContext *event_loop_context = NULL;
+
+/* Serialises the one-time registration between modules starting at once. */
+static GMutex event_loop_register_mutex;
 
 /* --- Handle (fd watch) tracking --- */
 
@@ -626,18 +640,33 @@ glib_remove_timeout(int timer)
 static void
 ensure_event_loop_registered(GMainContext *context)
 {
+    GMainContext *wanted;
+
+    /*
+     * NULL means "the caller's", which is the thread-default -- asked for
+     * by name, because NULL itself is the global default (AGENTS.md).
+     */
+    wanted = (context != NULL)
+             ? g_main_context_ref(context)
+             : g_main_context_ref_thread_default();
+
+    g_mutex_lock(&event_loop_register_mutex);
+
     if (event_loop_registered)
     {
-        if (context != event_loop_context)
+        if (wanted != event_loop_context)
         {
             g_warning("VmVirtmanagerModule: libvirt's event loop is already "
                       "registered on another GMainContext; this source will "
                       "be polled on the first one");
         }
+        g_mutex_unlock(&event_loop_register_mutex);
+        g_main_context_unref(wanted);
         return;
     }
 
-    event_loop_context = context;
+    /* Kept for the life of the process: see event_loop_context. */
+    event_loop_context = wanted;
 
     virEventRegisterImpl(glib_add_handle,
                           glib_update_handle,
@@ -646,6 +675,8 @@ ensure_event_loop_registered(GMainContext *context)
                           glib_update_timeout,
                           glib_remove_timeout);
     event_loop_registered = TRUE;
+
+    g_mutex_unlock(&event_loop_register_mutex);
 }
 
 /* ================================================================

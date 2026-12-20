@@ -1891,6 +1891,123 @@ test_vm_event_loop_shims_honour_their_context(void)
 
     g_main_context_unref(context);
 
+    /* ensure_event_loop_registered() holds a reference of its own. */
+    g_main_context_unref(event_loop_context);
+
+    event_loop_context    = saved_context;
+    event_loop_registered = saved_registered;
+}
+
+/* ------------------------------------------------------------------ */
+/* The registered context is owned, and NULL means the thread-default  */
+/* (VENTURE #832, item 5).                                             */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+    GMainContext *pushed;
+    GMainContext *registered;
+} VmRegisterFromWorker;
+
+static gpointer
+vm_register_from_worker(gpointer data)
+{
+    VmRegisterFromWorker *w = data;
+
+    g_main_context_push_thread_default(w->pushed);
+    ensure_event_loop_registered(NULL);
+    w->registered = event_loop_context;
+    g_main_context_pop_thread_default(w->pushed);
+    return NULL;
+}
+
+/*
+ * A start() handed NULL, from a thread with a context of its own, pins
+ * that context.  It pinned NULL -- the global default, a loop nobody runs
+ * under an embedded engine -- so libvirt's socket was never polled.
+ */
+static void
+test_vm_event_loop_null_context_is_thread_default(void)
+{
+    GMainContext         *saved_context    = event_loop_context;
+    gboolean              saved_registered = event_loop_registered;
+    VmRegisterFromWorker  w;
+    GThread              *thread;
+
+    event_loop_context    = NULL;
+    event_loop_registered = FALSE;
+
+    w.pushed     = g_main_context_new();
+    w.registered = NULL;
+    thread = g_thread_new("vm-register", vm_register_from_worker, &w);
+    g_thread_join(thread);
+
+    g_assert_true(w.registered == w.pushed);
+
+    g_main_context_unref(w.pushed);
+    g_main_context_unref(event_loop_context);
+    event_loop_context    = saved_context;
+    event_loop_registered = saved_registered;
+}
+
+static guint vm_owned_test_fired;
+
+static void
+vm_owned_test_timeout_cb(int timer, void *opaque)
+{
+    (void)timer;
+    (void)opaque;
+
+    vm_owned_test_fired++;
+}
+
+/*
+ * The context outlives the reference the caller passed in.  Borrowed, as
+ * it was, an engine that dropped its context left every later source
+ * attached to freed memory -- which ASan names; a release build mostly
+ * survives it by luck.
+ */
+static void
+test_vm_event_loop_context_is_owned(void)
+{
+    GMainContext *saved_context    = event_loop_context;
+    gboolean      saved_registered = event_loop_registered;
+    GMainContext *context;
+    gint          timer_id;
+    gint64        deadline;
+
+    if (!g_test_subprocess())
+    {
+        /*
+         * A subprocess with a deadline: the defect this guards against
+         * is a use-after-free, and a freed GMainContext is as likely to
+         * spin for ever as to crash.
+         */
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    event_loop_context    = NULL;
+    event_loop_registered = FALSE;
+    vm_owned_test_fired   = 0;
+
+    context = g_main_context_new();
+    ensure_event_loop_registered(context);
+    g_main_context_unref(context);   /* the engine's reference, gone */
+
+    timer_id = glib_add_timeout(0, vm_owned_test_timeout_cb, NULL, NULL);
+
+    deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+    while (vm_owned_test_fired == 0 && g_get_monotonic_time() < deadline)
+        g_main_context_iteration(event_loop_context, FALSE);
+    g_assert_cmpuint(vm_owned_test_fired, >, 0);
+
+    g_assert_cmpint(glib_remove_timeout(timer_id), ==, 0);
+    pod_test_drain(event_loop_context, 20);
+
+    g_main_context_unref(event_loop_context);
     event_loop_context    = saved_context;
     event_loop_registered = saved_registered;
 }
@@ -2004,6 +2121,7 @@ test_vm_event_loop_concurrent_remove(void)
     close(pipe_fds[1]);
 
     g_main_context_unref(context);
+    g_main_context_unref(event_loop_context);
     event_loop_context    = saved_context;
     event_loop_registered = saved_registered;
 }
@@ -2014,6 +2132,10 @@ main(int   argc,
 {
     g_test_init(&argc, &argv, NULL);
 
+    g_test_add_func("/vm_virtmanager/event-loop/null-context-is-thread-default",
+                    test_vm_event_loop_null_context_is_thread_default);
+    g_test_add_func("/vm_virtmanager/event-loop/context-is-owned",
+                    test_vm_event_loop_context_is_owned);
     g_test_add_func("/vm_virtmanager/event-loop/concurrent-remove",
                     test_vm_event_loop_concurrent_remove);
 

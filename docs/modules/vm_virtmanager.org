@@ -16,6 +16,15 @@ Events are *push-based*: the module registers a GLib-backed event loop
 implementation with libvirt (=virEventRegisterImpl=) and libvirt calls back into
 podomation's own main loop. Nothing polls.
 
+=virEventRegisterImpl= is process-wide and permanent, so the first
+=vm_virtmanager= pod to start decides which =GMainContext= libvirt's watches and
+timers go on, and the module keeps a reference to that context for the life of
+the process. A start handed no context uses the calling thread's
+thread-default, never the global default. Before 1.1.4 the context was borrowed
+--- an engine that dropped its context left libvirt attaching sources to freed
+memory --- and a start from a worker with no context pinned the global default,
+a loop nobody runs under an embedded engine.
+
 --------------
 
 ** Declaration
