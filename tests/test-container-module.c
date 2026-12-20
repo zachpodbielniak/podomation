@@ -3619,6 +3619,39 @@ test_container_request_refuses_crlf(void)
 }
 
 /*
+ * Removes @path and everything under it, without following links: the
+ * fixtures below hold fake tools, a symlink to a socket, and private
+ * directories, and a test that passes must leave none of them in /tmp.
+ */
+static void
+remove_tree(const gchar *path)
+{
+    GDir        *dir;
+    const gchar *name;
+
+    if (!g_file_test(path, G_FILE_TEST_IS_DIR) ||
+        g_file_test(path, G_FILE_TEST_IS_SYMLINK))
+    {
+        g_unlink(path);
+        return;
+    }
+
+    dir = g_dir_open(path, 0, NULL);
+    if (dir != NULL)
+    {
+        while ((name = g_dir_read_name(dir)) != NULL)
+        {
+            g_autofree gchar *child = g_build_filename(path, name, NULL);
+
+            remove_tree(child);
+        }
+        g_dir_close(dir);
+    }
+
+    g_rmdir(path);
+}
+
+/*
  * Writes an executable script @name into @dir with @body after a shebang.
  * The tests below put a fake `podman` or `ssh` first on PATH with it, in
  * a subprocess, so nothing real is ever run.
@@ -3720,6 +3753,8 @@ test_container_named_connection_resolves_for_handlers(void)
     g_object_unref(m);
     script_server_free(real);
     script_server_free(impostor);
+    remove_tree(work);
+    remove_tree(bin);
 }
 
 /*
@@ -3771,6 +3806,8 @@ test_container_named_connection_unresolved_fails(void)
     g_clear_error(&error);
     g_object_unref(m);
     script_server_free(impostor);
+    remove_tree(work);
+    remove_tree(bin);
 }
 
 static gpointer
@@ -3840,6 +3877,7 @@ test_container_named_connection_resolves_once(void)
 
     g_object_unref(m);
     script_server_free(real);
+    remove_tree(bin);
 }
 
 /*
@@ -3913,6 +3951,8 @@ test_container_ssh_tunnel_exit_is_failure(void)
     g_assert_true(dir_is_empty(runtime));
 
     g_object_unref(m);
+    remove_tree(runtime);
+    remove_tree(bin);
 }
 
 /* An ssh that neither forwards nor exits is a failure after the timeout. */
@@ -3948,6 +3988,8 @@ test_container_ssh_tunnel_never_ready_times_out(void)
     g_assert_true(dir_is_empty(runtime));
 
     g_object_unref(m);
+    remove_tree(runtime);
+    remove_tree(bin);
 }
 
 /*
@@ -4033,6 +4075,8 @@ test_container_ssh_tunnel_ready_and_removed(void)
     /* Disposed: the ssh is gone and so is its directory. */
     g_assert_false(g_file_test(tunnel_dir, G_FILE_TEST_EXISTS));
     g_assert_true(dir_is_empty(runtime));
+    remove_tree(runtime);
+    remove_tree(bin);
 }
 
 int
