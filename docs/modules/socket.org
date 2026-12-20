@@ -47,7 +47,7 @@ Fires when a new client connects.
 :PROPERTIES:
 :CUSTOM_ID: on_message
 :END:
-Fires for each newline-delimited message received from a client.
+Fires for each line received from a client. A line ends at =\n=, and a =\r= before it is dropped (a lone =\r= does not end a line). A line longer than 64 KiB drops the client, with a warning and an =on_disconnect=, rather than being buffered without bound: the listener faces the network. An =address= that is not a literal IP address makes the pod fail to start with an error naming it (VENTURE #910).
 
 *Event data:* =a{sv}=
 

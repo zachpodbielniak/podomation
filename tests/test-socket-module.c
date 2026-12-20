@@ -14,6 +14,8 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-loopback.h"
+
 #include "../modules/socket/pod-socket-module.c"
 #include "../modules/socket/pod-socket-source.c"
 #include "../modules/socket/pod-socket-handler.c"
@@ -339,12 +341,154 @@ test_socket_unref(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* The listener: address, context, line bound (VENTURE #896, #910)     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * An address that does not parse is an error from start(). It used to
+ * become a NULL GInetAddress and a cascade of criticals.
+ */
+static void
+test_socket_bad_address_is_an_error(void)
+{
+	PodSocketModule *m;
+	GError          *error = NULL;
+
+	m = pod_socket_module_new("not-an-ip", 1);
+	g_assert_false(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
+	g_object_unref(m);
+}
+
+typedef struct {
+	gboolean  message;
+	gboolean  disconnect;
+	gchar    *text;
+} SocketSeen;
+
+static void
+on_socket_fired(PodEventSource *source,
+                const gchar    *event_name,
+                GVariant       *event_data,
+                gpointer        user_data)
+{
+	SocketSeen *seen = user_data;
+
+	(void)source;
+	if (g_strcmp0(event_name, "on_message") == 0)
+	{
+		seen->message = TRUE;
+		g_free(seen->text);
+		g_variant_lookup(event_data, "message", "s", &seen->text);
+	}
+	else if (g_strcmp0(event_name, "on_disconnect") == 0)
+		seen->disconnect = TRUE;
+}
+
+/* Run one client against a module started on an unpushed context. */
+static void
+socket_exchange(const gchar *payload,
+                gsize        payload_len,
+                SocketSeen  *seen)
+{
+	PodSocketModule       *m;
+	GMainContext          *ctx;
+	PodTestLoopbackClient  client;
+	GThread               *thread;
+	GError                *error = NULL;
+	guint16                port;
+
+	port = pod_test_loopback_free_port();
+	m = pod_socket_module_new("127.0.0.1", port);
+	g_signal_connect(m, "event-fired", G_CALLBACK(on_socket_fired), seen);
+
+	ctx = g_main_context_new();
+	g_assert_true(g_main_context_get_thread_default() == NULL);
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), ctx, &error));
+	g_assert_no_error(error);
+
+	memset(&client, 0, sizeof(client));
+	client.shutdown_write = TRUE;
+	thread = pod_test_loopback_client_start(&client, port, payload,
+	                                        payload_len);
+	pod_test_loopback_iterate_until(ctx, &seen->disconnect, 10000);
+	g_thread_join(thread);
+	g_assert_true(client.connected);
+	pod_test_loopback_client_clear(&client);
+
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	g_object_unref(m);
+	while (g_main_context_iteration(ctx, FALSE))
+		;
+	g_main_context_unref(ctx);
+}
+
+/* Accepted and read on the context it was given, though not pushed. */
+static void
+test_socket_reads_on_the_named_context(void)
+{
+	SocketSeen  seen = { FALSE, FALSE, NULL };
+	const gchar payload[] = "hello\r\n";
+
+	if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+	{
+		g_test_skip("loopback listener: set POD_TEST_INTEGRATION=1");
+		return;
+	}
+
+	socket_exchange(payload, strlen(payload), &seen);
+	g_assert_true(seen.message);
+	g_assert_cmpstr(seen.text, ==, "hello");
+	g_assert_true(seen.disconnect);
+	g_free(seen.text);
+}
+
+/* A line longer than the bound drops the client and fires nothing. */
+static void
+test_socket_long_line_drops_client(void)
+{
+	SocketSeen  seen = { FALSE, FALSE, NULL };
+	gsize       len = POD_SOCKET_MAX_LINE_BYTES * 3;
+	gchar      *payload;
+
+	if (g_getenv("POD_TEST_INTEGRATION") == NULL)
+	{
+		g_test_skip("loopback listener: set POD_TEST_INTEGRATION=1");
+		return;
+	}
+
+	payload = g_malloc(len);
+	memset(payload, 'a', len);
+
+	/* the drop is a warning, which is what is expected */
+	{
+		GLogLevelFlags fatal;
+
+		fatal = g_log_set_always_fatal(G_LOG_FATAL_MASK
+		                               | G_LOG_LEVEL_CRITICAL);
+		socket_exchange(payload, len, &seen);
+		g_log_set_always_fatal(fatal);
+	}
+
+	g_assert_false(seen.message);
+	g_assert_true(seen.disconnect);
+	g_free(payload);
+}
+
 int
 main(int   argc,
      char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
 
+	g_test_add_func("/socket/bad-address-is-an-error",
+	                test_socket_bad_address_is_an_error);
+	g_test_add_func("/socket/reads-on-the-named-context",
+	                test_socket_reads_on_the_named_context);
+	g_test_add_func("/socket/long-line-drops-client",
+	                test_socket_long_line_drops_client);
 	g_test_add_func("/socket/type-registration",
 	                test_socket_type_registration);
 	g_test_add_func("/socket/type-stable",

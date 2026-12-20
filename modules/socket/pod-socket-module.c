@@ -267,20 +267,15 @@ pod_socket_module_dispose(GObject *object)
         g_clear_object(&self->service);
     }
 
-    /* Close all client connections */
-    {
-    GList *l;
-    for (l = self->clients; l != NULL; l = l->next)
-    {
-        PodSocketClient *client = l->data;
-        g_clear_object(&client->input);
-        g_clear_object(&client->connection);
-        g_free(client->remote_address);
-        g_free(client);
-    }
-    }
-    g_list_free(self->clients);
+    /* Pending reads hold a reference to us; let them finish as cancelled. */
+    if (self->cancellable != NULL)
+        g_cancellable_cancel(self->cancellable);
+
+    g_list_free_full(self->clients, (GDestroyNotify)pod_socket_client_free);
     self->clients = NULL;
+
+    g_clear_object(&self->cancellable);
+    g_clear_pointer(&self->context, g_main_context_unref);
 
     G_OBJECT_CLASS(pod_socket_module_parent_class)->dispose(object);
 }
