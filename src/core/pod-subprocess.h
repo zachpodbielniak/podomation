@@ -123,6 +123,44 @@ gboolean pod_subprocess_run_sync_full(const gchar *const  *argv,
                                       GError             **error);
 
 /**
+ * pod_subprocess_run_sync_capped:
+ * @argv: (array zero-terminated=1): NULL-terminated command and arguments
+ * @stdin_text: (nullable): text to write to the child's stdin, or %NULL
+ * @timeout_ms: as for pod_subprocess_run_sync_full()
+ * @repair_utf8: as for pod_subprocess_run_sync_full()
+ * @max_output_bytes: the most stdout and stderr together may hold; 0
+ *   for no bound
+ * @stdout_text: (out) (optional) (nullable): child stdout
+ * @stderr_text: (out) (optional) (nullable): child stderr
+ * @exit_status: (out) (optional): child exit status, or -1 if it was
+ *   terminated by a signal -- including by reaching the bound
+ * @truncated: (out) (optional): whether the bound was reached
+ * @error: (out) (optional): return location for a #GError
+ *
+ * pod_subprocess_run_sync_full() with a bound on what is kept. The
+ * other forms accumulate everything the child writes, so a command that
+ * never stops writing -- `cat /dev/urandom | base64` in somebody's box --
+ * grew the caller's heap until the deadline, and with no deadline for
+ * ever (VENTURE #910). The bound is checked as the output accumulates:
+ * on reaching it the child's process group is killed, the output kept
+ * so far is returned cut at the bound, @truncated is set and the exit
+ * status is -1. That is still a call that ran: it returns %TRUE.
+ *
+ * Returns: %TRUE if the child ran to completion within the budget, or
+ *   was cut off at the bound
+ */
+gboolean pod_subprocess_run_sync_capped(const gchar *const  *argv,
+                                        const gchar         *stdin_text,
+                                        guint                timeout_ms,
+                                        gboolean             repair_utf8,
+                                        gsize                max_output_bytes,
+                                        gchar              **stdout_text,
+                                        gchar              **stderr_text,
+                                        gint                *exit_status,
+                                        gboolean            *truncated,
+                                        GError             **error);
+
+/**
  * pod_subprocess_run_async:
  * @argv: (array zero-terminated=1): NULL-terminated command and arguments
  * @stdin_text: (nullable): text to write to the child's stdin, or %NULL

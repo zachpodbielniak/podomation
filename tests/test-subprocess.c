@@ -465,6 +465,70 @@ test_subprocess_no_timeout_waits(void)
     g_free(out);
 }
 
+/*
+ * The capped form stops a child that never stops writing (VENTURE #910
+ * item 2). `yes` would fill the heap until the deadline; here it is cut
+ * at 64 KiB, killed, and the call still answers with what was kept.
+ */
+static void
+test_capped_output_stops_the_child(void)
+{
+    const gchar *argv[] = { "/bin/sh", "-c", "yes; echo unreachable >&2",
+                            NULL };
+    gchar       *out = NULL;
+    gchar       *err = NULL;
+    gint         status = 0;
+    gboolean     truncated = FALSE;
+    GError      *error = NULL;
+    gint64       t0;
+
+    t0 = g_get_monotonic_time();
+    g_assert_true(pod_subprocess_run_sync_capped(argv, NULL, 20000, FALSE,
+                                                 64 * 1024, &out, &err,
+                                                 &status, &truncated,
+                                                 &error));
+    g_assert_no_error(error);
+
+    /* Well before the deadline: the bound ended it, not the clock. */
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 10 * G_USEC_PER_SEC);
+    g_assert_true(truncated);
+    g_assert_cmpint(status, ==, -1);
+    /* An empty stream comes back NULL, as in the other forms. */
+    g_assert_nonnull(out);
+    g_assert_cmpuint(strlen(out) + (err != NULL ? strlen(err) : 0), <=,
+                     64 * 1024);
+    g_assert_true(g_str_has_prefix(out, "y\ny\n"));
+
+    g_free(out);
+    g_free(err);
+}
+
+/* Under the bound, the capped form is the plain one: status and text. */
+static void
+test_capped_output_under_the_bound(void)
+{
+    const gchar *argv[] = { "/bin/sh", "-c",
+                            "cat; echo to-stderr >&2; exit 4", NULL };
+    gchar       *out = NULL;
+    gchar       *err = NULL;
+    gint         status = 0;
+    gboolean     truncated = TRUE;
+    GError      *error = NULL;
+
+    g_assert_true(pod_subprocess_run_sync_capped(argv, "from stdin", 5000,
+                                                 FALSE, 1024, &out, &err,
+                                                 &status, &truncated,
+                                                 &error));
+    g_assert_no_error(error);
+    g_assert_false(truncated);
+    g_assert_cmpint(status, ==, 4);
+    g_assert_cmpstr(out, ==, "from stdin");
+    g_assert_cmpstr(err, ==, "to-stderr\n");
+
+    g_free(out);
+    g_free(err);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -484,6 +548,10 @@ main(int argc, char *argv[])
                     test_subprocess_repairs_utf8_on_request);
     g_test_add_func("/bounded-exec/no-timeout-waits",
                     test_subprocess_no_timeout_waits);
+    g_test_add_func("/bounded-exec/capped-output-stops-the-child",
+                    test_capped_output_stops_the_child);
+    g_test_add_func("/bounded-exec/capped-output-under-the-bound",
+                    test_capped_output_under_the_bound);
     g_test_add_func("/bounded-exec/spawn-failure",
                     test_subprocess_spawn_failure);
     g_test_add_func("/bounded-exec/async-does-not-block-loop",

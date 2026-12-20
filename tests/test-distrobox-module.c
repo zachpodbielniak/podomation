@@ -1244,6 +1244,136 @@ test_the_examples_parse_and_bind_events_that_exist(void)
     g_object_unref(module);
 }
 
+/* ------------------------------------------------------------------ */
+/* Against a fake distrobox: exists and the output bound (VENTURE #910) */
+/* ------------------------------------------------------------------ */
+
+/* Puts @script on PATH as `distrobox`; returns its directory. */
+static gchar *
+install_fake_distrobox(const gchar *script,
+                       gchar      **old_path)
+{
+    g_autofree gchar *fake = NULL;
+    g_autofree gchar *new_path = NULL;
+    gchar            *dir;
+
+    dir = g_dir_make_tmp("pod-fake-distrobox-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    fake = g_build_filename(dir, "distrobox", NULL);
+    g_assert_true(g_file_set_contents(fake, script, -1, NULL));
+    g_assert_cmpint(g_chmod(fake, 0755), ==, 0);
+
+    *old_path = g_strdup(g_getenv("PATH"));
+    new_path = g_strdup_printf("%s:%s", dir,
+                               *old_path != NULL ? *old_path
+                                                 : "/usr/bin:/bin");
+    g_setenv("PATH", new_path, TRUE);
+
+    return dir;
+}
+
+static void
+remove_fake_distrobox(gchar *dir,
+                      gchar *old_path)
+{
+    g_autofree gchar *fake = g_build_filename(dir, "distrobox", NULL);
+
+    if (old_path != NULL)
+        g_setenv("PATH", old_path, TRUE);
+    else
+        g_unsetenv("PATH");
+
+    g_unlink(fake);
+    g_rmdir(dir);
+    g_free(dir);
+    g_free(old_path);
+}
+
+/*
+ * Item 1: `distrobox list` failing -- podman broken, the store locked --
+ * is not "there is no such box". exists answered "false", and a success,
+ * whatever list exited with.
+ */
+static void
+test_exists_fails_when_list_fails(void)
+{
+    gchar              *dir;
+    gchar              *old_path = NULL;
+    PodDistroboxModule *m;
+    GVariant           *params;
+    GVariant           *result = NULL;
+    GVariant           *exists;
+    GLogLevelFlags      fatal;
+    gboolean            ok;
+
+    dir = install_fake_distrobox(
+        "#!/bin/sh\necho 'Error: database is locked' >&2\nexit 1\n",
+        &old_path);
+
+    m = g_object_new(POD_TYPE_DISTROBOX_MODULE, NULL);
+    params = tuple_of("box", NULL);
+
+    /* the failure is logged, which is what is expected */
+    fatal = g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+    ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(m), "exists", NULL,
+                                        params, &result);
+    g_log_set_always_fatal(fatal);
+
+    g_assert_false(ok);
+    g_assert_nonnull(result);
+    exists = g_variant_lookup_value(result, "exists", NULL);
+    g_assert_null(exists);
+
+    g_variant_unref(result);
+    g_variant_unref(params);
+    g_object_unref(m);
+    remove_fake_distrobox(dir, old_path);
+}
+
+/*
+ * Item 2: exec's output is bounded. A command that never stops writing
+ * is cut at the bound and killed, and the call returns what was kept.
+ */
+static void
+test_exec_output_is_bounded(void)
+{
+    gchar              *dir;
+    gchar              *old_path = NULL;
+    PodDistroboxModule *m;
+    GVariant           *params;
+    GVariant           *result = NULL;
+    const gchar        *value = NULL;
+    gsize               saved = distrobox_max_output_bytes;
+    GLogLevelFlags      fatal;
+    gint64              t0;
+
+    dir = install_fake_distrobox("#!/bin/sh\nexec yes\n", &old_path);
+    distrobox_max_output_bytes = 64 * 1024;
+
+    m = g_object_new(POD_TYPE_DISTROBOX_MODULE, NULL);
+    params = tuple_of("box", "true", "20", NULL);
+
+    t0 = g_get_monotonic_time();
+    fatal = g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+    pod_event_handler_handle_event(POD_EVENT_HANDLER(m), "exec", NULL,
+                                   params, &result);
+    g_log_set_always_fatal(fatal);
+    distrobox_max_output_bytes = saved;
+
+    /* The bound ended it, well before the 20 s deadline. */
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 10 * G_USEC_PER_SEC);
+    g_assert_nonnull(result);
+    g_assert_true(g_variant_lookup(result, "truncated", "&s", &value));
+    g_assert_cmpstr(value, ==, "true");
+    g_assert_true(g_variant_lookup(result, "stdout", "&s", &value));
+    g_assert_cmpuint(strlen(value), <=, 64 * 1024);
+
+    g_variant_unref(result);
+    g_variant_unref(params);
+    g_object_unref(m);
+    remove_fake_distrobox(dir, old_path);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1269,6 +1399,10 @@ main(int argc, char *argv[])
                     test_an_action_without_a_name_is_refused_before_spawning);
     g_test_add_func("/distrobox/timed-out-exec-leaves-nothing-running",
                     test_a_timed_out_exec_leaves_nothing_running);
+    g_test_add_func("/distrobox/exists-fails-when-list-fails",
+                    test_exists_fails_when_list_fails);
+    g_test_add_func("/distrobox/exec-output-is-bounded",
+                    test_exec_output_is_bounded);
     g_test_add_func("/distrobox/malformed-timeout-is-refused",
                     test_a_malformed_timeout_is_refused);
     g_test_add_func("/distrobox/exec-without-a-command-is-refused",

@@ -154,6 +154,15 @@ find_distrobox(GError **error)
  * @result is set on a timeout too, with "timed_out" "true", so a caller
  * can tell a command that overran from one that could not be started.
  */
+/*
+ * The most stdout and stderr together keep, as the container module
+ * caps an exec's output. Without it the only bound was time: an
+ * agent's `cat /dev/urandom | base64` in a distrobox computer grew the
+ * engine's heap until the caller's deadline, and with no deadline for
+ * ever (VENTURE #910). Not const, so the single-TU test can lower it.
+ */
+static gsize distrobox_max_output_bytes = 256 * 1024 * 1024;
+
 static gboolean
 run_distrobox(GPtrArray  *argv,
               guint       timeout_seconds,
@@ -167,6 +176,7 @@ run_distrobox(GPtrArray  *argv,
     guint            timeout_ms;
     gboolean         ran;
     gboolean         timed_out = FALSE;
+    gboolean         truncated = FALSE;
     GError          *local_error = NULL;
 
     g_ptr_array_add(argv, NULL);
@@ -179,10 +189,11 @@ run_distrobox(GPtrArray  *argv,
      * and `cat` of a binary is still an answer.  The string reaches a
      * GVariant through pod_variant_new_string_lossy() either way.
      */
-    ran = pod_subprocess_run_sync_full((const gchar *const *)argv->pdata,
-                                       NULL, timeout_ms, TRUE,
-                                       &out, &err, &exit_status,
-                                       &local_error);
+    ran = pod_subprocess_run_sync_capped((const gchar *const *)argv->pdata,
+                                         NULL, timeout_ms, TRUE,
+                                         distrobox_max_output_bytes,
+                                         &out, &err, &exit_status,
+                                         &truncated, &local_error);
 
     if (!ran)
     {
@@ -222,6 +233,9 @@ run_distrobox(GPtrArray  *argv,
                           g_variant_new_int32(exit_status));
     g_variant_builder_add(&rb, "{sv}", "timed_out",
                           pod_variant_new_string_lossy(timed_out ? "true"
+                                                                 : "false"));
+    g_variant_builder_add(&rb, "{sv}", "truncated",
+                          pod_variant_new_string_lossy(truncated ? "true"
                                                                  : "false"));
 
     if (result != NULL)
@@ -629,11 +643,18 @@ pod_distrobox_module_handle_event(PodEventHandler  *handler,
              * Stored as the string "true"/"false" rather than a boolean,
              * because that is what a `where` clause in the DSL compares
              * against.
+             *
+             * Only when `distrobox list` itself succeeded. It used to be
+             * "false", and a success, whatever list exited with: a
+             * broken podman or a locked store read as "there is no such
+             * box", which a caller acts on by creating one. A list that
+             * failed has not said, so exists fails too, with list's
+             * stderr in the result (VENTURE #910).
              */
-            g_variant_builder_add(&rb, "{sv}", "exists",
-                                  pod_variant_new_string_lossy(found ? "true"
-                                                             : "false"));
-            ok = TRUE;
+            if (ok)
+                g_variant_builder_add(&rb, "{sv}", "exists",
+                                      pod_variant_new_string_lossy(
+                                          found ? "true" : "false"));
         }
 
         g_variant_unref(names);
@@ -734,7 +755,9 @@ pod_distrobox_module_get_handler_return_fields(PodEventHandler  *self,
         { "exit_code", "integer",
           "Exit status of the distrobox command; -1 when it was killed" },
         { "timed_out", "boolean",
-          "\"true\" when the timeout killed it with its process group" }
+          "\"true\" when the timeout killed it with its process group" },
+        { "truncated", "boolean",
+          "\"true\" when the output reached 256 MiB and it was killed" }
     };
     static const PodHandlerReturnInfo list_fields[] = {
         { "stdout", "string", "The raw listing" },
@@ -748,7 +771,8 @@ pod_distrobox_module_get_handler_return_fields(PodEventHandler  *self,
         { "exit_code", "integer", "Exit status of the distrobox command" },
         { "names", "string list", "The name of every box" },
         { "exists", "boolean",
-          "\"true\" when a box of that name is there" }
+          "\"true\" when a box of that name is there; absent, and the "
+          "call failed, when distrobox list itself failed" }
     };
 
     (void)self;
@@ -890,6 +914,12 @@ pod_distrobox_module_get_help(PodModule *module)
         "    running. The command inside the box is the container\n"
         "    runtime's child, not ours, so a guest process that ignores\n"
         "    its closed pipes can outlive the deadline there.\n"
+        "  - exec keeps at most 256 MiB of output. Past that distrobox is\n"
+        "    killed with its group and the call returns what was kept,\n"
+        "    with truncated \"true\" and exit_code -1.\n"
+        "  - exists fails, rather than answering \"false\", when\n"
+        "    `distrobox list` itself fails: a broken podman is not a\n"
+        "    missing box.\n"
         "  - A missing distrobox binary is reported as such, naming the\n"
         "    package. It is not the same condition as a missing box, and\n"
         "    reading it that way sends people to inspect podman.\n"

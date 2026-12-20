@@ -50,6 +50,14 @@ typedef struct _RunState
     pid_t         pgid;
     gboolean      repair_utf8;
     gboolean      timed_out;
+
+    /* The capped path (max_output > 0) reads the pipes itself. */
+    gsize         max_output;
+    gboolean      truncated;
+    GByteArray   *out_buf;
+    GByteArray   *err_buf;
+    guint         open_reads;
+    GBytes       *stdin_bytes;
 } RunState;
 
 static void
@@ -65,6 +73,12 @@ run_state_free(gpointer data)
 
     g_clear_object(&state->io_cancellable);
     g_clear_object(&state->proc);
+    if (state->out_buf != NULL)
+        g_byte_array_unref(state->out_buf);
+    if (state->err_buf != NULL)
+        g_byte_array_unref(state->err_buf);
+    if (state->stdin_bytes != NULL)
+        g_bytes_unref(state->stdin_bytes);
     g_free(state);
 }
 
@@ -143,9 +157,10 @@ on_timeout(gpointer user_data)
  */
 typedef struct _RunResult
 {
-    gchar *stdout_text;
-    gchar *stderr_text;
-    gint   exit_status;
+    gchar    *stdout_text;
+    gchar    *stderr_text;
+    gint      exit_status;
+    gboolean  truncated;
 } RunResult;
 
 static void
@@ -290,6 +305,210 @@ on_communicate_done(GObject      *source_object,
     g_object_unref(task);
 }
 
+/* --- The capped path: our own reads, bounded as they accumulate --- */
+
+#define CAPPED_READ_CHUNK (64 * 1024)
+
+typedef struct
+{
+    GTask      *task;
+    GByteArray *buf;    /* state's, not owned */
+} CappedRead;
+
+static void capped_read_next(GTask *task, GInputStream *stream,
+                             GByteArray *buf);
+
+static void
+on_capped_waited(GObject      *source_object,
+                 GAsyncResult *res,
+                 gpointer      user_data)
+{
+    GTask       *task  = G_TASK(user_data);
+    RunState    *state = g_task_get_task_data(task);
+    GSubprocess *proc  = G_SUBPROCESS(source_object);
+    RunResult   *result;
+    GBytes      *out;
+    GBytes      *err;
+    GError      *error = NULL;
+    gboolean     ok;
+
+    g_subprocess_wait_finish(proc, res, NULL);
+    run_state_clear_timeout(state);
+
+    if (state->timed_out)
+    {
+        g_task_return_new_error(task, POD_ERROR,
+                                POD_ERROR_SUBPROCESS_TIMEOUT,
+                                "child process exceeded its time budget "
+                                "and was killed with its process group");
+        g_object_unref(task);
+        return;
+    }
+
+    out = g_bytes_new(state->out_buf->data, state->out_buf->len);
+    err = g_bytes_new(state->err_buf->data, state->err_buf->len);
+
+    result = g_new0(RunResult, 1);
+    ok = bytes_to_text(out, state->repair_utf8, &result->stdout_text,
+                       &error) &&
+         bytes_to_text(err, state->repair_utf8, &result->stderr_text,
+                       &error);
+    g_bytes_unref(out);
+    g_bytes_unref(err);
+
+    if (!ok)
+    {
+        run_result_free(result);
+        g_task_return_error(task, error);
+        g_object_unref(task);
+        return;
+    }
+
+    result->truncated   = state->truncated;
+    result->exit_status = (!state->truncated &&
+                           g_subprocess_get_if_exited(proc))
+                        ? g_subprocess_get_exit_status(proc)
+                        : -1;
+
+    g_task_return_pointer(task, result, run_result_free);
+    g_object_unref(task);
+}
+
+/* One pipe finished (EOF, error, cancel); the last one reaps the child. */
+static void
+capped_read_done(GTask *task)
+{
+    RunState *state = g_task_get_task_data(task);
+
+    if (--state->open_reads > 0)
+    {
+        g_object_unref(task);
+        return;
+    }
+
+    g_subprocess_wait_async(state->proc, NULL, on_capped_waited, task);
+}
+
+static void
+on_capped_read(GObject      *source_object,
+               GAsyncResult *res,
+               gpointer      user_data)
+{
+    CappedRead *cr    = user_data;
+    GTask      *task  = cr->task;
+    GByteArray *buf   = cr->buf;
+    RunState   *state = g_task_get_task_data(task);
+    GBytes     *bytes;
+    gsize       len = 0;
+    gsize       room;
+
+    g_free(cr);
+
+    bytes = g_input_stream_read_bytes_finish(G_INPUT_STREAM(source_object),
+                                             res, NULL);
+    if (bytes == NULL || g_bytes_get_size(bytes) == 0)
+    {
+        if (bytes != NULL)
+            g_bytes_unref(bytes);
+        capped_read_done(task);
+        return;
+    }
+
+    /* Keep up to the bound, counting both streams together. */
+    room = state->max_output -
+           MIN(state->max_output, state->out_buf->len + state->err_buf->len);
+    len  = g_bytes_get_size(bytes);
+    g_byte_array_append(buf, g_bytes_get_data(bytes, NULL),
+                        (guint)MIN(len, room));
+    g_bytes_unref(bytes);
+
+    if (len > room)
+    {
+        /*
+         * Over the bound: stop the child the way the deadline does, its
+         * whole group, and tear the reads down.
+         */
+        if (!state->truncated)
+        {
+            state->truncated = TRUE;
+            if (state->pgid > 0)
+                kill(-state->pgid, SIGKILL);
+            g_subprocess_force_exit(state->proc);
+            g_cancellable_cancel(state->io_cancellable);
+        }
+        capped_read_done(task);
+        return;
+    }
+
+    capped_read_next(task, G_INPUT_STREAM(source_object), buf);
+}
+
+static void
+capped_read_next(GTask        *task,
+                 GInputStream *stream,
+                 GByteArray   *buf)
+{
+    RunState   *state = g_task_get_task_data(task);
+    CappedRead *cr    = g_new0(CappedRead, 1);
+
+    cr->task = task;
+    cr->buf  = buf;
+    g_input_stream_read_bytes_async(stream, CAPPED_READ_CHUNK,
+                                    G_PRIORITY_DEFAULT,
+                                    state->io_cancellable,
+                                    on_capped_read, cr);
+}
+
+static void
+on_capped_stdin_written(GObject      *source_object,
+                        GAsyncResult *res,
+                        gpointer      user_data)
+{
+    GBytes *bytes = user_data;   /* the buffer the write was reading */
+
+    g_output_stream_write_all_finish(G_OUTPUT_STREAM(source_object), res,
+                                     NULL, NULL);
+    g_output_stream_close(G_OUTPUT_STREAM(source_object), NULL, NULL);
+    g_bytes_unref(bytes);
+}
+
+/*
+ * Starts the capped reads. The task holds one reference per open read;
+ * the last read to finish reaps the child and answers.
+ */
+static void
+capped_start(GTask       *task,
+             const gchar *stdin_text)
+{
+    RunState      *state = g_task_get_task_data(task);
+    GOutputStream *in = g_subprocess_get_stdin_pipe(state->proc);
+
+    state->out_buf    = g_byte_array_new();
+    state->err_buf    = g_byte_array_new();
+    state->open_reads = 2;
+
+    if (stdin_text != NULL && stdin_text[0] != '\0')
+    {
+        state->stdin_bytes = g_bytes_new(stdin_text, strlen(stdin_text));
+        g_output_stream_write_all_async(
+            in, g_bytes_get_data(state->stdin_bytes, NULL),
+            g_bytes_get_size(state->stdin_bytes), G_PRIORITY_DEFAULT,
+            state->io_cancellable, on_capped_stdin_written,
+            g_bytes_ref(state->stdin_bytes));
+    }
+    else
+    {
+        g_output_stream_close(in, NULL, NULL);
+    }
+
+    capped_read_next(g_object_ref(task),
+                     g_subprocess_get_stdout_pipe(state->proc),
+                     state->out_buf);
+    capped_read_next(task,
+                     g_subprocess_get_stderr_pipe(state->proc),
+                     state->err_buf);
+}
+
 /*
  * The one implementation behind both public entry points.
  */
@@ -298,6 +517,7 @@ run_async_internal(const gchar *const  *argv,
                    const gchar         *stdin_text,
                    guint                timeout_ms,
                    gboolean             repair_utf8,
+                   gsize                max_output,
                    GCancellable        *cancellable,
                    GAsyncReadyCallback  callback,
                    gpointer             user_data)
@@ -336,6 +556,7 @@ run_async_internal(const gchar *const  *argv,
     state->proc = proc;   /* takes ownership */
     state->io_cancellable = g_cancellable_new();
     state->repair_utf8 = repair_utf8;
+    state->max_output = max_output;
     g_task_set_task_data(task, state, run_state_free);
 
     /*
@@ -369,6 +590,12 @@ run_async_internal(const gchar *const  *argv,
         g_source_attach(state->timeout_source, context);
     }
 
+    if (max_output > 0)
+    {
+        capped_start(task, stdin_text);
+        return;
+    }
+
     /*
      * stdin is always a pipe, and the bytes form asserts on a NULL buffer
      * for a pipe: empty is "close it at once", which is what NULL meant.
@@ -399,9 +626,17 @@ pod_subprocess_run_async(const gchar *const  *argv,
 {
     g_return_if_fail(argv != NULL && argv[0] != NULL);
 
-    run_async_internal(argv, stdin_text, timeout_ms, FALSE, cancellable,
+    run_async_internal(argv, stdin_text, timeout_ms, FALSE, 0, cancellable,
                        callback, user_data);
 }
+
+static gboolean
+run_finish_internal(GAsyncResult  *result,
+                    gchar        **stdout_text,
+                    gchar        **stderr_text,
+                    gint          *exit_status,
+                    gboolean      *truncated,
+                    GError       **error);
 
 gboolean
 pod_subprocess_run_finish(GAsyncResult  *result,
@@ -409,6 +644,18 @@ pod_subprocess_run_finish(GAsyncResult  *result,
                           gchar        **stderr_text,
                           gint          *exit_status,
                           GError       **error)
+{
+    return run_finish_internal(result, stdout_text, stderr_text,
+                               exit_status, NULL, error);
+}
+
+static gboolean
+run_finish_internal(GAsyncResult  *result,
+                    gchar        **stdout_text,
+                    gchar        **stderr_text,
+                    gint          *exit_status,
+                    gboolean      *truncated,
+                    GError       **error)
 {
     RunResult *run_result;
 
@@ -433,6 +680,9 @@ pod_subprocess_run_finish(GAsyncResult  *result,
     if (exit_status != NULL)
         *exit_status = run_result->exit_status;
 
+    if (truncated != NULL)
+        *truncated = run_result->truncated;
+
     run_result_free(run_result);
     return TRUE;
 }
@@ -450,6 +700,7 @@ typedef struct _SyncCtx
     gchar    *stdout_text;
     gchar    *stderr_text;
     gint      exit_status;
+    gboolean  truncated;
     GError   *error;
 } SyncCtx;
 
@@ -460,9 +711,10 @@ on_sync_done(GObject      *source_object,
 {
     SyncCtx *ctx = user_data;
 
-    ctx->ok = pod_subprocess_run_finish(res, &ctx->stdout_text,
-                                        &ctx->stderr_text,
-                                        &ctx->exit_status, &ctx->error);
+    ctx->ok = run_finish_internal(res, &ctx->stdout_text,
+                                  &ctx->stderr_text,
+                                  &ctx->exit_status, &ctx->truncated,
+                                  &ctx->error);
     ctx->done = TRUE;
 }
 
@@ -492,11 +744,30 @@ pod_subprocess_run_sync_full(const gchar *const  *argv,
                              gint                *exit_status,
                              GError             **error)
 {
+    return pod_subprocess_run_sync_capped(argv, stdin_text, timeout_ms,
+                                          repair_utf8, 0, stdout_text,
+                                          stderr_text, exit_status, NULL,
+                                          error);
+}
+
+gboolean
+pod_subprocess_run_sync_capped(const gchar *const  *argv,
+                               const gchar         *stdin_text,
+                               guint                timeout_ms,
+                               gboolean             repair_utf8,
+                               gsize                max_output_bytes,
+                               gchar              **stdout_text,
+                               gchar              **stderr_text,
+                               gint                *exit_status,
+                               gboolean            *truncated,
+                               GError             **error)
+{
     GMainContext *context;
     SyncCtx       ctx;
 
     g_return_val_if_fail(argv != NULL && argv[0] != NULL, FALSE);
 
+    ctx.truncated   = FALSE;
     ctx.done        = FALSE;
     ctx.ok          = FALSE;
     ctx.stdout_text = NULL;
@@ -513,8 +784,8 @@ pod_subprocess_run_sync_full(const gchar *const  *argv,
     context = g_main_context_new();
     g_main_context_push_thread_default(context);
 
-    run_async_internal(argv, stdin_text, timeout_ms, repair_utf8, NULL,
-                       on_sync_done, &ctx);
+    run_async_internal(argv, stdin_text, timeout_ms, repair_utf8,
+                       max_output_bytes, NULL, on_sync_done, &ctx);
 
     while (!ctx.done)
         g_main_context_iteration(context, TRUE);
@@ -542,6 +813,9 @@ pod_subprocess_run_sync_full(const gchar *const  *argv,
 
     if (exit_status != NULL)
         *exit_status = ctx.exit_status;
+
+    if (truncated != NULL)
+        *truncated = ctx.truncated;
 
     return TRUE;
 }

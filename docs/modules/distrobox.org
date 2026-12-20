@@ -55,10 +55,18 @@ a space in it stays one mount rather than becoming two that both fail.
 - every action → =a{sv}= with =stdout=, =stderr=, =exit_code=
 - =list= additionally → =names= (string list)
 - =exists= additionally → =names=, and =exists= (=​"true"= / =​"false"=)
-- =exec= additionally → =timed_out= (=​"true"= / =​"false"=)
+- =exec= additionally → =timed_out= and =truncated= (=​"true"= / =​"false"=)
 
 =exists= answers a question rather than reporting a failure, so a box
-that is not there is =TRUE= with =exists= =​"false"=, never an error.
+that is not there is =TRUE= with =exists= =​"false"=, never an error. But it
+answers only when =distrobox list= itself succeeded: a list that failed (podman
+broken, its store locked) is =FALSE= with list's =stderr= and no =exists= key,
+because a failed listing has not said whether the box is there (VENTURE #910).
+
+=exec= keeps at most 256 MiB of output, stdout and stderr together. A command
+that writes more is killed with its process group at that point, and the call
+returns what was kept with =truncated= =​"true"= and =exit_code= =-1=: before
+VENTURE #910 the only bound on what it could make the engine hold was time.
 
 --------------
 
