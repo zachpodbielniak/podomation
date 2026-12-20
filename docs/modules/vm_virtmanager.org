@@ -526,6 +526,13 @@ allows one implementation to be registered.
 - Looking up a domain that is not there logs two libvirt errors --- it tries the
   string as a name and then as a UUID. Ask =list_domains= first when the domain
   may legitimately be absent.
+- libvirt adds, changes and removes its fd watches and timers from its own
+  threads while podomation's loop dispatches them. Each shim reads what it needs
+  from the watch or timer while holding that table's lock and calls libvirt
+  after letting go; a watch is filed in the same critical section that attaches
+  it. Before 1.1.4 a dispatch read the entry after the lock was dropped, so a
+  removal on another thread --- a connection closing --- freed it underneath,
+  and a watch that fired before it was filed was dropped for good.
 
 --------------
 

@@ -1895,11 +1895,127 @@ test_vm_event_loop_shims_honour_their_context(void)
     event_loop_registered = saved_registered;
 }
 
+/* ------------------------------------------------------------------ */
+/* A handle or timeout removed from another thread mid-dispatch        */
+/* (VENTURE #822).                                                     */
+/*                                                                     */
+/* libvirt adds and removes from its own threads while the loop        */
+/* dispatches. The callbacks looked the entry up, dropped the mutex,   */
+/* and then read it -- while the remover's g_hash_table_remove() freed */
+/* it. This runs both sides flat out for a while; ASan names the old   */
+/* read, and a release build would call through a freed pointer.       */
+/* ------------------------------------------------------------------ */
+
+static void
+vm_churn_timeout_cb(int timer, void *opaque)
+{
+    (void)timer;
+    (void)opaque;
+}
+
+typedef struct
+{
+    gint          fd;
+    volatile gint stop;
+    guint         cycles;
+} VmChurn;
+
+static void
+vm_churn_handle_cb(int watch, int fd, int events, void *opaque)
+{
+    (void)watch;
+    (void)fd;
+    (void)events;
+    (void)opaque;
+}
+
+static gpointer
+vm_churn_thread(gpointer data)
+{
+    VmChurn *c = data;
+
+    while (!g_atomic_int_get(&c->stop))
+    {
+        gint watch;
+        gint timer;
+
+        watch = glib_add_handle(c->fd, VIR_EVENT_HANDLE_READABLE,
+                                vm_churn_handle_cb, NULL, NULL);
+        timer = glib_add_timeout(0, vm_churn_timeout_cb, NULL, NULL);
+        glib_update_handle(watch, VIR_EVENT_HANDLE_READABLE);
+        glib_update_timeout(timer, 0);
+        glib_remove_handle(watch);
+        glib_remove_timeout(timer);
+        c->cycles++;
+    }
+
+    return NULL;
+}
+
+static void
+test_vm_event_loop_concurrent_remove(void)
+{
+    GMainContext *saved_context    = event_loop_context;
+    gboolean      saved_registered = event_loop_registered;
+    GMainContext *context;
+    GThread      *thread;
+    VmChurn       churn;
+    gint          pipe_fds[2];
+    gint64        until;
+
+    if (!g_test_subprocess())
+    {
+        /*
+         * A subprocess with a deadline: the defect this guards against
+         * is a use-after-free, and a freed GMainContext is as likely to
+         * spin for ever as to crash.
+         */
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    event_loop_context    = NULL;
+    event_loop_registered = FALSE;
+
+    context = g_main_context_new();
+    ensure_event_loop_registered(context);
+
+    /* Always readable, so every watch is ready the moment it exists. */
+    g_assert_cmpint(pipe(pipe_fds), ==, 0);
+    g_assert_cmpint(write(pipe_fds[1], "x", 1), ==, 1);
+
+    churn.fd     = pipe_fds[0];
+    churn.stop   = 0;
+    churn.cycles = 0;
+    thread = g_thread_new("vm-churn", vm_churn_thread, &churn);
+
+    until = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+    while (g_get_monotonic_time() < until)
+        g_main_context_iteration(context, FALSE);
+
+    g_atomic_int_set(&churn.stop, 1);
+    g_thread_join(thread);
+    g_assert_cmpuint(churn.cycles, >, 0);
+
+    pod_test_drain(context, 50);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+
+    g_main_context_unref(context);
+    event_loop_context    = saved_context;
+    event_loop_registered = saved_registered;
+}
+
 int
 main(int   argc,
      char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
+
+    g_test_add_func("/vm_virtmanager/event-loop/concurrent-remove",
+                    test_vm_event_loop_concurrent_remove);
 
     /* Type registration */
     g_test_add_func("/vm_virtmanager/type/registration",

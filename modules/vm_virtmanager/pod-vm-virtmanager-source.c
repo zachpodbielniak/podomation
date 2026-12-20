@@ -238,26 +238,50 @@ gio_to_vir_events(GIOCondition cond)
     return events;
 }
 
+/*
+ * Dispatches one fd event to libvirt.
+ *
+ * Everything this needs from the handle is copied out while the mutex is
+ * held.  It used to look the handle up, drop the mutex and *then* read
+ * h->removed, h->cb, h->fd and h->opaque -- and libvirt removes handles
+ * from its own threads (a connection closing, virConnectClose from a
+ * handler), where g_hash_table_remove() runs handle_free() and frees h
+ * in that gap (VENTURE #822).  The callback itself runs unlocked, since
+ * libvirt calls back into update and remove from inside it; its opaque
+ * stays valid because libvirt's free callback is deferred to an idle on
+ * this same context, which cannot run until this dispatch returns.
+ */
 static gboolean
 handle_watch_cb(GIOChannel   *source,
                 GIOCondition  condition,
                 gpointer      user_data)
 {
-    VirtGlibHandle *h;
-    gint watch_id;
+    VirtGlibHandle         *h;
+    virEventHandleCallback  cb = NULL;
+    void                   *opaque = NULL;
+    gint                    fd = -1;
+    gint                    watch_id;
 
     (void)source;
 
     watch_id = GPOINTER_TO_INT(user_data);
 
     g_mutex_lock(&handle_mutex);
-    h = g_hash_table_lookup(handle_table, GINT_TO_POINTER(watch_id));
+    h = (handle_table != NULL)
+        ? g_hash_table_lookup(handle_table, GINT_TO_POINTER(watch_id))
+        : NULL;
+    if (h != NULL && !h->removed)
+    {
+        cb     = h->cb;
+        opaque = h->opaque;
+        fd     = h->fd;
+    }
     g_mutex_unlock(&handle_mutex);
 
-    if (h == NULL || h->removed)
+    if (cb == NULL)
         return G_SOURCE_REMOVE;
 
-    h->cb(watch_id, h->fd, gio_to_vir_events(condition), h->opaque);
+    cb(watch_id, fd, gio_to_vir_events(condition), opaque);
     return G_SOURCE_CONTINUE;
 }
 
@@ -364,9 +388,16 @@ glib_add_handle(int fd, int events,
 
     h = g_new0(VirtGlibHandle, 1);
 
+    /*
+     * Attached and filed in one critical section.  Attached first and
+     * filed after, a source that fired in between -- on the loop's
+     * thread, while libvirt added the handle from its own -- found no
+     * entry, returned G_SOURCE_REMOVE, and the fd was never watched
+     * again (VENTURE #822).  Now the callback waits on the mutex until
+     * the entry exists.
+     */
     g_mutex_lock(&handle_mutex);
     id = next_handle_id++;
-    g_mutex_unlock(&handle_mutex);
 
     h->watch_id   = id;
     h->fd         = fd;
@@ -379,7 +410,6 @@ glib_add_handle(int fd, int events,
                                         vir_events_to_gio(events),
                                         id);
 
-    g_mutex_lock(&handle_mutex);
     if (handle_table == NULL)
         handle_table = g_hash_table_new_full(g_direct_hash, g_direct_equal,
                                               NULL, handle_free);
@@ -394,24 +424,31 @@ glib_update_handle(int watch, int events)
 {
     VirtGlibHandle *h;
 
+    /*
+     * The whole update under the mutex: the same gap as handle_watch_cb(),
+     * with a write through the freed handle on the other side of it
+     * (VENTURE #822).  Attaching a source takes the context's lock, never
+     * this one, and nothing holds the context's lock while waiting for
+     * this one, so the order cannot deadlock.
+     */
     g_mutex_lock(&handle_mutex);
     h = (handle_table != NULL)
         ? g_hash_table_lookup(handle_table, GINT_TO_POINTER(watch))
         : NULL;
-    g_mutex_unlock(&handle_mutex);
 
-    if (h == NULL || h->removed)
-        return;
-
-    /* Remove old watch, add new one with updated events */
-    pod_source_clear(&h->source);
-
-    if (events != 0)
+    if (h != NULL && !h->removed)
     {
-        h->source = handle_watch_attach(h->channel,
-                                        vir_events_to_gio(events),
-                                        watch);
+        /* Remove old watch, add new one with updated events */
+        pod_source_clear(&h->source);
+
+        if (events != 0)
+        {
+            h->source = handle_watch_attach(h->channel,
+                                            vir_events_to_gio(events),
+                                            watch);
+        }
     }
+    g_mutex_unlock(&handle_mutex);
 }
 
 static int
@@ -440,11 +477,14 @@ glib_remove_handle(int watch)
 
 /* --- Timeout helpers --- */
 
+/* Copied out under the mutex, as handle_watch_cb() does (VENTURE #822). */
 static gboolean
 timeout_fire_cb(gpointer user_data)
 {
-    VirtGlibTimeout *t;
-    gint timer_id;
+    VirtGlibTimeout         *t;
+    virEventTimeoutCallback  cb = NULL;
+    void                    *opaque = NULL;
+    gint                     timer_id;
 
     timer_id = GPOINTER_TO_INT(user_data);
 
@@ -452,12 +492,17 @@ timeout_fire_cb(gpointer user_data)
     t = (timeout_table != NULL)
         ? g_hash_table_lookup(timeout_table, GINT_TO_POINTER(timer_id))
         : NULL;
+    if (t != NULL && !t->removed)
+    {
+        cb     = t->cb;
+        opaque = t->opaque;
+    }
     g_mutex_unlock(&timeout_mutex);
 
-    if (t == NULL || t->removed)
+    if (cb == NULL)
         return G_SOURCE_REMOVE;
 
-    t->cb(timer_id, t->opaque);
+    cb(timer_id, opaque);
     return G_SOURCE_CONTINUE;
 }
 
@@ -483,9 +528,9 @@ glib_add_timeout(int interval,
 
     t = g_new0(VirtGlibTimeout, 1);
 
+    /* One critical section, as glib_add_handle() (VENTURE #822). */
     g_mutex_lock(&timeout_mutex);
     id = next_timeout_id++;
-    g_mutex_unlock(&timeout_mutex);
 
     t->timer_id    = id;
     t->interval_ms = interval;
@@ -506,7 +551,6 @@ glib_add_timeout(int interval,
         t->source = NULL;
     }
 
-    g_mutex_lock(&timeout_mutex);
     if (timeout_table == NULL)
         timeout_table = g_hash_table_new_full(g_direct_hash, g_direct_equal,
                                                NULL, timeout_free);
@@ -521,28 +565,29 @@ glib_update_timeout(int timer, int interval)
 {
     VirtGlibTimeout *t;
 
+    /* Under the mutex throughout, as glib_update_handle() (VENTURE #822). */
     g_mutex_lock(&timeout_mutex);
     t = (timeout_table != NULL)
         ? g_hash_table_lookup(timeout_table, GINT_TO_POINTER(timer))
         : NULL;
-    g_mutex_unlock(&timeout_mutex);
 
-    if (t == NULL || t->removed)
-        return;
-
-    /* Remove old source */
-    pod_source_clear(&t->source);
-
-    t->interval_ms = interval;
-
-    /* Add new source if interval >= 0 */
-    if (interval >= 0)
+    if (t != NULL && !t->removed)
     {
-        t->source = pod_timeout_source_attach(event_loop_context,
-                                              (guint)interval,
-                                              timeout_fire_cb,
-                                              GINT_TO_POINTER(timer));
+        /* Remove old source */
+        pod_source_clear(&t->source);
+
+        t->interval_ms = interval;
+
+        /* Add new source if interval >= 0 */
+        if (interval >= 0)
+        {
+            t->source = pod_timeout_source_attach(event_loop_context,
+                                                  (guint)interval,
+                                                  timeout_fire_cb,
+                                                  GINT_TO_POINTER(timer));
+        }
     }
+    g_mutex_unlock(&timeout_mutex);
 }
 
 static int
