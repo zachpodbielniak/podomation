@@ -137,6 +137,32 @@ Construct the engine under the context you will drive it from, or name it with
 already sources attached to the old one, and the setter says so rather than
 silently keeping it.
 
+Naming the context is enough; it does not have to be pushed as well. The engine
+pushes it itself around everything that attaches to the thread-default: a
+handler's dispatch (=g_task_new()= delivers a completion to the thread-default,
+so before VENTURE #854 a named, unpushed context had the completion queued on
+the global default and the dispatch hung).
+
+**** The handler timeout
+:PROPERTIES:
+:CUSTOM_ID: handler-timeout
+:END:
+=handler_timeout_seconds= bounds the *dispatch*, not the handler. At the
+deadline the dispatch ends with =POD_ERROR_HANDLER_TIMEOUT=, the
+=handler_timeouts= counter rises and the handler's cancellable is cancelled. A
+handler that watches its cancellable stops; one that does not --- every module
+without a native async path runs its synchronous handler on a worker thread,
+which cannot be interrupted --- keeps running, *abandoned*. Its side effects
+may still happen after the timeout was reported, and its completion is logged
+(succeeded or failed, and how late) and discarded.
+
+So a =retry= around a slow handler can start a second call while the first is
+still running, and a =try/on_error= branch can run for a call that later
+succeeds. Set the timeout above the slowest legitimate run of anything that is
+not idempotent. Before VENTURE #855 the timeout only cancelled and then waited
+for the worker, so a slow handler held the dispatch for its whole run and was
+then reported as timed out even when it had succeeded.
+
 The general rule this follows, for anything added to the engine later:
 =g_timeout_add()=, =g_idle_add()=, =g_io_add_watch()=, =g_unix_fd_add()= and
 =g_unix_signal_add()= attach to the *default* context, not the thread-default

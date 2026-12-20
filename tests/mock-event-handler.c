@@ -24,6 +24,8 @@ struct _PodMockEventHandler
 
 	GPtrArray  *calls;           /* GPtrArray of PodMockHandlerCall* */
 	GHashTable *canned_results;  /* gchar* handler_name -> GVariant* */
+	guint       delay_ms;        /* sleep per call, for timeout tests */
+	gint        finished;        /* calls returned; atomic */
 };
 
 static void pod_mock_event_handler_iface_init(PodEventHandlerInterface *iface);
@@ -71,6 +73,9 @@ mock_event_handler_handle_event(PodEventHandler  *handler,
 
 	(void)event_data;
 
+	if (self->delay_ms > 0)
+		g_usleep((gulong)self->delay_ms * 1000);
+
 	/* Record the call */
 	call = g_new0(PodMockHandlerCall, 1);
 	call->handler_name = g_strdup(event_name);
@@ -89,6 +94,8 @@ mock_event_handler_handle_event(PodEventHandler  *handler,
 		else
 			*result = NULL;
 	}
+
+	g_atomic_int_inc(&self->finished);
 
 	return TRUE;
 }
@@ -232,4 +239,21 @@ pod_mock_event_handler_reset(PodMockEventHandler *self)
 
 	g_ptr_array_set_size(self->calls, 0);
 	g_hash_table_remove_all(self->canned_results);
+}
+
+void
+pod_mock_event_handler_set_delay_ms(PodMockEventHandler *self,
+                                    guint                delay_ms)
+{
+	g_return_if_fail(POD_IS_MOCK_EVENT_HANDLER(self));
+
+	self->delay_ms = delay_ms;
+}
+
+guint
+pod_mock_event_handler_get_finished(PodMockEventHandler *self)
+{
+	g_return_val_if_fail(POD_IS_MOCK_EVENT_HANDLER(self), 0);
+
+	return (guint)g_atomic_int_get(&self->finished);
 }

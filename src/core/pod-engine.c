@@ -991,33 +991,100 @@ pod_engine_unix_signal_add(PodEngine   *self,
  * Context for async dispatch with optional timeout. Bridges
  * the async handler API back to a synchronous call site by
  * using a nested GMainLoop.
+ *
+ * It is on the heap and reference counted, not on the dispatching
+ * frame's stack, because the deadline ends the wait without ending the
+ * handler: a handler that has not finished when its timeout fires is
+ * abandoned, and its completion arrives later, on the engine's context,
+ * after the frame that started it has returned. The frame holds one
+ * reference and the completion holds the other.
  */
 typedef struct _PodAsyncDispatchCtx {
-    PodEngine    *engine;        /* weak ref */
-    PodBinding   *binding;       /* the binding being dispatched */
-    GHashTable   *result_scope;  /* shared result scope */
-    const gchar  *event_name;
-    GVariant     *event_data;
+    gint          ref_count;
+    PodEngine    *engine;        /* weak; never touched once abandoned */
+    gchar        *event_name;
+    gchar        *func_name;
     GCancellable *cancellable;
     GSource      *timeout_source; /* owned; NULL if no timeout */
     GMainLoop    *loop;           /* for blocking wait (sync bridge) */
+    gboolean      finished;      /* the handler's completion arrived */
+    gboolean      timed_out;     /* the deadline came first */
+    gint64        started_us;    /* monotonic, for the late-finish log */
     gboolean      success;       /* result */
     GVariant     *result;        /* handler result */
     GError       *error;         /* handler error */
 } PodAsyncDispatchCtx;
 
+static PodAsyncDispatchCtx *
+async_dispatch_ctx_ref(PodAsyncDispatchCtx *ctx)
+{
+    g_atomic_int_inc(&ctx->ref_count);
+    return ctx;
+}
+
+static void
+async_dispatch_ctx_unref(PodAsyncDispatchCtx *ctx)
+{
+    if (!g_atomic_int_dec_and_test(&ctx->ref_count))
+        return;
+
+    g_clear_pointer(&ctx->timeout_source, pod_engine_destroy_source);
+    g_clear_pointer(&ctx->loop, g_main_loop_unref);
+    g_clear_object(&ctx->cancellable);
+    g_clear_pointer(&ctx->result, g_variant_unref);
+    g_clear_error(&ctx->error);
+    g_free(ctx->event_name);
+    g_free(ctx->func_name);
+    g_free(ctx);
+}
+
 /**
  * on_handler_timeout_cb:
  *
- * Called when the handler timeout fires. Cancels the GCancellable
- * so the async handler receives the cancellation.
+ * Called when the handler timeout fires, before the handler finished.
+ * This is the timeout: the dispatch ends here, whatever the handler is
+ * doing. It used to only cancel the cancellable and keep waiting, so a
+ * synchronous handler -- which is every module without a native async
+ * path, run on a GTask worker that cannot be interrupted -- held the
+ * dispatch for as long as it took, and was then reported as timed out
+ * *and* had its result discarded: a create that succeeded after six
+ * seconds under a two-second timeout counted as a failure, so a retry
+ * block ran it again and a try/on_error branch ran after the side
+ * effect had already happened.
+ *
+ * The cancellable is still cancelled, so a handler that watches it can
+ * stop. One that does not keeps running on its worker and is abandoned:
+ * its completion is logged and dropped by on_async_dispatch_ready_cb().
  */
 static gboolean
 on_handler_timeout_cb(gpointer user_data)
 {
     PodAsyncDispatchCtx *ctx = user_data;
 
+    /* The source is going away with this return; do not destroy it twice. */
+    if (ctx->timeout_source != NULL)
+    {
+        g_source_unref(ctx->timeout_source);
+        ctx->timeout_source = NULL;
+    }
+
+    if (ctx->finished)
+        return G_SOURCE_REMOVE;
+
+    ctx->timed_out = TRUE;
+    ctx->success   = FALSE;
+
+    ctx->engine->stats->handler_timeouts++;
+
+    g_set_error(&ctx->error,
+                POD_ERROR,
+                POD_ERROR_HANDLER_TIMEOUT,
+                "Handler '%s' for event '%s' timed out; it is abandoned "
+                "and may still finish (and act) later",
+                ctx->func_name, ctx->event_name);
+
     g_cancellable_cancel(ctx->cancellable);
+    g_main_loop_quit(ctx->loop);
 
     return G_SOURCE_REMOVE;
 }
@@ -1028,6 +1095,11 @@ on_handler_timeout_cb(gpointer user_data)
  * Completion callback for the async handler dispatch. Extracts the
  * result or error, removes any pending timeout source, and quits
  * the nested main loop.
+ *
+ * A completion that arrives after the deadline belongs to a dispatch
+ * that has already returned. Its outcome is logged -- so the log says
+ * that an abandoned handler did in fact succeed, or fail -- and
+ * dropped; nothing else in the engine is touched.
  */
 static void
 on_async_dispatch_ready_cb(GObject      *source,
@@ -1040,34 +1112,44 @@ on_async_dispatch_ready_cb(GObject      *source,
     GError              *error = NULL;
     gboolean             ok;
 
-    /* Cancel the timeout if it has not fired yet. */
-    g_clear_pointer(&ctx->timeout_source, pod_engine_destroy_source);
+    ctx->finished = TRUE;
 
     ok = pod_event_handler_handle_event_finish(handler, res,
                                                &out_result, &error);
 
-    if (!ok && error != NULL &&
-        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    if (ctx->timed_out)
     {
-        /* The cancellation was caused by our timeout */
-        g_error_free(error);
-        error = NULL;
+        gdouble late_s;
 
-        ctx->engine->stats->handler_timeouts++;
+        late_s = (gdouble)(g_get_monotonic_time() - ctx->started_us) /
+                 (gdouble)G_USEC_PER_SEC;
 
-        g_set_error(&ctx->error,
-                     POD_ERROR,
-                     POD_ERROR_HANDLER_TIMEOUT,
-                     "Handler for event '%s' timed out",
-                     ctx->event_name);
-        ctx->success = FALSE;
-        ctx->result  = NULL;
+        if (ok)
+            g_message("pod-engine: handler '%s' for event '%s' finished "
+                      "successfully %.1f s after it started, past its "
+                      "timeout; its result was discarded",
+                      ctx->func_name, ctx->event_name, late_s);
+        else
+            g_message("pod-engine: handler '%s' for event '%s' failed "
+                      "%.1f s after it started, past its timeout: %s",
+                      ctx->func_name, ctx->event_name, late_s,
+                      error != NULL ? error->message : "(no message)");
+
+        g_clear_pointer(&out_result, g_variant_unref);
+        g_clear_error(&error);
+        async_dispatch_ctx_unref(ctx);
+        return;
     }
-    else if (!ok)
+
+    /* Cancel the timeout: it has not fired, so the handler was in time. */
+    g_clear_pointer(&ctx->timeout_source, pod_engine_destroy_source);
+
+    if (!ok)
     {
         ctx->success = FALSE;
         ctx->error   = error;
         ctx->result  = NULL;
+        g_clear_pointer(&out_result, g_variant_unref);
     }
     else
     {
@@ -1077,6 +1159,7 @@ on_async_dispatch_ready_cb(GObject      *source,
     }
 
     g_main_loop_quit(ctx->loop);
+    async_dispatch_ctx_unref(ctx);
 }
 
 /**
@@ -1185,14 +1268,16 @@ dispatch_binding_with_timeout(PodEngine       *self,
 
     /* Async path with timeout */
     {
-        PodAsyncDispatchCtx ctx;
+        PodAsyncDispatchCtx *ctx;
+        gboolean             success;
 
-        memset(&ctx, 0, sizeof(ctx));
-        ctx.engine       = self;
-        ctx.event_name   = event_name;
-        ctx.event_data   = event_data;
-        ctx.cancellable  = g_cancellable_new();
-        ctx.timeout_source = NULL;
+        ctx = g_new0(PodAsyncDispatchCtx, 1);
+        ctx->ref_count   = 1;
+        ctx->engine      = self;
+        ctx->event_name  = g_strdup(event_name);
+        ctx->func_name   = g_strdup(func_name);
+        ctx->cancellable = g_cancellable_new();
+        ctx->started_us  = g_get_monotonic_time();
 
         /*
          * Both the loop and the timeout below belong to the engine's
@@ -1202,60 +1287,74 @@ dispatch_binding_with_timeout(PodEngine       *self,
          * blocking in a loop nobody iterates, with the timeout that was
          * meant to rescue it queued on the same unattended context.
          */
-        ctx.loop         = g_main_loop_new(self->context, FALSE);
-        ctx.success      = FALSE;
-        ctx.result       = NULL;
-        ctx.error        = NULL;
+        ctx->loop = g_main_loop_new(self->context, FALSE);
 
         /* Install the timeout */
-        ctx.timeout_source = pod_engine_timeout_add_seconds(
-            self, timeout_seconds, on_handler_timeout_cb, &ctx);
+        ctx->timeout_source = pod_engine_timeout_add_seconds(
+            self, timeout_seconds, on_handler_timeout_cb, ctx);
 
-        /* Fire the async handler */
+        /*
+         * Fire the async handler with the engine's context pushed.
+         * g_task_new() -- in the default wrapper, and in every native
+         * async handler -- delivers its completion to the
+         * *thread-default* context, not to the one this loop runs. An
+         * embedder that names its context with
+         * pod_engine_set_main_context() and does not also push it (as
+         * clawtilla's automation does) had the completion queued on the
+         * global default context, which nothing iterated, so the loop
+         * below never quit and the timeout -- which then only
+         * cancelled -- could not end it either: the first automation
+         * action hung its daemon. Pushing here is what makes "the
+         * engine's context" true for the handler as well as for the
+         * loop.
+         */
+        g_main_context_push_thread_default(self->context);
         pod_event_handler_handle_event_async(
             handler, func_name, event_data, params,
-            ctx.cancellable,
+            ctx->cancellable,
             on_async_dispatch_ready_cb,
-            &ctx);
+            async_dispatch_ctx_ref(ctx));
+        g_main_context_pop_thread_default(self->context);
 
-        /* Block until the callback fires */
-        g_main_loop_run(ctx.loop);
+        /*
+         * Block until the handler finishes or the deadline passes. A
+         * native async handler may complete before returning, in which
+         * case there is nothing to wait for.
+         */
+        if (!ctx->finished && !ctx->timed_out)
+            g_main_loop_run(ctx->loop);
+
+        success = ctx->success;
 
         /* Process the result */
-        if (ctx.success)
+        if (success)
         {
-            if (result_name != NULL && ctx.result != NULL)
+            if (result_name != NULL && ctx->result != NULL)
             {
                 g_hash_table_insert(result_scope,
                                     g_strdup(result_name),
-                                    g_variant_take_ref(ctx.result));
-            }
-            else if (ctx.result != NULL)
-            {
-                g_variant_unref(ctx.result);
+                                    g_variant_take_ref(
+                                        g_steal_pointer(&ctx->result)));
             }
         }
         else
         {
-            if (ctx.error != NULL)
-            {
-                g_warning("pod-engine: %s", ctx.error->message);
-                g_error_free(ctx.error);
-            }
+            if (ctx->error != NULL)
+                g_warning("pod-engine: %s", ctx->error->message);
         }
 
         /*
-         * Normally the ready callback has already taken this, but a
-         * loop that ended any other way would otherwise leave a timer
-         * attached to the engine's context pointing at a stack frame
-         * that is about to go.
+         * Normally the ready callback or the timeout has already taken
+         * this; a loop that ended any other way would otherwise leave a
+         * timer pointing at a dispatch that is over. Done here rather
+         * than left to the last unref, which for an abandoned handler is
+         * its completion, possibly much later.
          */
-        g_clear_pointer(&ctx.timeout_source, pod_engine_destroy_source);
+        g_clear_pointer(&ctx->timeout_source, pod_engine_destroy_source);
 
-        g_main_loop_unref(ctx.loop);
-        g_object_unref(ctx.cancellable);
+        async_dispatch_ctx_unref(ctx);
 
-        return ctx.success;
+        return success;
     }
 }
 

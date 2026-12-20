@@ -70,4 +70,26 @@ GPtrArray *pod_mock_event_handler_get_calls(PodMockEventHandler *self);
  */
 void pod_mock_event_handler_reset(PodMockEventHandler *self);
 
+/**
+ * pod_mock_event_handler_set_delay_ms:
+ * @self: a #PodMockEventHandler
+ * @delay_ms: how long every call sleeps before it records itself and
+ *   returns, in milliseconds; 0 for none
+ *
+ * Makes the handler slow, for tests of the engine's handler timeout.
+ */
+void pod_mock_event_handler_set_delay_ms(PodMockEventHandler *self,
+                                         guint                delay_ms);
+
+/**
+ * pod_mock_event_handler_get_finished:
+ * @self: a #PodMockEventHandler
+ *
+ * Counts calls that have returned. Read atomically, so a test may poll
+ * it while an abandoned call is still sleeping on a worker thread.
+ *
+ * Returns: the number of calls that have finished
+ */
+guint pod_mock_event_handler_get_finished(PodMockEventHandler *self);
+
 G_END_DECLS

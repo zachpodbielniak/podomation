@@ -42,7 +42,9 @@ engine:
   interpolation_strict: false
 
   # Per-handler timeout in seconds. 0 = disabled (no timeout).
-  # If a handler blocks longer than this, it is cancelled with an error.
+  # At the deadline the dispatch fails with a timeout and the handler is
+  # cancelled; one that cannot stop is abandoned and may still finish and
+  # act later. See architecture.org#handler-timeout.
   # Default: 30
   handler_timeout_seconds: 30
 

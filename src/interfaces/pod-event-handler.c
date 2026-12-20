@@ -263,6 +263,16 @@ pod_event_handler_handle_event_async(PodEventHandler     *self,
 
 		task = g_task_new(self, cancellable, callback, user_data);
 		g_task_set_task_data(task, data, async_task_data_free);
+
+		/*
+		 * A handler that ran to completion reports what it did, even if
+		 * the cancellable was cancelled while it ran: the worker cannot
+		 * be interrupted, so its side effects happened, and GTask's
+		 * default would replace the result with CANCELLED and tell the
+		 * caller nothing was done. A call cancelled before it started is
+		 * still refused, by the thread function itself.
+		 */
+		g_task_set_check_cancellable(task, FALSE);
 		g_task_run_in_thread(task, default_handle_event_thread_func);
 		g_object_unref(task);
 	}

@@ -274,6 +274,176 @@ test_dispatch_returns_on_the_default_context(void)
     g_test_trap_assert_passed();
 }
 
+/* ------------------------------------------------------------------ */
+/* A context named and never pushed (VENTURE #854)                     */
+/*                                                                     */
+/* The test above pushes its context, and so did every embedder the    */
+/* engine had been tried with. clawtilla's automation does not: it     */
+/* names its daemon's context with pod_engine_set_main_context() and   */
+/* leaves the thread-default alone. The handler's GTask then delivered */
+/* its completion to the thread-default -- the global default here --  */
+/* while the dispatch waited in a loop on the named context, so the    */
+/* first handler dispatch never came back.                             */
+/* ------------------------------------------------------------------ */
+
+static void
+dispatch_on_a_named_unpushed_context(void)
+{
+    GMainContext        *named;
+    PodEngine           *engine;
+    PodMockEventSource  *source;
+    PodMockEventHandler *handler;
+    GPtrArray           *calls;
+    GError              *error = NULL;
+
+    engine = build_engine();
+
+    named = g_main_context_new();
+    pod_engine_set_main_context(engine, named);
+
+    /* Nothing pushed: the thread-default is still the global default. */
+    g_assert_true(g_main_context_get_thread_default() == NULL);
+
+    g_assert_true(pod_engine_start_embedded(engine, &error));
+    g_assert_no_error(error);
+
+    source = source_of(engine);
+    handler = handler_of(engine);
+
+    pod_mock_event_source_fire(POD_MOCK_EVENT_SOURCE(source), "on_test", NULL);
+
+    calls = pod_mock_event_handler_get_calls(handler);
+    g_assert_cmpuint(calls->len, ==, 1);
+    g_assert_cmpuint(pod_engine_get_stats(engine)->handler_timeouts, ==, 0);
+
+    pod_engine_stop(engine);
+    g_object_unref(engine);
+    g_main_context_unref(named);
+}
+
+static void
+test_dispatch_returns_on_a_named_unpushed_context(void)
+{
+    if (g_test_subprocess())
+    {
+        dispatch_on_a_named_unpushed_context();
+        return;
+    }
+
+    g_test_trap_subprocess(NULL, DISPATCH_TRAP_TIMEOUT_US, 0);
+    g_test_trap_assert_passed();
+}
+
+/* ------------------------------------------------------------------ */
+/* The handler timeout ends the dispatch (VENTURE #855)                */
+/*                                                                     */
+/* The header of this file promised "a wedged handler ends the         */
+/* dispatch itself", and nothing tested it. It did not: the timeout    */
+/* only cancelled, the dispatch waited for the worker to finish, and   */
+/* then reported the handler -- which had succeeded -- as timed out.   */
+/* ------------------------------------------------------------------ */
+
+#define SLOW_HANDLER_TIMEOUT_S (1)
+#define SLOW_HANDLER_DELAY_MS  (5000)
+
+static gboolean
+on_drain_ceiling(gpointer user_data)
+{
+    gboolean *reached = user_data;
+
+    *reached = TRUE;
+    return G_SOURCE_REMOVE;
+}
+
+static void
+timeout_ends_a_slow_dispatch(void)
+{
+    GMainContext        *pushed;
+    PodEngine           *engine;
+    PodMockEventSource  *source;
+    PodMockEventHandler *handler;
+    GSource             *ceiling;
+    GError              *error = NULL;
+    gint64               t0;
+    gint64               elapsed_us;
+    gint64               deadline;
+    gboolean             reached = FALSE;
+
+    /* The timeout is reported as a warning, which is what is expected. */
+    g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+
+    pushed = g_main_context_new();
+    g_main_context_push_thread_default(pushed);
+
+    engine = build_engine();
+    pod_config_set_handler_timeout_seconds(pod_engine_get_config(engine),
+                                           SLOW_HANDLER_TIMEOUT_S);
+
+    g_assert_true(pod_engine_start_embedded(engine, &error));
+    g_assert_no_error(error);
+
+    source = source_of(engine);
+    handler = handler_of(engine);
+    pod_mock_event_handler_set_delay_ms(handler, SLOW_HANDLER_DELAY_MS);
+
+    t0 = g_get_monotonic_time();
+    pod_mock_event_source_fire(POD_MOCK_EVENT_SOURCE(source), "on_test", NULL);
+    elapsed_us = g_get_monotonic_time() - t0;
+
+    /*
+     * The dispatch came back at the deadline, not when the handler
+     * finished. The bound is generous for a loaded machine and still
+     * well short of the handler's own five seconds.
+     */
+    g_assert_cmpint(elapsed_us, <, (SLOW_HANDLER_DELAY_MS - 1500) * 1000);
+    g_assert_cmpuint(pod_mock_event_handler_get_finished(handler), ==, 0);
+    g_assert_cmpuint(pod_engine_get_stats(engine)->handler_timeouts, ==, 1);
+
+    /*
+     * The abandoned handler still finishes, and its completion lands on
+     * the engine's context. Wait for it (bounded by the subprocess
+     * trap), then drain the context so the late completion runs and
+     * frees what it holds -- the ASan build checks that it does.
+     */
+    deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+    while (pod_mock_event_handler_get_finished(handler) == 0 &&
+           g_get_monotonic_time() < deadline)
+    {
+        g_usleep(50 * 1000);
+    }
+    g_assert_cmpuint(pod_mock_event_handler_get_finished(handler), ==, 1);
+
+    ceiling = g_timeout_source_new(500);
+    g_source_set_callback(ceiling, on_drain_ceiling, &reached, NULL);
+    g_source_attach(ceiling, pushed);
+    while (!reached)
+        g_main_context_iteration(pushed, TRUE);
+    g_source_destroy(ceiling);
+    g_source_unref(ceiling);
+
+    /* A late finish is not a second timeout, and not a success. */
+    g_assert_cmpuint(pod_engine_get_stats(engine)->handler_timeouts, ==, 1);
+
+    pod_engine_stop(engine);
+    g_object_unref(engine);
+
+    g_main_context_pop_thread_default(pushed);
+    g_main_context_unref(pushed);
+}
+
+static void
+test_timeout_ends_a_slow_dispatch(void)
+{
+    if (g_test_subprocess())
+    {
+        timeout_ends_a_slow_dispatch();
+        return;
+    }
+
+    g_test_trap_subprocess(NULL, 40 * G_USEC_PER_SEC, 0);
+    g_test_trap_assert_passed();
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -288,6 +458,10 @@ main(int   argc,
                     test_dispatch_returns_off_the_default_context);
     g_test_add_func("/engine/main-context/dispatch-returns-on-the-default",
                     test_dispatch_returns_on_the_default_context);
+    g_test_add_func("/engine/main-context/dispatch-returns-on-a-named-unpushed",
+                    test_dispatch_returns_on_a_named_unpushed_context);
+    g_test_add_func("/engine/main-context/timeout-ends-a-slow-dispatch",
+                    test_timeout_ends_a_slow_dispatch);
 
     return g_test_run();
 }
