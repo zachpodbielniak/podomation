@@ -2516,6 +2516,15 @@ test_container_stop_does_not_wait_out_the_reconnect_backoff(void)
     g_object_unref(m);
     g_object_unref(addr);
     g_object_unref(listener);
+
+    /*
+     * The socket and its directory are ours to remove. Neither was, so
+     * every green run of this binary left two podomation-container-*
+     * directories in /tmp, one from each of these two tests (VENTURE
+     * #910); a hundred had built up in a day.
+     */
+    g_assert_cmpint(g_unlink(sock), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2631,6 +2640,14 @@ test_container_stop_does_not_hang_on_a_silent_socket(void)
     g_object_unref(addr);
     g_object_unref(listener);
     g_thread_unref(server);
+
+    /*
+     * The server thread stays parked for the life of this subprocess, but
+     * the path it was listening on is ours to remove (VENTURE #910; see
+     * the test above).
+     */
+    g_assert_cmpint(g_unlink(sock), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 /*
@@ -2850,6 +2867,10 @@ test_container_a_request_to_a_mute_socket_times_out(void)
     g_object_unref(addr);
     g_object_unref(listener);
     g_thread_unref(server);
+
+    /* Ours to remove; it used to be left in /tmp on every run (VENTURE #910). */
+    g_assert_cmpint(g_unlink(sock), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 /*
@@ -2924,6 +2945,10 @@ test_container_the_event_stream_has_no_read_timeout(void)
     g_object_unref(addr);
     g_object_unref(listener);
     g_thread_unref(server);
+
+    /* Ours to remove; it used to be left in /tmp on every run (VENTURE #910). */
+    g_assert_cmpint(g_unlink(sock), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3049,6 +3074,10 @@ test_container_stop_before_the_stream_answers_frees_the_error(void)
     g_object_unref(addr);
     g_object_unref(listener);
     g_thread_unref(server);
+
+    /* Ours to remove; it used to be left in /tmp on every run (VENTURE #910). */
+    g_assert_cmpint(g_unlink(sock), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 /* ------------------------------------------------------------------ */
