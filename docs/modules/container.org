@@ -252,6 +252,14 @@ A failure carries an =error= key describing it, and an HTTP error from
 the runtime (an image that is not pulled answers 404) is a failure, not
 a success with an empty id.
 
+=pull= is judged by what podman streams, not by its status line: the pull
+endpoint answers 200 before it knows the outcome and then sends one JSON
+object per line, ending in the image's id or in ={"error": ...}=. An error
+object, a line that is not JSON, or a stream that never names an image is a
+failure carrying podman's own reason (=manifest unknown=, =unauthorized=, an
+unreachable registry). Before VENTURE #895 the stream failed to parse as one
+document and that was read as =pulled: true=.
+
 --------------
 
 ** Configuration

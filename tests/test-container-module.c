@@ -3488,7 +3488,8 @@ test_container_lengths_that_are_fine(void)
 
 /*
  * Runs one handler against a podman that answers 200 {} and returns the
- * request line it was sent.
+ * request line it was sent. A pull is answered with what a successful
+ * pull streams: an empty answer to it is not a success (VENTURE #895).
  */
 static gchar *
 request_line_for(const gchar *handler,
@@ -3500,7 +3501,11 @@ request_line_for(const gchar *handler,
     gchar              *line;
     gboolean            ok;
 
-    script_server_add(ss, json_response(200, "{}"), FALSE);
+    script_server_add(ss, json_response(200,
+                          g_strcmp0(handler, "pull") == 0
+                              ? "{\"images\":[\"ab\"],\"id\":\"ab\"}\n"
+                              : "{}"),
+                      FALSE);
     script_server_start(ss);
 
     g_variant_ref_sink(params);
@@ -4082,6 +4087,79 @@ test_container_ssh_tunnel_ready_and_removed(void)
     remove_tree(bin);
 }
 
+/*
+ * pull reports podman's verdict, not its status line (VENTURE #895).
+ *
+ * The pull endpoint answers 200 and then streams one object per line,
+ * ending in the image's id or in {"error": ...}. The stream failed the
+ * single-document JSON reader, which became an empty dictionary and
+ * "pulled": "true" -- for a pull that had failed.
+ */
+static gboolean
+pull_against(const gchar *stream_text,
+             gchar      **out_pulled)
+{
+    CannedServer       *cs;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GVariant           *params;
+    const gchar        *value = NULL;
+    GLogLevelFlags      fatal;
+    gboolean            ok;
+
+    cs = canned_server_start(chunked_response((const guint8 *)stream_text,
+                                              strlen(stream_text)));
+    m  = canned_module(cs);
+
+    params = g_variant_ref_sink(
+        g_variant_new_parsed("(\"quay.io/x/missing:latest\",)"));
+
+    /* a refused pull is logged, which is what is expected */
+    fatal = g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+    ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(m), "pull", NULL,
+                                        params, &result);
+    g_log_set_always_fatal(fatal);
+
+    g_assert_nonnull(result);
+    g_variant_ref_sink(result);
+    g_assert_true(g_variant_lookup(result, "pulled", "&s", &value));
+    *out_pulled = g_strdup(value);
+
+    canned_server_join(cs);
+    g_assert_nonnull(strstr(cs->request_line, "/libpod/images/pull?"));
+
+    g_variant_unref(result);
+    g_variant_unref(params);
+    g_object_unref(m);
+    canned_server_free(cs);
+
+    return ok;
+}
+
+static void
+test_container_pull_reads_the_stream(void)
+{
+    g_autofree gchar *pulled = NULL;
+
+    g_assert_false(pull_against(
+        "{\"stream\":\"Trying to pull quay.io/x/missing:latest...\\n\"}\n"
+        "{\"error\":\"initializing source docker://quay.io/x/missing:latest: "
+        "reading manifest latest: manifest unknown\"}\n", &pulled));
+    g_assert_cmpstr(pulled, ==, "false");
+    g_clear_pointer(&pulled, g_free);
+
+    /* Something that is not the stream is not a yes either. */
+    g_assert_false(pull_against("not json at all\n", &pulled));
+    g_assert_cmpstr(pulled, ==, "false");
+    g_clear_pointer(&pulled, g_free);
+
+    g_assert_true(pull_against(
+        "{\"stream\":\"Trying to pull quay.io/x/ok:latest...\\n\"}\n"
+        "{\"stream\":\"Writing manifest to image destination\\n\"}\n"
+        "{\"images\":[\"0123abcd\"],\"id\":\"0123abcd\"}\n", &pulled));
+    g_assert_cmpstr(pulled, ==, "true");
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -4301,6 +4379,8 @@ main(int   argc,
 
     g_test_add_func("/container/ssh-tunnel-exit-is-failure",
                     test_container_ssh_tunnel_exit_is_failure);
+    g_test_add_func("/container/pull-reads-the-stream",
+                    test_container_pull_reads_the_stream);
     g_test_add_func("/container/ssh-tunnel-never-ready-times-out",
                     test_container_ssh_tunnel_never_ready_times_out);
     g_test_add_func("/container/ssh-tunnel-ready-and-removed",

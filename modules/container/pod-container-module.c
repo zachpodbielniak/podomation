@@ -978,12 +978,25 @@ container_set_http_error(const gchar  *method,
     g_object_unref(err_parser);
 }
 
-static GVariant *
-container_http_request(PodContainerModule *self,
-                        const gchar        *method,
-                        const gchar        *path,
-                        const gchar        *body,
-                        GError            **error)
+/*
+ * container_http_request_text:
+ * @out_body: (out) (transfer full) (nullable): the body, decoded from
+ *   chunked framing; may be %NULL or empty
+ *
+ * One request and its answer, with a status of 400 or above turned into
+ * @error. The body is handed back as text, for a caller whose endpoint
+ * does not answer with a single JSON document (the image pull streams
+ * one object per line).
+ *
+ * Returns: %TRUE when podman answered below 400
+ */
+static gboolean
+container_http_request_text(PodContainerModule *self,
+                            const gchar        *method,
+                            const gchar        *path,
+                            const gchar        *body,
+                            gchar             **out_body,
+                            GError            **error)
 {
     GIOStream        *stream;
     GOutputStream    *out;
@@ -994,13 +1007,13 @@ container_http_request(PodContainerModule *self,
     gsize             written;
     gint              status;
     gchar            *resp_body = NULL;
-    GVariant         *result    = NULL;
-    JsonParser       *parser;
+
+    *out_body = NULL;
 
     stream = container_open_stream(self, NULL, self->request_timeout,
                                    &host, error);
     if (stream == NULL)
-        return NULL;
+        return FALSE;
 
     out = g_io_stream_get_output_stream(stream);
     in  = g_io_stream_get_input_stream(stream);
@@ -1014,7 +1027,7 @@ container_http_request(PodContainerModule *self,
                             "CR or LF in it");
         g_io_stream_close(stream, NULL, NULL);
         g_object_unref(stream);
-        return NULL;
+        return FALSE;
     }
 
     if (!g_output_stream_write_all(out, req_str, strlen(req_str),
@@ -1023,7 +1036,7 @@ container_http_request(PodContainerModule *self,
         g_free(req_str);
         g_io_stream_close(stream, NULL, NULL);
         g_object_unref(stream);
-        return NULL;
+        return FALSE;
     }
     g_free(req_str);
 
@@ -1039,7 +1052,7 @@ container_http_request(PodContainerModule *self,
     if (status < 0)
     {
         g_free(resp_body);
-        return NULL;
+        return FALSE;
     }
 
     /*
@@ -1052,8 +1065,27 @@ container_http_request(PodContainerModule *self,
     {
         container_set_http_error(method, path, status, resp_body, error);
         g_free(resp_body);
-        return NULL;
+        return FALSE;
     }
+
+    *out_body = resp_body;
+    return TRUE;
+}
+
+static GVariant *
+container_http_request(PodContainerModule *self,
+                        const gchar        *method,
+                        const gchar        *path,
+                        const gchar        *body,
+                        GError            **error)
+{
+    gchar      *resp_body = NULL;
+    GVariant   *result    = NULL;
+    JsonParser *parser;
+
+    if (!container_http_request_text(self, method, path, body, &resp_body,
+                                     error))
+        return NULL;
 
     if (resp_body == NULL || resp_body[0] == '\0')
     {
@@ -3665,6 +3697,112 @@ handle_unpause(PodContainerModule *self,
     return ok;
 }
 
+/*
+ * container_pull_outcome:
+ * @body: (nullable): what /libpod/images/pull answered with HTTP 200
+ * @out_id: (out) (optional) (transfer full): the pulled image's id
+ * @error: set when the pull failed
+ *
+ * The pull endpoint answers 200 before it knows how the pull will go and
+ * then streams one JSON object per line: progress, then either the
+ * image's id or {"error": "..."}. The body went to the single-document
+ * JSON reader, failed to parse (several objects), and the failure became
+ * an empty dictionary and "pulled": a pull refused for an unknown
+ * manifest, a missing credential or an unreachable registry was
+ * reported as a success, and the create that followed said "no such
+ * image" instead (VENTURE #895).
+ *
+ * Each line is read on its own. Any object with a non-empty "error" is
+ * a failure carrying that text; a line that is not a JSON object is a
+ * failure too (an unreadable answer is not a yes); so is an answer with
+ * no objects at all, or none naming an image.
+ *
+ * Returns: %TRUE when the pull reported an image and no error
+ */
+static gboolean
+container_pull_outcome(const gchar  *body,
+                       gchar       **out_id,
+                       GError      **error)
+{
+    g_auto(GStrv)     lines = NULL;
+    g_autofree gchar *id = NULL;
+    gboolean          named = FALSE;
+    guint             i;
+
+    if (out_id != NULL)
+        *out_id = NULL;
+
+    lines = g_strsplit(body != NULL ? body : "", "\n", -1);
+
+    for (i = 0; lines[i] != NULL; i++)
+    {
+        g_autoptr(JsonParser) parser = NULL;
+        gchar      *line = g_strstrip(lines[i]);
+        JsonNode   *root;
+        JsonObject *obj;
+
+        if (line[0] == '\0')
+            continue;
+
+        parser = json_parser_new();
+        if (!json_parser_load_from_data(parser, line, -1, NULL) ||
+            (root = json_parser_get_root(parser)) == NULL ||
+            !JSON_NODE_HOLDS_OBJECT(root) ||
+            (obj = json_node_get_object(root)) == NULL)
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                        "container: pull answered with something that is "
+                        "not a JSON object: %.200s", line);
+            return FALSE;
+        }
+
+        if (json_object_has_member(obj, "error"))
+        {
+            JsonNode    *err = json_object_get_member(obj, "error");
+            const gchar *text = NULL;
+
+            if (JSON_NODE_HOLDS_VALUE(err) &&
+                json_node_get_value_type(err) == G_TYPE_STRING)
+                text = json_node_get_string(err);
+
+            if (text != NULL && text[0] != '\0')
+            {
+                g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "container: pull failed: %s", text);
+                return FALSE;
+            }
+        }
+
+        if (json_object_has_member(obj, "id"))
+        {
+            JsonNode *idn = json_object_get_member(obj, "id");
+
+            if (JSON_NODE_HOLDS_VALUE(idn) &&
+                json_node_get_value_type(idn) == G_TYPE_STRING &&
+                json_node_get_string(idn)[0] != '\0')
+            {
+                g_free(id);
+                id = g_strdup(json_node_get_string(idn));
+                named = TRUE;
+            }
+        }
+        if (json_object_has_member(obj, "images"))
+            named = TRUE;
+    }
+
+    if (!named)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "container: pull ended without naming an image");
+        return FALSE;
+    }
+
+    if (out_id != NULL)
+        *out_id = g_steal_pointer(&id);
+
+    return TRUE;
+}
+
 static gboolean
 handle_pull(PodContainerModule *self,
              const gchar        *image,
@@ -3684,11 +3822,15 @@ handle_pull(PodContainerModule *self,
     }
     else
     {
+        g_autofree gchar *body = NULL;
+
         path = g_strdup_printf("/v4.0.0/libpod/images/pull?reference=%s",
                                ref);
-        resp = container_http_post(self, path, NULL, error);
+        ok = container_http_request_text(self, "POST", path, NULL, &body,
+                                         error) &&
+             container_pull_outcome(body, NULL, error);
         g_free(path);
-        ok = (resp != NULL);
+        resp = NULL;
     }
 
     if (result != NULL)
