@@ -444,6 +444,158 @@ test_timeout_ends_a_slow_dispatch(void)
     g_test_trap_assert_passed();
 }
 
+/* ------------------------------------------------------------------ */
+/* A timed-out handler is not retried (VENTURE #855)                   */
+/*                                                                     */
+/* The timeout abandons a handler that cannot stop, and it may still   */
+/* be acting. A retry {} block ran it again -- a second create, a       */
+/* second message -- so the block skips its retries when an attempt     */
+/* abandoned a handler, and says why ({error}, and a warning).          */
+/* ------------------------------------------------------------------ */
+
+static const gchar retry_dsl_text[] =
+    "pod my_pod = mock_source->New();\n"
+    "retry(3) {\n"
+    "    my_pod->on_test => mock_handler->slow_thing(\"x\");\n"
+    "};\n";
+
+static void
+timed_out_handler_is_not_retried(void)
+{
+    GMainContext        *pushed;
+    PodEngine           *engine;
+    PodModuleManager    *mgr;
+    PodMockEventSource  *source;
+    PodMockEventHandler *handler;
+    GPtrArray           *calls;
+    PodMockHandlerCall  *call;
+    GError              *error = NULL;
+    GSource             *ceiling;
+    gboolean             reached = FALSE;
+    gint64               deadline;
+    guint                i;
+    guint                slow = 0;
+
+    g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+
+    pushed = g_main_context_new();
+    g_main_context_push_thread_default(pushed);
+
+    engine = pod_engine_new();
+    pod_config_set_handler_timeout_seconds(pod_engine_get_config(engine), 1);
+    mgr = pod_engine_get_module_manager(engine);
+    source = pod_mock_event_source_new();
+    g_assert_true(pod_module_manager_register(mgr, POD_MODULE(source)));
+    handler = pod_mock_event_handler_new();
+    g_assert_true(pod_module_manager_register(mgr, POD_MODULE(handler)));
+    pod_mock_event_handler_set_delay_for(handler, "slow_thing", 2500);
+
+    g_assert_true(pod_engine_parse_dsl(engine, retry_dsl_text, &error));
+    g_assert_no_error(error);
+    g_assert_true(pod_engine_start_embedded(engine, &error));
+    g_assert_no_error(error);
+
+    pod_mock_event_source_fire(source_of(engine), "on_test", NULL);
+
+    /*
+     * Wait (bounded) for every slow call that was started to finish,
+     * then a little longer, so a retry that ran would be counted.
+     */
+    deadline = g_get_monotonic_time() + 15 * G_USEC_PER_SEC;
+    while (pod_mock_event_handler_get_finished(handler) < 1 &&
+           g_get_monotonic_time() < deadline)
+        g_usleep(50 * 1000);
+    g_usleep(4000 * 1000);
+
+    ceiling = g_timeout_source_new(300);
+    g_source_set_callback(ceiling, on_drain_ceiling, &reached, NULL);
+    g_source_attach(ceiling, pushed);
+    while (!reached)
+        g_main_context_iteration(pushed, TRUE);
+    g_source_destroy(ceiling);
+    g_source_unref(ceiling);
+
+    calls = pod_mock_event_handler_get_calls(handler);
+    for (i = 0; i < calls->len; i++)
+    {
+        call = g_ptr_array_index(calls, i);
+        if (g_strcmp0(call->handler_name, "slow_thing") == 0)
+            slow++;
+    }
+
+    /* One attempt, not four. */
+    g_assert_cmpuint(slow, ==, 1);
+
+    pod_engine_stop(engine);
+    g_object_unref(engine);
+    g_main_context_pop_thread_default(pushed);
+    g_main_context_unref(pushed);
+}
+
+static void
+test_timed_out_handler_is_not_retried(void)
+{
+    if (g_test_subprocess())
+    {
+        timed_out_handler_is_not_retried();
+        return;
+    }
+
+    g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC, 0);
+    g_test_trap_assert_passed();
+
+    /* And the event fails saying why the retry did not run. */
+    g_test_trap_assert_stderr("*retry skipped*may still be acting*");
+}
+
+/*
+ * The other half: a handler that returned a failure in time is retried
+ * as it always was. Only an abandoned one is not.
+ */
+static void
+test_failed_handler_is_still_retried(void)
+{
+    PodEngine           *engine;
+    PodModuleManager    *mgr;
+    PodMockEventSource  *source;
+    PodMockEventHandler *handler;
+    GPtrArray           *calls;
+    GError              *error = NULL;
+    GLogLevelFlags       fatal;
+    const gchar          dsl[] =
+        "pod my_pod = mock_source->New();\n"
+        "retry(2) {\n"
+        "    my_pod->on_test => mock_handler->bad(\"x\");\n"
+        "};\n";
+
+    engine = pod_engine_new();
+    pod_config_set_handler_timeout_seconds(pod_engine_get_config(engine), 5);
+    mgr = pod_engine_get_module_manager(engine);
+    source = pod_mock_event_source_new();
+    g_assert_true(pod_module_manager_register(mgr, POD_MODULE(source)));
+    handler = pod_mock_event_handler_new();
+    g_assert_true(pod_module_manager_register(mgr, POD_MODULE(handler)));
+    pod_mock_event_handler_set_fail_for(handler, "bad");
+
+    g_assert_true(pod_engine_parse_dsl(engine, dsl, &error));
+    g_assert_no_error(error);
+    g_assert_true(pod_engine_start_embedded(engine, &error));
+    g_assert_no_error(error);
+
+    /* each failed attempt is a warning, which is what is expected */
+    fatal = g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+    pod_mock_event_source_fire(source_of(engine), "on_test", NULL);
+    g_log_set_always_fatal(fatal);
+
+    calls = pod_mock_event_handler_get_calls(handler);
+    g_assert_cmpuint(calls->len, ==, 3);
+    g_assert_cmpuint(pod_engine_get_stats(engine)->retries_attempted, ==, 2);
+    g_assert_cmpuint(pod_engine_get_stats(engine)->handler_timeouts, ==, 0);
+
+    pod_engine_stop(engine);
+    g_object_unref(engine);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -460,6 +612,10 @@ main(int   argc,
                     test_dispatch_returns_on_the_default_context);
     g_test_add_func("/engine/main-context/dispatch-returns-on-a-named-unpushed",
                     test_dispatch_returns_on_a_named_unpushed_context);
+    g_test_add_func("/engine/main-context/timed-out-handler-is-not-retried",
+                    test_timed_out_handler_is_not_retried);
+    g_test_add_func("/engine/main-context/failed-handler-is-still-retried",
+                    test_failed_handler_is_still_retried);
     g_test_add_func("/engine/main-context/timeout-ends-a-slow-dispatch",
                     test_timeout_ends_a_slow_dispatch);
 

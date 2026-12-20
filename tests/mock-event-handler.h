@@ -92,4 +92,26 @@ void pod_mock_event_handler_set_delay_ms(PodMockEventHandler *self,
  */
 guint pod_mock_event_handler_get_finished(PodMockEventHandler *self);
 
+/**
+ * pod_mock_event_handler_set_delay_for:
+ * @self: a #PodMockEventHandler
+ * @handler_name: the only handler name that sleeps
+ * @delay_ms: how long it sleeps, in milliseconds
+ *
+ * As pod_mock_event_handler_set_delay_ms(), for one handler name only.
+ */
+/**
+ * pod_mock_event_handler_set_fail_for:
+ * @self: a #PodMockEventHandler
+ * @handler_name: the handler name that reports failure
+ *
+ * Makes calls to @handler_name record themselves and return %FALSE.
+ */
+void pod_mock_event_handler_set_fail_for(PodMockEventHandler *self,
+                                         const gchar         *handler_name);
+
+void pod_mock_event_handler_set_delay_for(PodMockEventHandler *self,
+                                          const gchar         *handler_name,
+                                          guint                delay_ms);
+
 G_END_DECLS

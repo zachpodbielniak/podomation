@@ -132,6 +132,7 @@ struct _PodEngine
 
     /* Context injection */
     GVariant         *app_context;       /* application context dict (nullable) */
+    guint64           abandoned_handlers; /* handlers left running at a timeout */
     PodAdminServer   *admin_server;      /* engine.admin.enabled (nullable) */
     PodMetricsServer *metrics_server;    /* engine.metrics.enabled (nullable) */
     GHashTable       *var_cache;         /* pod name ("" for none) -> VarCacheEntry*:
@@ -1081,6 +1082,7 @@ on_handler_timeout_cb(gpointer user_data)
     ctx->success   = FALSE;
 
     ctx->engine->stats->handler_timeouts++;
+    ctx->engine->abandoned_handlers++;
 
     g_set_error(&ctx->error,
                 POD_ERROR,
@@ -2941,6 +2943,7 @@ dispatch_statements(PodEngine      *self,
                 PodDispatchResult  body_result = POD_DISPATCH_ERROR;
                 guint              attempt;
                 guint              max_attempts;
+                gboolean           abandoned = FALSE;
 
                 max_attempts = policy->max_retries + 1;
 
@@ -2974,10 +2977,32 @@ dispatch_statements(PodEngine      *self,
                         g_usleep((gulong)delay_ms * 1000);
                     }
 
-                    body_result = dispatch_statements(self, retry->body_stmts,
-                                                      event_name, event_data,
-                                                      firing_source,
-                                                      result_scope);
+                    {
+                        guint64 abandoned_before = self->abandoned_handlers;
+
+                        body_result = dispatch_statements(
+                            self, retry->body_stmts, event_name, event_data,
+                            firing_source, result_scope);
+
+                        /*
+                         * A handler that timed out was abandoned, not
+                         * stopped: it may still be creating the container
+                         * or sending the message. Running the body again
+                         * would do it twice, which is the complaint in
+                         * VENTURE #855. Only a failure that actually came
+                         * back is retried.
+                         */
+                        if (body_result != POD_DISPATCH_OK &&
+                            body_result != POD_DISPATCH_RETURN &&
+                            self->abandoned_handlers != abandoned_before)
+                        {
+                            abandoned = TRUE;
+                            g_warning("pod-engine: retry skipped for event "
+                                      "'%s': a handler timed out and may "
+                                      "still be acting", event_name);
+                            break;
+                        }
+                    }
                     if (body_result == POD_DISPATCH_OK)
                         break;
 
@@ -2990,14 +3015,21 @@ dispatch_statements(PodEngine      *self,
                 {
                     GVariantBuilder eb;
 
-                    self->stats->retry_blocks_exhausted++;
+                    if (!abandoned)
+                        self->stats->retry_blocks_exhausted++;
 
                     /* Inject structured {error} into scope for on_failure */
                     g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&eb, "{sv}", "message",
-                        g_variant_new_string("retry exhausted"));
+                        g_variant_new_string(abandoned
+                            ? "retry skipped: a handler timed out and was "
+                              "abandoned, and the first call may still be "
+                              "acting"
+                            : "retry exhausted"));
                     g_variant_builder_add(&eb, "{sv}", "type",
-                        g_variant_new_string("retry_exhausted"));
+                        g_variant_new_string(abandoned
+                            ? "retry_skipped_abandoned"
+                            : "retry_exhausted"));
                     g_variant_builder_add(&eb, "{sv}", "timestamp",
                         g_variant_new_int64(g_get_real_time()));
                     g_hash_table_insert(result_scope,

@@ -25,6 +25,8 @@ struct _PodMockEventHandler
 	GPtrArray  *calls;           /* GPtrArray of PodMockHandlerCall* */
 	GHashTable *canned_results;  /* gchar* handler_name -> GVariant* */
 	guint       delay_ms;        /* sleep per call, for timeout tests */
+	gchar      *delay_only;      /* NULL: every call; else only this name */
+	gchar      *fail_for;        /* this handler name returns FALSE */
 	gint        finished;        /* calls returned; atomic */
 };
 
@@ -73,7 +75,9 @@ mock_event_handler_handle_event(PodEventHandler  *handler,
 
 	(void)event_data;
 
-	if (self->delay_ms > 0)
+	if (self->delay_ms > 0 &&
+	    (self->delay_only == NULL ||
+	     g_strcmp0(self->delay_only, event_name) == 0))
 		g_usleep((gulong)self->delay_ms * 1000);
 
 	/* Record the call */
@@ -96,6 +100,9 @@ mock_event_handler_handle_event(PodEventHandler  *handler,
 	}
 
 	g_atomic_int_inc(&self->finished);
+
+	if (self->fail_for != NULL && g_strcmp0(self->fail_for, event_name) == 0)
+		return FALSE;
 
 	return TRUE;
 }
@@ -166,6 +173,8 @@ pod_mock_event_handler_dispose(GObject *object)
 
 	g_clear_pointer(&self->calls, g_ptr_array_unref);
 	g_clear_pointer(&self->canned_results, g_hash_table_unref);
+	g_clear_pointer(&self->delay_only, g_free);
+	g_clear_pointer(&self->fail_for, g_free);
 
 	G_OBJECT_CLASS(pod_mock_event_handler_parent_class)->dispose(object);
 }
@@ -256,4 +265,26 @@ pod_mock_event_handler_get_finished(PodMockEventHandler *self)
 	g_return_val_if_fail(POD_IS_MOCK_EVENT_HANDLER(self), 0);
 
 	return (guint)g_atomic_int_get(&self->finished);
+}
+
+void
+pod_mock_event_handler_set_delay_for(PodMockEventHandler *self,
+                                     const gchar         *handler_name,
+                                     guint                delay_ms)
+{
+	g_return_if_fail(POD_IS_MOCK_EVENT_HANDLER(self));
+
+	g_free(self->delay_only);
+	self->delay_only = g_strdup(handler_name);
+	self->delay_ms = delay_ms;
+}
+
+void
+pod_mock_event_handler_set_fail_for(PodMockEventHandler *self,
+                                    const gchar         *handler_name)
+{
+	g_return_if_fail(POD_IS_MOCK_EVENT_HANDLER(self));
+
+	g_free(self->fail_for);
+	self->fail_for = g_strdup(handler_name);
 }

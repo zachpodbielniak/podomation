@@ -161,10 +161,12 @@ which cannot be interrupted --- keeps running, *abandoned*. Its side effects
 may still happen after the timeout was reported, and its completion is logged
 (succeeded or failed, and how late) and discarded.
 
-So a =retry= around a slow handler can start a second call while the first is
-still running, and a =try/on_error= branch can run for a call that later
-succeeds. Set the timeout above the slowest legitimate run of anything that is
-not idempotent. Before VENTURE #855 the timeout only cancelled and then waited
+A =retry= block therefore does not retry an attempt that abandoned a handler:
+running the body again would start a second call while the first may still be
+acting. It stops, warns, and fails with ={error}= =type= =retry_skipped_abandoned=;
+a failure the handler actually returned is retried as before. A =try/on_error=
+branch can still run for a call that later succeeds. Set the timeout above the
+slowest legitimate run of anything that is not idempotent. Before VENTURE #855 the timeout only cancelled and then waited
 for the worker, so a slow handler held the dispatch for its whole run and was
 then reported as timed out even when it had succeeded.
 

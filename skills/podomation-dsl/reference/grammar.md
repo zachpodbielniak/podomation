@@ -197,6 +197,12 @@ Only `backoff` and `delay` are accepted; any other name is an error. Defaults:
 `backoff: "none"`, `delay: 1000`. `retry` is a **statement**, never a handler — it can
 never appear on the right of `=>`.
 
+A failure is retried only if the handler *returned* it. An attempt whose handler hit
+`handler_timeout_seconds` is not retried: the timed-out handler is abandoned, not
+stopped, and may still be acting, so a retry would repeat its side effects. The block
+stops there, warns, and sets `{error}` with `type` `retry_skipped_abandoned` and a
+message saying the first call may still be acting.
+
 ```pod
 pod t = timer->new(1000);
 retry(3, backoff: "exponential", delay: 500) {
