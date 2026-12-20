@@ -836,7 +836,7 @@ admin_server_closure_unref(gpointer  data,
 /* Internal: where the socket lives, and who owns it                   */
 /* ------------------------------------------------------------------ */
 
-/**
+/*
  * pod_admin_server_default_socket_path:
  *
  * The admin socket's default: `podomation/admin.sock` under the user's
