@@ -1144,24 +1144,249 @@ container_http_delete(PodContainerModule *self,
 }
 
 /*
- * Open a streaming HTTP connection (for ndjson event stream).
- * Returns (transfer full) GIOStream ready for line-by-line reading,
- * or NULL on error.
+ * ContainerEventStream:
+ *
+ * The event stream's connection and the reader its body comes from.
+ *
+ * The headers used to be read through a GDataInputStream that was then
+ * thrown away, and the body read through a fresh one on the raw stream.
+ * A data stream reads ahead -- up to 4 KiB -- so whatever podman sent in
+ * the same flush as its headers, typically the first event, was in the
+ * discarded buffer and lost, on every connect and reconnect. And the
+ * body is chunked (HTTP/1.1, no length): the chunk-size lines were
+ * dropped only because they failed to parse as JSON, and an event split
+ * across two chunks was two broken lines (VENTURE #899). The one data
+ * stream now reads both, and the body is de-chunked before it is split
+ * into lines.
  */
-static GIOStream *
+typedef struct {
+    GIOStream        *stream;
+    GDataInputStream *din;      /* the one reader, headers and body */
+    gboolean          chunked;
+    gboolean          eof;
+    GString          *pending;  /* de-chunked bytes not yet a line */
+} ContainerEventStream;
+
+/* The most one event line may hold before the stream is dropped. */
+#define CONTAINER_EVENT_LINE_MAX (1024 * 1024)
+
+static void
+container_event_stream_free(ContainerEventStream *es)
+{
+    if (es == NULL)
+        return;
+
+    g_clear_object(&es->din);
+    if (es->stream != NULL)
+    {
+        g_io_stream_close(es->stream, NULL, NULL);
+        g_object_unref(es->stream);
+    }
+    g_string_free(es->pending, TRUE);
+    g_free(es);
+}
+
+/*
+ * Reads the status line and headers from @din, which then holds the
+ * start of the body. Returns the status, or -1 with @error set.
+ */
+static gint
+container_event_stream_read_head(GDataInputStream *din,
+                                 gboolean         *chunked,
+                                 GCancellable     *cancellable,
+                                 GError          **error)
+{
+    gchar *line;
+    gsize  len;
+    gint   status = -1;
+
+    *chunked = FALSE;
+
+    for (;;)
+    {
+        line = g_data_input_stream_read_line(din, &len, cancellable, error);
+        if (line == NULL)
+        {
+            if (error != NULL && *error == NULL)
+                g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CLOSED,
+                                    "container: event stream closed "
+                                    "before its headers ended");
+            return -1;
+        }
+        if (len > 0 && line[len - 1] == '\r')
+            line[len - 1] = '\0';
+
+        if (status < 0)
+        {
+            /* "HTTP/1.1 200 OK" */
+            const gchar *sp = strchr(line, ' ');
+
+            status = (sp != NULL) ? (gint)g_ascii_strtoll(sp + 1, NULL, 10)
+                                  : 0;
+        }
+        else if (line[0] == '\0')
+        {
+            g_free(line);
+            break;
+        }
+        else if (g_ascii_strncasecmp(line, "Transfer-Encoding:", 18) == 0 &&
+                 strstr(line + 18, "chunked") != NULL)
+        {
+            *chunked = TRUE;
+        }
+        g_free(line);
+    }
+
+    return status;
+}
+
+/*
+ * Adds the next chunk of a chunked body to es->pending. Sets es->eof at
+ * the last chunk. Returns FALSE with @error set on a read failure.
+ */
+static gboolean
+container_event_stream_read_chunk(ContainerEventStream *es,
+                                  GCancellable         *cancellable,
+                                  GError              **error)
+{
+    gchar  *line;
+    gsize   len;
+    guint64 size;
+    gchar  *buf;
+    gsize   got = 0;
+
+    /* The size line; a blank line here is the CRLF ending the last chunk. */
+    do
+    {
+        line = g_data_input_stream_read_line(es->din, &len, cancellable,
+                                             error);
+        if (line == NULL)
+        {
+            es->eof = TRUE;
+            return error == NULL || *error == NULL;
+        }
+        g_strstrip(line);
+        if (line[0] != '\0')
+            break;
+        g_free(line);
+    } while (TRUE);
+
+    size = g_ascii_strtoull(line, NULL, 16);
+    g_free(line);
+
+    if (size == 0)
+    {
+        es->eof = TRUE;
+        return TRUE;
+    }
+
+    if (size > CONTAINER_EVENT_LINE_MAX ||
+        es->pending->len + size > CONTAINER_EVENT_LINE_MAX)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                    "container: event stream line over %u bytes",
+                    (guint)CONTAINER_EVENT_LINE_MAX);
+        return FALSE;
+    }
+
+    buf = g_malloc((gsize)size);
+    if (!g_input_stream_read_all(G_INPUT_STREAM(es->din), buf, (gsize)size,
+                                 &got, cancellable, error) ||
+        got != (gsize)size)
+    {
+        g_free(buf);
+        if (error != NULL && *error == NULL)
+            es->eof = TRUE;
+        return error == NULL || *error == NULL;
+    }
+    g_string_append_len(es->pending, buf, (gssize)size);
+    g_free(buf);
+
+    return TRUE;
+}
+
+/*
+ * Returns the next non-empty line of the event body, or NULL at the end
+ * of the stream or on an error (set in @error).
+ */
+static gchar *
+container_event_stream_next_line(ContainerEventStream *es,
+                                 GCancellable         *cancellable,
+                                 GError              **error)
+{
+    for (;;)
+    {
+        gchar *nl;
+
+        if (!es->chunked)
+        {
+            gchar *line;
+            gsize  len;
+
+            line = g_data_input_stream_read_line(es->din, &len,
+                                                 cancellable, error);
+            if (line == NULL)
+                return NULL;
+            g_strstrip(line);
+            if (line[0] != '\0')
+                return line;
+            g_free(line);
+            continue;
+        }
+
+        nl = memchr(es->pending->str, '\n', es->pending->len);
+        if (nl != NULL)
+        {
+            gsize  n = (gsize)(nl - es->pending->str);
+            gchar *line = g_strndup(es->pending->str, n);
+
+            g_string_erase(es->pending, 0, (gssize)n + 1);
+            g_strstrip(line);
+            if (line[0] != '\0')
+                return line;
+            g_free(line);
+            continue;
+        }
+
+        if (es->eof)
+        {
+            /* A last event with no newline after it is still an event. */
+            if (es->pending->len > 0)
+            {
+                gchar *line = g_strstrip(g_string_free(es->pending, FALSE));
+
+                es->pending = g_string_new(NULL);
+                if (line[0] != '\0')
+                    return line;
+                g_free(line);
+            }
+            return NULL;
+        }
+
+        if (!container_event_stream_read_chunk(es, cancellable, error))
+            return NULL;
+    }
+}
+
+/*
+ * Open the event stream: send the request and read the headers.
+ * Returns (transfer full) the stream positioned at its body, or NULL
+ * with @error set -- including for an HTTP error status, whose body is
+ * not events.
+ */
+static ContainerEventStream *
 container_http_stream(PodContainerModule *self,
                        const gchar        *path,
                        GError            **error)
 {
+    ContainerEventStream *es;
     GIOStream     *stream;
     GOutputStream *out;
     GInputStream  *in;
-    GDataInputStream *din;
     gchar         *req_str;
     g_autofree gchar *host = NULL;
     gsize          written;
-    gchar         *line;
-    gsize          len;
+    gint           status;
 
     stream = container_open_stream(self, self->stream_cancel, 0, &host,
                                    error);
@@ -1192,33 +1417,32 @@ container_http_stream(PodContainerModule *self,
     }
     g_free(req_str);
 
-    /* Read and discard response headers */
-    din = g_data_input_stream_new(in);
-    g_data_input_stream_set_newline_type(din, G_DATA_STREAM_NEWLINE_TYPE_ANY);
-    g_filter_input_stream_set_close_base_stream(G_FILTER_INPUT_STREAM(din), FALSE);
+    es = g_new0(ContainerEventStream, 1);
+    es->stream  = stream;
+    es->pending = g_string_new(NULL);
+    es->din     = g_data_input_stream_new(in);
+    g_data_input_stream_set_newline_type(es->din,
+                                         G_DATA_STREAM_NEWLINE_TYPE_LF);
+    g_filter_input_stream_set_close_base_stream(
+        G_FILTER_INPUT_STREAM(es->din), FALSE);
 
-    for (;;)
+    status = container_event_stream_read_head(es->din, &es->chunked,
+                                              self->stream_cancel, error);
+    if (status < 0)
     {
-        line = g_data_input_stream_read_line(din, &len,
-                                             self->stream_cancel, error);
-        if (line == NULL)
-        {
-            g_object_unref(din);
-            g_io_stream_close(stream, NULL, NULL);
-            g_object_unref(stream);
-            return NULL;
-        }
-        if (line[0] == '\0')
-        {
-            g_free(line);
-            break;
-        }
-        g_free(line);
+        container_event_stream_free(es);
+        return NULL;
+    }
+    if (status >= 400)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                    "container: GET %s returned HTTP %d", path, status);
+        container_event_stream_free(es);
+        return NULL;
     }
 
-    g_object_unref(din);
-    /* Stream is now positioned at the start of the ndjson body */
-    return stream;
+    /* es->din now holds the start of the ndjson body */
+    return es;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2052,13 +2276,10 @@ container_stream_thread_func(gpointer user_data)
     PodContainerModule *self = (PodContainerModule *)user_data;
     GError             *error = NULL;
 
-    while (self->streaming)
+    while (g_atomic_int_get(&self->streaming))
     {
-        GIOStream        *stream;
-        GInputStream     *in;
-        GDataInputStream *din;
-        gchar            *line;
-        gsize             len;
+        ContainerEventStream *stream;
+        gchar                *line;
         const gchar      *events_path =
             "/v4.0.0/libpod/events?stream=true"
             "&filters=%7B%22type%22%3A%5B%22container%22%2C%22image%22%2C%22network%22%5D%7D";
@@ -2081,7 +2302,7 @@ container_stream_thread_func(gpointer user_data)
              * it leaked one GError on every shutdown that caught the
              * thread before the body, which is any podman slow to answer.
              */
-            if (!self->streaming)
+            if (!g_atomic_int_get(&self->streaming))
             {
                 g_clear_error(&error);
                 break;
@@ -2092,37 +2313,29 @@ container_stream_thread_func(gpointer user_data)
             goto reconnect;
         }
 
-        in  = g_io_stream_get_input_stream(stream);
-        din = g_data_input_stream_new(in);
-        g_data_input_stream_set_newline_type(din, G_DATA_STREAM_NEWLINE_TYPE_ANY);
-        g_filter_input_stream_set_close_base_stream(G_FILTER_INPUT_STREAM(din), FALSE);
-
-        self->connected      = TRUE;
+        g_atomic_int_set(&self->connected, TRUE);
         self->reconnect_count = 0;
 
         for (;;)
         {
-            if (!self->streaming)
+            if (!g_atomic_int_get(&self->streaming))
                 break;
 
-            line = g_data_input_stream_read_line(din, &len,
-                                                 self->stream_cancel, &error);
+            line = container_event_stream_next_line(stream,
+                                                    self->stream_cancel,
+                                                    &error);
             if (line == NULL)
                 break;
 
-            if (line[0] != '\0')
-                parse_and_emit_event(self, line);
-
+            parse_and_emit_event(self, line);
             g_free(line);
         }
 
         g_clear_error(&error);
-        g_object_unref(din);
-        g_io_stream_close(stream, NULL, NULL);
-        g_object_unref(stream);
-        self->connected = FALSE;
+        container_event_stream_free(stream);
+        g_atomic_int_set(&self->connected, FALSE);
 
-        if (!self->streaming)
+        if (!g_atomic_int_get(&self->streaming))
             break;
 
 reconnect:
@@ -2133,7 +2346,7 @@ reconnect:
         {
             g_info("ContainerModule: max reconnects reached (%u), stopping",
                    self->max_reconnects);
-            self->streaming = FALSE;
+            g_atomic_int_set(&self->streaming, FALSE);
             break;
         }
 
@@ -2196,10 +2409,21 @@ pod_container_module_start(PodEventSource  *source,
     (void)context;
     (void)error;
 
-    if (self->streaming)
+    if (g_atomic_int_get(&self->streaming))
         return TRUE;
 
-    self->streaming      = TRUE;
+    /*
+     * A thread that gave up reconnecting cleared `streaming` and exited,
+     * and nothing joined it: stop() returned early on the flag, and this
+     * start overwrote the pointer, leaking the GThread (VENTURE #910).
+     */
+    if (self->stream_thread != NULL)
+    {
+        g_thread_join(self->stream_thread);
+        self->stream_thread = NULL;
+    }
+
+    g_atomic_int_set(&self->streaming, TRUE);
     self->reconnect_count = 0;
 
     /*
@@ -2221,10 +2445,18 @@ pod_container_module_stop(PodEventSource *source)
 {
     PodContainerModule *self = POD_CONTAINER_MODULE(source);
 
-    if (!self->streaming)
+    /*
+     * Keyed on the thread, as dispose() is: the thread clears
+     * `streaming` itself when it gives up reconnecting, and returning on
+     * the flag left it unjoined (VENTURE #910).
+     */
+    if (self->stream_thread == NULL)
+    {
+        g_atomic_int_set(&self->streaming, FALSE);
         return;
+    }
 
-    self->streaming = FALSE;
+    g_atomic_int_set(&self->streaming, FALSE);
 
     /*
      * Cancel first, then join. The other order is the bug: the thread is
@@ -4656,7 +4888,7 @@ pod_container_module_dispose(GObject *object)
      * fixed for, one flag along: acting on a remembered state instead of
      * on the thing itself.
      */
-    self->streaming = FALSE;
+    g_atomic_int_set(&self->streaming, FALSE);
 
     if (self->stream_cancel != NULL)
         g_cancellable_cancel(self->stream_cancel);

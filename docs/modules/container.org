@@ -93,6 +93,14 @@ connecting to.  The endpoint is now read and rewritten under one lock.
 | =on_network_connect=     | A network was connected          |
 | =on_network_disconnect=  | A network was disconnected       |
 
+The events come from podman's =/libpod/events= stream, read by one thread per pod
+that reconnects after =reconnect_delay_ms= when podman closes it, and stops after
+=max_reconnects= failed attempts (=0= for never). The body is read through the
+same reader as the headers and de-chunked before it is split into lines, so the
+first event after a (re)connect, which podman often sends with the headers, is not
+lost, and an event split across chunks arrives whole (VENTURE #899). An HTTP error
+from the events endpoint is a failed connect, not a body of events.
+
 *Event data:* =a{sv}=, the same shape for every event above.
 
 | Key              | Type   | Description                            |

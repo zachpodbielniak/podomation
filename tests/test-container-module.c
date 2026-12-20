@@ -4160,6 +4160,96 @@ test_container_pull_reads_the_stream(void)
     g_assert_cmpstr(pulled, ==, "true");
 }
 
+/*
+ * The event stream keeps what arrived with its headers, and reads a
+ * chunked body as a body (VENTURE #899).
+ *
+ * The headers were read through a data stream that was then discarded,
+ * losing whatever it had read ahead -- the first event, when podman
+ * flushes it with the headers -- and the chunked framing was left in
+ * the body, where an event split across two chunks became two broken
+ * lines. The canned podman here sends everything in one write, with the
+ * second event split across chunks.
+ */
+static void
+test_container_event_stream_keeps_first_event(void)
+{
+    const gchar *events =
+        "{\"Action\":\"start\",\"Actor\":{\"ID\":\"aaa\"}}\n"
+        "{\"Action\":\"die\",\"Actor\":{\"ID\":\"bbb\"}}\n"
+        "{\"Action\":\"stop\",\"Actor\":{\"ID\":\"ccc\"}}\n";
+    CannedServer         *cs;
+    PodContainerModule   *m;
+    ContainerEventStream *es;
+    GPtrArray            *lines;
+    GError               *error = NULL;
+    gchar                *line;
+
+    /* chunked_response() splits the body in the middle: inside event 2 */
+    cs = canned_server_start(chunked_response((const guint8 *)events,
+                                              strlen(events)));
+    m  = canned_module(cs);
+    m->stream_cancel = g_cancellable_new();
+
+    es = container_http_stream(m, "/v4.0.0/libpod/events?stream=true",
+                               &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(es);
+
+    lines = g_ptr_array_new_with_free_func(g_free);
+    while ((line = container_event_stream_next_line(es, m->stream_cancel,
+                                                    &error)) != NULL)
+        g_ptr_array_add(lines, line);
+    g_assert_no_error(error);
+
+    g_assert_cmpuint(lines->len, ==, 3);
+    g_assert_cmpstr(g_ptr_array_index(lines, 0), ==,
+                    "{\"Action\":\"start\",\"Actor\":{\"ID\":\"aaa\"}}");
+    g_assert_cmpstr(g_ptr_array_index(lines, 1), ==,
+                    "{\"Action\":\"die\",\"Actor\":{\"ID\":\"bbb\"}}");
+    g_assert_cmpstr(g_ptr_array_index(lines, 2), ==,
+                    "{\"Action\":\"stop\",\"Actor\":{\"ID\":\"ccc\"}}");
+
+    g_ptr_array_unref(lines);
+    container_event_stream_free(es);
+    g_clear_object(&m->stream_cancel);
+    g_object_unref(m);
+    canned_server_free(cs);
+}
+
+/*
+ * A stream thread that gives up reconnecting is joined by stop()
+ * (VENTURE #910 item 3). It clears `streaming` itself on the way out,
+ * and stop() returned early on that flag, leaving the GThread unjoined
+ * for the next start() to overwrite.
+ */
+static void
+test_container_gave_up_thread_is_joined(void)
+{
+    PodContainerModule *m = pod_container_module_new();
+    gint64              deadline;
+
+    g_free(m->socket_path);
+    m->socket_path        = g_strdup("/nonexistent/podomation-test/podman.sock");
+    m->conn_type          = CONTAINER_CONN_UNIX;
+    m->max_reconnects     = 1;
+    m->reconnect_delay_ms = 10;
+
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, NULL));
+
+    /* Two failed connects and the thread gives up; bounded wait. */
+    deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+    while (g_atomic_int_get(&m->streaming) &&
+           g_get_monotonic_time() < deadline)
+        g_usleep(10 * 1000);
+    g_assert_false(g_atomic_int_get(&m->streaming));
+
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_assert_null(m->stream_thread);
+
+    g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -4379,6 +4469,10 @@ main(int   argc,
 
     g_test_add_func("/container/ssh-tunnel-exit-is-failure",
                     test_container_ssh_tunnel_exit_is_failure);
+    g_test_add_func("/container/gave-up-thread-is-joined",
+                    test_container_gave_up_thread_is_joined);
+    g_test_add_func("/container/event-stream-keeps-first-event",
+                    test_container_event_stream_keeps_first_event);
     g_test_add_func("/container/pull-reads-the-stream",
                     test_container_pull_reads_the_stream);
     g_test_add_func("/container/ssh-tunnel-never-ready-times-out",
