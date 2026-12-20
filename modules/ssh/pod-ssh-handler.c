@@ -235,6 +235,7 @@ ssh_sftp_write_data(PodSshModule     *self,
                     const gchar      *data,
                     gsize             len,
                     int               mode,
+                    gboolean          exclusive,
                     GError          **error)
 {
     LIBSSH2_SFTP        *sftp;
@@ -252,10 +253,16 @@ ssh_sftp_write_data(PodSshModule     *self,
         return FALSE;
     }
 
+    /*
+     * @exclusive creates the file or fails: it never opens one somebody
+     * else made, nor follows a link they planted, which matters for a
+     * file in a shared directory such as /tmp.
+     */
     handle = libssh2_sftp_open(sftp, remote_path,
                                LIBSSH2_FXF_WRITE |
                                LIBSSH2_FXF_CREAT |
-                               LIBSSH2_FXF_TRUNC,
+                               (exclusive ? LIBSSH2_FXF_EXCL
+                                          : LIBSSH2_FXF_TRUNC),
                                (long)mode);
     if (handle == NULL)
     {
@@ -468,7 +475,7 @@ handle_upload_file(PodSshModule *self,
     }
 
     if (!ssh_sftp_write_data(self, session, remote_path,
-                             file_data, file_len, 0644, error))
+                             file_data, file_len, 0644, FALSE, error))
     {
         g_free(file_data);
         ssh_free_session(session, sock);
@@ -668,7 +675,8 @@ handle_write_file(PodSshModule *self,
     }
 
     if (!ssh_sftp_write_data(self, session, remote_path,
-                             content, content_len, (int)mode_val, error))
+                             content, content_len, (int)mode_val, FALSE,
+                             error))
     {
         ssh_free_session(session, sock);
         return NULL;
@@ -790,6 +798,73 @@ handle_restart_service(PodSshModule *self,
 
 /* --- Handler: run_script --- */
 
+/*
+ * ssh_run_script_path:
+ *
+ * Where run_script uploads a script on the remote host. It used to be
+ * /tmp/pod-ssh-<local pid>.sh, opened with O_TRUNC: another user on
+ * that host could create the file first (0666, or a symlink) and have
+ * our script written through it, then swap the content before the
+ * interpreter ran it; and two concurrent calls from one engine shared
+ * the path, so one ran or deleted the other's script (VENTURE #898).
+ * The name is now unique per call and the upload is exclusive (see
+ * ssh_sftp_write_data()), so a name somebody else holds is a failed
+ * upload, never a shared file.
+ *
+ * Returns: (transfer full): the remote path
+ */
+static gchar *
+ssh_run_script_path(void)
+{
+    g_autofree gchar *id = g_uuid_string_random();
+
+    return g_strdup_printf("/tmp/pod-ssh-%s.sh", id);
+}
+
+/*
+ * ssh_run_script_command:
+ * @interpreter: the interpreter, possibly with arguments ("python3 -u")
+ * @remote_path: the uploaded script
+ * @error: set when @interpreter cannot be split into words
+ *
+ * The remote command that runs the script, removes it and exits with
+ * the script's status. The interpreter is split into words without a
+ * shell and each word quoted, so it names a program and its flags and
+ * cannot add a command of its own; the old line pasted it in as text.
+ * The old line also ended in "rm -f", whose status (0) was reported as
+ * the script's.
+ *
+ * Returns: (transfer full) (nullable): the command line, or %NULL
+ */
+static gchar *
+ssh_run_script_command(const gchar  *interpreter,
+                       const gchar  *remote_path,
+                       GError      **error)
+{
+    g_auto(GStrv)     words = NULL;
+    g_autofree gchar *run = NULL;
+    g_autofree gchar *quoted_path = NULL;
+    GPtrArray        *argv;
+    gint              n_words = 0;
+    gint              i;
+
+    if (!g_shell_parse_argv(interpreter, &n_words, &words, error))
+        return NULL;
+
+    argv = g_ptr_array_new();
+    for (i = 0; i < n_words; i++)
+        g_ptr_array_add(argv, words[i]);
+    g_ptr_array_add(argv, (gpointer)remote_path);
+    g_ptr_array_add(argv, NULL);
+    run = pod_shell_join_argv((const gchar *const *)argv->pdata);
+    g_ptr_array_unref(argv);
+
+    quoted_path = g_shell_quote(remote_path);
+
+    return g_strdup_printf("%s; rc=$?; rm -f -- %s; exit $rc",
+                           run, quoted_path);
+}
+
 static GVariant *
 handle_run_script(PodSshModule *self,
                   GVariant     *params,
@@ -824,11 +899,19 @@ handle_run_script(PodSshModule *self,
         return NULL;
     }
 
-    remote_path = g_strdup_printf("/tmp/pod-ssh-%d.sh", (int)getpid());
+    remote_path = ssh_run_script_path();
+
+    command = ssh_run_script_command(interpreter, remote_path, error);
+    if (command == NULL)
+    {
+        g_free(remote_path);
+        return NULL;
+    }
 
     sock = ssh_open_socket(effective_host, self->port, error);
     if (sock < 0)
     {
+        g_free(command);
         g_free(remote_path);
         return NULL;
     }
@@ -836,23 +919,23 @@ handle_run_script(PodSshModule *self,
     session = ssh_new_session(self, sock, error);
     if (session == NULL)
     {
+        g_free(command);
         g_free(remote_path);
         close(sock);
         return NULL;
     }
 
-    /* Upload the script */
+    /* Upload the script: exclusively, so never through somebody's file */
     if (!ssh_sftp_write_data(self, session, remote_path,
-                             script, strlen(script), 0700, error))
+                             script, strlen(script), 0700, TRUE, error))
     {
+        g_free(command);
         g_free(remote_path);
         ssh_free_session(session, sock);
         return NULL;
     }
 
-    /* Execute then delete the script */
-    command = g_strdup_printf("%s %s; rm -f %s",
-                              interpreter, remote_path, remote_path);
+    /* Execute, delete, and report the script's own status */
 
     if (!ssh_exec_command(self, session, command,
                           &stdout_str, &stderr_str, &exit_code, error))

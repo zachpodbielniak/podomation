@@ -172,8 +172,11 @@ used.
   A pod polling a remote host every few seconds will reconnect every time.
 - The source (=watch_command=) keeps one persistent background connection,
   separate from handler calls.
-- =run_script= uploads the script to =/tmp/pod-ssh-<pid>.sh=, runs it, then
-  removes it. Script content must be UTF-8 text.
+- =run_script= uploads the script to a fresh =/tmp/pod-ssh-<uuid>.sh=,
+  created exclusively (it never writes through a file or link somebody else
+  put there), runs it with the interpreter split into words without a shell,
+  removes it, and reports the script's own exit status (VENTURE #898). Script
+  content must be UTF-8 text.
 - For large transfers prefer =upload_file= / =download_file=; they stream,
   whereas =read_file= / =write_file= hold the whole file in memory.
 - A handler failure aborts the remaining bindings on that same event. When

@@ -25,6 +25,8 @@
 
 #include <podomation.h>
 #include <string.h>
+#include <glib/gstdio.h>
+#include <sys/wait.h>
 
 /*
  * Include the module sources directly so the test compiles as a single
@@ -1519,6 +1521,76 @@ test_ssh_restart_service_quotes_name(void)
 	g_clear_error(&error);
 }
 
+/* ------------------------------------------------------------------ */
+/* Test: run_script's remote file and command (VENTURE #898)           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The script went to /tmp/pod-ssh-<pid>.sh, shared by every call from
+ * one engine and predictable to anyone on the remote host, and the
+ * command after it was "interp path; rm -f path" with the interpreter
+ * pasted in, reporting rm's status as the script's. The command is run
+ * here by a real local /bin/sh, which is what the remote end does.
+ */
+static void
+test_ssh_run_script_path_and_command(void)
+{
+	g_autofree gchar *a = NULL;
+	g_autofree gchar *b = NULL;
+	g_autofree gchar *pid_path = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *script = NULL;
+	g_autofree gchar *marker = NULL;
+	g_autofree gchar *hostile = NULL;
+	gchar            *command;
+	const gchar      *argv[] = { "/bin/sh", "-c", NULL, NULL };
+	gint              status = -1;
+	GError           *error = NULL;
+
+	a = ssh_run_script_path();
+	b = ssh_run_script_path();
+	pid_path = g_strdup_printf("/tmp/pod-ssh-%d.sh", (int)getpid());
+	g_assert_true(g_str_has_prefix(a, "/tmp/pod-ssh-"));
+	g_assert_cmpstr(a, !=, b);
+	g_assert_cmpstr(a, !=, pid_path);
+
+	dir = g_dir_make_tmp("pod-ssh-script-XXXXXX", &error);
+	g_assert_no_error(error);
+	script = g_build_filename(dir, "s.sh", NULL);
+	marker = g_build_filename(dir, "MARKER", NULL);
+
+	/* The script's own status comes back, and the file is removed. */
+	g_assert_true(g_file_set_contents(script, "exit 3\n", -1, NULL));
+	command = ssh_run_script_command("sh", script, &error);
+	g_assert_no_error(error);
+	argv[2] = command;
+	g_assert_true(g_spawn_sync(NULL, (gchar **)argv, NULL,
+	                           G_SPAWN_STDOUT_TO_DEV_NULL
+	                           | G_SPAWN_STDERR_TO_DEV_NULL,
+	                           NULL, NULL, NULL, NULL, &status, &error));
+	g_assert_no_error(error);
+	g_assert_true(WIFEXITED(status));
+	g_assert_cmpint(WEXITSTATUS(status), ==, 3);
+	g_assert_false(g_file_test(script, G_FILE_TEST_EXISTS));
+	g_free(command);
+
+	/* An interpreter is a program and its flags, never a command. */
+	g_assert_true(g_file_set_contents(script, "exit 0\n", -1, NULL));
+	hostile = g_strdup_printf("sh; touch %s;", marker);
+	command = ssh_run_script_command(hostile, script, &error);
+	g_assert_no_error(error);
+	argv[2] = command;
+	g_assert_true(g_spawn_sync(NULL, (gchar **)argv, NULL,
+	                           G_SPAWN_STDOUT_TO_DEV_NULL
+	                           | G_SPAWN_STDERR_TO_DEV_NULL,
+	                           NULL, NULL, NULL, NULL, &status, &error));
+	g_assert_no_error(error);
+	g_assert_false(g_file_test(marker, G_FILE_TEST_EXISTS));
+	g_free(command);
+
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1642,6 +1714,8 @@ main(int   argc,
 	                test_ssh_module_ctor_bad_port_keeps_default);
 	g_test_add_func("/ssh-module/constructor-params",
 	                test_ssh_module_constructor_params);
+	g_test_add_func("/ssh-module/run-script-path-and-command",
+	                test_ssh_run_script_path_and_command);
 	g_test_add_func("/ssh-module/restart-service-quotes-name",
 	                test_ssh_restart_service_quotes_name);
 	g_test_add_func("/ssh-module/param-from-tuple",
