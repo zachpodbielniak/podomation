@@ -18,6 +18,7 @@
 
 #include <gio/gio.h>
 #include <string.h>
+#include <stdarg.h>
 
 #include "pod-git-module.h"
 
@@ -187,32 +188,19 @@ git_build_argv(const gchar  *repo_path,
 }
 
 /*
- * run_git_command:
- * @repo_path: path to the git repository root
- * @args: additional arguments after "git -C <repo_path>"
+ * run_git_argv:
+ * @argv: the full argv (git, -C, the repo, then git's words)
  *
- * Runs a git command synchronously and returns stripped stdout.
- * Returns NULL on failure.
+ * Runs one git invocation synchronously and returns stripped stdout,
+ * or NULL on failure.
  */
 static gchar *
-run_git_command(const gchar *repo_path,
-                const gchar *args)
+run_git_argv(gchar **argv)
 {
-    g_auto(GStrv) argv = NULL;
-    g_autoptr(GError) error = NULL;
     gchar   *std_out = NULL;
     gchar   *std_err = NULL;
     gint     wait_status = 0;
     gboolean ok;
-
-    argv = git_build_argv(repo_path, args, &error);
-    if (argv == NULL)
-    {
-        g_warning("git: cannot parse arguments '%s': %s",
-                  args != NULL ? args : "",
-                  error != NULL ? error->message : "unknown error");
-        return NULL;
-    }
 
     ok = g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
                       &std_out, &std_err, &wait_status, NULL);
@@ -228,6 +216,92 @@ run_git_command(const gchar *repo_path,
         g_strstrip(std_out);
 
     return std_out;
+}
+
+/*
+ * run_git_command:
+ * @repo_path: path to the git repository root
+ * @args: additional arguments after "git -C <repo_path>"
+ *
+ * Runs a git command synchronously and returns stripped stdout.
+ * Returns NULL on failure. @args is lexed, so it is only for text the
+ * module wrote itself or that is documented as a git command line
+ * (`git->run()`); a handler parameter naming a branch, remote, tag or
+ * commit goes through run_git_words() instead.
+ */
+static gchar *
+run_git_command(const gchar *repo_path,
+                const gchar *args)
+{
+    g_auto(GStrv) argv = NULL;
+    g_autoptr(GError) error = NULL;
+
+    argv = git_build_argv(repo_path, args, &error);
+    if (argv == NULL)
+    {
+        g_warning("git: cannot parse arguments '%s': %s",
+                  args != NULL ? args : "",
+                  error != NULL ? error->message : "unknown error");
+        return NULL;
+    }
+
+    return run_git_argv(argv);
+}
+
+/*
+ * run_git_words:
+ * @repo_path: path to the git repository root
+ * @n_fixed: how many of the words are the module's own (the subcommand,
+ *   its flags, and the text after a -m); the rest are values
+ * @...: git's words, %NULL-terminated
+ *
+ * Runs git with each word as exactly one argument. The branch, remote,
+ * tag, commit and message parameters used to be printf'd into a string
+ * that was then lexed, so a quote in a message broke the command and a
+ * value carrying spaces became several of git's own arguments: a remote
+ * of `--upload-pack=sh\ -c\ evil origin` ran evil on the next pull
+ * (VENTURE #856). Nothing is lexed here, and a value starting with `-`
+ * -- which git would read as an option -- is refused before git runs.
+ *
+ * Returns: (transfer full) (nullable): stripped stdout, or %NULL
+ */
+static gchar *
+run_git_words(const gchar *repo_path,
+              guint        n_fixed,
+              ...)
+{
+    GPtrArray   *argv;
+    va_list      ap;
+    const gchar *word;
+    guint        n = 0;
+    gchar       *output;
+
+    argv = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(argv, g_strdup("git"));
+    g_ptr_array_add(argv, g_strdup("-C"));
+    g_ptr_array_add(argv, g_strdup(repo_path));
+
+    va_start(ap, n_fixed);
+    while ((word = va_arg(ap, const gchar *)) != NULL)
+    {
+        if (n >= n_fixed && pod_shell_word_is_option(word))
+        {
+            va_end(ap);
+            g_warning("git: refused value '%s': it would be read as an "
+                      "option", word);
+            g_ptr_array_unref(argv);
+            return NULL;
+        }
+        g_ptr_array_add(argv, g_strdup(word));
+        n++;
+    }
+    va_end(ap);
+    g_ptr_array_add(argv, NULL);
+
+    output = run_git_argv((gchar **)argv->pdata);
+    g_ptr_array_unref(argv);
+
+    return output;
 }
 
 /*
@@ -1211,7 +1285,11 @@ handle_add(PodGitModule *self,
         return FALSE;
     }
 
-    args = g_strdup_printf("add %s",
+    /*
+     * The paths are a space-separated list, so they are still lexed, but
+     * after "--": a path is never one of git's options.
+     */
+    args = g_strdup_printf("add -- %s",
                            (paths_param != NULL && paths_param[0] != '\0')
                                ? paths_param : ".");
     output = run_git_command(repo, args);
@@ -1248,7 +1326,6 @@ handle_commit(PodGitModule *self,
     const gchar *message = NULL;
     gboolean     allow_empty = FALSE;
     const gchar *repo;
-    gchar       *args;
     gchar       *output;
 
     (void)event_data;
@@ -1276,12 +1353,10 @@ handle_commit(PodGitModule *self,
     }
 
     if (allow_empty)
-        args = g_strdup_printf("commit --allow-empty -m '%s'", message);
+        output = run_git_words(repo, 4, "commit", "--allow-empty", "-m",
+                               message, NULL);
     else
-        args = g_strdup_printf("commit -m '%s'", message);
-
-    output = run_git_command(repo, args);
-    g_free(args);
+        output = run_git_words(repo, 3, "commit", "-m", message, NULL);
 
     if (output == NULL)
     {
@@ -1339,8 +1414,8 @@ handle_checkout(PodGitModule *self,
         return FALSE;
     }
 
-    args = g_strdup_printf("checkout %s", branch);
-    output = run_git_command(repo, args);
+    args = NULL;
+    output = run_git_words(repo, 1, "checkout", branch, NULL);
     g_free(args);
 
     if (output == NULL)
@@ -1374,7 +1449,6 @@ handle_create_branch(PodGitModule *self,
     const gchar *branch = NULL;
     const gchar *from = NULL;
     const gchar *repo;
-    gchar       *args;
     gchar       *output;
 
     (void)event_data;
@@ -1402,12 +1476,9 @@ handle_create_branch(PodGitModule *self,
     }
 
     if (from != NULL && from[0] != '\0')
-        args = g_strdup_printf("checkout -b %s %s", branch, from);
+        output = run_git_words(repo, 2, "checkout", "-b", branch, from, NULL);
     else
-        args = g_strdup_printf("checkout -b %s", branch);
-
-    output = run_git_command(repo, args);
-    g_free(args);
+        output = run_git_words(repo, 2, "checkout", "-b", branch, NULL);
 
     if (output == NULL)
     {
@@ -1467,8 +1538,9 @@ handle_delete_branch(PodGitModule *self,
         return FALSE;
     }
 
-    args = g_strdup_printf("branch %s %s", force ? "-D" : "-d", branch);
-    output = run_git_command(repo, args);
+    args = NULL;
+    output = run_git_words(repo, 2, "branch", force ? "-D" : "-d", branch,
+                           NULL);
     g_free(args);
 
     if (output == NULL)
@@ -1503,7 +1575,6 @@ handle_tag(PodGitModule *self,
     const gchar *commit = NULL;
     const gchar *message = NULL;
     const gchar *repo;
-    gchar       *args;
     gchar       *output;
 
     (void)event_data;
@@ -1534,20 +1605,19 @@ handle_tag(PodGitModule *self,
     if (message != NULL && message[0] != '\0')
     {
         if (commit != NULL && commit[0] != '\0')
-            args = g_strdup_printf("tag -a -m '%s' %s %s", message, name, commit);
+            output = run_git_words(repo, 4, "tag", "-a", "-m", message,
+                                   name, commit, NULL);
         else
-            args = g_strdup_printf("tag -a -m '%s' %s", message, name);
+            output = run_git_words(repo, 4, "tag", "-a", "-m", message,
+                                   name, NULL);
     }
     else
     {
         if (commit != NULL && commit[0] != '\0')
-            args = g_strdup_printf("tag %s %s", name, commit);
+            output = run_git_words(repo, 1, "tag", name, commit, NULL);
         else
-            args = g_strdup_printf("tag %s", name);
+            output = run_git_words(repo, 1, "tag", name, NULL);
     }
-
-    output = run_git_command(repo, args);
-    g_free(args);
 
     if (output == NULL)
     {
@@ -1605,8 +1675,8 @@ handle_delete_tag(PodGitModule *self,
         return FALSE;
     }
 
-    args = g_strdup_printf("tag -d %s", name);
-    output = run_git_command(repo, args);
+    args = NULL;
+    output = run_git_words(repo, 2, "tag", "-d", name, NULL);
     g_free(args);
 
     if (output == NULL)
@@ -1639,7 +1709,6 @@ handle_stash(PodGitModule *self,
     const gchar *repo_path_override = NULL;
     const gchar *message = NULL;
     const gchar *repo;
-    gchar       *args;
     gchar       *output;
 
     (void)event_data;
@@ -1660,12 +1729,9 @@ handle_stash(PodGitModule *self,
     }
 
     if (message != NULL && message[0] != '\0')
-        args = g_strdup_printf("stash push -m '%s'", message);
+        output = run_git_words(repo, 4, "stash", "push", "-m", message, NULL);
     else
-        args = g_strdup("stash push");
-
-    output = run_git_command(repo, args);
-    g_free(args);
+        output = run_git_words(repo, 2, "stash", "push", NULL);
 
     if (output == NULL)
     {
@@ -1745,7 +1811,6 @@ handle_pull(PodGitModule *self,
     const gchar *remote = NULL;
     const gchar *branch = NULL;
     const gchar *repo;
-    gchar       *args;
     gchar       *output;
 
     (void)event_data;
@@ -1767,14 +1832,11 @@ handle_pull(PodGitModule *self,
     }
 
     if (remote != NULL && remote[0] != '\0' && branch != NULL && branch[0] != '\0')
-        args = g_strdup_printf("pull %s %s", remote, branch);
+        output = run_git_words(repo, 1, "pull", remote, branch, NULL);
     else if (remote != NULL && remote[0] != '\0')
-        args = g_strdup_printf("pull %s", remote);
+        output = run_git_words(repo, 1, "pull", remote, NULL);
     else
-        args = g_strdup("pull");
-
-    output = run_git_command(repo, args);
-    g_free(args);
+        output = run_git_words(repo, 1, "pull", NULL);
 
     if (output == NULL)
     {
@@ -1830,16 +1892,23 @@ handle_push(PodGitModule *self,
         return FALSE;
     }
 
-    if (remote != NULL && remote[0] != '\0' && branch != NULL && branch[0] != '\0')
-        args = g_strdup_printf("push %s %s %s", remote, branch,
-                               force ? "--force-with-lease" : "");
-    else if (remote != NULL && remote[0] != '\0')
-        args = g_strdup_printf("push %s %s", remote,
-                               force ? "--force-with-lease" : "");
-    else
-        args = g_strdup_printf("push %s", force ? "--force-with-lease" : "");
+    {
+        /* The module's own flag first; the remote and branch are values. */
+        const gchar *flag = force ? "--force-with-lease" : NULL;
+        guint        n_fixed = force ? 2 : 1;
 
-    output = run_git_command(repo, args);
+        args = NULL;
+        if (remote != NULL && remote[0] != '\0' && branch != NULL && branch[0] != '\0')
+            output = force
+                ? run_git_words(repo, n_fixed, "push", flag, remote, branch, NULL)
+                : run_git_words(repo, n_fixed, "push", remote, branch, NULL);
+        else if (remote != NULL && remote[0] != '\0')
+            output = force
+                ? run_git_words(repo, n_fixed, "push", flag, remote, NULL)
+                : run_git_words(repo, n_fixed, "push", remote, NULL);
+        else
+            output = run_git_words(repo, n_fixed, "push", flag, NULL);
+    }
     g_free(args);
 
     if (output == NULL)
@@ -1893,11 +1962,10 @@ handle_fetch(PodGitModule *self,
     }
 
     if (remote != NULL && remote[0] != '\0')
-        args = g_strdup_printf("fetch %s", remote);
+        output = run_git_words(repo, 1, "fetch", remote, NULL);
     else
-        args = g_strdup("fetch");
-
-    output = run_git_command(repo, args);
+        output = run_git_words(repo, 1, "fetch", NULL);
+    args = NULL;
     g_free(args);
 
     if (output == NULL)
@@ -1931,7 +1999,6 @@ handle_merge(PodGitModule *self,
     const gchar *branch = NULL;
     gboolean     no_ff = FALSE;
     const gchar *repo;
-    gchar       *args;
     gchar       *output;
 
     (void)event_data;
@@ -1959,12 +2026,9 @@ handle_merge(PodGitModule *self,
     }
 
     if (no_ff)
-        args = g_strdup_printf("merge --no-ff %s", branch);
+        output = run_git_words(repo, 2, "merge", "--no-ff", branch, NULL);
     else
-        args = g_strdup_printf("merge %s", branch);
-
-    output = run_git_command(repo, args);
-    g_free(args);
+        output = run_git_words(repo, 1, "merge", branch, NULL);
 
     if (output == NULL)
     {
@@ -2022,8 +2086,8 @@ handle_rebase(PodGitModule *self,
         return FALSE;
     }
 
-    args = g_strdup_printf("rebase %s", onto);
-    output = run_git_command(repo, args);
+    args = NULL;
+    output = run_git_words(repo, 1, "rebase", onto, NULL);
     g_free(args);
 
     if (output == NULL)
@@ -2084,10 +2148,26 @@ handle_reset(PodGitModule *self,
         return FALSE;
     }
 
-    args = g_strdup_printf("reset %s %s",
-                           (mode != NULL && mode[0] != '\0') ? mode : "--mixed",
-                           ref);
-    output = run_git_command(repo, args);
+    /*
+     * The mode is one of git's own flags by design, so it is checked
+     * against the five reset has rather than passed through: anything
+     * else would be an option of the caller's choosing.
+     */
+    {
+        static const gchar *const modes[] = {
+            "--soft", "--mixed", "--hard", "--merge", "--keep", NULL
+        };
+        const gchar *flag = (mode != NULL && mode[0] != '\0') ? mode : "--mixed";
+
+        args = NULL;
+        if (!g_strv_contains(modes, flag))
+        {
+            g_warning("git: reset: refused mode '%s'", flag);
+            output = NULL;
+        }
+        else
+            output = run_git_words(repo, 2, "reset", flag, ref, NULL);
+    }
     g_free(args);
 
     if (output == NULL)
@@ -2146,8 +2226,8 @@ handle_cherry_pick(PodGitModule *self,
         return FALSE;
     }
 
-    args = g_strdup_printf("cherry-pick %s", hash);
-    output = run_git_command(repo, args);
+    args = NULL;
+    output = run_git_words(repo, 1, "cherry-pick", hash, NULL);
     g_free(args);
 
     if (output == NULL)
@@ -2206,8 +2286,8 @@ handle_revert(PodGitModule *self,
         return FALSE;
     }
 
-    args = g_strdup_printf("revert %s --no-edit", hash);
-    output = run_git_command(repo, args);
+    args = NULL;
+    output = run_git_words(repo, 2, "revert", "--no-edit", hash, NULL);
     g_free(args);
 
     if (output == NULL)

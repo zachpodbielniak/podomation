@@ -968,6 +968,18 @@ Three rules for the async form:
 
 The clipboard and camera modules follow this pattern end to end; copy from them.
 
+*** A parameter that names something is one argument
+:PROPERTIES:
+:CUSTOM_ID: shell-argument-quoting
+:END:
+A handler parameter that names a thing -- a dataset, a path, a branch, a service -- can be interpolated event data, so it is never pasted into a command line with printf. =fs_zfs=, =fs_btrfs= and =ssh='s =restart_service= put such names into a =/bin/sh -c= line (or the remote shell) unquoted, so a snapshot name of =x; rm -rf /tank/data= ran the =rm=, and =git= printf'd them into a string it then lexed into argv, so a remote of =--upload-pack=touch /tmp/x= became an option git obeyed on the next pull (VENTURE #856).
+
+- Prefer an argv vector and no shell at all.
+- Where a shell line is unavoidable (the command goes over ssh, or the module's runner takes a line), build it with =pod_shell_join_argv()= from =core/pod-util.h=, which =g_shell_quote()=s every word.
+- Quoting stops the shell, not the program: a value starting with =-= is still read as an option. Refuse it with =pod_shell_word_is_option()= -- a dataset, path, branch or unit name never legitimately starts with one. A parameter that is a flag by design (=btrfs balance= filters, =git reset='s mode) is checked against what it may be, not passed through.
+
+A parameter documented as a command (=shell->exec=, =ssh->run_command=, =distrobox->exec=) is the exception, and says so in its help.
+
 ** Outbound HTTP: a credential never follows a redirect
 :PROPERTIES:
 :CUSTOM_ID: outbound-http

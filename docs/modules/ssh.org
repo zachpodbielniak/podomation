@@ -164,6 +164,10 @@ used.
 :PROPERTIES:
 :CUSTOM_ID: notes
 :END:
+- =restart_service='s name reaches the remote shell as one quoted word, and a
+  name starting with =-= is refused, so an alert label passed through cannot
+  run a command of its own (VENTURE #856). =run_command= is the handler that
+  takes a command; its text is the caller's to trust.
 - No connection pooling: each handler call opens and closes its own session.
   A pod polling a remote host every few seconds will reconnect every time.
 - The source (=watch_command=) keeps one persistent background connection,

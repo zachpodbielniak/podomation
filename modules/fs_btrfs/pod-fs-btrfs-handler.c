@@ -13,6 +13,7 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include <stdarg.h>
 
 #include "pod-fs-btrfs-private.h"
 
@@ -189,6 +190,88 @@ run_command_sync(PodFsBtrfsModule *self,
 }
 
 /* ------------------------------------------------------------------ */
+/* Helper: run a command built from words                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * run_argv:
+ * @self: the module
+ * @words: the command, %NULL-terminated
+ * @n_fixed: how many leading words are the module's own; the rest are
+ *   values from handler parameters
+ * @out_stderr: (out) (optional): stderr, or the refusal
+ * @out_success: (out) (optional): whether it ran and exited 0
+ *
+ * The paths, properties and values are handler parameters, so they can
+ * be interpolated event data, and they used to be pasted into the
+ * `/bin/sh -c` line unquoted: a snapshot destination of
+ * `/x; rm -rf ~` ran the rm, locally or over ssh (VENTURE #856). Every
+ * word is quoted now, and a value starting with `-`, which btrfs would
+ * read as an option, is refused before anything runs.
+ */
+static gchar *
+run_argv(PodFsBtrfsModule   *self,
+         const gchar *const *words,
+         guint               n_fixed,
+         gchar             **out_stderr,
+         gboolean           *out_success)
+{
+    gchar *cmdline;
+    gchar *output;
+    guint  i;
+
+    for (i = n_fixed; words[i] != NULL; i++)
+    {
+        if (pod_shell_word_is_option(words[i]))
+        {
+            g_warning("FsBtrfsModule: refused value '%s': it would be read "
+                      "as an option", words[i]);
+            if (out_stderr != NULL)
+                *out_stderr = g_strdup_printf(
+                    "refused: '%s' starts with '-' and would be read as "
+                    "an option", words[i]);
+            if (out_success != NULL)
+                *out_success = FALSE;
+            return NULL;
+        }
+    }
+
+    cmdline = pod_shell_join_argv(words);
+    output = run_command_sync(self, cmdline, out_stderr, out_success);
+    g_free(cmdline);
+
+    return output;
+}
+
+/* The same, with the words given inline and %NULL-terminated. */
+static gchar *
+run_words(PodFsBtrfsModule *self,
+          guint             n_fixed,
+          gchar           **out_stderr,
+          gboolean         *out_success,
+          ...)
+{
+    GPtrArray   *words;
+    va_list      ap;
+    const gchar *word;
+    gchar       *output;
+
+    words = g_ptr_array_new();
+
+    va_start(ap, out_success);
+    while ((word = va_arg(ap, const gchar *)) != NULL)
+        g_ptr_array_add(words, (gpointer)word);
+    va_end(ap);
+    g_ptr_array_add(words, NULL);
+
+    output = run_argv(self, (const gchar *const *)words->pdata, n_fixed,
+                      out_stderr, out_success);
+    g_ptr_array_unref(words);
+
+    return output;
+}
+
+/* ------------------------------------------------------------------ */
 /* Helper: build error string from stderr or fallback                 */
 /* ------------------------------------------------------------------ */
 
@@ -220,7 +303,6 @@ handle_create_snapshot(PodFsBtrfsModule *self,
     const gchar     *source;
     const gchar     *dest;
     const gchar     *readonly;
-    gchar           *cmdline;
     gchar           *stderr_buf;
     gboolean         success;
     GVariantBuilder  rb;
@@ -245,16 +327,15 @@ handle_create_snapshot(PodFsBtrfsModule *self,
 
     readonly = pod_params_get_string(params, "readonly", 2);
 
-    if (readonly != NULL && g_strcmp0(readonly, "true") == 0)
-        cmdline = g_strdup_printf("btrfs subvolume snapshot -r %s %s",
-                                  source, dest);
-    else
-        cmdline = g_strdup_printf("btrfs subvolume snapshot %s %s",
-                                  source, dest);
-
     stderr_buf = NULL;
-    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
-    g_free(cmdline);
+    if (readonly != NULL && g_strcmp0(readonly, "true") == 0)
+        g_free(run_words(self, 4, &stderr_buf, &success,
+                         "btrfs", "subvolume", "snapshot", "-r",
+                         source, dest, NULL));
+    else
+        g_free(run_words(self, 3, &stderr_buf, &success,
+                         "btrfs", "subvolume", "snapshot",
+                         source, dest, NULL));
 
     if (result != NULL)
     {
@@ -298,7 +379,6 @@ handle_delete_snapshot(PodFsBtrfsModule *self,
                        GVariant **result)
 {
     const gchar     *path;
-    gchar           *cmdline;
     gchar           *stderr_buf;
     gboolean         success;
     GVariantBuilder  rb;
@@ -319,10 +399,9 @@ handle_delete_snapshot(PodFsBtrfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("btrfs subvolume delete %s", path);
     stderr_buf = NULL;
-    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
-    g_free(cmdline);
+    g_free(run_words(self, 3, &stderr_buf, &success,
+                     "btrfs", "subvolume", "delete", path, NULL));
 
     if (result != NULL)
     {
@@ -366,7 +445,6 @@ handle_list_snapshots(PodFsBtrfsModule *self,
                       GVariant **result)
 {
     const gchar     *mountpoint;
-    gchar           *cmdline;
     gchar           *output;
     gboolean         success;
     GVariantBuilder  rb;
@@ -389,9 +467,8 @@ handle_list_snapshots(PodFsBtrfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("btrfs subvolume list -s %s", mountpoint);
-    output = run_command_sync(self, cmdline, NULL, &success);
-    g_free(cmdline);
+    output = run_words(self, 4, NULL, &success,
+                       "btrfs", "subvolume", "list", "-s", mountpoint, NULL);
 
     count = 0;
 
@@ -473,7 +550,6 @@ handle_start_scrub(PodFsBtrfsModule *self,
                    GVariant **result)
 {
     const gchar     *mountpoint;
-    gchar           *cmdline;
     gchar           *stderr_buf;
     gboolean         success;
     GVariantBuilder  rb;
@@ -494,10 +570,9 @@ handle_start_scrub(PodFsBtrfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("btrfs scrub start %s", mountpoint);
     stderr_buf = NULL;
-    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
-    g_free(cmdline);
+    g_free(run_words(self, 3, &stderr_buf, &success,
+                     "btrfs", "scrub", "start", mountpoint, NULL));
 
     if (result != NULL)
     {
@@ -542,7 +617,6 @@ handle_start_balance(PodFsBtrfsModule *self,
 {
     const gchar     *mountpoint;
     const gchar     *filters;
-    gchar           *cmdline;
     gchar           *stderr_buf;
     gboolean         success;
     GVariantBuilder  rb;
@@ -565,15 +639,46 @@ handle_start_balance(PodFsBtrfsModule *self,
 
     filters = pod_params_get_string(params, "filters", 1);
 
-    if (filters != NULL && filters[0] != '\0')
-        cmdline = g_strdup_printf("btrfs balance start %s %s",
-                                  filters, mountpoint);
-    else
-        cmdline = g_strdup_printf("btrfs balance start %s", mountpoint);
-
+    /*
+     * The filters are options by design ("-dusage=50 -musage=50"), so
+     * they are split into words the way a shell would -- without one --
+     * and each passed as a word of its own; only the mount point is a
+     * value that must not look like an option.
+     */
     stderr_buf = NULL;
-    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
-    g_free(cmdline);
+    {
+        GPtrArray  *words;
+        gchar     **filter_words = NULL;
+        gint        n_filter_words = 0;
+        GError     *lex_error = NULL;
+        gint        i;
+
+        if (filters != NULL && filters[0] != '\0' &&
+            !g_shell_parse_argv(filters, &n_filter_words, &filter_words,
+                                &lex_error))
+        {
+            stderr_buf = g_strdup_printf("cannot parse filters '%s': %s",
+                                         filters, lex_error->message);
+            g_error_free(lex_error);
+            success = FALSE;
+        }
+        else
+        {
+            words = g_ptr_array_new();
+            g_ptr_array_add(words, (gpointer)"btrfs");
+            g_ptr_array_add(words, (gpointer)"balance");
+            g_ptr_array_add(words, (gpointer)"start");
+            for (i = 0; i < n_filter_words; i++)
+                g_ptr_array_add(words, filter_words[i]);
+            g_ptr_array_add(words, (gpointer)mountpoint);
+            g_ptr_array_add(words, NULL);
+
+            g_free(run_argv(self, (const gchar *const *)words->pdata,
+                            words->len - 2, &stderr_buf, &success));
+            g_ptr_array_unref(words);
+            g_strfreev(filter_words);
+        }
+    }
 
     if (result != NULL)
     {
@@ -617,7 +722,6 @@ handle_defrag(PodFsBtrfsModule *self,
               GVariant **result)
 {
     const gchar     *path;
-    gchar           *cmdline;
     gchar           *stderr_buf;
     gboolean         success;
     GVariantBuilder  rb;
@@ -638,10 +742,9 @@ handle_defrag(PodFsBtrfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("btrfs filesystem defragment %s", path);
     stderr_buf = NULL;
-    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
-    g_free(cmdline);
+    g_free(run_words(self, 3, &stderr_buf, &success,
+                     "btrfs", "filesystem", "defragment", path, NULL));
 
     if (result != NULL)
     {
@@ -686,7 +789,6 @@ handle_get_property(PodFsBtrfsModule *self,
 {
     const gchar     *path;
     const gchar     *property;
-    gchar           *cmdline;
     gchar           *output;
     gboolean         success;
     GVariantBuilder  rb;
@@ -708,9 +810,8 @@ handle_get_property(PodFsBtrfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("btrfs property get %s %s", path, property);
-    output = run_command_sync(self, cmdline, NULL, &success);
-    g_free(cmdline);
+    output = run_words(self, 3, NULL, &success,
+                       "btrfs", "property", "get", path, property, NULL);
 
     if (result != NULL)
     {
@@ -739,7 +840,6 @@ handle_set_property(PodFsBtrfsModule *self,
     const gchar     *path;
     const gchar     *property;
     const gchar     *value;
-    gchar           *cmdline;
     gchar           *stderr_buf;
     gboolean         success;
     GVariantBuilder  rb;
@@ -764,11 +864,10 @@ handle_set_property(PodFsBtrfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("btrfs property set %s %s %s",
-                              path, property, value);
     stderr_buf = NULL;
-    g_free(run_command_sync(self, cmdline, &stderr_buf, &success));
-    g_free(cmdline);
+    g_free(run_words(self, 3, &stderr_buf, &success,
+                     "btrfs", "property", "set", path, property, value,
+                     NULL));
 
     if (result != NULL)
     {
@@ -812,7 +911,6 @@ handle_get_usage(PodFsBtrfsModule *self,
                  GVariant **result)
 {
     const gchar     *mountpoint;
-    gchar           *cmdline;
     gchar           *output;
     gboolean         success;
     guint64          data_used   = 0;
@@ -837,9 +935,9 @@ handle_get_usage(PodFsBtrfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("btrfs filesystem usage -b %s", mountpoint);
-    output = run_command_sync(self, cmdline, NULL, &success);
-    g_free(cmdline);
+    output = run_words(self, 4, NULL, &success,
+                       "btrfs", "filesystem", "usage", "-b", mountpoint,
+                       NULL);
 
     if (output != NULL)
     {
@@ -901,7 +999,6 @@ handle_list_subvolumes(PodFsBtrfsModule *self,
                        GVariant **result)
 {
     const gchar     *mountpoint;
-    gchar           *cmdline;
     gchar           *output;
     gboolean         success;
     GVariantBuilder  rb;
@@ -924,9 +1021,8 @@ handle_list_subvolumes(PodFsBtrfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("btrfs subvolume list %s", mountpoint);
-    output = run_command_sync(self, cmdline, NULL, &success);
-    g_free(cmdline);
+    output = run_words(self, 3, NULL, &success,
+                       "btrfs", "subvolume", "list", mountpoint, NULL);
 
     count = 0;
 

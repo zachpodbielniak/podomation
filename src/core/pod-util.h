@@ -41,4 +41,36 @@ G_BEGIN_DECLS
  */
 GVariant *pod_variant_new_string_lossy(const gchar *str);
 
+/**
+ * pod_shell_join_argv:
+ * @argv: (array zero-terminated=1): the words of one command
+ *
+ * Joins @argv into a command line for `/bin/sh -c` (or a remote shell)
+ * in which every word is quoted with g_shell_quote(), so each reaches
+ * the program as exactly one literal argument: a `;`, `|`, `$( )` or
+ * space in a value is text, never syntax.
+ *
+ * Modules that hand a handler parameter naming a thing -- a dataset, a
+ * path, a service -- to a shell build the line with this rather than
+ * printf (VENTURE #856). Quoting stops the shell; it does not stop the
+ * program reading a word that starts with `-` as an option, so such a
+ * module also refuses that with pod_shell_word_is_option().
+ *
+ * Returns: (transfer full): the command line
+ */
+gchar *pod_shell_join_argv(const gchar *const *argv);
+
+/**
+ * pod_shell_word_is_option:
+ * @word: (nullable): a value about to become one argument of a command
+ *
+ * Says whether @word would be read as an option by a program that
+ * parses its arguments with getopt: it starts with `-`. A value naming
+ * a dataset, a path or a service never legitimately does, so a module
+ * refuses it rather than let event data choose the program's flags.
+ *
+ * Returns: %TRUE if @word starts with `-`
+ */
+gboolean pod_shell_word_is_option(const gchar *word);
+
 G_END_DECLS

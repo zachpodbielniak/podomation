@@ -442,6 +442,12 @@ timer->on_tick => git->run(args: "gc --prune=now");
 :PROPERTIES:
 :CUSTOM_ID: notes
 :END:
+- Branch, remote, tag, commit and message parameters each reach git as one
+  argument; nothing but =run='s =args= and =add='s =paths= is split into words.
+  A value starting with =-= is refused rather than read as an option -- a
+  remote of =--upload-pack=...= used to run a command on the next pull -- and
+  =reset='s =mode= must be one of =--soft=, =--mixed=, =--hard=, =--merge=,
+  =--keep= (VENTURE #856).
 - Rapid consecutive filesystem changes are coalesced via a debounce timer
   (default 2000 ms, configurable via =poll_interval=).
 - =on_merge= fires alongside =on_commit= when the new commit has more than

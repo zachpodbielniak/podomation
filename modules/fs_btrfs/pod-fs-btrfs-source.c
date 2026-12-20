@@ -151,7 +151,13 @@ poll_scrub_status(PodFsBtrfsModule *self)
     gint64 errors_corrected = 0;
     gint64 errors_uncorrectable = 0;
 
-    cmdline = g_strdup_printf("btrfs scrub status %s", self->mountpoint);
+    {
+        /* Quoted: the mount point comes from the constructor (VENTURE #856). */
+        const gchar *words[] = { "btrfs", "scrub", "status", NULL, NULL };
+
+        words[3] = self->mountpoint;
+        cmdline = pod_shell_join_argv(words);
+    }
     output = run_btrfs_command(self, cmdline, NULL);
     g_free(cmdline);
 
@@ -249,7 +255,13 @@ poll_balance_status(PodFsBtrfsModule *self)
     gint64 chunks_relocated = 0;
     gint64 chunks_considered = 0;
 
-    cmdline = g_strdup_printf("btrfs balance status %s", self->mountpoint);
+    {
+        /* Quoted: the mount point comes from the constructor (VENTURE #856). */
+        const gchar *words[] = { "btrfs", "balance", "status", NULL, NULL };
+
+        words[3] = self->mountpoint;
+        cmdline = pod_shell_join_argv(words);
+    }
     output = run_btrfs_command(self, cmdline, NULL);
     g_free(cmdline);
 
@@ -329,7 +341,13 @@ poll_device_stats(PodFsBtrfsModule *self)
     guint i;
     GHashTable *new_stats;
 
-    cmdline = g_strdup_printf("btrfs device stats %s", self->mountpoint);
+    {
+        /* Quoted: the mount point comes from the constructor (VENTURE #856). */
+        const gchar *words[] = { "btrfs", "device", "stats", NULL, NULL };
+
+        words[3] = self->mountpoint;
+        cmdline = pod_shell_join_argv(words);
+    }
     output = run_btrfs_command(self, cmdline, NULL);
     g_free(cmdline);
 
@@ -482,8 +500,13 @@ poll_capacity(PodFsBtrfsModule *self)
     gint64 data_total = 0;
     guint capacity_percent;
 
-    cmdline = g_strdup_printf("btrfs filesystem usage -b %s",
-                              self->mountpoint);
+    {
+        /* Quoted: the mount point comes from the constructor (VENTURE #856). */
+        const gchar *words[] = { "btrfs", "filesystem", "usage", "-b", NULL, NULL };
+
+        words[4] = self->mountpoint;
+        cmdline = pod_shell_join_argv(words);
+    }
     output = run_btrfs_command(self, cmdline, NULL);
     g_free(cmdline);
 
@@ -643,7 +666,13 @@ poll_subvolumes(PodFsBtrfsModule *self)
     GPtrArray *current;
     guint i;
 
-    cmdline = g_strdup_printf("btrfs subvolume list %s", self->mountpoint);
+    {
+        /* Quoted: the mount point comes from the constructor (VENTURE #856). */
+        const gchar *words[] = { "btrfs", "subvolume", "list", NULL, NULL };
+
+        words[3] = self->mountpoint;
+        cmdline = pod_shell_join_argv(words);
+    }
     output = run_btrfs_command(self, cmdline, NULL);
     g_free(cmdline);
 

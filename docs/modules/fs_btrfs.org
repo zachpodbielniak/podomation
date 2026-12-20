@@ -132,6 +132,10 @@ locally for remote pods.
 :PROPERTIES:
 :CUSTOM_ID: notes
 :END:
+- Paths, properties and values reach btrfs as one argument each, quoted, so a
+  value carried in from an event cannot become shell syntax; one starting with
+  =-= is refused rather than read as an option. =start_balance='s filters are
+  options by design and are split into words without a shell (VENTURE #856).
 - Commands are bounded by a 30 s timeout, so a wedged filesystem or an
   unreachable host fails that call instead of freezing the engine.
 - A remote pod opens a new SSH connection per command; an =ssh=

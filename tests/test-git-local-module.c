@@ -800,12 +800,113 @@ test_git_diff_invalid_utf8(void)
 	g_assert_true(g_spawn_command_line_sync(rm_cmd, NULL, NULL, NULL, NULL));
 }
 
+/* ------------------------------------------------------------------ */
+/* Test: a parameter is one argument, never several (VENTURE #856)     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Pull, commit and the rest printf'd their parameters into a string
+ * that was lexed into git's argv, so a remote of
+ * "--upload-pack=touch MARKER" became two words and an option, and git
+ * ran `touch` on the next pull. And a commit message with an apostrophe
+ * broke the lexing outright. Each parameter is one word now, and a
+ * value that would be read as an option is refused.
+ */
+static void
+test_git_params_are_single_words(void)
+{
+	PodGitModule         *m;
+	g_autofree gchar     *repo = NULL;
+	g_autofree gchar     *marker = NULL;
+	g_autofree gchar     *remote = NULL;
+	g_autofree gchar     *rm_cmd = NULL;
+	g_autofree gchar     *git = NULL;
+	g_autofree gchar     *log = NULL;
+	g_autoptr(GVariant)   params = NULL;
+	g_autoptr(GVariant)   result = NULL;
+	GVariantBuilder       b;
+	GError               *error = NULL;
+	gboolean              ok;
+	const gchar          *init_argv[] = { "git", "init", "-q", ".", NULL };
+	const gchar          *log_argv[] = { "git", "log", "-1", "--format=%s",
+	                                     NULL };
+	gchar                *log_out = NULL;
+	GLogLevelFlags        fatal;
+
+	git = g_find_program_in_path("git");
+	if (git == NULL)
+	{
+		g_test_skip("git is not installed");
+		return;
+	}
+
+	/* The module's git inherits this process's environment. */
+	g_setenv("GIT_CONFIG_NOSYSTEM", "1", TRUE);
+	g_setenv("GIT_CONFIG_GLOBAL", "/dev/null", TRUE);
+	g_setenv("GIT_TERMINAL_PROMPT", "0", TRUE);
+	g_setenv("GIT_AUTHOR_NAME", "t", TRUE);
+	g_setenv("GIT_AUTHOR_EMAIL", "t@example.invalid", TRUE);
+	g_setenv("GIT_COMMITTER_NAME", "t", TRUE);
+	g_setenv("GIT_COMMITTER_EMAIL", "t@example.invalid", TRUE);
+
+	repo = g_dir_make_tmp("pod-git-words-XXXXXX", &error);
+	g_assert_no_error(error);
+	marker = g_build_filename(repo, "MARKER", NULL);
+	run_git_in(repo, init_argv);
+
+	m = pod_git_module_new(repo);
+
+	/* An apostrophe in a message is text. */
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "message",
+	                      g_variant_new_string("it's \"done\"; echo x"));
+	g_variant_builder_add(&b, "{sv}", "allow_empty",
+	                      g_variant_new_boolean(TRUE));
+	params = g_variant_ref_sink(g_variant_builder_end(&b));
+	ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(m), "commit",
+	                                    NULL, params, &result);
+	g_assert_true(ok);
+	g_clear_pointer(&result, g_variant_unref);
+	g_clear_pointer(&params, g_variant_unref);
+
+	g_assert_true(g_spawn_sync(repo, (gchar **)log_argv, NULL,
+	                           G_SPAWN_SEARCH_PATH
+	                           | G_SPAWN_STDERR_TO_DEV_NULL,
+	                           NULL, NULL, &log_out, NULL, NULL, &error));
+	g_assert_no_error(error);
+	log = g_strstrip(log_out);
+	g_assert_cmpstr(log, ==, "it's \"done\"; echo x");
+
+	/* An option smuggled in as a remote is refused, and runs nothing. */
+	remote = g_strdup_printf("--upload-pack=touch %s", marker);
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&b, "{sv}", "remote",
+	                      g_variant_new_string(remote));
+	params = g_variant_ref_sink(g_variant_builder_end(&b));
+
+	/* the refusal is a warning, which is what is expected */
+	fatal = g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+	ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(m), "pull",
+	                                    NULL, params, &result);
+	g_log_set_always_fatal(fatal);
+	g_assert_false(ok);
+	g_assert_false(g_file_test(marker, G_FILE_TEST_EXISTS));
+
+	g_object_unref(m);
+
+	/* the repository is ours alone, made above under the temp dir */
+	rm_cmd = g_strdup_printf("rm -rf -- '%s'", repo);
+	g_assert_true(g_spawn_command_line_sync(rm_cmd, NULL, NULL, NULL, NULL));
+}
+
 int
 main(int   argc,
      char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
 
+	g_test_add_func("/git-local-module/params-are-single-words",
+	                test_git_params_are_single_words);
 	g_test_add_func("/git-local-module/diff-invalid-utf8",
 	                test_git_diff_invalid_utf8);
 

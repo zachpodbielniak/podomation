@@ -141,6 +141,10 @@ pods that means the *remote* host needs them, plus an =ssh= client locally.
 :PROPERTIES:
 :CUSTOM_ID: notes
 :END:
+- Dataset, snapshot, property and pool names reach zfs as one argument each,
+  quoted, so a name carried in from an event cannot become shell syntax; a
+  name starting with =-= is refused (the call fails with exit 2 and a
+  =refused:= error) rather than read as an option (VENTURE #856).
 - Commands are bounded by a 30 s timeout. A wedged pool or an unreachable host
   fails that pod's call instead of freezing the engine.
 - A remote pod opens a new SSH connection per command. For frequent polling,

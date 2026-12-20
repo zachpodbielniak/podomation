@@ -40,3 +40,32 @@ pod_variant_new_string_lossy(const gchar *str)
 
     return g_variant_new_string(valid);
 }
+
+gchar *
+pod_shell_join_argv(const gchar *const *argv)
+{
+    GString *out;
+    guint    i;
+
+    out = g_string_new(NULL);
+
+    if (argv == NULL)
+        return g_string_free(out, FALSE);
+
+    for (i = 0; argv[i] != NULL; i++)
+    {
+        g_autofree gchar *quoted = g_shell_quote(argv[i]);
+
+        if (i > 0)
+            g_string_append_c(out, ' ');
+        g_string_append(out, quoted);
+    }
+
+    return g_string_free(out, FALSE);
+}
+
+gboolean
+pod_shell_word_is_option(const gchar *word)
+{
+    return word != NULL && word[0] == '-';
+}

@@ -9,6 +9,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include <glib/gstdio.h>
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -837,6 +838,112 @@ test_remote_distinct_hosts(void)
     g_object_unref(tmpl);
 }
 
+/* ------------------------------------------------------------------ */
+/* A fake PROGRAM on PATH, recording the argv it was given             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Installs a stand-in for @program in a fresh directory placed first on
+ * PATH. It writes each argument it receives on a line of its own to
+ * the file returned in @args_file, so a test can read exactly what
+ * reached the program -- and what did not reach a shell.
+ */
+static gchar *
+fake_program_install(const gchar  *program,
+                     gchar       **args_file)
+{
+    g_autofree gchar *script = NULL;
+    g_autofree gchar *path = NULL;
+    g_autofree gchar *new_path = NULL;
+    gchar            *dir;
+    GError           *error = NULL;
+
+    dir = g_dir_make_tmp("pod-fake-bin-XXXXXX", &error);
+    g_assert_no_error(error);
+
+    *args_file = g_build_filename(dir, "args", NULL);
+    path = g_build_filename(dir, program, NULL);
+    script = g_strdup_printf("#!/bin/sh\n"
+                             "for a in \"$@\"; do printf '%%s\\n' \"$a\"; "
+                             "done >> '%s'\n", *args_file);
+    g_assert_true(g_file_set_contents(path, script, -1, NULL));
+    g_assert_cmpint(g_chmod(path, 0755), ==, 0);
+
+    new_path = g_strdup_printf("%s:%s", dir, g_getenv("PATH"));
+    g_setenv("PATH", new_path, TRUE);
+
+    return dir;
+}
+
+static gchar *
+fake_program_args(const gchar *args_file)
+{
+    gchar *contents = NULL;
+
+    if (!g_file_get_contents(args_file, &contents, NULL, NULL))
+        return g_strdup("");
+    return contents;
+}
+
+static void
+fake_program_remove(gchar *dir)
+{
+    g_autofree gchar *rm_cmd = NULL;
+
+    /* the directory is ours alone, made above under the temp dir */
+    rm_cmd = g_strdup_printf("rm -rf -- '%s'", dir);
+    g_assert_true(g_spawn_command_line_sync(rm_cmd, NULL, NULL, NULL, NULL));
+    g_free(dir);
+}
+
+/*
+ * VENTURE #856: the paths went into `/bin/sh -c` unquoted, so a
+ * destination of "/x; touch MARKER" ran the touch. Now btrfs gets each
+ * path as one argument; a value that would be an option is refused.
+ */
+static void
+test_btrfs_handler_quotes_paths(void)
+{
+    PodFsBtrfsModule    *m;
+    gchar               *dir;
+    g_autofree gchar    *args_file = NULL;
+    g_autofree gchar    *marker = NULL;
+    g_autofree gchar    *dest = NULL;
+    g_autofree gchar    *args = NULL;
+    g_autofree gchar    *expected = NULL;
+    g_autoptr(GVariant)  params = NULL;
+    GVariant            *result = NULL;
+    GLogLevelFlags       fatal;
+
+    dir = fake_program_install("btrfs", &args_file);
+    marker = g_build_filename(dir, "MARKER", NULL);
+    dest = g_strdup_printf("/snap/x; touch %s", marker);
+
+    m = POD_FS_BTRFS_MODULE(g_object_new(POD_TYPE_FS_BTRFS_MODULE, NULL));
+
+    params = g_variant_ref_sink(g_variant_new("(sss)", "/data", dest, ""));
+    g_assert_true(handle_create_snapshot(m, params, &result));
+    g_clear_pointer(&result, g_variant_unref);
+
+    g_assert_false(g_file_test(marker, G_FILE_TEST_EXISTS));
+    args = fake_program_args(args_file);
+    expected = g_strdup_printf("subvolume\nsnapshot\n/data\n%s\n", dest);
+    g_assert_cmpstr(args, ==, expected);
+
+    /* An option dressed as a path never reaches btrfs. */
+    g_clear_pointer(&params, g_variant_unref);
+    g_assert_cmpint(g_unlink(args_file), ==, 0);
+    params = g_variant_ref_sink(g_variant_new("(s)", "--commit-each"));
+    fatal = g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+    g_assert_false(handle_delete_snapshot(m, params, &result));
+    g_log_set_always_fatal(fatal);
+    g_clear_pointer(&result, g_variant_unref);
+    g_assert_false(g_file_test(args_file, G_FILE_TEST_EXISTS));
+
+    g_object_unref(m);
+    fake_program_remove(dir);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -844,6 +951,8 @@ main(int   argc,
     g_test_init(&argc, &argv, NULL);
 
     /* Type registration and interfaces */
+    g_test_add_func("/fs_btrfs/handler/quotes-paths",
+                    test_btrfs_handler_quotes_paths);
     g_test_add_func("/fs_btrfs/type/registration",
                     test_fs_btrfs_type_registration);
     g_test_add_func("/fs_btrfs/type/interface-implementation",

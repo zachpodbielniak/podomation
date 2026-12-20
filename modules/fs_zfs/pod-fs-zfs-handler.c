@@ -13,6 +13,7 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include <stdarg.h>
 
 #include "pod-fs-zfs-private.h"
 
@@ -187,6 +188,70 @@ run_command(PodFsZfsModule *self,
     return stdout_buf;
 }
 
+/*
+ * run_words:
+ * @self: the module
+ * @n_fixed: how many of the leading words are the module's own (the
+ *   program, its subcommand and flags); the rest are values
+ * @exit_status: (out): the exit status, 2 for a refused value
+ * @stderr_out: (out) (optional): stderr, or the refusal
+ * @...: the words, %NULL-terminated
+ *
+ * Runs one zfs/zpool command built from words rather than printf. The
+ * dataset, snapshot, property and pool names are handler parameters,
+ * so they can be interpolated event data, and they used to be pasted
+ * into a `/bin/sh -c` line unquoted: a snapshot name of
+ * `x; rm -rf /tank/data` ran the rm as the engine's user, locally or
+ * over ssh (VENTURE #856). Every word is quoted now, and a value that
+ * starts with `-` -- which zfs would read as an option, and which no
+ * ZFS name can begin with -- is refused before anything runs.
+ */
+static gchar *
+run_words(PodFsZfsModule *self,
+          guint           n_fixed,
+          gint           *exit_status,
+          gchar         **stderr_out,
+          ...)
+{
+    GPtrArray   *words;
+    va_list      ap;
+    const gchar *word;
+    gchar       *cmdline;
+    gchar       *output;
+
+    words = g_ptr_array_new();
+
+    va_start(ap, stderr_out);
+    while ((word = va_arg(ap, const gchar *)) != NULL)
+    {
+        if (words->len >= n_fixed && pod_shell_word_is_option(word))
+        {
+            va_end(ap);
+            g_warning("FsZfsHandler: refused value '%s': it would be read "
+                      "as an option", word);
+            if (exit_status != NULL)
+                *exit_status = 2;
+            if (stderr_out != NULL)
+                *stderr_out = g_strdup_printf(
+                    "refused: '%s' starts with '-' and would be read as "
+                    "an option", word);
+            g_ptr_array_unref(words);
+            return NULL;
+        }
+        g_ptr_array_add(words, (gpointer)word);
+    }
+    va_end(ap);
+    g_ptr_array_add(words, NULL);
+
+    cmdline = pod_shell_join_argv((const gchar *const *)words->pdata);
+    g_ptr_array_unref(words);
+
+    output = run_command(self, cmdline, exit_status, stderr_out);
+    g_free(cmdline);
+
+    return output;
+}
+
 /* --- Handler: create_snapshot --- */
 
 static gboolean
@@ -197,7 +262,6 @@ handle_create_snapshot(PodFsZfsModule *self,
     const gchar    *dataset;
     const gchar    *name;
     gchar          *snap_name;
-    gchar          *cmdline;
     gchar          *output;
     gchar          *stderr_buf;
     gint            exit_status;
@@ -223,9 +287,8 @@ handle_create_snapshot(PodFsZfsModule *self,
     }
 
     snap_name = g_strdup_printf("%s@%s", dataset, name);
-    cmdline   = g_strdup_printf("zfs snapshot %s", snap_name);
-    output    = run_command(self, cmdline, &exit_status, &stderr_buf);
-    g_free(cmdline);
+    output    = run_words(self, 2, &exit_status, &stderr_buf,
+                          "zfs", "snapshot", snap_name, NULL);
 
     if (exit_status != 0)
     {
@@ -278,7 +341,6 @@ handle_destroy_snapshot(PodFsZfsModule *self,
                        GVariant **result)
 {
     const gchar    *name;
-    gchar          *cmdline;
     gchar          *output;
     gchar          *stderr_buf;
     gint            exit_status;
@@ -299,9 +361,8 @@ handle_destroy_snapshot(PodFsZfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("zfs destroy %s", name);
-    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
-    g_free(cmdline);
+    output  = run_words(self, 2, &exit_status, &stderr_buf,
+                        "zfs", "destroy", name, NULL);
 
     if (exit_status != 0)
     {
@@ -348,7 +409,6 @@ handle_list_snapshots(PodFsZfsModule *self,
                        GVariant **result)
 {
     const gchar    *dataset;
-    gchar          *cmdline;
     gchar          *output;
     gint            exit_status;
     gchar         **lines;
@@ -360,13 +420,13 @@ handle_list_snapshots(PodFsZfsModule *self,
     dataset = pod_params_get_string(params, "dataset", 0);
 
     if (dataset != NULL)
-        cmdline = g_strdup_printf(
-            "zfs list -Hp -t snapshot -o name,creation -r %s", dataset);
+        output = run_words(self, 8, &exit_status, NULL,
+                           "zfs", "list", "-Hp", "-t", "snapshot",
+                           "-o", "name,creation", "-r", dataset, NULL);
     else
-        cmdline = g_strdup("zfs list -Hp -t snapshot -o name,creation");
-
-    output = run_command(self, cmdline, &exit_status, NULL);
-    g_free(cmdline);
+        output = run_words(self, 7, &exit_status, NULL,
+                           "zfs", "list", "-Hp", "-t", "snapshot",
+                           "-o", "name,creation", NULL);
 
     if (exit_status != 0)
     {
@@ -417,7 +477,6 @@ handle_rollback_snapshot(PodFsZfsModule *self,
                        GVariant **result)
 {
     const gchar    *name;
-    gchar          *cmdline;
     gchar          *output;
     gchar          *stderr_buf;
     gint            exit_status;
@@ -438,9 +497,8 @@ handle_rollback_snapshot(PodFsZfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("zfs rollback %s", name);
-    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
-    g_free(cmdline);
+    output  = run_words(self, 2, &exit_status, &stderr_buf,
+                        "zfs", "rollback", name, NULL);
 
     if (exit_status != 0)
     {
@@ -487,7 +545,6 @@ handle_start_scrub(PodFsZfsModule *self,
                        GVariant **result)
 {
     const gchar    *pool;
-    gchar          *cmdline;
     gchar          *output;
     gchar          *stderr_buf;
     gint            exit_status;
@@ -508,9 +565,8 @@ handle_start_scrub(PodFsZfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("zpool scrub %s", pool);
-    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
-    g_free(cmdline);
+    output  = run_words(self, 2, &exit_status, &stderr_buf,
+                        "zpool", "scrub", pool, NULL);
 
     if (exit_status != 0)
     {
@@ -558,7 +614,6 @@ handle_get_property(PodFsZfsModule *self,
 {
     const gchar    *dataset;
     const gchar    *property;
-    gchar          *cmdline;
     gchar          *output;
     gint            exit_status;
     GVariantBuilder rb;
@@ -580,9 +635,9 @@ handle_get_property(PodFsZfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("zfs get -Hp -o value %s %s", property, dataset);
-    output  = run_command(self, cmdline, &exit_status, NULL);
-    g_free(cmdline);
+    output  = run_words(self, 5, &exit_status, NULL,
+                        "zfs", "get", "-Hp", "-o", "value",
+                        property, dataset, NULL);
 
     if (exit_status != 0)
     {
@@ -634,7 +689,7 @@ handle_set_property(PodFsZfsModule *self,
     const gchar    *dataset;
     const gchar    *property;
     const gchar    *value;
-    gchar          *cmdline;
+    gchar          *assignment;
     gchar          *output;
     gchar          *stderr_buf;
     gint            exit_status;
@@ -658,9 +713,10 @@ handle_set_property(PodFsZfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("zfs set %s=%s %s", property, value, dataset);
-    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
-    g_free(cmdline);
+    assignment = g_strdup_printf("%s=%s", property, value);
+    output  = run_words(self, 2, &exit_status, &stderr_buf,
+                        "zfs", "set", assignment, dataset, NULL);
+    g_free(assignment);
 
     if (exit_status != 0)
     {
@@ -707,7 +763,6 @@ handle_get_pool_status(PodFsZfsModule  *self,
                        GVariant       **result)
 {
     const gchar    *pool;
-    gchar          *cmdline;
     gchar          *output;
     gint            exit_status;
     gchar         **fields;
@@ -736,11 +791,10 @@ handle_get_pool_status(PodFsZfsModule  *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf(
-        "zpool list -Hp -o name,health,size,alloc,free,cap,dedup,frag %s",
-        pool);
-    output = run_command(self, cmdline, &exit_status, NULL);
-    g_free(cmdline);
+    output = run_words(self, 5, &exit_status, NULL,
+                       "zpool", "list", "-Hp", "-o",
+                       "name,health,size,alloc,free,cap,dedup,frag",
+                       pool, NULL);
 
     if (exit_status != 0)
     {
@@ -800,7 +854,6 @@ handle_import_pool(PodFsZfsModule *self,
                        GVariant **result)
 {
     const gchar    *pool;
-    gchar          *cmdline;
     gchar          *output;
     gchar          *stderr_buf;
     gint            exit_status;
@@ -821,9 +874,8 @@ handle_import_pool(PodFsZfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("zpool import %s", pool);
-    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
-    g_free(cmdline);
+    output  = run_words(self, 2, &exit_status, &stderr_buf,
+                        "zpool", "import", pool, NULL);
 
     if (exit_status != 0)
     {
@@ -870,7 +922,6 @@ handle_export_pool(PodFsZfsModule *self,
                        GVariant **result)
 {
     const gchar    *pool;
-    gchar          *cmdline;
     gchar          *output;
     gchar          *stderr_buf;
     gint            exit_status;
@@ -891,9 +942,8 @@ handle_export_pool(PodFsZfsModule *self,
         return FALSE;
     }
 
-    cmdline = g_strdup_printf("zpool export %s", pool);
-    output  = run_command(self, cmdline, &exit_status, &stderr_buf);
-    g_free(cmdline);
+    output  = run_words(self, 2, &exit_status, &stderr_buf,
+                        "zpool", "export", pool, NULL);
 
     if (exit_status != 0)
     {

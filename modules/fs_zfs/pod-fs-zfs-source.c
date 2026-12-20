@@ -333,8 +333,14 @@ check_pool_state(PodFsZfsModule *self)
     if (g_strcmp0(self->pool_name, "*") == 0)
         cmdline = g_strdup("zpool list -Hp -o name,health,cap");
     else
-        cmdline = g_strdup_printf("zpool list -Hp -o name,health,cap %s",
-                                  self->pool_name);
+    {
+        /* Quoted: the pool comes from the constructor (VENTURE #856). */
+        const gchar *words[] = { "zpool", "list", "-Hp", "-o",
+                                 "name,health,cap", NULL, NULL };
+
+        words[5] = self->pool_name;
+        cmdline = pod_shell_join_argv(words);
+    }
 
     output = run_command_sync(self, cmdline, &exit_status);
     g_free(cmdline);
@@ -418,9 +424,13 @@ check_snapshots(PodFsZfsModule *self)
     if (g_strcmp0(self->pool_name, "*") == 0)
         cmdline = g_strdup("zfs list -Hp -t snapshot -o name,creation");
     else
-        cmdline = g_strdup_printf(
-            "zfs list -Hp -t snapshot -o name,creation -r %s",
-            self->pool_name);
+    {
+        const gchar *words[] = { "zfs", "list", "-Hp", "-t", "snapshot",
+                                 "-o", "name,creation", "-r", NULL, NULL };
+
+        words[8] = self->pool_name;
+        cmdline = pod_shell_join_argv(words);
+    }
 
     output = run_command_sync(self, cmdline, &exit_status);
     g_free(cmdline);
@@ -556,7 +566,12 @@ pod_fs_zfs_module_start(PodEventSource  *source,
     if (g_strcmp0(self->pool_name, "*") == 0)
         cmdline = g_strdup("zpool events -f -H");
     else
-        cmdline = g_strdup_printf("zpool events -f -H %s", self->pool_name);
+    {
+        const gchar *words[] = { "zpool", "events", "-f", "-H", NULL, NULL };
+
+        words[4] = self->pool_name;
+        cmdline = pod_shell_join_argv(words);
+    }
 
     /*
      * Stream the event feed from the pod's host when one is configured.
