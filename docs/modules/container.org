@@ -293,6 +293,21 @@ served no requests, ignored =SIGTERM=, and had to be killed with
 Set it to =0= to wait for ever, which is what every version before this
 one did.
 
+An =exec= is a read like any other, so a command that *writes nothing*
+for =request_timeout_seconds= fails with a timeout, and the failure says
+that the command may still be running.  Before 1.1.4 that timeout was
+taken for the end of the output: the result held whatever the command had
+printed so far, with an exit code read from a command that had not
+finished, and was reported as a success.  A body that ends before its
+=Content-Length= or inside a chunk is likewise an error now, not a shorter
+answer.  Raise the timeout above the longest silence a command you run is
+allowed, or set it to =0=.
+
+The exit code itself is read from podman's exec inspect, and an exec that
+podman still calls =Running= is a failure there too --- podman reports
+=ExitCode= =0= until the command ends.  Either way the output that did
+arrive stays in =stdout= and =stderr=, with the reason in =error=.
+
 The *event stream* deliberately has no read timeout however this is set.
 It is idle by design between events, so a timeout there would tear it
 down and reconnect it every interval on a host where nothing was wrong;

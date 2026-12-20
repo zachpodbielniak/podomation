@@ -392,6 +392,22 @@ container_read_http_response_full(GDataInputStream  *din,
                     g_string_free(body, TRUE);
                     return -1;
                 }
+
+                /*
+                 * read_all() succeeds at end-of-stream with fewer bytes
+                 * than asked for.  A chunk the peer cut short is a broken
+                 * answer, not a shorter one (VENTURE #764).
+                 */
+                if (bytes_read < chunk_size)
+                {
+                    g_set_error(error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT,
+                                "container: the API socket closed after %"
+                                G_GSIZE_FORMAT " of a %" G_GSIZE_FORMAT
+                                "-byte chunk", bytes_read, chunk_size);
+                    g_free(chunk_data);
+                    g_string_free(body, TRUE);
+                    return -1;
+                }
                 g_string_append_len(body, chunk_data, (gssize)bytes_read);
                 g_free(chunk_data);
             }
@@ -436,20 +452,49 @@ container_read_http_response_full(GDataInputStream  *din,
             g_string_free(body, TRUE);
             return -1;
         }
+
+        /* Same as a short chunk: fewer bytes than promised is no answer. */
+        if (bytes_read < content_length)
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT,
+                        "container: the API socket closed after %"
+                        G_GSIZE_FORMAT " of %" G_GSIZE_FORMAT
+                        " promised bytes", bytes_read, content_length);
+            g_free(buf);
+            g_string_free(body, TRUE);
+            return -1;
+        }
         g_string_append_len(body, buf, (gssize)bytes_read);
         g_free(buf);
     }
     else
     {
-        /* Read until EOF */
+        /*
+         * Read until EOF -- and only EOF.
+         *
+         * This loop used to stop on n <= 0, which made a failed read and
+         * the end of the body the same thing.  The read that fails in
+         * practice is the request timeout: a hijacked exec stream whose
+         * command wrote nothing for request_timeout seconds came back as
+         * a complete, successful answer holding whatever it had printed
+         * so far, and the exit code read next was from a command that
+         * was still running.  clawtilla's computer_exec reported that as
+         * success (VENTURE #764).  A read error is an error; only a read
+         * of zero bytes ends the body.
+         */
         for (;;)
         {
             gchar tmp[4096];
             gssize n;
 
             n = g_input_stream_read(G_INPUT_STREAM(din), tmp, sizeof(tmp),
-                                    NULL, NULL);
-            if (n <= 0)
+                                    NULL, error);
+            if (n < 0)
+            {
+                g_string_free(body, TRUE);
+                return -1;
+            }
+            if (n == 0)
                 break;
             g_string_append_len(body, tmp, n);
         }
@@ -2278,25 +2323,49 @@ pod_container_module_demux_stream(const gchar *data,
  * The exit code used to be "0" whenever the HTTP call succeeded, which
  * made every failing command look successful -- the one thing a caller
  * runs a command to find out.
+ *
+ * And then it was whatever ExitCode said, which for an exec that is
+ * still running is a 0 nobody has earned: podman reports Running true
+ * and ExitCode 0 until the command ends.  The stream read before this
+ * now fails rather than ending early, so a running exec should not reach
+ * here; this is the second wall, because "it exited 0" is the claim a
+ * caller acts on (VENTURE #764).
+ *
+ * Returns: TRUE with *code_out set when the exec has ended and said how;
+ * FALSE with @error set when it has not, or podman would not say.
  */
-static gint
+static gboolean
 container_exec_exit_code(PodContainerModule *self,
-                          const gchar        *exec_id)
+                          const gchar        *exec_id,
+                          gint               *code_out,
+                          GError            **error)
 {
-    gchar        path[512];
+    g_autofree gchar *path = NULL;
+    g_autofree gchar *escaped = NULL;
     g_autofree gchar *body = NULL;
     JsonParser  *parser;
-    gint         code = -1;
+    gboolean     found = FALSE;
+    gboolean     running = FALSE;
     gint         status;
 
-    g_snprintf(path, sizeof(path), "/v4.0.0/libpod/exec/%s/json", exec_id);
+    *code_out = -1;
+
+    escaped = g_uri_escape_string(exec_id, NULL, FALSE);
+    path = g_strdup_printf("/v4.0.0/libpod/exec/%s/json", escaped);
 
     status = container_http_exchange(self, "GET", path, NULL, &body, NULL,
-                                     NULL);
+                                     error);
+    if (status < 0)
+    {
+        g_prefix_error(error, "container: could not read the exec's exit "
+                       "code: ");
+        return FALSE;
+    }
 
     if (status < 200 || status >= 300 || body == NULL)
     {
-        return -1;
+        container_set_http_error("GET", path, status, body, error);
+        return FALSE;
     }
 
     parser = json_parser_new();
@@ -2309,16 +2378,39 @@ container_exec_exit_code(PodContainerModule *self,
         {
             JsonObject *obj = json_node_get_object(root);
 
+            if (json_object_has_member(obj, "Running"))
+            {
+                running = json_object_get_boolean_member(obj, "Running");
+            }
+
             if (json_object_has_member(obj, "ExitCode"))
             {
-                code = (gint)json_object_get_int_member(obj, "ExitCode");
+                *code_out = (gint)json_object_get_int_member(obj, "ExitCode");
+                found = TRUE;
             }
         }
     }
 
     g_object_unref(parser);
 
-    return code;
+    if (running)
+    {
+        *code_out = -1;
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PENDING,
+                            "container: the exec is still running; its "
+                            "output so far is not its result");
+        return FALSE;
+    }
+
+    if (!found)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "container: podman did not say what the exec "
+                            "exited with");
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 static gboolean
@@ -2342,7 +2434,8 @@ handle_exec(PodContainerModule *self,
     g_autofree gchar *exec_id = NULL;
     const gchar *exec_id_ref = NULL;
     gint        status;
-    gint        code;
+    gint        code = -1;
+    gboolean    exited;
 
     /* Step 1: create the exec instance. */
     g_snprintf(create_path, sizeof(create_path),
@@ -2416,6 +2509,32 @@ handle_exec(PodContainerModule *self,
 
     if (status < 0)
     {
+        /*
+         * Most often the request timeout: the command wrote nothing for
+         * that long.  Said in those words, because "Socket I/O timed
+         * out" reads like podman being down.
+         */
+        if (error != NULL && *error != NULL &&
+            g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT))
+        {
+            g_prefix_error(error, "container: the exec wrote nothing for %u "
+                           "seconds (request_timeout_seconds) and may still "
+                           "be running: ", self->request_timeout);
+        }
+
+        if (result != NULL)
+        {
+            *result = build_simple_result("exit_code", FALSE, target);
+        }
+
+        return FALSE;
+    }
+
+    if (status >= 400)
+    {
+        container_set_http_error("POST", start_path, status, stream_body,
+                                 error);
+
         if (result != NULL)
         {
             *result = build_simple_result("exit_code", FALSE, target);
@@ -2433,7 +2552,7 @@ handle_exec(PodContainerModule *self,
                                           out, err);
     }
 
-    code = container_exec_exit_code(self, exec_id);
+    exited = container_exec_exit_code(self, exec_id, &code, error);
 
     if (result != NULL)
     {
@@ -2459,8 +2578,10 @@ handle_exec(PodContainerModule *self,
      * The call succeeded; whether the command did is the exit code's job
      * to say.  Reporting a non-zero exit as a handler failure would make
      * `grep` finding nothing indistinguishable from podman being down.
+     * Not knowing the exit code is a different thing: the output is kept
+     * in the result, and the failure says why there is no code.
      */
-    return status >= 200 && status < 300;
+    return exited;
 }
 
 /*

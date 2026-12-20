@@ -2993,6 +2993,359 @@ test_container_stop_before_the_stream_answers_frees_the_error(void)
     g_thread_unref(server);
 }
 
+/* ------------------------------------------------------------------ */
+/* A scripted podman: one canned answer per connection, in order      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One step of a ScriptServer: what to write, and whether to keep the
+ * connection open afterwards and say nothing more -- a command that has
+ * gone quiet, as opposed to one that has finished.
+ */
+typedef struct
+{
+    GBytes   *response;
+    gboolean  hold;
+} ScriptStep;
+
+typedef struct
+{
+    GSocketListener *listener;
+    GCancellable    *cancel;
+    GPtrArray       *steps;        /* ScriptStep * */
+    GPtrArray       *requests;     /* gchar *: each connection's request line */
+    gchar           *dir;
+    gchar           *sock;
+    GThread         *thread;
+} ScriptServer;
+
+static gpointer
+script_server_thread(gpointer data)
+{
+    ScriptServer *ss = data;
+    guint         i;
+
+    for (i = 0; i < ss->steps->len; i++)
+    {
+        ScriptStep        *step = g_ptr_array_index(ss->steps, i);
+        GSocketConnection *conn;
+        GDataInputStream  *din;
+        gchar             *line;
+        gchar             *first = NULL;
+        gsize              size;
+        gconstpointer      bytes;
+
+        conn = g_socket_listener_accept(ss->listener, NULL, ss->cancel, NULL);
+        if (conn == NULL)
+            break;
+
+        din = g_data_input_stream_new(
+            g_io_stream_get_input_stream(G_IO_STREAM(conn)));
+        g_data_input_stream_set_newline_type(din,
+                                             G_DATA_STREAM_NEWLINE_TYPE_ANY);
+        g_filter_input_stream_set_close_base_stream(
+            G_FILTER_INPUT_STREAM(din), FALSE);
+
+        /* The request line and headers, to the blank line. */
+        while ((line = g_data_input_stream_read_line(din, NULL, ss->cancel,
+                                                     NULL)) != NULL)
+        {
+            gboolean blank = (line[0] == '\0');
+
+            if (first == NULL)
+                first = g_strdup(line);
+            g_free(line);
+            if (blank)
+                break;
+        }
+        g_object_unref(din);
+
+        g_ptr_array_add(ss->requests, first != NULL ? first : g_strdup(""));
+
+        bytes = g_bytes_get_data(step->response, &size);
+        g_output_stream_write_all(
+            g_io_stream_get_output_stream(G_IO_STREAM(conn)),
+            bytes, size, NULL, NULL, NULL);
+
+        /*
+         * Held open until the test tears the server down: closing would
+         * answer the question the client is waiting on.
+         */
+        if (step->hold)
+        {
+            GPollFD pfd;
+
+            if (g_cancellable_make_pollfd(ss->cancel, &pfd))
+            {
+                g_poll(&pfd, 1, 30 * 1000);
+                g_cancellable_release_fd(ss->cancel);
+            }
+        }
+
+        g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
+        g_object_unref(conn);
+    }
+
+    return NULL;
+}
+
+static void
+script_step_free(gpointer data)
+{
+    ScriptStep *step = data;
+
+    g_bytes_unref(step->response);
+    g_free(step);
+}
+
+static ScriptServer *
+script_server_new(void)
+{
+    ScriptServer   *ss = g_new0(ScriptServer, 1);
+    GSocketAddress *addr;
+
+    ss->dir = g_dir_make_tmp("podomation-script-XXXXXX", NULL);
+    g_assert_nonnull(ss->dir);
+    ss->sock     = g_build_filename(ss->dir, "podman.sock", NULL);
+    ss->cancel   = g_cancellable_new();
+    ss->steps    = g_ptr_array_new_with_free_func(script_step_free);
+    ss->requests = g_ptr_array_new_with_free_func(g_free);
+
+    ss->listener = g_socket_listener_new();
+    addr = g_unix_socket_address_new(ss->sock);
+    g_assert_true(g_socket_listener_add_address(ss->listener, addr,
+                                                G_SOCKET_TYPE_STREAM,
+                                                G_SOCKET_PROTOCOL_DEFAULT,
+                                                NULL, NULL, NULL));
+    g_object_unref(addr);
+    return ss;
+}
+
+/* Adds a step; takes @response. */
+static void
+script_server_add(ScriptServer *ss, GBytes *response, gboolean hold)
+{
+    ScriptStep *step = g_new0(ScriptStep, 1);
+
+    step->response = response;
+    step->hold     = hold;
+    g_ptr_array_add(ss->steps, step);
+}
+
+static void
+script_server_start(ScriptServer *ss)
+{
+    ss->thread = g_thread_new("script", script_server_thread, ss);
+}
+
+/* Releases any held connection, stops accepting, and joins. */
+static void
+script_server_free(ScriptServer *ss)
+{
+    g_cancellable_cancel(ss->cancel);
+    if (ss->thread != NULL)
+        g_thread_join(ss->thread);
+    g_object_unref(ss->listener);
+    g_object_unref(ss->cancel);
+    g_ptr_array_unref(ss->steps);
+    g_ptr_array_unref(ss->requests);
+    g_unlink(ss->sock);
+    g_rmdir(ss->dir);
+    g_free(ss->sock);
+    g_free(ss->dir);
+    g_free(ss);
+}
+
+static PodContainerModule *
+script_module(ScriptServer *ss, guint timeout)
+{
+    PodContainerModule *m = pod_container_module_new();
+
+    g_free(m->socket_path);
+    m->socket_path     = g_strdup(ss->sock);
+    m->conn_type       = CONTAINER_CONN_UNIX;
+    m->request_timeout = timeout;
+    return m;
+}
+
+/* A hijacked exec stream: headers, then whatever @payload frames say. */
+static GBytes *
+raw_stream_response(const gchar *payload)
+{
+    GByteArray  *buf = g_byte_array_new();
+    const gchar *head = "HTTP/1.1 200 OK\r\n"
+                        "Content-Type: application/vnd.docker.raw-stream\r\n"
+                        "\r\n";
+
+    g_byte_array_append(buf, (const guint8 *)head, (guint)strlen(head));
+    if (payload != NULL)
+        frame(buf, 1, payload);
+    return g_byte_array_free_to_bytes(buf);
+}
+
+/*
+ * A silent exec is a failure, not a short success (VENTURE #764).
+ *
+ * The exec writes "partial" and then nothing.  The read that follows
+ * times out, and the reader used to take that for the end of the body:
+ * handle_exec() returned TRUE with stdout "partial" and an exit code read
+ * from a command that was still running.  It must fail, say that the
+ * command went quiet, and never ask for an exit code it cannot have.
+ */
+static void
+test_container_exec_silence_is_not_success(void)
+{
+    ScriptServer       *ss;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GError             *error = NULL;
+    gboolean            ok;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    ss = script_server_new();
+    script_server_add(ss, json_response(201, "{\"Id\":\"e1\"}"), FALSE);
+    script_server_add(ss, raw_stream_response("partial"), TRUE);
+    /* Never reached by a correct client; the old one asked and was told 0. */
+    script_server_add(ss, json_response(200, "{\"ExitCode\":0,"
+                                             "\"Running\":false}"), FALSE);
+    script_server_start(ss);
+
+    m  = script_module(ss, 1);
+    ok = handle_exec(m, "box", "sleep 600", &result, &error);
+
+    g_assert_false(ok);
+    g_assert_nonnull(error);
+    g_assert_true(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT));
+    g_assert_nonnull(strstr(error->message, "may still be running"));
+
+    g_clear_error(&error);
+    g_clear_pointer(&result, g_variant_unref);
+    g_object_unref(m);
+    script_server_free(ss);
+}
+
+/*
+ * The reader's other two short answers: a Content-Length body and a chunk
+ * that end early are errors, not a shorter success (VENTURE #764).
+ */
+static void
+test_container_short_body_is_an_error(void)
+{
+    static const gchar *const answers[] = {
+        "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{\"Id\":",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "20\r\n{\"Id\":",
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(answers); i++)
+    {
+        ScriptServer       *ss = script_server_new();
+        PodContainerModule *m;
+        GError             *error = NULL;
+        gchar              *body = NULL;
+        gint                status;
+
+        script_server_add(ss, g_bytes_new_static(answers[i],
+                                                 strlen(answers[i])), FALSE);
+        script_server_start(ss);
+
+        m = script_module(ss, 5);
+        status = container_http_exchange(m, "GET", "/v4.0.0/libpod/info",
+                                         NULL, &body, NULL, &error);
+
+        g_assert_cmpint(status, ==, -1);
+        g_assert_nonnull(error);
+        g_assert_null(body);
+
+        g_clear_error(&error);
+        g_object_unref(m);
+        script_server_free(ss);
+    }
+}
+
+/*
+ * An exec podman still calls running has no exit code (VENTURE #764).
+ *
+ * The stream ended, but podman's own answer is that the command has
+ * not: ExitCode is 0 there until it finishes.  Reporting that 0 is the
+ * success the ticket is about, by the second road.
+ */
+static void
+test_container_exec_still_running_has_no_exit_code(void)
+{
+    ScriptServer       *ss;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GError             *error = NULL;
+    const gchar        *out = NULL;
+    gboolean            ok;
+
+    ss = script_server_new();
+    script_server_add(ss, json_response(201, "{\"Id\":\"e2\"}"), FALSE);
+    script_server_add(ss, raw_stream_response("half\n"), FALSE);
+    script_server_add(ss, json_response(200, "{\"ExitCode\":0,"
+                                             "\"Running\":true}"), FALSE);
+    script_server_start(ss);
+
+    m  = script_module(ss, 5);
+    ok = handle_exec(m, "box", "make", &result, &error);
+
+    g_assert_false(ok);
+    g_assert_nonnull(error);
+    g_assert_nonnull(strstr(error->message, "still running"));
+
+    /* What it did print is kept; the result just does not call it done. */
+    g_assert_nonnull(result);
+    g_assert_true(g_variant_lookup(result, "stdout", "&s", &out));
+    g_assert_cmpstr(out, ==, "half\n");
+
+    g_clear_error(&error);
+    g_variant_unref(result);
+    g_object_unref(m);
+    script_server_free(ss);
+}
+
+/* The finished case still works, exit code and all. */
+static void
+test_container_exec_reports_output_and_code(void)
+{
+    ScriptServer       *ss;
+    PodContainerModule *m;
+    GVariant           *result = NULL;
+    GError             *error = NULL;
+    const gchar        *value = NULL;
+    gboolean            ok;
+
+    ss = script_server_new();
+    script_server_add(ss, json_response(201, "{\"Id\":\"e3\"}"), FALSE);
+    script_server_add(ss, raw_stream_response("done\n"), FALSE);
+    script_server_add(ss, json_response(200, "{\"ExitCode\":3,"
+                                             "\"Running\":false}"), FALSE);
+    script_server_start(ss);
+
+    m  = script_module(ss, 5);
+    ok = handle_exec(m, "box", "false", &result, &error);
+
+    g_assert_no_error(error);
+    g_assert_true(ok);
+    g_assert_true(g_variant_lookup(result, "stdout", "&s", &value));
+    g_assert_cmpstr(value, ==, "done\n");
+    g_assert_true(g_variant_lookup(result, "exit_code", "&s", &value));
+    g_assert_cmpstr(value, ==, "3");
+
+    g_variant_unref(result);
+    g_object_unref(m);
+    script_server_free(ss);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -3182,6 +3535,15 @@ main(int   argc,
                     test_container_inspect_exited_and_stateless);
     g_test_add_func("/container/inspect-reports-the-exit",
                     test_container_inspect_reports_the_exit);
+
+    g_test_add_func("/container/exec-silence-is-not-success",
+                    test_container_exec_silence_is_not_success);
+    g_test_add_func("/container/short-body-is-an-error",
+                    test_container_short_body_is_an_error);
+    g_test_add_func("/container/exec-still-running-has-no-exit-code",
+                    test_container_exec_still_running_has_no_exit_code);
+    g_test_add_func("/container/exec-reports-output-and-code",
+                    test_container_exec_reports_output_and_code);
 
     return g_test_run();
 }
