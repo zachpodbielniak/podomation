@@ -202,3 +202,17 @@ pod_context_call_sync(GMainContext       *context,
 
     return result;
 }
+
+GVariant *
+pod_variant_new_string_lossy_len(const gchar *data,
+                                 gsize        length)
+{
+    g_autofree gchar *valid = NULL;
+
+    if (data == NULL || length == 0)
+        return g_variant_new_string("");
+
+    /* Given a length, this replaces a NUL as it does any invalid byte. */
+    valid = g_utf8_make_valid(data, (gssize)length);
+    return g_variant_new_string(valid);
+}

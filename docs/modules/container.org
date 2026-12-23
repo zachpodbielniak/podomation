@@ -35,6 +35,7 @@ named connection.  An =ssh://= URI spawns its own tunnel:
 #+begin_example
 ssh -N -o BatchMode=yes -o ConnectTimeout=10 \
     -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes \
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
     -L $XDG_RUNTIME_DIR/podomation-ssh-XXXXXX/podman.sock:/run/podman/podman.sock \
     -p port -- [user@]host
 #+end_example
@@ -56,7 +57,12 @@ connection: an ssh that exits first (an unknown host, a refused key, a
 forward it could not bind, which =ExitOnForwardFailure= turns into an
 exit) fails the start with ssh's exit status, and one that has not
 forwarded within fifteen seconds is stopped and fails it too.  Stopping
-the pod stops ssh and removes the socket and its directory.  Before 1.1.4
+the pod stops ssh and removes the socket and its directory.  An ssh that
+ends later --- the network dropped, the machine slept, the far end was
+restarted --- is started again by the next request, or by the event stream's
+next reconnect; a connection that has gone quiet counts as ended after about
+45 seconds.  Until 1.2.2 the tunnel was made once, and every request failed
+from then until the engine was restarted.  Before 1.1.4
 the socket was =/tmp/podman-HASH.sock=, a name any user could compute and
 create first, a socket left by a crashed run broke every request after
 it, and the tunnel was given half a second and then assumed to work.
@@ -112,6 +118,9 @@ from the events endpoint is a failed connect, not a body of events.
 | =status=         | string | Status string                          |
 | =message=        | string | Anything the runtime said about it     |
 
+For =on_die=, =message= is the exit code.  For the health events, =status= and
+=message= are what the check found (=healthy=, =unhealthy=, =starting=).
+
 Read a field with =​{event->container_name}=.
 
 --------------
@@ -139,6 +148,13 @@ Read a field with =​{event->container_name}=.
 
 Only the first parameter of each is required, except =exec=, which needs
 both.
+
+=stats= answers in strings.  =cpu_percent= is of one CPU, so 200 is two busy
+ones; =memory_percent= is of =memory_limit=, which is the machine's memory when
+the container has none; the rest are bytes and a count.
+
+In what =exec= and =logs= return, a byte that is not text, a NUL included,
+reads as U+FFFD.
 
 =exec='s =exit_code= is podman's answer once the command has ended. Podman can
 still call the exec running for a moment after its output stream closes, so a
@@ -231,7 +247,7 @@ Create a container from an image, without starting it.
 | =name=     | string | Container name; podman generates one when omitted                       |
 | =env=      | string | JSON object of environment variables                                    |
 | =ports=    | string | JSON port mappings                                                      |
-| =volumes=  | string | JSON named volume mounts                                                |
+| =volumes=  | string | JSON array of named volumes, ={source,destination,read_only}=           |
 | =mounts=   | string | JSON array of ={source,destination,type,read_only,relabel,size}=        |
 | =command=  | string | JSON array of strings to run                                            |
 | =selinux_level= | string | SELinux MCS level, =s0:cN= or =s0:cN,cM=; see below                |
@@ -242,6 +258,12 @@ image that means the container exits the moment it starts, which is fine
 for a batch job and useless for anything that means to exec into it
 later -- pass something long-lived such as
 =["sleep", "infinity"]=.
+
+=volumes= names podman's own volumes, which it makes when they do not exist:
+=[{"source":"pgdata","destination":"/var/lib/postgresql/data"}]=.  A directory
+of the host is a =mounts= entry instead.  The arguments are positional in the
+order of the table; before 1.2.2 =name=, =env= and =ports= were each read one
+place late and =volumes= not at all.
 
 Podman gives every container a random SELinux MCS pair, so files one
 container writes on a shared writable bind mount are unreadable from

@@ -507,15 +507,20 @@ test_container_ssh_tunnel_argv(void)
     g_assert_cmpstr(argv[7],  ==, "ExitOnForwardFailure=yes");
     g_assert_cmpstr(argv[8],  ==, "-o");
     g_assert_cmpstr(argv[9],  ==, "StreamLocalBindUnlink=yes");
-    g_assert_cmpstr(argv[10], ==, "-L");
-    g_assert_cmpstr(argv[11], ==,
+    /* A dropped network is an exit too, not a tunnel that hangs. */
+    g_assert_cmpstr(argv[10], ==, "-o");
+    g_assert_cmpstr(argv[11], ==, "ServerAliveInterval=15");
+    g_assert_cmpstr(argv[12], ==, "-o");
+    g_assert_cmpstr(argv[13], ==, "ServerAliveCountMax=3");
+    g_assert_cmpstr(argv[14], ==, "-L");
+    g_assert_cmpstr(argv[15], ==,
                     "/tmp/podman-deadbeef.sock:/run/podman/podman.sock");
-    g_assert_cmpstr(argv[12], ==, "-p");
-    g_assert_cmpstr(argv[13], ==, "2222");
+    g_assert_cmpstr(argv[16], ==, "-p");
+    g_assert_cmpstr(argv[17], ==, "2222");
     /* Options end before the destination: a "-host" is a host. */
-    g_assert_cmpstr(argv[14], ==, "--");
-    g_assert_cmpstr(argv[15], ==, "admin@myhost");
-    g_assert_null(argv[16]);
+    g_assert_cmpstr(argv[18], ==, "--");
+    g_assert_cmpstr(argv[19], ==, "admin@myhost");
+    g_assert_null(argv[20]);
 
     g_strfreev(argv);
 }
@@ -1718,6 +1723,7 @@ typedef struct
     GSocketListener *listener;
     GBytes          *response;
     gchar           *request_line;
+    gchar           *body;          /* what a POST carried */
     gchar           *dir;
     gchar           *sock;
     GThread         *thread;
@@ -1732,6 +1738,7 @@ canned_server_thread(gpointer data)
     gchar             *line;
     gsize              size;
     gconstpointer      bytes;
+    guint64            body_len = 0;
 
     conn = g_socket_listener_accept(cs->listener, NULL, NULL, NULL);
     if (conn == NULL)
@@ -1750,9 +1757,17 @@ canned_server_thread(gpointer data)
 
         if (cs->request_line == NULL)
             cs->request_line = g_strdup(line);
+        if (g_ascii_strncasecmp(line, "Content-Length:", 15) == 0)
+            body_len = g_ascii_strtoull(line + 15, NULL, 10);
         g_free(line);
         if (blank)
             break;
+    }
+    if (body_len > 0)
+    {
+        cs->body = g_malloc0(body_len + 1);
+        g_input_stream_read_all(G_INPUT_STREAM(din), cs->body, body_len,
+                                NULL, NULL, NULL);
     }
     g_object_unref(din);
 
@@ -1808,6 +1823,7 @@ canned_server_free(CannedServer *cs)
     g_free(cs->sock);
     g_free(cs->dir);
     g_free(cs->request_line);
+    g_free(cs->body);
     g_free(cs);
 }
 
@@ -4000,7 +4016,7 @@ test_container_ssh_tunnel_exit_is_failure(void)
     prepend_path(bin);
 
     m = pod_container_module_new();
-    g_assert_false(container_start_ssh_tunnel(m, "ssh://u@h/run/p.sock",
+    g_assert_false(container_start_ssh_tunnel(m, "ssh://u@h/run/p.sock", NULL,
                                               &error));
     g_assert_nonnull(error);
     g_assert_nonnull(strstr(error->message, "ssh exited (status 255)"));
@@ -4041,7 +4057,7 @@ test_container_ssh_tunnel_never_ready_times_out(void)
 
     m = pod_container_module_new();
     m->tunnel_ready_timeout_ms = 300;
-    g_assert_false(container_start_ssh_tunnel(m, "ssh://u@h/run/p.sock",
+    g_assert_false(container_start_ssh_tunnel(m, "ssh://u@h/run/p.sock", NULL,
                                               &error));
     g_assert_true(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT));
     g_clear_error(&error);
@@ -4118,7 +4134,7 @@ test_container_ssh_tunnel_ready_and_removed(void)
 
     m = pod_container_module_new();
     m->request_timeout = 5;
-    g_assert_true(container_start_ssh_tunnel(m, "ssh://u@h/run/p.sock",
+    g_assert_true(container_start_ssh_tunnel(m, "ssh://u@h/run/p.sock", NULL,
                                              &error));
     g_assert_no_error(error);
     g_assert_nonnull(m->ssh_tunnel_socket);
@@ -4135,6 +4151,317 @@ test_container_ssh_tunnel_ready_and_removed(void)
 
     /* Disposed: the ssh is gone and so is its directory. */
     g_assert_false(g_file_test(tunnel_dir, G_FILE_TEST_EXISTS));
+    g_assert_true(dir_is_empty(runtime));
+    remove_tree(runtime);
+    remove_tree(bin);
+}
+
+/*
+ * create reads its positional arguments where it declares them (VENTURE
+ * #1001).
+ *
+ * name, env and ports were read one place late, so a name became the
+ * environment and the ports nothing; volumes was read nowhere.
+ */
+static void
+test_container_create_arguments(void)
+{
+    CannedServer         *cs;
+    PodContainerModule   *m;
+    g_autoptr(GVariant)   params = NULL;
+    g_autoptr(GVariant)   result = NULL;
+    g_autoptr(JsonParser) parser = json_parser_new();
+    JsonObject           *spec;
+    JsonObject           *volume;
+
+    cs = canned_server_start(json_response(201, "{\"Id\":\"c1\"}"));
+    m  = canned_module(cs);
+
+    params = g_variant_ref_sink(g_variant_new("(sssss)",
+        "alpine", "web", "{\"A\":\"1\"}",
+        "[{\"host_port\":8080,\"container_port\":80}]",
+        "[{\"source\":\"data\",\"destination\":\"/data\"},"
+        "{\"source\":\"conf\",\"destination\":\"/etc/x\","
+        "\"read_only\":true}]"));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                                 "create", NULL, params,
+                                                 &result));
+    g_variant_ref_sink(result);
+    canned_server_join(cs);
+
+    g_assert_nonnull(cs->body);
+    g_assert_true(json_parser_load_from_data(parser, cs->body, -1, NULL));
+    spec = json_node_get_object(json_parser_get_root(parser));
+    g_assert_cmpstr(json_object_get_string_member(spec, "image"), ==,
+                    "alpine");
+    g_assert_cmpstr(json_object_get_string_member(spec, "name"), ==, "web");
+    g_assert_cmpstr(json_object_get_string_member(
+                        json_object_get_object_member(spec, "env"), "A"),
+                    ==, "1");
+    g_assert_true(json_object_has_member(spec, "portmappings"));
+
+    g_assert_cmpuint(json_array_get_length(
+                         json_object_get_array_member(spec, "volumes")),
+                     ==, 2);
+    volume = json_array_get_object_element(
+        json_object_get_array_member(spec, "volumes"), 0);
+    g_assert_cmpstr(json_object_get_string_member(volume, "Name"), ==, "data");
+    g_assert_cmpstr(json_object_get_string_member(volume, "Dest"), ==,
+                    "/data");
+    volume = json_array_get_object_element(
+        json_object_get_array_member(spec, "volumes"), 1);
+    g_assert_cmpstr(json_array_get_string_element(
+                        json_object_get_array_member(volume, "Options"), 0),
+                    ==, "ro");
+
+    g_object_unref(m);
+    canned_server_free(cs);
+}
+
+/* A volume nobody can mount is refused, not left out. */
+static void
+test_container_create_bad_volumes(void)
+{
+    static const gchar *const bad[] = {
+        "not json", "{}", "[1]", "[{\"source\":\"data\"}]"
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(bad); i++)
+    {
+        g_autoptr(GError) error = NULL;
+
+        g_assert_null(container_build_create_spec("alpine", NULL, NULL, NULL,
+                                                  bad[i], NULL, NULL, NULL,
+                                                  FALSE, &error));
+        g_assert_nonnull(error);
+        g_assert_nonnull(strstr(error->message, "volume"));
+    }
+}
+
+/* stats reads the counters podman sends (VENTURE #1002). */
+static void
+test_container_stats(void)
+{
+    static const struct { const gchar *key; const gchar *value; } want[] = {
+        { "cpu_percent",    "50.00" },
+        { "memory_percent", "25.00" },
+        { "memory_usage",   "268435456" },
+        { "memory_limit",   "1073741824" },
+        { "net_input",      "30" },
+        { "net_output",     "7" },
+        { "block_input",    "100" },
+        { "block_output",   "200" },
+        { "pids",           "5" },
+    };
+    CannedServer        *cs;
+    PodContainerModule  *m;
+    g_autoptr(GVariant)  params = NULL;
+    g_autoptr(GVariant)  result = NULL;
+    guint                i;
+
+    cs = canned_server_start(json_response(200,
+        "{\"cpu_stats\":{\"cpu_usage\":{\"total_usage\":3000},"
+        "\"system_cpu_usage\":18000,\"online_cpus\":4,\"cpu\":1.5},"
+        "\"precpu_stats\":{\"cpu_usage\":{\"total_usage\":2000},"
+        "\"system_cpu_usage\":10000},"
+        "\"memory_stats\":{\"usage\":268435456,\"limit\":1073741824},"
+        "\"pids_stats\":{\"current\":5},"
+        "\"networks\":{\"eth0\":{\"rx_bytes\":10,\"tx_bytes\":3},"
+        "\"eth1\":{\"rx_bytes\":20,\"tx_bytes\":4}},"
+        "\"blkio_stats\":{\"io_service_bytes_recursive\":["
+        "{\"major\":8,\"minor\":0,\"op\":\"Read\",\"value\":100},"
+        "{\"major\":8,\"minor\":0,\"op\":\"write\",\"value\":200}]}}"));
+    m = canned_module(cs);
+
+    params = g_variant_ref_sink(g_variant_new("(s)", "web"));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                                 "stats", NULL, params,
+                                                 &result));
+    g_variant_ref_sink(result);
+    canned_server_join(cs);
+
+    for (i = 0; i < G_N_ELEMENTS(want); i++)
+    {
+        const gchar *value = NULL;
+
+        g_assert_true(g_variant_lookup(result, want[i].key, "&s", &value));
+        g_assert_cmpstr(value, ==, want[i].value);
+    }
+
+    g_object_unref(m);
+    canned_server_free(cs);
+}
+
+/*
+ * A container's output is whatever bytes it wrote (VENTURE #1002): a NUL
+ * used to end the text with everything after it dropped.
+ */
+static void
+test_container_logs_with_a_nul(void)
+{
+    GByteArray          *frames = g_byte_array_new();
+    const guint8         head[8] = { 1, 0, 0, 0, 0, 0, 0, 12 };
+    CannedServer        *cs;
+    PodContainerModule  *m;
+    g_autoptr(GVariant)  params = NULL;
+    g_autoptr(GVariant)  result = NULL;
+    const gchar         *value = NULL;
+
+    g_byte_array_append(frames, head, sizeof(head));
+    g_byte_array_append(frames, (const guint8 *)"before\0after", 12);
+
+    cs = canned_server_start(chunked_response(frames->data, frames->len));
+    m  = canned_module(cs);
+    params = g_variant_ref_sink(g_variant_new("(s)", "web"));
+    g_assert_true(pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+                                                 "logs", NULL, params,
+                                                 &result));
+    g_variant_ref_sink(result);
+    g_assert_true(g_variant_lookup(result, "stdout", "&s", &value));
+    g_assert_cmpstr(value, ==, "before\xef\xbf\xbd" "after");
+
+    g_object_unref(m);
+    canned_server_free(cs);
+    g_byte_array_unref(frames);
+}
+
+static guint n_healthy;
+static guint n_unhealthy;
+
+static void
+count_health(PodEventSource *source,
+             const gchar    *event_name,
+             GVariant       *event_data,
+             gpointer        user_data)
+{
+    if (g_strcmp0(event_name, "on_health_healthy") == 0)
+        n_healthy++;
+    if (g_strcmp0(event_name, "on_health_unhealthy") == 0)
+        n_unhealthy++;
+}
+
+/* The names the libpod endpoint uses, and Docker's (VENTURE #1002). */
+static void
+test_container_event_libpod_names(void)
+{
+    PodContainerModule *m = pod_container_module_new();
+    const gchar        *value = NULL;
+
+    setup_event_capture(m);
+    g_signal_connect(m, "event-fired", G_CALLBACK(count_health), NULL);
+
+    parse_and_emit_event(m,
+        "{\"Type\":\"container\",\"Action\":\"health_status\","
+        "\"status\":\"health_status\",\"id\":\"a\","
+        "\"HealthStatus\":\"unhealthy\","
+        "\"Actor\":{\"ID\":\"a\",\"Attributes\":{\"name\":\"web\"}}}");
+    g_assert_cmpuint(n_unhealthy, ==, 1);
+    g_assert_true(g_variant_lookup(g_last_event_data, "status", "&s", &value));
+    g_assert_cmpstr(value, ==, "unhealthy");
+
+    parse_and_emit_event(m,
+        "{\"Type\":\"container\",\"Action\":\"health_status: healthy\","
+        "\"status\":\"health_status: healthy\",\"id\":\"a\"}");
+    g_assert_cmpuint(n_healthy, ==, 1);
+    g_assert_cmpuint(n_unhealthy, ==, 1);
+
+    parse_and_emit_event(m,
+        "{\"Type\":\"container\",\"Action\":\"died\",\"id\":\"a\","
+        "\"Actor\":{\"ID\":\"a\",\"Attributes\":"
+        "{\"name\":\"web\",\"containerExitCode\":\"137\"}}}");
+    g_assert_cmpstr(g_last_event_name, ==, "on_die");
+    g_assert_true(g_variant_lookup(g_last_event_data, "message", "&s",
+                                   &value));
+    g_assert_cmpstr(value, ==, "137");
+
+    g_object_unref(m);
+}
+
+/*
+ * A tunnel that ended is started again by the next request (VENTURE
+ * #1001). The fake ssh answers one request and exits.
+ */
+static void
+test_container_ssh_tunnel_comes_back(void)
+{
+    PodContainerModule *m;
+    g_autofree gchar   *runtime = NULL;
+    g_autofree gchar   *bin = NULL;
+    g_autofree gchar   *python = g_find_program_in_path("python3");
+    g_autofree gchar   *script = NULL;
+    GCancellable       *cancel;
+    GError             *error = NULL;
+    guint               i;
+
+    if (python == NULL)
+    {
+        g_test_skip("needs python3 for the fake ssh");
+        return;
+    }
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    runtime = private_runtime_dir();
+    bin = g_dir_make_tmp("podomation-fake-ssh-XXXXXX", NULL);
+    g_assert_nonnull(bin);
+    script = g_strdup_printf(
+        "exec '%s' -I -c '\n"
+        "import socket, sys\n"
+        "a = sys.argv[1:]\n"
+        "local = a[a.index(\"-L\") + 1].rsplit(\":\", 1)[0]\n"
+        "s = socket.socket(socket.AF_UNIX)\n"
+        "s.bind(local)\n"
+        "s.listen(8)\n"
+        "while True:\n"
+        "    c, _ = s.accept()\n"
+        "    data = c.recv(4096)\n"
+        "    if data:\n"
+        "        c.sendall(b\"HTTP/1.1 200 OK\\r\\n\""
+        " b\"Content-Length: 2\\r\\n\\r\\n[]\")\n"
+        "        c.close()\n"
+        "        sys.exit(0)\n"
+        "    c.close()\n"
+        "' \"$@\"", python);
+    write_fake_tool(bin, "ssh", script);
+    prepend_path(bin);
+
+    m = pod_container_module_new();
+    m->request_timeout = 5;
+    container_apply_connection_uri(m, "ssh://u@h/run/p.sock");
+
+    for (i = 0; i < 3; i++)
+    {
+        GVariant *result = NULL;
+        gint64    deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+        g_assert_true(handle_list(m, &result, &error));
+        g_assert_no_error(error);
+        g_variant_unref(g_variant_ref_sink(result));
+
+        while (g_subprocess_get_identifier(m->ssh_proc) != NULL)
+        {
+            g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+            g_usleep(10 * 1000);
+        }
+    }
+
+    /* A pod being stopped is not made to wait for another. */
+    cancel = g_cancellable_new();
+    g_cancellable_cancel(cancel);
+    g_assert_false(container_start_ssh_tunnel(m, "ssh://u@h/run/p.sock",
+                                              cancel, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error(&error);
+    g_object_unref(cancel);
+
+    g_object_unref(m);
     g_assert_true(dir_is_empty(runtime));
     remove_tree(runtime);
     remove_tree(bin);
@@ -4513,6 +4840,17 @@ main(int   argc,
                     test_container_map_event_to_signals);
     g_test_add_func("/container/list-counts-and-names",
                     test_container_list_counts_and_names);
+    g_test_add_func("/container/create-arguments",
+                    test_container_create_arguments);
+    g_test_add_func("/container/create-bad-volumes",
+                    test_container_create_bad_volumes);
+    g_test_add_func("/container/stats", test_container_stats);
+    g_test_add_func("/container/logs-with-a-nul",
+                    test_container_logs_with_a_nul);
+    g_test_add_func("/container/event-libpod-names",
+                    test_container_event_libpod_names);
+    g_test_add_func("/container/ssh-tunnel-comes-back",
+                    test_container_ssh_tunnel_comes_back);
     g_test_add_func("/container/logs-returns-the-text",
                     test_container_logs_returns_the_text);
     g_test_add_func("/container/logs-invalid-utf8",

@@ -42,6 +42,22 @@ G_BEGIN_DECLS
 GVariant *pod_variant_new_string_lossy(const gchar *str);
 
 /**
+ * pod_variant_new_string_lossy_len:
+ * @data: (nullable) (array length=length) (element-type guint8): bytes of
+ *   unknown provenance
+ * @length: how many
+ *
+ * pod_variant_new_string_lossy() for bytes whose length is known, such as
+ * a command's output. A string variant cannot hold a NUL, and the text
+ * would end at the first one with nothing said about the rest, so each
+ * NUL reads as U+FFFD as every other invalid byte does.
+ *
+ * Returns: (transfer floating): a new floating string variant
+ */
+GVariant *pod_variant_new_string_lossy_len(const gchar *data,
+                                           gsize        length);
+
+/**
  * pod_shell_join_argv:
  * @argv: (array zero-terminated=1): the words of one command
  *

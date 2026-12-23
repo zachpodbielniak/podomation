@@ -90,6 +90,7 @@ struct _PodContainerModule
     /* SSH tunnel state */
     GSubprocess    *ssh_proc;            /* ssh -N -L process */
     gchar          *ssh_tunnel_socket;   /* <private 0700 dir>/podman.sock */
+    gchar          *ssh_uri;             /* what ssh_proc is a tunnel to */
     guint           tunnel_ready_timeout_ms;
 
     /* Reconnect config */
@@ -300,7 +301,12 @@ container_encode_part(const gchar  *what,
 
 static gboolean container_resolve_named_connection(PodContainerModule *self,
                                                    const gchar        *name,
+                                                   GCancellable       *cancel,
                                                    GError            **error);
+static gboolean container_start_ssh_tunnel(PodContainerModule *self,
+                                           const gchar        *ssh_uri,
+                                           GCancellable       *cancel,
+                                           GError            **error);
 
 /*
  * Where one request goes, copied out from under endpoint_lock.
@@ -332,9 +338,14 @@ container_endpoint_clear(ContainerEndpoint *ep)
  * it (VENTURE #820).  Now the first request of any kind resolves it,
  * once, and a failed resolve fails the request instead of falling back
  * to the name.
+ *
+ * The same goes for the SSH tunnel: its ssh exits when the network drops
+ * or the machine sleeps, and the socket left behind refused every request
+ * from then on. A request that finds no ssh running starts another.
  */
 static gboolean
 container_endpoint_snapshot(PodContainerModule  *self,
+                            GCancellable        *cancel,
                             ContainerEndpoint   *ep,
                             GError             **error)
 {
@@ -348,15 +359,20 @@ container_endpoint_snapshot(PodContainerModule  *self,
     {
         g_autofree gchar *name = g_strdup(self->named_connection);
 
-        ok = container_resolve_named_connection(self, name, error);
+        ok = container_resolve_named_connection(self, name, cancel, error);
     }
 
-    if (ok && self->conn_type == CONTAINER_CONN_SSH)
+    /* The identifier is NULL once the child has exited and been reaped. */
+    if (ok && self->ssh_uri != NULL &&
+        (self->ssh_proc == NULL ||
+         g_subprocess_get_identifier(self->ssh_proc) == NULL))
     {
-        /* An ssh:// URI whose tunnel did not come up has no socket. */
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED,
-                            "container: the SSH tunnel is not running");
-        ok = FALSE;
+        g_autofree gchar *uri = g_strdup(self->ssh_uri);
+
+        ok = container_start_ssh_tunnel(self, uri, cancel, error);
+        if (!ok)
+            g_prefix_error(error, "container: the SSH tunnel is not "
+                           "running: ");
     }
 
     if (ok)
@@ -391,7 +407,7 @@ container_open_stream(PodContainerModule *self,
     GSocketConnection *conn = NULL;
     ContainerEndpoint  ep;
 
-    if (!container_endpoint_snapshot(self, &ep, error))
+    if (!container_endpoint_snapshot(self, cancellable, &ep, error))
         return NULL;
 
     client = g_socket_client_new();
@@ -1628,7 +1644,10 @@ parse_and_emit_event(PodContainerModule *self,
                         container_name = json_object_get_string_member(attrs, "name");
                     if (json_object_has_member(attrs, "image"))
                         image = json_object_get_string_member(attrs, "image");
-                    if (json_object_has_member(attrs, "exitCode"))
+                    /* libpod's name for it, then the Docker API's. */
+                    if (json_object_has_member(attrs, "containerExitCode"))
+                        message = json_object_get_string_member(attrs, "containerExitCode");
+                    if (message == NULL && json_object_has_member(attrs, "exitCode"))
                         message = json_object_get_string_member(attrs, "exitCode");
                     if (message == NULL && json_object_has_member(attrs, "healthStatus"))
                         message = json_object_get_string_member(attrs, "healthStatus");
@@ -1642,6 +1661,30 @@ parse_and_emit_event(PodContainerModule *self,
 
     if (json_object_has_member(obj, "status"))
         status_str = json_object_get_string_member(obj, "status");
+
+    /*
+     * What a health check found. The libpod endpoint puts it in a member
+     * of its own, and `status` says only "health_status"; Docker's writes
+     * it after the action, "health_status: healthy". Either way it goes
+     * where status is read, by the rules and by the mapping below.
+     */
+    if (action != NULL && g_str_has_prefix(action, "health_status"))
+    {
+        const gchar *found = json_object_get_string_member_with_default(
+            obj, "HealthStatus", NULL);
+
+        if (found == NULL || found[0] == '\0')
+            found = message;
+        if ((found == NULL || found[0] == '\0') &&
+            g_str_has_prefix(action, "health_status: "))
+            found = action + strlen("health_status: ");
+        if (found != NULL && found[0] != '\0')
+        {
+            status_str = found;
+            message    = found;
+        }
+        action = "health_status";
+    }
 
     /* Default type to "container" when not present (older API) */
     if (type == NULL)
@@ -1822,6 +1865,9 @@ container_ssh_tunnel_remove_socket(const gchar *tunnel_sock)
  * ExitOnForwardFailure makes a forward that cannot be set up an exit
  * rather than an ssh that stays up forwarding nothing, which is what lets
  * container_wait_for_tunnel() tell the two apart (VENTURE #821).
+ * ServerAliveInterval makes a connection the network has dropped an exit
+ * within a minute, where ssh would otherwise hold a dead tunnel open for
+ * hours; the next request then starts another.
  * StreamLocalBindUnlink lets it bind in its own fresh directory even if
  * something was put there.  "--" ends the options, so a host or user from
  * the URI that begins with '-' is a name, never an option.
@@ -1865,6 +1911,10 @@ container_build_ssh_tunnel_argv(const gchar *ssh_uri,
     g_ptr_array_add(argv, g_strdup("ExitOnForwardFailure=yes"));
     g_ptr_array_add(argv, g_strdup("-o"));
     g_ptr_array_add(argv, g_strdup("StreamLocalBindUnlink=yes"));
+    g_ptr_array_add(argv, g_strdup("-o"));
+    g_ptr_array_add(argv, g_strdup("ServerAliveInterval=15"));
+    g_ptr_array_add(argv, g_strdup("-o"));
+    g_ptr_array_add(argv, g_strdup("ServerAliveCountMax=3"));
     g_ptr_array_add(argv, g_strdup("-L"));
     g_ptr_array_add(argv, g_strdup_printf("%s:%s", tunnel_socket, remote_sock));
     g_ptr_array_add(argv, g_strdup("-p"));
@@ -1922,6 +1972,7 @@ static gboolean
 container_wait_for_tunnel(GSubprocess  *proc,
                           const gchar  *tunnel_sock,
                           guint         timeout_ms,
+                          GCancellable *cancel,
                           GError      **error)
 {
     gint64 deadline = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
@@ -1931,6 +1982,10 @@ container_wait_for_tunnel(GSubprocess  *proc,
         GSocketAddress    *addr;
         GSocketClient     *client;
         GSocketConnection *conn;
+
+        /* A pod being stopped does not wait for a host that is away. */
+        if (g_cancellable_set_error_if_cancelled(cancel, error))
+            return FALSE;
 
         /* NULL once the child has been reaped: ssh has given up. */
         if (g_subprocess_get_identifier(proc) == NULL)
@@ -1982,6 +2037,7 @@ container_wait_for_tunnel(GSubprocess  *proc,
 static gboolean
 container_start_ssh_tunnel(PodContainerModule *self,
                              const gchar        *ssh_uri,
+                             GCancellable       *cancel,
                              GError            **error)
 {
     gchar       *tunnel_sock;
@@ -2022,7 +2078,8 @@ container_start_ssh_tunnel(PodContainerModule *self,
     }
 
     if (!container_wait_for_tunnel(proc, tunnel_sock,
-                                   self->tunnel_ready_timeout_ms, error))
+                                   self->tunnel_ready_timeout_ms, cancel,
+                                   error))
     {
         g_subprocess_force_exit(proc);
         g_subprocess_wait(proc, NULL, NULL);
@@ -2035,6 +2092,8 @@ container_start_ssh_tunnel(PodContainerModule *self,
     self->ssh_proc          = proc;
     self->ssh_tunnel_socket = tunnel_sock;
     self->conn_type         = CONTAINER_CONN_UNIX;
+    g_free(self->ssh_uri);
+    self->ssh_uri           = g_strdup(ssh_uri);
 
     return TRUE;
 }
@@ -2051,6 +2110,7 @@ container_start_ssh_tunnel(PodContainerModule *self,
 static gboolean
 container_resolve_named_connection(PodContainerModule *self,
                                     const gchar        *name,
+                                    GCancellable       *cancel,
                                     GError            **error)
 {
     const gchar *argv[] = {
@@ -2118,7 +2178,7 @@ container_resolve_named_connection(PodContainerModule *self,
     /* Resolve the URI */
     if (g_str_has_prefix(resolved_uri, "ssh://"))
     {
-        ok = container_start_ssh_tunnel(self, resolved_uri, error);
+        ok = container_start_ssh_tunnel(self, resolved_uri, cancel, error);
         if (!ok)
             self->conn_type = CONTAINER_CONN_NAMED;
     }
@@ -2245,14 +2305,21 @@ container_apply_connection_uri(PodContainerModule *self,
 {
     g_mutex_lock(&self->endpoint_lock);
 
+    /* A URI replaces whatever tunnel the last one had. */
+    container_stop_ssh_tunnel(self);
+    g_clear_pointer(&self->ssh_uri, g_free);
+
     self->conn_type = container_classify_connection_uri(self, uri);
 
     if (self->conn_type == CONTAINER_CONN_SSH)
     {
         GError *ssh_error = NULL;
 
+        /* Kept whatever happens now: the next request tries again. */
+        self->ssh_uri = g_strdup(uri);
+
         /* A successful tunnel leaves conn_type UNIX: it is a local socket now. */
-        if (!container_start_ssh_tunnel(self, uri, &ssh_error))
+        if (!container_start_ssh_tunnel(self, uri, NULL, &ssh_error))
         {
             g_info("ContainerModule: SSH tunnel failed: %s", ssh_error->message);
             g_error_free(ssh_error);
@@ -3041,9 +3108,9 @@ handle_logs(PodContainerModule *self,
         g_variant_builder_add(&rb, "{sv}", "container_id",
                               pod_variant_new_string_lossy(target));
         g_variant_builder_add(&rb, "{sv}", "stdout",
-                              pod_variant_new_string_lossy(out->str));
+                              pod_variant_new_string_lossy_len(out->str, out->len));
         g_variant_builder_add(&rb, "{sv}", "stderr",
-                              pod_variant_new_string_lossy(err->str));
+                              pod_variant_new_string_lossy_len(err->str, err->len));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -3051,6 +3118,156 @@ handle_logs(PodContainerModule *self,
     g_string_free(err, TRUE);
 
     return TRUE;
+}
+
+/*
+ * stats_number:
+ * @path: member names, from the outside in, separated by '/'
+ *
+ * Returns: the number at @path in @stats, or 0 when there is none there
+ */
+static gdouble
+stats_number(GVariant    *stats,
+             const gchar *path)
+{
+    g_auto(GStrv)       names = g_strsplit(path, "/", -1);
+    g_autoptr(GVariant) at = g_variant_ref(stats);
+    guint               i;
+
+    for (i = 0; names[i] != NULL; i++)
+    {
+        GVariant *next;
+
+        if (!g_variant_is_of_type(at, G_VARIANT_TYPE_VARDICT))
+            return 0.0;
+        next = g_variant_lookup_value(at, names[i], NULL);
+        if (next == NULL)
+            return 0.0;
+        g_variant_unref(at);
+        at = next;
+    }
+
+    /* json-glib deserialises a JSON number as one of these two. */
+    if (g_variant_is_of_type(at, G_VARIANT_TYPE_INT64))
+        return (gdouble)g_variant_get_int64(at);
+    if (g_variant_is_of_type(at, G_VARIANT_TYPE_DOUBLE))
+        return g_variant_get_double(at);
+    return 0.0;
+}
+
+static void
+stats_add_number(GVariantBuilder *rb,
+                 const gchar     *key,
+                 gdouble          value,
+                 const gchar     *format)
+{
+    gchar text[G_ASCII_DTOSTR_BUF_SIZE];
+
+    g_ascii_formatd(text, sizeof(text), format, value);
+    g_variant_builder_add(rb, "{sv}", key, g_variant_new_string(text));
+}
+
+/*
+ * stats_add_fields:
+ *
+ * podman answers in the Docker API's shape: counters, nested by kind, with
+ * the reading before beside them. cpu_percent and memory_percent were
+ * looked for as strings at the top, where nothing puts them, so both read
+ * "0" for every container and an alert on either never fired; the other
+ * documented fields were not sent at all.
+ */
+static void
+stats_add_fields(GVariantBuilder *rb,
+                 GVariant        *stats)
+{
+    g_autoptr(GVariant) networks = NULL;
+    g_autoptr(GVariant) blkio = NULL;
+    g_autoptr(GVariant) blocks = NULL;
+    gdouble cpu;
+    gdouble system;
+    gdouble before;
+    gdouble cpu_percent;
+    gdouble usage;
+    gdouble limit;
+    gdouble rx = 0;
+    gdouble tx = 0;
+    gdouble read = 0;
+    gdouble written = 0;
+
+    if (!g_variant_is_of_type(stats, G_VARIANT_TYPE_VARDICT))
+        return;
+
+    /*
+     * The share of the machine's CPU time between the two readings, times
+     * the CPUs, as `docker stats` counts it: 100 is one CPU busy. Without
+     * an earlier reading, podman's own figure.
+     */
+    cpu    = stats_number(stats, "cpu_stats/cpu_usage/total_usage") -
+             stats_number(stats, "precpu_stats/cpu_usage/total_usage");
+    before = stats_number(stats, "precpu_stats/system_cpu_usage");
+    system = stats_number(stats, "cpu_stats/system_cpu_usage") - before;
+    if (before > 0 && system > 0 && cpu >= 0)
+        cpu_percent = cpu / system * 100.0 *
+                      MAX(stats_number(stats, "cpu_stats/online_cpus"), 1.0);
+    else
+        cpu_percent = stats_number(stats, "cpu_stats/cpu");
+
+    usage = stats_number(stats, "memory_stats/usage");
+    limit = stats_number(stats, "memory_stats/limit");
+
+    networks = g_variant_lookup_value(stats, "networks",
+                                      G_VARIANT_TYPE_VARDICT);
+    if (networks != NULL)
+    {
+        GVariantIter  iter;
+        const gchar  *name;
+        GVariant     *one;
+
+        g_variant_iter_init(&iter, networks);
+        while (g_variant_iter_loop(&iter, "{&sv}", &name, &one))
+        {
+            rx += stats_number(one, "rx_bytes");
+            tx += stats_number(one, "tx_bytes");
+        }
+    }
+
+    /* [{"op": "read", "value": N}, ...]; the case of op has varied. */
+    blkio = g_variant_lookup_value(stats, "blkio_stats",
+                                   G_VARIANT_TYPE_VARDICT);
+    if (blkio != NULL)
+        blocks = g_variant_lookup_value(blkio, "io_service_bytes_recursive",
+                                        G_VARIANT_TYPE("av"));
+    if (blocks != NULL)
+    {
+        GVariantIter  iter;
+        GVariant     *one;
+
+        g_variant_iter_init(&iter, blocks);
+        while (g_variant_iter_loop(&iter, "v", &one))
+        {
+            const gchar *op = NULL;
+
+            if (!g_variant_is_of_type(one, G_VARIANT_TYPE_VARDICT) ||
+                !g_variant_lookup(one, "op", "&s", &op))
+                continue;
+            if (g_ascii_strcasecmp(op, "read") == 0)
+                read += stats_number(one, "value");
+            else if (g_ascii_strcasecmp(op, "write") == 0)
+                written += stats_number(one, "value");
+        }
+    }
+
+    stats_add_number(rb, "cpu_percent", cpu_percent, "%.2f");
+    stats_add_number(rb, "memory_percent",
+                     limit > 0 ? usage / limit * 100.0 : 0.0, "%.2f");
+    stats_add_number(rb, "memory_usage", usage, "%.0f");
+    stats_add_number(rb, "memory_limit", limit, "%.0f");
+    stats_add_number(rb, "net_input", rx, "%.0f");
+    stats_add_number(rb, "net_output", tx, "%.0f");
+    stats_add_number(rb, "block_input", read, "%.0f");
+    stats_add_number(rb, "block_output", written, "%.0f");
+    stats_add_number(rb, "pids", stats_number(stats, "pids_stats/current"),
+                     "%.0f");
 }
 
 static gboolean
@@ -3079,20 +3296,9 @@ handle_stats(PodContainerModule *self,
     if (resp != NULL)
     {
         GVariantBuilder rb;
-        const gchar *cpu  = NULL;
-        const gchar *mem  = NULL;
-
-        if (g_variant_is_of_type(resp, G_VARIANT_TYPE("a{sv}")))
-        {
-            g_variant_lookup(resp, "cpu_percent",    "&s", &cpu);
-            g_variant_lookup(resp, "memory_percent", "&s", &mem);
-        }
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&rb, "{sv}", "cpu_percent",
-                              pod_variant_new_string_lossy(cpu != NULL ? cpu : "0"));
-        g_variant_builder_add(&rb, "{sv}", "memory_percent",
-                              pod_variant_new_string_lossy(mem != NULL ? mem : "0"));
+        stats_add_fields(&rb, resp);
 
         if (result != NULL)
             *result = g_variant_builder_end(&rb);
@@ -3493,9 +3699,9 @@ handle_exec(PodContainerModule *self,
         g_variant_builder_add(&rb, "{sv}", "exit_code",
                               pod_variant_new_string_lossy(code_str));
         g_variant_builder_add(&rb, "{sv}", "stdout",
-                              pod_variant_new_string_lossy(out->str));
+                              pod_variant_new_string_lossy_len(out->str, out->len));
         g_variant_builder_add(&rb, "{sv}", "stderr",
-                              pod_variant_new_string_lossy(err->str));
+                              pod_variant_new_string_lossy_len(err->str, err->len));
         *result = g_variant_builder_end(&rb);
     }
 
@@ -3660,16 +3866,94 @@ spec_add_mount(JsonBuilder *builder, JsonObject *mount)
     json_builder_end_object(builder);
 }
 
-gchar *
-pod_container_module_build_create_spec(const gchar  *image,
-                                       const gchar  *name,
-                                       const gchar  *env_json,
-                                       const gchar  *ports_json,
-                                       const gchar  *mounts_json,
-                                       const gchar  *command_json,
-                                       const gchar  *selinux_level,
-                                       gboolean      init,
-                                       GError      **error)
+/*
+ * @volumes_json, a JSON array of {source, destination, read_only}, as the
+ * create spec's "volumes": podman's named volumes, which it creates when
+ * they do not exist yet. They are a list of their own there, beside
+ * "mounts".
+ */
+static gboolean
+spec_add_volumes(JsonBuilder  *builder,
+                 const gchar  *volumes_json,
+                 GError      **error)
+{
+    g_autoptr(JsonParser) parser = json_parser_new();
+    JsonNode  *node;
+    JsonArray *array;
+    guint      i;
+
+    if (!json_parser_load_from_data(parser, volumes_json, -1, error))
+    {
+        g_prefix_error(error, "container create: volumes is not valid JSON: ");
+        return FALSE;
+    }
+
+    node = json_parser_get_root(parser);
+    if (node == NULL || !JSON_NODE_HOLDS_ARRAY(node))
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                    "container create: volumes must be a JSON array");
+        return FALSE;
+    }
+
+    array = json_node_get_array(node);
+    json_builder_set_member_name(builder, "volumes");
+    json_builder_begin_array(builder);
+
+    for (i = 0; i < json_array_get_length(array); i++)
+    {
+        JsonNode    *element = json_array_get_element(array, i);
+        JsonObject  *volume = JSON_NODE_HOLDS_OBJECT(element)
+                              ? json_node_get_object(element) : NULL;
+        const gchar *source = NULL;
+        const gchar *destination = NULL;
+
+        if (volume != NULL)
+        {
+            source = json_object_get_string_member_with_default(
+                volume, "source", NULL);
+            destination = json_object_get_string_member_with_default(
+                volume, "destination", NULL);
+        }
+        if (source == NULL || destination == NULL)
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                        "container create: volume %u needs a source (the "
+                        "volume's name) and a destination", i);
+            return FALSE;
+        }
+
+        json_builder_begin_object(builder);
+        json_builder_set_member_name(builder, "Name");
+        json_builder_add_string_value(builder, source);
+        json_builder_set_member_name(builder, "Dest");
+        json_builder_add_string_value(builder, destination);
+        json_builder_set_member_name(builder, "Options");
+        json_builder_begin_array(builder);
+        json_builder_add_string_value(
+            builder,
+            json_object_get_boolean_member_with_default(volume, "read_only",
+                                                        FALSE)
+            ? "ro" : "rw");
+        json_builder_end_array(builder);
+        json_builder_end_object(builder);
+    }
+
+    json_builder_end_array(builder);
+    return TRUE;
+}
+
+static gchar *
+container_build_create_spec(const gchar  *image,
+                            const gchar  *name,
+                            const gchar  *env_json,
+                            const gchar  *ports_json,
+                            const gchar  *volumes_json,
+                            const gchar  *mounts_json,
+                            const gchar  *command_json,
+                            const gchar  *selinux_level,
+                            gboolean      init,
+                            GError      **error)
 {
     g_autoptr(JsonBuilder) builder = NULL;
     g_autoptr(JsonGenerator) generator = NULL;
@@ -3755,6 +4039,10 @@ pod_container_module_build_create_spec(const gchar  *image,
                                json_node_copy(json_parser_get_root(parser)));
     }
 
+    if (volumes_json != NULL && volumes_json[0] != '\0' &&
+        !spec_add_volumes(builder, volumes_json, error))
+        return NULL;
+
     if (mounts_json != NULL && mounts_json[0] != '\0')
     {
         g_autoptr(JsonParser) parser = json_parser_new();
@@ -3826,6 +4114,22 @@ pod_container_module_build_create_spec(const gchar  *image,
     return json_generator_to_data(generator, NULL);
 }
 
+gchar *
+pod_container_module_build_create_spec(const gchar  *image,
+                                       const gchar  *name,
+                                       const gchar  *env_json,
+                                       const gchar  *ports_json,
+                                       const gchar  *mounts_json,
+                                       const gchar  *command_json,
+                                       const gchar  *selinux_level,
+                                       gboolean      init,
+                                       GError      **error)
+{
+    return container_build_create_spec(image, name, env_json, ports_json,
+                                       NULL, mounts_json, command_json,
+                                       selinux_level, init, error);
+}
+
 static gboolean
 handle_create(PodContainerModule *self,
                const gchar        *image,
@@ -3835,9 +4139,12 @@ handle_create(PodContainerModule *self,
 {
     GVariant  *resp;
     g_autofree gchar *body = NULL;
-    const gchar *name   = handler_get_param_string(params, "name",    2);
-    const gchar *env    = handler_get_param_string(params, "env",     3);
-    const gchar *ports  = handler_get_param_string(params, "ports",   4);
+    /* Positions as create_params declares them: named DSL arguments are
+     * put in that order too, so one that is off by one is off for both. */
+    const gchar *name   = handler_get_param_string(params, "name",    1);
+    const gchar *env    = handler_get_param_string(params, "env",    2);
+    const gchar *ports  = handler_get_param_string(params, "ports",    3);
+    const gchar *volumes = handler_get_param_string(params, "volumes", 4);
     const gchar *mounts = handler_get_param_string(params, "mounts",  5);
     const gchar *command = handler_get_param_string(params, "command", 6);
     const gchar *selinux_level =
@@ -3851,9 +4158,9 @@ handle_create(PodContainerModule *self,
     gboolean    ok;
     const gchar *id_str = NULL;
 
-    body = pod_container_module_build_create_spec(image, name, env, ports,
-                                                  mounts, command,
-                                                  selinux_level, init, error);
+    body = container_build_create_spec(image, name, env, ports, volumes,
+                                       mounts, command, selinux_level, init,
+                                       error);
     if (body == NULL)
     {
         if (result != NULL)
@@ -4432,7 +4739,9 @@ pod_container_module_get_handler_params(PodEventHandler *self,
         { "name",    "string", "Container name",               FALSE },
         { "env",     "string", "Environment variables (JSON)", FALSE },
         { "ports",   "string", "Port mappings (JSON)",         FALSE },
-        { "volumes", "string", "Named volume mounts (JSON)",   FALSE },
+        { "volumes", "string", "Named volumes (JSON array of "
+                               "{source,destination,read_only})",
+                                                                FALSE },
         { "mounts",  "string", "Mounts (JSON array of "
                                "{source,destination,type,read_only,relabel,size})",
                                                                 FALSE },
@@ -4977,6 +5286,7 @@ pod_container_module_finalize(GObject *object)
     g_free(self->named_connection);
     g_free(self->tcp_host);
     g_free(self->ssh_tunnel_socket);
+    g_free(self->ssh_uri);
     g_mutex_clear(&self->endpoint_lock);
 
     G_OBJECT_CLASS(pod_container_module_parent_class)->finalize(object);
