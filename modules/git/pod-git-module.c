@@ -188,6 +188,13 @@ git_build_argv(const gchar  *repo_path,
 }
 
 /*
+ * The longest one git invocation may take. A pull or a push of a large
+ * repository is slow and allowed to be; one waiting on a server that has
+ * gone away is not coming back, and it holds the engine's loop.
+ */
+#define GIT_COMMAND_TIMEOUT_MS (5 * 60 * 1000)
+
+/*
  * run_git_argv:
  * @argv: the full argv (git, -C, the repo, then git's words)
  *
@@ -198,15 +205,12 @@ static gchar *
 run_git_argv(gchar **argv)
 {
     gchar   *std_out = NULL;
-    gchar   *std_err = NULL;
-    gint     wait_status = 0;
-    gboolean ok;
+    gint     exit_status = -1;
 
-    ok = g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
-                      &std_out, &std_err, &wait_status, NULL);
-    g_free(std_err);
-
-    if (!ok || !g_spawn_check_wait_status(wait_status, NULL))
+    if (!pod_subprocess_run_sync_full((const gchar *const *)argv, NULL,
+                                      GIT_COMMAND_TIMEOUT_MS, TRUE,
+                                      &std_out, NULL, &exit_status, NULL) ||
+        exit_status != 0)
     {
         g_free(std_out);
         return NULL;

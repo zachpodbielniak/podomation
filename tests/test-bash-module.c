@@ -476,6 +476,84 @@ test_bash_module_run_inline_invalid_utf8(void)
 	g_object_unref(m);
 }
 
+/* ------------------------------------------------------------------ */
+/* Test: a script that never ends is ended (VENTURE #1001)             */
+/* ------------------------------------------------------------------ */
+
+static void
+test_bash_module_script_is_bounded(void)
+{
+	static const gchar *const handlers[] = { "run_file", "run_inline" };
+	g_autoptr(PodConfig)  config = pod_config_new();
+	g_autoptr(GError)     error = NULL;
+	g_autofree gchar     *script = NULL;
+	gint                  fd;
+	guint                 i;
+
+	/* As libreclaw embeds the engine: nothing else bounds a handler. */
+	pod_config_set_handler_timeout_seconds(config, 0);
+	config->modules.process.timeout_seconds = 1;
+
+	fd = g_file_open_tmp("pod-bash-test-XXXXXX.sh", &script, &error);
+	g_assert_no_error(error);
+	close(fd);
+	g_assert_true(g_file_set_contents(script, "sleep 20\n", -1, NULL));
+
+	for (i = 0; i < G_N_ELEMENTS(handlers); i++)
+	{
+		PodBashModule *m = g_object_new(POD_TYPE_BASH_MODULE, NULL);
+		GVariant      *result = NULL;
+		GVariant      *params;
+		gint64         began = g_get_monotonic_time();
+
+		pod_module_configure(POD_MODULE(m), config);
+		params = g_variant_ref_sink(g_variant_new("(s)",
+			i == 0 ? script : "sleep 20"));
+
+		g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+		                      "*exceeded its time budget*");
+		g_assert_false(pod_event_handler_handle_event(
+			POD_EVENT_HANDLER(m), handlers[i], NULL, params, &result));
+		g_test_assert_expected_messages();
+		g_assert_null(result);
+		g_assert_cmpint(g_get_monotonic_time() - began, <,
+		                15 * G_USEC_PER_SEC);
+
+		g_variant_unref(params);
+		g_object_unref(m);
+	}
+
+	g_assert_cmpint(g_unlink(script), ==, 0);
+}
+
+/* The script still gets its environment, and one with time finishes. */
+static void
+test_bash_module_time_budget(void)
+{
+	g_autoptr(PodConfig) config = pod_config_new();
+	g_autoptr(GVariant)  params = NULL;
+	g_autoptr(GVariant)  result = NULL;
+	const gchar         *seen = NULL;
+	PodBashModule       *m = g_object_new(POD_TYPE_BASH_MODULE, NULL);
+
+	pod_module_configure(POD_MODULE(m), config);
+	pod_config_set_handler_timeout_seconds(config, 30);
+	g_assert_cmpuint(bash_time_budget_ms(m), ==, 31000);
+	pod_config_set_handler_timeout_seconds(config, 0);
+	config->modules.process.timeout_seconds = 0;
+	g_assert_cmpuint(bash_time_budget_ms(m), ==, POD_SUBPROCESS_NO_TIMEOUT);
+
+	params = g_variant_ref_sink(g_variant_new_parsed(
+		"{'code': <'echo seen=$POD_PARAM_WHO'>, 'who': <'me'>}"));
+	g_assert_true(pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "run_inline", NULL, params, &result));
+	g_variant_ref_sink(result);
+	g_assert_true(g_variant_lookup(result, "seen", "&s", &seen));
+	g_assert_cmpstr(seen, ==, "me");
+
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -524,6 +602,11 @@ main(int   argc,
 	                test_bash_module_handler_params_unknown);
 	g_test_add_func("/bash-module/run-inline-invalid-utf8",
 	                test_bash_module_run_inline_invalid_utf8);
+
+	g_test_add_func("/bash-module/script-is-bounded",
+	                test_bash_module_script_is_bounded);
+	g_test_add_func("/bash-module/time-budget",
+	                test_bash_module_time_budget);
 
 	return g_test_run();
 }

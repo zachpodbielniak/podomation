@@ -23,7 +23,6 @@
 
 #include <podomation.h>
 #include <string.h>
-#include <sys/wait.h>	/* WIFEXITED, WEXITSTATUS: POSIX puts them here; glibc also has them in stdlib.h */
 
 #include "pod-systemd-private.h"
 
@@ -187,24 +186,28 @@ sd_is_unitfiles_op(const gchar *event_name)
             g_strcmp0(event_name, "unmask")  == 0);
 }
 
+/* Longer than the 90 seconds systemd itself gives a unit to start or stop. */
+#define SYSTEMCTL_TIMEOUT_MS (2 * 60 * 1000)
+
 /* Dispatch a control operation via `sudo systemctl <cmd> <unit>`.
  * Only called for system-bus (non-user) calls with use_sudo set. */
 static gboolean
 sd_sudo_systemctl(const gchar *cmd, const gchar *unit)
 {
-    gchar   *argv[5];
-    gint     exit_status = 0;
-    gboolean ok;
+    const gchar *argv[5];
+    gint         exit_status = -1;
 
     argv[0] = "sudo";
     argv[1] = "systemctl";
-    argv[2] = (gchar *)cmd;
-    argv[3] = (gchar *)unit;
+    argv[2] = cmd;
+    argv[3] = unit;
     argv[4] = NULL;
 
-    ok = g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
-                      NULL, NULL, NULL, NULL, &exit_status, NULL);
-    return ok && WIFEXITED(exit_status) && WEXITSTATUS(exit_status) == 0;
+    /* Bounded: a sudo that asks for a password waits for one for ever. */
+    return pod_subprocess_run_sync_full(argv, NULL,
+                                        SYSTEMCTL_TIMEOUT_MS, TRUE,
+                                        NULL, NULL, &exit_status, NULL) &&
+           exit_status == 0;
 }
 
 static gboolean

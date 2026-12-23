@@ -161,6 +161,32 @@ gboolean pod_subprocess_run_sync_capped(const gchar *const  *argv,
                                         GError             **error);
 
 /**
+ * pod_subprocess_run_sync_environ:
+ * @argv: (array zero-terminated=1): NULL-terminated command and arguments
+ * @envp: (nullable) (array zero-terminated=1): the child's whole
+ *   environment as "NAME=value" strings, or %NULL for the caller's own
+ * @timeout_ms: as for pod_subprocess_run_sync_full()
+ * @stdout_text: (out) (optional) (nullable): child stdout, or %NULL to discard
+ * @stderr_text: (out) (optional) (nullable): child stderr, or %NULL to discard
+ * @exit_status: (out) (optional): child exit status, or -1 if it was
+ *   terminated by a signal; %NULL to ignore
+ * @error: (out) (optional): return location for a #GError
+ *
+ * pod_subprocess_run_sync_full() for a child that is told things through
+ * its environment, as a script handler's is. Output that is not UTF-8 is
+ * repaired.
+ *
+ * Returns: %TRUE if the child ran to completion within the budget
+ */
+gboolean pod_subprocess_run_sync_environ(const gchar *const  *argv,
+                                         const gchar *const  *envp,
+                                         guint                timeout_ms,
+                                         gchar              **stdout_text,
+                                         gchar              **stderr_text,
+                                         gint                *exit_status,
+                                         GError             **error);
+
+/**
  * pod_subprocess_run_async:
  * @argv: (array zero-terminated=1): NULL-terminated command and arguments
  * @stdin_text: (nullable): text to write to the child's stdin, or %NULL

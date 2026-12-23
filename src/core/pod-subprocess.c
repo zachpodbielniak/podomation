@@ -514,6 +514,7 @@ capped_start(GTask       *task,
  */
 static void
 run_async_internal(const gchar *const  *argv,
+                   const gchar *const  *envp,
                    const gchar         *stdin_text,
                    guint                timeout_ms,
                    gboolean             repair_utf8,
@@ -542,6 +543,8 @@ run_async_internal(const gchar *const  *argv,
                                          G_SUBPROCESS_FLAGS_STDERR_PIPE);
     g_subprocess_launcher_set_child_setup(launcher, child_setup_new_group,
                                           NULL, NULL);
+    if (envp != NULL)
+        g_subprocess_launcher_set_environ(launcher, (gchar **)envp);
     proc = g_subprocess_launcher_spawnv(launcher, argv, &error);
     g_object_unref(launcher);
 
@@ -626,7 +629,7 @@ pod_subprocess_run_async(const gchar *const  *argv,
 {
     g_return_if_fail(argv != NULL && argv[0] != NULL);
 
-    run_async_internal(argv, stdin_text, timeout_ms, FALSE, 0, cancellable,
+    run_async_internal(argv, NULL, stdin_text, timeout_ms, FALSE, 0, cancellable,
                        callback, user_data);
 }
 
@@ -750,17 +753,19 @@ pod_subprocess_run_sync_full(const gchar *const  *argv,
                                           error);
 }
 
-gboolean
-pod_subprocess_run_sync_capped(const gchar *const  *argv,
-                               const gchar         *stdin_text,
-                               guint                timeout_ms,
-                               gboolean             repair_utf8,
-                               gsize                max_output_bytes,
-                               gchar              **stdout_text,
-                               gchar              **stderr_text,
-                               gint                *exit_status,
-                               gboolean            *truncated,
-                               GError             **error)
+/* Every sync form ends here. */
+static gboolean
+run_sync_internal(const gchar *const  *argv,
+                  const gchar *const  *envp,
+                  const gchar         *stdin_text,
+                  guint                timeout_ms,
+                  gboolean             repair_utf8,
+                  gsize                max_output_bytes,
+                  gchar              **stdout_text,
+                  gchar              **stderr_text,
+                  gint                *exit_status,
+                  gboolean            *truncated,
+                  GError             **error)
 {
     GMainContext *context;
     SyncCtx       ctx;
@@ -784,7 +789,7 @@ pod_subprocess_run_sync_capped(const gchar *const  *argv,
     context = g_main_context_new();
     g_main_context_push_thread_default(context);
 
-    run_async_internal(argv, stdin_text, timeout_ms, repair_utf8,
+    run_async_internal(argv, envp, stdin_text, timeout_ms, repair_utf8,
                        max_output_bytes, NULL, on_sync_done, &ctx);
 
     while (!ctx.done)
@@ -818,4 +823,35 @@ pod_subprocess_run_sync_capped(const gchar *const  *argv,
         *truncated = ctx.truncated;
 
     return TRUE;
+}
+
+gboolean
+pod_subprocess_run_sync_capped(const gchar *const  *argv,
+                               const gchar         *stdin_text,
+                               guint                timeout_ms,
+                               gboolean             repair_utf8,
+                               gsize                max_output_bytes,
+                               gchar              **stdout_text,
+                               gchar              **stderr_text,
+                               gint                *exit_status,
+                               gboolean            *truncated,
+                               GError             **error)
+{
+    return run_sync_internal(argv, NULL, stdin_text, timeout_ms, repair_utf8,
+                             max_output_bytes, stdout_text, stderr_text,
+                             exit_status, truncated, error);
+}
+
+gboolean
+pod_subprocess_run_sync_environ(const gchar *const  *argv,
+                                const gchar *const  *envp,
+                                guint                timeout_ms,
+                                gchar              **stdout_text,
+                                gchar              **stderr_text,
+                                gint                *exit_status,
+                                GError             **error)
+{
+    return run_sync_internal(argv, envp, NULL, timeout_ms, TRUE, 0,
+                             stdout_text, stderr_text, exit_status, NULL,
+                             error);
 }

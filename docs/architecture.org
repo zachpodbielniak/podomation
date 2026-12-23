@@ -157,7 +157,9 @@ deadline the dispatch ends with =POD_ERROR_HANDLER_TIMEOUT=, the
 =handler_timeouts= counter rises and the handler's cancellable is cancelled. A
 handler that watches its cancellable stops; one that does not --- every module
 without a native async path runs its synchronous handler on a worker thread,
-which cannot be interrupted --- keeps running, *abandoned*. Its side effects
+which cannot be interrupted --- keeps running, *abandoned*. (A script run by
+=bash->run_file()= or =run_inline()= is killed a second later. With the timeout at
+0 it is =modules.process.timeout_seconds= that bounds one.) Its side effects
 may still happen after the timeout was reported, and its completion is logged
 (succeeded or failed, and how late) and discarded.
 

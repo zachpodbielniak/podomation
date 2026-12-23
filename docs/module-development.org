@@ -899,6 +899,8 @@ my_capture(const gchar *const *argv)
 }
 #+end_src
 
+A child that is told things through its environment takes =pod_subprocess_run_sync_environ()=.
+
 On expiry the child's *process group* is killed, the pipe reads are cancelled, the child is reaped, and the call fails with =POD_ERROR_SUBPROCESS_TIMEOUT=. Every child is spawned as the leader of a group of its own for this: killing only the child --- all the helper did before 1.1.1 --- returned on time and left whatever it had started (a =sleep &=, the =podman= a wrapper drove) running and holding the pipe (VENTURE #725). Cancelling the reads still matters on top of the kill, because a descendant that left the group can hold the pipe too. A child in its own group also no longer receives a terminal's =^C= aimed at the engine; the deadline is what ends it. A non-zero exit is *not* an error -- it comes back through the =exit_status= out-parameter, so a =wait_check=-style caller writes:
 
 #+begin_src C

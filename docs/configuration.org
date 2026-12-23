@@ -130,7 +130,8 @@ modules:
   process:
     enabled: true
     default_shell: "/bin/sh"    # Shell used for command execution
-    timeout_seconds: 30         # Default child process timeout
+    timeout_seconds: 30         # Bounds bash->run_file/run_inline when
+                                # handler_timeout_seconds is 0 (0 = never)
 
   # --- Email (SMTP sender) ---
   email:

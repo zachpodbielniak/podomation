@@ -21,7 +21,6 @@
 #include <glib/gstdio.h>
 #include <string.h>
 #include <signal.h>
-#include <sys/wait.h>
 
 /* ------------------------------------------------------------------ */
 /*  Error domain                                                       */
@@ -59,6 +58,7 @@ struct _PodBashModule
     guint                source_child_id; /* GLib source ID for child watch */
     GMainContext        *main_context;   /* unowned, for event dispatch */
     volatile gint        running;        /* TRUE while source is active */
+    PodConfig           *config;         /* the engine's, from configure(); nullable */
 };
 
 /* ------------------------------------------------------------------ */
@@ -301,6 +301,67 @@ parse_kv_output(const gchar *stdout_text,
 }
 
 /* ------------------------------------------------------------------ */
+/*  Running a script                                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * How long a script may take, in milliseconds.
+ *
+ * Under engine.handler_timeout_seconds the engine gives up on the handler
+ * then and discards its answer, so the script is ended just after: a
+ * second later, so that the dispatch is what times out. With that at 0
+ * nothing else bounds the script, and the thread waiting for it is the
+ * engine's own loop; process.timeout_seconds, the time a child process
+ * may take, does. 0 there waits for ever.
+ */
+static guint
+bash_time_budget_ms(PodBashModule *self)
+{
+    PodConfig *cfg;
+    guint      seconds;
+
+    cfg = self->config != NULL ? self->config : pod_config_get_default();
+    seconds = pod_config_get_handler_timeout_seconds(cfg);
+    if (seconds > 0)
+        seconds = MIN(seconds, G_MAXUINT / 1000 - 2) + 1;
+    else if (cfg->modules.process.timeout_seconds > 0)
+        seconds = MIN((guint)cfg->modules.process.timeout_seconds,
+                      G_MAXUINT / 1000 - 1);
+    else
+        return POD_SUBPROCESS_NO_TIMEOUT;
+
+    return seconds * 1000;
+}
+
+/*
+ * Runs `bash @path`, bounded.  This was a g_spawn_sync(), which has no
+ * deadline, so a script that never ended held the whole engine for ever.
+ */
+static gboolean
+bash_run(PodBashModule  *self,
+         const gchar    *path,
+         GVariant       *event_data,
+         GVariant       *params,
+         gchar         **std_out,
+         gchar         **std_err,
+         gint           *exit_code,
+         GError        **error)
+{
+    const gchar   *argv[3];
+    g_auto(GStrv)  envp = NULL;
+
+    argv[0] = "bash";
+    argv[1] = path;
+    argv[2] = NULL;
+    envp    = build_env_array(event_data, params);
+
+    return pod_subprocess_run_sync_environ(argv, (const gchar *const *)envp,
+                                           bash_time_budget_ms(self),
+                                           std_out, std_err, exit_code,
+                                           error);
+}
+
+/* ------------------------------------------------------------------ */
 /*  Handler implementations                                            */
 /* ------------------------------------------------------------------ */
 
@@ -312,13 +373,9 @@ handle_run_file(PodBashModule  *self,
                 GError        **error)
 {
     const gchar *path = NULL;
-    g_auto(GStrv) envp = NULL;
     g_autofree gchar *std_out = NULL;
     g_autofree gchar *std_err = NULL;
-    gint exit_status = 0;
-    gchar *argv[3];
-
-    (void)self;
+    gint exit_code = -1;
 
     /* Extract path from params */
     if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
@@ -345,30 +402,11 @@ handle_run_file(PodBashModule  *self,
         return FALSE;
     }
 
-    envp = build_env_array(event_data, params);
-
-    argv[0] = "bash";
-    argv[1] = (gchar *)path;
-    argv[2] = NULL;
-
-    if (!g_spawn_sync(NULL,        /* working_directory */
-                      argv,
-                      envp,
-                      G_SPAWN_SEARCH_PATH,
-                      NULL, NULL,  /* child_setup */
-                      &std_out,
-                      &std_err,
-                      &exit_status,
-                      error))
-    {
+    if (!bash_run(self, path, event_data, params, &std_out, &std_err,
+                  &exit_code, error))
         return FALSE;
-    }
 
-    /* Check exit status: success only if child exited normally with 0 */
-    gint exit_code = -1;
-    if (WIFEXITED(exit_status))
-        exit_code = WEXITSTATUS(exit_status);
-
+    /* Success only if the script exited, rather than being killed, with 0. */
     if (exit_code != 0)
     {
         g_set_error(error, POD_BASH_ERROR, POD_BASH_ERROR_EXEC,
@@ -391,15 +429,11 @@ handle_run_inline(PodBashModule  *self,
                   GError        **error)
 {
     const gchar *code = NULL;
-    g_auto(GStrv) envp = NULL;
     g_autofree gchar *std_out = NULL;
     g_autofree gchar *std_err = NULL;
     g_autofree gchar *temp_path = NULL;
-    gint exit_status = 0;
+    gint exit_code = -1;
     gint fd;
-    gchar *argv[3];
-
-    (void)self;
 
     /* Extract code from params */
     if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
@@ -432,21 +466,8 @@ handle_run_inline(PodBashModule  *self,
     }
     close(fd);
 
-    envp = build_env_array(event_data, params);
-
-    argv[0] = "bash";
-    argv[1] = temp_path;
-    argv[2] = NULL;
-
-    if (!g_spawn_sync(NULL,
-                      argv,
-                      envp,
-                      G_SPAWN_SEARCH_PATH,
-                      NULL, NULL,
-                      &std_out,
-                      &std_err,
-                      &exit_status,
-                      error))
+    if (!bash_run(self, temp_path, event_data, params, &std_out, &std_err,
+                  &exit_code, error))
     {
         g_unlink(temp_path);
         return FALSE;
@@ -454,11 +475,7 @@ handle_run_inline(PodBashModule  *self,
 
     g_unlink(temp_path);
 
-    /* Check exit status: success only if child exited normally with 0 */
-    gint exit_code = -1;
-    if (WIFEXITED(exit_status))
-        exit_code = WEXITSTATUS(exit_status);
-
+    /* Success only if the script exited, rather than being killed, with 0. */
     if (exit_code != 0)
     {
         g_set_error(error, POD_BASH_ERROR, POD_BASH_ERROR_EXEC,
@@ -953,6 +970,9 @@ pod_bash_module_get_help(PodModule *module)
         "NOTES\n"
         "  - Scripts are executed via bash(1) with the user's PATH\n"
         "  - stdout key=value lines are parsed into the result dict\n"
+        "  - run_file and run_inline are killed, with everything they\n"
+        "    started, a second after engine.handler_timeout_seconds, or,\n"
+        "    when that is 0, at modules.process.timeout_seconds (0 = never)\n"
         "  - Source-mode scripts should write lines to stdout continuously\n"
         "  - The source subprocess is terminated with SIGTERM on stop\n";
 }
@@ -961,8 +981,8 @@ static void
 pod_bash_module_configure(PodModule *module,
                           gpointer   config)
 {
-    (void)module;
-    (void)config;
+    if (config != NULL)
+        g_set_object(&POD_BASH_MODULE(module)->config, POD_CONFIG(config));
 }
 
 /* ------------------------------------------------------------------ */
@@ -985,6 +1005,7 @@ pod_bash_module_finalize(GObject *object)
         pod_bash_module_stop(POD_EVENT_SOURCE(self));
 
     g_free(self->source_path);
+    g_clear_object(&self->config);
 
     if (self->source_stdout != NULL)
     {
