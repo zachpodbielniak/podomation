@@ -879,6 +879,7 @@ The =where= clause filters event dispatch based on a condition. When present, th
 - Uses the same comparison operators as conditionals (====, =!==, =<=, =>=, =<==, =>==, ==~=, =!~=)
 - Supports compound conditions with logical operators (=&&=, =||=, =!=) --- same rules as conditionals
 - Can be combined with result capture (=res=)
+- Applies to every kind of handler: =module->handler()=, an inline =bash=, =crispy= or =bacon= body, and an inline =parallel= or =sync= block, where it is decided once for the whole block
 
 *** Examples
 :PROPERTIES:

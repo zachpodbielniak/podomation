@@ -1,0 +1,506 @@
+/*
+ * test-engine-dsl-rules.c - What a DSL rule promises, checked by running it
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ *
+ * The parser tests see that a construct becomes the right tree. These
+ * run the tree: an event is fired, and what the handlers were called
+ * with is the assertion. Each one covers a part of the grammar that was
+ * parsed and then not acted on.
+ */
+
+#include <podomation.h>
+
+#include "pod-test-quiet.h"
+
+/* ------------------------------------------------------------------ */
+/* A source that fires on demand                                       */
+/* ------------------------------------------------------------------ */
+
+#define TEST_TYPE_SRC (test_src_get_type())
+G_DECLARE_FINAL_TYPE(TestSrc, test_src, TEST, SRC, PodModule)
+
+struct _TestSrc
+{
+    PodModule parent_instance;
+};
+
+static gboolean
+test_src_start(PodEventSource  *self,
+               GMainContext    *context,
+               GError         **error)
+{
+    (void)self;
+    (void)context;
+    (void)error;
+    return TRUE;
+}
+
+static void
+test_src_stop(PodEventSource *self)
+{
+    (void)self;
+}
+
+static PodEventKind
+test_src_get_event_kind(PodEventSource *self)
+{
+    (void)self;
+    return POD_EVENT_KIND_CUSTOM;
+}
+
+static const gchar *const *
+test_src_get_supported_events(PodEventSource *self)
+{
+    static const gchar *events[] = { "*", NULL };
+
+    (void)self;
+    return events;
+}
+
+static void
+test_src_iface_init(PodEventSourceInterface *iface)
+{
+    iface->start                = test_src_start;
+    iface->stop                 = test_src_stop;
+    iface->get_event_kind       = test_src_get_event_kind;
+    iface->get_supported_events = test_src_get_supported_events;
+}
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestSrc, test_src, POD_TYPE_MODULE,
+                              G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_SOURCE,
+                                                    test_src_iface_init))
+
+static const gchar *
+test_src_get_name(PodModule *module)
+{
+    (void)module;
+    return "src";
+}
+
+static const gchar *
+test_src_get_description(PodModule *module)
+{
+    (void)module;
+    return "Fires an event on demand";
+}
+
+static gboolean
+test_src_activate(PodModule *module)
+{
+    (void)module;
+    return TRUE;
+}
+
+static void
+test_src_deactivate(PodModule *module)
+{
+    (void)module;
+}
+
+static PodModule *
+test_src_create_instance(PodModule   *self,
+                         const gchar *constructor_name,
+                         GPtrArray   *constructor_args)
+{
+    (void)self;
+    (void)constructor_name;
+    (void)constructor_args;
+    return POD_MODULE(g_object_new(TEST_TYPE_SRC, NULL));
+}
+
+static void
+test_src_class_init(TestSrcClass *klass)
+{
+    PodModuleClass *module_class = POD_MODULE_CLASS(klass);
+
+    module_class->get_name        = test_src_get_name;
+    module_class->get_description = test_src_get_description;
+    module_class->activate        = test_src_activate;
+    module_class->deactivate      = test_src_deactivate;
+    module_class->create_instance = test_src_create_instance;
+}
+
+static void
+test_src_init(TestSrc *self)
+{
+    (void)self;
+}
+
+/* ------------------------------------------------------------------ */
+/* A handler that writes down every call                               */
+/* ------------------------------------------------------------------ */
+
+#define TEST_TYPE_REC (test_rec_get_type())
+G_DECLARE_FINAL_TYPE(TestRec, test_rec, TEST, REC, PodModule)
+
+struct _TestRec
+{
+    PodModule  parent_instance;
+    gchar     *name;
+    GString   *log;          /* "handler(params) " for each call */
+    GVariant  *last_params;  /* owned */
+};
+
+static const PodHandlerParamInfo rec_params[] = {
+    { "first",  "string", "The first word",  TRUE },
+    { "second", "string", "The second word", FALSE }
+};
+
+static gboolean
+test_rec_handle_event(PodEventHandler  *handler,
+                      const gchar      *event_name,
+                      GVariant         *event_data,
+                      GVariant         *params,
+                      GVariant        **result)
+{
+    TestRec *self = TEST_REC(handler);
+
+    (void)event_data;
+
+    g_string_append(self->log, event_name);
+    if (params != NULL)
+    {
+        gchar *text = g_variant_print(params, FALSE);
+
+        g_string_append(self->log, text);
+        g_free(text);
+        g_clear_pointer(&self->last_params, g_variant_unref);
+        self->last_params = g_variant_ref(params);
+    }
+    g_string_append_c(self->log, ' ');
+
+    if (result != NULL)
+    {
+        GVariantDict dict;
+
+        g_variant_dict_init(&dict, NULL);
+        g_variant_dict_insert(&dict, "said", "s", event_name);
+        *result = g_variant_dict_end(&dict);
+    }
+
+    return g_strcmp0(event_name, "boom") != 0;
+}
+
+static const gchar *const *
+test_rec_get_supported_handlers(PodEventHandler *handler)
+{
+    static const gchar *handlers[] = { "*", NULL };
+
+    (void)handler;
+    return handlers;
+}
+
+static const PodHandlerParamInfo *
+test_rec_get_handler_params(PodEventHandler *handler,
+                            const gchar     *handler_name,
+                            guint           *n_params)
+{
+    (void)handler;
+    (void)handler_name;
+    *n_params = G_N_ELEMENTS(rec_params);
+    return rec_params;
+}
+
+static void
+test_rec_iface_init(PodEventHandlerInterface *iface)
+{
+    iface->handle_event           = test_rec_handle_event;
+    iface->get_supported_handlers = test_rec_get_supported_handlers;
+    iface->get_handler_params     = test_rec_get_handler_params;
+}
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestRec, test_rec, POD_TYPE_MODULE,
+                              G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER,
+                                                    test_rec_iface_init))
+
+static const gchar *
+test_rec_get_name(PodModule *module)
+{
+    return TEST_REC(module)->name;
+}
+
+static const gchar *
+test_rec_get_description(PodModule *module)
+{
+    (void)module;
+    return "Writes down every call";
+}
+
+static gboolean
+test_rec_activate(PodModule *module)
+{
+    (void)module;
+    return TRUE;
+}
+
+static void
+test_rec_deactivate(PodModule *module)
+{
+    (void)module;
+}
+
+static void
+test_rec_finalize(GObject *object)
+{
+    TestRec *self = TEST_REC(object);
+
+    g_free(self->name);
+    g_string_free(self->log, TRUE);
+    g_clear_pointer(&self->last_params, g_variant_unref);
+    G_OBJECT_CLASS(test_rec_parent_class)->finalize(object);
+}
+
+static void
+test_rec_class_init(TestRecClass *klass)
+{
+    PodModuleClass *module_class = POD_MODULE_CLASS(klass);
+
+    G_OBJECT_CLASS(klass)->finalize = test_rec_finalize;
+    module_class->get_name          = test_rec_get_name;
+    module_class->get_description   = test_rec_get_description;
+    module_class->activate          = test_rec_activate;
+    module_class->deactivate        = test_rec_deactivate;
+}
+
+static void
+test_rec_init(TestRec *self)
+{
+    self->log = g_string_new(NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* The bench: one engine, one recorder, and a stand-in for bash        */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    GMainContext *context;
+    PodEngine    *engine;
+    TestRec      *rec;    /* borrowed */
+    TestRec      *bash;   /* borrowed */
+} Bench;
+
+static TestRec *
+bench_add_recorder(Bench       *b,
+                   const gchar *name)
+{
+    TestRec *rec = g_object_new(TEST_TYPE_REC, NULL);
+
+    rec->name = g_strdup(name);
+    g_assert_true(pod_module_manager_register(
+        pod_engine_get_module_manager(b->engine), POD_MODULE(rec)));
+    return rec;
+}
+
+static void
+bench_parse(Bench       *b,
+            const gchar *dsl)
+{
+    GError *error = NULL;
+
+    pod_engine_parse_dsl(b->engine, dsl, &error);
+    g_assert_no_error(error);
+}
+
+/* An engine with each of the @dsl programs parsed into it, running. */
+static void
+bench_init(Bench              *b,
+           const gchar *const *dsl)
+{
+    GError *error = NULL;
+    guint   i;
+
+    b->context = g_main_context_new();
+    g_main_context_push_thread_default(b->context);
+
+    b->engine = pod_engine_new();
+    pod_config_set_handler_timeout_seconds(pod_engine_get_config(b->engine),
+                                           0);
+    g_assert_true(pod_module_manager_register(
+        pod_engine_get_module_manager(b->engine),
+        POD_MODULE(g_object_new(TEST_TYPE_SRC, NULL))));
+    b->rec  = bench_add_recorder(b, "rec");
+    b->bash = bench_add_recorder(b, "bash");
+
+    for (i = 0; dsl[i] != NULL; i++)
+        bench_parse(b, dsl[i]);
+
+    pod_engine_start_embedded(b->engine, &error);
+    g_assert_no_error(error);
+}
+
+static void
+bench_clear(Bench *b)
+{
+    pod_engine_stop(b->engine);
+    g_object_unref(b->engine);
+    g_main_context_pop_thread_default(b->context);
+    g_main_context_unref(b->context);
+}
+
+/* Fires @event from pod @pod with the a{sv} written in @data. */
+static void
+bench_fire(Bench       *b,
+           const gchar *pod,
+           const gchar *event,
+           const gchar *data)
+{
+    GVariant *payload = NULL;
+
+    if (data != NULL)
+        payload = g_variant_ref_sink(g_variant_new_parsed(data));
+
+    g_signal_emit_by_name(
+        pod_pod_get_source(pod_engine_get_pod(b->engine, pod)),
+        "event-fired", event, payload);
+    g_clear_pointer(&payload, g_variant_unref);
+}
+
+static void
+assert_log(TestRec     *rec,
+           const gchar *expected)
+{
+    g_assert_cmpstr(rec->log->str, ==, expected);
+    g_string_truncate(rec->log, 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* where                                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A guard of any shape decides. Only a single comparison used to reach
+ * the running engine; a joined or negated one was parsed and dropped, and
+ * the handler ran for every event.
+ */
+static void
+test_guard_compound(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\n"
+        "s->on_x where event->a == \"1\" && event->b == \"1\" => rec->both();\n"
+        "s->on_x where event->a == \"1\" || event->b == \"1\" => rec->any();\n"
+        "s->on_x where !(event->a == \"1\") => rec->not_a();\n"
+        "s->on_x where event->a == \"1\" => rec->one();\n",
+        NULL
+    };
+    Bench b;
+
+    bench_init(&b, dsl);
+
+    bench_fire(&b, "s", "on_x", "{'a': <'0'>, 'b': <'0'>}");
+    assert_log(b.rec, "not_a ");
+    bench_fire(&b, "s", "on_x", "{'a': <'1'>, 'b': <'0'>}");
+    assert_log(b.rec, "any one ");
+    bench_fire(&b, "s", "on_x", "{'a': <'1'>, 'b': <'1'>}");
+    assert_log(b.rec, "both any one ");
+
+    g_assert_cmpuint(pod_engine_get_stats(b.engine)->guards_evaluated,
+                     ==, 12);
+    g_assert_cmpuint(pod_engine_get_stats(b.engine)->guards_filtered,
+                     ==, 6);
+
+    bench_clear(&b);
+}
+
+/* The same inside a block, where the binding is made by another path. */
+static void
+test_guard_compound_nested(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\n"
+        "if event->go == \"y\" {\n"
+        "    s->on_x where event->a == \"1\" && event->b == \"1\""
+        " => rec->both();\n"
+        "}\n",
+        NULL
+    };
+    Bench b;
+
+    bench_init(&b, dsl);
+    bench_fire(&b, "s", "on_x", "{'go': <'y'>, 'a': <'1'>, 'b': <'0'>}");
+    assert_log(b.rec, "");
+    bench_fire(&b, "s", "on_x", "{'go': <'y'>, 'a': <'1'>, 'b': <'1'>}");
+    assert_log(b.rec, "both ");
+    bench_clear(&b);
+}
+
+/* An inline body has a guard and an event name, like any handler. */
+static void
+test_guard_inline_body(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\n"
+        "s->on_x where event->a == \"1\" => bash { echo hi };\n",
+        NULL
+    };
+    Bench b;
+
+    bench_init(&b, dsl);
+    bench_fire(&b, "s", "on_x", "{'a': <'0'>}");
+    assert_log(b.bash, "");
+    bench_fire(&b, "s", "on_other", "{'a': <'1'>}");
+    assert_log(b.bash, "");
+    bench_fire(&b, "s", "on_x", "{'a': <'1'>}");
+    g_assert_true(g_str_has_prefix(b.bash->log->str, "run_inline("));
+    bench_clear(&b);
+}
+
+/* And so does an inline block, decided once for the whole block. */
+static void
+test_guard_inline_block(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\n"
+        "pod t = src->new();\n"
+        "s->on_x where event->a == \"1\" => parallel {\n"
+        "    rec->p1();\n"
+        "    rec->p2();\n"
+        "};\n"
+        "s->on_x where event->a == \"1\" && event->b == \"1\" => sync {\n"
+        "    rec->s1();\n"
+        "};\n"
+        "if event->go == \"y\" {\n"
+        "    s->on_x where event->a == \"1\" => sync {\n"
+        "        rec->n1();\n"
+        "    };\n"
+        "}\n",
+        NULL
+    };
+    Bench b;
+
+    bench_init(&b, dsl);
+    bench_fire(&b, "s", "on_x",
+               "{'go': <'y'>, 'a': <'0'>, 'b': <'1'>}");
+    assert_log(b.rec, "");
+    bench_fire(&b, "s", "on_x",
+               "{'go': <'n'>, 'a': <'1'>, 'b': <'0'>}");
+    assert_log(b.rec, "p1 p2 ");
+    bench_fire(&b, "s", "on_x",
+               "{'go': <'y'>, 'a': <'1'>, 'b': <'1'>}");
+    assert_log(b.rec, "p1 p2 s1 n1 ");
+    bench_fire(&b, "t", "on_x",
+               "{'go': <'y'>, 'a': <'1'>, 'b': <'1'>}");
+    assert_log(b.rec, "");
+    bench_clear(&b);
+}
+
+int
+main(int   argc,
+     char *argv[])
+{
+    g_test_init(&argc, &argv, NULL);
+
+    g_test_add_func("/engine-dsl/guard/compound", test_guard_compound);
+    g_test_add_func("/engine-dsl/guard/compound-nested",
+                    test_guard_compound_nested);
+    g_test_add_func("/engine-dsl/guard/inline-body",
+                    test_guard_inline_body);
+    g_test_add_func("/engine-dsl/guard/inline-block",
+                    test_guard_inline_block);
+
+    return g_test_run();
+}

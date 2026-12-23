@@ -37,7 +37,7 @@ struct _PodBinding
     GHashTable      *handler_kwargs;  /* gchar* → GVariant*, nullable */
     gchar           *result_name;     /* NULL if no result capture */
     PodModule       *handler;         /* weak ref to handler module instance */
-    PodDslCondition *guard;           /* NULL if no where clause */
+    PodDslCondNode  *guard;           /* NULL if no where clause */
     gboolean         persistent;      /* TRUE if binding is persistent */
     gboolean         trace;           /* TRUE = force per-binding tracing */
     GPtrArray       *pipe_stages;    /* GPtrArray of PodBinding* (nullable) */
@@ -65,7 +65,7 @@ pod_binding_dispose(GObject *object)
 
     if (self->guard != NULL)
     {
-        pod_dsl_condition_free(self->guard);
+        pod_dsl_cond_node_free(self->guard);
         self->guard = NULL;
     }
 
@@ -227,16 +227,45 @@ void
 pod_binding_set_guard(PodBinding *self,
                       gpointer    guard)
 {
+    PodDslCondNode *leaf = NULL;
+
     g_return_if_fail(POD_IS_BINDING(self));
 
-    if (self->guard != NULL)
-        pod_dsl_condition_free(self->guard);
+    if (guard != NULL)
+    {
+        leaf = g_new0(PodDslCondNode, 1);
+        leaf->kind = POD_DSL_COND_LEAF;
+        leaf->leaf = (PodDslCondition *)guard;
+    }
 
-    self->guard = (PodDslCondition *)guard;
+    pod_binding_set_guard_expr(self, leaf);
+}
+
+void
+pod_binding_set_guard_expr(PodBinding *self,
+                           gpointer    expr)
+{
+    g_return_if_fail(POD_IS_BINDING(self));
+
+    if (self->guard == expr)
+        return;
+
+    pod_dsl_cond_node_free(self->guard);
+    self->guard = (PodDslCondNode *)expr;
 }
 
 gpointer
 pod_binding_get_guard(PodBinding *self)
+{
+    g_return_val_if_fail(POD_IS_BINDING(self), NULL);
+
+    if (self->guard == NULL || self->guard->kind != POD_DSL_COND_LEAF)
+        return NULL;
+    return self->guard->leaf;
+}
+
+gpointer
+pod_binding_get_guard_expr(PodBinding *self)
 {
     g_return_val_if_fail(POD_IS_BINDING(self), NULL);
     return self->guard;

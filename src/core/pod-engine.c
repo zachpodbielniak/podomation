@@ -1782,6 +1782,66 @@ engine_activate_binding_handlers(PodEngine *self)
     }
 }
 
+/*
+ * engine_guard_allows:
+ *
+ * Evaluates a where clause and counts it. Every place that runs
+ * something written after a `where` asks here -- a handler binding, an
+ * inline bash, crispy or bacon body, and an inline parallel or sync
+ * block -- because a guard one of them does not ask about is a rule that
+ * acts on everything.
+ *
+ * Returns: %TRUE when there is no guard or it holds
+ */
+static gboolean
+engine_guard_allows(PodEngine      *self,
+                    PodDslCondNode *guard,
+                    GHashTable     *result_scope)
+{
+    if (guard == NULL)
+        return TRUE;
+
+    self->stats->guards_evaluated++;
+    if (evaluate_cond_node(guard, result_scope))
+        return TRUE;
+
+    self->stats->guards_filtered++;
+    return FALSE;
+}
+
+/*
+ * engine_block_allows:
+ *
+ * Whether a guarded inline block runs for this event: it must be the
+ * block's own pod and event, and its where clause must hold. A block
+ * with no where clause (@guard is %NULL) always runs; each binding in it
+ * matches the pod and the event for itself.
+ */
+static gboolean
+engine_block_allows(PodEngine      *self,
+                    const gchar    *pod_name,
+                    const gchar    *block_event,
+                    PodDslCondNode *guard,
+                    const gchar    *event_name,
+                    PodEventSource *firing_source,
+                    GHashTable     *result_scope)
+{
+    PodPod *pod;
+
+    if (guard == NULL)
+        return TRUE;
+
+    pod = pod_name != NULL
+          ? g_hash_table_lookup(self->pods_by_name, pod_name) : NULL;
+    if (pod == NULL ||
+        pod_pod_get_source(pod) != POD_MODULE(firing_source) ||
+        !event_name_matches(block_event, event_name))
+        return FALSE;
+
+    engine_self_sync(self, pod_name, result_scope);
+    return engine_guard_allows(self, guard, result_scope);
+}
+
 /* --- Binding dispatch helper --- */
 
 /**
@@ -1840,29 +1900,20 @@ dispatch_binding(PodEngine   *self,
             pod_binding_get_handler_func_name(binding));
     }
 
-    /* Evaluate guard condition (where clause) if present */
+    /* The where clause, if there is one */
+    if (!engine_guard_allows(self, pod_binding_get_guard_expr(binding),
+                             result_scope))
     {
-        PodDslCondition *guard;
-
-        guard = (PodDslCondition *)pod_binding_get_guard(binding);
-        if (guard != NULL)
+        if (should_trace)
         {
-            self->stats->guards_evaluated++;
-            if (!evaluate_condition(guard, result_scope))
-            {
-                self->stats->guards_filtered++;
-                if (should_trace)
-                {
-                    pod_tracer_trace_bind_skip(
-                        self->tracer,
-                        pod_name, event_name,
-                        pod_binding_get_handler_module_name(binding),
-                        pod_binding_get_handler_func_name(binding),
-                        "guard");
-                }
-                return TRUE;  /* guard rejected — skip binding */
-            }
+            pod_tracer_trace_bind_skip(
+                self->tracer,
+                pod_name, event_name,
+                pod_binding_get_handler_module_name(binding),
+                pod_binding_get_handler_func_name(binding),
+                "guard");
         }
+        return TRUE;  /* guard rejected — skip binding */
     }
 
     /* Check circuit breaker before dispatching */
@@ -2554,6 +2605,28 @@ dispatch_statements(PodEngine      *self,
                         pod_source != POD_MODULE(firing_source))
                     {
                         continue;
+                    }
+
+                    /*
+                     * An inline body never reaches dispatch_binding(),
+                     * which is where a handler's event name and where
+                     * clause are asked about, so both are asked here.
+                     * Neither used to be: a body ran for every event of
+                     * its pod.
+                     */
+                    if (dsl_b->handler_crispy_code != NULL ||
+                        dsl_b->handler_bash_code != NULL ||
+                        dsl_b->handler_bacon_code != NULL)
+                    {
+                        if (!event_name_matches(dsl_b->event_name,
+                                                event_name))
+                            continue;
+
+                        engine_self_sync(self, dsl_b->pod_name,
+                                         result_scope);
+                        if (!engine_guard_allows(self, dsl_b->guard,
+                                                 result_scope))
+                            continue;
                     }
 
                     /* -----------------------------------------------
@@ -3680,6 +3753,12 @@ dispatch_statements(PodEngine      *self,
                 PodDslParallelBlock *par = stmt->parallel_block;
                 guint                b;
 
+                if (!engine_block_allows(self, par->pod_name,
+                                         par->event_name, par->guard,
+                                         event_name, firing_source,
+                                         result_scope))
+                    break;
+
                 self->stats->parallel_blocks_executed++;
 
                 /*
@@ -3770,6 +3849,12 @@ dispatch_statements(PodEngine      *self,
         case POD_DSL_STMT_SYNC:
             {
                 PodDslSyncBlock *sync = stmt->sync_block;
+
+                if (!engine_block_allows(self, sync->pod_name,
+                                         sync->event_name, sync->guard,
+                                         event_name, firing_source,
+                                         result_scope))
+                    break;
 
                 if (sync->body_stmts != NULL && sync->body_stmts->len > 0)
                 {
@@ -6036,19 +6121,10 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                         pod_binding_set_result_name(binding,
                                                     dsl_b->result_name);
 
-                    /* Propagate guard condition (deep copy of leaf) */
-                    if (dsl_b->guard != NULL &&
-                        dsl_b->guard->kind == POD_DSL_COND_LEAF)
-                    {
-                        PodDslCondition *guard_copy;
-
-                        guard_copy = g_new0(PodDslCondition, 1);
-                        guard_copy->result_name   = g_strdup(dsl_b->guard->leaf->result_name);
-                        guard_copy->property_name = g_strdup(dsl_b->guard->leaf->property_name);
-                        guard_copy->op            = dsl_b->guard->leaf->op;
-                        guard_copy->value         = g_strdup(dsl_b->guard->leaf->value);
-                        pod_binding_set_guard(binding, guard_copy);
-                    }
+                    /* The whole where clause, whatever its shape */
+                    if (dsl_b->guard != NULL)
+                        pod_binding_set_guard_expr(
+                            binding, pod_dsl_cond_node_copy(dsl_b->guard));
 
                     /* Propagate persistent flag */
                     if (dsl_b->is_persistent)
@@ -6866,19 +6942,10 @@ pod_engine_parse_dsl(PodEngine   *self,
         if (dsl_binding->result_name != NULL)
             pod_binding_set_result_name(binding, dsl_binding->result_name);
 
-        /* Propagate guard condition (deep copy of leaf) */
-        if (dsl_binding->guard != NULL &&
-            dsl_binding->guard->kind == POD_DSL_COND_LEAF)
-        {
-            PodDslCondition *guard_copy;
-
-            guard_copy = g_new0(PodDslCondition, 1);
-            guard_copy->result_name   = g_strdup(dsl_binding->guard->leaf->result_name);
-            guard_copy->property_name = g_strdup(dsl_binding->guard->leaf->property_name);
-            guard_copy->op            = dsl_binding->guard->leaf->op;
-            guard_copy->value         = g_strdup(dsl_binding->guard->leaf->value);
-            pod_binding_set_guard(binding, guard_copy);
-        }
+        /* The whole where clause, whatever its shape */
+        if (dsl_binding->guard != NULL)
+            pod_binding_set_guard_expr(
+                binding, pod_dsl_cond_node_copy(dsl_binding->guard));
 
         /* Propagate persistent flag */
         if (dsl_binding->is_persistent)
@@ -7289,6 +7356,7 @@ pod_engine_parse_dsl(PodEngine   *self,
                 stmt->kind == POD_DSL_STMT_VAR_DECL ||
                 stmt->kind == POD_DSL_STMT_RETRY ||
                 stmt->kind == POD_DSL_STMT_PARALLEL ||
+                stmt->kind == POD_DSL_STMT_SYNC ||
                 stmt->kind == POD_DSL_STMT_SEQUENTIAL ||
                 stmt->kind == POD_DSL_STMT_FOREACH ||
                 stmt->kind == POD_DSL_STMT_SWITCH ||

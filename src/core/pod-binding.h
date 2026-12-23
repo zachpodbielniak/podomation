@@ -149,12 +149,37 @@ PodModule *pod_binding_get_handler(PodBinding *self);
 void pod_binding_set_guard(PodBinding *self, gpointer guard);
 
 /**
+ * pod_binding_set_guard_expr:
+ * @self: a #PodBinding
+ * @expr: (nullable): a #PodDslCondNode, the whole where clause
+ *
+ * Sets the guard to a condition tree of any shape: one comparison, or
+ * several joined with `&&`, `||` and `!`. The binding takes ownership of
+ * @expr and frees it on dispose.
+ */
+void pod_binding_set_guard_expr(PodBinding *self, gpointer expr);
+
+/**
  * pod_binding_get_guard:
  * @self: a #PodBinding
  *
- * Returns: (transfer none) (nullable): the guard condition, or %NULL
+ * The guard when it is a single comparison. A compound guard has no
+ * #PodDslCondition to give; ask pod_binding_get_guard_expr() whether a
+ * binding is guarded at all.
+ *
+ * Returns: (transfer none) (nullable): the guard's one comparison, or
+ *   %NULL when there is no guard or it is a compound one
  */
 gpointer pod_binding_get_guard(PodBinding *self);
+
+/**
+ * pod_binding_get_guard_expr:
+ * @self: a #PodBinding
+ *
+ * Returns: (transfer none) (nullable): the guard as a #PodDslCondNode,
+ *   or %NULL if the binding has no where clause
+ */
+gpointer pod_binding_get_guard_expr(PodBinding *self);
 
 /**
  * pod_binding_set_persistent:

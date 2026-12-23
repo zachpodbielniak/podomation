@@ -861,7 +861,7 @@ cmd_simulate(GError **error)
             hmod    = pod_binding_get_handler_module_name(binding);
             hfunc   = pod_binding_get_handler_func_name(binding);
 
-            guard_marker   = (pod_binding_get_guard(binding)      != NULL) ? " [where]"   : "";
+            guard_marker   = (pod_binding_get_guard_expr(binding) != NULL) ? " [where]"   : "";
             persist_marker = (pod_binding_get_persistent(binding)) ? " [persist]" : "";
             trace_marker   = (pod_binding_get_trace(binding))      ? " [trace]"   : "";
 

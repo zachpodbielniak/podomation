@@ -1775,6 +1775,29 @@ fail:
 
 /* --- Parse: block statements --- */
 
+/*
+ * block_take_guard:
+ *
+ * Moves the where clause of `pod->event where cond => parallel { }` (or
+ * sync) from the binding the block was written after to the block. The
+ * binding is freed once the block has taken its place, and its guard used
+ * to be freed with it, so the block ran on every event.
+ */
+static void
+block_take_guard(PodDslBinding   *binding,
+                 gchar          **pod_name,
+                 gchar          **event_name,
+                 PodDslCondNode **guard)
+{
+    if (binding->guard == NULL)
+        return;
+
+    *pod_name   = g_strdup(binding->pod_name);
+    *event_name = g_strdup(binding->event_name);
+    *guard      = g_steal_pointer(&binding->guard);
+}
+
+
 /* Forward declaration needed for mutual recursion */
 static PodDslStatement *
 parse_single_statement(PodDslParser  *self,
@@ -3707,6 +3730,10 @@ parse_single_statement(PodDslParser  *self,
                     stmt->parallel_block =
                         binding->handler_parallel;
                     binding->handler_parallel = NULL;
+                    block_take_guard(binding,
+                                     &stmt->parallel_block->pod_name,
+                                     &stmt->parallel_block->event_name,
+                                     &stmt->parallel_block->guard);
                 }
                 else
                 {
@@ -3714,6 +3741,10 @@ parse_single_statement(PodDslParser  *self,
                     stmt->sync_block =
                         binding->handler_sync;
                     binding->handler_sync = NULL;
+                    block_take_guard(binding,
+                                     &stmt->sync_block->pod_name,
+                                     &stmt->sync_block->event_name,
+                                     &stmt->sync_block->guard);
                 }
 
                 pod_dsl_binding_free(binding);
@@ -4777,12 +4808,20 @@ parse_statement(PodDslParser   *self,
                     stmt->parallel_block =
                         binding->handler_parallel;
                     binding->handler_parallel = NULL;
+                    block_take_guard(binding,
+                                     &stmt->parallel_block->pod_name,
+                                     &stmt->parallel_block->event_name,
+                                     &stmt->parallel_block->guard);
                 }
                 else
                 {
                     stmt->kind = POD_DSL_STMT_SYNC;
                     stmt->sync_block = binding->handler_sync;
                     binding->handler_sync = NULL;
+                    block_take_guard(binding,
+                                     &stmt->sync_block->pod_name,
+                                     &stmt->sync_block->event_name,
+                                     &stmt->sync_block->guard);
                 }
 
                 g_ptr_array_add(program->statements, stmt);
@@ -5240,6 +5279,39 @@ pod_dsl_cond_node_free(PodDslCondNode *node)
     g_free(node);
 }
 
+PodDslCondNode *
+pod_dsl_cond_node_copy(const PodDslCondNode *node)
+{
+    PodDslCondNode *copy;
+
+    if (node == NULL)
+        return NULL;
+
+    copy = g_new0(PodDslCondNode, 1);
+    copy->kind = node->kind;
+
+    switch (node->kind)
+    {
+    case POD_DSL_COND_LEAF:
+        copy->leaf = g_new0(PodDslCondition, 1);
+        copy->leaf->result_name   = g_strdup(node->leaf->result_name);
+        copy->leaf->property_name = g_strdup(node->leaf->property_name);
+        copy->leaf->op            = node->leaf->op;
+        copy->leaf->value         = g_strdup(node->leaf->value);
+        break;
+    case POD_DSL_COND_AND:
+    case POD_DSL_COND_OR:
+        copy->binary.left  = pod_dsl_cond_node_copy(node->binary.left);
+        copy->binary.right = pod_dsl_cond_node_copy(node->binary.right);
+        break;
+    case POD_DSL_COND_NOT:
+        copy->child = pod_dsl_cond_node_copy(node->child);
+        break;
+    }
+
+    return copy;
+}
+
 /*
  * pod_dsl_conditional_free:
  * @cond: (nullable): a #PodDslConditional
@@ -5476,6 +5548,9 @@ pod_dsl_parallel_block_free(PodDslParallelBlock *block)
     if (block->body_stmts)
         g_ptr_array_unref(block->body_stmts);
 
+    g_free(block->pod_name);
+    g_free(block->event_name);
+    pod_dsl_cond_node_free(block->guard);
     g_free(block);
 }
 
@@ -5494,6 +5569,9 @@ pod_dsl_sync_block_free(PodDslSyncBlock *block)
     if (block->body_stmts)
         g_ptr_array_unref(block->body_stmts);
 
+    g_free(block->pod_name);
+    g_free(block->event_name);
+    pod_dsl_cond_node_free(block->guard);
     g_free(block);
 }
 

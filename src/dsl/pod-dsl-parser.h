@@ -216,16 +216,29 @@ typedef struct _PodDslRetryBlock {
 /**
  * PodDslParallelBlock:
  * @body_stmts: (element-type PodDslStatement): statements to execute in parallel
+ * @pod_name: (nullable): the pod of a guarded inline block
+ * @event_name: (nullable): the event of a guarded inline block
+ * @guard: (nullable): the where clause of an inline block
  *
  * A parallel block that runs its body statements concurrently.
  */
 typedef struct _PodDslParallelBlock {
 	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
+
+	/* The `pod->event where cond =>` an inline block was written after.
+	 * Set only when there was a where clause; it decides the block as a
+	 * whole, once, before any of its statements run. */
+	gchar          *pod_name;    /* nullable */
+	gchar          *event_name;  /* nullable */
+	PodDslCondNode *guard;       /* nullable, owned */
 } PodDslParallelBlock;
 
 /**
  * PodDslSyncBlock:
  * @body_stmts: (element-type PodDslStatement): statements to execute synchronously
+ * @pod_name: (nullable): the pod of a guarded inline block
+ * @event_name: (nullable): the event of a guarded inline block
+ * @guard: (nullable): the where clause of an inline block
  *
  * An explicit synchronous execution block (counterpart to parallel).
  * Statements execute in strict order with shared scope.
@@ -233,6 +246,11 @@ typedef struct _PodDslParallelBlock {
  */
 typedef struct _PodDslSyncBlock {
 	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
+
+	/* As in PodDslParallelBlock: an inline block's where clause. */
+	gchar          *pod_name;    /* nullable */
+	gchar          *event_name;  /* nullable */
+	PodDslCondNode *guard;       /* nullable, owned */
 } PodDslSyncBlock;
 
 /**
@@ -761,6 +779,16 @@ void pod_dsl_sequential_block_free(PodDslSequentialBlock *block);
 void pod_dsl_elif_branch_free(PodDslElifBranch *branch);
 
 void pod_dsl_cond_node_free(PodDslCondNode *node);
+
+/**
+ * pod_dsl_cond_node_copy: (skip)
+ * @node: (nullable): a #PodDslCondNode
+ *
+ * Copies a condition tree of any shape, leaves included.
+ *
+ * Returns: (transfer full) (nullable): the copy, or %NULL for %NULL
+ */
+PodDslCondNode *pod_dsl_cond_node_copy(const PodDslCondNode *node);
 
 void pod_dsl_func_decl_free(PodDslFuncDecl *decl);
 

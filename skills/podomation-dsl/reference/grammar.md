@@ -112,6 +112,10 @@ res r := persist t->on_tick
 **captured result** persistent; after the handler args it marks the **binding**
 persistent. Both are optional.
 
+A `where` takes any condition an `if` does (`&&`, `||`, `!`, parentheses) and guards every
+kind of handler, inline code and inline `parallel`/`sync` blocks included; a block is
+decided once, as a whole.
+
 ### Event names
 
 ```
