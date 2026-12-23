@@ -68,11 +68,10 @@ static void pod_config_read_module_double(YamlMapping *map,
 /* GObject lifecycle                                                   */
 /* ------------------------------------------------------------------ */
 
+/* Every allocated setting, for dispose and for a reload to start from. */
 static void
-pod_config_dispose(GObject *object)
+pod_config_clear_all(PodConfig *self)
 {
-	PodConfig *self = POD_CONFIG(object);
-
 	pod_config_clear_strings(self);
 
 	g_clear_pointer(&self->config_path, g_free);
@@ -89,6 +88,14 @@ pod_config_dispose(GObject *object)
 	g_clear_pointer(&self->state_persistence_path, g_free);
 	g_clear_pointer(&self->global_vars, g_hash_table_unref);
 	g_clear_pointer(&self->pod_vars, g_hash_table_unref);
+}
+
+static void
+pod_config_dispose(GObject *object)
+{
+	PodConfig *self = POD_CONFIG(object);
+
+	pod_config_clear_all(self);
 
 	G_OBJECT_CLASS(pod_config_parent_class)->dispose(object);
 }
@@ -1005,6 +1012,9 @@ gboolean
 pod_config_reload(PodConfig  *self,
                   GError    **error)
 {
+	g_autoptr(PodConfig) fresh = NULL;
+	g_autofree gchar    *path = NULL;
+
 	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
 
 	if (self->config_path == NULL) {
@@ -1015,21 +1025,23 @@ pod_config_reload(PodConfig  *self,
 		return FALSE;
 	}
 
-	/* Reset to defaults before re-reading */
-	pod_config_clear_strings(self);
-	g_clear_pointer(&self->log_level, g_free);
-	g_clear_pointer(&self->module_paths, g_strfreev);
-	g_clear_pointer(&self->pods_dsl, g_free);
-	g_clear_pointer(&self->structured_logging_format, g_free);
-	g_clear_pointer(&self->metrics_bind_address, g_free);
-	g_clear_pointer(&self->admin_socket_path, g_free);
-	g_clear_pointer(&self->secrets_provider, g_free);
-	g_clear_pointer(&self->global_vars, g_hash_table_unref);
-	g_clear_pointer(&self->pod_vars, g_hash_table_unref);
+	/*
+	 * Read the file into a config of its own first: one that cannot be
+	 * read, or is not a config, must leave the running settings as they
+	 * are. The path is copied because the reset below clears it -- it
+	 * used to be read back afterwards, as NULL, so every reload failed,
+	 * without an error to say so, over settings it had already reset.
+	 */
+	path = g_strdup(self->config_path);
+	fresh = pod_config_new();
+	if (!pod_config_load_from_file(fresh, path, error))
+		return FALSE;
 
+	/* Reset to defaults before re-reading */
+	pod_config_clear_all(self);
 	pod_config_set_defaults(self);
 
-	return pod_config_load_from_file(self, self->config_path, error);
+	return pod_config_load_from_file(self, path, error);
 }
 
 /* ------------------------------------------------------------------ */

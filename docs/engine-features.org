@@ -290,7 +290,8 @@ gboolean pod_engine_reload_config(PodEngine *self, GError **error);
 :END:
 #+begin_example
 1. Validate engine is RUNNING
-2. Reload YAML config from disk
+2. Reload YAML config from disk; a file that cannot be read or parsed is an
+   error and leaves the running settings as they were
 3. Reconfigure all modules with updated config
 4. Hot-reload DSL definitions:
    a. Cancel all recovery timers
@@ -301,7 +302,8 @@ gboolean pod_engine_reload_config(PodEngine *self, GError **error);
    f. Configure and activate new pod instances
    g. Start new event sources
    h. Reconnect signal handlers
-5. Log "hot-reload complete — N pods active"
+5. Forget the values of top-level variables, so they are evaluated again
+6. Log "hot-reload complete — N pods active"
 #+end_example
 
 *** Triggering

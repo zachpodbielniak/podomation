@@ -340,7 +340,9 @@ notify("deploy", "finished");
 include "includes/common.pod";
 ```
 
-Paths resolve relative to the current working directory of the engine process.
+Paths resolve relative to the current working directory of the engine process. A file is
+included once per program: a second `include` of it, direct or through another file, adds
+nothing, and one that includes itself is an error.
 
 ## Module configuration
 

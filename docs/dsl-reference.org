@@ -853,6 +853,7 @@ include "path/to/file.pod";
 - Absolute paths are also supported
 - Includes can be nested (up to 32 levels deep)
 - Circular includes are detected and produce an error
+- A file is included once per program: when two files include the same third one, its text is taken at the first =include= and the later ones add nothing
 - Missing files produce an error
 
 *** Example

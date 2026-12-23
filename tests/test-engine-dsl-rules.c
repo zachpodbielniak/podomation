@@ -12,6 +12,7 @@
  * parsed and then not acted on.
  */
 
+#include <glib/gstdio.h>
 #include <malloc.h>
 #include <podomation.h>
 
@@ -776,6 +777,167 @@ test_event_leaves_nothing(void)
     g_free(filler);
 }
 
+/* ------------------------------------------------------------------ */
+/* Includes                                                            */
+/* ------------------------------------------------------------------ */
+
+/* Two files may share a third; one that comes back to itself may not. */
+static void
+test_include_diamond(void)
+{
+    g_autofree gchar  *dir = NULL;
+    g_autofree gchar  *base = NULL;
+    g_autofree gchar  *left = NULL;
+    g_autofree gchar  *right = NULL;
+    g_autofree gchar  *loop = NULL;
+    g_autofree gchar  *base_text = NULL;
+    g_autofree gchar  *left_text = NULL;
+    g_autofree gchar  *right_text = NULL;
+    g_autofree gchar  *loop_text = NULL;
+    g_autofree gchar  *top = NULL;
+    g_autoptr(GError)  error = NULL;
+    const gchar       *dsl[2] = { NULL, NULL };
+    Bench              b;
+
+    dir = g_dir_make_tmp("pod-include-XXXXXX", NULL);
+    base = g_build_filename(dir, "base.pod", NULL);
+    left = g_build_filename(dir, "left.pod", NULL);
+    right = g_build_filename(dir, "right.pod", NULL);
+    loop = g_build_filename(dir, "loop.pod", NULL);
+
+    base_text = g_strdup("pod s = src->new();\ns->on_x => rec->base();\n");
+    left_text = g_strdup_printf(
+        "include \"%s\";\ns->on_x => rec->left();\n", base);
+    right_text = g_strdup_printf(
+        "include \"%s\";\ns->on_x => rec->right();\n", base);
+    loop_text = g_strdup_printf("include \"%s\";\n", loop);
+    g_file_set_contents(base, base_text, -1, NULL);
+    g_file_set_contents(left, left_text, -1, NULL);
+    g_file_set_contents(right, right_text, -1, NULL);
+    g_file_set_contents(loop, loop_text, -1, NULL);
+
+    top = g_strdup_printf("include \"%s\";\ninclude \"%s\";\n", left, right);
+    dsl[0] = top;
+    bench_init(&b, dsl);
+    bench_fire(&b, "s", "on_x", "@a{sv} {}");
+    assert_log(b.rec, "base left right ");
+
+    g_assert_false(pod_engine_parse_dsl(b.engine, loop_text, &error));
+    g_assert_nonnull(error);
+    g_assert_nonnull(strstr(error->message, "cycle"));
+    bench_clear(&b);
+
+    g_unlink(base);
+    g_unlink(left);
+    g_unlink(right);
+    g_unlink(loop);
+    g_rmdir(dir);
+}
+
+/* ------------------------------------------------------------------ */
+/* Configuration                                                       */
+/* ------------------------------------------------------------------ */
+
+/* $( ) follows the config of the engine it runs in, lenient and strict. */
+static void
+test_config_shell_settings(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\n"
+        "s->on_x => rec->out(\"$(echo RAN)\");\n",
+        NULL
+    };
+    g_autoptr(GError) error = NULL;
+    Bench             b;
+    Bench             other;
+    PodTestQuiet      q;
+    g_autofree gchar *said = NULL;
+
+    bench_init(&b, dsl);
+    bench_init(&other, dsl);
+
+    g_assert_true(pod_config_load_from_string(
+        pod_engine_get_config(b.engine),
+        "modules:\n  shell:\n    executable: /bin/echo\n    flag: ECHOED\n",
+        &error));
+    g_assert_no_error(error);
+    bench_fire(&b, "s", "on_x", "@a{sv} {}");
+    assert_log(b.rec, "out('ECHOED echo RAN',) ");
+
+    g_assert_true(pod_config_load_from_string(
+        pod_engine_get_config(b.engine),
+        "modules:\n  shell:\n    enabled: false\n", &error));
+    g_assert_no_error(error);
+    pod_test_quiet_begin(&q);
+    bench_fire(&b, "s", "on_x", "@a{sv} {}");
+    said = pod_test_quiet_end(&q);
+    assert_log(b.rec, "out('',) ");
+    g_assert_nonnull(strstr(said, "disabled"));
+
+    /* The engine beside it keeps its own. */
+    bench_fire(&other, "s", "on_x", "@a{sv} {}");
+    assert_log(other.rec, "out('RAN',) ");
+
+    pod_config_get_default()->modules.shell.enabled = TRUE;
+    bench_clear(&other);
+    bench_clear(&b);
+}
+
+/* A reload reads the file again, and one that fails changes nothing. */
+static void
+test_config_reload(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\nvar v = \"{greeting}\";\n"
+        "s->on_x => rec->out(\"{v}\");\n",
+        NULL
+    };
+    g_autofree gchar  *dir = NULL;
+    g_autofree gchar  *path = NULL;
+    g_autoptr(GError)  error = NULL;
+    PodConfig         *config;
+    Bench              b;
+
+    dir = g_dir_make_tmp("pod-reload-XXXXXX", NULL);
+    path = g_build_filename(dir, "config.yaml", NULL);
+    g_file_set_contents(path, "engine:\n  log_level: debug\n"
+                              "variables:\n  global:\n"
+                              "    greeting: one\n", -1, NULL);
+
+    bench_init(&b, dsl);
+    config = pod_engine_get_config(b.engine);
+    g_assert_true(pod_config_load_from_file(config, path, &error));
+    g_assert_no_error(error);
+    bench_fire(&b, "s", "on_x", "@a{sv} {}");
+    assert_log(b.rec, "out('one',) ");
+
+    g_file_set_contents(path, "engine:\n  log_level: debug\n"
+                              "variables:\n  global:\n"
+                              "    greeting: two\n", -1, NULL);
+    g_assert_true(pod_engine_reload_config(b.engine, &error));
+    g_assert_no_error(error);
+    g_assert_cmpstr(pod_config_get_path(config), ==, path);
+    bench_fire(&b, "s", "on_x", "@a{sv} {}");
+    assert_log(b.rec, "out('two',) ");
+
+    g_file_set_contents(path, "- not\n- a config\n", -1, NULL);
+    g_assert_false(pod_engine_reload_config(b.engine, &error));
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    g_assert_cmpstr(pod_config_get_log_level(config), ==, "debug");
+    g_assert_cmpstr(pod_config_get_path(config), ==, path);
+
+    g_unlink(path);
+    g_assert_false(pod_engine_reload_config(b.engine, &error));
+    g_assert_nonnull(error);
+    g_assert_cmpstr(pod_config_get_path(config), ==, path);
+    bench_fire(&b, "s", "on_x", "@a{sv} {}");
+    assert_log(b.rec, "out('two',) ");
+
+    bench_clear(&b);
+    g_rmdir(dir);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -800,6 +962,10 @@ main(int   argc,
                     test_circuit_breaker_in_blocks);
     g_test_add_func("/engine-dsl/leaks/event-leaves-nothing",
                     test_event_leaves_nothing);
+    g_test_add_func("/engine-dsl/include/diamond", test_include_diamond);
+    g_test_add_func("/engine-dsl/config/shell-settings",
+                    test_config_shell_settings);
+    g_test_add_func("/engine-dsl/config/reload", test_config_reload);
 
     return g_test_run();
 }

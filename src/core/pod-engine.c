@@ -227,7 +227,9 @@ static guint engine_signals[N_SIGNALS] = { 0 };
  * preprocess_includes_recursive:
  * @text: the DSL text to scan for include directives
  * @base_dir: directory to resolve relative paths against
- * @visited: set of canonical paths already included (cycle detection)
+ * @visited: canonical path -> whether that file is still being read. A
+ *   file met again while it is still being read is a cycle; one that has
+ *   been read is already in the program and is not repeated.
  * @depth: current recursion depth
  * @stats: engine stats for tracking includes_resolved
  * @error: return location for a #GError
@@ -318,6 +320,22 @@ preprocess_includes_recursive(const gchar     *text,
 				                                         NULL);
 				g_free(resolved_path);
 
+				/*
+				 * Two files may include the same third one. What it
+				 * declares is needed once: a second copy would make
+				 * its pods, and so its rules, run twice.
+				 */
+				if (g_hash_table_contains(visited, canonical_path) &&
+				    !GPOINTER_TO_INT(g_hash_table_lookup(
+				        visited, canonical_path)))
+				{
+					g_debug("pod-engine: '%s' is already included",
+					        include_path);
+					g_free(include_path);
+					g_free(canonical_path);
+					continue;
+				}
+
 				/* Cycle detection */
 				if (g_hash_table_contains(visited, canonical_path))
 				{
@@ -349,8 +367,9 @@ preprocess_includes_recursive(const gchar     *text,
 					return NULL;
 				}
 
-				/* Mark as visited */
-				g_hash_table_add(visited, g_strdup(canonical_path));
+				/* Being read, from here until its own includes are done */
+				g_hash_table_insert(visited, g_strdup(canonical_path),
+				                    GINT_TO_POINTER(TRUE));
 
 				/* Recursively process the included file */
 				{
@@ -362,6 +381,8 @@ preprocess_includes_recursive(const gchar     *text,
 					    depth + 1, stats, error);
 					g_free(inc_dir);
 				}
+				g_hash_table_insert(visited, g_strdup(canonical_path),
+				                    GINT_TO_POINTER(FALSE));
 
 				g_free(file_contents);
 				g_free(include_path);
@@ -8197,6 +8218,9 @@ pod_engine_reload_config(PodEngine  *self,
         g_message("pod-engine: hot-reload complete — %u pods active",
                   self->pods->len);
     }
+
+    /* A var may be made of the YAML variables, which have just changed. */
+    engine_var_cache_clear(self);
 
     self->stats->config_reloads++;
 
