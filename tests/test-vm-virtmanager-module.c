@@ -23,6 +23,37 @@
  */
 #include "pod-test-context.h"
 
+/*
+ * libvirt's own test:/// driver answers in this process, with no daemon
+ * and nothing on the machine touched, and so can never lose its daemon.
+ * This says which connection has.
+ */
+#include <libvirt/libvirt.h>
+
+static virConnectPtr vm_test_dead_conn = NULL;
+
+static int
+vm_test_is_alive(virConnectPtr conn)
+{
+    return conn == vm_test_dead_conn ? 0 : 1;
+}
+
+#define virConnectIsAlive(conn) vm_test_is_alive(conn)
+
+#if defined(__SANITIZE_ADDRESS__)
+/*
+ * libvirt registers its own object classes once, on the first connection,
+ * and never frees them; LeakSanitizer reports the ones it keeps no pointer
+ * to. Only that one function is let off.
+ */
+const char *__lsan_default_suppressions(void);
+const char *
+__lsan_default_suppressions(void)
+{
+    return "leak:virDataTypesOnce\n";
+}
+#endif
+
 #include "../modules/vm_virtmanager/pod-vm-virtmanager-source.c"
 #include "../modules/vm_virtmanager/pod-vm-virtmanager-handler.c"
 #include "../modules/vm_virtmanager/pod-vm-virtmanager-module.c"
@@ -2228,6 +2259,157 @@ test_vm_virtmanager_snapshot_default_is_internal(void)
                      VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY);
 }
 
+/* ------------------------------------------------------------------ */
+/* A connection whose libvirtd went away                               */
+/* ------------------------------------------------------------------ */
+
+static void
+vm_test_count_event(PodEventSource *source,
+                    const gchar    *event,
+                    GVariant       *data,
+                    gpointer        user_data)
+{
+    (void)source;
+    (void)data;
+
+    if (g_strcmp0(event, "on_lifecycle") == 0)
+        (*(guint *)user_data)++;
+}
+
+static gboolean
+vm_test_call(PodVmVirtmanagerModule *m,
+             const gchar            *action)
+{
+    g_autoptr(GVariant) params = g_variant_ref_sink(
+        g_variant_new_parsed("{'domain': <'test'>}"));
+    g_autoptr(GVariant) result = NULL;
+
+    return pod_event_handler_handle_event(POD_EVENT_HANDLER(m), action, NULL,
+                                          params, &result);
+}
+
+/* Kills the connection, keeping its address from being used again. */
+static virConnectPtr
+vm_test_kill_connection(PodVmVirtmanagerModule *m)
+{
+    virConnectRef(m->conn);
+    vm_test_dead_conn = m->conn;
+    return m->conn;
+}
+
+static gboolean
+vm_test_timed_out(gpointer data)
+{
+    *(gboolean *)data = TRUE;
+    return G_SOURCE_REMOVE;
+}
+
+static void
+test_vm_dead_connection_is_reopened(void)
+{
+    GMainContext           *saved_context = event_loop_context;
+    gboolean                saved_registered = event_loop_registered;
+    GMainContext           *context = g_main_context_new();
+    PodVmVirtmanagerModule *m;
+    g_autoptr(PodConfig)    config = pod_config_new();
+    g_autoptr(GError)       error = NULL;
+    virConnectPtr           dead;
+    GSource                *deadline;
+    gboolean                timed_out = FALSE;
+    guint                   events = 0;
+
+    event_loop_context    = NULL;
+    event_loop_registered = FALSE;
+    g_main_context_push_thread_default(context);
+
+    m = pod_vm_virtmanager_module_new("test:///default");
+    config->modules.vm_virtmanager.reconnect_interval_s = 1;
+    pod_module_configure(POD_MODULE(m), config);
+    g_signal_connect(m, "event-fired", G_CALLBACK(vm_test_count_event),
+                     &events);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), context,
+                                         &error));
+    g_assert_no_error(error);
+    g_assert_true(vm_test_call(m, "suspend"));
+
+    /* An action opens another, and works. */
+    dead = vm_test_kill_connection(m);
+    g_assert_true(vm_test_call(m, "resume"));
+    g_assert_true(m->conn != dead);
+    virConnectClose(dead);
+
+    /* So does a second start, which used to say it was running. */
+    dead = vm_test_kill_connection(m);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), context,
+                                         &error));
+    g_assert_true(m->conn != dead);
+    virConnectClose(dead);
+
+    /* And so, in time, does auto_reconnect with nobody asking. */
+    dead = vm_test_kill_connection(m);
+    deadline = g_timeout_source_new_seconds(20);
+    g_source_set_callback(deadline, vm_test_timed_out, &timed_out, NULL);
+    g_source_attach(deadline, context);
+    for (;;)
+    {
+        gboolean reopened;
+
+        g_rw_lock_reader_lock(&m->conn_lock);
+        reopened = m->conn != dead && m->conn != NULL;
+        g_rw_lock_reader_unlock(&m->conn_lock);
+        if (reopened && g_atomic_int_get(&m->reconnecting) == 0)
+            break;
+        g_assert_false(timed_out);
+        g_main_context_iteration(context, TRUE);
+    }
+    virConnectClose(dead);
+    vm_test_dead_conn = NULL;
+
+    /* The new connection has the event callbacks as well. */
+    events = 0;
+    g_assert_true(vm_test_call(m, "suspend"));
+    while (events == 0)
+    {
+        g_assert_false(timed_out);
+        g_main_context_iteration(context, TRUE);
+    }
+
+    /* Stopped is stopped: nothing reopens it. */
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_assert_false(vm_test_call(m, "resume"));
+    g_assert_null(m->conn);
+
+    g_source_destroy(deadline);
+    g_source_unref(deadline);
+    g_object_unref(m);
+    pod_test_drain(context, 100);
+    g_main_context_pop_thread_default(context);
+    g_main_context_unref(context);
+    g_main_context_unref(event_loop_context);
+    event_loop_context    = saved_context;
+    event_loop_registered = saved_registered;
+}
+
+/* restore takes the file alone: it holds the domain's name itself. */
+static void
+test_vm_restore_needs_only_a_path(void)
+{
+    PodVmVirtmanagerModule *m;
+    g_autoptr(GVariant)     params = NULL;
+    g_autoptr(GVariant)     result = NULL;
+    const gchar            *said = NULL;
+
+    m = pod_vm_virtmanager_module_new("test:///default");
+    params = g_variant_ref_sink(
+        g_variant_new_parsed("{'path': <'/nowhere/saved'>}"));
+    g_assert_false(pod_event_handler_handle_event(
+        POD_EVENT_HANDLER(m), "restore", NULL, params, &result));
+    g_assert_true(g_variant_lookup(result, "error", "&s", &said));
+    /* Past the parameters, and stopped by there being no connection. */
+    g_assert_cmpstr(said, ==, "not connected to libvirt");
+    g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -2414,6 +2596,10 @@ main(int   argc,
     /* The libvirt event-loop shims go on the engine's context */
     g_test_add_func("/vm_virtmanager/source/event-loop-shims-honour-context",
                     test_vm_event_loop_shims_honour_their_context);
+    g_test_add_func("/vm_virtmanager/source/dead-connection-is-reopened",
+                    test_vm_dead_connection_is_reopened);
+    g_test_add_func("/vm_virtmanager/handler/restore-needs-only-a-path",
+                    test_vm_restore_needs_only_a_path);
 
     return g_test_run();
 }

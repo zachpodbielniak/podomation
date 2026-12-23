@@ -16,6 +16,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <libvirt/libvirt.h>
+#include <libvirt/virterror.h>
 
 #include "pod-vm-virtmanager-private.h"
 
@@ -1338,40 +1339,60 @@ on_migration_iteration_cb(virConnectPtr conn,
  * PodEventSource interface implementation
  * ================================================================ */
 
-static gboolean
-pod_vm_virtmanager_module_start(PodEventSource  *source,
-                                GMainContext    *context,
-                                GError         **error)
+static void
+deregister_callback(virConnectPtr conn, gint *cb_id)
 {
-    PodVmVirtmanagerModule *self;
-
-    self = POD_VM_VIRTMANAGER_MODULE(source);
-
-    if (self->running)
-        return TRUE;
-
-    if (self->uri == NULL || self->uri[0] == '\0')
+    if (*cb_id >= 0)
     {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-                    "VmVirtmanagerModule: no connection URI specified");
-        return FALSE;
+        virConnectDomainEventDeregisterAny(conn, *cb_id);
+        *cb_id = -1;
     }
+}
 
-    /* Step 1: Register GLib event loop integration with libvirt */
-    ensure_event_loop_registered(context);
+/* Closes the connection, if there is one. The caller is conn_lock's writer. */
+static void
+vm_close_connection(PodVmVirtmanagerModule *self)
+{
+    if (self->conn == NULL)
+        return;
 
-    /* Step 2: Open libvirt connection */
+    deregister_callback(self->conn, &self->lifecycle_cb_id);
+    deregister_callback(self->conn, &self->reboot_cb_id);
+    deregister_callback(self->conn, &self->io_error_cb_id);
+    deregister_callback(self->conn, &self->watchdog_cb_id);
+    deregister_callback(self->conn, &self->graphics_cb_id);
+    deregister_callback(self->conn, &self->device_added_cb_id);
+    deregister_callback(self->conn, &self->device_removed_cb_id);
+    deregister_callback(self->conn, &self->device_removal_failed_cb_id);
+    deregister_callback(self->conn, &self->disk_change_cb_id);
+    deregister_callback(self->conn, &self->tray_change_cb_id);
+    deregister_callback(self->conn, &self->block_job_cb_id);
+    deregister_callback(self->conn, &self->agent_lifecycle_cb_id);
+    deregister_callback(self->conn, &self->migration_iteration_cb_id);
+    deregister_callback(self->conn, &self->memory_failure_cb_id);
+
+    virConnectClose(self->conn);
+    self->conn = NULL;
+}
+
+/*
+ * Opens the connection and registers every domain event callback on it.
+ * The caller is conn_lock's writer.
+ */
+static gboolean
+vm_open_connection(PodVmVirtmanagerModule  *self,
+                   GError                 **error)
+{
     self->conn = virConnectOpenAuth(self->uri,
                                     virConnectAuthPtrDefault, 0);
     if (self->conn == NULL)
     {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    "VmVirtmanagerModule: failed to connect to '%s'",
-                    self->uri);
+                    "VmVirtmanagerModule: failed to connect to '%s': %s",
+                    self->uri, virGetLastErrorMessage());
         return FALSE;
     }
 
-    /* Step 3: Register all domain event callbacks */
     self->lifecycle_cb_id = virConnectDomainEventRegisterAny(
         self->conn, NULL,
         VIR_DOMAIN_EVENT_ID_LIFECYCLE,
@@ -1462,21 +1483,165 @@ pod_vm_virtmanager_module_start(PodEventSource  *source,
         self, NULL);
 #endif
 
+    return TRUE;
+}
+
+/*
+ * Whether the connection can still be used. Its libvirtd may have been
+ * restarted or updated, or have crashed, and the handle then fails every
+ * call for ever. -1 is a driver that cannot say, which is not a no.
+ */
+static gboolean
+vm_connection_is_usable(PodVmVirtmanagerModule *self)
+{
+    return self->conn != NULL && virConnectIsAlive(self->conn) != 0;
+}
+
+gboolean
+vm_hold_connection(PodVmVirtmanagerModule  *self,
+                   GError                 **error)
+{
+    gboolean ok = TRUE;
+
+    g_rw_lock_reader_lock(&self->conn_lock);
+    if (vm_connection_is_usable(self))
+        return TRUE;
+    g_rw_lock_reader_unlock(&self->conn_lock);
+
+    g_rw_lock_writer_lock(&self->conn_lock);
+    /* Another thread may have reopened it while this one waited. */
+    if (self->running && !vm_connection_is_usable(self))
+    {
+        g_message("VmVirtmanagerModule: the connection to '%s' is gone; "
+                  "opening another", self->uri);
+        vm_close_connection(self);
+        ok = vm_open_connection(self, error);
+    }
+    g_rw_lock_writer_unlock(&self->conn_lock);
+    if (!ok)
+        return FALSE;
+
+    g_rw_lock_reader_lock(&self->conn_lock);
+    if (self->conn != NULL)
+        return TRUE;
+    g_rw_lock_reader_unlock(&self->conn_lock);
+
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED,
+                        "not connected to libvirt");
+    return FALSE;
+}
+
+void
+vm_release_connection(PodVmVirtmanagerModule *self)
+{
+    g_rw_lock_reader_unlock(&self->conn_lock);
+}
+
+/* Off the loop: opening a remote URI can take as long as its ssh does. */
+static gpointer
+vm_reconnect_thread(gpointer user_data)
+{
+    PodVmVirtmanagerModule *self = user_data;
+    g_autoptr(GError)       error = NULL;
+
+    if (vm_hold_connection(self, &error))
+        vm_release_connection(self);
+    else
+        g_debug("VmVirtmanagerModule: not reconnected: %s", error->message);
+
+    g_atomic_int_set(&self->reconnecting, 0);
+    g_object_unref(self);
+    return NULL;
+}
+
+/*
+ * Looks after the connection when auto_reconnect is on. An action reopens
+ * a dead one by itself; a program that only listens for events runs none,
+ * and would hear nothing more.
+ */
+static gboolean
+vm_reconnect_tick(gpointer user_data)
+{
+    g_autoptr(PodVmVirtmanagerModule) self = g_weak_ref_get(user_data);
+    gboolean usable;
+
+    if (self == NULL)
+        return G_SOURCE_REMOVE;
+
+    /* A writer is reopening or closing it already: nothing to do. */
+    if (!g_rw_lock_reader_trylock(&self->conn_lock))
+        return G_SOURCE_CONTINUE;
+    usable = !self->running || vm_connection_is_usable(self);
+    g_rw_lock_reader_unlock(&self->conn_lock);
+
+    if (!usable &&
+        g_atomic_int_compare_and_exchange(&self->reconnecting, 0, 1))
+        g_thread_unref(g_thread_new("pod-libvirt", vm_reconnect_thread,
+                                    g_object_ref(self)));
+
+    return G_SOURCE_CONTINUE;
+}
+
+static void
+vm_weak_ref_free(gpointer data)
+{
+    g_weak_ref_clear(data);
+    g_free(data);
+}
+
+static gboolean
+pod_vm_virtmanager_module_start(PodEventSource  *source,
+                                GMainContext    *context,
+                                GError         **error)
+{
+    PodVmVirtmanagerModule *self;
+
+    self = POD_VM_VIRTMANAGER_MODULE(source);
+
+    if (self->running)
+    {
+        /* Started already, which says nothing about the connection. */
+        if (!vm_hold_connection(self, error))
+            return FALSE;
+        vm_release_connection(self);
+        return TRUE;
+    }
+
+    if (self->uri == NULL || self->uri[0] == '\0')
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "VmVirtmanagerModule: no connection URI specified");
+        return FALSE;
+    }
+
+    /* Register GLib event loop integration with libvirt */
+    ensure_event_loop_registered(context);
+
+    g_rw_lock_writer_lock(&self->conn_lock);
+    if (!vm_open_connection(self, error))
+    {
+        g_rw_lock_writer_unlock(&self->conn_lock);
+        return FALSE;
+    }
+
+    if (self->auto_reconnect)
+    {
+        GWeakRef *weak = g_new0(GWeakRef, 1);
+
+        g_weak_ref_init(weak, self);
+        self->reconnect_source = g_timeout_source_new_seconds(
+            MAX(self->reconnect_interval_s, 1));
+        g_source_set_callback(self->reconnect_source, vm_reconnect_tick,
+                              weak, vm_weak_ref_free);
+        g_source_attach(self->reconnect_source, event_loop_context);
+    }
+
     self->running = TRUE;
+    g_rw_lock_writer_unlock(&self->conn_lock);
 
     g_debug("VmVirtmanagerModule: started, connected to '%s'", self->uri);
 
     return TRUE;
-}
-
-static void
-deregister_callback(virConnectPtr conn, gint *cb_id)
-{
-    if (*cb_id >= 0)
-    {
-        virConnectDomainEventDeregisterAny(conn, *cb_id);
-        *cb_id = -1;
-    }
 }
 
 static void
@@ -1486,32 +1651,23 @@ pod_vm_virtmanager_module_stop(PodEventSource *source)
 
     self = POD_VM_VIRTMANAGER_MODULE(source);
 
+    g_rw_lock_writer_lock(&self->conn_lock);
     if (!self->running)
+    {
+        g_rw_lock_writer_unlock(&self->conn_lock);
         return;
+    }
 
     self->running = FALSE;
 
-    /* Deregister all callbacks */
-    if (self->conn != NULL)
+    if (self->reconnect_source != NULL)
     {
-        deregister_callback(self->conn, &self->lifecycle_cb_id);
-        deregister_callback(self->conn, &self->reboot_cb_id);
-        deregister_callback(self->conn, &self->io_error_cb_id);
-        deregister_callback(self->conn, &self->watchdog_cb_id);
-        deregister_callback(self->conn, &self->graphics_cb_id);
-        deregister_callback(self->conn, &self->device_added_cb_id);
-        deregister_callback(self->conn, &self->device_removed_cb_id);
-        deregister_callback(self->conn, &self->device_removal_failed_cb_id);
-        deregister_callback(self->conn, &self->disk_change_cb_id);
-        deregister_callback(self->conn, &self->tray_change_cb_id);
-        deregister_callback(self->conn, &self->block_job_cb_id);
-        deregister_callback(self->conn, &self->agent_lifecycle_cb_id);
-        deregister_callback(self->conn, &self->migration_iteration_cb_id);
-        deregister_callback(self->conn, &self->memory_failure_cb_id);
-
-        virConnectClose(self->conn);
-        self->conn = NULL;
+        g_source_destroy(self->reconnect_source);
+        g_clear_pointer(&self->reconnect_source, g_source_unref);
     }
+
+    vm_close_connection(self);
+    g_rw_lock_writer_unlock(&self->conn_lock);
 
     g_debug("VmVirtmanagerModule: stopped");
 }

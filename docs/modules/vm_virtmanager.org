@@ -489,7 +489,17 @@ modules:
   vm_virtmanager:
     enabled: true
     uri: "qemu:///system"   # libvirt connection URI
+    auto_reconnect: true      # reopen a lost connection, so events go on arriving
+    reconnect_interval_s: 10  # how often to look
 #+end_src
+
+When libvirtd (or =virtqemud=) is restarted, updated or crashes, the open
+connection is lost for good.  The next action, or the next start of the pod,
+opens another and registers the event callbacks on it; that needs no setting.
+With =auto_reconnect= (the default) a pod that only listens for events is looked
+after as well, every =reconnect_interval_s= seconds.  Both keys were read from
+the file and used by nothing before 1.2.2, and a pod needed the whole engine
+restarted.
 
 Or from the DSL:
 

@@ -94,6 +94,11 @@ pod_vm_virtmanager_module_get_help(PodModule *module)
             "  vm_virtmanager:\n"
             "    enabled: true\n"
             "    uri: \"qemu:///system\"   # libvirt connection URI\n"
+            "    auto_reconnect: true      # reopen a lost connection, so that\n"
+            "                              # events go on arriving\n"
+            "    reconnect_interval_s: 10  # how often to look\n"
+            "\n"
+            "  An action on a lost connection reopens it whatever these say.\n"
             "\n"
             "  DSL:\n"
             "    vm_virtmanager->config(uri: \"qemu:///system\");\n"
@@ -262,8 +267,15 @@ static void
 pod_vm_virtmanager_module_configure_impl(PodModule *module,
                                           gpointer   config)
 {
-    (void)module;
-    (void)config;
+    PodVmVirtmanagerModule *self = POD_VM_VIRTMANAGER_MODULE(module);
+    PodConfig              *cfg = config;
+
+    if (cfg == NULL)
+        return;
+
+    self->auto_reconnect       = cfg->modules.vm_virtmanager.auto_reconnect;
+    self->reconnect_interval_s =
+        cfg->modules.vm_virtmanager.reconnect_interval_s;
 }
 
 /* --- create_instance / get_constructor_params --- */
@@ -387,6 +399,7 @@ pod_vm_virtmanager_module_finalize(GObject *object)
     self = POD_VM_VIRTMANAGER_MODULE(object);
 
     g_free(self->uri);
+    g_rw_lock_clear(&self->conn_lock);
 
     G_OBJECT_CLASS(pod_vm_virtmanager_module_parent_class)->finalize(object);
 }
@@ -441,6 +454,7 @@ pod_vm_virtmanager_module_init(PodVmVirtmanagerModule *self)
     self->uri                          = NULL;
     self->auto_reconnect               = FALSE;
     self->reconnect_interval_s         = 30;
+    g_rw_lock_init(&self->conn_lock);
     self->conn                         = NULL;
     self->lifecycle_cb_id              = -1;
     self->reboot_cb_id                 = -1;
