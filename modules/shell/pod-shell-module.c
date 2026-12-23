@@ -23,7 +23,8 @@
 
 struct _PodShellModule
 {
-    PodModule parent_instance;
+    PodModule  parent_instance;
+    PodConfig *config;   /* the engine's, from configure(); nullable */
 };
 
 /* Supported handler names */
@@ -52,6 +53,7 @@ pod_shell_module_handle_event(PodEventHandler  *handler,
                               GVariant         *params,
                               GVariant        **result)
 {
+    PodShellModule *self = POD_SHELL_MODULE(handler);
     PodConfig      *cfg;
     PodShellConfig *shell_cfg;
     const gchar    *exe;
@@ -67,7 +69,6 @@ pod_shell_module_handle_event(PodEventHandler  *handler,
     GVariantBuilder rb;
     gchar          *end;
 
-    (void)handler;
     (void)event_data;
 
     g_return_val_if_fail(event_name != NULL, FALSE);
@@ -105,7 +106,12 @@ pod_shell_module_handle_event(PodEventHandler  *handler,
         return FALSE;
     }
 
-    cfg = pod_config_get_default();
+    /*
+     * The config this module was given. It used to be the process-wide
+     * default, which no file is loaded into, so `enabled: false` and every
+     * other setting did nothing.
+     */
+    cfg = self->config != NULL ? self->config : pod_config_get_default();
     shell_cfg = &cfg->modules.shell;
 
     if (!shell_cfg->enabled)
@@ -317,6 +323,14 @@ pod_shell_module_get_help(PodModule *module)
         "    process group is killed and the call fails. 0 waits for ever.\n";
 }
 
+static void
+pod_shell_module_configure(PodModule *module,
+                           gpointer   config)
+{
+    if (config != NULL)
+        g_set_object(&POD_SHELL_MODULE(module)->config, POD_CONFIG(config));
+}
+
 static gboolean
 pod_shell_module_activate(PodModule *module)
 {
@@ -339,14 +353,24 @@ G_DEFINE_FINAL_TYPE_WITH_CODE(PodShellModule, pod_shell_module, POD_TYPE_MODULE,
                           pod_shell_module_event_handler_init))
 
 static void
+pod_shell_module_dispose(GObject *object)
+{
+    g_clear_object(&POD_SHELL_MODULE(object)->config);
+    G_OBJECT_CLASS(pod_shell_module_parent_class)->dispose(object);
+}
+
+static void
 pod_shell_module_class_init(PodShellModuleClass *klass)
 {
     PodModuleClass *module_class = POD_MODULE_CLASS(klass);
+
+    G_OBJECT_CLASS(klass)->dispose = pod_shell_module_dispose;
 
     module_class->get_name        = pod_shell_module_get_name;
     module_class->get_description    = pod_shell_module_get_description;
     module_class->get_config_example = pod_shell_module_get_config_example;
     module_class->get_help           = pod_shell_module_get_help;
+    module_class->configure          = pod_shell_module_configure;
     module_class->activate           = pod_shell_module_activate;
     module_class->deactivate      = pod_shell_module_deactivate;
 }

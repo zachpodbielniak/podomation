@@ -15,6 +15,8 @@
 
 #include <glib.h>
 
+#include "config/pod-config.h"
+
 G_BEGIN_DECLS
 
 /**
@@ -45,7 +47,7 @@ G_BEGIN_DECLS
  *     inserted quoted for its context so that it is one literal word. The
  *     command is killed after `PodShellConfig.timeout_ms`. Shell
  *     behaviour on error is controlled by `PodShellConfig.on_error` in the
- *     YAML config under `shell:`; "fatal" logs a critical here and never
+ *     YAML config under `modules.shell`; "fatal" logs a critical here and never
  *     ends the process.
  *
  * If @input contains no `{` or `$` characters, returns a copy of @input
@@ -73,7 +75,7 @@ gchar *pod_interpolate_string(const gchar *input,
  *
  * Shell substitution (`$(command)`) is also supported; see
  * pod_interpolate_string() for full syntax and `PodShellConfig` in the
- * YAML config under `shell:` for configuration options.
+ * YAML config under `modules.shell` for configuration options.
  *
  * Returns: (transfer full) (nullable): a newly allocated string with
  *   interpolations resolved, or %NULL on error. Free with g_free().
@@ -81,5 +83,41 @@ gchar *pod_interpolate_string(const gchar *input,
 gchar *pod_interpolate_string_strict(const gchar *input,
                                       GHashTable  *result_scope,
                                       GError     **error);
+
+/**
+ * pod_interpolate_string_with_config:
+ * @config: (nullable): the #PodConfig whose `shell` settings apply
+ * @input: the template string
+ * @result_scope: (nullable) (element-type utf8 GLib.Variant): as for
+ *   pod_interpolate_string()
+ *
+ * pod_interpolate_string() under @config's shell settings: whether
+ * `$(command)` runs at all, with which shell, and for how long. An engine
+ * passes its own config. pod_interpolate_string() itself, and a %NULL
+ * @config, use pod_config_get_default(), which nothing loads a file into.
+ *
+ * Returns: (transfer full): a newly allocated string
+ */
+gchar *pod_interpolate_string_with_config(PodConfig   *config,
+                                          const gchar *input,
+                                          GHashTable  *result_scope);
+
+/**
+ * pod_interpolate_string_strict_with_config:
+ * @config: (nullable): the #PodConfig whose `shell` settings apply
+ * @input: the template string
+ * @result_scope: (nullable) (element-type utf8 GLib.Variant): as for
+ *   pod_interpolate_string()
+ * @error: (nullable): return location for a #GError
+ *
+ * pod_interpolate_string_strict() under @config's shell settings.
+ *
+ * Returns: (transfer full) (nullable): a newly allocated string, or %NULL
+ *   on error
+ */
+gchar *pod_interpolate_string_strict_with_config(PodConfig    *config,
+                                                 const gchar  *input,
+                                                 GHashTable   *result_scope,
+                                                 GError      **error);
 
 G_END_DECLS

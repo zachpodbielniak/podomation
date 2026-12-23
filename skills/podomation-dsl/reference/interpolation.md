@@ -48,12 +48,13 @@ event field reached `bash -c` as code.
 Shell substitution is governed by config:
 
 ```yaml
-shell:
-  enabled: true
-  executable: /bin/bash   # default
-  flag: "-c"              # default
-  timeout_ms: 5000        # 0 waits for ever
-  on_error: warn          # empty | warn | fatal
+modules:
+  shell:
+    enabled: true
+    executable: /bin/bash   # default
+    flag: "-c"              # default
+    timeout_ms: 5000        # 0 waits for ever
+    on_error: warn          # empty | warn | fatal
 ```
 
 `timeout_ms` is enforced: at the deadline the command's whole process group is killed
@@ -158,7 +159,7 @@ Complete filter set — these eight are all that exist:
 | `length()` | character count |
 | `default("x")` | `"x"` when the value is empty or missing |
 | `replace("from","to")` | literal (non-regex) replacement |
-| `substring("start","len")` | substring extraction |
+| `substring("start","len")` | substring extraction, counted in characters |
 | `regex("pat")` | first match (extraction) |
 | `regex("pat","rep")` | regex substitution |
 
@@ -176,6 +177,8 @@ t->on_tick => log->write_info("{r->etag ?? \"none\"}");
 ```
 
 The spaces around `??` are **required** — the parser looks for the literal `" ?? "`.
+The left side may be a variable or a property; the fallback a quoted literal, a
+reference, or another `??`: `{r->nickname ?? r->username ?? \"anonymous\"}`.
 
 ### Ternary
 
@@ -185,7 +188,11 @@ res r := t->on_tick => network->http_get("https://example.com/");
 t->on_tick => log->write_info("{r->cached ? \"HIT\" : \"MISS\"}");
 ```
 
-Truthiness: empty string, `"0"`, `"false"`, and missing values are false.
+Truthiness: empty string, `"0"`, `"false"`, and missing values are false. The condition
+may also be one comparison with spaces round the operator — `==`, `!=`, `>=`, `<=`, `>`,
+`<` — numeric when both sides are numbers: `{r->count > 0 ? \"some\" : \"none\"}`. A `:` or
+`?` inside a quoted branch belongs to the branch. (Before 1.2.2 a property in a condition
+or left of `??` was never resolved.)
 
 ### Inline math
 

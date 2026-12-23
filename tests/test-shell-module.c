@@ -475,6 +475,36 @@ test_shell_module_exec_output_is_bounded(void)
 	g_object_unref(m);
 }
 
+/* The module runs under the config it was given, not the process default. */
+static void
+test_shell_configured(void)
+{
+	g_autoptr(PodModule) m = g_object_new(POD_TYPE_SHELL_MODULE, NULL);
+	g_autoptr(PodConfig) config = pod_config_new();
+	g_autoptr(GVariant)  params = NULL;
+	g_autoptr(GVariant)  result = NULL;
+	const gchar         *text = NULL;
+
+	g_assert_true(pod_config_load_from_string(config,
+		"modules:\n  shell:\n    executable: /bin/echo\n    flag: SET\n",
+		NULL));
+	pod_module_configure(m, config);
+	params = g_variant_ref_sink(g_variant_new("(s)", "words"));
+	g_assert_true(pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "exec", NULL, params, &result));
+	g_assert_true(g_variant_lookup(result, "stdout", "&s", &text));
+	g_assert_cmpstr(text, ==, "SET words");
+	g_clear_pointer(&result, g_variant_unref);
+
+	config->modules.shell.enabled = FALSE;
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*shell module is disabled*");
+	g_assert_false(pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(m), "exec", NULL, params, &result));
+	g_test_assert_expected_messages();
+	g_assert_null(result);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -519,6 +549,8 @@ main(int   argc,
 	                test_shell_module_exec_timeout_and_code);
 	g_test_add_func("/shell-module/exec-invalid-utf8",
 	                test_shell_module_exec_invalid_utf8);
+
+	g_test_add_func("/shell-module/configured", test_shell_configured);
 
 	return g_test_run();
 }

@@ -1273,7 +1273,8 @@ eval_direct_call(PodRepl *self, const gchar *line)
 			g_hash_table_replace(scope,
 			    g_strdup("pipe"),
 			    g_variant_ref(last_result));
-			interpolated = pod_interpolate_string(seg, scope);
+			interpolated = pod_interpolate_string_with_config(
+			    pod_engine_get_config(self->engine), seg, scope);
 		} else {
 			interpolated = g_strdup(seg);
 		}

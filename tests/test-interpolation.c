@@ -1807,6 +1807,126 @@ test_interp_ternary_strict(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: the operators on properties, not only on bare names           */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_operators_on_properties(void)
+{
+    static const struct {
+        const gchar *text;
+        const gchar *want;
+    } cases[] = {
+        { "{r->name ?? \"anon\"}",              "bob"      },
+        { "{r->blank ?? \"anon\"}",             "anon"     },
+        { "{r->nope ?? \"anon\"}",              "anon"     },
+        { "{nope->x ?? r->nope ?? \"z ?? z\"}", "z ?? z"   },
+        { "{nope ?? r->name}",                  "bob"      },
+        { "{r->name ?? \"x\" | upper()}",       "BOB"      },
+        { "{r->headers[a:b] ?? \"x\"}",         "yes"      },
+        { "{pipe[-1]->name ?? \"x\"}",          "last"     },
+        { "{r->no ? \"on\" : \"off\"}",         "off"      },
+        { "{r->yes ? \"on\" : \"off\"}",        "on"       },
+        { "{r->nope ? \"on\" : \"off\"}",       "off"      },
+        { "{nope ? nope : \"off\"}",            "off"      },
+        { "{r->yes ? \"http://x\" : \"no\"}",   "http://x" },
+        { "{r->yes ? \"why? : \" : \"no\"}",    "why? : "  },
+        { "{r->no ? \"a\" : r->name}",          "bob"      },
+        { "{r->no ? \"a\" : r->yes ? \"b\" : \"c\"}", "b"  },
+        { "{r->count > 9 ? \"many\" : \"few\"}",  "many"   },
+        { "{r->count <= 9 ? \"few\" : \"many\"}", "many"   },
+        { "{r->code == \"503\" ? \"down\" : \"up\"}", "down" },
+        { "{r->code != \"503\" ? \"down\" : \"up\"}", "up"   },
+        { "{r->name == \"bob\" ? \"y\" : \"n\"}", "y"      },
+        { "{r->nope == \"\" ? \"y\" : \"n\"}",    "y"      },
+        { "{r->count / 2}",                     "5"        },
+        { "{r->count % 2 ? \"odd\" : \"even\"}",  "even"   },
+    };
+    GHashTable *scope;
+    guint       i;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                  (GDestroyNotify)g_variant_unref);
+    g_hash_table_insert(scope, g_strdup("r"), g_variant_ref_sink(
+        g_variant_new_parsed("{'name': <'bob'>, 'blank': <''>, "
+                             "'yes': <true>, 'no': <false>, 'count': <10>, "
+                             "'code': <'503'>, "
+                             "'headers': <{'a:b': 'yes'}>}")));
+    g_hash_table_insert(scope, g_strdup("pipe__1"), g_variant_ref_sink(
+        g_variant_new_parsed("{'name': <'last'>}")));
+    g_hash_table_insert(scope, g_strdup("__pipe_count"), g_variant_ref_sink(
+        g_variant_new_string("2")));
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autoptr(GError)  error = NULL;
+        g_autofree gchar  *lenient = NULL;
+        g_autofree gchar  *strict = NULL;
+
+        g_test_message("%s", cases[i].text);
+        lenient = pod_interpolate_string(cases[i].text, scope);
+        g_assert_cmpstr(lenient, ==, cases[i].want);
+        strict = pod_interpolate_string_strict(cases[i].text, scope, &error);
+        g_assert_no_error(error);
+        g_assert_cmpstr(strict, ==, cases[i].want);
+    }
+
+    /* A value that was asked for and is not there is still an error. */
+    {
+        g_autoptr(GError)  error = NULL;
+        g_autofree gchar  *text = NULL;
+
+        text = pod_interpolate_string_strict("{nope ?? r->nope}", scope,
+                                             &error);
+        g_assert_null(text);
+        g_assert_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_PROP);
+    }
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
+/* Test: substring counts characters                                   */
+/* ------------------------------------------------------------------ */
+
+static void
+test_interp_substring_characters(void)
+{
+    static const struct {
+        const gchar *text;
+        const gchar *want;
+    } cases[] = {
+        { "{v | substring(\"0\",\"2\")}", "h\303\251"        },
+        { "{v | substring(\"1\",\"1\")}", "\303\251"         },
+        { "{v | substring(\"2\")}",       "llo \342\202\254" },
+        { "{v | substring(\"6\",\"9\")}", "\342\202\254"     },
+        { "{v | substring(\"7\")}",       ""                 },
+        { "{v | substring(\"1\",\"2147483647\")}",
+          "\303\251llo \342\202\254" },
+    };
+    GHashTable *scope;
+    guint       i;
+
+    scope = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                  (GDestroyNotify)g_variant_unref);
+    g_hash_table_insert(scope, g_strdup("v"), g_variant_ref_sink(
+        g_variant_new_string("h\303\251llo \342\202\254")));
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autofree gchar *lenient = NULL;
+        g_autofree gchar *strict = NULL;
+
+        lenient = pod_interpolate_string(cases[i].text, scope);
+        g_assert_cmpstr(lenient, ==, cases[i].want);
+        strict = pod_interpolate_string_strict(cases[i].text, scope, NULL);
+        g_assert_cmpstr(strict, ==, cases[i].want);
+    }
+
+    g_hash_table_unref(scope);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1947,6 +2067,11 @@ main(int   argc,
                     test_interp_ternary_var_branches);
     g_test_add_func("/interpolation/ternary-strict",
                     test_interp_ternary_strict);
+
+    g_test_add_func("/interpolation/operators-on-properties",
+                    test_interp_operators_on_properties);
+    g_test_add_func("/interpolation/substring-characters",
+                    test_interp_substring_characters);
 
     return g_test_run();
 }

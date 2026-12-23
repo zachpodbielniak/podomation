@@ -1642,8 +1642,8 @@ build_params_from_kwargs(PodEngine       *self,
                 {
                     GError *ie = NULL;
 
-                    interpolated = pod_interpolate_string_strict(
-                        str_val, result_scope, &ie);
+                    interpolated = pod_interpolate_string_strict_with_config(
+                        self->config, str_val, result_scope, &ie);
                     if (interpolated == NULL)
                     {
                         guint m;
@@ -1666,8 +1666,8 @@ build_params_from_kwargs(PodEngine       *self,
                 }
                 else
                 {
-                    interpolated = pod_interpolate_string(
-                        str_val, result_scope);
+                    interpolated = pod_interpolate_string_with_config(
+                        self->config, str_val, result_scope);
                     g_free(str_val);
                     str_val = interpolated;
                 }
@@ -1762,8 +1762,8 @@ build_handler_params(PodEngine        *self,
         {
             GError *interp_error = NULL;
 
-            interpolated = pod_interpolate_string_strict(raw, result_scope,
-                                                         &interp_error);
+            interpolated = pod_interpolate_string_strict_with_config(
+                self->config, raw, result_scope, &interp_error);
             if (interpolated == NULL)
             {
                 guint m;
@@ -1782,7 +1782,8 @@ build_handler_params(PodEngine        *self,
         }
         else
         {
-            interpolated = pod_interpolate_string(raw, result_scope);
+            interpolated = pod_interpolate_string_with_config(
+                self->config, raw, result_scope);
         }
         self->stats->interpolations_performed++;
 
@@ -2987,8 +2988,8 @@ dispatch_statements(PodEngine      *self,
                                      NULL))
                     break;
 
-                evaluated = pod_interpolate_string(decl->value,
-                                                   result_scope);
+                evaluated = pod_interpolate_string_with_config(
+                    self->config, decl->value, result_scope);
                 g_hash_table_insert(result_scope,
                                     g_strdup(decl->name),
                                     g_variant_ref_sink(
@@ -3921,8 +3922,8 @@ dispatch_statements(PodEngine      *self,
 
                     param_name = g_ptr_array_index(fdecl->params, pi);
                     arg_raw = g_ptr_array_index(fcall->args, pi);
-                    arg_val = pod_interpolate_string(arg_raw,
-                                                     result_scope);
+                    arg_val = pod_interpolate_string_with_config(
+                        self->config, arg_raw, result_scope);
                     g_hash_table_insert(child_scope,
                                         g_strdup(param_name),
                                         g_variant_ref_sink(
@@ -3943,8 +3944,8 @@ dispatch_statements(PodEngine      *self,
                     {
                         gchar *kw_interp;
 
-                        kw_interp = pod_interpolate_string(
-                            (const gchar *)kw_val, result_scope);
+                        kw_interp = pod_interpolate_string_with_config(
+                            self->config, (const gchar *)kw_val, result_scope);
                         g_hash_table_insert(
                             child_scope,
                             g_strdup((const gchar *)kw_key),
@@ -3995,8 +3996,8 @@ dispatch_statements(PodEngine      *self,
                 {
                     gchar *evaluated;
 
-                    evaluated = pod_interpolate_string(ret->value,
-                                                       result_scope);
+                    evaluated = pod_interpolate_string_with_config(
+                        self->config, ret->value, result_scope);
                     g_hash_table_insert(
                         result_scope,
                         g_strdup("__return_value"),
@@ -4202,7 +4203,8 @@ scope_insert_pairs(GHashTable *scope,
  * soon as it is known.
  */
 static void
-evaluate_var_tier(GHashTable *scope,
+evaluate_var_tier(PodEngine  *self,
+                  GHashTable *scope,
                   GPtrArray  *var_decls,
                   gboolean    global,
                   GPtrArray  *pairs)
@@ -4221,7 +4223,8 @@ evaluate_var_tier(GHashTable *scope,
         if ((decl->is_global ? TRUE : FALSE) != global)
             continue;
 
-        evaluated = pod_interpolate_string(decl->value, scope);
+        evaluated = pod_interpolate_string_with_config(
+            self->config, decl->value, scope);
         g_hash_table_insert(scope,
                             g_strdup(decl->name),
                             g_variant_ref_sink(
@@ -4278,7 +4281,7 @@ program_get_vars(PodEngine   *self,
         if (earlier != NULL)
             scope_insert_pairs(eval_scope, earlier->globals);
     }
-    evaluate_var_tier(eval_scope, program->dsl->var_decls, TRUE,
+    evaluate_var_tier(self, eval_scope, program->dsl->var_decls, TRUE,
                       entry->globals);
     scope_insert_yaml_vars(eval_scope, pod_vars);
     for (i = 0; i < index; i++)
@@ -4288,7 +4291,7 @@ program_get_vars(PodEngine   *self,
         if (earlier != NULL)
             scope_insert_pairs(eval_scope, earlier->locals);
     }
-    evaluate_var_tier(eval_scope, program->dsl->var_decls, FALSE,
+    evaluate_var_tier(self, eval_scope, program->dsl->var_decls, FALSE,
                       entry->locals);
     g_hash_table_unref(eval_scope);
 
@@ -7279,7 +7282,8 @@ pod_engine_parse_dsl(PodEngine   *self,
 
                     raw = (const gchar *)g_ptr_array_index(
                                              ctor_args, ai);
-                    expanded = pod_interpolate_string(raw, NULL);
+                    expanded = pod_interpolate_string_with_config(
+                        self->config, raw, NULL);
                     g_ptr_array_add(interp_args,
                                     expanded != NULL
                                         ? expanded

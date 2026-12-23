@@ -296,6 +296,31 @@ parse_filter_arg(const gchar **p)
     return g_string_free(arg, FALSE);
 }
 
+/*
+ * filter_substring:
+ * @start: (nullable): the first character wanted, from 0
+ * @length: (nullable): how many, or %NULL for all that follow
+ *
+ * Both count characters, as the filter always said. They were used as
+ * byte offsets, which cut accented letters in half.
+ *
+ * Returns: (transfer full): the part of @value
+ */
+static gchar *
+filter_substring(const gchar *value,
+                 const gchar *start,
+                 const gchar *length)
+{
+    g_autofree gchar *text = g_utf8_make_valid(value, -1);
+    glong             total = g_utf8_strlen(text, -1);
+    glong             first = start != NULL ? atoi(start) : 0;
+    glong             count = length != NULL ? atoi(length) : total;
+
+    first = CLAMP(first, 0, total);
+    count = CLAMP(count, 0, total - first);
+    return g_utf8_substring(text, first, first + count);
+}
+
 /**
  * apply_pipe_filter:
  * @value: (transfer full): the resolved value to filter
@@ -458,35 +483,8 @@ apply_pipe_filter(gchar       *value,
     }
     else if (g_strcmp0(func_name, "substring") == 0)
     {
-        gint  start_idx;
-        glong str_len;
-
-        start_idx = (pattern != NULL) ? atoi(pattern) : 0;
-        str_len = (glong)g_utf8_strlen(value, -1);
-
-        if (start_idx < 0)
-            start_idx = 0;
-
-        if (start_idx >= str_len)
-        {
-            result = g_strdup("");
-            g_free(value);
-        }
-        else if (replacement != NULL)
-        {
-            gint sub_len = atoi(replacement);
-            if (sub_len < 0)
-                sub_len = 0;
-            if (start_idx + sub_len > str_len)
-                sub_len = (gint)str_len - start_idx;
-            result = g_strndup(value + start_idx, (gsize)sub_len);
-            g_free(value);
-        }
-        else
-        {
-            result = g_strdup(value + start_idx);
-            g_free(value);
-        }
+        result = filter_substring(value, pattern, replacement);
+        g_free(value);
     }
     else if (g_strcmp0(func_name, "regex") == 0)
     {
@@ -735,35 +733,8 @@ apply_pipe_filter_strict(gchar    *value,
     }
     else if (g_strcmp0(func_name, "substring") == 0)
     {
-        gint  start_idx;
-        glong str_len;
-
-        start_idx = (pattern != NULL) ? atoi(pattern) : 0;
-        str_len = (glong)g_utf8_strlen(value, -1);
-
-        if (start_idx < 0)
-            start_idx = 0;
-
-        if (start_idx >= str_len)
-        {
-            result = g_strdup("");
-            g_free(value);
-        }
-        else if (replacement != NULL)
-        {
-            gint sub_len = atoi(replacement);
-            if (sub_len < 0)
-                sub_len = 0;
-            if (start_idx + sub_len > str_len)
-                sub_len = (gint)str_len - start_idx;
-            result = g_strndup(value + start_idx, (gsize)sub_len);
-            g_free(value);
-        }
-        else
-        {
-            result = g_strdup(value + start_idx);
-            g_free(value);
-        }
+        result = filter_substring(value, pattern, replacement);
+        g_free(value);
     }
     else if (g_strcmp0(func_name, "regex") == 0)
     {
@@ -848,6 +819,10 @@ apply_pipe_filter_strict(gchar    *value,
 
 /* --- Inline math helpers --- */
 
+static gchar *
+lookup_reference(const gchar *token,
+                 GHashTable  *scope);
+
 /**
  * resolve_operand:
  * @token: a trimmed string that is either a numeric literal or a
@@ -863,23 +838,16 @@ static gchar *
 resolve_operand(const gchar *token,
                 GHashTable  *scope)
 {
-    gchar   *end;
-    GVariant *variant;
+    gchar *end;
+    gchar *value;
 
     /* Try as a numeric literal first */
     (void)g_ascii_strtod(token, &end);
     if (*end == '\0' && end != token)
         return g_strdup(token);
 
-    /* Look up in scope */
-    if (scope == NULL)
-        return g_strdup(token);
-
-    variant = g_hash_table_lookup(scope, token);
-    if (variant != NULL)
-        return variant_to_string(variant);
-
-    return g_strdup(token);
+    value = lookup_reference(token, scope);
+    return value != NULL ? value : g_strdup(token);
 }
 
 /**
@@ -1149,6 +1117,270 @@ extract_property(GVariant    *variant,
     return NULL;
 }
 
+static gchar *
+resolve_reference_strict(gchar       *ref,
+                         GHashTable  *result_scope,
+                         GError     **error);
+
+/*
+ * lookup_reference:
+ *
+ * The value of `name`, `name->prop`, `name->prop[key]` or `name[N]->prop`,
+ * for a caller to whom "there is no such thing" is an ordinary answer.
+ * The operators looked their operands up as one literal scope key, so a
+ * property was always missing.
+ *
+ * Returns: (transfer full) (nullable): the value, or %NULL when any part
+ *   of the reference is not there
+ */
+static gchar *
+lookup_reference(const gchar *token,
+                 GHashTable  *scope)
+{
+    g_autofree gchar *ref = NULL;
+
+    if (scope == NULL)
+        return NULL;
+
+    ref = g_strdup(token);
+    return resolve_reference_strict(ref, scope, NULL);
+}
+
+/*
+ * find_outside_quotes:
+ *
+ * The first @needle in @expr that is in neither a "quoted" string nor a
+ * [key], or %NULL.
+ */
+static const gchar *
+find_outside_quotes(const gchar *expr,
+                    const gchar *needle)
+{
+    const gchar *p;
+    gsize        len = strlen(needle);
+    gboolean     quoted = FALSE;
+    gint         depth = 0;
+
+    for (p = expr; *p != '\0'; p++)
+    {
+        if (quoted && *p == '\\' && p[1] != '\0')
+            p++;
+        else if (*p == '"')
+            quoted = !quoted;
+        else if (quoted)
+            continue;
+        else if (*p == '[')
+            depth++;
+        else if (*p == ']' && depth > 0)
+            depth--;
+        else if (depth == 0 && strncmp(p, needle, len) == 0)
+            return p;
+    }
+
+    return NULL;
+}
+
+/*
+ * One side of a comparison: a "literal", a reference, or the bare text
+ * itself. A property that is not there compares as empty, not as its name.
+ */
+static gchar *
+resolve_comparand(const gchar *token,
+                  GHashTable  *scope)
+{
+    gchar *value;
+
+    if (token[0] == '"')
+        return strip_quotes(token);
+
+    value = lookup_reference(token, scope);
+    if (value != NULL)
+        return value;
+
+    return g_strdup(strstr(token, "->") != NULL ? "" : token);
+}
+
+/*
+ * evaluate_condition_text:
+ * @cond: the text before a ternary's `?`
+ *
+ * A comparison (numeric when both sides are numbers, otherwise == and !=
+ * on the text), or anything else for its truth. What is not in scope is
+ * false, unless it is a number or a quoted literal.
+ */
+static gboolean
+evaluate_condition_text(const gchar *cond,
+                        GHashTable  *scope)
+{
+    /* The two-character ones first: " > " is not found inside " >= ". */
+    static const gchar *const ops[] = {
+        " == ", " != ", " >= ", " <= ", " > ", " < "
+    };
+    g_autofree gchar *value = NULL;
+    guint             i;
+
+    for (i = 0; i < G_N_ELEMENTS(ops); i++)
+    {
+        const gchar      *at = find_outside_quotes(cond, ops[i]);
+        g_autofree gchar *left_text = NULL;
+        g_autofree gchar *right_text = NULL;
+        g_autofree gchar *left = NULL;
+        g_autofree gchar *right = NULL;
+        gchar            *left_end;
+        gchar            *right_end;
+        gdouble           a;
+        gdouble           b;
+        gboolean          numeric;
+
+        if (at == NULL)
+            continue;
+
+        left_text = g_strstrip(g_strndup(cond, (gsize)(at - cond)));
+        right_text = g_strstrip(g_strdup(at + strlen(ops[i])));
+        left = resolve_comparand(left_text, scope);
+        right = resolve_comparand(right_text, scope);
+        a = g_ascii_strtod(left, &left_end);
+        b = g_ascii_strtod(right, &right_end);
+        numeric = left_end != left && *left_end == '\0' &&
+                  right_end != right && *right_end == '\0';
+
+        switch (i)
+        {
+        case 0:
+            return numeric ? a == b : strcmp(left, right) == 0;
+        case 1:
+            return numeric ? a != b : strcmp(left, right) != 0;
+        case 2:
+            return numeric && a >= b;
+        case 3:
+            return numeric && a <= b;
+        case 4:
+            return numeric && a > b;
+        default:
+            return numeric && a < b;
+        }
+    }
+
+    if (cond[0] == '"')
+        value = strip_quotes(cond);
+    else
+        value = try_evaluate_math(cond, scope);
+    if (value == NULL)
+        value = lookup_reference(cond, scope);
+    if (value == NULL)
+    {
+        gchar *end;
+
+        /* A literal: only a number, or `true`, stands for itself. */
+        (void)g_ascii_strtod(cond, &end);
+        if ((end != cond && *end == '\0') ||
+            g_ascii_strcasecmp(cond, "true") == 0)
+            value = g_strdup(cond);
+    }
+
+    return is_truthy(value);
+}
+
+static gboolean
+resolve_operator(const gchar  *expr,
+                 GHashTable   *scope,
+                 gboolean      strict,
+                 gchar       **resolved,
+                 GError      **error);
+
+/*
+ * resolve_branch:
+ *
+ * What `??` falls back to or a ternary selected: another operator
+ * expression, a "literal", a reference, or bare text as it stands. A
+ * property that is not there is reported as it is anywhere else in an
+ * interpolation: @error and %NULL when @strict, otherwise a warning and
+ * an empty string.
+ */
+static gchar *
+resolve_branch(const gchar  *token,
+               GHashTable   *scope,
+               gboolean      strict,
+               GError      **error)
+{
+    g_autofree gchar  *ref = NULL;
+    g_autoptr(GError)  missing = NULL;
+    gchar             *value;
+
+    if (resolve_operator(token, scope, strict, &value, error))
+        return value;
+
+    if (token[0] == '"' || scope == NULL || strstr(token, "->") == NULL)
+        return resolve_value_or_literal(token, scope);
+
+    ref = g_strdup(token);
+    value = resolve_reference_strict(ref, scope, &missing);
+    if (value != NULL)
+        return value;
+
+    if (strict)
+    {
+        g_propagate_error(error, g_steal_pointer(&missing));
+        return NULL;
+    }
+
+    g_warning("pod-interpolation: %s", missing->message);
+    return g_strdup("");
+}
+
+/*
+ * resolve_operator:
+ *
+ * Evaluates `left ?? fallback` and `condition ? yes : no`. The operators
+ * are looked for outside quotes, so a branch may hold a `:` -- a URL does.
+ *
+ * Returns: %FALSE if @expr is neither; otherwise %TRUE with @resolved set,
+ *   which is %NULL (and @error set) only when @strict and the value
+ *   selected is not there
+ */
+static gboolean
+resolve_operator(const gchar  *expr,
+                 GHashTable   *scope,
+                 gboolean      strict,
+                 gchar       **resolved,
+                 GError      **error)
+{
+    const gchar *at = find_outside_quotes(expr, " ?? ");
+    const gchar *colon;
+
+    if (at != NULL)
+    {
+        g_autofree gchar *left = g_strstrip(
+            g_strndup(expr, (gsize)(at - expr)));
+        g_autofree gchar *right = g_strstrip(g_strdup(at + 4));
+        g_autofree gchar *value = lookup_reference(left, scope);
+
+        if (value != NULL && *value != '\0')
+            *resolved = g_steal_pointer(&value);
+        else
+            *resolved = resolve_branch(right, scope, strict, error);
+        return TRUE;
+    }
+
+    at = find_outside_quotes(expr, "?");
+    colon = at != NULL ? find_outside_quotes(at + 1, ":") : NULL;
+    if (colon == NULL)
+        return FALSE;
+
+    {
+        g_autofree gchar *cond = g_strstrip(
+            g_strndup(expr, (gsize)(at - expr)));
+        g_autofree gchar *yes = g_strstrip(
+            g_strndup(at + 1, (gsize)(colon - (at + 1))));
+        g_autofree gchar *no = g_strstrip(g_strdup(colon + 1));
+
+        *resolved = resolve_branch(
+            evaluate_condition_text(cond, scope) ? yes : no,
+            scope, strict, error);
+    }
+    return TRUE;
+}
+
 /**
  * resolve_expression:
  * @expr: the expression inside `{...}`, e.g. "name->prop" or
@@ -1190,97 +1422,14 @@ resolve_expression(const gchar *expr,
         g_strchomp(expr_copy);
     }
 
-    /* --- Null-coalescing operator: expr ?? fallback --- */
+    /* --- expr ?? fallback, and condition ? true_val : false_val --- */
+    if (resolve_operator(expr_copy, result_scope, FALSE, &resolved, NULL))
     {
-        const gchar *nc_pos = strstr(expr_copy, " ?? ");
-        if (nc_pos != NULL)
-        {
-            gchar *left_part;
-            gchar *right_part;
-            gchar *left_resolved;
-
-            left_part = g_strndup(expr_copy, (gsize)(nc_pos - expr_copy));
-            right_part = g_strdup(nc_pos + 4);
-            g_strstrip(left_part);
-            g_strstrip(right_part);
-
-            /* Try resolving the left side as a variable */
-            variant = g_hash_table_lookup(result_scope, left_part);
-            if (variant != NULL)
-            {
-                left_resolved = variant_to_string(variant);
-                if (left_resolved != NULL && *left_resolved != '\0')
-                {
-                    if (filter_str != NULL)
-                        left_resolved = apply_pipe_filter(left_resolved,
-                                                          filter_str);
-                    g_free(filter_str);
-                    g_free(left_part);
-                    g_free(right_part);
-                    g_free(expr_copy);
-                    return left_resolved;
-                }
-                g_free(left_resolved);
-            }
-
-            /* Left is empty/NULL — use the right side */
-            resolved = resolve_value_or_literal(right_part, result_scope);
-            if (filter_str != NULL)
-                resolved = apply_pipe_filter(resolved, filter_str);
-            g_free(filter_str);
-            g_free(left_part);
-            g_free(right_part);
-            g_free(expr_copy);
-            return resolved;
-        }
-    }
-
-    /* --- Ternary operator: condition ? true_val : false_val --- */
-    {
-        const gchar *q_pos = strchr(expr_copy, '?');
-        if (q_pos != NULL)
-        {
-            const gchar *colon_pos = strchr(q_pos + 1, ':');
-            if (colon_pos != NULL)
-            {
-                gchar    *cond_str;
-                gchar    *true_str;
-                gchar    *false_str;
-                gchar    *cond_resolved;
-                gboolean  truthy;
-
-                cond_str = g_strndup(expr_copy,
-                                     (gsize)(q_pos - expr_copy));
-                true_str = g_strndup(q_pos + 1,
-                                     (gsize)(colon_pos - (q_pos + 1)));
-                false_str = g_strdup(colon_pos + 1);
-                g_strstrip(cond_str);
-                g_strstrip(true_str);
-                g_strstrip(false_str);
-
-                /* Resolve the condition */
-                cond_resolved = resolve_value_or_literal(cond_str,
-                                                         result_scope);
-                truthy = is_truthy(cond_resolved);
-                g_free(cond_resolved);
-
-                if (truthy)
-                    resolved = resolve_value_or_literal(true_str,
-                                                        result_scope);
-                else
-                    resolved = resolve_value_or_literal(false_str,
-                                                        result_scope);
-
-                if (filter_str != NULL)
-                    resolved = apply_pipe_filter(resolved, filter_str);
-                g_free(filter_str);
-                g_free(cond_str);
-                g_free(true_str);
-                g_free(false_str);
-                g_free(expr_copy);
-                return resolved;
-            }
-        }
+        if (filter_str != NULL)
+            resolved = apply_pipe_filter(resolved, filter_str);
+        g_free(filter_str);
+        g_free(expr_copy);
+        return resolved;
     }
 
     /* --- Inline math: expr containing + - * / % --- */
@@ -1681,14 +1830,23 @@ shell_run(const gchar  *command,
     return TRUE;
 }
 
+/*
+ * The config whose shell settings the interpolation now running on this
+ * thread applies; unset outside one of the _with_config() calls. It is
+ * per thread and set only for the length of a call, which is synchronous,
+ * so two engines in one process each run under their own.
+ */
+static GPrivate interpolation_config = G_PRIVATE_INIT(NULL);
+
 /**
  * pod_run_shell_substitution:
  * @command: the pre-expanded shell command to run
  * @fatal_error: (out) (optional): when non-%NULL and the configured
  *   on_error is "fatal", receives the failure instead of it being logged
  *
- * Reads the shell configuration from pod_config_get_default() and runs
- * @command with the configured executable, flag and timeout.
+ * Runs @command with the executable, flag and timeout of the config this
+ * interpolation was called with, or of pod_config_get_default() if it was
+ * called with none.
  *
  * On failure, on_error decides: "empty" returns an empty string
  * silently, "warn" logs a warning and returns an empty string.  "fatal"
@@ -1715,7 +1873,9 @@ pod_run_shell_substitution(const gchar  *command,
     gchar           *result = NULL;
     GError          *err = NULL;
 
-    cfg = pod_config_get_default();
+    cfg = g_private_get(&interpolation_config);
+    if (cfg == NULL)
+        cfg = pod_config_get_default();
     shell_cfg = &cfg->modules.shell;
 
     exe      = (shell_cfg->executable != NULL) ? shell_cfg->executable : "/bin/bash";
@@ -1994,225 +2154,46 @@ extract_property_strict(GVariant    *variant,
     return NULL;
 }
 
-/**
- * resolve_expression_strict:
+/*
+ * resolve_reference_strict:
+ * @ref: a plain reference: `name`, `name->prop`, `name->prop[key]` or
+ *   `name[N]->prop`; written to while it is taken apart
  *
- * Like resolve_expression() but sets @error instead of g_warning().
- * Returns %NULL on failure.
+ * Returns: (transfer full) (nullable): its value, or %NULL with @error set
  */
 static gchar *
-resolve_expression_strict(const gchar *expr,
-                          gsize        expr_len,
-                          GHashTable  *result_scope,
-                          GError     **error)
+resolve_reference_strict(gchar       *ref,
+                         GHashTable  *result_scope,
+                         GError     **error)
 {
-    gchar       *expr_copy;
-    gchar       *arrow;
-    gchar       *name;
-    gchar       *prop;
-    gchar       *dict_key = NULL;
-    gchar       *bracket;
-    GVariant    *variant;
-    gchar       *resolved;
-    const gchar *pipe_pos;
-    gchar       *filter_str = NULL;
-
-    expr_copy = g_strndup(expr, expr_len);
-
-    /* Check for pipe filter: split at first unquoted '|' */
-    pipe_pos = find_pipe_outside_quotes(expr_copy);
-    if (pipe_pos != NULL)
-    {
-        filter_str = g_strdup(pipe_pos + 1);
-        expr_copy[(gsize)(pipe_pos - expr_copy)] = '\0';
-
-        /* Trim trailing whitespace from the expression part */
-        g_strchomp(expr_copy);
-    }
-
-    /* --- Null-coalescing operator: expr ?? fallback --- */
-    {
-        const gchar *nc_pos = strstr(expr_copy, " ?? ");
-        if (nc_pos != NULL)
-        {
-            gchar *left_part;
-            gchar *right_part;
-            gchar *left_resolved;
-
-            left_part = g_strndup(expr_copy, (gsize)(nc_pos - expr_copy));
-            right_part = g_strdup(nc_pos + 4);
-            g_strstrip(left_part);
-            g_strstrip(right_part);
-
-            /* Try resolving the left side as a variable */
-            variant = g_hash_table_lookup(result_scope, left_part);
-            if (variant != NULL)
-            {
-                left_resolved = variant_to_string(variant);
-                if (left_resolved != NULL && *left_resolved != '\0')
-                {
-                    if (filter_str != NULL)
-                    {
-                        left_resolved = apply_pipe_filter_strict(
-                            left_resolved, filter_str, error);
-                        if (left_resolved == NULL)
-                        {
-                            g_free(filter_str);
-                            g_free(left_part);
-                            g_free(right_part);
-                            g_free(expr_copy);
-                            return NULL;
-                        }
-                    }
-                    g_free(filter_str);
-                    g_free(left_part);
-                    g_free(right_part);
-                    g_free(expr_copy);
-                    return left_resolved;
-                }
-                g_free(left_resolved);
-            }
-
-            /* Left is empty/NULL — use the right side */
-            resolved = resolve_value_or_literal(right_part, result_scope);
-            if (filter_str != NULL)
-            {
-                resolved = apply_pipe_filter_strict(resolved,
-                                                     filter_str, error);
-                if (resolved == NULL)
-                {
-                    g_free(filter_str);
-                    g_free(left_part);
-                    g_free(right_part);
-                    g_free(expr_copy);
-                    return NULL;
-                }
-            }
-            g_free(filter_str);
-            g_free(left_part);
-            g_free(right_part);
-            g_free(expr_copy);
-            return resolved;
-        }
-    }
-
-    /* --- Ternary operator: condition ? true_val : false_val --- */
-    {
-        const gchar *q_pos = strchr(expr_copy, '?');
-        if (q_pos != NULL)
-        {
-            const gchar *colon_pos = strchr(q_pos + 1, ':');
-            if (colon_pos != NULL)
-            {
-                gchar    *cond_str;
-                gchar    *true_str;
-                gchar    *false_str;
-                gchar    *cond_resolved;
-                gboolean  truthy;
-
-                cond_str = g_strndup(expr_copy,
-                                     (gsize)(q_pos - expr_copy));
-                true_str = g_strndup(q_pos + 1,
-                                     (gsize)(colon_pos - (q_pos + 1)));
-                false_str = g_strdup(colon_pos + 1);
-                g_strstrip(cond_str);
-                g_strstrip(true_str);
-                g_strstrip(false_str);
-
-                /* Resolve the condition */
-                cond_resolved = resolve_value_or_literal(cond_str,
-                                                         result_scope);
-                truthy = is_truthy(cond_resolved);
-                g_free(cond_resolved);
-
-                if (truthy)
-                    resolved = resolve_value_or_literal(true_str,
-                                                        result_scope);
-                else
-                    resolved = resolve_value_or_literal(false_str,
-                                                        result_scope);
-
-                if (filter_str != NULL)
-                {
-                    resolved = apply_pipe_filter_strict(resolved,
-                                                         filter_str, error);
-                    if (resolved == NULL)
-                    {
-                        g_free(filter_str);
-                        g_free(cond_str);
-                        g_free(true_str);
-                        g_free(false_str);
-                        g_free(expr_copy);
-                        return NULL;
-                    }
-                }
-                g_free(filter_str);
-                g_free(cond_str);
-                g_free(true_str);
-                g_free(false_str);
-                g_free(expr_copy);
-                return resolved;
-            }
-        }
-    }
-
-    /* --- Inline math: expr containing + - * / % --- */
-    {
-        gchar *math_result = try_evaluate_math(expr_copy, result_scope);
-        if (math_result != NULL)
-        {
-            if (filter_str != NULL)
-            {
-                math_result = apply_pipe_filter_strict(math_result,
-                                                        filter_str, error);
-                if (math_result == NULL)
-                {
-                    g_free(filter_str);
-                    g_free(expr_copy);
-                    return NULL;
-                }
-            }
-            g_free(filter_str);
-            g_free(expr_copy);
-            return math_result;
-        }
-    }
+    gchar    *arrow;
+    gchar    *name;
+    gchar    *prop;
+    gchar    *dict_key = NULL;
+    gchar    *bracket;
+    GVariant *variant;
+    gchar    *resolved;
 
     /* Find '->' separator */
-    arrow = strstr(expr_copy, "->");
+    arrow = strstr(ref, "->");
     if (arrow == NULL)
     {
         /* No arrow — treat as a simple variable lookup (e.g. {x}) */
-        variant = g_hash_table_lookup(result_scope, expr_copy);
+        variant = g_hash_table_lookup(result_scope, ref);
         if (variant != NULL)
         {
             resolved = variant_to_string(variant);
-            if (filter_str != NULL)
-            {
-                resolved = apply_pipe_filter_strict(resolved,
-                                                     filter_str, error);
-                if (resolved == NULL)
-                {
-                    g_free(filter_str);
-                    g_free(expr_copy);
-                    return NULL;
-                }
-            }
-            g_free(filter_str);
-            g_free(expr_copy);
             return resolved;
         }
 
         g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_RESULT,
-                    "variable '{%s}' not found in scope", expr_copy);
-        g_free(filter_str);
-        g_free(expr_copy);
+                    "variable '{%s}' not found in scope", ref);
         return NULL;
     }
 
     /* Split into name and prop */
     *arrow = '\0';
-    name = expr_copy;
+    name = ref;
     prop = arrow + 2;
 
     /* Check for bracket notation: prop[key] */
@@ -2265,8 +2246,6 @@ resolve_expression_strict(const gchar *expr,
                                     POD_ERROR_INTERPOLATION_MISSING_RESULT,
                                     "negative index '%s[%s]' used but no "
                                     "pipe count in scope", name, idx_str);
-                        g_free(filter_str);
-                        g_free(expr_copy);
                         return NULL;
                     }
 
@@ -2281,8 +2260,6 @@ resolve_expression_strict(const gchar *expr,
                                     "negative index '%s[%s]' resolves to "
                                     "%d (out of range, count=%u)",
                                     name, idx_str, abs_idx, count);
-                        g_free(filter_str);
-                        g_free(expr_copy);
                         return NULL;
                     }
 
@@ -2302,23 +2279,12 @@ resolve_expression_strict(const gchar *expr,
                                 "indexed result '%s[%s]' not found in scope",
                                 name, idx_str);
                     g_free(lookup_key);
-                    g_free(filter_str);
-                    g_free(expr_copy);
                     return NULL;
                 }
 
                 resolved = extract_property_strict(variant, lookup_key,
                                                     prop, dict_key, error);
                 g_free(lookup_key);
-
-                if (resolved != NULL && filter_str != NULL)
-                {
-                    resolved = apply_pipe_filter_strict(resolved,
-                                                         filter_str, error);
-                }
-
-                g_free(filter_str);
-                g_free(expr_copy);
                 return resolved;
             }
         }
@@ -2330,16 +2296,78 @@ resolve_expression_strict(const gchar *expr,
     {
         g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_RESULT,
                     "result '%s' not found in scope", name);
-        g_free(filter_str);
-        g_free(expr_copy);
         return NULL;
     }
 
     resolved = extract_property_strict(variant, name, prop, dict_key, error);
+    return resolved;
+}
 
+/**
+ * resolve_expression_strict:
+ *
+ * Like resolve_expression() but sets @error instead of g_warning().
+ * Returns %NULL on failure.
+ */
+static gchar *
+resolve_expression_strict(const gchar *expr,
+                          gsize        expr_len,
+                          GHashTable  *result_scope,
+                          GError     **error)
+{
+    gchar       *expr_copy;
+    gchar       *resolved;
+    const gchar *pipe_pos;
+    gchar       *filter_str = NULL;
+
+    expr_copy = g_strndup(expr, expr_len);
+
+    /* Check for pipe filter: split at first unquoted '|' */
+    pipe_pos = find_pipe_outside_quotes(expr_copy);
+    if (pipe_pos != NULL)
+    {
+        filter_str = g_strdup(pipe_pos + 1);
+        expr_copy[(gsize)(pipe_pos - expr_copy)] = '\0';
+
+        /* Trim trailing whitespace from the expression part */
+        g_strchomp(expr_copy);
+    }
+
+    /* --- expr ?? fallback, and condition ? true_val : false_val --- */
+    if (resolve_operator(expr_copy, result_scope, TRUE, &resolved, error))
+    {
+        if (resolved != NULL && filter_str != NULL)
+            resolved = apply_pipe_filter_strict(resolved, filter_str, error);
+        g_free(filter_str);
+        g_free(expr_copy);
+        return resolved;
+    }
+
+    /* --- Inline math: expr containing + - * / % --- */
+    {
+        gchar *math_result = try_evaluate_math(expr_copy, result_scope);
+        if (math_result != NULL)
+        {
+            if (filter_str != NULL)
+            {
+                math_result = apply_pipe_filter_strict(math_result,
+                                                        filter_str, error);
+                if (math_result == NULL)
+                {
+                    g_free(filter_str);
+                    g_free(expr_copy);
+                    return NULL;
+                }
+            }
+            g_free(filter_str);
+            g_free(expr_copy);
+            return math_result;
+        }
+    }
+
+    resolved = resolve_reference_strict(expr_copy, result_scope, error);
     if (resolved != NULL && filter_str != NULL)
         resolved = apply_pipe_filter_strict(resolved, filter_str, error);
-
     g_free(filter_str);
     g_free(expr_copy);
 
@@ -2512,4 +2540,35 @@ pod_interpolate_string_strict(const gchar *input,
     }
 
     return g_string_free(output, FALSE);
+}
+
+gchar *
+pod_interpolate_string_with_config(PodConfig   *config,
+                                   const gchar *input,
+                                   GHashTable  *result_scope)
+{
+    gpointer  outer = g_private_get(&interpolation_config);
+    gchar    *text;
+
+    g_private_set(&interpolation_config, config);
+    text = pod_interpolate_string(input, result_scope);
+    g_private_set(&interpolation_config, outer);
+
+    return text;
+}
+
+gchar *
+pod_interpolate_string_strict_with_config(PodConfig    *config,
+                                          const gchar  *input,
+                                          GHashTable   *result_scope,
+                                          GError      **error)
+{
+    gpointer  outer = g_private_get(&interpolation_config);
+    gchar    *text;
+
+    g_private_set(&interpolation_config, config);
+    text = pod_interpolate_string_strict(input, result_scope, error);
+    g_private_set(&interpolation_config, outer);
+
+    return text;
 }
