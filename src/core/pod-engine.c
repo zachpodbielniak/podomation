@@ -1706,6 +1706,96 @@ build_params_from_kwargs(PodEngine       *self,
 }
 
 /*
+ * build_handler_params:
+ *
+ * The parameter tuple for one handler call, from the arguments as they
+ * were written: named ones through the handler's own parameter list,
+ * positional ones as they stand. Every call takes its parameters from
+ * here -- a binding, a pipe stage, a direct call in a function -- so that
+ * `name: "value"` means the same in all of them; the last two used to
+ * read the positional list only, and called the handler with nothing.
+ *
+ * @params is set to a reference the caller owns, or %NULL when there are
+ * no arguments.
+ *
+ * Returns: %FALSE, with the failure logged and counted, when the
+ *   arguments cannot be built and the call must not be made
+ */
+static gboolean
+build_handler_params(PodEngine        *self,
+                     PodEventHandler  *handler,
+                     const gchar      *func_name,
+                     GPtrArray        *args,
+                     GHashTable       *kwargs,
+                     GHashTable       *result_scope,
+                     const gchar      *event_name,
+                     GVariant        **params)
+{
+    GVariant **children;
+    guint      k;
+
+    *params = NULL;
+
+    if (kwargs != NULL && g_hash_table_size(kwargs) > 0)
+    {
+        GVariant *built;
+
+        built = build_params_from_kwargs(self, handler, func_name, kwargs,
+                                         result_scope, event_name);
+        if (built == NULL)
+            return FALSE;
+
+        *params = g_variant_ref_sink(built);
+        return TRUE;
+    }
+
+    if (args == NULL || args->len == 0)
+        return TRUE;
+
+    children = g_new(GVariant *, args->len);
+    for (k = 0; k < args->len; k++)
+    {
+        const gchar *raw = g_ptr_array_index(args, k);
+        gchar       *interpolated;
+
+        if (self->config->interpolation_strict)
+        {
+            GError *interp_error = NULL;
+
+            interpolated = pod_interpolate_string_strict(raw, result_scope,
+                                                         &interp_error);
+            if (interpolated == NULL)
+            {
+                guint m;
+
+                self->stats->interpolation_errors++;
+                self->stats->handlers_failed++;
+                g_warning("pod-engine: strict interpolation failed for "
+                          "'%s' on event '%s': %s", func_name, event_name,
+                          interp_error->message);
+                g_error_free(interp_error);
+                for (m = 0; m < k; m++)
+                    g_variant_unref(children[m]);
+                g_free(children);
+                return FALSE;
+            }
+        }
+        else
+        {
+            interpolated = pod_interpolate_string(raw, result_scope);
+        }
+        self->stats->interpolations_performed++;
+
+        children[k] = pod_variant_new_string_lossy(interpolated);
+        g_free(interpolated);
+    }
+
+    *params = g_variant_ref_sink(g_variant_new_tuple(children, args->len));
+    g_free(children);
+    return TRUE;
+}
+
+/*
  * engine_activate_handler_module:
  *
  * Activates @module unless it is already active, naming it when the
@@ -1965,85 +2055,12 @@ dispatch_binding(PodEngine   *self,
 
     self->stats->handlers_called++;
 
-    /* Convert handler_args/kwargs to GVariant tuple, interpolating expressions */
-    params = NULL;
-    {
-        GHashTable *kwargs = pod_binding_get_handler_kwargs(binding);
-
-        if (kwargs != NULL && g_hash_table_size(kwargs) > 0)
-        {
-            /* Kwargs mode: map named args to positional via handler metadata */
-            params = build_params_from_kwargs(
-                self,
-                POD_EVENT_HANDLER(handler),
-                pod_binding_get_handler_func_name(binding),
-                kwargs, result_scope, event_name);
-            if (params == NULL)
-                return FALSE;
-        }
-        else
-        {
-            /* Positional mode: interpolate and build tuple as before */
-            GPtrArray *args = pod_binding_get_handler_args(binding);
-            if (args != NULL && args->len > 0)
-            {
-                GVariant **children;
-                guint      k;
-                gboolean   interp_ok = TRUE;
-
-                children = g_new(GVariant *, args->len);
-                for (k = 0; k < args->len; k++)
-                {
-                    const gchar *raw_arg;
-                    gchar       *interpolated;
-
-                    raw_arg = (const gchar *)g_ptr_array_index(args, k);
-
-                    if (self->config->interpolation_strict)
-                    {
-                        GError *interp_error = NULL;
-
-                        interpolated = pod_interpolate_string_strict(
-                            raw_arg, result_scope, &interp_error);
-                        if (interpolated == NULL)
-                        {
-                            self->stats->interpolation_errors++;
-                            g_warning("pod-engine: strict interpolation "
-                                      "failed for binding event '%s': %s",
-                                      event_name,
-                                      interp_error->message);
-                            g_error_free(interp_error);
-                            {
-                                guint m;
-                                for (m = 0; m < k; m++)
-                                    g_variant_unref(children[m]);
-                            }
-                            g_free(children);
-                            interp_ok = FALSE;
-                            self->stats->handlers_failed++;
-                            break;
-                        }
-                        self->stats->interpolations_performed++;
-                    }
-                    else
-                    {
-                        interpolated = pod_interpolate_string(raw_arg,
-                                                               result_scope);
-                        self->stats->interpolations_performed++;
-                    }
-
-                    children[k] = pod_variant_new_string_lossy(interpolated);
-                    g_free(interpolated);
-                }
-
-                if (!interp_ok)
-                    return FALSE;
-
-                params = g_variant_new_tuple(children, args->len);
-                g_free(children);
-            }
-        }
-    }
+    if (!build_handler_params(self, POD_EVENT_HANDLER(handler),
+                              pod_binding_get_handler_func_name(binding),
+                              pod_binding_get_handler_args(binding),
+                              pod_binding_get_handler_kwargs(binding),
+                              result_scope, event_name, &params))
+        return FALSE;
 
     result_name = pod_binding_get_result_name(binding);
 
@@ -2216,77 +2233,15 @@ dispatch_binding(PodEngine   *self,
                     engine_self_sync(self, pod_name, result_scope);
 
                     /* Interpolate stage handler args (can use {pipe->x}) */
+                    if (!build_handler_params(
+                            self, POD_EVENT_HANDLER(stage_handler),
+                            pod_binding_get_handler_func_name(stage_binding),
+                            pod_binding_get_handler_args(stage_binding),
+                            pod_binding_get_handler_kwargs(stage_binding),
+                            result_scope, event_name, &stage_params))
                     {
-                        GPtrArray *stage_args;
-
-                        stage_args = pod_binding_get_handler_args(
-                            stage_binding);
-
-                        if (stage_args != NULL && stage_args->len > 0)
-                        {
-                            GVariant **children;
-                            guint      k;
-                            gboolean   interp_ok = TRUE;
-
-                            children = g_new(GVariant *, stage_args->len);
-                            for (k = 0; k < stage_args->len; k++)
-                            {
-                                const gchar *raw;
-                                gchar       *interpolated;
-
-                                raw = g_ptr_array_index(stage_args, k);
-
-                                if (self->config->interpolation_strict)
-                                {
-                                    GError *ie = NULL;
-
-                                    interpolated =
-                                        pod_interpolate_string_strict(
-                                            raw, result_scope, &ie);
-                                    if (interpolated == NULL)
-                                    {
-                                        self->stats->interpolation_errors++;
-                                        g_warning("pod-engine: pipe stage "
-                                                  "%u interpolation failed:"
-                                                  " %s",
-                                                  stage_idx + 1,
-                                                  ie->message);
-                                        g_error_free(ie);
-                                        {
-                                            guint m;
-                                            for (m = 0; m < k; m++)
-                                                g_variant_unref(children[m]);
-                                        }
-                                        g_free(children);
-                                        interp_ok = FALSE;
-                                        break;
-                                    }
-                                    self->stats->interpolations_performed++;
-                                }
-                                else
-                                {
-                                    interpolated =
-                                        pod_interpolate_string(
-                                            raw, result_scope);
-                                    self->stats->interpolations_performed++;
-                                }
-
-                                children[k] =
-                                    pod_variant_new_string_lossy(interpolated);
-                                g_free(interpolated);
-                            }
-
-                            if (!interp_ok)
-                            {
-                                self->stats->handlers_failed++;
-                                ok = FALSE;
-                                break;
-                            }
-
-                            stage_params = g_variant_new_tuple(
-                                children, stage_args->len);
-                            g_free(children);
-                        }
+                        ok = FALSE;
+                        break;
                     }
 
                     stage_result_name =
@@ -2399,6 +2354,32 @@ dispatch_binding(PodEngine   *self,
     if (params != NULL)
         g_variant_unref(params);
 
+    return ok;
+}
+
+/*
+ * engine_call_with_text:
+ *
+ * Calls a handler that takes one string -- a script file's path or an
+ * inline script's whole text -- and frees the parameters afterwards. A
+ * handler only borrows its parameters, so a floating tuple handed
+ * straight to it was freed by nobody: one copy of the script per event.
+ */
+static gboolean
+engine_call_with_text(PodEventHandler  *handler,
+                      const gchar      *func_name,
+                      const gchar      *text,
+                      GVariant         *event_data,
+                      GVariant        **result)
+{
+    GVariant *params;
+    gboolean  ok;
+
+    params = g_variant_ref_sink(
+        g_variant_new("(@s)", pod_variant_new_string_lossy(text)));
+    ok = pod_event_handler_handle_event(handler, func_name, event_data,
+                                        params, result);
+    g_variant_unref(params);
     return ok;
 }
 
@@ -2544,29 +2525,12 @@ dispatch_statements(PodEngine      *self,
                     }
                     ev_handler = POD_EVENT_HANDLER(handler_mod);
 
-                    /* Interpolate args → GVariant tuple */
-                    if (dsl_b->args != NULL && dsl_b->args->len > 0)
-                    {
-                        GVariant **children;
-                        guint      k;
-
-                        children = g_new(GVariant *, dsl_b->args->len);
-                        for (k = 0; k < dsl_b->args->len; k++)
-                        {
-                            const gchar *raw;
-                            gchar       *interp;
-
-                            raw = (const gchar *)g_ptr_array_index(
-                                dsl_b->args, k);
-                            interp = pod_interpolate_string(raw,
-                                                             result_scope);
-                            children[k] = pod_variant_new_string_lossy(interp);
-                            g_free(interp);
-                        }
-                        params = g_variant_new_tuple(children,
-                                                      dsl_b->args->len);
-                        g_free(children);
-                    }
+                    if (!build_handler_params(self, ev_handler,
+                                              dsl_b->handler_name,
+                                              dsl_b->args, dsl_b->kwargs,
+                                              result_scope, event_name,
+                                              &params))
+                        return POD_DISPATCH_ERROR;
 
                     self->stats->handlers_called++;
 
@@ -2588,6 +2552,8 @@ dispatch_statements(PodEngine      *self,
                             event_data, params,
                             dsl_b->result_name != NULL ? &result : NULL);
                     }
+
+                    g_clear_pointer(&params, g_variant_unref);
 
                     if (ok && dsl_b->result_name != NULL && result != NULL)
                     {
@@ -2679,7 +2645,6 @@ dispatch_statements(PodEngine      *self,
                     {
                         PodModule       *crispy_mod;
                         PodEventHandler *crispy_handler;
-                        GVariant        *params;
                         GVariant        *result = NULL;
                         gboolean         ok;
                         gint64           start_us;
@@ -2700,16 +2665,11 @@ dispatch_statements(PodEngine      *self,
                             pod_module_activate(crispy_mod);
 
                         crispy_handler = POD_EVENT_HANDLER(crispy_mod);
-                        params = g_variant_new(
-                            "(@s)",
-                            pod_variant_new_string_lossy(
-                                dsl_b->handler_crispy_code));
-
                         start_us = g_get_monotonic_time();
                         self->stats->handlers_called++;
-                        ok = pod_event_handler_handle_event(
+                        ok = engine_call_with_text(
                             crispy_handler, "run_inline",
-                            event_data, params,
+                            dsl_b->handler_crispy_code, event_data,
                             dsl_b->result_name != NULL ? &result : NULL);
                         duration_us = g_get_monotonic_time() - start_us;
 
@@ -2762,7 +2722,6 @@ dispatch_statements(PodEngine      *self,
                     {
                         PodModule       *bash_mod;
                         PodEventHandler *bash_handler;
-                        GVariant        *params;
                         GVariant        *result = NULL;
                         gboolean         ok;
                         gint64           start_us;
@@ -2781,16 +2740,11 @@ dispatch_statements(PodEngine      *self,
                             pod_module_activate(bash_mod);
 
                         bash_handler = POD_EVENT_HANDLER(bash_mod);
-                        params = g_variant_new(
-                            "(@s)",
-                            pod_variant_new_string_lossy(
-                                dsl_b->handler_bash_code));
-
                         start_us = g_get_monotonic_time();
                         self->stats->handlers_called++;
-                        ok = pod_event_handler_handle_event(
+                        ok = engine_call_with_text(
                             bash_handler, "run_inline",
-                            event_data, params,
+                            dsl_b->handler_bash_code, event_data,
                             dsl_b->result_name != NULL ? &result : NULL);
                         duration_us = g_get_monotonic_time() - start_us;
 
@@ -2843,7 +2797,6 @@ dispatch_statements(PodEngine      *self,
                     {
                         PodModule       *bacon_mod;
                         PodEventHandler *bacon_handler;
-                        GVariant        *params;
                         GVariant        *result = NULL;
                         gboolean         ok;
                         gint64           start_us;
@@ -2862,16 +2815,11 @@ dispatch_statements(PodEngine      *self,
                             pod_module_activate(bacon_mod);
 
                         bacon_handler = POD_EVENT_HANDLER(bacon_mod);
-                        params = g_variant_new(
-                            "(@s)",
-                            pod_variant_new_string_lossy(
-                                dsl_b->handler_bacon_code));
-
                         start_us = g_get_monotonic_time();
                         self->stats->handlers_called++;
-                        ok = pod_event_handler_handle_event(
+                        ok = engine_call_with_text(
                             bacon_handler, "run_inline",
-                            event_data, params,
+                            dsl_b->handler_bacon_code, event_data,
                             dsl_b->result_name != NULL ? &result : NULL);
                         duration_us = g_get_monotonic_time() - start_us;
 
@@ -3187,6 +3135,7 @@ dispatch_statements(PodEngine      *self,
             {
                 PodDslForeachBlock *fe = stmt->foreach_block;
                 GVariant           *source_var;
+                GVariant           *list_prop = NULL;
                 const gchar        *list_str;
                 gchar             **parts;
                 guint               pi;
@@ -3234,7 +3183,7 @@ dispatch_statements(PodEngine      *self,
                             g_hash_table_insert(
                                 result_scope,
                                 g_strdup(fe->iterator_name),
-                                g_variant_ref_sink(elem));
+                                g_variant_take_ref(elem));
 
                             g_snprintf(idx_str, sizeof(idx_str), "%u", pi);
                             g_hash_table_insert(
@@ -3268,8 +3217,9 @@ dispatch_statements(PodEngine      *self,
                                                   G_VARIANT_TYPE_STRING);
                     if (prop != NULL)
                     {
+                        /* list_str points into it until it is split */
+                        list_prop = prop;
                         list_str = g_variant_get_string(prop, NULL);
-                        /* prop is floating ref from lookup_value, keep it */
                     }
                 }
                 else if (g_variant_is_of_type(source_var,
@@ -3290,7 +3240,7 @@ dispatch_statements(PodEngine      *self,
                         g_hash_table_insert(
                             result_scope,
                             g_strdup(fe->iterator_name),
-                            g_variant_ref_sink(elem));
+                            g_variant_take_ref(elem));
 
                         g_snprintf(idx_str, sizeof(idx_str), "%u", pi);
                         g_hash_table_insert(
@@ -3320,10 +3270,14 @@ dispatch_statements(PodEngine      *self,
                 }
 
                 if (list_str == NULL || *list_str == '\0')
+                {
+                    g_clear_pointer(&list_prop, g_variant_unref);
                     break;
+                }
 
                 /* Split the string by separator */
                 parts = g_strsplit(list_str, fe->separator, -1);
+                g_clear_pointer(&list_prop, g_variant_unref);
 
                 for (pi = 0; parts[pi] != NULL; pi++)
                 {
@@ -3372,7 +3326,7 @@ dispatch_statements(PodEngine      *self,
             {
                 PodDslSwitchBlock *sw = stmt->switch_block;
                 GVariant          *source_var;
-                const gchar       *actual_str = NULL;
+                g_autofree gchar  *actual_str = NULL;
                 guint              ci;
                 gboolean           matched = FALSE;
 
@@ -3397,12 +3351,15 @@ dispatch_statements(PodEngine      *self,
                         sw->condition->property_name,
                         G_VARIANT_TYPE_STRING);
                     if (prop != NULL)
-                        actual_str = g_variant_get_string(prop, NULL);
+                    {
+                        actual_str = g_variant_dup_string(prop, NULL);
+                        g_variant_unref(prop);
+                    }
                 }
                 else if (g_variant_is_of_type(source_var,
                                                G_VARIANT_TYPE_STRING))
                 {
-                    actual_str = g_variant_get_string(source_var, NULL);
+                    actual_str = g_variant_dup_string(source_var, NULL);
                 }
 
                 if (actual_str == NULL)
@@ -3624,7 +3581,6 @@ dispatch_statements(PodEngine      *self,
                 PodDslCrispyInclude *inc = stmt->crispy_include;
                 PodModule           *crispy_mod;
                 PodEventHandler     *crispy_handler;
-                GVariant            *params;
                 GVariant            *result = NULL;
                 gboolean             ok;
 
@@ -3641,11 +3597,8 @@ dispatch_statements(PodEngine      *self,
                     pod_module_activate(crispy_mod);
 
                 crispy_handler = POD_EVENT_HANDLER(crispy_mod);
-                params = g_variant_new("(s)", inc->file_path);
-
-                ok = pod_event_handler_handle_event(
-                    crispy_handler, "run_file",
-                    event_data, params, &result);
+                ok = engine_call_with_text(crispy_handler, "run_file",
+                                           inc->file_path, event_data, &result);
 
                 if (ok && result != NULL)
                 {
@@ -3675,7 +3628,6 @@ dispatch_statements(PodEngine      *self,
                 PodDslBashInclude *inc = stmt->bash_include;
                 PodModule         *bash_mod;
                 PodEventHandler   *bash_handler;
-                GVariant          *params;
                 GVariant          *result = NULL;
                 gboolean           ok;
 
@@ -3692,11 +3644,8 @@ dispatch_statements(PodEngine      *self,
                     pod_module_activate(bash_mod);
 
                 bash_handler = POD_EVENT_HANDLER(bash_mod);
-                params = g_variant_new("(s)", inc->file_path);
-
-                ok = pod_event_handler_handle_event(
-                    bash_handler, "run_file",
-                    event_data, params, &result);
+                ok = engine_call_with_text(bash_handler, "run_file",
+                                           inc->file_path, event_data, &result);
 
                 if (ok && result != NULL)
                 {
@@ -3725,7 +3674,6 @@ dispatch_statements(PodEngine      *self,
                 PodDslBaconInclude *inc = stmt->bacon_include;
                 PodModule          *bacon_mod;
                 PodEventHandler    *bacon_handler;
-                GVariant           *params;
                 GVariant           *result = NULL;
                 gboolean            ok;
 
@@ -3742,11 +3690,8 @@ dispatch_statements(PodEngine      *self,
                     pod_module_activate(bacon_mod);
 
                 bacon_handler = POD_EVENT_HANDLER(bacon_mod);
-                params = g_variant_new("(s)", inc->file_path);
-
-                ok = pod_event_handler_handle_event(
-                    bacon_handler, "run_file",
-                    event_data, params, &result);
+                ok = engine_call_with_text(bacon_handler, "run_file",
+                                           inc->file_path, event_data, &result);
 
                 if (ok && result != NULL)
                 {
@@ -6161,6 +6106,34 @@ pod_engine_check_binding_bound(PodDslBinding  *dsl_binding,
 }
 
 /*
+ * engine_add_circuit_breaker:
+ *
+ * Gives a runtime binding the circuit breaker its DSL binding asks for.
+ * Called where runtime bindings are made, wherever in the program the
+ * binding stands: the breakers used to be set up afterwards, from the
+ * top-level bindings only, and one inside an `if` never opened.
+ */
+static void
+engine_add_circuit_breaker(PodEngine     *self,
+                           PodDslBinding *dsl_binding,
+                           PodBinding    *binding)
+{
+    gint64 reset_us = -1;
+
+    if (dsl_binding->cb_threshold == 0)
+        return;
+
+    if (dsl_binding->cb_reset_interval != NULL)
+        reset_us = pod_parse_duration_string(dsl_binding->cb_reset_interval);
+    if (reset_us < 0)
+        reset_us = 30 * G_USEC_PER_SEC;  /* default: 30s */
+
+    g_hash_table_insert(self->circuit_breakers, binding,
+                        pod_circuit_breaker_ctx_new(dsl_binding->cb_threshold,
+                                                    reset_us));
+}
+
+/*
  * engine_block_resolve_pod:
  *
  * The pod a guarded inline block belongs to. A block without a guard has
@@ -6341,6 +6314,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                         g_ptr_array_unref(rt_stages);
                     }
 
+                    engine_add_circuit_breaker(self, dsl_b, binding);
                     pod_pod_add_binding(pod, binding);
                     dsl_b->rt_binding = binding;
                     g_object_unref(binding);
@@ -6769,7 +6743,6 @@ pod_engine_parse_dsl(PodEngine   *self,
                 PodDslCrispyInclude *inc = stmt->crispy_include;
                 PodModule           *crispy_mod;
                 PodEventHandler     *crispy_handler;
-                GVariant            *params;
                 gboolean             ok;
 
                 crispy_mod = pod_module_manager_get_module(
@@ -6789,11 +6762,8 @@ pod_engine_parse_dsl(PodEngine   *self,
                     pod_module_activate(crispy_mod);
 
                 crispy_handler = POD_EVENT_HANDLER(crispy_mod);
-                params = g_variant_new("(s)", inc->file_path);
-
-                ok = pod_event_handler_handle_event(
-                    crispy_handler, "run_file",
-                    NULL, params, NULL);
+                ok = engine_call_with_text(crispy_handler, "run_file",
+                                           inc->file_path, NULL, NULL);
 
                 if (!ok)
                 {
@@ -6887,7 +6857,6 @@ pod_engine_parse_dsl(PodEngine   *self,
                 PodDslBashInclude *inc = stmt->bash_include;
                 PodModule         *bash_mod;
                 PodEventHandler   *bash_handler;
-                GVariant          *params;
                 gboolean           ok;
 
                 bash_mod = pod_module_manager_get_module(
@@ -6907,11 +6876,8 @@ pod_engine_parse_dsl(PodEngine   *self,
                     pod_module_activate(bash_mod);
 
                 bash_handler = POD_EVENT_HANDLER(bash_mod);
-                params = g_variant_new("(s)", inc->file_path);
-
-                ok = pod_event_handler_handle_event(
-                    bash_handler, "run_file",
-                    NULL, params, NULL);
+                ok = engine_call_with_text(bash_handler, "run_file",
+                                           inc->file_path, NULL, NULL);
 
                 if (!ok)
                 {
@@ -7005,7 +6971,6 @@ pod_engine_parse_dsl(PodEngine   *self,
                 PodDslBaconInclude *inc = stmt->bacon_include;
                 PodModule          *bacon_mod;
                 PodEventHandler    *bacon_handler;
-                GVariant           *params;
                 gboolean            ok;
 
                 bacon_mod = pod_module_manager_get_module(
@@ -7025,11 +6990,8 @@ pod_engine_parse_dsl(PodEngine   *self,
                     pod_module_activate(bacon_mod);
 
                 bacon_handler = POD_EVENT_HANDLER(bacon_mod);
-                params = g_variant_new("(s)", inc->file_path);
-
-                ok = pod_event_handler_handle_event(
-                    bacon_handler, "run_file",
-                    NULL, params, NULL);
+                ok = engine_call_with_text(bacon_handler, "run_file",
+                                           inc->file_path, NULL, NULL);
 
                 if (!ok)
                 {
@@ -7176,6 +7138,7 @@ pod_engine_parse_dsl(PodEngine   *self,
             g_ptr_array_unref(rt_stages);
         }
 
+        engine_add_circuit_breaker(self, dsl_binding, binding);
         pod_pod_add_binding(pod, binding);
 
         /* Store direct reference so dispatch_statements can skip
@@ -7465,31 +7428,6 @@ pod_engine_parse_dsl(PodEngine   *self,
         }
 
         pod_binding_set_handler(binding, handler_module);
-    }
-
-    /* Step 4c: Initialize circuit breakers for bindings that request them */
-    for (i = 0; i < program->bindings->len; i++)
-    {
-        PodDslBinding *dsl_binding;
-
-        dsl_binding = g_ptr_array_index(program->bindings, i);
-        if (dsl_binding->cb_threshold > 0 && dsl_binding->rt_binding != NULL)
-        {
-            gint64 reset_us;
-
-            reset_us = dsl_binding->cb_reset_interval != NULL
-                ? pod_parse_duration_string(dsl_binding->cb_reset_interval)
-                : 30 * G_USEC_PER_SEC;  /* default: 30s */
-
-            if (reset_us < 0)
-                reset_us = 30 * G_USEC_PER_SEC;
-
-            g_hash_table_insert(
-                self->circuit_breakers,
-                dsl_binding->rt_binding,
-                pod_circuit_breaker_ctx_new(dsl_binding->cb_threshold,
-                                            reset_us));
-        }
     }
 
     /*

@@ -12,6 +12,7 @@
  * parsed and then not acted on.
  */
 
+#include <malloc.h>
 #include <podomation.h>
 
 #include "pod-test-quiet.h"
@@ -604,6 +605,177 @@ test_programs_shared_and_removed_pod(void)
     bench_clear(&b);
 }
 
+/* ------------------------------------------------------------------ */
+/* Named arguments                                                     */
+/* ------------------------------------------------------------------ */
+
+/* `name: "value"` means the same wherever a handler call can be written. */
+static void
+test_named_arguments_everywhere(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\n"
+        "fn say(what) { rec->in_fn(second: \"2\", first: \"{what}\"); }\n"
+        "s->on_x => rec->top(first: \"a\")\n"
+        "  | rec->stage(second: \"b\", first: \"{pipe->said}\");\n"
+        "s->on_x => parallel { rec->par(first: \"c\"); };\n"
+        "if event->go == \"y\" {\n    say(\"d\");\n}\n",
+        NULL
+    };
+    Bench b;
+
+    bench_init(&b, dsl);
+    bench_fire(&b, "s", "on_x", "{'go': <'y'>}");
+    assert_log(b.rec, "top('a', '') stage('top', 'b') par('c', '') "
+                      "in_fn('d', '2') ");
+    bench_clear(&b);
+}
+
+/* ------------------------------------------------------------------ */
+/* Circuit breakers inside blocks                                      */
+/* ------------------------------------------------------------------ */
+
+static void
+test_circuit_breaker_in_blocks(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\n"
+        "if event->block == \"if\" {\n"
+        "    s->on_x => rec->boom() circuit_breaker(threshold: 2,"
+        " reset: \"1h\");\n"
+        "}\n"
+        "if event->block == \"try\" {\n"
+        "    try {\n"
+        "        s->on_x => rec->boom() circuit_breaker(threshold: 2,"
+        " reset: \"1h\");\n"
+        "    } on_error {\n        wait \"0ms\";\n    };\n"
+        "}\n"
+        "if event->block == \"foreach\" {\n"
+        "    foreach i in event->list {\n"
+        "        s->on_x => rec->boom() circuit_breaker(threshold: 2,"
+        " reset: \"1h\");\n"
+        "    };\n"
+        "}\n",
+        NULL
+    };
+    static const gchar *const events[] = {
+        "{'block': <'if'>}", "{'block': <'try'>}",
+        "{'block': <'foreach'>, 'list': <'one'>}"
+    };
+    Bench b;
+    guint i;
+
+    bench_init(&b, dsl);
+    /* Not the pod's own failure limit, which would stop it as well. */
+    pod_config_set_pod_failure_threshold(pod_engine_get_config(b.engine),
+                                         1000);
+
+    for (i = 0; i < G_N_ELEMENTS(events); i++)
+    {
+        PodTestQuiet q;
+        gchar       *said;
+        guint        n;
+
+        pod_test_quiet_begin(&q);
+        for (n = 0; n < 6; n++)
+            bench_fire(&b, "s", "on_x", events[i]);
+        said = pod_test_quiet_end(&q);
+        g_free(said);
+        assert_log(b.rec, "boom boom ");
+    }
+
+    g_assert_cmpuint(
+        pod_engine_get_stats(b.engine)->circuit_breaker_rejections, ==, 12);
+    bench_clear(&b);
+}
+
+/* ------------------------------------------------------------------ */
+/* What an event leaves behind                                         */
+/* ------------------------------------------------------------------ */
+
+#define LEAK_TEXT_SIZE (200 * 1024)
+#define LEAK_EVENTS    (20)
+
+/*
+ * Fires @event @LEAK_EVENTS times and fails if the heap grew by anything
+ * like one text per event. Under ASan mallinfo2() answers nothing and the
+ * leak checker makes the same statement at exit.
+ */
+static void
+assert_no_growth(Bench       *b,
+                 const gchar *event,
+                 GVariant    *data)
+{
+    PodModule       *source = pod_pod_get_source(
+                                  pod_engine_get_pod(b->engine, "s"));
+    struct mallinfo2 before;
+    struct mallinfo2 after;
+    guint            i;
+
+    for (i = 0; i < LEAK_EVENTS + 2; i++)
+    {
+        /* The first two size the recorder's own buffers. */
+        if (i == 2)
+            before = mallinfo2();
+        g_signal_emit_by_name(source, "event-fired", event, data);
+        g_assert_cmpuint(b->rec->log->len + b->bash->log->len, >, 0);
+        g_string_truncate(b->rec->log, 0);
+        g_string_truncate(b->bash->log, 0);
+    }
+    after = mallinfo2();
+
+    g_assert_cmpuint(after.uordblks + after.hblkhd, <,
+                     before.uordblks + before.hblkhd +
+                     LEAK_EVENTS * LEAK_TEXT_SIZE / 4);
+}
+
+static void
+test_event_leaves_nothing(void)
+{
+    gchar *filler = g_strnfill(LEAK_TEXT_SIZE, 'x');
+    gchar *script = g_strdup_printf(
+        "pod s = src->new();\n"
+        "s->on_inline => bash { %s };\n"
+        "fn say() { rec->said(\"%s\"); }\n"
+        "if event->go == \"fn\" {\n    say();\n}\n"
+        "if event->go == \"foreach\" {\n"
+        "    foreach i in event->list {\n"
+        "        s->on_loop => rec->item();\n    };\n}\n"
+        "if event->go == \"switch\" {\n"
+        "    switch event->list {\n"
+        "        case \"no\" { s->on_loop => rec->item(); }\n"
+        "        default { s->on_loop => rec->other(); }\n    };\n}\n",
+        filler, filler);
+    const gchar *dsl[2] = { NULL, NULL };
+    static const gchar *const kinds[] = { "fn", "foreach", "switch" };
+    Bench b;
+    guint i;
+
+    dsl[0] = script;
+    bench_init(&b, dsl);
+
+    {
+        GVariant *data = g_variant_ref_sink(
+            g_variant_new_parsed("{'go': <'no'>}"));
+
+        assert_no_growth(&b, "on_inline", data);
+        g_variant_unref(data);
+    }
+
+    for (i = 0; i < G_N_ELEMENTS(kinds); i++)
+    {
+        GVariant *data = g_variant_ref_sink(g_variant_new_parsed(
+            "{'go': <%s>, 'list': <%s>}", kinds[i], filler));
+
+        assert_no_growth(&b, "on_loop", data);
+        g_variant_unref(data);
+    }
+
+    bench_clear(&b);
+    g_free(script);
+    g_free(filler);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -622,6 +794,12 @@ main(int   argc,
                     test_programs_keep_their_names);
     g_test_add_func("/engine-dsl/programs/shared-and-removed-pod",
                     test_programs_shared_and_removed_pod);
+    g_test_add_func("/engine-dsl/named-arguments/everywhere",
+                    test_named_arguments_everywhere);
+    g_test_add_func("/engine-dsl/circuit-breaker/in-blocks",
+                    test_circuit_breaker_in_blocks);
+    g_test_add_func("/engine-dsl/leaks/event-leaves-nothing",
+                    test_event_leaves_nothing);
 
     return g_test_run();
 }
