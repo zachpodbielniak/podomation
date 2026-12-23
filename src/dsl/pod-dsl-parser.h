@@ -231,6 +231,8 @@ typedef struct _PodDslParallelBlock {
 	gchar          *pod_name;    /* nullable */
 	gchar          *event_name;  /* nullable */
 	PodDslCondNode *guard;       /* nullable, owned */
+	gpointer        rt_pod;      /* Runtime PodPod* (owned reference), set by
+	                              * engine init when there is a guard */
 } PodDslParallelBlock;
 
 /**
@@ -251,6 +253,8 @@ typedef struct _PodDslSyncBlock {
 	gchar          *pod_name;    /* nullable */
 	gchar          *event_name;  /* nullable */
 	PodDslCondNode *guard;       /* nullable, owned */
+	gpointer        rt_pod;      /* Runtime PodPod* (owned reference), set by
+	                              * engine init when there is a guard */
 } PodDslSyncBlock;
 
 /**
@@ -603,6 +607,8 @@ struct _PodDslBinding {
     guint            cb_threshold;       /* 0 = no circuit breaker */
     gchar           *cb_reset_interval;  /* duration string like "30s" */
     gpointer         rt_binding;   /* Runtime PodBinding*, set by engine init */
+    gpointer         rt_pod;       /* Runtime PodPod* (owned reference), set by
+                                    * engine init; also keeps rt_binding alive */
     GPtrArray       *pipe_stages;  /* GPtrArray of PodDslHandlerRef* (nullable) */
 
     /* Inline handler block — when set, module_name/handler_name are NULL.

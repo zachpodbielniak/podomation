@@ -5050,6 +5050,7 @@ pod_dsl_binding_free(PodDslBinding *binding)
     g_free(binding->handler_crispy_code);
     g_free(binding->handler_bash_code);
     g_free(binding->handler_bacon_code);
+    g_clear_object((GObject **)&binding->rt_pod);
 
     g_free(binding);
 }
@@ -5551,6 +5552,7 @@ pod_dsl_parallel_block_free(PodDslParallelBlock *block)
     g_free(block->pod_name);
     g_free(block->event_name);
     pod_dsl_cond_node_free(block->guard);
+    g_clear_object((GObject **)&block->rt_pod);
     g_free(block);
 }
 
@@ -5572,6 +5574,7 @@ pod_dsl_sync_block_free(PodDslSyncBlock *block)
     g_free(block->pod_name);
     g_free(block->event_name);
     pod_dsl_cond_node_free(block->guard);
+    g_clear_object((GObject **)&block->rt_pod);
     g_free(block);
 }
 

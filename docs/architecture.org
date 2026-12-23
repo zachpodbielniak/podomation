@@ -560,6 +560,8 @@ The event dispatch path from source to handler:
    c. For each pod_decl: create PodPod, resolve source module
    d. For each binding: create PodBinding, resolve handler module
    e. Attach bindings to their pods
+   f. Keep a program that has blocks, variables, functions, pipes or
+      inline code, beside those already kept; each call adds a program
        |
        v
 6. Install SIGINT/SIGTERM signal handlers (g_unix_signal_add)

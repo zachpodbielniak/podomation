@@ -207,6 +207,16 @@ A top-level =var= or =global var= is evaluated *once*, the first time an event n
 
 Before VENTURE #892 every top-level =var= was evaluated on every event, two or three times over, so =var region = "$(aws configure get region)"= forked =aws= on every tick, synchronously on the engine loop. A value that should follow each event belongs in the binding's own string, or in a =var= declared inside a block (=if=, =foreach=, a function), which is evaluated each time the block runs.
 
+*** Several programs in one engine
+:PROPERTIES:
+:CUSTOM_ID: several-programs
+:END:
+An application may give one engine several programs --- a directory of =.pod= files, or each line typed at the REPL --- by calling =pod_engine_parse_dsl()= once for each. All of them run, side by side:
+
+- each program is dispatched on its own, so results are not shared between programs and a handler that fails in one does not stop another;
+- the variables and functions of every program are visible to the others, and a name two programs both declare means, in each of them, its own;
+- a pod name means the pod declared in that program, or failing that the last one of that name declared before it.
+
 *** DSL Syntax
 :PROPERTIES:
 :CUSTOM_ID: dsl-syntax

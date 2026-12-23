@@ -84,6 +84,22 @@ static gboolean engine_dispatch_aborting(PodEngine *self);
  * ]|
  */
 
+/*
+ * EngineProgram:
+ *
+ * One pod_engine_parse_dsl() call's program, kept whole for as long as
+ * the engine runs it. An engine may be given many -- one per automation
+ * file, one per line typed at the REPL -- and each keeps its own
+ * statements, variables and functions. There used to be one slot for all
+ * of them, so the last program with a variable or a block in it silently
+ * replaced every other.
+ */
+typedef struct {
+    PodDslProgram *dsl;
+    GHashTable    *var_cache;  /* pod name ("" for none) -> VarCacheEntry*:
+                                * the program's var values, evaluated once */
+} EngineProgram;
+
 struct _PodEngine
 {
     GObject           parent_instance;
@@ -116,10 +132,11 @@ struct _PodEngine
     GPtrArray        *pods;          /* GPtrArray of PodPod* */
     GHashTable       *pods_by_name;  /* name -> PodPod* (weak refs) */
     GPtrArray        *pod_instances;       /* per-pod source module instances (owned) */
-    GPtrArray        *program_stmts;      /* GPtrArray of PodDslStatement* (nullable) */
-    GPtrArray        *dsl_bindings_owned; /* GPtrArray of PodDslBinding* (nullable) */
+    GPtrArray        *programs;          /* EngineProgram*, owned: every parsed
+                                          * program that needs its statements
+                                          * walked, in the order it was parsed */
+    EngineProgram    *program;           /* the one being walked (borrowed) */
     GPtrArray        *failure_bindings;  /* retry on_failure PodBinding*, owned */
-    GPtrArray        *var_decls;         /* GPtrArray of PodDslVarDecl* (nullable) */
     GHashTable       *persistent_scope;  /* persistent result variables across events */
     GHashTable       *circuit_breakers;  /* PodBinding* -> PodCircuitBreakerCtx* */
     PodEngineStats   *stats;             /* runtime observability counters */
@@ -136,8 +153,6 @@ struct _PodEngine
     guint64           abandoned_handlers; /* handlers left running at a timeout */
     PodAdminServer   *admin_server;      /* engine.admin.enabled (nullable) */
     PodMetricsServer *metrics_server;    /* engine.metrics.enabled (nullable) */
-    GHashTable       *var_cache;         /* pod name ("" for none) -> VarCacheEntry*:
-                                          * DSL var values, evaluated once */
 
     /* Error recovery */
     /*
@@ -151,9 +166,6 @@ struct _PodEngine
 
     /* Pipeline tracer (nullable — owned reference) */
     PodTracer        *tracer;
-
-    /* Function declarations (name -> PodDslFuncDecl*) */
-    GHashTable       *func_decls;
 
     /* The `self` namespace. pod_states holds each pod's identity and its
      * pod-lifespan store; self_ctx is the chain currently being
@@ -1819,26 +1831,22 @@ engine_guard_allows(PodEngine      *self,
  */
 static gboolean
 engine_block_allows(PodEngine      *self,
-                    const gchar    *pod_name,
+                    PodPod         *pod,
                     const gchar    *block_event,
                     PodDslCondNode *guard,
                     const gchar    *event_name,
                     PodEventSource *firing_source,
                     GHashTable     *result_scope)
 {
-    PodPod *pod;
-
     if (guard == NULL)
         return TRUE;
 
-    pod = pod_name != NULL
-          ? g_hash_table_lookup(self->pods_by_name, pod_name) : NULL;
     if (pod == NULL ||
         pod_pod_get_source(pod) != POD_MODULE(firing_source) ||
         !event_name_matches(block_event, event_name))
         return FALSE;
 
-    engine_self_sync(self, pod_name, result_scope);
+    engine_self_sync(self, pod_pod_get_name(pod), result_scope);
     return engine_guard_allows(self, guard, result_scope);
 }
 
@@ -2394,6 +2402,35 @@ dispatch_binding(PodEngine   *self,
     return ok;
 }
 
+/*
+ * engine_find_function:
+ *
+ * The function a call names: the calling program's own, and failing that
+ * the one another program declared last. So a function typed at the REPL
+ * is there for the next line, and two automation files may each have a
+ * notify() of their own.
+ */
+static PodDslFuncDecl *
+engine_find_function(PodEngine   *self,
+                     const gchar *name)
+{
+    PodDslFuncDecl *found = NULL;
+    guint           i;
+
+    if (self->program != NULL && self->program->dsl->func_decls != NULL)
+        found = g_hash_table_lookup(self->program->dsl->func_decls, name);
+
+    for (i = self->programs->len; found == NULL && i > 0; i--)
+    {
+        EngineProgram *program = g_ptr_array_index(self->programs, i - 1);
+
+        if (program->dsl->func_decls != NULL)
+            found = g_hash_table_lookup(program->dsl->func_decls, name);
+    }
+
+    return found;
+}
+
 /* --- Statement dispatch --- */
 
 /**
@@ -2585,8 +2622,10 @@ dispatch_statements(PodEngine      *self,
                     if (dsl_b->pod_name == NULL)
                         continue;
 
-                    pod = g_hash_table_lookup(self->pods_by_name,
-                                              dsl_b->pod_name);
+                    pod = dsl_b->rt_pod;
+                    if (pod == NULL)
+                        pod = g_hash_table_lookup(self->pods_by_name,
+                                                  dsl_b->pod_name);
                     if (pod == NULL)
                         continue;
 
@@ -2990,14 +3029,14 @@ dispatch_statements(PodEngine      *self,
                 gchar         *evaluated;
 
                 /*
-                 * A top-level declaration is also in var_decls (the same
-                 * pointer), and inject_variables() has already put its
+                 * A top-level declaration is also in the program's
+                 * var_decls (the same pointer), and inject_variables() has already put its
                  * once-evaluated value in this scope. Evaluating it here
                  * too ran its `$(cmd)` on every event (VENTURE #892).
                  * Only a var declared inside a block is a runtime one.
                  */
-                if (self->var_decls != NULL &&
-                    g_ptr_array_find(self->var_decls, decl, NULL))
+                if (g_ptr_array_find(self->program->dsl->var_decls, decl,
+                                     NULL))
                     break;
 
                 evaluated = pod_interpolate_string(decl->value,
@@ -3753,7 +3792,7 @@ dispatch_statements(PodEngine      *self,
                 PodDslParallelBlock *par = stmt->parallel_block;
                 guint                b;
 
-                if (!engine_block_allows(self, par->pod_name,
+                if (!engine_block_allows(self, par->rt_pod,
                                          par->event_name, par->guard,
                                          event_name, firing_source,
                                          result_scope))
@@ -3850,7 +3889,7 @@ dispatch_statements(PodEngine      *self,
             {
                 PodDslSyncBlock *sync = stmt->sync_block;
 
-                if (!engine_block_allows(self, sync->pod_name,
+                if (!engine_block_allows(self, sync->rt_pod,
                                          sync->event_name, sync->guard,
                                          event_name, firing_source,
                                          result_scope))
@@ -3878,16 +3917,17 @@ dispatch_statements(PodEngine      *self,
         case POD_DSL_STMT_FUNC_DECL:
             {
                 PodDslFuncDecl *fdecl = stmt->func_decl;
+                PodDslProgram  *own = self->program->dsl;
 
-                /* Register the function in the engine's func_decls table.
-                 * This allows runtime-defined functions (inside conditionals
-                 * etc.) to be available for later calls. */
-                if (self->func_decls == NULL)
+                /* Register the function with its program. This allows
+                 * runtime-defined functions (inside conditionals etc.)
+                 * to be available for later calls. */
+                if (own->func_decls == NULL)
                 {
-                    self->func_decls = g_hash_table_new_full(
+                    own->func_decls = g_hash_table_new_full(
                         g_str_hash, g_str_equal, g_free, NULL);
                 }
-                g_hash_table_insert(self->func_decls,
+                g_hash_table_insert(own->func_decls,
                                     g_strdup(fdecl->name), fdecl);
             }
             break;
@@ -3904,10 +3944,7 @@ dispatch_statements(PodEngine      *self,
                 guint           pi;
 
                 /* Look up the function declaration */
-                fdecl = NULL;
-                if (self->func_decls != NULL)
-                    fdecl = g_hash_table_lookup(self->func_decls,
-                                                fcall->name);
+                fdecl = engine_find_function(self, fcall->name);
                 if (fdecl == NULL)
                 {
                     g_warning("pod-engine: function '%s' not declared",
@@ -4062,8 +4099,118 @@ var_cache_entry_free(gpointer data)
 static void
 engine_var_cache_clear(PodEngine *self)
 {
-    if (self->var_cache != NULL)
-        g_hash_table_remove_all(self->var_cache);
+    guint i;
+
+    for (i = 0; self->programs != NULL && i < self->programs->len; i++)
+    {
+        EngineProgram *program = g_ptr_array_index(self->programs, i);
+
+        g_hash_table_remove_all(program->var_cache);
+    }
+}
+
+static void
+engine_program_free(gpointer data)
+{
+    EngineProgram *program = data;
+
+    g_hash_table_unref(program->var_cache);
+    pod_dsl_program_free(program->dsl);
+    g_free(program);
+}
+
+/* Takes ownership of @dsl. */
+static EngineProgram *
+engine_program_new(PodDslProgram *dsl)
+{
+    EngineProgram *program = g_new0(EngineProgram, 1);
+
+    program->dsl       = dsl;
+    program->var_cache = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                               g_free, var_cache_entry_free);
+    return program;
+}
+
+/*
+ * program_needs_statements:
+ *
+ * Whether @program has anything in it that only dispatch_statements()
+ * can run: a block, a variable, a function, a pipe chain or an inline
+ * body. A program of plain bindings needs none of that and is run from
+ * the bindings on its pods.
+ */
+static gboolean
+program_needs_statements(PodDslProgram *program)
+{
+    guint s;
+
+    if (program->statements == NULL)
+        return FALSE;
+
+    for (s = 0; s < program->statements->len; s++)
+    {
+        PodDslStatement *stmt = g_ptr_array_index(program->statements, s);
+        PodDslBinding   *binding;
+
+        if (stmt->kind != POD_DSL_STMT_BINDING)
+            return TRUE;
+
+        binding = stmt->binding;
+        if ((binding->pipe_stages != NULL &&
+             binding->pipe_stages->len > 0) ||
+            binding->handler_crispy_code != NULL ||
+            binding->handler_bash_code != NULL ||
+            binding->handler_bacon_code != NULL)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/*
+ * binding_mark_walked:
+ *
+ * Marks a runtime binding that a program's statement walk calls, so that
+ * the plain per-pod dispatch leaves it alone: a pod's list holds the
+ * bindings of every program that named the pod, whichever way each of
+ * them runs.
+ */
+static void
+binding_mark_walked(PodBinding *binding)
+{
+    g_object_set_data(G_OBJECT(binding), "pod-engine-walked",
+                      GINT_TO_POINTER(TRUE));
+}
+
+static gboolean
+binding_is_walked(PodBinding *binding)
+{
+    return g_object_get_data(G_OBJECT(binding), "pod-engine-walked") != NULL;
+}
+
+/*
+ * pod_has_only_walked_bindings:
+ *
+ * A pod with bindings, all of them called by a statement walk, takes no
+ * part in the plain dispatch at all. A pod with no bindings does: its
+ * events are still counted and announced.
+ */
+static gboolean
+pod_has_only_walked_bindings(PodPod *pod)
+{
+    GPtrArray *bindings = pod_pod_get_bindings(pod);
+    guint      i;
+
+    if (bindings == NULL || bindings->len == 0)
+        return FALSE;
+
+    for (i = 0; i < bindings->len; i++)
+    {
+        if (!binding_is_walked(g_ptr_array_index(bindings, i)))
+            return FALSE;
+    }
+
+    return TRUE;
 }
 
 static void
@@ -4139,6 +4286,71 @@ evaluate_var_tier(GHashTable *scope,
     }
 }
 
+/*
+ * program_get_vars:
+ *
+ * The evaluated `var` values of the program at @index for the pod @key
+ * names ("" for none), evaluated now if this is the first time they are
+ * needed. Returns %NULL for a program with no vars.
+ *
+ * A var may read the vars declared before it, and that includes those of
+ * the programs parsed before its own.
+ */
+static VarCacheEntry *
+program_get_vars(PodEngine   *self,
+                 guint        index,
+                 const gchar *key,
+                 GHashTable  *pod_vars)
+{
+    EngineProgram *program = g_ptr_array_index(self->programs, index);
+    VarCacheEntry *entry;
+    GHashTable    *eval_scope;
+    guint          i;
+
+    if (program->dsl->var_decls == NULL || program->dsl->var_decls->len == 0)
+        return NULL;
+
+    entry = g_hash_table_lookup(program->var_cache, key);
+    if (entry != NULL)
+        return entry;
+
+    entry = g_new0(VarCacheEntry, 1);
+    entry->globals = g_ptr_array_new_with_free_func(g_free);
+    entry->locals  = g_ptr_array_new_with_free_func(g_free);
+
+    eval_scope = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                       (GDestroyNotify)g_variant_unref);
+    if (self->app_context != NULL)
+        g_hash_table_insert(eval_scope, g_strdup("context"),
+                            g_variant_ref(self->app_context));
+    if (self->config != NULL)
+        scope_insert_yaml_vars(eval_scope,
+                               pod_config_get_global_vars(self->config));
+    for (i = 0; i < index; i++)
+    {
+        VarCacheEntry *earlier = program_get_vars(self, i, key, pod_vars);
+
+        if (earlier != NULL)
+            scope_insert_pairs(eval_scope, earlier->globals);
+    }
+    evaluate_var_tier(eval_scope, program->dsl->var_decls, TRUE,
+                      entry->globals);
+    scope_insert_yaml_vars(eval_scope, pod_vars);
+    for (i = 0; i < index; i++)
+    {
+        VarCacheEntry *earlier = program_get_vars(self, i, key, pod_vars);
+
+        if (earlier != NULL)
+            scope_insert_pairs(eval_scope, earlier->locals);
+    }
+    evaluate_var_tier(eval_scope, program->dsl->var_decls, FALSE,
+                      entry->locals);
+    g_hash_table_unref(eval_scope);
+
+    g_hash_table_insert(program->var_cache, g_strdup(key), entry);
+    return entry;
+}
+
 /**
  * inject_variables:
  *
@@ -4146,6 +4358,10 @@ evaluate_var_tier(GHashTable *scope,
  * Resolution order (later wins): YAML global -> DSL global -> YAML pod ->
  * DSL non-global.  Called before event data injection so that event data
  * takes precedence over variables.
+ *
+ * Every program's vars are there, in the order the programs were parsed,
+ * and @own's last: a name two programs both declare means, in each of
+ * them, that program's own.
  *
  * A DSL `var` is evaluated once per pod, the first time it is needed,
  * and its value kept: the documentation has always said vars are
@@ -4158,14 +4374,17 @@ evaluate_var_tier(GHashTable *scope,
  * the values when any of those inputs changes.
  */
 static void
-inject_variables(PodEngine   *self,
-                 GHashTable  *scope,
-                 const gchar *pod_name)
+inject_variables(PodEngine     *self,
+                 GHashTable    *scope,
+                 const gchar   *pod_name,
+                 EngineProgram *own)
 {
     PodConfig     *config = self->config;
-    VarCacheEntry *entry;
     GHashTable    *pod_vars = NULL;
+    GPtrArray     *entries;
+    VarCacheEntry *own_entry = NULL;
     const gchar   *key;
+    guint          i;
 
     /*
      * The values differ between pods only when a pod has YAML vars of
@@ -4177,45 +4396,37 @@ inject_variables(PodEngine   *self,
     key = (pod_vars != NULL && g_hash_table_size(pod_vars) > 0)
           ? pod_name : "";
 
-    entry = g_hash_table_lookup(self->var_cache, key);
-    if (entry == NULL && self->var_decls != NULL && self->var_decls->len > 0)
+    entries = g_ptr_array_new();
+    for (i = 0; i < self->programs->len; i++)
     {
-        GHashTable *eval_scope;
+        VarCacheEntry *entry = program_get_vars(self, i, key, pod_vars);
 
-        entry = g_new0(VarCacheEntry, 1);
-        entry->globals = g_ptr_array_new_with_free_func(g_free);
-        entry->locals  = g_ptr_array_new_with_free_func(g_free);
-
-        eval_scope = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
-                                           (GDestroyNotify)g_variant_unref);
-        if (self->app_context != NULL)
-            g_hash_table_insert(eval_scope, g_strdup("context"),
-                                g_variant_ref(self->app_context));
-        if (config != NULL)
-            scope_insert_yaml_vars(eval_scope,
-                                   pod_config_get_global_vars(config));
-        evaluate_var_tier(eval_scope, self->var_decls, TRUE, entry->globals);
-        scope_insert_yaml_vars(eval_scope, pod_vars);
-        evaluate_var_tier(eval_scope, self->var_decls, FALSE, entry->locals);
-        g_hash_table_unref(eval_scope);
-
-        g_hash_table_insert(self->var_cache, g_strdup(key), entry);
+        if (g_ptr_array_index(self->programs, i) == own)
+            own_entry = entry;
+        else if (entry != NULL)
+            g_ptr_array_add(entries, entry);
     }
+    if (own_entry != NULL)
+        g_ptr_array_add(entries, own_entry);
 
     /* 1. YAML global variables (lowest priority) */
     if (config != NULL)
         scope_insert_yaml_vars(scope, pod_config_get_global_vars(config));
 
     /* 2. DSL global var declarations */
-    if (entry != NULL)
-        scope_insert_pairs(scope, entry->globals);
+    for (i = 0; i < entries->len; i++)
+        scope_insert_pairs(scope, ((VarCacheEntry *)
+            g_ptr_array_index(entries, i))->globals);
 
     /* 3. YAML pod-scoped variables */
     scope_insert_yaml_vars(scope, pod_vars);
 
     /* 4. DSL non-global (program-wide) var declarations */
-    if (entry != NULL)
-        scope_insert_pairs(scope, entry->locals);
+    for (i = 0; i < entries->len; i++)
+        scope_insert_pairs(scope, ((VarCacheEntry *)
+            g_ptr_array_index(entries, i))->locals);
+
+    g_ptr_array_unref(entries);
 }
 
 /* Forward declaration */
@@ -4293,11 +4504,12 @@ on_pod_recovery_timeout(gpointer user_data)
  * engine_dispatch_event:
  *
  * Dispatches one event, on whichever stack calls it (see
- * on_event_fired_cb(), which picks the stack). If the engine has a
- * program_stmts array (i.e. the DSL contains conditionals or variable
- * declarations), dispatches using statement-based execution with a
- * shared result scope. Otherwise, falls back to per-pod flat binding
- * dispatch.
+ * on_event_fired_cb(), which picks the stack). Plain bindings are
+ * dispatched per pod. Then each program that contains blocks, variables
+ * or anything else that needs its statements walked is walked on its
+ * own, with one result scope for all of the program's pods: programs
+ * share an engine, not each other's results, and one that fails does not
+ * stop the next.
  */
 static void
 engine_dispatch_event(PodEventSource *source,
@@ -4307,6 +4519,7 @@ engine_dispatch_event(PodEventSource *source,
 {
     PodEngine      *self = POD_ENGINE(user_data);
     guint           i;
+    guint           n_programs;
     PodSelfContext *chain_ctx;
     PodSelfContext *saved_ctx;
     PodSelfModule  *self_mod;
@@ -4368,58 +4581,7 @@ engine_dispatch_event(PodEventSource *source,
     saved_ctx      = self->self_ctx;
     self->self_ctx = chain_ctx;
 
-    /*
-     * If the program has statements (conditionals are present), use the
-     * statement-based dispatch path with a shared result scope across all
-     * pods that match this event source.
-     */
-    if (self->program_stmts != NULL && self->program_stmts->len > 0)
-    {
-        GHashTable *result_scope;
-
-        result_scope = g_hash_table_new_full(g_str_hash, g_str_equal,
-                                              g_free,
-                                              (GDestroyNotify)g_variant_unref);
-
-        /* Pre-populate with persistent scope entries */
-        {
-            GHashTableIter ps_iter;
-            gpointer       ps_key;
-            gpointer       ps_value;
-
-            g_hash_table_iter_init(&ps_iter, self->persistent_scope);
-            while (g_hash_table_iter_next(&ps_iter, &ps_key, &ps_value))
-            {
-                g_hash_table_insert(result_scope,
-                                    g_strdup((const gchar *)ps_key),
-                                    g_variant_ref((GVariant *)ps_value));
-            }
-        }
-
-        /* Inject application context if set */
-        if (self->app_context != NULL)
-            g_hash_table_insert(result_scope, g_strdup("context"),
-                                g_variant_ref(self->app_context));
-
-        /* Inject variables (YAML + DSL) before event data so that
-         * event data can shadow variable names if they collide. */
-        inject_variables(self, result_scope, NULL);
-
-        /* Inject event data so handler args can use {event->field} */
-        if (event_data != NULL)
-            g_hash_table_insert(result_scope, g_strdup("event"),
-                                g_variant_ref(event_data));
-
-        engine_self_sync(self, NULL, result_scope);
-
-        dispatch_statements(self, self->program_stmts, event_name,
-                            event_data, source, result_scope);
-
-        g_hash_table_unref(result_scope);
-        goto out;
-    }
-
-    /* Fall back: per-pod flat binding dispatch (no conditionals) */
+    /* Plain bindings, pod by pod */
     for (i = 0; i < self->pods->len; i++)
     {
         PodPod     *pod;
@@ -4440,6 +4602,9 @@ engine_dispatch_event(PodEventSource *source,
         {
             continue;
         }
+
+        if (pod_has_only_walked_bindings(pod))
+            continue;
 
         pod_name = pod_pod_get_name(pod);
 
@@ -4484,7 +4649,7 @@ engine_dispatch_event(PodEventSource *source,
                                 g_variant_ref(self->app_context));
 
         /* Inject variables with pod-scoped overrides */
-        inject_variables(self, result_scope, pod_name);
+        inject_variables(self, result_scope, pod_name, NULL);
 
         /* Inject event data so handler args can use {event->field} */
         if (event_data != NULL)
@@ -4505,6 +4670,9 @@ engine_dispatch_event(PodEventSource *source,
                 const gchar *handler_func;
 
                 binding = g_ptr_array_index(bindings, j);
+                if (binding_is_walked(binding))
+                    continue;
+
                 handler_func = pod_binding_get_handler_func_name(binding);
                 start_us = g_get_monotonic_time();
 
@@ -4560,7 +4728,66 @@ engine_dispatch_event(PodEventSource *source,
         g_hash_table_unref(result_scope);
     }
 
-out:
+    /*
+     * The programs whose statements are walked. A program parsed by one
+     * of the handlers called here starts with the next event, not in the
+     * middle of this one.
+     */
+    n_programs = self->programs->len;
+    for (i = 0; i < n_programs; i++)
+    {
+        EngineProgram *program = g_ptr_array_index(self->programs, i);
+        EngineProgram *saved_program;
+        GHashTable    *result_scope;
+
+        /* Unwinding a parked pipe (engine_settle()): no further programs. */
+        if (engine_dispatch_aborting(self))
+            break;
+
+        result_scope = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                              g_free,
+                                              (GDestroyNotify)g_variant_unref);
+
+        /* Pre-populate with persistent scope entries */
+        {
+            GHashTableIter ps_iter;
+            gpointer       ps_key;
+            gpointer       ps_value;
+
+            g_hash_table_iter_init(&ps_iter, self->persistent_scope);
+            while (g_hash_table_iter_next(&ps_iter, &ps_key, &ps_value))
+            {
+                g_hash_table_insert(result_scope,
+                                    g_strdup((const gchar *)ps_key),
+                                    g_variant_ref((GVariant *)ps_value));
+            }
+        }
+
+        /* Inject application context if set */
+        if (self->app_context != NULL)
+            g_hash_table_insert(result_scope, g_strdup("context"),
+                                g_variant_ref(self->app_context));
+
+        /* Inject variables (YAML + DSL) before event data so that
+         * event data can shadow variable names if they collide. */
+        inject_variables(self, result_scope, NULL, program);
+
+        /* Inject event data so handler args can use {event->field} */
+        if (event_data != NULL)
+            g_hash_table_insert(result_scope, g_strdup("event"),
+                                g_variant_ref(event_data));
+
+        engine_self_sync(self, NULL, result_scope);
+
+        saved_program = self->program;
+        self->program = program;
+        dispatch_statements(self, program->dsl->statements, event_name,
+                            event_data, source, result_scope);
+        self->program = saved_program;
+
+        g_hash_table_unref(result_scope);
+    }
+
     /* Close the chain: the chain store and step history die here, which
      * is what bounds their lifespan to a single event. */
     self->self_ctx = saved_ctx;
@@ -5423,109 +5650,6 @@ pod_engine_get_property(GObject    *object,
     }
 }
 
-/*
- * engine_program_stmts_free:
- * @self: a #PodEngine
- *
- * Frees the statements pod_engine_parse_dsl() took over from a program
- * and clears self->program_stmts. A block statement owns its block and
- * is freed with it; a binding, var or config statement is a wrapper
- * around a pointer owned elsewhere (dsl_bindings_owned, var_decls, the
- * config), so only the wrapper goes.
- *
- * Dispose and the hot reload each used to carry a hand-written copy of
- * this list. Both had left out sync and the reload copy had also left
- * out the crispy, bash and bacon statements, so those blocks and their
- * whole bodies leaked whenever the engine owned the statements
- * (VENTURE #732). One list, with a switch that names every kind and no
- * default, so -Wswitch names the next kind that is added.
- */
-static void
-engine_program_stmts_free(PodEngine *self)
-{
-    guint s;
-
-    if (self->program_stmts == NULL)
-        return;
-
-    for (s = 0; s < self->program_stmts->len; s++)
-    {
-        PodDslStatement *stmt;
-
-        stmt = g_ptr_array_index(self->program_stmts, s);
-        switch (stmt->kind)
-        {
-        case POD_DSL_STMT_CONDITIONAL:
-            pod_dsl_conditional_free(stmt->conditional);
-            break;
-        case POD_DSL_STMT_RETRY:
-            pod_dsl_retry_block_free(stmt->retry_block);
-            break;
-        case POD_DSL_STMT_PARALLEL:
-            pod_dsl_parallel_block_free(stmt->parallel_block);
-            break;
-        case POD_DSL_STMT_SYNC:
-            pod_dsl_sync_block_free(stmt->sync_block);
-            break;
-        case POD_DSL_STMT_SEQUENTIAL:
-            pod_dsl_sequential_block_free(stmt->sequential_block);
-            break;
-        case POD_DSL_STMT_FOREACH:
-            pod_dsl_foreach_block_free(stmt->foreach_block);
-            break;
-        case POD_DSL_STMT_SWITCH:
-            pod_dsl_switch_block_free(stmt->switch_block);
-            break;
-        case POD_DSL_STMT_WAIT:
-            pod_dsl_wait_stmt_free(stmt->wait_stmt);
-            break;
-        case POD_DSL_STMT_INCLUDE:
-            pod_dsl_include_stmt_free(stmt->include_stmt);
-            break;
-        case POD_DSL_STMT_TRY:
-            pod_dsl_try_block_free(stmt->try_block);
-            break;
-        case POD_DSL_STMT_FUNC_DECL:
-            pod_dsl_func_decl_free(stmt->func_decl);
-            break;
-        case POD_DSL_STMT_FUNC_CALL:
-            pod_dsl_func_call_free(stmt->func_call);
-            break;
-        case POD_DSL_STMT_RETURN:
-            pod_dsl_return_stmt_free(stmt->return_stmt);
-            break;
-        case POD_DSL_STMT_CRISPY_INCLUDE:
-            pod_dsl_crispy_include_free(stmt->crispy_include);
-            break;
-        case POD_DSL_STMT_CRISPY_SOURCE:
-            pod_dsl_crispy_source_free(stmt->crispy_source);
-            break;
-        case POD_DSL_STMT_BASH_INCLUDE:
-            pod_dsl_bash_include_free(stmt->bash_include);
-            break;
-        case POD_DSL_STMT_BASH_SOURCE:
-            pod_dsl_bash_source_free(stmt->bash_source);
-            break;
-        case POD_DSL_STMT_BACON_INCLUDE:
-            pod_dsl_bacon_include_free(stmt->bacon_include);
-            break;
-        case POD_DSL_STMT_BACON_SOURCE:
-            pod_dsl_bacon_source_free(stmt->bacon_source);
-            break;
-        case POD_DSL_STMT_BINDING:
-        case POD_DSL_STMT_VAR_DECL:
-        case POD_DSL_STMT_CONFIG:
-        case POD_DSL_STMT_BREAK:
-        case POD_DSL_STMT_CONTINUE:
-            /* a wrapper only: the data is owned elsewhere, or there is none */
-            break;
-        }
-        g_free(stmt);
-    }
-    g_ptr_array_unref(self->program_stmts);
-    self->program_stmts = NULL;
-}
-
 static void
 pod_engine_dispose(GObject *object)
 {
@@ -5573,13 +5697,8 @@ pod_engine_dispose(GObject *object)
     g_clear_pointer(&self->pods_by_name, g_hash_table_unref);
     g_clear_pointer(&self->pod_instances, g_ptr_array_unref);
 
-    /* Free the stolen statements: see engine_program_stmts_free() */
-    engine_program_stmts_free(self);
-    g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
+    g_clear_pointer(&self->programs, g_ptr_array_unref);
     g_clear_pointer(&self->failure_bindings, g_ptr_array_unref);
-    g_clear_pointer(&self->var_decls, g_ptr_array_unref);
-    g_clear_pointer(&self->var_cache, g_hash_table_unref);
-    g_clear_pointer(&self->func_decls, g_hash_table_unref);
     g_clear_pointer(&self->persistent_scope, g_hash_table_unref);
     g_clear_pointer(&self->circuit_breakers, g_hash_table_unref);
 
@@ -5807,8 +5926,9 @@ pod_engine_init(PodEngine *self)
                                                   NULL,    /* keys are borrowed from PodPod */
                                                   NULL);   /* values are weak refs */
     self->pod_instances       = g_ptr_array_new_with_free_func(g_object_unref);
-    self->program_stmts       = NULL;
-    self->dsl_bindings_owned  = NULL;
+    self->programs            = g_ptr_array_new_with_free_func(
+                                    engine_program_free);
+    self->program             = NULL;
     self->failure_bindings    = g_ptr_array_new_with_free_func(g_object_unref);
     self->persistent_scope    = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                        g_free,
@@ -5822,14 +5942,10 @@ pod_engine_init(PodEngine *self)
     self->sighup_source       = NULL;
     self->event_store_fp      = NULL;
     self->app_context         = NULL;
-    self->var_cache           = g_hash_table_new_full(g_str_hash, g_str_equal,
-                                                      g_free,
-                                                      var_cache_entry_free);
     self->recovery_timers     = g_hash_table_new_full(
         g_direct_hash, g_direct_equal, NULL,
         (GDestroyNotify)pod_engine_destroy_source);
     self->tracer              = NULL;
-    self->func_decls          = NULL;
     self->self_pod_states     = pod_self_pod_states_new();
     self->self_ctx            = NULL;
     self->event_seq           = 0;
@@ -6045,6 +6161,35 @@ pod_engine_check_binding_bound(PodDslBinding  *dsl_binding,
 }
 
 /*
+ * engine_block_resolve_pod:
+ *
+ * The pod a guarded inline block belongs to. A block without a guard has
+ * no pod name and needs none.
+ */
+static gboolean
+engine_block_resolve_pod(PodEngine    *self,
+                         const gchar  *pod_name,
+                         gpointer     *rt_pod,
+                         GError      **error)
+{
+    PodPod *pod;
+
+    if (pod_name == NULL || *rt_pod != NULL)
+        return TRUE;
+
+    pod = g_hash_table_lookup(self->pods_by_name, pod_name);
+    if (pod == NULL)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_DSL_INVALID_BINDING,
+                    "Inline block references unknown pod '%s'", pod_name);
+        return FALSE;
+    }
+
+    *rt_pod = g_object_ref(pod);
+    return TRUE;
+}
+
+/*
  * pod_engine_create_bindings_from_stmts:
  *
  * Recursively walks a statement array and creates runtime PodBinding
@@ -6089,6 +6234,14 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                 return FALSE;
             }
 
+            /*
+             * The pod this name means, settled now: another program may
+             * declare a pod of the same name later, and this statement
+             * is not about that one.
+             */
+            if (dsl_b->rt_pod == NULL)
+                dsl_b->rt_pod = g_object_ref(pod);
+
             {
                 /* Skip inline crispy/bash/bacon, parallel, and sync
                  * bindings — these have no module_name/handler_name
@@ -6125,6 +6278,9 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                     if (dsl_b->guard != NULL)
                         pod_binding_set_guard_expr(
                             binding, pod_dsl_cond_node_copy(dsl_b->guard));
+
+                    /* Only a statement walk reaches a nested binding */
+                    binding_mark_walked(binding);
 
                     /* Propagate persistent flag */
                     if (dsl_b->is_persistent)
@@ -6280,6 +6436,10 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
         {
             PodDslParallelBlock *par = stmt->parallel_block;
 
+            if (!engine_block_resolve_pod(self, par->pod_name, &par->rt_pod,
+                                          error))
+                return FALSE;
+
             if (par->body_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
@@ -6292,6 +6452,10 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
         else if (stmt->kind == POD_DSL_STMT_SYNC)
         {
             PodDslSyncBlock *sy = stmt->sync_block;
+
+            if (!engine_block_resolve_pod(self, sy->pod_name, &sy->rt_pod,
+                                          error))
+                return FALSE;
 
             if (sy->body_stmts != NULL)
             {
@@ -6385,6 +6549,7 @@ pod_engine_parse_dsl(PodEngine   *self,
     guint          i;
     gchar         *preprocessed;
     guint          pods_before;
+    gboolean       walked;
 
     g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
     g_return_val_if_fail(dsl_text != NULL, FALSE);
@@ -6886,6 +7051,7 @@ pod_engine_parse_dsl(PodEngine   *self,
      * bindings nested inside conditional blocks so they also get
      * runtime PodBinding objects attached to their pods.
      */
+    walked = program_needs_statements(program);
     for (i = 0; i < program->bindings->len; i++)
     {
         PodDslBinding *dsl_binding;
@@ -6946,6 +7112,9 @@ pod_engine_parse_dsl(PodEngine   *self,
         if (dsl_binding->guard != NULL)
             pod_binding_set_guard_expr(
                 binding, pod_dsl_cond_node_copy(dsl_binding->guard));
+
+        if (walked)
+            binding_mark_walked(binding);
 
         /* Propagate persistent flag */
         if (dsl_binding->is_persistent)
@@ -7324,111 +7493,14 @@ pod_engine_parse_dsl(PodEngine   *self,
     }
 
     /*
-     * Step 5: Steal var_decls from the program so variables are
-     * available for injection at event dispatch time.
+     * Step 5: Keep a program whose statements have to be walked, beside
+     * the ones already here. A program of plain bindings has nothing left
+     * to say once its runtime bindings are on their pods.
      */
-    if (program->var_decls != NULL && program->var_decls->len > 0)
+    if (walked)
     {
-        g_clear_pointer(&self->var_decls, g_ptr_array_unref);
-        self->var_decls = program->var_decls;
-        program->var_decls = NULL;
-        engine_var_cache_clear(self);
-    }
-
-    /*
-     * Step 6: If the program has statements containing conditionals or
-     * variable declarations, steal both the statements and bindings
-     * arrays from the program so the engine owns them for runtime
-     * dispatch. We set the program's arrays to NULL so
-     * pod_dsl_program_free() won't free them.
-     */
-    if (program->statements != NULL && program->statements->len > 0)
-    {
-        gboolean needs_stmt_dispatch = FALSE;
-        guint    s;
-
-        for (s = 0; s < program->statements->len; s++)
-        {
-            PodDslStatement *stmt;
-
-            stmt = g_ptr_array_index(program->statements, s);
-            if (stmt->kind == POD_DSL_STMT_CONDITIONAL ||
-                stmt->kind == POD_DSL_STMT_VAR_DECL ||
-                stmt->kind == POD_DSL_STMT_RETRY ||
-                stmt->kind == POD_DSL_STMT_PARALLEL ||
-                stmt->kind == POD_DSL_STMT_SYNC ||
-                stmt->kind == POD_DSL_STMT_SEQUENTIAL ||
-                stmt->kind == POD_DSL_STMT_FOREACH ||
-                stmt->kind == POD_DSL_STMT_SWITCH ||
-                stmt->kind == POD_DSL_STMT_WAIT ||
-                stmt->kind == POD_DSL_STMT_INCLUDE ||
-                stmt->kind == POD_DSL_STMT_TRY ||
-                stmt->kind == POD_DSL_STMT_CONFIG ||
-                stmt->kind == POD_DSL_STMT_BREAK ||
-                stmt->kind == POD_DSL_STMT_CONTINUE ||
-                stmt->kind == POD_DSL_STMT_FUNC_DECL ||
-                stmt->kind == POD_DSL_STMT_FUNC_CALL ||
-                stmt->kind == POD_DSL_STMT_RETURN ||
-                stmt->kind == POD_DSL_STMT_CRISPY_INCLUDE ||
-                stmt->kind == POD_DSL_STMT_CRISPY_SOURCE ||
-                stmt->kind == POD_DSL_STMT_BASH_INCLUDE ||
-                stmt->kind == POD_DSL_STMT_BASH_SOURCE ||
-                stmt->kind == POD_DSL_STMT_BACON_INCLUDE ||
-                stmt->kind == POD_DSL_STMT_BACON_SOURCE)
-            {
-                needs_stmt_dispatch = TRUE;
-                break;
-            }
-
-            /* Pipe chains, inline crispy/bash/bacon blocks also require
-             * statement dispatch so the engine can access pipe_stages
-             * or handler_*_code on the DSL binding. */
-            if (stmt->kind == POD_DSL_STMT_BINDING &&
-                ((stmt->binding->pipe_stages != NULL &&
-                  stmt->binding->pipe_stages->len > 0) ||
-                 stmt->binding->handler_crispy_code != NULL ||
-                 stmt->binding->handler_bash_code != NULL ||
-                 stmt->binding->handler_bacon_code != NULL))
-            {
-                needs_stmt_dispatch = TRUE;
-                break;
-            }
-        }
-
-        if (needs_stmt_dispatch)
-        {
-            /*
-             * Steal statements from program. The statements array uses
-             * NULL as its free_func because binding and var_decl
-             * statements share pointers with program->bindings and
-             * program->var_decls (now owned by the engine). We also
-             * steal the bindings array so those shared pointers remain
-             * valid.
-             *
-             * We set program->statements = NULL and program->bindings = NULL
-             * so pod_dsl_program_free() skips them.
-             */
-            self->program_stmts = program->statements;
-            program->statements = NULL;
-
-            /* The bindings array must also be kept alive since binding
-             * statements point into it. Store it as a private member. */
-            g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
-            self->dsl_bindings_owned = program->bindings;
-            program->bindings = NULL;
-
-            /* Steal func_decls so they're available at runtime.
-             * The hash table maps name -> PodDslFuncDecl*; the
-             * PodDslFuncDecl pointers are shared with func_decl
-             * statements in program_stmts, so we don't set a
-             * value_destroy_func. */
-            g_clear_pointer(&self->func_decls, g_hash_table_unref);
-            if (program->func_decls != NULL)
-            {
-                self->func_decls = program->func_decls;
-                program->func_decls = NULL;
-            }
-        }
+        g_ptr_array_add(self->programs, engine_program_new(program));
+        program = NULL;
     }
 
     /*
@@ -8110,13 +8182,9 @@ pod_engine_reload_config(PodEngine  *self,
         g_hash_table_remove_all(self->pods_by_name);
         g_ptr_array_set_size(self->pod_instances, 0);
 
-        /* 3. Clear old statements and bindings */
-        engine_program_stmts_free(self);
-        g_clear_pointer(&self->dsl_bindings_owned, g_ptr_array_unref);
+        /* 3. Clear the old programs */
+        g_ptr_array_set_size(self->programs, 0);
         g_ptr_array_set_size(self->failure_bindings, 0);
-        g_clear_pointer(&self->var_decls, g_ptr_array_unref);
-        engine_var_cache_clear(self);
-        g_clear_pointer(&self->func_decls, g_hash_table_unref);
         g_hash_table_remove_all(self->circuit_breakers);
 
         /* 4. Re-parse DSL and create new pods */

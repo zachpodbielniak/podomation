@@ -488,6 +488,122 @@ test_guard_inline_block(void)
     bench_clear(&b);
 }
 
+/* ------------------------------------------------------------------ */
+/* Several programs in one engine                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Every program parsed into an engine runs: there is one per automation
+ * file. The last one with a variable, a block or a function in it used to
+ * replace all the others, which were still listed as loaded. A failing
+ * handler in one does not stop the next either.
+ */
+static void
+test_programs_all_run(void)
+{
+    static const gchar *const dsl[] = {
+        "var who = \"one\";\n"
+        "pod a = src->new();\n"
+        "a->on_x => rec->a(\"{who}\");\n",
+        "pod b = src->new();\n"
+        "b->on_x => rec->b();\n",
+        "pod c = src->new();\n"
+        "if event->go == \"y\" {\n    c->on_x => rec->boom();\n}\n",
+        "pod d = src->new();\n"
+        "d->on_x => rec->d1() | rec->d2(\"{pipe->said}\");\n",
+        "fn say(what) { rec->said(\"{what}\"); }\n"
+        "pod e = src->new();\n"
+        "if event->go == \"y\" {\n    say(\"hey\");\n}\n",
+        NULL
+    };
+    PodTestQuiet q;
+    Bench        b;
+    gchar       *said;
+
+    bench_init(&b, dsl);
+    bench_fire(&b, "a", "on_x", "{'go': <'n'>}");
+    assert_log(b.rec, "a('one',) ");
+    bench_fire(&b, "b", "on_x", "{'go': <'n'>}");
+    assert_log(b.rec, "b ");
+    bench_fire(&b, "d", "on_x", "{'go': <'n'>}");
+    assert_log(b.rec, "d1 d2('d1',) ");
+
+    pod_test_quiet_begin(&q);
+    bench_fire(&b, "c", "on_x", "{'go': <'y'>}");
+    said = pod_test_quiet_end(&q);
+    g_free(said);
+    assert_log(b.rec, "boom said('hey',) ");
+    bench_clear(&b);
+}
+
+/* What two programs both call by one name is each one's own. */
+static void
+test_programs_keep_their_names(void)
+{
+    static const gchar *const dsl[] = {
+        "var who = \"one\";\n"
+        "var only_first = \"1st\";\n"
+        "fn say() { rec->one(\"{who}\"); }\n"
+        "pod s = src->new();\n"
+        "s->on_x => rec->a(\"{who}\");\n"
+        "if event->call == \"y\" {\n    say();\n}\n",
+        "var who = \"two\";\n"
+        "fn say() { rec->two(\"{who}\"); }\n"
+        "pod s = src->new();\n"
+        "s->on_x => rec->b(\"{who} {only_first}\");\n"
+        "if event->call == \"y\" {\n    say();\n}\n",
+        NULL
+    };
+    Bench      b;
+    GPtrArray *pods;
+    GVariant  *data;
+
+    bench_init(&b, dsl);
+    pods = pod_engine_get_pods(b.engine);
+    g_assert_cmpuint(pods->len, ==, 2);
+
+    data = g_variant_ref_sink(g_variant_new_parsed("{'call': <'n'>}"));
+    g_signal_emit_by_name(pod_pod_get_source(g_ptr_array_index(pods, 0)),
+                          "event-fired", "on_x", data);
+    assert_log(b.rec, "a('one',) ");
+    g_signal_emit_by_name(pod_pod_get_source(g_ptr_array_index(pods, 1)),
+                          "event-fired", "on_x", data);
+    assert_log(b.rec, "b('two 1st',) ");
+    g_variant_unref(data);
+
+    bench_fire(&b, "s", "on_other", "{'call': <'y'>}");
+    assert_log(b.rec, "one('one',) two('two',) ");
+    bench_clear(&b);
+}
+
+/*
+ * A pod another program declared may be bound to again, and once it is
+ * removed the statements that named it do nothing -- also when a new pod
+ * takes the name.
+ */
+static void
+test_programs_shared_and_removed_pod(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\n"
+        "s->on_x => rec->plain();\n",
+        "var v = \"1\";\n"
+        "s->on_x => rec->walked(\"{v}\");\n",
+        NULL
+    };
+    Bench b;
+
+    bench_init(&b, dsl);
+    bench_fire(&b, "s", "on_x", "{'go': <'y'>}");
+    assert_log(b.rec, "plain walked('1',) ");
+
+    g_assert_true(pod_engine_remove_pod(b.engine, "s"));
+    bench_parse(&b, "pod s = src->new();\ns->on_x => rec->again();\n");
+    bench_fire(&b, "s", "on_x", "{'go': <'y'>}");
+    assert_log(b.rec, "again ");
+    bench_clear(&b);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -501,6 +617,11 @@ main(int   argc,
                     test_guard_inline_body);
     g_test_add_func("/engine-dsl/guard/inline-block",
                     test_guard_inline_block);
+    g_test_add_func("/engine-dsl/programs/all-run", test_programs_all_run);
+    g_test_add_func("/engine-dsl/programs/keep-their-names",
+                    test_programs_keep_their_names);
+    g_test_add_func("/engine-dsl/programs/shared-and-removed-pod",
+                    test_programs_shared_and_removed_pod);
 
     return g_test_run();
 }
