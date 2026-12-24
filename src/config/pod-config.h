@@ -351,6 +351,24 @@ void pod_config_set_interpolation_strict(PodConfig *self, gboolean strict);
 guint pod_config_get_handler_timeout_seconds(PodConfig *self);
 
 /**
+ * pod_config_get_script_timeout_ms:
+ * @self: a #PodConfig
+ *
+ * How long a script that a handler runs and waits for may take.
+ *
+ * Under a handler timeout the engine gives up on the handler then and
+ * discards its answer, so the script is ended just after: a second later,
+ * so that the dispatch is what times out. With that at 0 nothing else
+ * bounds the script, and the thread waiting for it is the engine's own
+ * loop; modules.process.timeout_seconds, the time a child process may
+ * take, does. 0 there waits for ever.
+ *
+ * Returns: a time budget for the pod_subprocess functions, in
+ *   milliseconds, or %POD_SUBPROCESS_NO_TIMEOUT
+ */
+guint pod_config_get_script_timeout_ms(PodConfig *self);
+
+/**
  * pod_config_set_handler_timeout_seconds:
  * @self: a #PodConfig
  * @seconds: the timeout in seconds

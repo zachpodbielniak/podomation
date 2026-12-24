@@ -10,9 +10,9 @@
  * Bacon (Bourne-Ascended C Orchestration in a Nutshell) is a C/bash
  * hybrid that combines shell commands with embedded C blocks.
  *
- * The module creates a BaconShell instance for each execution, feeds
- * it the source code, and captures output.  For run_fn, the module
- * compiles the file via crispy (since bacon C functions are crispy-
+ * A script is run by the `bacon` program that is built beside the module,
+ * in a process of its own with a time limit, and its output is captured.
+ * For run_fn, the module compiles the file via crispy (since bacon C functions are crispy-
  * compatible) and calls the named function.
  *
  * Supports source-mode where a bacon script runs in a thread and
@@ -30,6 +30,7 @@
 #include <gmodule.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* ------------------------------------------------------------------ */
 /*  Error domain                                                       */
@@ -49,7 +50,8 @@ typedef enum
     POD_BACON_ERROR_COMPILE,
     POD_BACON_ERROR_LOAD,
     POD_BACON_ERROR_NO_MAIN,
-    POD_BACON_ERROR_IO
+    POD_BACON_ERROR_IO,
+    POD_BACON_ERROR_EXEC
 } PodBaconError;
 
 /* ------------------------------------------------------------------ */
@@ -76,6 +78,7 @@ struct _PodBaconModule
     GModule             *source_module;  /* owned, loaded .so */
     gchar              **source_events;  /* owned, NULL-terminated event names */
     GMainContext        *main_context;   /* unowned, for event dispatch */
+    PodConfig           *config;         /* the engine's, from configure(); nullable */
 };
 
 /* ------------------------------------------------------------------ */
@@ -279,29 +282,31 @@ run_entry_func(PodBaconModule  *self,
 /*
  * set_env_from_variant:
  *
- * Sets a variable for every member of @values: @prefix and the key in
- * upper case for a dict, @prefix and the position for a tuple, as the
- * bash module does. A tuple's text used to reach no script at all.
+ * Adds a variable to @envp for every member of @values: @prefix and the
+ * key in upper case for a dict, @prefix and the position for a tuple, as
+ * the bash module does. A tuple's text used to reach no script at all.
  *
  * A string is its own text. It used to go through g_variant_print(),
  * whose output is GVariant's syntax and not the value: a string with an
  * apostrophe came back in double quotes, and a newline, a tab or a
  * backslash came back escaped (VENTURE #1019).
+ *
+ * Returns: (transfer full): @envp, which it takes, with the variables
  */
-static void
-set_env_from_variant(BaconEnvironment *env,
-                     const gchar      *prefix,
-                     GVariant         *values)
+static gchar **
+set_env_from_variant(gchar       **envp,
+                     const gchar  *prefix,
+                     GVariant     *values)
 {
     gboolean dict;
     gsize    n;
     gsize    i;
 
     if (values == NULL)
-        return;
+        return envp;
     dict = g_variant_is_of_type(values, G_VARIANT_TYPE_VARDICT);
     if (!dict && !g_variant_is_of_type(values, G_VARIANT_TYPE_TUPLE))
-        return;
+        return envp;
 
     n = g_variant_n_children(values);
     for (i = 0; i < n; i++)
@@ -316,7 +321,8 @@ set_env_from_variant(BaconEnvironment *env,
             g_autofree gchar *upper = NULL;
 
             g_variant_get_child(values, i, "{sv}", &key, &value);
-            if (key[0] == '\0')
+            /* An environment has no way to write such a name. */
+            if (key[0] == '\0' || strchr(key, '=') != NULL)
                 continue;
             upper = g_ascii_strup(key, -1);
             name = g_strconcat(prefix, upper, NULL);
@@ -330,101 +336,96 @@ set_env_from_variant(BaconEnvironment *env,
         text = g_variant_is_of_type(value, G_VARIANT_TYPE_STRING)
                ? g_variant_dup_string(value, NULL)
                : g_variant_print(value, FALSE);
-        bacon_environment_set(env, name, text);
+        envp = g_environ_setenv(envp, name, text, TRUE);
     }
+    return envp;
 }
 
 /*
- * run_bacon_shell_file:
- * Creates a BaconShell, sources the given file, and captures output.
- * Returns exit code via out param, sets error on failure.
+ * run_script:
+ * @path: the script
+ * @what: how a message names it
+ *
+ * Runs the script in the `bacon` program, bounded as the bash module's are.
+ *
+ * It ran in a BaconShell in this process. Nothing could end one that did
+ * not end by itself, and it held the whole engine; what it printed went to
+ * the engine's own output; `cd`, `exit` and `export` acted on the engine;
+ * and the POD_* variables were the shell's and not its programs'.
+ *
+ * The program is the one the module's libbacon starts copies of a shell
+ * with, so it is of the same version (VENTURE #1020).
  */
 static gboolean
-run_bacon_shell_file(const gchar  *path,
-                     GVariant     *event_data,
-                     GVariant     *params,
-                     gint         *out_exit_code,
-                     gchar       **out_stdout,
-                     gchar       **out_stderr,
-                     GError      **error)
+run_script(PodBaconModule  *self,
+           const gchar     *path,
+           const gchar     *what,
+           GVariant        *event_data,
+           GVariant        *params,
+           GVariant       **result,
+           GError         **error)
 {
-    BaconShell       *shell;
-    BaconEnvironment *env;
-    gint              ret;
-    g_autoptr(GError) local_error = NULL;
+    g_autofree gchar *program = NULL;
+    g_autofree gchar *std_out = NULL;
+    g_autofree gchar *std_err = NULL;
+    g_auto(GStrv)     envp = NULL;
+    const gchar      *argv[6];
+    GVariantBuilder   builder;
+    gint              exit_code = -1;
 
-    shell = bacon_shell_new(BACON_FLAG_NONE);
-    env   = bacon_shell_get_environment(shell);
-
-    set_env_from_variant(env, "POD_EVENT_DATA_", event_data);
-    set_env_from_variant(env, "POD_PARAM_", params);
-
-    /* Source the file */
-    if (!bacon_shell_source_file(shell, path, &local_error))
+    program = bacon_shell_get_program();
+    if (program == NULL)
     {
-        if (local_error != NULL)
-        {
-            if (error != NULL)
-                *error = g_steal_pointer(&local_error);
-            else
-                g_error_free(local_error);
-        }
-        g_object_unref(shell);
+        g_set_error(error, POD_BACON_ERROR, POD_BACON_ERROR_IO,
+                    "%s: the `bacon` program that runs scripts was not found. "
+                    "It is built with the modules and belongs in their "
+                    "directory, beside libpod-module-bacon.so", what);
         return FALSE;
     }
 
-    ret = bacon_shell_get_last_exit_code(shell);
+    /* The bare shell: neither the user's settings nor the modules that
+     * happen to be installed are part of a rule. */
+    argv[0] = program;
+    argv[1] = "--norc";
+    argv[2] = "--no-modules";
+    argv[3] = "--";
+    argv[4] = path;
+    argv[5] = NULL;
 
-    if (out_exit_code != NULL)
-        *out_exit_code = ret;
-    if (out_stdout != NULL)
-        *out_stdout = g_strdup("");  /* BaconShell doesn't capture stdout by default */
-    if (out_stderr != NULL)
-        *out_stderr = g_strdup("");
+    envp = g_environ_unsetenv(g_get_environ(), "BACON_ARGS");
+    envp = set_env_from_variant(envp, "POD_EVENT_DATA_", event_data);
+    envp = set_env_from_variant(envp, "POD_PARAM_", params);
 
-    g_object_unref(shell);
-    return TRUE;
-}
+    if (!pod_subprocess_run_sync_environ(
+            argv, (const gchar *const *)envp,
+            pod_config_get_script_timeout_ms(self->config != NULL
+                                             ? self->config
+                                             : pod_config_get_default()),
+            &std_out, &std_err, &exit_code, error))
+        return FALSE;
 
-/*
- * run_bacon_shell_inline:
- * Creates a BaconShell, executes the code lines, and captures output.
- */
-static gboolean
-run_bacon_shell_inline(const gchar  *code,
-                       GVariant     *event_data,
-                       GVariant     *params,
-                       gint         *out_exit_code,
-                       gchar       **out_stdout,
-                       gchar       **out_stderr,
-                       GError      **error)
-{
-    BaconShell       *shell;
-    BaconEnvironment *env;
-    gchar           **lines;
-    gint              ret;
+    /* Success only if the script exited, rather than being killed, with 0. */
+    if (exit_code != 0)
+    {
+        g_set_error(error, POD_BACON_ERROR, POD_BACON_ERROR_EXEC,
+                    "%s exited with code %d\nstderr: %s", what, exit_code,
+                    std_err != NULL ? std_err : "");
+        return FALSE;
+    }
 
-    shell = bacon_shell_new(BACON_FLAG_NONE);
-    env   = bacon_shell_get_environment(shell);
+    if (result == NULL)
+        return TRUE;
 
-    set_env_from_variant(env, "POD_EVENT_DATA_", event_data);
-    set_env_from_variant(env, "POD_PARAM_", params);
-
-    /* Execute the code line by line, handling C block accumulation */
-    lines = g_strsplit(code, "\n", -1);
-    bacon_shell_execute_lines(shell, lines);
-    g_strfreev(lines);
-
-    ret = bacon_shell_get_last_exit_code(shell);
-
-    if (out_exit_code != NULL)
-        *out_exit_code = ret;
-    if (out_stdout != NULL)
-        *out_stdout = g_strdup("");
-    if (out_stderr != NULL)
-        *out_stderr = g_strdup("");
-
-    g_object_unref(shell);
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "exit_code",
+                          g_variant_new_int32(exit_code));
+    g_variant_builder_add(&builder, "{sv}", "stdout",
+                          pod_variant_new_string_lossy(std_out != NULL
+                                               ? std_out : ""));
+    g_variant_builder_add(&builder, "{sv}", "stderr",
+                          pod_variant_new_string_lossy(std_err != NULL
+                                               ? std_err : ""));
+    *result = g_variant_builder_end(&builder);
     return TRUE;
 }
 
@@ -440,11 +441,7 @@ handle_run_file(PodBaconModule  *self,
                 GError          **error)
 {
     const gchar *path = NULL;
-    g_autofree gchar *std_out = NULL;
-    g_autofree gchar *std_err = NULL;
-    gint exit_code = 0;
-
-    (void)self;
+    g_autofree gchar *what = NULL;
 
     /* Extract path from params */
     if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
@@ -471,29 +468,8 @@ handle_run_file(PodBaconModule  *self,
         return FALSE;
     }
 
-    if (!run_bacon_shell_file(path, event_data, params,
-                              &exit_code, &std_out, &std_err, error))
-    {
-        return FALSE;
-    }
-
-    if (result != NULL)
-    {
-        GVariantBuilder builder;
-
-        g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&builder, "{sv}", "exit_code",
-                              g_variant_new_int32(exit_code));
-        g_variant_builder_add(&builder, "{sv}", "stdout",
-                              pod_variant_new_string_lossy(std_out != NULL
-                                                   ? std_out : ""));
-        g_variant_builder_add(&builder, "{sv}", "stderr",
-                              pod_variant_new_string_lossy(std_err != NULL
-                                                   ? std_err : ""));
-        *result = g_variant_builder_end(&builder);
-    }
-
-    return TRUE;
+    what = g_strdup_printf("bacon script '%s'", path);
+    return run_script(self, path, what, event_data, params, result, error);
 }
 
 static gboolean
@@ -561,11 +537,9 @@ handle_run_inline(PodBaconModule  *self,
                   GError          **error)
 {
     const gchar *code = NULL;
-    g_autofree gchar *std_out = NULL;
-    g_autofree gchar *std_err = NULL;
-    gint exit_code = 0;
-
-    (void)self;
+    g_autofree gchar *temp_path = NULL;
+    gboolean ok;
+    gint fd;
 
     /* Extract code from params */
     if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
@@ -585,29 +559,17 @@ handle_run_inline(PodBaconModule  *self,
         return FALSE;
     }
 
-    if (!run_bacon_shell_inline(code, event_data, params,
-                                &exit_code, &std_out, &std_err, error))
-    {
+    /* A file, for a C block is several lines and `-c` takes shell only. */
+    fd = g_file_open_tmp("pod-bacon-XXXXXX.bacon", &temp_path, error);
+    if (fd < 0)
         return FALSE;
-    }
+    close(fd);
 
-    if (result != NULL)
-    {
-        GVariantBuilder builder;
-
-        g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&builder, "{sv}", "exit_code",
-                              g_variant_new_int32(exit_code));
-        g_variant_builder_add(&builder, "{sv}", "stdout",
-                              pod_variant_new_string_lossy(std_out != NULL
-                                                   ? std_out : ""));
-        g_variant_builder_add(&builder, "{sv}", "stderr",
-                              pod_variant_new_string_lossy(std_err != NULL
-                                                   ? std_err : ""));
-        *result = g_variant_builder_end(&builder);
-    }
-
-    return TRUE;
+    ok = g_file_set_contents(temp_path, code, -1, error) &&
+         run_script(self, temp_path, "inline bacon code", event_data, params,
+                    result, error);
+    g_unlink(temp_path);
+    return ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1029,6 +991,10 @@ pod_bacon_module_create_instance(PodModule   *module,
     if (instance->include_path == NULL && self->include_path != NULL)
         instance->include_path = g_strdup(self->include_path);
 
+    /* The engine configures the template only; a pod is an instance, and
+     * its handlers are bounded by the same settings. */
+    g_set_object(&instance->config, self->config);
+
     return POD_MODULE(instance);
 }
 
@@ -1069,11 +1035,14 @@ pod_bacon_module_get_help(PodModule *module)
         "\n"
         "HANDLERS\n"
         "  run_file(path)           Execute a bacon script from a file\n"
-        "    The file is sourced by a BaconShell instance.  Both shell\n"
-        "    commands and embedded C blocks (using { ... }) are executed.\n"
+        "    The file is run by the bacon program, in a process of its own.\n"
+        "    Both shell commands and embedded C blocks (using { ... }) are\n"
+        "    executed. A script that exits with another code than 0 fails\n"
+        "    the handler, so retry and on_failure see it.\n"
         "    Environment variables POD_EVENT_DATA_* and POD_PARAM_* are\n"
-        "    set from the event data and handler params; a param given by\n"
-        "    position is POD_PARAM_0, POD_PARAM_1, ...\n"
+        "    set from the event data and handler params, for the script and\n"
+        "    for what it starts; a param given by position is POD_PARAM_0,\n"
+        "    POD_PARAM_1, ...\n"
         "    Params: path (string, required)\n"
         "    Returns: exit_code (int), stdout (string), stderr (string)\n"
         "\n"
@@ -1084,7 +1053,7 @@ pod_bacon_module_get_help(PodModule *module)
         "    Returns: key-value pairs set via pod_crispy_set_result()\n"
         "\n"
         "  run_inline(code)         Execute inline bacon code\n"
-        "    Code is executed line-by-line in a fresh BaconShell.  C blocks\n"
+        "    As run_file, for code that is not in a file.  C blocks\n"
         "    delimited by { ... } are compiled and run automatically.\n"
         "    Params: code (string, required)\n"
         "    Returns: exit_code (int), stdout (string), stderr (string)\n"
@@ -1113,8 +1082,13 @@ pod_bacon_module_get_help(PodModule *module)
         "\n"
         "NOTES\n"
         "  - Compiled .so files are cached by SHA256 hash in ~/.cache/crispy/\n"
-        "  - run_file and run_inline use BaconShell which handles both\n"
-        "    shell commands and C blocks seamlessly\n"
+        "  - run_file and run_inline need the `bacon` program, which is built\n"
+        "    and installed beside the module\n"
+        "  - run_file and run_inline are killed, with everything they\n"
+        "    started, a second after engine.handler_timeout_seconds, or,\n"
+        "    when that is 0, at modules.process.timeout_seconds (0 = never)\n"
+        "  - A script's `cd`, `export` and `exit` are its own; a C block in it\n"
+        "    is not in the engine's process and has no context to call\n"
         "  - run_fn compiles via crispy and is ideal for pure C functions\n"
         "  - Source mode uses the crispy context API for event dispatch\n"
         "  - All podomation libraries are available to C blocks by default\n";
@@ -1124,10 +1098,8 @@ static void
 pod_bacon_module_configure(PodModule *module,
                             gpointer   config)
 {
-    PodBaconModule *self = POD_BACON_MODULE(module);
-
-    (void)config;
-    (void)self;
+    if (config != NULL)
+        g_set_object(&POD_BACON_MODULE(module)->config, POD_CONFIG(config));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1151,6 +1123,7 @@ pod_bacon_module_finalize(GObject *object)
 
     g_clear_object(&self->compiler);
     g_clear_object(&self->cache);
+    g_clear_object(&self->config);
     g_free(self->default_flags);
     g_free(self->include_path);
     g_free(self->source_path);

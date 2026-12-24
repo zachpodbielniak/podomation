@@ -10,15 +10,12 @@
 #include <podomation.h>
 #include <gmodule.h>
 #include <unistd.h>
-#include <bacon.h>
 
 /*
  * The built module itself is loaded, as an engine loads it: what is tested
  * is that the `bacon` program it needs was built beside it and is found.
  */
-typedef BaconShell *(*ShellNewFunc)(BaconFlags flags);
-typedef void (*ExecuteLinesFunc)(BaconShell *shell, gchar **lines);
-typedef gint (*ExitCodeFunc)(BaconShell *shell);
+typedef GType (*RegisterFunc)(void);
 
 static gint stop_churning;
 
@@ -49,50 +46,49 @@ module_path(void)
 }
 
 /*
- * A `$( )` in the module's shell runs in a program of its own. Told by the
- * name the kernel has for the parent of a command in it: a copy that was
- * only forked has this test's name, and hangs now and then instead.
+ * A script, and a `$( )` in it, run in the program. Told by the name the
+ * kernel has for the parent of a command: a mere fork of this process has
+ * this test's name, and hangs now and then instead.
  */
 static void
-test_a_copy_is_a_program(void)
+test_a_script_is_a_program(void)
 {
 	g_autofree gchar *path = module_path();
 	GModule          *module = g_module_open(path, G_MODULE_BIND_LAZY);
-	ShellNewFunc      shell_new;
-	ExecuteLinesFunc  execute;
-	ExitCodeFunc      exit_code;
-	BaconShell       *shell;
+	RegisterFunc      module_register;
+	PodEventHandler  *handler;
 	GThread          *threads[3];
 	guint             i;
 
 	if (module == NULL)
 		g_error("%s: %s", path, g_module_error());
-	g_assert_true(g_module_symbol(module, "bacon_shell_new",
-	                              (gpointer *)&shell_new));
-	g_assert_true(g_module_symbol(module, "bacon_shell_execute_lines",
-	                              (gpointer *)&execute));
-	g_assert_true(g_module_symbol(module, "bacon_shell_get_last_exit_code",
-	                              (gpointer *)&exit_code));
+	g_assert_true(g_module_symbol(module, "pod_module_register",
+	                              (gpointer *)&module_register));
+	handler = g_object_new(module_register(), NULL);
 
 	for (i = 0; i < G_N_ELEMENTS(threads); i++)
 		threads[i] = g_thread_new("churn", churn, NULL);
 
-	shell = shell_new(BACON_FLAG_NONE);
 	for (i = 0; i < 50; i++) {
-		/* Its own each time: the shell trims the lines where they are. */
-		g_auto(GStrv) lines = g_strsplit(
-			"name=$(/bin/sh -c 'read -r n < /proc/$PPID/comm; echo $n'; "
-			"/bin/true)\n"
-			"/usr/bin/test \"$name\" = bacon", "\n", -1);
+		g_autoptr(GVariant)  params = NULL;
+		g_autoptr(GVariant)  result = NULL;
+		const gchar         *names = NULL;
 
-		execute(shell, lines);
-		g_assert_cmpint(exit_code(shell), ==, 0);
+		params = g_variant_ref_sink(g_variant_new("(s)",
+			"/bin/sh -c 'read -r n < /proc/$PPID/comm; echo $n'\n"
+			"name=$(/bin/sh -c 'read -r n < /proc/$PPID/comm; echo $n'; "
+			"/bin/true)\necho $name"));
+		g_assert_true(pod_event_handler_handle_event(
+			handler, "run_inline", NULL, params, &result));
+		g_variant_ref_sink(result);
+		g_assert_true(g_variant_lookup(result, "stdout", "&s", &names));
+		g_assert_cmpstr(names, ==, "bacon\nbacon\n");
 	}
 
 	g_atomic_int_set(&stop_churning, TRUE);
 	for (i = 0; i < G_N_ELEMENTS(threads); i++)
 		g_thread_join(threads[i]);
-	g_object_unref(shell);
+	g_object_unref(handler);
 	/* The module's types are registered now, so it stays loaded. */
 }
 
@@ -106,7 +102,7 @@ main(int argc, char *argv[])
 	alarm(60);
 
 	g_test_init(&argc, &argv, NULL);
-	g_test_add_func("/bacon-module/threads/a-copy-is-a-program",
-	                test_a_copy_is_a_program);
+	g_test_add_func("/bacon-module/threads/a-script-is-a-program",
+	                test_a_script_is_a_program);
 	return g_test_run();
 }

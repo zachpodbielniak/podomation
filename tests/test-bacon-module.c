@@ -499,6 +499,182 @@ test_bacon_module_strings_are_verbatim(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Tests: what becomes of a script                                     */
+/* ------------------------------------------------------------------ */
+
+/* Runs @code as run_inline or, from a file, as run_file. */
+static gboolean
+run_code(PodBaconModule  *m,
+         const gchar     *code,
+         gboolean         from_file,
+         GVariant       **result)
+{
+	g_autoptr(GVariant)  params = NULL;
+	g_autofree gchar    *dir = NULL;
+	g_autofree gchar    *script = NULL;
+	gboolean             ok;
+
+	if (from_file)
+	{
+		dir = g_dir_make_tmp("podomation-bacon-XXXXXX", NULL);
+		script = g_build_filename(dir, "script.bacon", NULL);
+		g_assert_true(g_file_set_contents(script, code, -1, NULL));
+	}
+	params = g_variant_ref_sink(g_variant_new("(ss)",
+		from_file ? script : code, "it's"));
+	ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(m),
+		from_file ? "run_file" : "run_inline", NULL, params, result);
+	if (*result != NULL)
+		g_variant_ref_sink(*result);
+	if (from_file)
+	{
+		g_unlink(script);
+		g_rmdir(dir);
+	}
+	return ok;
+}
+
+/*
+ * The shell had no builtins at all, what a script printed went to the
+ * engine's output, and POD_* was not in the environment of its programs.
+ */
+static void
+test_bacon_module_output(void)
+{
+	static const struct {
+		const gchar *code;
+		const gchar *std_out;
+		const gchar *std_err;
+	} scripts[] = {
+		{ "echo a; /bin/echo b; echo c >&2", "a\nb\n", "c\n" },
+		{ "cd /; pwd; export X=1; /bin/sh -c 'echo $X'", "/\n1\n", "" },
+		{ "read x <<< hi; if [ \"$x\" = hi ]; then echo yes; fi", "yes\n", "" },
+		{ "/bin/sh -c 'echo \"$POD_PARAM_1\"'", "it's\n", "" },
+		{ "n=0\nwhile [ $n -lt 2 ]\ndo\n\techo $n | /bin/cat\n\tn=$((n + 1))\ndone", "0\n1\n", "" },
+		{ "/bin/false\ntrue", "", "" },
+	};
+	g_autoptr(PodBaconModule)  m = pod_bacon_module_new();
+	g_autofree gchar          *before = g_get_current_dir();
+	g_autofree gchar          *after = NULL;
+	guint                      i;
+
+	for (i = 0; i < 2 * G_N_ELEMENTS(scripts); i++)
+	{
+		g_autoptr(GVariant)  result = NULL;
+		const gchar         *text;
+		gint                 exit_code = -1;
+
+		g_assert_true(run_code(m, scripts[i / 2].code, i % 2, &result));
+		g_assert_true(g_variant_lookup(result, "stdout", "&s", &text));
+		g_assert_cmpstr(text, ==, scripts[i / 2].std_out);
+		g_assert_true(g_variant_lookup(result, "stderr", "&s", &text));
+		g_assert_cmpstr(text, ==, scripts[i / 2].std_err);
+		g_assert_true(g_variant_lookup(result, "exit_code", "i", &exit_code));
+		g_assert_cmpint(exit_code, ==, 0);
+	}
+
+	/* The script's own `cd` and `export` */
+	after = g_get_current_dir();
+	g_assert_cmpstr(after, ==, before);
+	g_assert_null(g_getenv("X"));
+}
+
+/* A script that failed was a success, so no retry ever ran. */
+static void
+test_bacon_module_failure(void)
+{
+	static const gchar *const scripts[] = {
+		"echo why >&2; exit 3",
+		"echo why >&2\n/bin/sh -c 'exit 3'",
+		"f() { return 3; }; echo why >&2; f",
+	};
+	g_autoptr(PodBaconModule) m = pod_bacon_module_new();
+	guint                     i;
+
+	for (i = 0; i < 2 * G_N_ELEMENTS(scripts); i++)
+	{
+		g_autoptr(GVariant) result = NULL;
+
+		g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+		                      "*exited with code 3*why*");
+		g_assert_false(run_code(m, scripts[i / 2], i % 2, &result));
+		g_test_assert_expected_messages();
+		g_assert_null(result);
+	}
+}
+
+/* Nothing ended a script that did not end, and the engine waited for it. */
+static void
+test_bacon_module_script_is_bounded(void)
+{
+	static const gchar *const scripts[] = {
+		"sleep 21",
+		"while true; do :; done",
+		"sleep 21 | cat",
+		"x=$(sleep 21); echo \"$x\"",
+		"sleep 21 & wait",
+	};
+	g_autoptr(PodConfig)      config = pod_config_new();
+	g_autoptr(PodBaconModule) template = pod_bacon_module_new();
+	g_autoptr(PodBaconModule) m = NULL;
+	guint                     i;
+
+	/* As libreclaw embeds the engine: nothing else bounds a handler. */
+	pod_config_set_handler_timeout_seconds(config, 0);
+	config->modules.process.timeout_seconds = 1;
+
+	/* The engine configures the template; a rule has an instance. */
+	pod_module_configure(POD_MODULE(template), config);
+	m = POD_BACON_MODULE(pod_module_create_instance(POD_MODULE(template),
+	                                                "new", NULL));
+
+	for (i = 0; i < G_N_ELEMENTS(scripts); i++)
+	{
+		g_autoptr(GVariant) result = NULL;
+		gint64              began = g_get_monotonic_time();
+
+		g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+		                      "*exceeded its time budget*");
+		g_assert_false(run_code(m, scripts[i], FALSE, &result));
+		g_test_assert_expected_messages();
+		g_assert_null(result);
+		g_assert_cmpint(g_get_monotonic_time() - began, <,
+		                15 * G_USEC_PER_SEC);
+	}
+}
+
+/* Without the program there is nothing to run a script with, and it says so. */
+static void
+test_bacon_module_no_program(void)
+{
+	g_autoptr(PodBaconModule)  m = pod_bacon_module_new();
+	g_autoptr(GVariant)        result = NULL;
+	g_autofree gchar          *program = bacon_shell_get_program();
+
+	bacon_shell_set_program("/nonexistent/bacon");
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*`bacon` program*was not found*");
+	g_assert_false(run_code(m, "true", FALSE, &result));
+	g_test_assert_expected_messages();
+	bacon_shell_set_program(program);
+}
+
+/*
+ * Beside the modules, where make puts it: here the module is a part of the
+ * test, so there is no file of its own to look beside.
+ */
+static void
+name_program(void)
+{
+	g_autofree gchar *exe = g_file_read_link("/proc/self/exe", NULL);
+	g_autofree gchar *tests = g_path_get_dirname(exe);
+	g_autofree gchar *program = g_build_filename(tests, "..", "modules",
+	                                             "bacon", NULL);
+
+	bacon_shell_set_program(program);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -507,6 +683,7 @@ main(int   argc,
      char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
+	name_program();
 
 	g_test_add_func("/bacon-module/type-registration",
 	                test_bacon_module_type_registration);
@@ -549,5 +726,11 @@ main(int   argc,
 	g_test_add_func("/bacon-module/strings-are-verbatim",
 	                test_bacon_module_strings_are_verbatim);
 
+	g_test_add_func("/bacon-module/output", test_bacon_module_output);
+	g_test_add_func("/bacon-module/failure", test_bacon_module_failure);
+	g_test_add_func("/bacon-module/script-is-bounded",
+	                test_bacon_module_script_is_bounded);
+	g_test_add_func("/bacon-module/no-program",
+	                test_bacon_module_no_program);
 	return g_test_run();
 }

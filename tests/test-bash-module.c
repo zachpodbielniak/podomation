@@ -540,7 +540,7 @@ test_bash_module_instance_time_budget(void)
 
 	instance = POD_BASH_MODULE(pod_module_create_instance(
 		POD_MODULE(m), "new", NULL));
-	g_assert_cmpuint(bash_time_budget_ms(instance), ==, 3000);
+	g_assert_cmpuint(pod_config_get_script_timeout_ms(instance->config), ==, 3000);
 
 	g_object_unref(instance);
 	g_object_unref(m);
@@ -558,10 +558,10 @@ test_bash_module_time_budget(void)
 
 	pod_module_configure(POD_MODULE(m), config);
 	pod_config_set_handler_timeout_seconds(config, 30);
-	g_assert_cmpuint(bash_time_budget_ms(m), ==, 31000);
+	g_assert_cmpuint(pod_config_get_script_timeout_ms(m->config), ==, 31000);
 	pod_config_set_handler_timeout_seconds(config, 0);
 	config->modules.process.timeout_seconds = 0;
-	g_assert_cmpuint(bash_time_budget_ms(m), ==, POD_SUBPROCESS_NO_TIMEOUT);
+	g_assert_cmpuint(pod_config_get_script_timeout_ms(m->config), ==, POD_SUBPROCESS_NO_TIMEOUT);
 
 	params = g_variant_ref_sink(g_variant_new_parsed(
 		"{'code': <'echo seen=$POD_PARAM_WHO'>, 'who': <'me'>}"));

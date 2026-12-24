@@ -17,6 +17,7 @@
 #include "pod-config.h"
 #include "pod-module-configs.h"
 #include "../pod-error.h"
+#include "../core/pod-subprocess.h"
 
 /* ------------------------------------------------------------------ */
 /* GObject boilerplate                                                 */
@@ -1270,6 +1271,21 @@ pod_config_get_handler_timeout_seconds(PodConfig *self)
 {
 	g_return_val_if_fail(POD_IS_CONFIG(self), 30);
 	return self->handler_timeout_seconds;
+}
+
+guint
+pod_config_get_script_timeout_ms(PodConfig *self)
+{
+	guint seconds;
+
+	g_return_val_if_fail(POD_IS_CONFIG(self), 30000);
+	seconds = self->handler_timeout_seconds;
+	if (seconds > 0)
+		return (MIN(seconds, G_MAXUINT / 1000 - 2) + 1) * 1000;
+	if (self->modules.process.timeout_seconds > 0)
+		return MIN((guint)self->modules.process.timeout_seconds,
+		           G_MAXUINT / 1000 - 1) * 1000;
+	return POD_SUBPROCESS_NO_TIMEOUT;
 }
 
 void

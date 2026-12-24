@@ -376,6 +376,10 @@ t->on_tick => crispy {
 
 `c { ... }` is an accepted alias for `crispy { ... }`. `bacon { ... }` is also supported.
 
+A `bash { }` or `bacon { }` block runs in a process of its own: another exit code than 0 fails
+the handler, so `retry`, `on_failure` and a circuit breaker see it, and it is killed after the
+handler timeout (or `modules.process.timeout_seconds` when that is 0).
+
 The closing brace is found with the block's own language's rules, so a brace inside a
 quote or a comment does not count:
 

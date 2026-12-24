@@ -113,10 +113,11 @@ $(OUTDIR)/tests/test-mq-module: $(TESTDIR)/test-mq-module.c $(LIB_STATIC) | $(OU
 $(OUTDIR)/tests/test-db-module: $(TESTDIR)/test-db-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/db/base -Imodules/db/sqlite -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lsqlite3
 
-$(OUTDIR)/tests/test-bacon-module: $(TESTDIR)/test-bacon-module.c $(LIB_STATIC) | $(OUTDIR)/tests
+# Both run scripts with the program that is built beside the modules, and the
+# second loads the built module, so those come first.
+$(OUTDIR)/tests/test-bacon-module: $(TESTDIR)/test-bacon-module.c modules/bacon/pod-bacon-module.c $(LIB_STATIC) | $(OUTDIR)/tests modules
 	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
 
-# Loads the built module and needs the program beside it, so both come first.
 $(OUTDIR)/tests/test-bacon-threads: $(TESTDIR)/test-bacon-threads.c $(LIB_STATIC) | $(OUTDIR)/tests modules
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(BACON_DIR)/src -I$(CRISPY_DIR)/src -MMD -MP -MF $@.d $< -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS) -lreadline
 
@@ -333,12 +334,10 @@ modules: $(LIB_STATIC) $(MODULE_HEADER_STAMP) $(if $(filter ai,$(MODULES)),$(AI_
 	@$(if $(filter bacon,$(MODULES)),$(MAKE) --no-print-directory bacon-program,true)
 	@echo "Modules built in $(OUTDIR)/modules/"
 
-# The bacon module runs its shell inside the engine's process, which has
-# other threads. A copy of a shell that is only forked from such a process
-# can wait for ever on a lock another thread held, so libbacon starts one by
-# running the `bacon` program, which it looks for beside the file libbacon
-# itself is in: the module. It refuses a program of another version, so the
-# one shipped has to be built from the same bacon (VENTURE #1020).
+# The bacon module runs a script in the `bacon` program, which it looks for
+# beside the file the module's libbacon is in: the module itself. It refuses
+# a program of another version, so the one shipped has to be built from the
+# same bacon (VENTURE #1020, #1023).
 #
 # Renamed into place, since a running engine may be using the old one.
 .PHONY: bacon-program

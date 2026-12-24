@@ -305,35 +305,6 @@ parse_kv_output(const gchar *stdout_text,
 /* ------------------------------------------------------------------ */
 
 /*
- * How long a script may take, in milliseconds.
- *
- * Under engine.handler_timeout_seconds the engine gives up on the handler
- * then and discards its answer, so the script is ended just after: a
- * second later, so that the dispatch is what times out. With that at 0
- * nothing else bounds the script, and the thread waiting for it is the
- * engine's own loop; process.timeout_seconds, the time a child process
- * may take, does. 0 there waits for ever.
- */
-static guint
-bash_time_budget_ms(PodBashModule *self)
-{
-    PodConfig *cfg;
-    guint      seconds;
-
-    cfg = self->config != NULL ? self->config : pod_config_get_default();
-    seconds = pod_config_get_handler_timeout_seconds(cfg);
-    if (seconds > 0)
-        seconds = MIN(seconds, G_MAXUINT / 1000 - 2) + 1;
-    else if (cfg->modules.process.timeout_seconds > 0)
-        seconds = MIN((guint)cfg->modules.process.timeout_seconds,
-                      G_MAXUINT / 1000 - 1);
-    else
-        return POD_SUBPROCESS_NO_TIMEOUT;
-
-    return seconds * 1000;
-}
-
-/*
  * Runs `bash @path`, bounded.  This was a g_spawn_sync(), which has no
  * deadline, so a script that never ended held the whole engine for ever.
  */
@@ -356,7 +327,10 @@ bash_run(PodBashModule  *self,
     envp    = build_env_array(event_data, params);
 
     return pod_subprocess_run_sync_environ(argv, (const gchar *const *)envp,
-                                           bash_time_budget_ms(self),
+                                           pod_config_get_script_timeout_ms(
+                                               self->config != NULL
+                                               ? self->config
+                                               : pod_config_get_default()),
                                            std_out, std_err, exit_code,
                                            error);
 }
