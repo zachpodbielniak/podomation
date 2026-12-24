@@ -129,9 +129,9 @@ The module is silent (no errors, no events) if systemd is not found.
 *** Watch and auto-restart a system service
 #+begin_example
 pod sd = systemd->new("nginx.service");
-sd->on_unit_failed("nginx.service")
-    => retry(3) { sd->restart("nginx.service"); }
-        on_failure => ntfy->publish("nginx will not stay up");
+retry(3) {
+    sd->on_unit_failed("nginx.service") => sd->restart("nginx.service");
+} on_failure => ntfy->publish("nginx will not stay up");
 #+end_example
 
 *** Watch a user unit (session bus)

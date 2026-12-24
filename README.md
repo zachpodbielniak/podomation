@@ -138,12 +138,10 @@ pods: |
   pod monitor = timer->new(60000);
 
   # Normal handler with retry and DLQ fallback
-  retry 3 backoff exponential {
+  # that stores the failed event in the dead letter queue
+  retry(3, backoff: "exponential") {
     monitor->on_tick => network->http_get("https://api.example.com/data");
-  } on_failure {
-    # Store the failed event in the dead letter queue
-    monitor->on_tick => dlq->store("{event_name}", "http_get", "{error}", "{params}");
-  }
+  } on_failure => dlq->store("{event_name}", "http_get", "{error}", "{params}");
 
   # Replay all dead-lettered events on demand via admin command
   pod admin_trigger = http->new(9090);

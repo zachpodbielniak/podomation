@@ -40,8 +40,8 @@ var_decl      = [ "global" ] "var" IDENTIFIER "=" STRING ";"
 res_binding   = "res" [ "persist" ] IDENTIFIER ":=" IDENTIFIER "->" EVENT_NAME
                 [ where_clause ] "=>" handler_ref [ circuit_breaker ] { "|" handler_ref } ";"
 binding       = IDENTIFIER "->" EVENT_NAME [ where_clause ] "=>" handler_ref [ circuit_breaker ] { "|" handler_ref } ";"
-retry_stmt    = IDENTIFIER "->" EVENT_NAME "=>" "retry" "(" NUMBER [ "," "backoff" ":" STRING ] ")"
-                "{" { statement } "}" [ "on_failure" "=>" handler_ref ";" ]
+retry_stmt    = "retry" "(" NUMBER [ "," "backoff" ":" STRING ] [ "," "delay" ":" NUMBER ] ")"
+                "{" { statement } "}" [ "on_failure" "=>" handler_ref ] ";"
 parallel_stmt = IDENTIFIER "->" EVENT_NAME "=>" "parallel" "{" { statement } "}" ";"
 sequential_stmt = "{" { statement } "}" ";"
 foreach_stmt  = "foreach" IDENTIFIER "in" IDENTIFIER "->" IDENTIFIER
@@ -94,7 +94,7 @@ FUNC_NAME     = IDENTIFIER
 | Where clause          | =pod->event where result->prop op value => ...=    | =t->on_tick where r->code != "200" => ...;=                         |
 | Pipe chain            | ==> handler1() | handler2("{pipe->x}");=           | ==> fetch->get("url") | log->write("{pipe->body}");=                |
 | Circuit breaker       | ==> handler() circuit_breaker(...);=               | ==> net->fetch("url") circuit_breaker(threshold: 5, reset: "30s");= |
-| Retry block           | ==> retry(N, backoff: "strategy") { ... }=         | see Retry Block section                                             |
+| Retry block           | =retry(N, backoff: "strategy") { ... };=            | see Retry Block section                                             |
 | Parallel block        | ==> parallel { ... };=                             | see Parallel Block section                                          |
 | Include               | =include "path";=                                  | =include "common.pod";=                                             |
 | Conditional           | =if result->prop op value { ... }=                 | =if r->status_code == "200" { ... }=                                |
@@ -1151,16 +1151,17 @@ ipmon->on_tick => network->http_get("https://ifconfig.me")
 :PROPERTIES:
 :CUSTOM_ID: retry-block
 :END:
-A retry block wraps one or more statements with automatic retry logic.
+A retry block wraps one or more statements with automatic retry logic. It is a statement of its own: =retry= is not a handler and cannot follow ==>=, so the event is named inside the block.
 
 #+begin_example
-<pod>-><event> => retry(<max_retries> [, backoff: "<strategy>"]) {
-    <statements>;
-} [on_failure => <module>-><handler>(<args>);]
+retry(<max_retries> [, backoff: "<strategy>"] [, delay: <milliseconds>]) {
+    <pod>-><event> => <module>-><handler>(<args>);
+} [on_failure => <module>-><handler>(<args>)];
 #+end_example
 
 - =max_retries=: maximum number of retry attempts
 - =backoff=: optional -- ="none"= (default), ="linear"=, or ="exponential"=
+- =delay=: optional -- the delay the strategy starts from, in milliseconds (default 1000)
 - =on_failure=: optional handler invoked when the block gives up (retries exhausted, or skipped as below); ={error}= says why. It is resolved like any other handler call, so =on_failure => log->write_error(...)= reaches the log module. Before VENTURE #855 it was made only when some pod was *named* after the handler's module, and otherwise dropped in silence.
 - After the block gives up, the chain carries on with the next statement.
 
@@ -1178,8 +1179,8 @@ An attempt whose handler *timed out* is not retried. The handler timeout (=handl
 :END:
 #+begin_example
 pod fetcher = timer->new(60000);
-fetcher->on_tick => retry(3, backoff: "exponential") {
-    network->http_get("https://flaky.example.com/data");
+retry(3, backoff: "exponential") {
+    fetcher->on_tick => network->http_get("https://flaky.example.com/data");
 } on_failure => log->write_error("gave up: {error}");
 #+end_example
 
@@ -1528,11 +1529,11 @@ pod monitor = timer->new(60000);
 
 # Fork with retry inside each branch
 monitor->on_tick => parallel {
-    monitor->on_tick => retry(3, backoff: "exponential") {
-        res primary := network->http_get("https://primary.example.com/health");
+    retry(3, backoff: "exponential") {
+        res primary := monitor->on_tick => network->http_get("https://primary.example.com/health");
     };
-    monitor->on_tick => retry(3, backoff: "exponential") {
-        res secondary := network->http_get("https://secondary.example.com/health");
+    retry(3, backoff: "exponential") {
+        res secondary := monitor->on_tick => network->http_get("https://secondary.example.com/health");
     };
 };
 

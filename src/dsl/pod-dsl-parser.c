@@ -2345,7 +2345,7 @@ fail:
 /*
  * parse_retry_block:
  *   retry_block = "retry" "(" NUMBER [ "," named_params ] ")" "{"
- *                 { statement } "}" [ "on_failure" "=>" binding ] ";"
+ *                 { statement } "}" [ "on_failure" "=>" handler_ref ] ";"
  *
  * The POD_TOKEN_KEYWORD_RETRY has NOT been consumed yet.
  * Returns a PodDslRetryBlock, or NULL on error.

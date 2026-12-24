@@ -155,11 +155,9 @@ Each line in the store file is a JSON object:
 :CUSTOM_ID: retry-with-dlq-fallback
 :END:
 #+begin_example
-retry 3 backoff exponential {
+retry(3, backoff: "exponential") {
   monitor->on_tick => network->http_get("https://api.example.com");
-} on_failure {
-  monitor->on_tick => dlq->store("{event_name}", "http_get", "{error}", "");
-}
+} on_failure => dlq->store("{event_name}", "http_get", "{error}", "");
 #+end_example
 
 *** Admin endpoints for DLQ management
