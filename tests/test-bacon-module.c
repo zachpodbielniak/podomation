@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 /*
@@ -429,6 +430,75 @@ test_bacon_module_handler_params_unknown(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: a script gets an event's text as it is                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Strings went through g_variant_print(), so one with an apostrophe came
+ * with double quotes around it, and a newline, tab or backslash came as
+ * the two characters that spell it (VENTURE #1019).  run_file and
+ * run_inline each had their own copy; a positional param, the way a rule
+ * passes one, reached neither.
+ */
+static void
+test_bacon_module_strings_are_verbatim(void)
+{
+	static const gchar *const texts[] = {
+		"plain",
+		"it's broken\nsecond line",
+		"'quoted'",
+		"say \"it's\"",
+		"tab\there, back\\slash",
+		"caf\xc3\xa9",
+		"",
+	};
+	g_autofree gchar *dir = g_dir_make_tmp("podomation-bacon-XXXXXX", NULL);
+	g_autofree gchar *script = g_build_filename(dir, "script.bacon", NULL);
+	g_autofree gchar *out = g_build_filename(dir, "out", NULL);
+	g_autofree gchar *code = NULL;
+	guint i;
+	guint inline_code;
+
+	code = g_strdup_printf(
+		"printf '%%s|%%s|%%s' \"$POD_EVENT_DATA_TEXT\" \"$POD_PARAM_1\" "
+		"\"$POD_EVENT_DATA_N\" > '%s'\n", out);
+	g_assert_true(g_file_set_contents(script, code, -1, NULL));
+
+	for (i = 0; i < G_N_ELEMENTS(texts); i++)
+	{
+		for (inline_code = 0; inline_code < 2; inline_code++)
+		{
+			g_autoptr(PodBaconModule) m = pod_bacon_module_new();
+			g_autoptr(GVariant) event = NULL;
+			g_autoptr(GVariant) params = NULL;
+			g_autoptr(GVariant) result = NULL;
+			g_autofree gchar *expect = NULL;
+			g_autofree gchar *got = NULL;
+			GVariantDict dict;
+
+			g_variant_dict_init(&dict, NULL);
+			g_variant_dict_insert(&dict, "text", "s", texts[i]);
+			g_variant_dict_insert(&dict, "n", "i", 7);
+			event = g_variant_ref_sink(g_variant_dict_end(&dict));
+			params = g_variant_ref_sink(g_variant_new(
+				"(ss)", inline_code ? code : script, texts[i]));
+
+			g_assert_true(pod_event_handler_handle_event(
+				POD_EVENT_HANDLER(m),
+				inline_code ? "run_inline" : "run_file",
+				event, params, &result));
+			g_assert_true(g_file_get_contents(out, &got, NULL, NULL));
+			expect = g_strdup_printf("%s|%s|7", texts[i], texts[i]);
+			g_assert_cmpstr(got, ==, expect);
+			g_unlink(out);
+		}
+	}
+
+	g_unlink(script);
+	g_rmdir(dir);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -476,6 +546,8 @@ main(int   argc,
 	                test_bacon_module_handler_params_run_inline);
 	g_test_add_func("/bacon-module/handler-params-unknown",
 	                test_bacon_module_handler_params_unknown);
+	g_test_add_func("/bacon-module/strings-are-verbatim",
+	                test_bacon_module_strings_are_verbatim);
 
 	return g_test_run();
 }

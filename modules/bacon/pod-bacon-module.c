@@ -277,6 +277,64 @@ run_entry_func(PodBaconModule  *self,
 }
 
 /*
+ * set_env_from_variant:
+ *
+ * Sets a variable for every member of @values: @prefix and the key in
+ * upper case for a dict, @prefix and the position for a tuple, as the
+ * bash module does. A tuple's text used to reach no script at all.
+ *
+ * A string is its own text. It used to go through g_variant_print(),
+ * whose output is GVariant's syntax and not the value: a string with an
+ * apostrophe came back in double quotes, and a newline, a tab or a
+ * backslash came back escaped (VENTURE #1019).
+ */
+static void
+set_env_from_variant(BaconEnvironment *env,
+                     const gchar      *prefix,
+                     GVariant         *values)
+{
+    gboolean dict;
+    gsize    n;
+    gsize    i;
+
+    if (values == NULL)
+        return;
+    dict = g_variant_is_of_type(values, G_VARIANT_TYPE_VARDICT);
+    if (!dict && !g_variant_is_of_type(values, G_VARIANT_TYPE_TUPLE))
+        return;
+
+    n = g_variant_n_children(values);
+    for (i = 0; i < n; i++)
+    {
+        g_autoptr(GVariant) value = NULL;
+        g_autofree gchar   *name = NULL;
+        g_autofree gchar   *text = NULL;
+
+        if (dict)
+        {
+            g_autofree gchar *key = NULL;
+            g_autofree gchar *upper = NULL;
+
+            g_variant_get_child(values, i, "{sv}", &key, &value);
+            if (key[0] == '\0')
+                continue;
+            upper = g_ascii_strup(key, -1);
+            name = g_strconcat(prefix, upper, NULL);
+        }
+        else
+        {
+            value = g_variant_get_child_value(values, i);
+            name = g_strdup_printf("%s%" G_GSIZE_FORMAT, prefix, i);
+        }
+
+        text = g_variant_is_of_type(value, G_VARIANT_TYPE_STRING)
+               ? g_variant_dup_string(value, NULL)
+               : g_variant_print(value, FALSE);
+        bacon_environment_set(env, name, text);
+    }
+}
+
+/*
  * run_bacon_shell_file:
  * Creates a BaconShell, sources the given file, and captures output.
  * Returns exit code via out param, sets error on failure.
@@ -298,82 +356,8 @@ run_bacon_shell_file(const gchar  *path,
     shell = bacon_shell_new(BACON_FLAG_NONE);
     env   = bacon_shell_get_environment(shell);
 
-    /* Inject event data as POD_EVENT_DATA_* variables */
-    if (event_data != NULL &&
-        g_variant_is_of_type(event_data, G_VARIANT_TYPE("a{sv}")))
-    {
-        GVariantIter iter;
-        const gchar *key;
-        GVariant    *val;
-
-        g_variant_iter_init(&iter, event_data);
-        while (g_variant_iter_loop(&iter, "{&sv}", &key, &val))
-        {
-            g_autofree gchar *str_val = g_variant_print(val, FALSE);
-            g_autofree gchar *upper   = g_ascii_strup(key, -1);
-            g_autofree gchar *var_name = NULL;
-
-            /* Strip surrounding quotes from string values */
-            if (str_val[0] == '\'')
-            {
-                gsize len = strlen(str_val);
-                if (len >= 2 && str_val[len - 1] == '\'')
-                {
-                    str_val[len - 1] = '\0';
-                    var_name = g_strdup_printf("POD_EVENT_DATA_%s", upper);
-                    bacon_environment_set(env, var_name, str_val + 1);
-                }
-                else
-                {
-                    var_name = g_strdup_printf("POD_EVENT_DATA_%s", upper);
-                    bacon_environment_set(env, var_name, str_val);
-                }
-            }
-            else
-            {
-                var_name = g_strdup_printf("POD_EVENT_DATA_%s", upper);
-                bacon_environment_set(env, var_name, str_val);
-            }
-        }
-    }
-
-    /* Inject params as POD_PARAM_* variables */
-    if (params != NULL &&
-        g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        GVariantIter iter;
-        const gchar *key;
-        GVariant    *val;
-
-        g_variant_iter_init(&iter, params);
-        while (g_variant_iter_loop(&iter, "{&sv}", &key, &val))
-        {
-            g_autofree gchar *str_val = g_variant_print(val, FALSE);
-            g_autofree gchar *upper   = g_ascii_strup(key, -1);
-            g_autofree gchar *var_name = NULL;
-
-            if (str_val[0] == '\'')
-            {
-                gsize len = strlen(str_val);
-                if (len >= 2 && str_val[len - 1] == '\'')
-                {
-                    str_val[len - 1] = '\0';
-                    var_name = g_strdup_printf("POD_PARAM_%s", upper);
-                    bacon_environment_set(env, var_name, str_val + 1);
-                }
-                else
-                {
-                    var_name = g_strdup_printf("POD_PARAM_%s", upper);
-                    bacon_environment_set(env, var_name, str_val);
-                }
-            }
-            else
-            {
-                var_name = g_strdup_printf("POD_PARAM_%s", upper);
-                bacon_environment_set(env, var_name, str_val);
-            }
-        }
-    }
+    set_env_from_variant(env, "POD_EVENT_DATA_", event_data);
+    set_env_from_variant(env, "POD_PARAM_", params);
 
     /* Source the file */
     if (!bacon_shell_source_file(shell, path, &local_error))
@@ -423,70 +407,8 @@ run_bacon_shell_inline(const gchar  *code,
     shell = bacon_shell_new(BACON_FLAG_NONE);
     env   = bacon_shell_get_environment(shell);
 
-    /* Inject event data as POD_EVENT_DATA_* variables */
-    if (event_data != NULL &&
-        g_variant_is_of_type(event_data, G_VARIANT_TYPE("a{sv}")))
-    {
-        GVariantIter iter;
-        const gchar *key;
-        GVariant    *val;
-
-        g_variant_iter_init(&iter, event_data);
-        while (g_variant_iter_loop(&iter, "{&sv}", &key, &val))
-        {
-            g_autofree gchar *str_val = g_variant_print(val, FALSE);
-            g_autofree gchar *upper   = g_ascii_strup(key, -1);
-            g_autofree gchar *var_name =
-                g_strdup_printf("POD_EVENT_DATA_%s", upper);
-
-            /* Strip surrounding quotes from string values */
-            const gchar *val_to_set = str_val;
-            if (str_val[0] == '\'' && strlen(str_val) >= 2 &&
-                str_val[strlen(str_val) - 1] == '\'')
-            {
-                /* Make a substring copy without the quotes */
-                g_autofree gchar *unquoted =
-                    g_strndup(str_val + 1, strlen(str_val) - 2);
-                bacon_environment_set(env, var_name, unquoted);
-            }
-            else
-            {
-                bacon_environment_set(env, var_name, val_to_set);
-            }
-        }
-    }
-
-    /* Inject params as POD_PARAM_* variables */
-    if (params != NULL &&
-        g_variant_is_of_type(params, G_VARIANT_TYPE("a{sv}")))
-    {
-        GVariantIter iter;
-        const gchar *key;
-        GVariant    *val;
-
-        g_variant_iter_init(&iter, params);
-        while (g_variant_iter_loop(&iter, "{&sv}", &key, &val))
-        {
-            g_autofree gchar *str_val = g_variant_print(val, FALSE);
-            g_autofree gchar *upper   = g_ascii_strup(key, -1);
-            g_autofree gchar *var_name =
-                g_strdup_printf("POD_PARAM_%s", upper);
-
-            const gchar *val_to_set = str_val;
-            if (str_val[0] == '\'' && strlen(str_val) >= 2 &&
-                str_val[strlen(str_val) - 1] == '\'')
-            {
-                /* Make a substring copy without the quotes */
-                g_autofree gchar *unquoted =
-                    g_strndup(str_val + 1, strlen(str_val) - 2);
-                bacon_environment_set(env, var_name, unquoted);
-            }
-            else
-            {
-                bacon_environment_set(env, var_name, val_to_set);
-            }
-        }
-    }
+    set_env_from_variant(env, "POD_EVENT_DATA_", event_data);
+    set_env_from_variant(env, "POD_PARAM_", params);
 
     /* Execute the code line by line, handling C block accumulation */
     lines = g_strsplit(code, "\n", -1);
@@ -1150,7 +1072,8 @@ pod_bacon_module_get_help(PodModule *module)
         "    The file is sourced by a BaconShell instance.  Both shell\n"
         "    commands and embedded C blocks (using { ... }) are executed.\n"
         "    Environment variables POD_EVENT_DATA_* and POD_PARAM_* are\n"
-        "    set from the event data and handler params.\n"
+        "    set from the event data and handler params; a param given by\n"
+        "    position is POD_PARAM_0, POD_PARAM_1, ...\n"
         "    Params: path (string, required)\n"
         "    Returns: exit_code (int), stdout (string), stderr (string)\n"
         "\n"
