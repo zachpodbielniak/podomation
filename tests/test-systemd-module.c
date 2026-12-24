@@ -495,6 +495,8 @@ test_sd_help(void)
     g_assert_nonnull(strstr(h, "EVENTS"));
     g_assert_nonnull(strstr(h, "on_unit_failed"));
     g_assert_nonnull(strstr(h, "use_sudo"));
+    /* `retry` is a statement; its example named the event before it */
+    g_assert_null(strstr(h, "=> retry"));
     g_assert_nonnull(strstr(pod_module_get_config_example(POD_MODULE(m)), "systemd:"));
     g_object_unref(m);
 }
