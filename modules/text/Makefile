@@ -10,5 +10,6 @@ YAML_GLIB_STATIC = $(YAML_GLIB_DIR)/build/release/libyaml-glib-1.0.a
 .PHONY: all
 all: $(MODULE_SO)
 
-$(MODULE_SO): $(SOURCES)
-	$(CC) $(MODULE_CFLAGS) $(YAML_GLIB_INC) -I$(SRCDIR) -shared -fPIC $^ -o $@ $(MODULE_LDFLAGS) $(YAML_GLIB_STATIC)
+# Linked in, so a new archive means a new module.
+$(MODULE_SO): $(SOURCES) $(YAML_GLIB_STATIC)
+	$(CC) $(MODULE_CFLAGS) $(YAML_GLIB_INC) -I$(SRCDIR) -shared -fPIC $(SOURCES) -o $@ $(MODULE_LDFLAGS) $(YAML_GLIB_STATIC)

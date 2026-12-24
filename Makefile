@@ -116,6 +116,10 @@ $(OUTDIR)/tests/test-db-module: $(TESTDIR)/test-db-module.c $(LIB_STATIC) | $(OU
 $(OUTDIR)/tests/test-bacon-module: $(TESTDIR)/test-bacon-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lreadline
 
+# Loads the built module and needs the program beside it, so both come first.
+$(OUTDIR)/tests/test-bacon-threads: $(TESTDIR)/test-bacon-threads.c $(LIB_STATIC) | $(OUTDIR)/tests modules
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(BACON_DIR)/src -I$(CRISPY_DIR)/src -MMD -MP -MF $@.d $< -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS) -lreadline
+
 $(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
 
@@ -326,7 +330,25 @@ modules: $(LIB_STATIC) $(MODULE_HEADER_STAMP) $(if $(filter ai,$(MODULES)),$(AI_
 				|| exit 1; \
 		fi; \
 	done
+	@$(if $(filter bacon,$(MODULES)),$(MAKE) --no-print-directory bacon-program,true)
 	@echo "Modules built in $(OUTDIR)/modules/"
+
+# The bacon module runs its shell inside the engine's process, which has
+# other threads. A copy of a shell that is only forked from such a process
+# can wait for ever on a lock another thread held, so libbacon starts one by
+# running the `bacon` program, which it looks for beside the file libbacon
+# itself is in: the module. It refuses a program of another version, so the
+# one shipped has to be built from the same bacon (VENTURE #1020).
+#
+# Renamed into place, since a running engine may be using the old one.
+.PHONY: bacon-program
+bacon-program:
+	@$(MAKE) -C $(BACON_DIR) bacon DEBUG=0 ASAN=0 UBSAN=0
+	@mkdir -p $(OUTDIR)/modules
+	@cmp -s $(BACON_DIR)/build/release/bacon $(OUTDIR)/modules/bacon || { \
+		install -m 755 $(BACON_DIR)/build/release/bacon $(OUTDIR)/modules/.bacon.new && \
+		mv -f $(OUTDIR)/modules/.bacon.new $(OUTDIR)/modules/bacon; \
+	}
 
 # GObject Introspection
 GIR_FILE    = $(OUTDIR)/Podomation-1.0.gir
@@ -526,6 +548,10 @@ install: all $(PROJECT_NAME)-1.0.pc
 	@# Install default modules
 	@if [ -d "$(OUTDIR)/modules" ] && ls $(OUTDIR)/modules/*.so >/dev/null 2>&1; then \
 		install -m 755 $(OUTDIR)/modules/*.so $(DESTDIR)$(MODULEDIR)/; \
+	fi
+	@# Install what the bacon module starts copies of its shell with
+	@if [ -x "$(OUTDIR)/modules/bacon" ]; then \
+		install -m 755 $(OUTDIR)/modules/bacon $(DESTDIR)$(MODULEDIR)/; \
 	fi
 	@# Install GIR and typelib if built
 	@if [ -f "$(GIR_FILE)" ]; then \

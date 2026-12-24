@@ -537,6 +537,12 @@ The event dispatch path from source to handler:
 7. Check enabled flags, skip disabled modules
 #+end_example
 
+*** The program beside the bacon module
+
+=make modules= puts one file that is not a module in the modules directory: =bacon=, a program built from the bundled bacon.  The bacon module runs its shell inside the engine's process, which has other threads, and a copy of a shell that is only forked from such a process can wait for ever on a lock another thread held.  So a =$( )=, a subshell or a pipeline part that is not a program of its own runs in that program instead, which takes over the shell's state through memory.
+
+An application that copies the modules somewhere else copies =bacon= with them, into the same directory; =make install= does.  A program built from another bacon is refused.  Without one, those constructs are forked as before and can hang (since 1.3.0, VENTURE #1020).
+
 ** Startup Sequence
 :PROPERTIES:
 :CUSTOM_ID: startup-sequence

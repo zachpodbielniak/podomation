@@ -15,6 +15,8 @@ SOURCES = $(wildcard *.c)
 .PHONY: all
 all: $(MODULE_SO)
 
-$(MODULE_SO): $(SOURCES)
+# The archive is a prerequisite because it is linked in: without it a new
+# bacon was built and the module kept the code of the old one.
+$(MODULE_SO): $(SOURCES) $(BACON_STATIC)
 	$(CC) $(MODULE_CFLAGS) $(BACON_CFLAGS) $(CRISPY_CFLAGS) -I$(SRCDIR) \
-		-shared -fPIC $^ -o $@ $(BACON_STATIC) $(MODULE_LDFLAGS) -lreadline
+		-shared -fPIC $(SOURCES) -o $@ $(BACON_STATIC) $(MODULE_LDFLAGS) -lreadline
