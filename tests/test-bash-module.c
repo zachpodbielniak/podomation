@@ -526,6 +526,26 @@ test_bash_module_script_is_bounded(void)
 	g_assert_cmpint(g_unlink(script), ==, 0);
 }
 
+/* A `pod b = bash->new()` is bounded by the engine's settings too. */
+static void
+test_bash_module_instance_time_budget(void)
+{
+	g_autoptr(PodConfig) config = pod_config_new();
+	PodBashModule       *m = g_object_new(POD_TYPE_BASH_MODULE, NULL);
+	PodBashModule       *instance;
+
+	pod_config_set_handler_timeout_seconds(config, 0);
+	config->modules.process.timeout_seconds = 3;
+	pod_module_configure(POD_MODULE(m), config);
+
+	instance = POD_BASH_MODULE(pod_module_create_instance(
+		POD_MODULE(m), "new", NULL));
+	g_assert_cmpuint(bash_time_budget_ms(instance), ==, 3000);
+
+	g_object_unref(instance);
+	g_object_unref(m);
+}
+
 /* The script still gets its environment, and one with time finishes. */
 static void
 test_bash_module_time_budget(void)
@@ -605,6 +625,8 @@ main(int   argc,
 
 	g_test_add_func("/bash-module/script-is-bounded",
 	                test_bash_module_script_is_bounded);
+	g_test_add_func("/bash-module/instance-time-budget",
+	                test_bash_module_instance_time_budget);
 	g_test_add_func("/bash-module/time-budget",
 	                test_bash_module_time_budget);
 

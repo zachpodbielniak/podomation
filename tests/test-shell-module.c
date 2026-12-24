@@ -505,6 +505,27 @@ test_shell_configured(void)
 	g_assert_null(result);
 }
 
+/* `pod sh = shell->new()` is under the engine's settings too. */
+static void
+test_shell_instance_configured(void)
+{
+	g_autoptr(PodModule) m = g_object_new(POD_TYPE_SHELL_MODULE, NULL);
+	g_autoptr(PodModule) instance = NULL;
+	g_autoptr(PodConfig) config = pod_config_new();
+	g_autoptr(GVariant)  params = NULL;
+
+	config->modules.shell.enabled = FALSE;
+	pod_module_configure(m, config);
+	instance = pod_module_create_instance(m, "new", NULL);
+	params = g_variant_ref_sink(g_variant_new("(s)", "true"));
+
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*shell module is disabled*");
+	g_assert_false(pod_event_handler_handle_event(
+		POD_EVENT_HANDLER(instance), "exec", NULL, params, NULL));
+	g_test_assert_expected_messages();
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -551,6 +572,8 @@ main(int   argc,
 	                test_shell_module_exec_invalid_utf8);
 
 	g_test_add_func("/shell-module/configured", test_shell_configured);
+	g_test_add_func("/shell-module/instance-configured",
+	                test_shell_instance_configured);
 
 	return g_test_run();
 }

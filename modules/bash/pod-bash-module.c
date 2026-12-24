@@ -872,11 +872,11 @@ pod_bash_module_create_instance(PodModule   *module,
                                 const gchar *constructor_name,
                                 GPtrArray   *constructor_args)
 {
-    (void)module;
+    PodBashModule *instance;
 
     if (g_strcmp0(constructor_name, "new") == 0)
     {
-        return POD_MODULE(pod_bash_module_new());
+        instance = pod_bash_module_new();
     }
     else if (g_strcmp0(constructor_name, "new_source") == 0)
     {
@@ -889,13 +889,18 @@ pod_bash_module_create_instance(PodModule   *module,
         }
 
         path = (const gchar *)g_ptr_array_index(constructor_args, 0);
-        return POD_MODULE(pod_bash_module_new_source(path));
+        instance = pod_bash_module_new_source(path);
     }
     else
     {
         g_warning("bash: unknown constructor '%s'", constructor_name);
         return NULL;
     }
+
+    /* The engine configures the template only; a pod is an instance, and
+     * its handlers are bounded by the same settings. */
+    g_set_object(&instance->config, POD_BASH_MODULE(module)->config);
+    return POD_MODULE(instance);
 }
 
 static const PodConstructorParamInfo *

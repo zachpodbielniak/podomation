@@ -2390,6 +2390,33 @@ test_vm_dead_connection_is_reopened(void)
     event_loop_registered = saved_registered;
 }
 
+/*
+ * A pod is an instance the template makes, and only the template is
+ * configured: the instance has the reconnect settings from it.
+ */
+static void
+test_vm_instance_has_the_settings(void)
+{
+    PodVmVirtmanagerModule *template;
+    PodVmVirtmanagerModule *m;
+    g_autoptr(PodConfig)    config = pod_config_new();
+    GPtrArray              *args = g_ptr_array_new();
+
+    g_ptr_array_add(args, (gpointer)"test:///default");
+    template = g_object_new(POD_TYPE_VM_VIRTMANAGER_MODULE, NULL);
+    config->modules.vm_virtmanager.reconnect_interval_s = 7;
+    pod_module_configure(POD_MODULE(template), config);
+
+    m = POD_VM_VIRTMANAGER_MODULE(pod_module_create_instance(
+        POD_MODULE(template), "connect", args));
+    g_assert_true(m->auto_reconnect);
+    g_assert_cmpuint(m->reconnect_interval_s, ==, 7);
+
+    g_object_unref(m);
+    g_object_unref(template);
+    g_ptr_array_unref(args);
+}
+
 /* restore takes the file alone: it holds the domain's name itself. */
 static void
 test_vm_restore_needs_only_a_path(void)
@@ -2598,6 +2625,8 @@ main(int   argc,
                     test_vm_event_loop_shims_honour_their_context);
     g_test_add_func("/vm_virtmanager/source/dead-connection-is-reopened",
                     test_vm_dead_connection_is_reopened);
+    g_test_add_func("/vm_virtmanager/source/instance-has-the-settings",
+                    test_vm_instance_has_the_settings);
     g_test_add_func("/vm_virtmanager/handler/restore-needs-only-a-path",
                     test_vm_restore_needs_only_a_path);
 

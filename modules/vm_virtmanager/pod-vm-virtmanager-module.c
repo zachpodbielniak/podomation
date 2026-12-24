@@ -294,10 +294,10 @@ pod_vm_virtmanager_module_create_instance(PodModule   *self,
                                            const gchar *constructor_name,
                                            GPtrArray   *constructor_args)
 {
+    PodVmVirtmanagerModule *template = POD_VM_VIRTMANAGER_MODULE(self);
     PodVmVirtmanagerModule *instance;
     const gchar            *uri;
 
-    (void)self;
     (void)constructor_name;
 
     uri = NULL;
@@ -307,7 +307,10 @@ pod_vm_virtmanager_module_create_instance(PodModule   *self,
     if (uri == NULL || uri[0] == '\0')
         uri = "qemu:///system";
 
+    /* The engine configures the template only; a pod is an instance. */
     instance = pod_vm_virtmanager_module_new(uri);
+    instance->auto_reconnect       = template->auto_reconnect;
+    instance->reconnect_interval_s = template->reconnect_interval_s;
     return POD_MODULE(instance);
 }
 

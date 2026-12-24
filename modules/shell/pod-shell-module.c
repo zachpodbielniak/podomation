@@ -331,6 +331,26 @@ pod_shell_module_configure(PodModule *module,
         g_set_object(&POD_SHELL_MODULE(module)->config, POD_CONFIG(config));
 }
 
+/*
+ * The engine configures the template only, and a handler call goes to a
+ * pod's instance when there is one: without this, `pod sh = shell->new()`
+ * ran commands under the default settings, `enabled: false` or not.
+ */
+static PodModule *
+pod_shell_module_create_instance(PodModule   *module,
+                                 const gchar *constructor_name,
+                                 GPtrArray   *constructor_args)
+{
+    PodShellModule *instance;
+
+    (void)constructor_name;
+    (void)constructor_args;
+
+    instance = g_object_new(POD_TYPE_SHELL_MODULE, NULL);
+    g_set_object(&instance->config, POD_SHELL_MODULE(module)->config);
+    return POD_MODULE(instance);
+}
+
 static gboolean
 pod_shell_module_activate(PodModule *module)
 {
@@ -371,6 +391,7 @@ pod_shell_module_class_init(PodShellModuleClass *klass)
     module_class->get_config_example = pod_shell_module_get_config_example;
     module_class->get_help           = pod_shell_module_get_help;
     module_class->configure          = pod_shell_module_configure;
+    module_class->create_instance    = pod_shell_module_create_instance;
     module_class->activate           = pod_shell_module_activate;
     module_class->deactivate      = pod_shell_module_deactivate;
 }
