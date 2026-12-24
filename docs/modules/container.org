@@ -61,7 +61,8 @@ the pod stops ssh and removes the socket and its directory.  An ssh that
 ends later --- the network dropped, the machine slept, the far end was
 restarted --- is started again by the next request, or by the event stream's
 next reconnect; a connection that has gone quiet counts as ended after about
-45 seconds.  Until 1.2.2 the tunnel was made once, and every request failed
+45 seconds.  Requests that were waiting while a tunnel failed to come up all
+fail with it rather than each trying in turn.  Until 1.2.2 the tunnel was made once, and every request failed
 from then until the engine was restarted.  Before 1.1.4
 the socket was =/tmp/podman-HASH.sock=, a name any user could compute and
 create first, a socket left by a crashed run broke every request after

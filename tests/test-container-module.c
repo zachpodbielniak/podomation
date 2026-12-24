@@ -4467,6 +4467,79 @@ test_container_ssh_tunnel_comes_back(void)
     remove_tree(bin);
 }
 
+static gpointer
+list_thread(gpointer data)
+{
+    GVariant *result = NULL;
+    GError   *error = NULL;
+    gboolean  ok = handle_list(data, &result, &error);
+
+    if (result != NULL)
+        g_variant_unref(g_variant_ref_sink(result));
+    g_clear_error(&error);
+    return GINT_TO_POINTER(ok);
+}
+
+/*
+ * Requests that waited while a tunnel failed to come up have their answer
+ * from it. One after the other, each used to wait out a host of its own.
+ */
+static void
+test_container_ssh_tunnel_failure_is_shared(void)
+{
+    PodContainerModule *m;
+    g_autofree gchar   *runtime = NULL;
+    g_autofree gchar   *bin = NULL;
+    g_autofree gchar   *script = NULL;
+    g_autofree gchar   *tries = NULL;
+    g_autofree gchar   *text = NULL;
+    GThread            *threads[6];
+    gsize               length = 0;
+    guint               i;
+
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    runtime = private_runtime_dir();
+    bin = g_dir_make_tmp("podomation-fake-ssh-XXXXXX", NULL);
+    g_assert_nonnull(bin);
+    tries = g_build_filename(bin, "tries", NULL);
+    script = g_strdup_printf("echo >> '%s'\nexec sleep 30\n", tries);
+    write_fake_tool(bin, "ssh", script);
+    prepend_path(bin);
+
+    m = pod_container_module_new();
+    m->request_timeout = 5;
+    m->tunnel_ready_timeout_ms = 1500;
+    container_apply_connection_uri(m, "ssh://u@h/run/p.sock");
+
+    for (i = 0; i < G_N_ELEMENTS(threads); i++)
+        threads[i] = g_thread_new("list", list_thread, m);
+    for (i = 0; i < G_N_ELEMENTS(threads); i++)
+        g_assert_false(GPOINTER_TO_INT(g_thread_join(threads[i])));
+
+    /* The first one, the one all six waited for, and one that was late. */
+    g_assert_true(g_file_get_contents(tries, &text, &length, NULL));
+    g_assert_cmpuint(length, >=, 2);
+    g_assert_cmpuint(length, <=, 3);
+
+    /* A request made after the failure tries again. */
+    g_assert_false(GPOINTER_TO_INT(list_thread(m)));
+    g_clear_pointer(&text, g_free);
+    i = (guint)length;
+    g_assert_true(g_file_get_contents(tries, &text, &length, NULL));
+    g_assert_cmpuint(length, ==, i + 1);
+
+    g_object_unref(m);
+    remove_tree(runtime);
+    remove_tree(bin);
+}
+
 /*
  * pull reports podman's verdict, not its status line (VENTURE #895).
  *
@@ -4851,6 +4924,8 @@ main(int   argc,
                     test_container_event_libpod_names);
     g_test_add_func("/container/ssh-tunnel-comes-back",
                     test_container_ssh_tunnel_comes_back);
+    g_test_add_func("/container/ssh-tunnel-failure-is-shared",
+                    test_container_ssh_tunnel_failure_is_shared);
     g_test_add_func("/container/logs-returns-the-text",
                     test_container_logs_returns_the_text);
     g_test_add_func("/container/logs-invalid-utf8",

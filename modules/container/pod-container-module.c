@@ -92,6 +92,8 @@ struct _PodContainerModule
     gchar          *ssh_tunnel_socket;   /* <private 0700 dir>/podman.sock */
     gchar          *ssh_uri;             /* what ssh_proc is a tunnel to */
     guint           tunnel_ready_timeout_ms;
+    gint64          endpoint_failed_at;  /* monotonic, 0 for never */
+    GError         *endpoint_error;      /* what it failed with then */
 
     /* Reconnect config */
     guint           reconnect_delay_ms;
@@ -342,6 +344,10 @@ container_endpoint_clear(ContainerEndpoint *ep)
  * The same goes for the SSH tunnel: its ssh exits when the network drops
  * or the machine sleeps, and the socket left behind refused every request
  * from then on. A request that finds no ssh running starts another.
+ *
+ * Either can take many seconds to fail, with the lock held. A request that
+ * was waiting for it meanwhile has its answer from that attempt; each used
+ * to make an attempt of its own, one after the other.
  */
 static gboolean
 container_endpoint_snapshot(PodContainerModule  *self,
@@ -349,17 +355,26 @@ container_endpoint_snapshot(PodContainerModule  *self,
                             ContainerEndpoint   *ep,
                             GError             **error)
 {
+    gint64   asked_at = g_get_monotonic_time();
+    GError  *failure = NULL;
     gboolean ok = TRUE;
 
     memset(ep, 0, sizeof(*ep));
 
     g_mutex_lock(&self->endpoint_lock);
 
+    if (self->endpoint_error != NULL && self->endpoint_failed_at >= asked_at)
+    {
+        g_propagate_error(error, g_error_copy(self->endpoint_error));
+        g_mutex_unlock(&self->endpoint_lock);
+        return FALSE;
+    }
+
     if (self->conn_type == CONTAINER_CONN_NAMED)
     {
         g_autofree gchar *name = g_strdup(self->named_connection);
 
-        ok = container_resolve_named_connection(self, name, cancel, error);
+        ok = container_resolve_named_connection(self, name, cancel, &failure);
     }
 
     /* The identifier is NULL once the child has exited and been reaped. */
@@ -369,11 +384,22 @@ container_endpoint_snapshot(PodContainerModule  *self,
     {
         g_autofree gchar *uri = g_strdup(self->ssh_uri);
 
-        ok = container_start_ssh_tunnel(self, uri, cancel, error);
+        ok = container_start_ssh_tunnel(self, uri, cancel, &failure);
         if (!ok)
-            g_prefix_error(error, "container: the SSH tunnel is not "
+            g_prefix_error(&failure, "container: the SSH tunnel is not "
                            "running: ");
     }
+
+    /* A cancelled attempt says nothing about the far end. */
+    g_clear_error(&self->endpoint_error);
+    if (failure != NULL &&
+        !g_error_matches(failure, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    {
+        self->endpoint_error     = g_error_copy(failure);
+        self->endpoint_failed_at = g_get_monotonic_time();
+    }
+    if (failure != NULL)
+        g_propagate_error(error, failure);
 
     if (ok)
     {
@@ -2305,9 +2331,10 @@ container_apply_connection_uri(PodContainerModule *self,
 {
     g_mutex_lock(&self->endpoint_lock);
 
-    /* A URI replaces whatever tunnel the last one had. */
+    /* A URI replaces whatever tunnel the last one had, or failure. */
     container_stop_ssh_tunnel(self);
     g_clear_pointer(&self->ssh_uri, g_free);
+    g_clear_error(&self->endpoint_error);
 
     self->conn_type = container_classify_connection_uri(self, uri);
 
@@ -5287,6 +5314,7 @@ pod_container_module_finalize(GObject *object)
     g_free(self->tcp_host);
     g_free(self->ssh_tunnel_socket);
     g_free(self->ssh_uri);
+    g_clear_error(&self->endpoint_error);
     g_mutex_clear(&self->endpoint_lock);
 
     G_OBJECT_CLASS(pod_container_module_parent_class)->finalize(object);
