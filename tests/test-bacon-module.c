@@ -643,6 +643,51 @@ test_bacon_module_script_is_bounded(void)
 	}
 }
 
+/* And what it had started in the background went on after it was killed. */
+static void
+test_bacon_module_background_is_bounded(void)
+{
+	static const gchar *const scripts[] = {
+		"/bin/sh -c 'echo $$ > \"$POD_TEST_PID\"; exec sleep 21' & wait",
+		"/bin/sh -c 'echo $$ > \"$POD_TEST_PID\"; exec sleep 21' | /bin/cat & wait",
+		"(/bin/sh -c 'echo $$ > \"$POD_TEST_PID\"; exec sleep 21'; true) & wait",
+	};
+	g_autoptr(PodConfig)      config = pod_config_new();
+	g_autoptr(PodBaconModule) m = pod_bacon_module_new();
+	g_autofree gchar         *dir = g_dir_make_tmp("podomation-bacon-XXXXXX", NULL);
+	g_autofree gchar         *path = g_build_filename(dir, "pid", NULL);
+	guint                     i;
+
+	pod_config_set_handler_timeout_seconds(config, 0);
+	config->modules.process.timeout_seconds = 1;
+	pod_module_configure(POD_MODULE(m), config);
+	g_setenv("POD_TEST_PID", path, TRUE);
+
+	for (i = 0; i < G_N_ELEMENTS(scripts); i++)
+	{
+		g_autoptr(GVariant) result = NULL;
+		g_autofree gchar   *text = NULL;
+		guint               waits;
+		pid_t               pid;
+
+		g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+		                      "*exceeded its time budget*");
+		g_assert_false(run_code(m, scripts[i], FALSE, &result));
+		g_test_assert_expected_messages();
+
+		g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+		pid = (pid_t)g_ascii_strtoll(text, NULL, 10);
+		g_assert_cmpint(pid, >, 1);
+		/* It is dead; who inherits it has to reap it. */
+		for (waits = 0; waits < 300 && kill(pid, 0) == 0; waits++)
+			g_usleep(10000);
+		g_assert_cmpint(kill(pid, 0), !=, 0);
+		g_unlink(path);
+	}
+	g_unsetenv("POD_TEST_PID");
+	g_rmdir(dir);
+}
+
 /* Without the program there is nothing to run a script with, and it says so. */
 static void
 test_bacon_module_no_program(void)
@@ -730,6 +775,8 @@ main(int   argc,
 	g_test_add_func("/bacon-module/failure", test_bacon_module_failure);
 	g_test_add_func("/bacon-module/script-is-bounded",
 	                test_bacon_module_script_is_bounded);
+	g_test_add_func("/bacon-module/background-is-bounded",
+	                test_bacon_module_background_is_bounded);
 	g_test_add_func("/bacon-module/no-program",
 	                test_bacon_module_no_program);
 	return g_test_run();

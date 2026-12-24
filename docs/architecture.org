@@ -158,7 +158,8 @@ deadline the dispatch ends with =POD_ERROR_HANDLER_TIMEOUT=, the
 handler that watches its cancellable stops; one that does not --- every module
 without a native async path runs its synchronous handler on a worker thread,
 which cannot be interrupted --- keeps running, *abandoned*. (A script run by
-=bash->run_file()= or =run_inline()= is killed a second later. With the timeout at
+=run_file()= or =run_inline()= of =bash= or =bacon=, or an inline block of either,
+is killed a second later, with what it started. With the timeout at
 0 it is =modules.process.timeout_seconds= that bounds one.) Its side effects
 may still happen after the timeout was reported, and its completion is logged
 (succeeded or failed, and how late) and discarded.
@@ -542,6 +543,8 @@ The event dispatch path from source to handler:
 =make modules= puts one file that is not a module in the modules directory: =bacon=, a program built from the bundled bacon.  The bacon module runs the scripts of =run_file=, =run_inline= and an inline =bacon { }= in it, as the bash module does in =bash=: in a process of its own, which is ended after its time limit, whose output is the handler's result and whose =cd=, =export= and =exit= are not the engine's.  The program is the bare shell: it reads no settings of the user and loads no bacon modules that happen to be installed.
 
 An application that copies the modules somewhere else copies =bacon= with them, into the same directory; =make install= does.  A program built from another bacon is refused.  Without one those handlers fail and say so; only =run_fn=, a compiled function in the engine's process, works (VENTURE #1020, #1023).
+
+The event and the parameters are in the environment of the script, as they are for =bash=, and the kernel takes no variable of 128 KiB or more: an event with a larger field, or an inline script of that size, which is a parameter, fails the handler with "Argument list too long".
 
 ** Startup Sequence
 :PROPERTIES:
