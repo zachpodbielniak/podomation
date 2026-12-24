@@ -538,6 +538,307 @@ test_shell_values_are_data(void)
     g_rmdir(dir);
 }
 
+/* Whether running anything created @marker; it is gone afterwards. */
+static gboolean
+marker_was_made(const gchar *marker)
+{
+    if (!g_file_test(marker, G_FILE_TEST_EXISTS))
+        return FALSE;
+    g_unlink(marker);
+    return TRUE;
+}
+
+/*
+ * The same promise in every context the shell has, not only the three a
+ * scanner once knew (VENTURE #1020): each of these printed the value back
+ * only when it was harmless, and ran it otherwise.  %s in the second
+ * column is the value, which has to come out byte for byte.
+ */
+static const struct
+{
+    const gchar *template;
+    const gchar *expect;
+} shell_contexts[] = {
+    { "$(printf %s {x})", "%s" },
+    { "$(printf %s \"{x}\")", "%s" },
+    { "$(printf %s '{x}')", "%s" },
+    { "$(printf %s a\"b '{x}' c\"d)", "ab '%s' cd" },
+    { "$(printf %s \"it's \"'<{x}>')", "it's <%s>" },
+    /* $'...' and $"..." */
+    { "$(printf %s $'x {x}')", "x %s" },
+    { "$(printf %s $'a\\\\b\\n{x}'z)", "a\\b\n%sz" },
+    { "$(printf %s $\"x {x}\")", "x %s" },
+    /* here-documents and here-strings */
+    { "$(cat <<EOF\n{x}\nEOF\n)", "%s" },
+    { "$(cat <<EOF\n\"{x}\" '{x}'\nEOF\n)", "\"%s\" '%s'" },
+    { "$(cat <<-EOF\n\t<{x}>\n\tEOF\n)", "<%s>" },
+    { "$(cat <<EOF; printf %s '<{x}>'\nbody\nEOF\n)", "body\n<%s>" },
+    { "$(cat <<A - <<B\none\nA\n<{x}>\nB\n)", "<%s>" },
+    { "$(cat <<EOF\n`printf %s '{x}'`\nEOF\n)", "%s" },
+    { "$(cat <<<{x})", "%s" },
+    /* backquotes, bare and inside double quotes */
+    { "$(printf %s \"`printf %s {x}`\")", "%s" },
+    { "$(printf %s \"`printf %s \"{x}\"`\")", "%s" },
+    { "$(printf %s \"`printf %s '{x}'`\")", "%s" },
+    /* nested $( ), a subshell, a function, a pattern */
+    { "$(printf %s \"$(printf %s \"{x}\")\")", "%s" },
+    { "$(printf %s $(printf %s {x}))", "%s" },
+    { "$( (printf %s {x}) )", "%s" },
+    { "$(f() (printf %s \"$1\"{x}); f a b)", "a%s" },
+    { "$([[ {x} == '{x}' ]] && printf '<%s>' \"{x}\")", "<%s>" },
+    /* comments, and a quote in one */
+    { "$(printf ok # {x}\n)", "ok" },
+    { "$(printf %s a\\ #'{x}')", "a #%s" },
+    { "$(# it's {x}, 'fine\nprintf %s '{x}')", "%s" },
+};
+
+static void
+test_shell_no_context_runs_a_value(void)
+{
+    static const gchar *const values[] = {
+        "$(touch MARK)",
+        "`touch MARK`",
+        "`;touch MARK;`",
+        ";touch MARK;",
+        "'; touch MARK; '",
+        "\\'; touch MARK; '",
+        "\\'; touch MARK; \\'",
+        "\"; touch MARK; \"",
+        "one\ntouch MARK\ntwo",
+        "one\nEOF\ntouch MARK\n: <<EOF\ntwo",
+        "one\nB\ntouch MARK",
+        ") ; touch MARK ; (",
+        "a[$(touch MARK)]",
+        "{x} ${HOME} $HOME $$",
+        "  two  words * ? ~ ",
+        "100% \\ it's \\n caf\xc3\xa9",
+        "#",
+        "\\",
+        "$",
+        "",
+    };
+    g_autofree gchar *dir = g_dir_make_tmp("podomation-shell-XXXXXX", NULL);
+    g_autofree gchar *marker = g_build_filename(dir, "pwned", NULL);
+    guint i;
+    guint j;
+
+    setup_shell_config();
+
+    for (i = 0; i < G_N_ELEMENTS(shell_contexts); i++)
+    {
+        g_auto(GStrv) around = g_strsplit(shell_contexts[i].expect, "%s", -1);
+
+        for (j = 0; j < G_N_ELEMENTS(values); j++)
+        {
+            g_auto(GStrv)     parts = g_strsplit(values[j], "MARK", -1);
+            g_autofree gchar *value = g_strjoinv(marker, parts);
+            g_autofree gchar *expect = g_strjoinv(value, around);
+            g_autofree gchar *result = NULL;
+            GHashTable       *scope = scope_with_x(value);
+
+            result = pod_interpolate_string(shell_contexts[i].template, scope);
+            g_hash_table_unref(scope);
+
+            g_test_message("%s with %s", shell_contexts[i].template, value);
+            g_assert_false(marker_was_made(marker));
+            g_assert_cmpstr(result, ==, expect);
+        }
+    }
+
+    g_rmdir(dir);
+}
+
+/*
+ * Arithmetic, and a builtin that takes a variable's name, read what an
+ * expansion gave them as syntax.  The value that would run is refused;
+ * the numbers such a rule is written for go through.
+ */
+static void
+test_shell_arithmetic_is_refused(void)
+{
+    static const gchar *const templates[] = {
+        "$((( {x} > 5 )) && echo yes)",
+        "$([[ {x} -gt 5 ]] && echo yes)",
+        "$([[ \"{x}\" -gt 5 ]] && echo yes)",
+        "$(n={x}; [[ $n -gt 5 ]] && echo yes)",
+        "$(n='{x}'; (( n > 5 )) && echo yes)",
+        "$(for ((i={x}; i > 5; i=0)); do echo yes; done)",
+        "$(let \"n={x} > 5\" && echo yes)",
+        "$(declare -i n={x}; [ $n -gt 5 ] && echo yes)",
+        "$(a[{x}]=1; echo yes)",
+        "$([ $[ {x} ] -gt 5 ] && echo yes)",
+        "$([ `echo \\$(( {x} ))` -gt 5 ] && echo yes)",
+    };
+    /* A number here is no name, so only the refusal is checked. */
+    static const gchar *const names[] = {
+        "$(unset {x})",
+        "$(declare \"{x}=1\")",
+        "$(declare -n n={x}; echo $n)",
+        "$(RANDOM={x})",
+        "$(read {x} <<< 1)",
+        "$(printf -v {x} 1)",
+        "$([ -v {x} ])",
+        "$(test -v \"{x}\")",
+    };
+    g_autofree gchar *dir = g_dir_make_tmp("podomation-shell-XXXXXX", NULL);
+    g_autofree gchar *marker = g_build_filename(dir, "pwned", NULL);
+    g_autofree gchar *value = g_strdup_printf("a[$(touch %s)]", marker);
+    guint i;
+
+    setup_shell_config();
+
+    for (i = 0; i < G_N_ELEMENTS(templates) + G_N_ELEMENTS(names); i++)
+    {
+        gboolean          numbers = i < G_N_ELEMENTS(templates);
+        const gchar      *template = numbers
+                                     ? templates[i]
+                                     : names[i - G_N_ELEMENTS(templates)];
+        GHashTable       *scope = scope_with_x(value);
+        g_autoptr(GError) error = NULL;
+        g_autofree gchar *refused = NULL;
+        g_autofree gchar *allowed = NULL;
+
+        g_test_message("%s", template);
+        refused = pod_interpolate_string_strict(template, scope, &error);
+        g_hash_table_unref(scope);
+        g_assert_false(marker_was_made(marker));
+        g_assert_null(refused);
+        g_assert_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL);
+
+        if (!numbers)
+            continue;
+        scope = scope_with_x("7");
+        allowed = pod_interpolate_string(template, scope);
+        g_hash_table_unref(scope);
+        g_assert_cmpstr(allowed, ==, "yes");
+    }
+
+    /* Two values that are harmless until they stand side by side. */
+    {
+        GHashTable       *scope = scope_with_x("a[$");
+        g_autoptr(GError) error = NULL;
+        g_autofree gchar *rest = g_strdup_printf("(touch %s)]", marker);
+
+        g_hash_table_insert(scope, g_strdup("y"),
+                            g_variant_ref_sink(g_variant_new_string(rest)));
+        g_assert_null(pod_interpolate_string_strict(
+                          "$([[ {x}{y} -gt 5 ]])", scope, &error));
+        g_assert_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL);
+        g_assert_false(marker_was_made(marker));
+        g_hash_table_unref(scope);
+    }
+
+    /* Ordinary text beside a comparison is not mistaken for one. */
+    {
+        GHashTable       *scope = scope_with_x("it costs $5, see `make` (x)");
+        g_autofree gchar *result = pod_interpolate_string(
+            "$([[ 7 -gt 5 ]] && printf %s \"{x}\")", scope);
+
+        g_assert_cmpstr(result, ==, "it costs $5, see `make` (x)");
+
+        g_free(result);
+        result = pod_interpolate_string(
+            "$(f() (local m={x}; printf %s \"$m\"); f)", scope);
+        g_assert_cmpstr(result, ==, "it costs $5, see `make` (x)");
+
+        /* And the shift in (( )) starts no here-document. */
+        g_free(result);
+        result = pod_interpolate_string(
+            "$((( 1<<2 ))\nprintf %s '{x}')", scope);
+        g_assert_cmpstr(result, ==, "it costs $5, see `make` (x)");
+        g_hash_table_unref(scope);
+    }
+
+    g_rmdir(dir);
+}
+
+/*
+ * Where the shell would not expand a reference, or a rule means one thing
+ * and would do another, the rule is refused and says why.  Lenient or
+ * strict, on_error: empty included, the command does not run.
+ */
+static void
+test_shell_refused_rules(void)
+{
+    static const struct
+    {
+        const gchar *template;
+        const gchar *message;
+    } rules[] = {
+        { "$(touch MARK; cat <<'EOF'\n{x}\nEOF\n)", "*word is quoted*" },
+        { "$(touch MARK; cat <<\\EOF\n{x}\nEOF\n)", "*word is quoted*" },
+        /* `touch MARK + 1`, started as a program: not arithmetic */
+        { "$(({x} MARK + 1))", "*not shell arithmetic*" },
+    };
+    g_autofree gchar *dir = g_dir_make_tmp("podomation-shell-XXXXXX", NULL);
+    g_autofree gchar *marker = g_build_filename(dir, "pwned", NULL);
+    GHashTable       *scope = scope_with_x("touch");
+    guint             i;
+
+    setup_shell_config();
+    POD_CONFIG_SET_STRING(pod_config_get_default()->modules.shell.on_error,
+                          "empty");
+
+    for (i = 0; i < G_N_ELEMENTS(rules); i++)
+    {
+        g_auto(GStrv)     parts = g_strsplit(rules[i].template, "MARK", -1);
+        g_autofree gchar *template = g_strjoinv(marker, parts);
+        g_autoptr(GError) error = NULL;
+        g_autofree gchar *result = NULL;
+
+        g_assert_null(pod_interpolate_string_strict(template, scope, &error));
+        g_assert_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL);
+        g_assert_true(g_pattern_match_simple(rules[i].message,
+                                             error->message));
+
+        g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                              rules[i].message);
+        result = pod_interpolate_string(template, scope);
+        g_test_assert_expected_messages();
+        g_assert_cmpstr(result, ==, "");
+        g_assert_false(marker_was_made(marker));
+    }
+
+    POD_CONFIG_SET_STRING(pod_config_get_default()->modules.shell.on_error,
+                          "warn");
+    g_hash_table_unref(scope);
+    g_rmdir(dir);
+}
+
+/*
+ * One argument may hold 128 KiB, and all the values used to share the
+ * command's.  Each has its own now, so three of 100 KiB fit.
+ */
+static void
+test_shell_large_values(void)
+{
+    g_autofree gchar *value = g_strnfill(100 * 1024, 'v');
+    g_autofree gchar *result = NULL;
+    GHashTable       *scope = scope_with_x(value);
+
+    setup_shell_config();
+    result = pod_interpolate_string(
+        "$(printf '%s%s%s' {x} \"{x}\" '{x}' | wc -c)", scope);
+    g_assert_cmpstr(g_strstrip(result), ==, "307200");
+    g_hash_table_unref(scope);
+}
+
+/* A failure names the rule's own command; a value stays out of the log. */
+static void
+test_shell_failure_names_the_rule(void)
+{
+    GHashTable       *scope = scope_with_x("token-value");
+    g_autofree gchar *result = NULL;
+
+    setup_shell_config();
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*exited with status 1: false {x}");
+    result = pod_interpolate_string("$(false {x})", scope);
+    g_test_assert_expected_messages();
+    g_assert_cmpstr(result, ==, "");
+    g_hash_table_unref(scope);
+}
+
 /*
  * shell.timeout_ms is enforced: a command that does not finish is killed
  * and the substitution is empty, with the reason logged.  It was
@@ -661,6 +962,16 @@ main(int   argc,
 
     g_test_add_func("/interpolation-shell/values-are-data",
                     test_shell_values_are_data);
+    g_test_add_func("/interpolation-shell/no-context-runs-a-value",
+                    test_shell_no_context_runs_a_value);
+    g_test_add_func("/interpolation-shell/arithmetic-is-refused",
+                    test_shell_arithmetic_is_refused);
+    g_test_add_func("/interpolation-shell/refused-rules",
+                    test_shell_refused_rules);
+    g_test_add_func("/interpolation-shell/large-values",
+                    test_shell_large_values);
+    g_test_add_func("/interpolation-shell/failure-names-the-rule",
+                    test_shell_failure_names_the_rule);
     g_test_add_func("/interpolation-shell/timeout-is-enforced",
                     test_shell_timeout_is_enforced);
     g_test_add_func("/interpolation-shell/fatal-does-not-abort",

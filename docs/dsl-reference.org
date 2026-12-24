@@ -510,16 +510,22 @@ var service = "sshd";
 ticker->on_tick => log->write_info("state=$(systemctl is-active {service})");
 #+end_example
 
-Every ={expr}=, =${VAR}= and nested =$( )= inside the command is resolved
-first and inserted *quoted*, as exactly one literal word, whatever it holds.
-The quoting follows where it sits: bare, it becomes one single-quoted word;
-inside ="..."= its =\=, ="=, =$= and backquote are escaped; inside ='...'=
-each ='= is written ='\''=.  A value with spaces is therefore one argument,
-and a =;=, =$( )= or quote in an event field is text, not code.  A backslash
-outside single quotes keeps the next character for the shell, so =\{= and
-=\$= are not expanded.  Before 1.1.4 values were pasted in as they were, and
-the command went to =bash -c= --- anything that could put text in a field
-could run a command on the engine's host.
+Every ={expr}=, =${VAR}= and nested =$( )= inside the command is resolved first, and is exactly one literal word there, whatever it holds: a value with spaces is one argument, an empty value is an empty argument, and a =;=, =$( )=, quote or newline in an event field is text, not code.
+
+The value is not written into the command. The shell gets it in an environment variable (=_POD_FIELD_0=, =_POD_FIELD_1=, ...), and a reference to that variable stands where the ={expr}= was. A shell does not read the result of an expansion as syntax, so this holds in every context: bare, in ="..."=, ='...'=, =$'...'= and backquotes, in the body of a here-document, in a comment. Up to and including 1.2.3 the value was quoted into the command for the context it seemed to be in, and in a here-document, =$'...'=, backquotes or a comment that quoting did not hold.
+
+- The configured shell has to read Bourne syntax (=bash=, =dash=, =zsh=, =ksh=). =$'...'= needs one that knows it.
+- Each value may be as long as one environment variable, 128 KiB. The values no longer share the command's own 128 KiB.
+- Programs the command starts inherit the variables. The values are not in the command line, which every user on the machine can read, nor in the log: a failure names the command as the rule has it.
+- A backslash outside single quotes keeps the next character for the shell, so =\{= and =\$= are not expanded. Nothing in a comment is expanded.
+
+Some commands are refused instead of run. A strict interpolation then fails, and a lenient one logs a warning and substitutes nothing, whatever =on_error= says:
+
+- *A value in a here-document whose word is quoted* (=<<'EOF'=). The shell expands nothing there. Leave the word unquoted; the value is literal all the same.
+- *A value in =$(( ))=.* That is not shell arithmetic here: what is inside the outer parentheses runs as a command, so =$(( {n} + 1 ))= would start the program the value names. Write ={n + 1}=, or put a space after =$(= when a subshell is meant.
+- *A value the shell's own arithmetic would execute.* In =(( ))=, =[[ {n} -gt 5 ]]=, =let=, =declare -i=, an array subscript, or where =read=, =unset= or =printf -v= takes a variable's name, the shell expands a subscript it finds in a value, so =a[$(cmd)]= runs =cmd=, quoted or not. In a command that does any of those, values that could make up such a subscript are refused; numbers and other text go through.
+
+One thing no quoting can do: a value handed to a second interpreter is code to that one. =$(sh -c 'echo {msg}')=, =$(eval "echo {msg}")= and =$(ssh host "echo {msg}")= give the inner shell a program with the message in it. Pass it as an argument instead: =$(sh -c 'echo "$1"' sh {msg})=.
 
 =modules.shell.timeout_ms= (default 5000; =0= waits for ever) bounds the command: at
 the deadline its whole process group is killed and the substitution fails.

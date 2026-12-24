@@ -30,20 +30,32 @@ var service = "sshd";
 t->on_tick => log->write_info("state=$(systemctl is-active {service})");
 ```
 
-**Each inner value is inserted quoted, as exactly one literal word.** A `;`, `$( )`,
-backquote or quote in a value is text, never code. The quoting follows where the value
-sits in the command, so all three spellings work:
+**Each inner value is exactly one literal word, whatever it holds.** A `;`, `$( )`,
+backquote, quote or newline in a value is text, never code. The value goes to the shell in
+an environment variable and a reference to it stands where the `{x}` was, so every context
+works, bare or quoted:
 
-| Written | `{x}` inserted as |
+| Written | The command gets |
 |---|---|
-| `$(cmd {x})` | one single-quoted word (`'a b'`) |
-| `$(cmd "{x}")` | escaped for double quotes (`\`, `"`, `$`, backquote) |
-| `$(cmd '{x}')` | with each `'` written `'\''` |
+| `$(cmd {x})` | one argument, spaces and all |
+| `$(cmd "{x}")`, `$(cmd '{x}')`, `$(cmd $'{x}')` | the value inside that string |
+| `$(cat <<EOF` ... `{x}` ... `EOF` `)` | the value in the text |
 
 So a value with spaces is one argument, not several: to pass several, write several
 `{}`. A backslash outside single quotes keeps the next character for the shell, so
-`\{` and `\$` are not expanded. Before 1.1.4 values were pasted in unquoted, and an
-event field reached `bash -c` as code.
+`\{` and `\$` are not expanded.
+
+Refused, with an error in strict mode and a warning and an empty string otherwise:
+
+- `{x}` in a here-document whose word is quoted (`<<'EOF'`): the shell expands nothing
+  there. Use `<<EOF`.
+- `{x}` in `$(( ))`: write `{x + 1}`; for a subshell put a space after `$(`.
+- a value holding something like `a[$(cmd)]` in a command that does shell arithmetic
+  (`(( ))`, `[[ {n} -gt 5 ]]`, `let`, `declare -i`, a subscript) or takes a variable's name
+  (`read`, `printf -v`): the shell would execute it. Numbers and ordinary text are fine.
+
+A value given to a *second* interpreter is code there: not `$(sh -c 'echo {msg}')` but
+`$(sh -c 'echo "$1"' sh {msg})`. The same goes for `eval` and `ssh host "..."`.
 
 Shell substitution is governed by config:
 

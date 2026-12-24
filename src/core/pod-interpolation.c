@@ -1600,121 +1600,481 @@ resolve_expression(const gchar *expr,
 /* --- Shell substitution helpers --- */
 
 /*
- * Where in a shell command an expansion lands, which decides how its
- * value has to be quoted to stay one literal word.
+ * How a value reaches the command of a `$( )`.
+ *
+ * The value is never part of the command's text. It goes to the shell in
+ * an environment variable, and what is written where `{expr}` stood is a
+ * reference to that variable. A shell does not parse the result of an
+ * expansion as syntax, so no value can end a quote, a here-document, a
+ * comment or a backquote pair, whichever of them the rule put it in.
+ *
+ * Values used to be quoted into the text instead, for the context a
+ * scanner here believed they were in. Every context the scanner did not
+ * know (VENTURE #818, #1020) was then a way to run the value. The scanner
+ * below still exists, but a mistake in it can now only make a rule print
+ * the reference itself; it cannot make a value into code.
  */
-typedef enum
-{
-    SHELL_UNQUOTED,
-    SHELL_SINGLE,
-    SHELL_DOUBLE
-} ShellQuoteState;
+#define SHELL_FIELD_PREFIX "_POD_FIELD_"
 
 /*
- * Appends @value to @out quoted for @state, so that the shell reads it as
- * literal text and nothing else.
- *
- * `{var}` inside `$( )` used to be pasted into the command as it was,
- * and the command goes to `bash -c` (VENTURE #818).  A value is data --
- * an event field, a webhook body, a file name -- and with that paste a
- * `;`, a `$( )` or a backquote in it ran as code on the engine's host.
- * Quoting depends on the context the expansion sits in, because the
- * command around it may already be quoting:
- *
- *   unquoted   g_shell_quote(): the value becomes one single-quoted word
- *   '...'      each ' becomes '\'' -- close, escaped quote, reopen
- *   "..."      \, ", $ and ` are backslash-escaped
- *
- * So `$(systemctl is-active {svc})`, `$(echo "{msg}")` and
- * `$(grep '{pat}' f)` all keep working, and none can be broken out of.
+ * SHELL_FIELD_REFERENCE is one word with the value in it, unsplit and
+ * unglobbed, in every context where the shell expands at all: the inner
+ * quotes count outside double quotes, inside them and in backquotes. An
+ * empty value is an empty word, not a missing one. The body of a
+ * here-document is never split, and some shells keep the quotes there, so
+ * it gets the plain form.
+ */
+#define SHELL_FIELD_REFERENCE \
+    "${" SHELL_FIELD_PREFIX "%u+\"$" SHELL_FIELD_PREFIX "%u\"}"
+#define SHELL_FIELD_REFERENCE_PLAIN "${" SHELL_FIELD_PREFIX "%u}"
+
+/* What the shell is reading, as far as where a reference is expanded. */
+typedef enum
+{
+    SHELL_CODE,             /* unquoted */
+    SHELL_SINGLE,           /* '...' */
+    SHELL_ANSI,             /* $'...' */
+    SHELL_DOUBLE,           /* "..." and $"..." */
+    SHELL_BACKQUOTE,        /* `...`: unquoted again */
+    SHELL_HEREDOC,          /* the body of <<WORD */
+    SHELL_HEREDOC_QUOTED    /* the body of <<'WORD': nothing is expanded */
+} ShellContext;
+
+typedef struct
+{
+    ShellContext  context;
+    const gchar  *end;      /* where a here-document's body ends */
+} ShellFrame;
+
+/* A `<<WORD` whose body starts after the current line. */
+typedef struct
+{
+    gchar    *word;
+    gboolean  quoted;
+    gboolean  strip_tabs;
+} ShellHeredoc;
+
+typedef struct
+{
+    const gchar *raw;
+    GString     *out;
+    GArray      *frames;        /* ShellFrame, innermost last */
+    GQueue       heredocs;      /* ShellHeredoc, in the order written */
+    GPtrArray   *values;        /* the text of field 0, 1, ... */
+    const gchar *arithmetic_end;
+    const gchar *escape_end;    /* after the last backslash pair */
+} ShellScan;
+
+static void
+shell_heredoc_free(gpointer data)
+{
+    ShellHeredoc *heredoc = data;
+
+    g_free(heredoc->word);
+    g_free(heredoc);
+}
+
+static void
+shell_push(ShellScan    *scan,
+           ShellContext  context,
+           const gchar  *end)
+{
+    ShellFrame frame;
+
+    frame.context = context;
+    frame.end = end;
+    g_array_append_val(scan->frames, frame);
+}
+
+static ShellFrame *
+shell_top(ShellScan *scan)
+{
+    return &g_array_index(scan->frames, ShellFrame, scan->frames->len - 1);
+}
+
+static void
+shell_pop(ShellScan *scan)
+{
+    if (scan->frames->len > 1)
+        g_array_set_size(scan->frames, scan->frames->len - 1);
+}
+
+/*
+ * A backquote closes the pair that is open, whatever was opened inside it
+ * since, and otherwise opens one.
  */
 static void
-shell_append_quoted(GString         *out,
-                    const gchar     *value,
-                    ShellQuoteState  state)
+shell_backquote(ShellScan *scan)
 {
-    const gchar *p;
+    guint i;
 
-    switch (state)
+    for (i = scan->frames->len; i > 1; i--)
     {
-    case SHELL_UNQUOTED:
+        if (g_array_index(scan->frames, ShellFrame, i - 1).context ==
+            SHELL_BACKQUOTE)
         {
-            gchar *quoted = g_shell_quote(value);
-
-            g_string_append(out, quoted);
-            g_free(quoted);
+            g_array_set_size(scan->frames, i - 1);
+            return;
         }
-        break;
+    }
+    shell_push(scan, SHELL_BACKQUOTE, NULL);
+}
 
-    case SHELL_SINGLE:
-        for (p = value; *p != '\0'; p++)
+/*
+ * Reads the `<<WORD` at @p and remembers it for the end of the line. The
+ * word is copied as written: the shell expands nothing in it, so neither
+ * does this.
+ *
+ * Returns: the character after the word
+ */
+static const gchar *
+shell_read_heredoc(ShellScan   *scan,
+                   const gchar *p)
+{
+    ShellHeredoc *heredoc = g_new0(ShellHeredoc, 1);
+    GString      *word = g_string_new(NULL);
+    const gchar  *start = p;
+    gchar         quote = '\0';
+
+    p += 2;
+    if (*p == '-')
+    {
+        heredoc->strip_tabs = TRUE;
+        p++;
+    }
+    while (*p == ' ' || *p == '\t')
+        p++;
+
+    for (; *p != '\0'; p++)
+    {
+        if (quote != '\0')
         {
-            if (*p == '\'')
-                g_string_append(out, "'\\''");
+            if (*p == quote)
+                quote = '\0';
             else
-                g_string_append_c(out, *p);
+                g_string_append_c(word, *p);
         }
-        break;
-
-    case SHELL_DOUBLE:
-        for (p = value; *p != '\0'; p++)
+        else if (*p == '\'' || *p == '"')
         {
-            if (*p == '\\' || *p == '"' || *p == '$' || *p == '`')
-                g_string_append_c(out, '\\');
-            g_string_append_c(out, *p);
+            quote = *p;
+            heredoc->quoted = TRUE;
         }
+        else if (*p == '\\' && p[1] != '\0')
+        {
+            heredoc->quoted = TRUE;
+            g_string_append_c(word, *++p);
+        }
+        else if (g_ascii_isspace(*p) || strchr(";&|<>()`", *p) != NULL)
+            break;
+        else
+            g_string_append_c(word, *p);
+    }
+
+    heredoc->word = g_string_free(word, FALSE);
+    g_queue_push_tail(&scan->heredocs, heredoc);
+    g_string_append_len(scan->out, start, (gssize)(p - start));
+    return p;
+}
+
+/* Enters the body, starting at @p, of the next here-document, if any. */
+static void
+shell_enter_heredoc(ShellScan   *scan,
+                    const gchar *p)
+{
+    ShellHeredoc *heredoc = g_queue_pop_head(&scan->heredocs);
+    gsize         word_len;
+
+    if (heredoc == NULL)
+        return;
+    word_len = strlen(heredoc->word);
+
+    /* The body goes on to a line that is the word and nothing else. */
+    shell_push(scan,
+               heredoc->quoted ? SHELL_HEREDOC_QUOTED : SHELL_HEREDOC, NULL);
+    while (*p != '\0')
+    {
+        const gchar *line = p;
+        const gchar *eol = strchr(p, '\n');
+
+        if (eol == NULL)
+            eol = p + strlen(p);
+        while (heredoc->strip_tabs && *line == '\t')
+            line++;
+        p = *eol == '\n' ? eol + 1 : eol;
+        if ((gsize)(eol - line) == word_len &&
+            strncmp(line, heredoc->word, word_len) == 0)
+            break;
+    }
+    shell_top(scan)->end = p;
+
+    shell_heredoc_free(heredoc);
+}
+
+/*
+ * Writes a reference to @value, which becomes the next field. Where the
+ * shell expands nothing the quotes are closed around the reference and
+ * opened again, which leaves it part of the same word.
+ */
+static void
+shell_append_field(ShellScan   *scan,
+                   const gchar *value)
+{
+    guint n = scan->values->len;
+
+    g_ptr_array_add(scan->values, g_strdup(value));
+
+    switch (shell_top(scan)->context)
+    {
+    case SHELL_SINGLE:
+        g_string_append_printf(scan->out, "'" SHELL_FIELD_REFERENCE "'", n, n);
+        break;
+    case SHELL_ANSI:
+        g_string_append_printf(scan->out, "'" SHELL_FIELD_REFERENCE "$'", n, n);
+        break;
+    case SHELL_HEREDOC:
+        g_string_append_printf(scan->out, SHELL_FIELD_REFERENCE_PLAIN, n);
+        break;
+    case SHELL_CODE:
+    case SHELL_DOUBLE:
+    case SHELL_BACKQUOTE:
+    case SHELL_HEREDOC_QUOTED:  /* refused before it gets here */
+        g_string_append_printf(scan->out, SHELL_FIELD_REFERENCE, n, n);
         break;
     }
 }
 
+/* Whether @text can start an expansion, alone or with what follows it. */
+static gboolean
+shell_text_substitutes(const gchar *text)
+{
+    return strchr(text, '`') != NULL || strstr(text, "$(") != NULL ||
+           strstr(text, "${") != NULL || g_str_has_suffix(text, "$");
+}
+
 /*
- * Expands the inside of a `$( )` -- @raw, a command -- for the shell.
+ * shell_check_arithmetic:
+ *
+ * Arithmetic is the one place where a shell reads the result of an
+ * expansion as syntax: in `(( n > 5 ))`, in `[[ n -gt 5 ]]`, and where a
+ * builtin takes a variable's name, a value of the form `a[$(cmd)]` has
+ * its subscript expanded, and cmd runs. A reference does not help there,
+ * nor does quoting, nor assigning the value to a variable first.
+ *
+ * So a command that does any of those is refused when the values it was
+ * given could make up such a subscript. Any other value, a number above
+ * all, goes through, and so does every value in every other command. The
+ * test for the command errs towards yes, because the one for the values
+ * is what ordinary text does not meet.
+ *
+ * Returns: %FALSE with @error set if the command must not run
+ */
+static gboolean
+shell_check_arithmetic(ShellScan  *scan,
+                       GError    **error)
+{
+    static const gchar evaluates[] =
+        "\\(\\(|\\$\\[|\\\\\\$\\{"
+        "|\\[\\[.*\\s-(?:eq|ne|lt|le|gt|ge)\\s"
+        "|\\b(?:let|integer)\\s|\\b(?:RANDOM|OPTIND)="
+        "|\\b(?:declare|typeset|local)\\s(?:[^;|&\\n]*\\s)?"
+        "(?:-\\w*[in]|[^\\s=;|&]*" SHELL_FIELD_PREFIX ")"
+        "|\\w\\[[^]\\n]*\\]\\+?="
+        "|\\b(?:read|unset|wait)\\s"
+        "[^;|&<>\\n]*" SHELL_FIELD_PREFIX
+        "|\\bprintf\\s+-v\\s*\\S*" SHELL_FIELD_PREFIX
+        "|(?:\\[|\\btest)\\s[^;|&\\n]*-[vR]\\s+\\S*" SHELL_FIELD_PREFIX;
+    gboolean substitutes = FALSE;
+    gboolean subscript;
+    guint    i;
+
+    subscript = g_regex_match_simple("\\w\\[[^]\\n]*\\$", scan->out->str,
+                                     0, 0);
+    for (i = 0; i < scan->values->len; i++)
+    {
+        const gchar *value = g_ptr_array_index(scan->values, i);
+
+        substitutes = substitutes || shell_text_substitutes(value);
+        subscript = subscript || strchr(value, '[') != NULL;
+    }
+
+    if (!substitutes || !subscript ||
+        !g_regex_match_simple(evaluates, scan->out->str, G_REGEX_DOTALL, 0))
+        return TRUE;
+
+    g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL,
+                "shell command not run: it does arithmetic or takes a "
+                "variable's name, and a value in it holds a subscript the "
+                "shell would execute: %s", scan->raw);
+    return FALSE;
+}
+
+static void
+shell_scan_clear(ShellScan *scan)
+{
+    g_array_unref(scan->frames);
+    g_ptr_array_unref(scan->values);
+    g_queue_clear_full(&scan->heredocs, shell_heredoc_free);
+    if (scan->out != NULL)
+        g_string_free(scan->out, TRUE);
+}
+
+/*
+ * shell_scan_plain:
+ *
+ * Copies what is at @p when it is not an expansion of ours, following the
+ * shell's quoting as it goes.
+ *
+ * Returns: the character after what was copied, or %NULL if @p is
+ *   something this does not decide: ordinary text, or an expansion
+ */
+static const gchar *
+shell_scan_plain(ShellScan   *scan,
+                 const gchar *p)
+{
+    ShellContext context = shell_top(scan)->context;
+    gboolean     code = context == SHELL_CODE || context == SHELL_BACKQUOTE;
+    const gchar *start = p;
+
+    /* A backslash keeps the next character from the shell and from us. */
+    if (*p == '\\' && p[1] != '\0' && context != SHELL_SINGLE &&
+        context != SHELL_HEREDOC_QUOTED)
+    {
+        p += 2;
+        scan->escape_end = p;
+    }
+    else if (*p == '\'' && (context == SHELL_SINGLE || context == SHELL_ANSI))
+    {
+        shell_pop(scan);
+        p++;
+    }
+    else if (*p == '"' && context == SHELL_DOUBLE)
+    {
+        shell_pop(scan);
+        p++;
+    }
+    else if (*p == '`' &&
+             (code || context == SHELL_DOUBLE || context == SHELL_HEREDOC))
+    {
+        shell_backquote(scan);
+        p++;
+    }
+    else if (!code)
+        return NULL;
+    else if (*p == '$' && p[1] == '$')
+        p += 2;                 /* the shell's pid, not the $ of $'...' */
+    else if (*p == '$' && p[1] == '\'')
+    {
+        shell_push(scan, SHELL_ANSI, NULL);
+        p += 2;
+    }
+    else if (*p == '\'' || *p == '"')
+    {
+        shell_push(scan, *p == '"' ? SHELL_DOUBLE : SHELL_SINGLE, NULL);
+        p++;
+    }
+    else if (*p == '#' && p != scan->escape_end &&
+             (p == scan->raw || strchr(" \t\n;&|()`", p[-1]) != NULL))
+    {
+        /*
+         * A comment: a quote in it opens nothing, and nothing in it is
+         * looked up. In backquotes the closing one ends it as well.
+         */
+        while (*p != '\0' && *p != '\n' &&
+               !(context == SHELL_BACKQUOTE && *p == '`'))
+            p++;
+    }
+    else if (*p == '(' && p[1] == '(' && p >= scan->arithmetic_end)
+    {
+        const gchar *close = strstr(p, "))");
+
+        /* `<<` in (( )) shifts; it starts no here-document. */
+        if (close != NULL && memchr(p, '\n', (gsize)(close - p)) == NULL)
+            scan->arithmetic_end = close;
+        p += 2;
+    }
+    else if (g_str_has_prefix(p, "<<<"))
+        p += 3;
+    else if (*p == '<' && p[1] == '<' && p >= scan->arithmetic_end)
+        return shell_read_heredoc(scan, p);
+    else if (*p == '\n')
+    {
+        g_string_append_c(scan->out, *p++);
+        shell_enter_heredoc(scan, p);
+        return p;
+    }
+    else
+        return NULL;
+
+    g_string_append_len(scan->out, start, (gssize)(p - start));
+    return p;
+}
+
+/*
+ * shell_expand_command:
+ * @raw: the inside of a `$( )`, a command
+ * @strict: whether a value that cannot be resolved is an error
+ * @envp: (out): the environment to run the command with, or %NULL for the
+ *   engine's own
  *
  * Every `{expr}`, `${ENV}` and nested `$( )` is resolved exactly as
- * anywhere else, then inserted quoted for the quoting context it sits in
- * (shell_append_quoted()), so each value is exactly one literal word.
- * The command's own text is copied as written.  A backslash outside
- * single quotes copies itself and the character after it, so `\{` and
- * `\$` stay literal for the shell rather than being expanded here.
+ * anywhere else, and replaced by a reference to a variable in @envp that
+ * holds the value. The command's own text is copied as written. A
+ * backslash outside single quotes copies itself and the character after
+ * it, so `\{` and `\$` stay literal for the shell.
  *
- * @strict selects pod_interpolate_string_strict() for the expansions;
- * then NULL is returned with @error set when one of them fails.
+ * What cannot be made safe that way is refused with @error set, whether
+ * or not @strict: see shell_check_arithmetic(), and a value in a
+ * here-document whose word is quoted, where the shell expands nothing.
  *
  * Returns: (transfer full) (nullable): the command to run
  */
 static gchar *
-shell_expand_command(const gchar  *raw,
-                     GHashTable   *result_scope,
-                     gboolean      strict,
-                     GError      **error)
+shell_expand_command(const gchar   *raw,
+                     GHashTable    *result_scope,
+                     gboolean       strict,
+                     gchar       ***envp,
+                     GError       **error)
 {
-    GString         *out = g_string_new(NULL);
-    ShellQuoteState  state = SHELL_UNQUOTED;
-    const gchar     *p = raw;
+    ShellScan    scan = { NULL };
+    const gchar *p = raw;
+    gchar       *command = NULL;
+    guint        i;
+
+    *envp = NULL;
+
+    scan.raw = raw;
+    scan.out = g_string_new(NULL);
+    scan.frames = g_array_new(FALSE, FALSE, sizeof(ShellFrame));
+    scan.values = g_ptr_array_new_with_free_func(g_free);
+    scan.arithmetic_end = raw;
+    g_queue_init(&scan.heredocs);
+    shell_push(&scan, SHELL_CODE, NULL);
 
     while (*p != '\0')
     {
-        const gchar *close = NULL;
+        g_autofree gchar *token = NULL;
+        g_autofree gchar *value = NULL;
+        const gchar      *close;
+        const gchar      *next;
 
-        /* Quoting state, as the shell will read it. */
-        if (state != SHELL_SINGLE && *p == '\\' && p[1] != '\0')
+        /* The end of a here-document, and of what it left open. */
+        for (i = scan.frames->len; i > 1; i--)
         {
-            g_string_append_len(out, p, 2);
-            p += 2;
-            continue;
+            const gchar *end = g_array_index(scan.frames, ShellFrame,
+                                             i - 1).end;
+
+            if (end != NULL && p >= end)
+            {
+                g_array_set_size(scan.frames, i - 1);
+                shell_enter_heredoc(&scan, p);
+                break;
+            }
         }
 
-        if (*p == '\'' && state != SHELL_DOUBLE)
+        next = shell_scan_plain(&scan, p);
+        if (next != NULL)
         {
-            state = (state == SHELL_SINGLE) ? SHELL_UNQUOTED : SHELL_SINGLE;
-            g_string_append_c(out, *p++);
-            continue;
-        }
-
-        if (*p == '"' && state != SHELL_SINGLE)
-        {
-            state = (state == SHELL_DOUBLE) ? SHELL_UNQUOTED : SHELL_DOUBLE;
-            g_string_append_c(out, *p++);
+            p = next;
             continue;
         }
 
@@ -1727,40 +2087,78 @@ shell_expand_command(const gchar  *raw,
             close = find_closing_brace(p + 1);
         else
         {
-            g_string_append_c(out, *p++);
+            g_string_append_c(scan.out, *p++);
             continue;
         }
 
         if (close == NULL)
         {
             /* Unclosed: the rest is literal, as it always was. */
-            g_string_append(out, p);
+            g_string_append(scan.out, p);
             break;
         }
 
+        if (shell_top(&scan)->context == SHELL_HEREDOC_QUOTED)
         {
-            gchar *token = g_strndup(p, (gsize)(close - p + 1));
-            gchar *value;
-
-            value = strict
-                    ? pod_interpolate_string_strict(token, result_scope, error)
-                    : pod_interpolate_string(token, result_scope);
-            g_free(token);
-
-            if (value == NULL)
-            {
-                g_string_free(out, TRUE);
-                return NULL;
-            }
-
-            shell_append_quoted(out, value, state);
-            g_free(value);
+            g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL,
+                        "shell command not run: a value cannot be put in a "
+                        "here-document whose word is quoted, because the "
+                        "shell expands nothing there; leave the word "
+                        "unquoted: %s", raw);
+            goto out;
         }
 
+        token = g_strndup(p, (gsize)(close - p + 1));
+        value = strict
+                ? pod_interpolate_string_strict(token, result_scope, error)
+                : pod_interpolate_string(token, result_scope);
+        if (value == NULL)
+            goto out;
+
+        shell_append_field(&scan, value);
         p = close + 1;
     }
 
-    return g_string_free(out, FALSE);
+    if (scan.values->len > 0)
+    {
+        /*
+         * `$(( ))` is arithmetic to whoever writes it, but not here: what
+         * is inside the outer parentheses runs as a command, so
+         * `$(( {n} + 1 ))` would start the program the value names.
+         */
+        if (raw[0] == '(')
+        {
+            const gchar *close = find_closing_paren(raw + 1);
+
+            if (close != NULL && close[1] == '\0')
+            {
+                g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL,
+                            "shell command not run: $(( )) is not shell "
+                            "arithmetic here; write {a + b} for a sum, or "
+                            "a space after $( for a subshell: $(%s)", raw);
+                goto out;
+            }
+        }
+
+        if (!shell_check_arithmetic(&scan, error))
+            goto out;
+
+        *envp = g_get_environ();
+        for (i = 0; i < scan.values->len; i++)
+        {
+            g_autofree gchar *name =
+                g_strdup_printf(SHELL_FIELD_PREFIX "%u", i);
+
+            *envp = g_environ_setenv(*envp, name,
+                                     g_ptr_array_index(scan.values, i), TRUE);
+        }
+    }
+
+    command = g_string_free(g_steal_pointer(&scan.out), FALSE);
+
+out:
+    shell_scan_clear(&scan);
+    return command;
 }
 
 /*
@@ -1774,17 +2172,22 @@ shell_expand_command(const gchar  *raw,
  * fails.  0 waits for ever, as the config documents.  Output that is
  * not UTF-8 is repaired rather than refused: it is the answer.
  *
+ * @envp is the command's environment, its values among it; NULL is the
+ * engine's own.  @written is the command as the rule has it, for errors.
+ *
  * Returns: TRUE with *@stdout_out set (trailing newlines stripped, as
  * `$()` does) when the command ran and exited 0; FALSE with @error set
  * otherwise.
  */
 static gboolean
-shell_run(const gchar  *command,
-          const gchar  *shell_exe,
-          const gchar  *shell_flag,
-          guint         timeout_ms,
-          gchar       **stdout_out,
-          GError      **error)
+shell_run(const gchar         *command,
+          const gchar *const  *envp,
+          const gchar         *written,
+          const gchar         *shell_exe,
+          const gchar         *shell_flag,
+          guint                timeout_ms,
+          gchar              **stdout_out,
+          GError             **error)
 {
     const gchar *argv[4];
     gchar       *out = NULL;
@@ -1798,10 +2201,11 @@ shell_run(const gchar  *command,
 
     *stdout_out = NULL;
 
-    if (!pod_subprocess_run_sync_full(argv, NULL,
-                                      timeout_ms == 0
-                                      ? POD_SUBPROCESS_NO_TIMEOUT : timeout_ms,
-                                      TRUE, &out, NULL, &exit_status, error))
+    if (!pod_subprocess_run_sync_environ(argv, envp,
+                                         timeout_ms == 0
+                                         ? POD_SUBPROCESS_NO_TIMEOUT
+                                         : timeout_ms,
+                                         &out, NULL, &exit_status, error))
     {
         g_free(out);
         g_prefix_error(error, "shell command failed: ");
@@ -1812,7 +2216,7 @@ shell_run(const gchar  *command,
     {
         g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL,
                     "shell command exited with status %d: %s",
-                    exit_status, command);
+                    exit_status, written);
         g_free(out);
         return FALSE;
     }
@@ -1840,13 +2244,19 @@ static GPrivate interpolation_config = G_PRIVATE_INIT(NULL);
 
 /**
  * pod_run_shell_substitution:
- * @command: the pre-expanded shell command to run
- * @fatal_error: (out) (optional): when non-%NULL and the configured
- *   on_error is "fatal", receives the failure instead of it being logged
+ * @raw: the inside of a `$( )`, as the rule has it
+ * @result_scope: (nullable): what its values are looked up in
+ * @fatal_error: (out) (optional): given by the strict path: receives a
+ *   value that cannot be resolved, a command that is refused, and, when
+ *   the configured on_error is "fatal", the failure of one that ran
  *
- * Runs @command with the executable, flag and timeout of the config this
- * interpolation was called with, or of pod_config_get_default() if it was
- * called with none.
+ * Expands @raw (shell_expand_command()) and runs it with the executable,
+ * flag and timeout of the config this interpolation was called with, or
+ * of pod_config_get_default() if it was called with none.
+ *
+ * A command shell_expand_command() refuses does not run. The strict path
+ * fails, whatever on_error says, because the rule is what is wrong; the
+ * lenient one always logs why, and substitutes nothing.
  *
  * On failure, on_error decides: "empty" returns an empty string
  * silently, "warn" logs a warning and returns an empty string.  "fatal"
@@ -1861,9 +2271,12 @@ static GPrivate interpolation_config = G_PRIVATE_INIT(NULL);
  *   disabled, or %NULL with @fatal_error set.
  */
 static gchar *
-pod_run_shell_substitution(const gchar  *command,
+pod_run_shell_substitution(const gchar  *raw,
+                           GHashTable   *result_scope,
                            GError      **fatal_error)
 {
+    g_autofree gchar *command = NULL;
+    g_auto(GStrv)     envp = NULL;
     PodConfig       *cfg;
     PodShellConfig  *shell_cfg;
     const gchar     *exe;
@@ -1872,6 +2285,21 @@ pod_run_shell_substitution(const gchar  *command,
     gboolean         fatal;
     gchar           *result = NULL;
     GError          *err = NULL;
+
+    command = shell_expand_command(raw, result_scope, fatal_error != NULL,
+                                   &envp, &err);
+    if (command == NULL)
+    {
+        if (fatal_error != NULL)
+        {
+            g_propagate_error(fatal_error, err);
+            return NULL;
+        }
+
+        g_warning("pod-interpolation: %s", err->message);
+        g_error_free(err);
+        return g_strdup("");
+    }
 
     cfg = g_private_get(&interpolation_config);
     if (cfg == NULL)
@@ -1894,11 +2322,12 @@ pod_run_shell_substitution(const gchar  *command,
         }
 
         g_warning("pod-interpolation: shell substitution is disabled, "
-                  "skipping command: %s", command);
+                  "skipping command: %s", raw);
         return g_strdup("");
     }
 
-    if (shell_run(command, exe, flag, shell_cfg->timeout_ms, &result, &err))
+    if (shell_run(command, (const gchar *const *)envp, raw, exe, flag,
+                  shell_cfg->timeout_ms, &result, &err))
         return result;
 
     if (fatal && fatal_error != NULL)
@@ -1958,18 +2387,12 @@ pod_interpolate_string(const gchar *input,
 
             {
                 gchar *raw_cmd;
-                gchar *expanded_cmd;
                 gchar *shell_result;
 
                 raw_cmd = g_strndup(cmd_start, (gsize)(close - cmd_start));
-
-                /* Expand inner {var} and ${ENV}, each quoted as one word */
-                expanded_cmd = shell_expand_command(raw_cmd, result_scope,
-                                                    FALSE, NULL);
+                shell_result = pod_run_shell_substitution(raw_cmd,
+                                                          result_scope, NULL);
                 g_free(raw_cmd);
-
-                shell_result = pod_run_shell_substitution(expanded_cmd, NULL);
-                g_free(expanded_cmd);
 
                 g_string_append(output, shell_result);
                 g_free(shell_result);
@@ -2415,30 +2838,26 @@ pod_interpolate_string_strict(const gchar *input,
             }
 
             {
-                gchar *raw_cmd;
-                gchar *expanded_cmd;
-                gchar *shell_result;
+                gchar  *raw_cmd;
+                gchar  *shell_result;
+                GError *local_error = NULL;
 
                 raw_cmd = g_strndup(cmd_start, (gsize)(close - cmd_start));
 
-                /* Expand inner {var} and ${ENV} strictly, each one word */
-                expanded_cmd = shell_expand_command(raw_cmd, result_scope,
-                                                    TRUE, error);
+                /*
+                 * A value that cannot be resolved, a command that is
+                 * refused, and with on_error: fatal one that fails, fail
+                 * this interpolation; anything else behaves as the
+                 * lenient path does.  A local error, because a NULL
+                 * @error would ask for the lenient path itself.
+                 */
+                shell_result = pod_run_shell_substitution(raw_cmd,
+                                                          result_scope,
+                                                          &local_error);
                 g_free(raw_cmd);
 
-                if (expanded_cmd == NULL)
-                {
-                    g_string_free(output, TRUE);
-                    return NULL;
-                }
-
-                /*
-                 * on_error: fatal fails this interpolation with an error;
-                 * anything else behaves as the lenient path does.
-                 */
-                shell_result = pod_run_shell_substitution(expanded_cmd, error);
-                g_free(expanded_cmd);
-
+                if (local_error != NULL)
+                    g_propagate_error(error, local_error);
                 if (shell_result == NULL)
                 {
                     g_string_free(output, TRUE);

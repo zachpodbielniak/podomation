@@ -43,9 +43,11 @@ G_BEGIN_DECLS
  *   - `$(command)` — runs @command via the configured shell (default
  *     `/bin/bash -c`), capturing stdout. Trailing newlines are stripped,
  *     matching standard shell `$()` behaviour. Inner `{var}` and `${ENV}`
- *     expressions are expanded before the command is executed, each
- *     inserted quoted for its context so that it is one literal word. The
- *     command is killed after `PodShellConfig.timeout_ms`. Shell
+ *     expressions are resolved before the command is executed, and each
+ *     value is given to the shell in an environment variable the command
+ *     refers to, so that it is one literal word in any context. A command
+ *     where that cannot hold is not run: a warning, and an empty string.
+ *     The command is killed after `PodShellConfig.timeout_ms`. Shell
  *     behaviour on error is controlled by `PodShellConfig.on_error` in the
  *     YAML config under `modules.shell`; "fatal" logs a critical here and never
  *     ends the process.
@@ -70,8 +72,9 @@ gchar *pod_interpolate_string(const gchar *input,
  * Strict variant of pod_interpolate_string(). Instead of silently replacing
  * unresolvable expressions with an empty string, this function sets @error
  * and returns %NULL when a result variable, property, or environment
- * variable is not found. Shell substitutions (`$(command)`) with
- * `on_error="fatal"` also set @error and return %NULL on command failure.
+ * variable is not found, or when a shell substitution is refused because
+ * a value in it could not be kept literal. Shell substitutions
+ * (`$(command)`) with `on_error="fatal"` also set @error and return %NULL on command failure.
  *
  * Shell substitution (`$(command)`) is also supported; see
  * pod_interpolate_string() for full syntax and `PodShellConfig` in the
