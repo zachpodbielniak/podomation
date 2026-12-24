@@ -215,7 +215,9 @@ An application may give one engine several programs --- a directory of =.pod= fi
 
 - each program is dispatched on its own, so results are not shared between programs and a handler that fails in one does not stop another;
 - the variables and functions of every program are visible to the others, and a name two programs both declare means, in each of them, its own;
-- a pod name means the pod declared in that program, or failing that the last one of that name declared before it.
+- a function runs as part of the program that declared it, whichever one calls it;
+- a pod name means the pod declared in that program, or failing that the last one of that name declared before it;
+- a program that is refused does nothing: its bindings are taken back and its pods never start, and the others go on as they were.
 
 *** DSL Syntax
 :PROPERTIES:

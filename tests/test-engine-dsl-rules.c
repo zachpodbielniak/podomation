@@ -640,6 +640,82 @@ test_programs_shared_and_removed_pod(void)
     bench_clear(&b);
 }
 
+/*
+ * A function runs as part of the program that declared it, whoever calls
+ * it: the helper and the variable it names are its own program's, also
+ * when the caller has some of the same name.
+ */
+static void
+test_programs_function_keeps_its_program(void)
+{
+    static const gchar *const dsl[] = {
+        "var who = \"lib\";\n"
+        "fn helper() { rec->lib(\"{who}\"); }\n"
+        "fn shared(x) { helper(); rec->shared(\"{who} {x}\"); }\n",
+        "var who = \"caller\";\n"
+        "fn helper() { rec->wrong(); }\n"
+        "pod s = src->new();\n"
+        "if event->go == \"y\" {\n    shared(\"{who}\");\n    helper();\n}\n",
+        NULL
+    };
+    Bench b;
+
+    bench_init(&b, dsl);
+    bench_fire(&b, "s", "on_x", "{'go': <'y'>}");
+    assert_log(b.rec, "lib('lib',) shared('lib caller',) wrong ");
+    bench_clear(&b);
+}
+
+/*
+ * A program that is refused leaves nothing that acts behind. Its bindings used to
+ * stay on the pods, where the handler that could not be found was looked
+ * for again by every later parse, which failed for it.
+ */
+static void
+test_programs_refused_leaves_nothing(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\ns->on_x => rec->plain();\n",
+        NULL
+    };
+    static const gchar *const bad[] = {
+        "s->on_x => rec->half();\ns->on_x => nosuch->thing();\n",
+        "pod s = src->new();\ns->on_x => nosuch->thing();\n",
+        "pod u = src->new();\nif event->a == \"1\" {\n"
+        "    s->on_x => rec->boom() circuit_breaker(threshold: 1);\n"
+        "    nopod->on_x => rec->x();\n}\n",
+        "s->on_x => rec->half();\n"
+        "s->on_x => rec->half() circuit_breaker(threshold: 1);\n"
+        "s->on_x => retry(1) {\n    s->on_x => rec->half();\n"
+        "} on_failure => nosuch->thing();\n",
+        "pod rec = src->new();\ns->on_x => nosuch->thing();\n"
+    };
+    Bench  b;
+    PodPod *pod;
+    guint  i;
+
+    bench_init(&b, dsl);
+    pod = pod_engine_get_pod(b.engine, "s");
+
+    for (i = 0; i < G_N_ELEMENTS(bad); i++)
+    {
+        g_autoptr(GError) error = NULL;
+
+        g_assert_false(pod_engine_parse_dsl(b.engine, bad[i], &error));
+        g_assert_nonnull(error);
+        g_assert_true(pod_engine_get_pod(b.engine, "s") == pod);
+        g_assert_cmpuint(pod_engine_get_pods(b.engine)->len, <=, 2);
+        bench_fire(&b, "s", "on_x", "{'a': <'1'>}");
+        assert_log(b.rec, "plain ");
+    }
+
+    bench_parse(&b, "var v = \"1\";\ns->on_x => rec->later(\"{v}\");\n");
+    g_assert_cmpuint(pod_engine_get_pods(b.engine)->len, ==, 1);
+    bench_fire(&b, "s", "on_x", "{'a': <'1'>}");
+    assert_log(b.rec, "plain later('1',) ");
+    bench_clear(&b);
+}
+
 /* ------------------------------------------------------------------ */
 /* Named arguments                                                     */
 /* ------------------------------------------------------------------ */
@@ -972,6 +1048,97 @@ test_config_reload(void)
     g_rmdir(dir);
 }
 
+static void
+count_dispatched(PodEngine   *engine,
+                 const gchar *pod_name,
+                 const gchar *event_name,
+                 GVariant    *event_data,
+                 gpointer     user_data)
+{
+    (void)engine;
+    (void)pod_name;
+    (void)event_name;
+    (void)event_data;
+    (*(guint *)user_data)++;
+}
+
+/* The later stages of a pipe belong to the walk, as its first does: the
+ * pod is not taken for one with plain bindings of its own. */
+static void
+test_programs_pipe_is_walked(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\npod t = src->new();\n"
+        "s->on_x => rec->one() | rec->two();\n"
+        "if event->a == \"1\" {\n"
+        "    t->on_x => rec->three() | rec->four();\n}\n",
+        NULL
+    };
+    guint n = 0;
+    Bench b;
+
+    bench_init(&b, dsl);
+    g_signal_connect(b.engine, "event-dispatched",
+                     G_CALLBACK(count_dispatched), &n);
+    bench_fire(&b, "s", "on_x", "{'a': <'1'>}");
+    bench_fire(&b, "t", "on_x", "{'a': <'1'>}");
+    assert_log(b.rec, "one two three four ");
+    g_assert_cmpuint(n, ==, 0);
+    bench_clear(&b);
+}
+
+static PodEngine *reload_engine;  /* borrowed */
+
+/* The error of the first reload asked for from inside a handler. */
+static void
+reload_in_handler_cb(GError      **error,
+                     const gchar  *module,
+                     const gchar  *handler,
+                     gint64        took_us,
+                     PodEngine    *engine)
+{
+    (void)module;
+    (void)handler;
+    (void)took_us;
+    (void)engine;
+    if (*error == NULL)
+        g_assert_false(pod_engine_reload_config(reload_engine, error));
+}
+
+/* A reload refused because a handler is still running changes nothing. */
+static void
+test_config_reload_refused(void)
+{
+    static const gchar *const dsl[] = {
+        "pod s = src->new();\nvar v = \"1\";\n"
+        "s->on_x => rec->out(\"{v}\");\n",
+        NULL
+    };
+    g_autofree gchar  *dir = g_dir_make_tmp("pod-reload-XXXXXX", NULL);
+    g_autofree gchar  *path = g_build_filename(dir, "config.yaml", NULL);
+    g_autoptr(GError)  error = NULL;
+    PodConfig         *config;
+    Bench              b;
+
+    g_file_set_contents(path, "engine:\n  log_level: debug\n", -1, NULL);
+    bench_init(&b, dsl);
+    config = pod_engine_get_config(b.engine);
+    g_assert_true(pod_config_load_from_file(config, path, NULL));
+    g_file_set_contents(path, "engine:\n  log_level: error\n", -1, NULL);
+
+    reload_engine = b.engine;
+    g_signal_connect_swapped(b.engine, "handler-completed",
+                             G_CALLBACK(reload_in_handler_cb), &error);
+    bench_fire(&b, "s", "on_x", "@a{sv} {}");
+    assert_log(b.rec, "out('1',) ");
+    g_assert_error(error, POD_ERROR, POD_ERROR_RELOAD_FAILED);
+    g_assert_cmpstr(pod_config_get_log_level(config), ==, "debug");
+
+    bench_clear(&b);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -992,6 +1159,10 @@ main(int   argc,
                     test_programs_keep_their_names);
     g_test_add_func("/engine-dsl/programs/shared-and-removed-pod",
                     test_programs_shared_and_removed_pod);
+    g_test_add_func("/engine-dsl/programs/function-keeps-its-program",
+                    test_programs_function_keeps_its_program);
+    g_test_add_func("/engine-dsl/programs/refused-leaves-nothing",
+                    test_programs_refused_leaves_nothing);
     g_test_add_func("/engine-dsl/named-arguments/everywhere",
                     test_named_arguments_everywhere);
     g_test_add_func("/engine-dsl/circuit-breaker/in-blocks",
@@ -1002,6 +1173,10 @@ main(int   argc,
     g_test_add_func("/engine-dsl/config/shell-settings",
                     test_config_shell_settings);
     g_test_add_func("/engine-dsl/config/reload", test_config_reload);
+    g_test_add_func("/engine-dsl/config/reload-refused",
+                    test_config_reload_refused);
+    g_test_add_func("/engine-dsl/programs/pipe-is-walked",
+                    test_programs_pipe_is_walked);
 
     return g_test_run();
 }

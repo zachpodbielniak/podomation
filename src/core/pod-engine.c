@@ -2415,14 +2415,19 @@ engine_call_with_text(PodEventHandler  *handler,
  * the one another program declared last. So a function typed at the REPL
  * is there for the next line, and two automation files may each have a
  * notify() of their own.
+ *
+ * @owner is set to the program that declared it, which is the one its
+ * body belongs to.
  */
 static PodDslFuncDecl *
-engine_find_function(PodEngine   *self,
-                     const gchar *name)
+engine_find_function(PodEngine      *self,
+                     const gchar    *name,
+                     EngineProgram **owner)
 {
     PodDslFuncDecl *found = NULL;
     guint           i;
 
+    *owner = self->program;
     if (self->program != NULL && self->program->dsl->func_decls != NULL)
         found = g_hash_table_lookup(self->program->dsl->func_decls, name);
 
@@ -2432,10 +2437,16 @@ engine_find_function(PodEngine   *self,
 
         if (program->dsl->func_decls != NULL)
             found = g_hash_table_lookup(program->dsl->func_decls, name);
+        *owner = program;
     }
 
     return found;
 }
+
+static void
+engine_restore_own_vars(PodEngine     *self,
+                        EngineProgram *owner,
+                        GHashTable    *scope);
 
 /* --- Statement dispatch --- */
 
@@ -3906,6 +3917,8 @@ dispatch_statements(PodEngine      *self,
             {
                 PodDslFuncCall *fcall = stmt->func_call;
                 PodDslFuncDecl *fdecl;
+                EngineProgram  *owner;
+                EngineProgram  *caller = self->program;
                 GHashTable     *child_scope;
                 GHashTableIter  sc_iter;
                 gpointer        sk;
@@ -3914,7 +3927,7 @@ dispatch_statements(PodEngine      *self,
                 guint           pi;
 
                 /* Look up the function declaration */
-                fdecl = engine_find_function(self, fcall->name);
+                fdecl = engine_find_function(self, fcall->name, &owner);
                 if (fdecl == NULL)
                 {
                     g_warning("pod-engine: function '%s' not declared",
@@ -3933,6 +3946,9 @@ dispatch_statements(PodEngine      *self,
                                         g_strdup((const gchar *)sk),
                                         g_variant_ref((GVariant *)sv));
                 }
+
+                if (owner != caller)
+                    engine_restore_own_vars(self, owner, child_scope);
 
                 /* Bind positional parameters */
                 for (pi = 0;
@@ -3979,10 +3995,13 @@ dispatch_statements(PodEngine      *self,
                     }
                 }
 
-                /* Execute the function body */
+                /* Execute the function body, as part of its own program:
+                 * what it calls in turn is looked for there first. */
+                self->program = owner;
                 call_r = dispatch_statements(self, fdecl->body_stmts,
                                              event_name, event_data,
                                              firing_source, child_scope);
+                self->program = caller;
 
                 /* Extract return value if the function returned one */
                 if (call_r == POD_DISPATCH_RETURN)
@@ -4321,6 +4340,55 @@ program_get_vars(PodEngine   *self,
 
     g_hash_table_insert(program->var_cache, g_strdup(key), entry);
     return entry;
+}
+
+/*
+ * engine_restore_own_vars:
+ *
+ * Before a function of @owner runs for another program: a var both
+ * declare holds the caller's value in the scope it was called with, and
+ * the function means its own.
+ */
+static void
+engine_restore_own_vars(PodEngine     *self,
+                        EngineProgram *owner,
+                        GHashTable    *scope)
+{
+    GPtrArray     *caller_vars = self->program->dsl->var_decls;
+    VarCacheEntry *entry;
+    guint          index;
+    guint          tier;
+
+    if (caller_vars == NULL || caller_vars->len == 0 ||
+        !g_ptr_array_find(self->programs, owner, &index))
+        return;
+
+    /* Statements are walked with no pod's YAML variables: key "". */
+    entry = program_get_vars(self, index, "", NULL);
+    for (tier = 0; entry != NULL && tier < 2; tier++)
+    {
+        GPtrArray *pairs = tier == 0 ? entry->globals : entry->locals;
+        guint      i;
+
+        for (i = 0; i + 1 < pairs->len; i += 2)
+        {
+            const gchar *name = g_ptr_array_index(pairs, i);
+            const gchar *value = g_ptr_array_index(pairs, i + 1);
+            guint        v;
+
+            for (v = 0; v < caller_vars->len; v++)
+            {
+                PodDslVarDecl *decl = g_ptr_array_index(caller_vars, v);
+
+                if (g_strcmp0(decl->name, name) != 0)
+                    continue;
+                g_hash_table_insert(scope, g_strdup(name),
+                                    g_variant_ref_sink(
+                                        pod_variant_new_string_lossy(value)));
+                break;
+            }
+        }
+    }
 }
 
 /**
@@ -6330,6 +6398,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                             pod_binding_set_result_name(stage_b, sname);
                             g_free(sname);
 
+                            binding_mark_walked(stage_b);
                             pod_pod_add_binding(pod, stage_b);
                             href->rt_binding = stage_b;
                             g_ptr_array_add(rt_stages,
@@ -6541,8 +6610,8 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
 
 /* --- DSL processing --- */
 
-gboolean
-pod_engine_parse_dsl(PodEngine   *self,
+static gboolean
+engine_parse_program(PodEngine   *self,
                      const gchar *dsl_text,
                      GError     **error)
 {
@@ -6551,9 +6620,6 @@ pod_engine_parse_dsl(PodEngine   *self,
     gchar         *preprocessed;
     guint          pods_before;
     gboolean       walked;
-
-    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
-    g_return_val_if_fail(dsl_text != NULL, FALSE);
 
     pods_before = self->pods->len;
 
@@ -7155,6 +7221,7 @@ pod_engine_parse_dsl(PodEngine   *self,
                 /* Add to pod for handler resolution in Step 4b,
                  * but uses synthetic event name so it won't match
                  * any real events in flat dispatch. */
+                binding_mark_walked(stage_binding);
                 pod_pod_add_binding(pod, stage_binding);
                 href->rt_binding = stage_binding;
                 g_ptr_array_add(rt_stages, g_object_ref(stage_binding));
@@ -7539,6 +7606,152 @@ pod_engine_parse_dsl(PodEngine   *self,
 }
 
 /*
+ * engine_forget_pod_breakers:
+ *
+ * Drops the circuit breakers of the bindings of @pod from @first on. A
+ * breaker is looked up by its binding's address, which the next binding
+ * made may be given.
+ */
+static void
+engine_forget_pod_breakers(PodEngine *self,
+                           PodPod    *pod,
+                           guint      first)
+{
+    GPtrArray *bindings = pod_pod_get_bindings(pod);
+    guint      i;
+
+    for (i = first; i < bindings->len; i++)
+        g_hash_table_remove(self->circuit_breakers,
+                            g_ptr_array_index(bindings, i));
+}
+
+/* On a pod whose program was refused: a declaration, and nothing more. */
+#define POD_REFUSED_KEY "pod-engine-refused"
+
+/*
+ * engine_index_pod_names:
+ *
+ * Files the pods by name again. The last of a name has it, but one that
+ * was refused never takes it from one that was not.
+ */
+static void
+engine_index_pod_names(PodEngine *self)
+{
+    guint refused;
+    guint i;
+
+    g_hash_table_remove_all(self->pods_by_name);
+    for (refused = 2; refused-- > 0;)
+    {
+        for (i = 0; i < self->pods->len; i++)
+        {
+            PodPod *pod = g_ptr_array_index(self->pods, i);
+
+            if ((g_object_get_data(G_OBJECT(pod), POD_REFUSED_KEY) != NULL)
+                    == (refused != 0))
+                g_hash_table_replace(self->pods_by_name,
+                                     (gchar *)pod_pod_get_name(pod), pod);
+        }
+    }
+}
+
+/* Drops the pods an earlier refused program left to be looked at. */
+static void
+engine_drop_refused_pods(PodEngine *self)
+{
+    guint n = self->pods->len;
+    guint i;
+
+    /* The names are the pods' own strings, so the table goes first. */
+    g_hash_table_remove_all(self->pods_by_name);
+    for (i = n; i-- > 0;)
+    {
+        PodPod *pod = g_ptr_array_index(self->pods, i);
+
+        if (g_object_get_data(G_OBJECT(pod), POD_REFUSED_KEY) != NULL)
+            g_ptr_array_remove_index(self->pods, i);
+    }
+    engine_index_pod_names(self);
+}
+
+/*
+ * An engine is given one program after another, and one that is refused
+ * must not touch the rest. Its bindings used to stay: a handler that
+ * could not be found was then looked for again by every later parse, so
+ * one bad automation file took all the files after it along.
+ *
+ * What it declared can still be looked up, as it always could, until the
+ * next parse: pods with no source and no bindings, which nothing starts
+ * and no event reaches.
+ */
+gboolean
+pod_engine_parse_dsl(PodEngine   *self,
+                     const gchar *dsl_text,
+                     GError     **error)
+{
+    g_autofree guint *n_bindings = NULL;
+    guint             n_pods;
+    guint             n_instances;
+    guint             n_failure;
+    guint             i;
+    guint             j;
+
+    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
+    g_return_val_if_fail(dsl_text != NULL, FALSE);
+
+    engine_drop_refused_pods(self);
+    n_pods      = self->pods->len;
+    n_instances = self->pod_instances->len;
+    n_failure   = self->failure_bindings->len;
+    n_bindings  = g_new0(guint, n_pods + 1);
+    for (i = 0; i < n_pods; i++)
+        n_bindings[i] = pod_pod_get_bindings(
+            g_ptr_array_index(self->pods, i))->len;
+
+    if (engine_parse_program(self, dsl_text, error))
+        return TRUE;
+
+    for (i = 0; i < self->pods->len; i++)
+    {
+        PodPod *pod = g_ptr_array_index(self->pods, i);
+        guint   keep = i < n_pods ? n_bindings[i] : 0;
+
+        engine_forget_pod_breakers(self, pod, keep);
+        g_ptr_array_set_size(pod_pod_get_bindings(pod), (gint)keep);
+        if (i < n_pods)
+            continue;
+
+        pod_pod_set_source(pod, NULL);
+        g_object_set_data(G_OBJECT(pod), POD_REFUSED_KEY,
+                          GINT_TO_POINTER(1));
+        g_signal_handlers_disconnect_by_func(pod, on_pod_health_changed,
+                                             self);
+    }
+    g_ptr_array_set_size(self->failure_bindings, (gint)n_failure);
+    engine_index_pod_names(self);
+    g_ptr_array_set_size(self->pod_instances, (gint)n_instances);
+
+    /* And a handler that had resolved to one of its pods is found anew. */
+    for (i = 0; i < n_pods; i++)
+    {
+        GPtrArray *bindings = pod_pod_get_bindings(
+                                  g_ptr_array_index(self->pods, i));
+
+        for (j = 0; j < bindings->len; j++)
+        {
+            PodBinding *binding = g_ptr_array_index(bindings, j);
+
+            pod_binding_set_handler(
+                binding,
+                engine_resolve_handler_module(
+                    self, pod_binding_get_handler_module_name(binding)));
+        }
+    }
+
+    return FALSE;
+}
+
+/*
  * engine_resolve_handler_module:
  *
  * The module a handler call names, in the order every binding resolves
@@ -7677,6 +7890,10 @@ pod_engine_remove_pod(PodEngine   *self,
     pod = g_hash_table_lookup(self->pods_by_name, name);
     if (pod == NULL)
         return FALSE;
+
+    /* Both are kept by address, which something made later may be given. */
+    engine_forget_pod_breakers(self, pod, 0);
+    g_hash_table_remove(self->recovery_timers, pod);
 
     source = pod_pod_get_source(pod);
 
@@ -8082,20 +8299,11 @@ pod_engine_reload_config(PodEngine  *self,
         return FALSE;
     }
 
-    /* Reload the config from disk */
-    if (!pod_config_reload(config, error))
-        return FALSE;
-
-    /* Reconfigure all modules with updated config */
-    pod_module_manager_configure_all(self->module_manager, config);
-
     /*
-     * The program is about to be freed and rebuilt. A pipe parked on a
-     * pending answer is failed and unwound first, and what queued up
-     * behind it dispatched (engine_settle()). A dispatch its embedder has
-     * suspended mid-handler cannot be unwound from here, and freeing the
-     * statements its stack stands on would be a use after free: that
-     * reload is refused instead.
+     * The program is about to be freed and rebuilt. A dispatch its
+     * embedder has suspended mid-handler cannot be unwound from here, and
+     * freeing the statements its stack stands on would be a use after
+     * free: that reload is refused, before any setting has changed.
      */
     if (self->dispatch != NULL && self->dispatch->parked_on == NULL)
     {
@@ -8104,6 +8312,16 @@ pod_engine_reload_config(PodEngine  *self,
                     "again once it has finished", self->dispatch->event_name);
         return FALSE;
     }
+
+    /* Reload the config from disk */
+    if (!pod_config_reload(config, error))
+        return FALSE;
+
+    /* Reconfigure all modules with updated config */
+    pod_module_manager_configure_all(self->module_manager, config);
+
+    /* A pipe parked on a pending answer is failed and unwound first, and
+     * what queued up behind it dispatched. */
     engine_settle(self);
     self->parking_blocked--;
 

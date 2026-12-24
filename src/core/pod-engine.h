@@ -104,6 +104,11 @@ PodModuleManager *pod_engine_get_module_manager(PodEngine *self);
  * Parses the DSL text and creates #PodPod and #PodBinding objects.
  * Module references are resolved against the module manager.
  *
+ * May be called again for another program, which then runs beside those
+ * already there. One that is refused leaves those as they were; the pods
+ * it declared can be looked up until the next call, but have no source
+ * and no bindings.
+ *
  * Returns: %TRUE on success, %FALSE on error
  */
 gboolean pod_engine_parse_dsl(PodEngine   *self,
