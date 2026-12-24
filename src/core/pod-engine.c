@@ -1936,10 +1936,10 @@ engine_guard_allows(PodEngine      *self,
 /*
  * engine_block_allows:
  *
- * Whether a guarded inline block runs for this event: it must be the
- * block's own pod and event, and its where clause must hold. A block
- * with no where clause (@guard is %NULL) always runs; each binding in it
- * matches the pod and the event for itself.
+ * Whether a block runs for this event. An inline one must have been
+ * written after this pod and event, and its where clause, if any, must
+ * hold. A standalone one (@block_event is %NULL) always runs; each
+ * binding in it matches the pod and the event for itself.
  */
 static gboolean
 engine_block_allows(PodEngine      *self,
@@ -1950,13 +1950,16 @@ engine_block_allows(PodEngine      *self,
                     PodEventSource *firing_source,
                     GHashTable     *result_scope)
 {
-    if (guard == NULL)
+    if (block_event == NULL)
         return TRUE;
 
     if (pod == NULL ||
         pod_pod_get_source(pod) != POD_MODULE(firing_source) ||
         !event_name_matches(block_event, event_name))
         return FALSE;
+
+    if (guard == NULL)
+        return TRUE;
 
     engine_self_sync(self, pod_pod_get_name(pod), result_scope);
     return engine_guard_allows(self, guard, result_scope);
@@ -6160,8 +6163,8 @@ engine_add_circuit_breaker(PodEngine     *self,
 /*
  * engine_block_resolve_pod:
  *
- * The pod a guarded inline block belongs to. A block without a guard has
- * no pod name and needs none.
+ * The pod an inline block belongs to. A standalone block has no pod name
+ * and needs none.
  */
 static gboolean
 engine_block_resolve_pod(PodEngine    *self,

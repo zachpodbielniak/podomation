@@ -216,8 +216,8 @@ typedef struct _PodDslRetryBlock {
 /**
  * PodDslParallelBlock:
  * @body_stmts: (element-type PodDslStatement): statements to execute in parallel
- * @pod_name: (nullable): the pod of a guarded inline block
- * @event_name: (nullable): the event of a guarded inline block
+ * @pod_name: (nullable): the pod of an inline block
+ * @event_name: (nullable): the event of an inline block
  * @guard: (nullable): the where clause of an inline block
  *
  * A parallel block that runs its body statements concurrently.
@@ -225,21 +225,21 @@ typedef struct _PodDslRetryBlock {
 typedef struct _PodDslParallelBlock {
 	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
 
-	/* The `pod->event where cond =>` an inline block was written after.
-	 * Set only when there was a where clause; it decides the block as a
-	 * whole, once, before any of its statements run. */
+	/* The `pod->event where cond =>` an inline block was written after,
+	 * all NULL for a standalone one. It decides the block as a whole,
+	 * once, before any of its statements run. */
 	gchar          *pod_name;    /* nullable */
 	gchar          *event_name;  /* nullable */
 	PodDslCondNode *guard;       /* nullable, owned */
 	gpointer        rt_pod;      /* Runtime PodPod* (owned reference), set by
-	                              * engine init when there is a guard */
+	                              * engine init for an inline block */
 } PodDslParallelBlock;
 
 /**
  * PodDslSyncBlock:
  * @body_stmts: (element-type PodDslStatement): statements to execute synchronously
- * @pod_name: (nullable): the pod of a guarded inline block
- * @event_name: (nullable): the event of a guarded inline block
+ * @pod_name: (nullable): the pod of an inline block
+ * @event_name: (nullable): the event of an inline block
  * @guard: (nullable): the where clause of an inline block
  *
  * An explicit synchronous execution block (counterpart to parallel).
@@ -249,12 +249,12 @@ typedef struct _PodDslParallelBlock {
 typedef struct _PodDslSyncBlock {
 	GPtrArray *body_stmts;  /* GPtrArray of PodDslStatement* */
 
-	/* As in PodDslParallelBlock: an inline block's where clause. */
+	/* As in PodDslParallelBlock: what an inline block was written after. */
 	gchar          *pod_name;    /* nullable */
 	gchar          *event_name;  /* nullable */
 	PodDslCondNode *guard;       /* nullable, owned */
 	gpointer        rt_pod;      /* Runtime PodPod* (owned reference), set by
-	                              * engine init when there is a guard */
+	                              * engine init for an inline block */
 } PodDslSyncBlock;
 
 /**

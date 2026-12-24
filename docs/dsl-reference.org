@@ -1465,6 +1465,7 @@ parent scope, and execution continues after the block --- this is the implicit
 };
 #+end_example
 
+- The block runs for the event it was written after and for no other, whatever is in it. A standalone =parallel { }= has no event of its own: each binding in it names one
 - Each statement inside the block is a separate branch
 - Each branch gets a *cloned copy* of the result scope for isolation
 - After all branches complete, results merge back (last-write-wins for same result name)

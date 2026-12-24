@@ -451,6 +451,40 @@ test_guard_inline_body(void)
     bench_clear(&b);
 }
 
+/*
+ * An inline block runs for the event it was written after, whether or not
+ * there is a where clause. A function call or an `if` in it names no
+ * event, and used to run on every event of every pod.
+ */
+static void
+test_guard_inline_block_event(void)
+{
+    static const gchar *const dsl[] = {
+        "fn say(x) { rec->said(\"{x}\"); }\n"
+        "pod s = src->new();\n"
+        "pod t = src->new();\n"
+        "s->on_x => sync {\n"
+        "    say(\"fn\");\n"
+        "    if event->a == \"1\" { say(\"if\"); }\n"
+        "    rec->direct();\n"
+        "};\n"
+        "if event->a == \"1\" {\n"
+        "    s->on_x => parallel { say(\"par\"); };\n"
+        "}\n",
+        NULL
+    };
+    Bench b;
+
+    bench_init(&b, dsl);
+    bench_fire(&b, "s", "on_y", "{'a': <'1'>}");
+    assert_log(b.rec, "");
+    bench_fire(&b, "t", "on_x", "{'a': <'1'>}");
+    assert_log(b.rec, "");
+    bench_fire(&b, "s", "on_x", "{'a': <'1'>}");
+    assert_log(b.rec, "said('fn',) said('if',) direct said('par',) ");
+    bench_clear(&b);
+}
+
 /* And so does an inline block, decided once for the whole block. */
 static void
 test_guard_inline_block(void)
@@ -949,6 +983,8 @@ main(int   argc,
                     test_guard_compound_nested);
     g_test_add_func("/engine-dsl/guard/inline-body",
                     test_guard_inline_body);
+    g_test_add_func("/engine-dsl/guard/inline-block-event",
+                    test_guard_inline_block_event);
     g_test_add_func("/engine-dsl/guard/inline-block",
                     test_guard_inline_block);
     g_test_add_func("/engine-dsl/programs/all-run", test_programs_all_run);

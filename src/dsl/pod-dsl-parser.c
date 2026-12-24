@@ -1776,22 +1776,20 @@ fail:
 /* --- Parse: block statements --- */
 
 /*
- * block_take_guard:
+ * block_take_event:
  *
- * Moves the where clause of `pod->event where cond => parallel { }` (or
- * sync) from the binding the block was written after to the block. The
- * binding is freed once the block has taken its place, and its guard used
- * to be freed with it, so the block ran on every event.
+ * Moves the pod, the event and the where clause of `pod->event where cond
+ * => parallel { }` (or sync) from the binding the block was written after
+ * to the block. The binding is freed once the block has taken its place,
+ * and all three used to be freed with it, so what in the block names no
+ * event of its own ran on every one.
  */
 static void
-block_take_guard(PodDslBinding   *binding,
+block_take_event(PodDslBinding   *binding,
                  gchar          **pod_name,
                  gchar          **event_name,
                  PodDslCondNode **guard)
 {
-    if (binding->guard == NULL)
-        return;
-
     *pod_name   = g_strdup(binding->pod_name);
     *event_name = g_strdup(binding->event_name);
     *guard      = g_steal_pointer(&binding->guard);
@@ -3730,7 +3728,7 @@ parse_single_statement(PodDslParser  *self,
                     stmt->parallel_block =
                         binding->handler_parallel;
                     binding->handler_parallel = NULL;
-                    block_take_guard(binding,
+                    block_take_event(binding,
                                      &stmt->parallel_block->pod_name,
                                      &stmt->parallel_block->event_name,
                                      &stmt->parallel_block->guard);
@@ -3741,7 +3739,7 @@ parse_single_statement(PodDslParser  *self,
                     stmt->sync_block =
                         binding->handler_sync;
                     binding->handler_sync = NULL;
-                    block_take_guard(binding,
+                    block_take_event(binding,
                                      &stmt->sync_block->pod_name,
                                      &stmt->sync_block->event_name,
                                      &stmt->sync_block->guard);
@@ -4808,7 +4806,7 @@ parse_statement(PodDslParser   *self,
                     stmt->parallel_block =
                         binding->handler_parallel;
                     binding->handler_parallel = NULL;
-                    block_take_guard(binding,
+                    block_take_event(binding,
                                      &stmt->parallel_block->pod_name,
                                      &stmt->parallel_block->event_name,
                                      &stmt->parallel_block->guard);
@@ -4818,7 +4816,7 @@ parse_statement(PodDslParser   *self,
                     stmt->kind = POD_DSL_STMT_SYNC;
                     stmt->sync_block = binding->handler_sync;
                     binding->handler_sync = NULL;
-                    block_take_guard(binding,
+                    block_take_event(binding,
                                      &stmt->sync_block->pod_name,
                                      &stmt->sync_block->event_name,
                                      &stmt->sync_block->guard);
