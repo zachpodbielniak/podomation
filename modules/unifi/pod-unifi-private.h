@@ -22,7 +22,7 @@ struct _PodUnifiModule
     gchar       *username;
     gchar       *password;
     gchar       *site;              /* default: "default" */
-    gboolean     verify_ssl;        /* default: FALSE (self-signed certs) */
+    gboolean     verify_ssl;        /* always on: FALSE only warns */
     gboolean     is_udm;            /* TRUE for UniFi OS (UDM/UCG/UNVR) */
 
     /* Session state */

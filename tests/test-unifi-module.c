@@ -18,6 +18,8 @@
 #include "../modules/unifi/pod-unifi-source.c"
 #include "../modules/unifi/pod-unifi-handler.c"
 
+#include "pod-test-quiet.h"
+
 /* ------------------------------------------------------------------ */
 /* Test: GType registration                                           */
 /* ------------------------------------------------------------------ */
@@ -669,7 +671,7 @@ test_unifi_properties_defaults(void)
 	g_assert_cmpstr(host, ==, "192.168.1.1");
 	g_assert_cmpuint(port, ==, 443);
 	g_assert_cmpstr(site, ==, "default");
-	g_assert_false(verify_ssl);
+	g_assert_true(verify_ssl);
 	g_assert_true(is_udm);
 
 	g_object_unref(m);
@@ -694,7 +696,7 @@ test_unifi_properties_set_get(void)
 	             "host", "10.0.0.1",
 	             "port", (guint)8443,
 	             "site", "mysite",
-	             "verify-ssl", TRUE,
+	             "verify-ssl", FALSE,
 	             "is-udm", FALSE,
 	             NULL);
 	g_object_get(m,
@@ -708,7 +710,7 @@ test_unifi_properties_set_get(void)
 	g_assert_cmpstr(host, ==, "10.0.0.1");
 	g_assert_cmpuint(port, ==, 8443);
 	g_assert_cmpstr(site, ==, "mysite");
-	g_assert_true(verify_ssl);
+	g_assert_false(verify_ssl);
 	g_assert_false(is_udm);
 
 	g_object_unref(m);
@@ -951,6 +953,27 @@ test_unifi_int_accessor_reads_both_shapes(void)
     g_object_unref(m);
 }
 
+/* Certificates are verified whatever verify_ssl says, and it says so. */
+static void
+test_unifi_verify_ssl(void)
+{
+	guint i;
+
+	for (i = 0; i < 2; i++) {
+		PodUnifiModule   *m = pod_unifi_module_new();
+		PodTestQuiet      quiet;
+		g_autofree gchar *said = NULL;
+
+		g_object_set(m, "verify-ssl", i == 0, NULL);
+		pod_test_quiet_begin(&quiet);
+		ensure_session(m);
+		said = pod_test_quiet_end(&quiet);
+		g_assert_true((strstr(said, "verify_ssl: false has no effect")
+		               != NULL) == (i == 1));
+		g_object_unref(m);
+	}
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -958,6 +981,7 @@ main(int   argc,
 	g_test_init(&argc, &argv, NULL);
 
 	/* Type / hierarchy */
+	g_test_add_func("/unifi/verify-ssl", test_unifi_verify_ssl);
 	g_test_add_func("/unifi/type-registration",
 	                test_unifi_type_registration);
 	g_test_add_func("/unifi/type-stable",

@@ -77,20 +77,16 @@ ensure_session(PodUnifiModule *self)
             "timeout", 30,
             NULL);
 
+        /*
+         * Turning verification off was accepted and never did anything.
+         * Say so: somebody reading the failed handshakes would look
+         * elsewhere.
+         */
         if (!self->verify_ssl)
-        {
-            GTlsDatabase *tls;
-
-            tls = g_tls_backend_get_default_database(
-                      g_tls_backend_get_default());
-            (void)tls;
-            g_object_set(self->session,
-                         "tls-interaction", NULL,
-                         NULL);
-
-            /* Accept self-signed certs */
-            soup_session_set_tls_interaction(self->session, NULL);
-        }
+            g_warning("Podomation: unifi: verify_ssl: false has no effect, "
+                      "certificates are still verified; add the "
+                      "controller's certificate to the system's trusted "
+                      "ones");
     }
 
     return self->session;
@@ -417,7 +413,7 @@ pod_unifi_module_get_config_example(PodModule *module)
         "    password: \"secret\"\n"
         "    site: \"default\"\n"
         "    is_udm: true\n"
-        "    verify_ssl: false\n"
+        "    verify_ssl: true\n"
         "    poll_interval: 10000\n";
 }
 
@@ -435,7 +431,7 @@ pod_unifi_module_get_help(PodModule *module)
         "    password: \"secret\"           # User password\n"
         "    site: \"default\"              # UniFi site name\n"
         "    is_udm: true                 # TRUE for UDM/UCG/UNVR (UniFi OS)\n"
-        "    verify_ssl: false            # Self-signed cert support\n"
+        "    verify_ssl: true             # false has no effect: always verified\n"
         "    poll_interval: 10000         # Event poll interval (ms)\n"
         "\n"
         "EVENTS (source) — Network\n"
@@ -509,7 +505,8 @@ pod_unifi_module_get_help(PodModule *module)
         "\n"
         "NOTES\n"
         "  - Requires a LOCAL user account (not Ubiquiti SSO).\n"
-        "  - Self-signed certs are accepted by default (verify_ssl: false).\n"
+        "  - Certificates are always verified: add a self-signed one to the\n"
+        "    system's trusted certificates.\n"
         "  - UDM/UCG/UNVR devices use is_udm: true (different API paths).\n"
         "  - Event source uses polling; WebSocket support planned.\n"
         "  - Protect API requires UniFi OS device (UDM Pro, UNVR, etc.).\n";
@@ -750,7 +747,7 @@ pod_unifi_module_class_init(PodUnifiModuleClass *klass)
     unifi_properties[PROP_VERIFY_SSL] =
         g_param_spec_boolean("verify-ssl", "Verify SSL",
                              "Verify TLS certificates",
-                             FALSE,
+                             TRUE,
                              G_PARAM_READWRITE |
                              G_PARAM_CONSTRUCT |
                              G_PARAM_STATIC_STRINGS);
@@ -793,7 +790,7 @@ pod_unifi_module_init(PodUnifiModule *self)
     self->username               = NULL;
     self->password               = NULL;
     self->site                   = NULL;
-    self->verify_ssl             = FALSE;
+    self->verify_ssl             = TRUE;
     self->is_udm                 = TRUE;
 
     self->session                = NULL;
