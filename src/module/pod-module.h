@@ -381,6 +381,10 @@ gboolean     pod_module_set_setting     (PodModule   *self,
  * there to be used. pod_event_source_start() refuses to start a module
  * for which it is not, because a listener with no secret accepts anybody.
  *
+ * The same goes for a listener that has no credential, but was given a key
+ * it does not know: that may be the credential, misspelt. A module that
+ * does not listen, its `listen-port` being 0, is always fit to start.
+ *
  * Returns: %FALSE with @error set when one was configured and could not
  *   be read
  */

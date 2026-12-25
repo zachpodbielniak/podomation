@@ -133,7 +133,7 @@ pod <name> = <module>-><constructor>(<args>);
 - =<name>= is a unique identifier for this pod instance
 - =<module>= is the registered name of an event source module
 - =<constructor>= is the factory function on that module
-- =<args>= is a comma-separated list of arguments
+- =<args>= is a comma-separated list of arguments, all positional or all =name: value=; a name the constructor does not have is an error, and a module's other settings go in =<module>->config(...)=
 
 *** Examples
 :PROPERTIES:

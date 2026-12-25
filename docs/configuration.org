@@ -396,9 +396,11 @@ Every key of a =modules:= block is one of the module's settings, with =_= for =-
 
 - A key the module does not have is a warning, =modules.NAME.KEY is ignored=, and so is a block for a module that is not loaded. With =->config()= it is an error and the program does not load.
 - A value that cannot be the setting's (a word for a number, a number out of range, a fraction for an integer) is a warning and the setting keeps what it had.
-- A secret reference that could not be resolved (=${NAME}= with no such secret) in the setting that authenticates callers stops that listener: =webhook_secret=, =signing_secret=, =public_key=, =auth_user= and =auth_pass=. It would otherwise listen without checking anybody.
+- The settings that authenticate callers are =webhook_secret=, =signing_secret=, =public_key=, =auth_user= and =auth_pass=. One that is there and cannot be used stops that listener, which would otherwise listen without checking anybody: =${NAME}= with no such variable, a key with nothing after it (=webhook_secret:=), a list or a mapping. An empty string in quotes (=webhook_secret: ""=) says that there is none.
+- A listener that ends up with no credential does not start either when its block has a key the module does not know: that may be the credential, misspelt. The error names the key. With a credential set the key is only the warning above.
+- A constructor takes only the arguments =podomation help-module= lists for it. Another keyword (=http->new(port: 8080, auth_user: "x")=) is an error and the program does not load; such a setting goes in =->config()=.
 - A webhook listener (github, gitlab, gitea, forgejo, sentry, slack) with no secret configured starts and warns that its calls are not verified. discord without a usable public key, and http or alertmanager with =auth_pass= and no =auth_user=, do not start.
-- =listen_port= of github and gitlab has no default in the file any more (it was 9876 and 9877, and no pod ever got it): not set, the pod uses the port it was made with, or the module's own default.
+- A github or gitlab pod for which nothing sets =listen_port= does not listen. The defaults the file used to name (9876 and 9877) never reached a pod.
 
 Before VENTURE #1031 most of these were dropped without a word: a pod was made from the module's defaults, so =->config(webhook_secret: ...)= was accepted and the calls were not verified.
 

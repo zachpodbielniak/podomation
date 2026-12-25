@@ -12,6 +12,9 @@
 
 #include "pod-gitlab-private.h"
 
+/* What pod-config.c gives modules.gitlab.listen_port to begin with. */
+#define POD_GITLAB_CONFIG_PORT (9877)
+
 /* --- Properties --- */
 
 enum
@@ -220,13 +223,43 @@ pod_gitlab_module_configure_impl(PodModule *module,
     }
 
     if (gc->listen_port > 0)
+    {
+        GHashTable *fields = pod_config_get_module_fields(cfg, "gitlab");
+
         self->listen_port = gc->listen_port;
+        self->port_not_chosen =
+            gc->listen_port == POD_GITLAB_CONFIG_PORT &&
+            (fields == NULL || !g_hash_table_contains(fields, "listen_port"));
+    }
 
     if (gc->bind_address != NULL)
     {
         g_free(self->bind_address);
         self->bind_address = g_strdup(gc->bind_address);
     }
+}
+
+/*
+ * pod_gitlab_module_create_instance:
+ *
+ * The module itself, started by a program that embeds it, listens on the
+ * configuration's default port. A pod never has: it listens where it is
+ * told to and nowhere else, so the default is not handed on to it as the
+ * settings somebody chose are.
+ */
+static PodModule *
+pod_gitlab_module_create_instance(PodModule   *module,
+                                  const gchar *constructor_name,
+                                  GPtrArray   *constructor_args)
+{
+    PodModule *instance = pod_module_new_instance(module);
+
+    (void)constructor_name;
+    (void)constructor_args;
+
+    if (POD_GITLAB_MODULE(module)->port_not_chosen)
+        g_object_set(instance, "listen-port", 0u, NULL);
+    return instance;
 }
 
 /* --- GObject lifecycle --- */
@@ -293,6 +326,7 @@ pod_gitlab_module_set_property(GObject      *object,
         break;
     case PROP_LISTEN_PORT:
         self->listen_port = g_value_get_uint(value);
+        self->port_not_chosen = FALSE;
         break;
     case PROP_BIND_ADDRESS:
         g_free(self->bind_address);
@@ -355,6 +389,7 @@ pod_gitlab_module_class_init(PodGitlabModuleClass *klass)
     mod_class->activate           = pod_gitlab_module_activate;
     mod_class->deactivate         = pod_gitlab_module_deactivate;
     mod_class->configure          = pod_gitlab_module_configure_impl;
+    mod_class->create_instance    = pod_gitlab_module_create_instance;
 
     props[PROP_API_URL] =
         g_param_spec_string("api-url", "API URL",

@@ -358,7 +358,9 @@ network->config_from_file("/etc/podomation/network.yaml");
 unknown key is a hard error at validate time. Check names with
 `podomation help-module <module>` first. What it sets reaches every pod made from the
 module afterwards; a pod's own constructor arguments win. An unknown key in the YAML
-`modules:` block is only a warning (`modules.NAME.KEY is ignored`), so read the log.
+`modules:` block is only a warning (`modules.NAME.KEY is ignored`), so read the log. A constructor
+refuses a keyword that is not one of its own arguments: settings such as a listener's
+`auth_user` go in `->config()`, not in `->new()`.
 
 ## Embedded languages
 

@@ -22,6 +22,7 @@ struct _PodGitlabModule
     gchar       *access_token;      /* Personal/project access token */
     gchar       *webhook_path;      /* URL path, e.g. "/gitlab" */
     guint        listen_port;       /* Port for webhook listener */
+    gboolean     port_not_chosen;   /* it is the configuration's default */
     gchar       *bind_address;      /* Interface to bind */
 
     /* Runtime state */

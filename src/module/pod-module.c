@@ -44,8 +44,11 @@ struct _PodModulePrivate
     PodConfig  *config;
 
     /* The inbound credentials configured with a value that came to
-     * nothing: a set of property names. */
+     * nothing: what was wrong, by property name. */
     GHashTable *unusable;
+
+    /* A key of the configuration that is no setting of the module's. */
+    gchar      *unknown;
 };
 
 G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE(PodModule, pod_module, G_TYPE_OBJECT)
@@ -192,6 +195,7 @@ pod_module_dispose(GObject *object)
 
     g_clear_object(&priv->config);
     g_clear_pointer(&priv->unusable, g_hash_table_unref);
+    g_clear_pointer(&priv->unknown, g_free);
 
     G_OBJECT_CLASS(pod_module_parent_class)->dispose(object);
 }
@@ -258,7 +262,8 @@ pod_module_init(PodModule *self)
     priv->configured = FALSE;
     priv->config     = NULL;
     priv->unusable   = g_hash_table_new_full(g_str_hash, g_str_equal,
-                                             g_free, NULL);
+                                             g_free, g_free);
+    priv->unknown    = NULL;
 }
 
 /* --- Settings by name --- */
@@ -532,7 +537,8 @@ pod_module_set_setting(PodModule    *self,
         return FALSE;
 
     if (unresolved && pod_config_setting_is_inbound_credential(name))
-        g_hash_table_add(priv->unusable, g_strdup(property_name));
+        g_hash_table_insert(priv->unusable, g_strdup(property_name),
+                            g_strdup(POD_CONFIG_VARIABLE_NOT_SET));
 
     return TRUE;
 }
@@ -619,6 +625,39 @@ static const struct
     { "udev",         "subsystem_filter",      "subsystem" }
 };
 
+/* The property a key of @block is for. */
+static gchar *
+setting_property_for_key(const gchar *block,
+                         const gchar *key)
+{
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(setting_aliases); i++)
+    {
+        if (g_str_equal(setting_aliases[i].block, block) &&
+            g_str_equal(setting_aliases[i].key, key))
+            return g_strdup(setting_aliases[i].property);
+    }
+
+    return setting_property_name(key);
+}
+
+/* Remembers @key when @self has no such setting. */
+static void
+module_note_key(PodModule   *self,
+                const gchar *key,
+                const gchar *property_name)
+{
+    PodModulePrivate *priv = pod_module_get_instance_private(self);
+
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(self),
+                                     property_name) != NULL)
+        return;
+
+    g_free(priv->unknown);
+    priv->unknown = g_strdup(key);
+}
+
 /* Applies each of @settings, a block's keys and values. */
 static void
 module_apply_settings(PodModule   *self,
@@ -636,21 +675,12 @@ module_apply_settings(PodModule   *self,
     g_hash_table_iter_init(&iter, settings);
     while (g_hash_table_iter_next(&iter, &key, &text))
     {
-        g_autofree gchar    *property_name = setting_property_name(key);
+        g_autofree gchar    *property_name = NULL;
         g_autoptr(GVariant)  value = NULL;
         g_autoptr(GError)    error = NULL;
-        guint                i;
 
-        for (i = 0; i < G_N_ELEMENTS(setting_aliases); i++)
-        {
-            if (g_str_equal(setting_aliases[i].block, block) &&
-                g_str_equal(setting_aliases[i].key, key))
-            {
-                g_free(property_name);
-                property_name = g_strdup(setting_aliases[i].property);
-            }
-        }
-
+        property_name = setting_property_for_key(block, key);
+        module_note_key(self, key, property_name);
         value = g_variant_ref_sink(pod_variant_new_string_lossy(text));
         if (!module_store_setting(self, property_name, value, &error) &&
             report)
@@ -664,8 +694,8 @@ module_apply_settings(PodModule   *self,
  *
  * Applies what configure() does not: the keys of the module's block that
  * PodModuleConfigs has no field for; those it has one for, when the module
- * has no configure() to look at them; and which credentials named an
- * environment variable that is not there.
+ * has no configure() to look at them; which credentials came to nothing;
+ * and that there was a key the module does not know.
  */
 static void
 module_take_config_settings(PodModule *self,
@@ -675,11 +705,17 @@ module_take_config_settings(PodModule *self,
     PodModulePrivate *priv = pod_module_get_instance_private(self);
     const gchar      *block = module_config_name(self);
     GHashTable       *unresolved;
+    GHashTable       *fields;
     GHashTableIter    iter;
     gpointer          key;
+    gpointer          wrong;
 
     if (block == NULL)
         return;
+
+    /* What the last configuration had wrong is over. */
+    g_hash_table_remove_all(priv->unusable);
+    g_clear_pointer(&priv->unknown, g_free);
 
     module_apply_settings(self, block,
                           pod_config_get_module_settings(config, block),
@@ -690,13 +726,22 @@ module_take_config_settings(PodModule *self,
                               report);
 
     unresolved = pod_config_get_unresolved_settings(config, block);
+    fields     = pod_config_get_module_fields(config, block);
     if (unresolved != NULL)
     {
         g_hash_table_iter_init(&iter, unresolved);
-        while (g_hash_table_iter_next(&iter, &key, NULL))
+        while (g_hash_table_iter_next(&iter, &key, &wrong))
         {
+            g_autofree gchar *property_name = NULL;
+
+            property_name = setting_property_for_key(block, key);
             if (pod_config_setting_is_inbound_credential(key))
-                g_hash_table_add(priv->unusable, setting_property_name(key));
+                g_hash_table_insert(priv->unusable, g_strdup(property_name),
+                                    g_strdup(wrong));
+
+            /* One with a field is known under a name of its own. */
+            if (fields == NULL || !g_hash_table_contains(fields, key))
+                module_note_key(self, key, property_name);
         }
     }
 }
@@ -719,40 +764,100 @@ module_configure(PodModule *self,
     module_take_config_settings(self, POD_CONFIG(config), report);
 }
 
+/* Whether @self has a string property @name, and whether it says anything. */
+static gboolean
+module_has_text(PodModule   *self,
+                const gchar *name,
+                gboolean    *filled)
+{
+    g_autofree gchar *current = NULL;
+    GParamSpec       *pspec;
+
+    pspec = g_object_class_find_property(G_OBJECT_GET_CLASS(self), name);
+    if (pspec == NULL || pspec->value_type != G_TYPE_STRING)
+        return FALSE;
+
+    g_object_get(self, name, &current, NULL);
+    *filled = current != NULL && current[0] != '\0';
+    return TRUE;
+}
+
+/* Whether @self is a listener that will accept anybody. */
+static gboolean
+module_is_open(PodModule *self)
+{
+    static const gchar *const credentials[] = {
+        "webhook-secret", "signing-secret", "public-key", "auth-user"
+    };
+    gboolean takes_one = FALSE;
+    guint    i;
+
+    for (i = 0; i < G_N_ELEMENTS(credentials); i++)
+    {
+        gboolean filled = FALSE;
+
+        if (!module_has_text(self, credentials[i], &filled))
+            continue;
+        if (filled)
+            return FALSE;
+        takes_one = TRUE;
+    }
+
+    return takes_one;
+}
+
 gboolean
 pod_module_check_credentials(PodModule  *self,
                              GError    **error)
 {
     PodModulePrivate *priv;
     GHashTableIter    iter;
+    GParamSpec       *port;
     gpointer          key;
+    gpointer          wrong;
 
     g_return_val_if_fail(POD_IS_MODULE(self), FALSE);
 
     priv = pod_module_get_instance_private(self);
 
-    g_hash_table_iter_init(&iter, priv->unusable);
-    while (g_hash_table_iter_next(&iter, &key, NULL))
+    /* Port 0 is how a webhook module is told not to listen. */
+    port = g_object_class_find_property(G_OBJECT_GET_CLASS(self),
+                                        "listen-port");
+    if (port != NULL && port->value_type == G_TYPE_UINT)
     {
-        GParamSpec       *pspec;
+        guint number = 0;
+
+        g_object_get(self, "listen-port", &number, NULL);
+        if (number == 0)
+            return TRUE;
+    }
+
+    g_hash_table_iter_init(&iter, priv->unusable);
+    while (g_hash_table_iter_next(&iter, &key, &wrong))
+    {
         g_autofree gchar *setting = NULL;
+        gboolean          filled = FALSE;
 
         /* One that has a value after all was given it some other way. */
-        pspec = g_object_class_find_property(G_OBJECT_GET_CLASS(self), key);
-        if (pspec != NULL && pspec->value_type == G_TYPE_STRING)
-        {
-            g_autofree gchar *current = NULL;
-
-            g_object_get(self, (const gchar *)key, &current, NULL);
-            if (current != NULL && current[0] != '\0')
-                continue;
-        }
+        if (module_has_text(self, key, &filled) && filled)
+            continue;
 
         setting = g_strdelimit(g_strdup(key), "-", '_');
         g_set_error(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
-                    "%s: %s names an environment variable that is not set; "
-                    "not listening, because every caller would be accepted",
-                    pod_module_get_name(self), setting);
+                    "%s: %s %s; not listening, because every caller would "
+                    "be accepted",
+                    pod_module_get_name(self), setting,
+                    (const gchar *)wrong);
+        return FALSE;
+    }
+
+    if (priv->unknown != NULL && module_is_open(self))
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+                    "%s: no credential is set and '%s' is not a setting of "
+                    "this module; not listening, because it may be the "
+                    "credential, misspelt, and every caller would be "
+                    "accepted", pod_module_get_name(self), priv->unknown);
         return FALSE;
     }
 
@@ -912,6 +1017,7 @@ pod_module_inherit_config(PodModule *dst,
     PodModulePrivate *dst_priv;
     GHashTableIter    iter;
     gpointer          key;
+    gpointer          wrong;
     GParamSpec **specs;
     guint        n_specs = 0;
     guint        i;
@@ -971,8 +1077,11 @@ pod_module_inherit_config(PodModule *dst,
     /* Exactly @src's: one it has been given since is no longer missing. */
     g_hash_table_remove_all(dst_priv->unusable);
     g_hash_table_iter_init(&iter, src_priv->unusable);
-    while (g_hash_table_iter_next(&iter, &key, NULL))
-        g_hash_table_add(dst_priv->unusable, g_strdup(key));
+    while (g_hash_table_iter_next(&iter, &key, &wrong))
+        g_hash_table_insert(dst_priv->unusable, g_strdup(key),
+                            g_strdup(wrong));
+    g_free(dst_priv->unknown);
+    dst_priv->unknown = g_strdup(src_priv->unknown);
 }
 
 const gchar *const *

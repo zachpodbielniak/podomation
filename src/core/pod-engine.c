@@ -1475,6 +1475,54 @@ variant_value_to_string(GVariant *val)
 }
 
 /*
+ * check_constructor_kwargs:
+ *
+ * Refuses a keyword that is no argument of the constructor. It was dropped
+ * without a word, so a listener given its credentials there listened
+ * without any.
+ */
+static gboolean
+check_constructor_kwargs(PodPod                         *pod,
+                         GHashTable                     *kwargs,
+                         const PodConstructorParamInfo  *params,
+                         guint                           n_params,
+                         GError                        **error)
+{
+    const gchar        *module_name = pod_pod_get_source_module_name(pod);
+    g_autoptr(GString)  known = NULL;
+    GHashTableIter      iter;
+    gpointer            key;
+
+    g_hash_table_iter_init(&iter, kwargs);
+    while (g_hash_table_iter_next(&iter, &key, NULL))
+    {
+        guint i;
+
+        for (i = 0; i < n_params; i++)
+        {
+            if (g_strcmp0(params[i].name, key) == 0)
+                break;
+        }
+        if (i < n_params)
+            continue;
+
+        known = g_string_new(NULL);
+        for (i = 0; i < n_params; i++)
+            g_string_append_printf(known, "%s%s", i > 0 ? ", " : "",
+                                   params[i].name);
+        g_set_error(error, POD_ERROR, POD_ERROR_DSL_INVALID_BINDING,
+                    "Pod '%s': %s->%s() has no argument '%s' (it takes %s); "
+                    "a setting goes in %s->config(...)",
+                    pod_pod_get_name(pod), module_name,
+                    pod_pod_get_constructor_name(pod), (const gchar *)key,
+                    known->str, module_name);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
  * apply_kwargs_to_module:
  *
  * Applies the keyword arguments of `module->config(...)` to a module's
@@ -7284,6 +7332,16 @@ engine_parse_program(PodEngine   *self,
                                 "map keyword arguments",
                                 pod_pod_get_name(pod),
                                 pod_pod_get_source_module_name(pod));
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+
+                /* `source ... with` hands a script settings of its own. */
+                if (g_strcmp0(pod_pod_get_constructor_name(pod),
+                              "new_source") != 0 &&
+                    !check_constructor_kwargs(pod, ctor_kwargs, pi,
+                                              n_params, error))
+                {
                     pod_dsl_program_free(program);
                     return FALSE;
                 }

@@ -708,7 +708,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->gitlab.webhook_secret = NULL;
 	m->gitlab.access_token   = NULL;
 	m->gitlab.webhook_path   = g_strdup("/gitlab");
-	m->gitlab.listen_port    = 0;
+	m->gitlab.listen_port    = 9877;    /* see its create_instance() */
 	m->gitlab.bind_address   = g_strdup("0.0.0.0");
 
 	/* rss (disabled by default) */
@@ -3300,6 +3300,18 @@ pod_config_collect_key(YamlMapping *mapping,
 
 	if (scalar == NULL)
 	{
+		gboolean empty = yaml_node_get_node_type(node) == YAML_NODE_NULL;
+
+		/* Kept for a listener, to which a secret that came to nothing is
+		 * not the same as none. */
+		if (!known || pod_config_setting_is_inbound_credential(key))
+			g_hash_table_insert(
+				pod_config_module_table(&collect->config->module_unresolved,
+				                        collect->module_name),
+				g_strdup(key),
+				g_strdup(empty ? "has no value"
+				               : "is not a single value"));
+
 		/* A null is a key left blank, not a setting. */
 		if (!known && yaml_node_get_node_type(node) != YAML_NODE_NULL)
 			g_warning("pod-config: modules.%s.%s is not a setting this "
@@ -3309,14 +3321,14 @@ pod_config_collect_key(YamlMapping *mapping,
 	}
 
 	value = pod_config_expand_setting(key, scalar, &unresolved);
+	if (g_strcmp0(key, "enabled") == 0)
+		return;
+
 	if (unresolved)
 		g_hash_table_insert(
 			pod_config_module_table(&collect->config->module_unresolved,
 			                        collect->module_name),
-			g_strdup(key), g_strdup(key));
-
-	if (g_strcmp0(key, "enabled") == 0)
-		return;
+			g_strdup(key), g_strdup(POD_CONFIG_VARIABLE_NOT_SET));
 
 	/* One with a field is kept as well, for a module that never looks at
 	 * its fields. */

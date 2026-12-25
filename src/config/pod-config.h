@@ -103,7 +103,7 @@ struct _PodConfig
 	GHashTable       *module_settings;    /* (element-type utf8 GHashTable) — module -> {key -> value} */
 	GHashTable       *module_fields;      /* (element-type utf8 GHashTable) — the same, of what has a field */
 	GHashTable       *module_blocks;      /* (element-type utf8) — set of the modules named */
-	GHashTable       *module_unresolved;  /* (element-type utf8 GHashTable) — module -> set of keys */
+	GHashTable       *module_unresolved;  /* (element-type utf8 GHashTable) — module -> key -> what is wrong */
 };
 
 /* ------------------------------------------------------------------ */
@@ -692,15 +692,26 @@ GHashTable *pod_config_get_module_fields(PodConfig   *self,
 GHashTable *pod_config_get_module_blocks(PodConfig *self);
 
 /**
+ * POD_CONFIG_VARIABLE_NOT_SET:
+ *
+ * What is wrong with a setting whose `${NAME}` is unset or empty, as it
+ * goes on from the setting's name.
+ */
+#define POD_CONFIG_VARIABLE_NOT_SET \
+	"names an environment variable that is not set"
+
+/**
  * pod_config_get_unresolved_settings:
  * @self: a #PodConfig
  * @module_name: the name of the `modules:` block
  *
- * Returns the keys of a module's block whose value names an environment
- * variable that is unset or empty.
+ * Returns the keys of a module's block whose value came to nothing, and
+ * what is wrong with each: it names an environment variable that is unset
+ * or empty, or, for a credential and for a key no field holds, there is no
+ * value or more than one. An empty string in quotes is a value.
  *
- * Returns: (transfer none) (nullable) (element-type utf8 utf8): a set of
- *   keys, or %NULL when there are none
+ * Returns: (transfer none) (nullable) (element-type utf8 utf8): what is
+ *   wrong by key, or %NULL when there are none
  */
 GHashTable *pod_config_get_unresolved_settings(PodConfig   *self,
                                                const gchar *module_name);

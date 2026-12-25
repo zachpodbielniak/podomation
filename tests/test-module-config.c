@@ -907,6 +907,212 @@ test_unusable_secret(void)
     }
 }
 
+/* A credential the file has no usable value for, and a key that may be
+ * one misspelt, keep a listener shut; "" is how it is opened. */
+static void
+test_secret_in_file(void)
+{
+    static const struct
+    {
+        const gchar *line;     /* %s is the credential's name */
+        const gchar *said;     /* in what the refusal says; NULL: started */
+    } files[] = {
+        { "%s:",                 "has no value" },
+        { "%s: ~",               "has no value" },
+        { "%s: [\"hush\"]",      "is not a single value" },
+        { "%s: {a: \"hush\"}",   "is not a single value" },
+        { "%s: \"${POD_TEST_NOT_SET}\"", "not set" },
+        { "%sx: \"hush\"",       "misspelt" },
+        { "%sx: [\"hush\"]",     "misspelt" },
+        { "%sx:",                "misspelt" },
+        { "%s: \"\"",            NULL }
+    };
+    guint i;
+    guint j;
+
+    g_unsetenv("POD_TEST_NOT_SET");
+
+    for (i = 0; i < G_N_ELEMENTS(listeners); i++)
+    {
+        const gchar *const names[] = { listeners[i].module, NULL };
+
+        for (j = 0; j < G_N_ELEMENTS(files); j++)
+        {
+            g_auto(GStrv)     around = g_strsplit(files[j].line, "%s", 2);
+            g_autofree gchar *yaml = NULL;
+            g_autofree gchar *said = NULL;
+            g_autofree gchar *warned = NULL;
+            g_autoptr(PodModule) instance = NULL;
+            g_autoptr(GError) error = NULL;
+            PodEngine        *engine;
+            PodModule        *module;
+
+            yaml = g_strdup_printf("modules:\n  %s:\n    %s%s%s\n",
+                                   listeners[i].module, around[0],
+                                   listeners[i].secret, around[1]);
+            engine = engine_new(names, yaml, &warned);
+            module = engine_module(engine, listeners[i].module);
+            set_setting(module, listeners[i].port, g_variant_new_int64(1));
+
+            instance = pod_module_create_instance(module, "new", NULL);
+            if (files[j].said == NULL)
+            {
+                /* Port 1 is not ours to open, so ask only this. */
+                g_assert_true(pod_module_check_credentials(instance,
+                                                           &error));
+                g_assert_no_error(error);
+            }
+            else
+            {
+                g_assert_false(pod_event_source_start(
+                    POD_EVENT_SOURCE(instance), NULL, &error));
+                said = g_strdup(error->message);
+                g_test_message("%s", said);
+                g_assert_nonnull(strstr(said, files[j].said));
+                g_assert_nonnull(strstr(said, listeners[i].secret));
+                g_assert_nonnull(strstr(said, "not listening"));
+                g_assert_null(strstr(said, "hush"));
+            }
+
+            /* The key nobody knows matters only while anybody would be
+             * let in. */
+            if (g_strcmp0(files[j].said, "misspelt") == 0)
+            {
+                g_clear_error(&error);
+                set_setting(instance,
+                            listeners[i].user != NULL ? listeners[i].user
+                                                      : listeners[i].secret,
+                            g_variant_new_string("right"));
+                g_assert_true(pod_module_check_credentials(instance,
+                                                           &error));
+                g_assert_no_error(error);
+            }
+            g_object_unref(engine);
+        }
+    }
+}
+
+/* A keyword the constructor does not have was dropped, credentials among
+ * them. */
+static void
+test_unknown_ctor_keyword(void)
+{
+    static const gchar *const names[] = { "http", "log", NULL };
+    static const struct
+    {
+        const gchar *dsl;
+        const gchar *keyword;    /* NULL when it is one */
+    } programs[] = {
+        { "pod h = http->new(port: 1, auth_user: \"x\", auth_pass: \"y\");",
+          "'auth_" },
+        { "pod h = http->new(prot: 1);", "'prot'" },
+        { "pod h = http->new(port: 1, bind_address: \"127.0.0.1\");", NULL }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(programs); i++)
+    {
+        PodEngine        *engine = engine_new(names, NULL, NULL);
+        g_autoptr(GError) error = NULL;
+
+        if (pod_engine_parse_dsl(engine, programs[i].dsl, &error))
+        {
+            g_assert_no_error(error);
+            g_assert_null(programs[i].keyword);
+        }
+        else
+        {
+            g_assert_nonnull(programs[i].keyword);
+            g_assert_nonnull(strstr(error->message, programs[i].keyword));
+            g_assert_nonnull(strstr(error->message, "port, bind_address"));
+            g_assert_nonnull(strstr(error->message, "http->config("));
+        }
+        g_object_unref(engine);
+    }
+}
+
+/* Where a listener listens when nothing says where: as v1.4.0 did, for the
+ * module and for its pods. */
+static void
+test_default_ports(void)
+{
+    static const struct
+    {
+        const gchar *module;
+        const gchar *property;
+        guint        itself;     /* the module, started by a host */
+        guint        made;       /* a pod of it */
+    } ports[] = {
+        { "github",       "listen-port", 0,    0 },
+        { "gitlab",       "listen-port", 9877, 0 },
+        { "gitea",        "listen-port", 9878, 9878 },
+        { "alertmanager", "listen-port", 9879, 9879 },
+        { "forgejo",      "listen-port", 9880, 9880 },
+        { "slack",        "listen-port", 9880, 9880 },
+        { "discord",      "listen-port", 9881, 9881 },
+        { "sentry",       "listen-port", 9882, 9882 },
+        { "http",         "port",        8080, 8080 }
+    };
+    g_autofree gchar *dir = g_dir_make_tmp("pod-ports-XXXXXX", NULL);
+    g_autofree gchar *path = g_build_filename(dir, "m.yaml", NULL);
+    guint             i;
+
+    g_assert_true(g_file_set_contents(path, "bind_address: \"127.0.0.1\"\n",
+                                      -1, NULL));
+
+    for (i = 0; i < G_N_ELEMENTS(ports); i++)
+    {
+        const gchar *const names[] = { ports[i].module, NULL };
+        PodEngine        *engine = engine_new(names, NULL, NULL);
+        g_autofree gchar *dsl = NULL;
+        GError           *error = NULL;
+
+        dsl = g_strdup_printf("pod a = %s->new();\n"
+                              "pod b = %s->new_from_config(\"%s\");\n",
+                              ports[i].module, ports[i].module, path);
+        assert_uint(engine_module(engine, ports[i].module),
+                    ports[i].property, ports[i].itself);
+        pod_engine_parse_dsl(engine, dsl, &error);
+        g_assert_no_error(error);
+        assert_uint(engine_pod(engine, "a"), ports[i].property,
+                    ports[i].made);
+        assert_uint(engine_pod(engine, "b"), ports[i].property,
+                    ports[i].made);
+        g_object_unref(engine);
+
+        g_free(dsl);
+        engine = engine_new(names, NULL, NULL);
+        dsl = g_strdup_printf("%s->config_from_file(\"%s\");\n"
+                              "pod a = %s->new();\n",
+                              ports[i].module, path, ports[i].module);
+        pod_engine_parse_dsl(engine, dsl, &error);
+        g_assert_no_error(error);
+        assert_uint(engine_pod(engine, "a"), ports[i].property,
+                    ports[i].made);
+        g_object_unref(engine);
+    }
+
+    /* The default, chosen, is a port like any other. */
+    for (i = 0; i < 2; i++)
+    {
+        static const gchar *const names[] = { "gitlab", NULL };
+        PodEngine *engine = engine_new(names,
+            i == 0 ? NULL : "modules:\n  gitlab:\n    listen_port: 9877\n",
+            NULL);
+        GError    *error = NULL;
+
+        pod_engine_parse_dsl(engine, i == 0
+            ? "gitlab->config(listen_port: 9877); pod a = gitlab->new();"
+            : "pod a = gitlab->new();", &error);
+        g_assert_no_error(error);
+        assert_uint(engine_pod(engine, "a"), "listen-port", 9877);
+        g_object_unref(engine);
+    }
+
+    g_unlink(path);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void
 test_discord_bad_key(void)
 {
@@ -1039,6 +1245,10 @@ main(int   argc,
     g_test_add_func("/module-config/new-from-config", test_new_from_config);
     g_test_add_func("/module-config/reload", test_reload);
     g_test_add_func("/module-config/unusable-secret", test_unusable_secret);
+    g_test_add_func("/module-config/secret-in-file", test_secret_in_file);
+    g_test_add_func("/module-config/unknown-ctor-keyword",
+                    test_unknown_ctor_keyword);
+    g_test_add_func("/module-config/default-ports", test_default_ports);
     g_test_add_func("/module-config/discord-bad-key", test_discord_bad_key);
     g_test_add_func("/module-config/unsigned-call", test_unsigned_call);
 
