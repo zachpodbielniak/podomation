@@ -137,7 +137,7 @@ watcher->on_modify => ai_claude_code->complete("A file was modified: {path}. Rev
 
 # Log agent responses with session tracking
 agent->on_response => log->write_info("Agent [{session_id}]: {text} (cost: ${cost_usd})");
-agent->on_error => log->write_error("Agent error: {error}");
+agent->/on_error/ => log->write_error("Agent error: {error}");
 #+end_example
 
 *** Result capture with session resume

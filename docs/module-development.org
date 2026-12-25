@@ -614,9 +614,15 @@ struct _PodMessageBrokerClass
     gboolean (*subscribe)    (PodMessageBroker *self, const gchar *topic, GError **error);
     gboolean (*unsubscribe)  (PodMessageBroker *self, const gchar *topic, GError **error);
 
-    gpointer padding[8];
+    void     (*connect_async)  (PodMessageBroker *self, const gchar *uri,
+                                GAsyncReadyCallback callback, gpointer user_data);
+    gboolean (*connect_finish) (PodMessageBroker *self, GAsyncResult *result, GError **error);
+
+    gpointer padding[6];
 };
 #+end_src
+
+A broker is used from the engine's thread only, and its sources and signals belong to the context that was the thread's default when it was connected. =PodMqModule= sees to both. Implement =connect_async= and =connect_finish= when connecting can wait for a server: with only =connect=, a server that does not answer holds up every pod.
 
 To create a new MQ module:
 

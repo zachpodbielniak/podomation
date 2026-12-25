@@ -122,7 +122,7 @@ api->on_post => ai_chat->complete("{body}");
 # Log AI responses
 pod ai = ai_chat->new();
 ai->on_response => log->write_info("AI said: {text}");
-ai->on_error => log->write_error("AI error: {error}");
+ai->/on_error/ => log->write_error("AI error: {error}");
 #+end_example
 
 *** Result capture

@@ -96,5 +96,5 @@ modules:
 #+begin_example
 tls = cert_monitor->new("example.com", 443);
 tls->on_expiring => email->send("admin@example.com", "Certificate expires in {days_remaining} days");
-tls->on_error => log->write_error("TLS check failed: {error}");
+tls->/on_error/ => log->write_error("TLS check failed: {error}");
 #+end_example

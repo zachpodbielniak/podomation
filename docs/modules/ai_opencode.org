@@ -116,7 +116,7 @@ nightly->on_schedule => ai_opencode->complete("Run the nightly code review on /p
 
 # Track responses
 agent->on_response => log->write_info("OpenCode [{session_id}]: {text}");
-agent->on_error => log->write_error("OpenCode error: {error}");
+agent->/on_error/ => log->write_error("OpenCode error: {error}");
 #+end_example
 
 --------------
