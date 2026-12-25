@@ -110,6 +110,10 @@ $(OUTDIR)/tests/test-ssh-module: $(TESTDIR)/test-ssh-module.c $(LIB_STATIC) | $(
 $(OUTDIR)/tests/test-mq-module: $(TESTDIR)/test-mq-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/mq/base -Imodules/mq/fifo -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS)
 
+# The TLS server in this one makes its own certificate.
+$(OUTDIR)/tests/test-redis-module: $(TESTDIR)/test-redis-module.c $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(if $(shell pkg-config --exists gnutls && echo 1),-DHAVE_GNUTLS=1 $(shell pkg-config --cflags gnutls)) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --libs gnutls 2>/dev/null)
+
 $(OUTDIR)/tests/test-mqtt-module: $(TESTDIR)/test-mqtt-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/mq/base -Imodules/mq/mqtt -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS)
 

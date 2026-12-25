@@ -7,7 +7,7 @@
  * Implements SET, GET, PUBLISH, DEL, EXPIRE, LPUSH, RPUSH, LRANGE,
  * HSET, HGET, HDEL, INCR, KEYS and the subscribe/psubscribe actions.
  * Each command handler opens a fresh connection (except subscribe/
- * psubscribe which operate on the persistent sub_socket).
+ * psubscribe which operate on the persistent sub_conn).
  */
 
 #include <podomation.h>
@@ -40,12 +40,12 @@ static const gchar *handler_events[] = {
 /* --- Fresh-connection helper --- */
 
 /*
- * open_cmd_socket:
+ * open_cmd_conn:
  * Open a fresh connection for a one-shot command. Caller must
- * g_object_unref() the returned socket when done.
+ * redis_conn_free() it when done.
  */
-static GSocket *
-open_cmd_socket(PodRedisModule *self, GError **error)
+static RedisConn *
+open_cmd_conn(PodRedisModule *self, GError **error)
 {
     return redis_connect(self, error);
 }
@@ -82,26 +82,24 @@ handle_subscribe(PodRedisModule *self,
         gchar       *ch = g_strstrip(g_strdup(channels[i]));
         const gchar *args[2];
         GError      *error = NULL;
-        gchar       *reply;
 
         /* Track it */
         self->subscribed_channels = g_list_append(
             self->subscribed_channels, g_strdup(ch));
 
-        /* Send immediately if socket is up */
-        if (self->sub_socket != NULL && self->running)
+        /* Send immediately if the connection is up */
+        if (self->sub_conn != NULL && self->running)
         {
             args[0] = "SUBSCRIBE";
             args[1] = ch;
 
-            reply = redis_command(self->sub_socket, args, 2, &error);
-            if (reply == NULL)
+            /* The answer is the reading thread's, as on_subscribe_ok. */
+            if (!redis_send(self->sub_conn, args, 2, &error))
             {
                 g_warning("redis: SUBSCRIBE '%s' failed: %s",
-                          ch, error ? error->message : "unknown");
+                          ch, error->message);
                 g_clear_error(&error);
             }
-            g_free(reply);
         }
 
         g_free(ch);
@@ -148,24 +146,22 @@ handle_psubscribe(PodRedisModule *self,
         gchar       *pat = g_strstrip(g_strdup(patterns[i]));
         const gchar *args[2];
         GError      *error = NULL;
-        gchar       *reply;
 
         self->subscribed_patterns = g_list_append(
             self->subscribed_patterns, g_strdup(pat));
 
-        if (self->sub_socket != NULL && self->running)
+        if (self->sub_conn != NULL && self->running)
         {
             args[0] = "PSUBSCRIBE";
             args[1] = pat;
 
-            reply = redis_command(self->sub_socket, args, 2, &error);
-            if (reply == NULL)
+            /* The answer is the reading thread's, as on_subscribe_ok. */
+            if (!redis_send(self->sub_conn, args, 2, &error))
             {
                 g_warning("redis: PSUBSCRIBE '%s' failed: %s",
-                          pat, error ? error->message : "unknown");
+                          pat, error->message);
                 g_clear_error(&error);
             }
-            g_free(reply);
         }
 
         g_free(pat);
@@ -191,7 +187,7 @@ handle_publish(PodRedisModule *self,
     const gchar *channel = NULL;
     const gchar *message = NULL;
     const gchar *args[3];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
     gboolean     ok;
@@ -212,8 +208,8 @@ handle_publish(PodRedisModule *self,
     if (message == NULL)
         message = "";
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: publish connect failed: %s",
                   error ? error->message : "unknown");
@@ -225,8 +221,8 @@ handle_publish(PodRedisModule *self,
     args[1] = channel;
     args[2] = message;
 
-    reply = redis_command(sock, args, 3, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 3, &error);
+    redis_conn_free(conn);
 
     ok = (reply != NULL);
 
@@ -265,7 +261,7 @@ handle_set(PodRedisModule *self,
     const gchar *key    = NULL;
     const gchar *value  = NULL;
     gint64       expire = 0;
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
     gboolean     ok;
@@ -287,8 +283,8 @@ handle_set(PodRedisModule *self,
     if (value == NULL)
         value = "";
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: set connect failed: %s",
                   error ? error->message : "unknown");
@@ -308,7 +304,7 @@ handle_set(PodRedisModule *self,
         args[3] = "EX";
         args[4] = exp_str;
 
-        reply = redis_command(sock, args, 5, &error);
+        reply = redis_command(conn, args, 5, &error);
     }
     else
     {
@@ -318,10 +314,10 @@ handle_set(PodRedisModule *self,
         args[1] = key;
         args[2] = value;
 
-        reply = redis_command(sock, args, 3, &error);
+        reply = redis_command(conn, args, 3, &error);
     }
 
-    g_object_unref(sock);
+    redis_conn_free(conn);
 
     ok = (reply != NULL && g_strcmp0(reply, "OK") == 0);
 
@@ -348,7 +344,7 @@ handle_get(PodRedisModule *self,
 {
     const gchar *key = NULL;
     const gchar *args[2];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
 
@@ -363,8 +359,8 @@ handle_get(PodRedisModule *self,
         return FALSE;
     }
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: get connect failed: %s",
                   error ? error->message : "unknown");
@@ -375,8 +371,8 @@ handle_get(PodRedisModule *self,
     args[0] = "GET";
     args[1] = key;
 
-    reply = redis_command(sock, args, 2, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 2, &error);
+    redis_conn_free(conn);
 
     if (reply == NULL)
     {
@@ -417,7 +413,7 @@ handle_del(PodRedisModule *self,
     gint          nkeys;
     const gchar **args;
     gint          i;
-    GSocket      *sock;
+    RedisConn    *conn;
     GError       *error = NULL;
     gchar        *reply;
     gboolean      ok;
@@ -441,8 +437,8 @@ handle_del(PodRedisModule *self,
     for (i = 0; i < nkeys; i++)
         args[i + 1] = g_strstrip(keys[i]);
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: del connect failed: %s",
                   error ? error->message : "unknown");
@@ -452,8 +448,8 @@ handle_del(PodRedisModule *self,
         return FALSE;
     }
 
-    reply = redis_command(sock, args, nkeys + 1, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, nkeys + 1, &error);
+    redis_conn_free(conn);
     g_strfreev(keys);
     g_free(args);
 
@@ -495,7 +491,7 @@ handle_expire(PodRedisModule *self,
     gint64       seconds = 0;
     const gchar *args[3];
     gchar        sec_str[32];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
     gboolean     ok;
@@ -516,8 +512,8 @@ handle_expire(PodRedisModule *self,
 
     g_snprintf(sec_str, sizeof(sec_str), "%" G_GINT64_FORMAT, seconds);
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: expire connect failed: %s",
                   error ? error->message : "unknown");
@@ -529,8 +525,8 @@ handle_expire(PodRedisModule *self,
     args[1] = key;
     args[2] = sec_str;
 
-    reply = redis_command(sock, args, 3, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 3, &error);
+    redis_conn_free(conn);
 
     ok = (reply != NULL);
 
@@ -565,7 +561,7 @@ handle_lpush(PodRedisModule *self,
     const gchar *key   = NULL;
     const gchar *value = NULL;
     const gchar *args[3];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
     gboolean     ok;
@@ -586,8 +582,8 @@ handle_lpush(PodRedisModule *self,
     if (value == NULL)
         value = "";
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: lpush connect failed: %s",
                   error ? error->message : "unknown");
@@ -599,8 +595,8 @@ handle_lpush(PodRedisModule *self,
     args[1] = key;
     args[2] = value;
 
-    reply = redis_command(sock, args, 3, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 3, &error);
+    redis_conn_free(conn);
 
     ok = (reply != NULL);
 
@@ -639,7 +635,7 @@ handle_rpush(PodRedisModule *self,
     const gchar *key   = NULL;
     const gchar *value = NULL;
     const gchar *args[3];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
     gboolean     ok;
@@ -660,8 +656,8 @@ handle_rpush(PodRedisModule *self,
     if (value == NULL)
         value = "";
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: rpush connect failed: %s",
                   error ? error->message : "unknown");
@@ -673,8 +669,8 @@ handle_rpush(PodRedisModule *self,
     args[1] = key;
     args[2] = value;
 
-    reply = redis_command(sock, args, 3, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 3, &error);
+    redis_conn_free(conn);
 
     ok = (reply != NULL);
 
@@ -716,7 +712,7 @@ handle_lrange(PodRedisModule *self,
     const gchar *args[4];
     gchar        start_str[32];
     gchar        stop_str[32];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
     gboolean     ok;
@@ -739,8 +735,8 @@ handle_lrange(PodRedisModule *self,
     g_snprintf(start_str, sizeof(start_str), "%" G_GINT64_FORMAT, start);
     g_snprintf(stop_str,  sizeof(stop_str),  "%" G_GINT64_FORMAT, stop);
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: lrange connect failed: %s",
                   error ? error->message : "unknown");
@@ -753,8 +749,8 @@ handle_lrange(PodRedisModule *self,
     args[2] = start_str;
     args[3] = stop_str;
 
-    reply = redis_command(sock, args, 4, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 4, &error);
+    redis_conn_free(conn);
 
     ok = (reply != NULL);
 
@@ -792,7 +788,7 @@ handle_hset(PodRedisModule *self,
     const gchar *field = NULL;
     const gchar *value = NULL;
     const gchar *args[4];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
     gboolean     ok;
@@ -814,8 +810,8 @@ handle_hset(PodRedisModule *self,
     if (value == NULL)
         value = "";
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: hset connect failed: %s",
                   error ? error->message : "unknown");
@@ -828,8 +824,8 @@ handle_hset(PodRedisModule *self,
     args[2] = field;
     args[3] = value;
 
-    reply = redis_command(sock, args, 4, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 4, &error);
+    redis_conn_free(conn);
 
     ok = (reply != NULL);
 
@@ -857,7 +853,7 @@ handle_hget(PodRedisModule *self,
     const gchar *key   = NULL;
     const gchar *field = NULL;
     const gchar *args[3];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
 
@@ -875,8 +871,8 @@ handle_hget(PodRedisModule *self,
         return FALSE;
     }
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: hget connect failed: %s",
                   error ? error->message : "unknown");
@@ -888,8 +884,8 @@ handle_hget(PodRedisModule *self,
     args[1] = key;
     args[2] = field;
 
-    reply = redis_command(sock, args, 3, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 3, &error);
+    redis_conn_free(conn);
 
     if (reply == NULL)
     {
@@ -927,7 +923,7 @@ handle_hdel(PodRedisModule *self,
     const gchar *key   = NULL;
     const gchar *field = NULL;
     const gchar *args[3];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
     gboolean     ok;
@@ -946,8 +942,8 @@ handle_hdel(PodRedisModule *self,
         return FALSE;
     }
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: hdel connect failed: %s",
                   error ? error->message : "unknown");
@@ -959,8 +955,8 @@ handle_hdel(PodRedisModule *self,
     args[1] = key;
     args[2] = field;
 
-    reply = redis_command(sock, args, 3, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 3, &error);
+    redis_conn_free(conn);
 
     ok = (reply != NULL);
 
@@ -998,7 +994,7 @@ handle_incr(PodRedisModule *self,
 {
     const gchar *key = NULL;
     const gchar *args[2];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
     gboolean     ok;
@@ -1014,8 +1010,8 @@ handle_incr(PodRedisModule *self,
         return FALSE;
     }
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: incr connect failed: %s",
                   error ? error->message : "unknown");
@@ -1026,8 +1022,8 @@ handle_incr(PodRedisModule *self,
     args[0] = "INCR";
     args[1] = key;
 
-    reply = redis_command(sock, args, 2, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 2, &error);
+    redis_conn_free(conn);
 
     ok = (reply != NULL);
 
@@ -1065,7 +1061,7 @@ handle_keys(PodRedisModule *self,
 {
     const gchar *pattern = NULL;
     const gchar *args[2];
-    GSocket     *sock;
+    RedisConn   *conn;
     GError      *error = NULL;
     gchar       *reply;
     gboolean     ok;
@@ -1078,8 +1074,8 @@ handle_keys(PodRedisModule *self,
     if (pattern == NULL || pattern[0] == '\0')
         pattern = "*";
 
-    sock = open_cmd_socket(self, &error);
-    if (sock == NULL)
+    conn = open_cmd_conn(self, &error);
+    if (conn == NULL)
     {
         g_warning("redis: keys connect failed: %s",
                   error ? error->message : "unknown");
@@ -1090,8 +1086,8 @@ handle_keys(PodRedisModule *self,
     args[0] = "KEYS";
     args[1] = pattern;
 
-    reply = redis_command(sock, args, 2, &error);
-    g_object_unref(sock);
+    reply = redis_command(conn, args, 2, &error);
+    redis_conn_free(conn);
 
     ok = (reply != NULL);
 

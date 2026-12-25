@@ -80,7 +80,7 @@ pod_redis_module_get_help(PodModule *module)
         "    port: 6379               # Redis server port\n"
         "    password: \"\"            # AUTH password (empty = no auth)\n"
         "    db_index: 0              # Database index for SELECT\n"
-        "    use_tls: false           # Connect via TLS\n"
+        "    use_tls: false           # Connect via TLS, certificate checked\n"
         "    connect_timeout_ms: 5000 # Connection timeout in milliseconds\n"
         "\n"
         "  DSL:\n"
@@ -88,7 +88,7 @@ pod_redis_module_get_help(PodModule *module)
         "    redis->config_from_file(\"/etc/podomation/redis.yaml\");\n"
         "\n"
         "  Uses RESP protocol directly; no hiredis dependency.\n"
-        "  The subscribe source uses a dedicated persistent socket.\n"
+        "  The subscribe source uses a dedicated persistent connection.\n"
         "  Command handlers use fresh connections per call.\n"
         "\n"
         "CONSTRUCTOR\n"
@@ -180,6 +180,10 @@ pod_redis_module_get_help(PodModule *module)
         "  - Subscribe source runs a background thread for blocking receive.\n"
         "  - Signal emissions are marshalled back to the main GMainContext.\n"
         "  - Patterns use Redis glob syntax: *, ?, [abc].\n"
+        "  - use_tls: the certificate has to be valid for host and signed\n"
+        "    by an authority the system trusts; add your own CA to the\n"
+        "    system's. If the handshake fails nothing is sent, the password\n"
+        "    included, and there is no fall back to a plain connection.\n"
         "  - A reply over 64 MB, a line over 64 KB or lists nested over 16\n"
         "    deep end the connection with an error.\n"
         "  - A lost subscription raises on_error once and is not opened\n"
@@ -521,7 +525,8 @@ pod_redis_module_init(PodRedisModule *self)
     self->db_index           = 0;
     self->use_tls            = FALSE;
     self->connect_timeout_ms = 5000;
-    self->sub_socket         = NULL;
+    self->sub_conn           = NULL;
+    self->sub_cancel         = NULL;
     self->sub_thread         = NULL;
     self->running            = FALSE;
     self->subscribed_channels = NULL;

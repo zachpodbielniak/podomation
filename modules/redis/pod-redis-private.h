@@ -11,6 +11,22 @@
 
 #include "pod-redis-module.h"
 
+/*
+ * One connection. Everything goes through @stream, which is the TLS
+ * connection when there is one: its socket underneath takes bytes too,
+ * and what is written there is neither encrypted nor understood.
+ *
+ * What has been received and not used yet is in @buf. One thread may read
+ * while another writes, and no more than one may read.
+ */
+typedef struct
+{
+    GIOStream *stream;      /* owned */
+    gsize      pos;
+    gsize      len;
+    gchar      buf[16384];  /* a TLS record */
+} RedisConn;
+
 struct _PodRedisModule
 {
     PodModule    parent_instance;
@@ -24,7 +40,8 @@ struct _PodRedisModule
     guint        connect_timeout_ms;
 
     /* Subscribe source state */
-    GSocket     *sub_socket;
+    RedisConn    *sub_conn;
+    GCancellable *sub_cancel;          /* ends the reading thread */
     GThread     *sub_thread;
     GMutex       sub_mutex;
     gboolean     running;
@@ -40,18 +57,29 @@ void pod_redis_module_event_source_init (PodEventSourceInterface  *iface);
 void pod_redis_module_event_handler_init(PodEventHandlerInterface *iface);
 
 /* RESP protocol helpers (defined in pod-redis-source.c) */
-GSocket *redis_connect      (PodRedisModule       *self,
+RedisConn *redis_connect    (PodRedisModule       *self,
                              GError              **error);
-gchar   *redis_format_command(const gchar * const *args,
-                              gint                 argc);
-gchar   *redis_read_line    (GSocket              *sock,
+RedisConn *redis_open       (PodRedisModule       *self,
+                             GSocketConnection    *socket,
                              GError              **error);
-gchar   *redis_read_bytes   (GSocket              *sock,
-                             gsize                 n,
-                             GError              **error);
-gchar   *redis_parse_reply  (GSocket              *sock,
-                             GError              **error);
-gchar   *redis_command      (GSocket              *sock,
+RedisConn *redis_conn_new   (GIOStream            *stream);
+void     redis_conn_free    (RedisConn            *conn);
+gboolean redis_send         (RedisConn            *conn,
                              const gchar * const  *args,
                              gint                  argc,
                              GError              **error);
+gchar   *redis_format_command(const gchar * const *args,
+                              gint                 argc);
+gchar   *redis_read_line    (RedisConn            *conn,
+                             GError              **error);
+gchar   *redis_read_bytes   (RedisConn            *conn,
+                             gsize                 n,
+                             GError              **error);
+gchar   *redis_parse_reply  (RedisConn            *conn,
+                             GError              **error);
+gchar   *redis_command      (RedisConn            *conn,
+                             const gchar * const  *args,
+                             gint                  argc,
+                             GError              **error);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(RedisConn, redis_conn_free)

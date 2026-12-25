@@ -42,27 +42,125 @@ static const gchar *source_events[] = {
 /* Bulk data is read this much at a time, into memory it has filled. */
 #define REDIS_READ_CHUNK      (64 * 1024)
 
+/* Takes a reference to @stream. */
+RedisConn *
+redis_conn_new(GIOStream *stream)
+{
+    RedisConn *conn = g_new0(RedisConn, 1);
+
+    conn->stream = g_object_ref(stream);
+    return conn;
+}
+
+void
+redis_conn_free(RedisConn *conn)
+{
+    if (conn == NULL)
+        return;
+
+    g_io_stream_close(conn->stream, NULL, NULL);
+    g_object_unref(conn->stream);
+    g_free(conn);
+}
+
 /*
  * redis_receive:
  * Receive up to @n bytes, with the end of the connection an error.
  */
 static gboolean
-redis_receive(GSocket  *sock,
-              gchar    *buf,
-              gsize     n,
-              gsize    *got,
-              GError  **error)
+redis_receive(RedisConn *conn,
+              gchar     *buf,
+              gsize      n,
+              gsize     *got,
+              GError   **error)
 {
-    gssize r;
+    if (conn->pos == conn->len)
+    {
+        gssize r;
 
-    r = g_socket_receive(sock, buf, n, NULL, error);
-    if (r == 0)
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED,
-                            "redis: connection closed");
-    if (r <= 0)
-        return FALSE;
+        r = g_input_stream_read(g_io_stream_get_input_stream(conn->stream),
+                                conn->buf, sizeof(conn->buf), NULL, error);
+        if (r == 0)
+            g_set_error_literal(error, G_IO_ERROR,
+                                G_IO_ERROR_CONNECTION_CLOSED,
+                                "redis: connection closed");
+        if (r <= 0)
+            return FALSE;
 
-    *got = (gsize)r;
+        conn->pos = 0;
+        conn->len = (gsize)r;
+    }
+
+    *got = MIN(n, conn->len - conn->pos);
+    memcpy(buf, conn->buf + conn->pos, *got);
+    conn->pos += *got;
+    return TRUE;
+}
+
+/* The source below only has to end the wait. */
+static gboolean
+redis_waited(GObject *stream,
+             gpointer user_data)
+{
+    (void)stream;
+    *(gboolean *)user_data = TRUE;
+    return G_SOURCE_REMOVE;
+}
+
+/*
+ * redis_wait:
+ * Wait, for as long as it takes, for something to read. Whether there is
+ * any is asked by reading: a socket under TLS has bytes to read that are
+ * no data (a session ticket), and data that is no longer in the socket.
+ */
+static gboolean
+redis_wait(RedisConn     *conn,
+           GCancellable  *cancellable,
+           GError       **error)
+{
+    GPollableInputStream *in;
+
+    in = G_POLLABLE_INPUT_STREAM(g_io_stream_get_input_stream(conn->stream));
+
+    while (conn->pos == conn->len)
+    {
+        g_autoptr(GMainContext) context = NULL;
+        g_autoptr(GSource)      source = NULL;
+        g_autoptr(GError)       local = NULL;
+        gboolean                waited = FALSE;
+        gssize                  r;
+
+        r = g_pollable_input_stream_read_nonblocking(in, conn->buf,
+                                                     sizeof(conn->buf),
+                                                     cancellable, &local);
+        if (r > 0)
+        {
+            conn->pos = 0;
+            conn->len = (gsize)r;
+            break;
+        }
+        if (r == 0)
+        {
+            g_set_error_literal(error, G_IO_ERROR,
+                                G_IO_ERROR_CONNECTION_CLOSED,
+                                "redis: connection closed");
+            return FALSE;
+        }
+        if (!g_error_matches(local, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
+        {
+            g_propagate_error(error, g_steal_pointer(&local));
+            return FALSE;
+        }
+
+        context = g_main_context_new();
+        source  = g_pollable_input_stream_create_source(in, cancellable);
+        g_source_set_callback(source, G_SOURCE_FUNC(redis_waited), &waited,
+                              NULL);
+        g_source_attach(source, context);
+        while (!waited)
+            g_main_context_iteration(context, TRUE);
+    }
+
     return TRUE;
 }
 
@@ -89,13 +187,12 @@ redis_take(gsize   *left,
 
 /*
  * redis_read_line:
- * Read one CRLF-terminated line from @sock, one byte at a time so that
- * nothing after it is consumed. Returns a newly-allocated string without
- * the CRLF, or NULL on error, a closed connection or a line longer than
+ * Read one CRLF-terminated line from @conn, and nothing after it.
+ * Returns a newly-allocated string without the CRLF, or NULL on error, a closed connection or a line longer than
  * REDIS_MAX_LINE_BYTES.
  */
 gchar *
-redis_read_line(GSocket *sock, GError **error)
+redis_read_line(RedisConn *conn, GError **error)
 {
     g_autoptr(GString) buf = g_string_new(NULL);
 
@@ -104,7 +201,7 @@ redis_read_line(GSocket *sock, GError **error)
         gchar ch;
         gsize got = 0;
 
-        if (!redis_receive(sock, &ch, 1, &got, error))
+        if (!redis_receive(conn, &ch, 1, &got, error))
             return NULL;
 
         if (ch == '\n' && buf->len > 0 && buf->str[buf->len - 1] == '\r')
@@ -127,12 +224,12 @@ redis_read_line(GSocket *sock, GError **error)
 
 /*
  * redis_read_bytes:
- * Read exactly @n bytes from @sock. Returns a newly-allocated buffer
+ * Read exactly @n bytes from @conn. Returns a newly-allocated buffer
  * (null-terminated for convenience), or NULL on error. The buffer grows
  * as the bytes arrive: @n was announced, not sent.
  */
 gchar *
-redis_read_bytes(GSocket *sock, gsize n, GError **error)
+redis_read_bytes(RedisConn *conn, gsize n, GError **error)
 {
     g_autoptr(GString) buf = NULL;
 
@@ -151,7 +248,7 @@ redis_read_bytes(GSocket *sock, gsize n, GError **error)
         gsize got = 0;
 
         g_string_set_size(buf, had + MIN(n - had, REDIS_READ_CHUNK));
-        if (!redis_receive(sock, buf->str + had, buf->len - had, &got, error))
+        if (!redis_receive(conn, buf->str + had, buf->len - had, &got, error))
             return NULL;
         g_string_truncate(buf, had + got);
     }
@@ -196,15 +293,15 @@ redis_parse_length(const gchar  *text,
  * left for all of it.
  */
 static gchar *
-redis_parse_nested(GSocket  *sock,
-                   guint     depth,
-                   gsize    *left,
-                   GError  **error)
+redis_parse_nested(RedisConn *conn,
+                   guint      depth,
+                   gsize     *left,
+                   GError   **error)
 {
     g_autofree gchar *line = NULL;
     gint64            length = 0;
 
-    line = redis_read_line(sock, error);
+    line = redis_read_line(conn, error);
     if (line == NULL || !redis_take(left, strlen(line) + 2, error))
         return NULL;
 
@@ -239,7 +336,7 @@ redis_parse_nested(GSocket  *sock,
             if (!redis_take(left, (gsize)length + 2, error))
                 return NULL;
 
-            data = redis_read_bytes(sock, (gsize)length + 2, error);
+            data = redis_read_bytes(conn, (gsize)length + 2, error);
             if (data == NULL)
                 return NULL;
 
@@ -280,7 +377,7 @@ redis_parse_nested(GSocket  *sock,
             {
                 g_autofree gchar *elem = NULL;
 
-                elem = redis_parse_nested(sock, depth + 1, left, error);
+                elem = redis_parse_nested(conn, depth + 1, left, error);
                 if (elem == NULL)
                     return NULL;
 
@@ -302,7 +399,7 @@ redis_parse_nested(GSocket  *sock,
 
 /*
  * redis_parse_reply:
- * Parse one RESP reply from @sock. Returns a newly-allocated string
+ * Parse one RESP reply from @conn. Returns a newly-allocated string
  * representation, or NULL on error. For array replies (multi-bulk),
  * returns a newline-joined concatenation of all elements. Nil bulk
  * string ($-1) returns an empty string.
@@ -312,11 +409,11 @@ redis_parse_nested(GSocket  *sock,
  * still to come, so the connection is of no more use.
  */
 gchar *
-redis_parse_reply(GSocket *sock, GError **error)
+redis_parse_reply(RedisConn *conn, GError **error)
 {
     gsize left = REDIS_MAX_REPLY_BYTES;
 
-    return redis_parse_nested(sock, 0, &left, error);
+    return redis_parse_nested(conn, 0, &left, error);
 }
 
 /*
@@ -346,130 +443,146 @@ redis_format_command(const gchar * const *args, gint argc)
 }
 
 /*
+ * redis_send:
+ * Send a command over @conn, and leave its reply to whoever reads it.
+ */
+gboolean
+redis_send(RedisConn           *conn,
+           const gchar * const *args,
+           gint                 argc,
+           GError             **error)
+{
+    g_autofree gchar *cmd = redis_format_command(args, argc);
+
+    return g_output_stream_write_all(
+        g_io_stream_get_output_stream(conn->stream),
+        cmd, strlen(cmd), NULL, NULL, error);
+}
+
+/*
  * redis_command:
- * Send a command over @sock and read one reply. Returns a newly-allocated
- * string result, or NULL on error.
+ * Send a command over @conn and read one reply. Returns a newly-allocated
+ * string result, or NULL on error. Not on a connection another thread is
+ * reading.
  */
 gchar *
-redis_command(GSocket             *sock,
+redis_command(RedisConn           *conn,
               const gchar * const *args,
               gint                 argc,
               GError             **error)
 {
-    g_autofree gchar *cmd = redis_format_command(args, argc);
-    gsize             len = strlen(cmd);
-    gsize             done = 0;
+    if (!redis_send(conn, args, argc, error))
+        return NULL;
 
-    /* A long value goes in more than one piece. */
-    while (done < len)
+    return redis_parse_reply(conn, error);
+}
+
+/* Sends a command that is answered with OK, or @refused is the error. */
+static gboolean
+redis_command_ok(RedisConn    *conn,
+                 const gchar  *name,
+                 const gchar  *argument,
+                 const gchar  *refused,
+                 GError      **error)
+{
+    const gchar      *args[2];
+    g_autofree gchar *reply = NULL;
+
+    args[0] = name;
+    args[1] = argument;
+    reply = redis_command(conn, args, 2, error);
+    if (reply == NULL)
+        return FALSE;
+
+    if (g_strcmp0(reply, "OK") != 0)
     {
-        gssize sent = g_socket_send(sock, cmd + done, len - done, NULL,
-                                    error);
-
-        if (sent < 0)
-            return NULL;
-        done += (gsize)sent;
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, refused);
+        return FALSE;
     }
 
-    return redis_parse_reply(sock, error);
+    return TRUE;
+}
+
+/*
+ * redis_open:
+ * Make a connection of @socket: TLS first when it is configured, with the
+ * certificate checked against the system's authorities and self->host,
+ * then AUTH and SELECT over what that made. A handshake that fails is an
+ * error, before anything of ours has been sent.
+ */
+RedisConn *
+redis_open(PodRedisModule     *self,
+           GSocketConnection  *socket,
+           GError            **error)
+{
+    g_autoptr(GIOStream) stream = NULL;
+    g_autoptr(RedisConn) conn = NULL;
+
+    if (self->use_tls)
+    {
+        g_autoptr(GSocketConnectable) identity = NULL;
+
+        identity = g_network_address_new(self->host, (guint16)self->port);
+        stream = g_tls_client_connection_new(G_IO_STREAM(socket), identity,
+                                             error);
+        if (stream == NULL ||
+            !g_tls_connection_handshake(G_TLS_CONNECTION(stream), NULL,
+                                        error))
+        {
+            g_prefix_error(error, "redis: no TLS with %s: ", self->host);
+            return NULL;
+        }
+    }
+    else
+        stream = g_object_ref(G_IO_STREAM(socket));
+
+    conn = redis_conn_new(stream);
+
+    if (self->password != NULL && self->password[0] != '\0' &&
+        !redis_command_ok(conn, "AUTH", self->password,
+                          "redis: AUTH failed", error))
+        return NULL;
+
+    if (self->db_index > 0)
+    {
+        gchar db_str[16];
+
+        g_snprintf(db_str, sizeof(db_str), "%u", self->db_index);
+        if (!redis_command_ok(conn, "SELECT", db_str,
+                              "redis: SELECT failed", error))
+            return NULL;
+    }
+
+    return g_steal_pointer(&conn);
 }
 
 /*
  * redis_connect:
- * Open a new TCP connection to the configured Redis host:port.
- * If password is set, sends AUTH. If db_index > 0, sends SELECT.
- * Returns a new GSocket (caller owns it) or NULL on error.
+ * Open a new connection to the configured Redis host:port; see
+ * redis_open(). The caller owns it. NULL on error.
  */
-GSocket *
+RedisConn *
 redis_connect(PodRedisModule *self, GError **error)
 {
-    GSocketClient   *client;
-    GSocketConnection *conn;
-    GSocket         *sock;
-    gboolean         ok;
+    g_autoptr(GSocketClient)     client = g_socket_client_new();
+    g_autoptr(GSocketConnection) socket = NULL;
 
-    client = g_socket_client_new();
     g_socket_client_set_timeout(client,
         (self->connect_timeout_ms + 999) / 1000);
 
-    if (self->use_tls)
-        g_socket_client_set_tls(client, TRUE);
-
-    conn = g_socket_client_connect_to_host(client,
-                                           self->host,
-                                           (guint16)self->port,
-                                           NULL,
-                                           error);
-    g_object_unref(client);
-
-    if (conn == NULL)
+    socket = g_socket_client_connect_to_host(client,
+                                             self->host,
+                                             (guint16)self->port,
+                                             NULL,
+                                             error);
+    if (socket == NULL)
         return NULL;
 
-    sock = g_object_ref(g_socket_connection_get_socket(conn));
-    g_object_unref(conn);
-
     /* Disable Nagle for lower latency */
-    g_socket_set_option(sock, IPPROTO_TCP, TCP_NODELAY, 1, NULL);
+    g_socket_set_option(g_socket_connection_get_socket(socket),
+                        IPPROTO_TCP, TCP_NODELAY, 1, NULL);
 
-    /* AUTH if password is configured */
-    if (self->password != NULL && self->password[0] != '\0')
-    {
-        const gchar *auth_args[2];
-        gchar       *reply;
-
-        auth_args[0] = "AUTH";
-        auth_args[1] = self->password;
-
-        reply = redis_command(sock, auth_args, 2, error);
-        if (reply == NULL)
-        {
-            g_object_unref(sock);
-            return NULL;
-        }
-
-        ok = (g_strcmp0(reply, "OK") == 0);
-        g_free(reply);
-
-        if (!ok)
-        {
-            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
-                                "redis: AUTH failed");
-            g_object_unref(sock);
-            return NULL;
-        }
-    }
-
-    /* SELECT db_index if non-zero */
-    if (self->db_index > 0)
-    {
-        const gchar *sel_args[2];
-        gchar        db_str[16];
-        gchar       *reply;
-
-        g_snprintf(db_str, sizeof(db_str), "%u", self->db_index);
-        sel_args[0] = "SELECT";
-        sel_args[1] = db_str;
-
-        reply = redis_command(sock, sel_args, 2, error);
-        if (reply == NULL)
-        {
-            g_object_unref(sock);
-            return NULL;
-        }
-
-        ok = (g_strcmp0(reply, "OK") == 0);
-        g_free(reply);
-
-        if (!ok)
-        {
-            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                                "redis: SELECT failed");
-            g_object_unref(sock);
-            return NULL;
-        }
-    }
-
-    return sock;
+    return redis_open(self, socket, error);
 }
 
 /* --- Subscribe thread data --- */
@@ -488,7 +601,7 @@ message_idle_data_free(MessageIdleData *data)
     g_free(data->channel);
     g_free(data->message);
     g_free(data->pattern);
-    /* self is not owned */
+    g_object_unref(data->self);
     g_slice_free(MessageIdleData, data);
 }
 
@@ -503,6 +616,7 @@ static void
 subscribe_idle_data_free(SubscribeIdleData *data)
 {
     g_free(data->channel);
+    g_object_unref(data->self);
     g_slice_free(SubscribeIdleData, data);
 }
 
@@ -516,6 +630,7 @@ static void
 error_idle_data_free(ErrorIdleData *data)
 {
     g_free(data->error_msg);
+    g_object_unref(data->self);
     g_slice_free(ErrorIdleData, data);
 }
 
@@ -527,6 +642,10 @@ emit_on_message_idle(gpointer user_data)
     MessageIdleData *data = (MessageIdleData *)user_data;
     GVariantBuilder  builder;
     GVariant        *event_data;
+
+    /* Stopped since: nobody is listening any more. */
+    if (!data->self->running)
+        return G_SOURCE_REMOVE;
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "channel",
@@ -541,7 +660,6 @@ emit_on_message_idle(gpointer user_data)
     g_signal_emit_by_name(data->self, "event-fired", "on_message", event_data);
     g_variant_unref(event_data);
 
-    message_idle_data_free(data);
     return G_SOURCE_REMOVE;
 }
 
@@ -551,6 +669,10 @@ emit_on_subscribe_idle(gpointer user_data)
     SubscribeIdleData *data = (SubscribeIdleData *)user_data;
     GVariantBuilder    builder;
     GVariant          *event_data;
+
+    /* Stopped since: nobody is listening any more. */
+    if (!data->self->running)
+        return G_SOURCE_REMOVE;
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "channel",
@@ -562,7 +684,6 @@ emit_on_subscribe_idle(gpointer user_data)
     g_signal_emit_by_name(data->self, "event-fired", "on_subscribe_ok", event_data);
     g_variant_unref(event_data);
 
-    subscribe_idle_data_free(data);
     return G_SOURCE_REMOVE;
 }
 
@@ -573,6 +694,10 @@ emit_on_error_idle(gpointer user_data)
     GVariantBuilder  builder;
     GVariant        *event_data;
 
+    /* Stopped since: nobody is listening any more. */
+    if (!data->self->running)
+        return G_SOURCE_REMOVE;
+
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "error",
                           pod_variant_new_string_lossy(data->error_msg));
@@ -581,7 +706,6 @@ emit_on_error_idle(gpointer user_data)
     g_signal_emit_by_name(data->self, "event-fired", "on_error", event_data);
     g_variant_unref(event_data);
 
-    error_idle_data_free(data);
     return G_SOURCE_REMOVE;
 }
 
@@ -599,13 +723,14 @@ post_message_event(PodRedisModule *self,
     GSource         *idle;
 
     data          = g_slice_new0(MessageIdleData);
-    data->self    = self;
+    data->self    = g_object_ref(self);
     data->channel = g_strdup(channel);
     data->message = g_strdup(message);
     data->pattern = pattern ? g_strdup(pattern) : NULL;
 
     idle = g_idle_source_new();
-    g_source_set_callback(idle, emit_on_message_idle, data, NULL);
+    g_source_set_callback(idle, emit_on_message_idle, data,
+                          (GDestroyNotify)message_idle_data_free);
     g_source_attach(idle, self->main_context);
     g_source_unref(idle);
 }
@@ -619,12 +744,13 @@ post_subscribe_event(PodRedisModule *self,
     GSource           *idle;
 
     data                     = g_slice_new0(SubscribeIdleData);
-    data->self               = self;
+    data->self               = g_object_ref(self);
     data->channel            = g_strdup(channel);
     data->subscription_count = count;
 
     idle = g_idle_source_new();
-    g_source_set_callback(idle, emit_on_subscribe_idle, data, NULL);
+    g_source_set_callback(idle, emit_on_subscribe_idle, data,
+                          (GDestroyNotify)subscribe_idle_data_free);
     g_source_attach(idle, self->main_context);
     g_source_unref(idle);
 }
@@ -636,11 +762,12 @@ post_error_event(PodRedisModule *self, const gchar *msg)
     GSource       *idle;
 
     data            = g_slice_new0(ErrorIdleData);
-    data->self      = self;
+    data->self      = g_object_ref(self);
     data->error_msg = g_strdup(msg);
 
     idle = g_idle_source_new();
-    g_source_set_callback(idle, emit_on_error_idle, data, NULL);
+    g_source_set_callback(idle, emit_on_error_idle, data,
+                          (GDestroyNotify)error_idle_data_free);
     g_source_attach(idle, self->main_context);
     g_source_unref(idle);
 }
@@ -658,7 +785,7 @@ post_error_event(PodRedisModule *self, const gchar *msg)
  * or where the next message starts is not known.
  */
 static gboolean
-redis_parse_pubsub_reply(PodRedisModule *self, GSocket *sock)
+redis_parse_pubsub_reply(PodRedisModule *self, RedisConn *conn)
 {
     gchar  *line;
     gint64  count = 0;
@@ -671,13 +798,23 @@ redis_parse_pubsub_reply(PodRedisModule *self, GSocket *sock)
     gchar  *arg3    = NULL;
 
     /* Read array header */
-    line = redis_read_line(sock, &error);
+    line = redis_read_line(conn, &error);
     if (line == NULL)
         goto done_err;
 
     if (line[0] != '*')
     {
-        g_warning("redis: unexpected pubsub prefix '%c'", line[0]);
+        /* A subscription the server refused ends with its own words. */
+        if (line[0] == '-')
+        {
+            g_autofree gchar *said = g_strdup_printf("redis error: %s",
+                                                     line + 1);
+
+            post_error_event(self, said);
+        }
+        else
+            g_warning("redis: unexpected pubsub prefix '%c'",
+                      g_ascii_isprint(line[0]) ? line[0] : '?');
         g_free(line);
         return TRUE;
     }
@@ -696,18 +833,18 @@ redis_parse_pubsub_reply(PodRedisModule *self, GSocket *sock)
     }
 
     /* Read elements */
-    kind = redis_parse_nested(sock, 1, &left, &error);
+    kind = redis_parse_nested(conn, 1, &left, &error);
     if (kind == NULL) goto done_err;
 
-    arg1 = redis_parse_nested(sock, 1, &left, &error);
+    arg1 = redis_parse_nested(conn, 1, &left, &error);
     if (arg1 == NULL) goto done_err;
 
-    arg2 = redis_parse_nested(sock, 1, &left, &error);
+    arg2 = redis_parse_nested(conn, 1, &left, &error);
     if (arg2 == NULL) goto done_err;
 
     if (count >= 4)
     {
-        arg3 = redis_parse_nested(sock, 1, &left, &error);
+        arg3 = redis_parse_nested(conn, 1, &left, &error);
         if (arg3 == NULL) goto done_err;
     }
 
@@ -752,78 +889,41 @@ done:
 
 /*
  * redis_sub_thread_func:
- * Background thread: wait for data on the subscribe socket and parse
- * incoming Pub/Sub messages. Uses a 500ms timed wait so we can check
- * self->running periodically.
+ * Background thread: the only reader of the subscribe connection. It
+ * waits for data and parses incoming Pub/Sub messages, until the
+ * connection cannot be read or sub_cancel says the source is stopping.
+ * The connection is not freed before this has been joined.
  */
 static gpointer
 redis_sub_thread_func(gpointer user_data)
 {
     PodRedisModule *self = POD_REDIS_MODULE(user_data);
-    GSocket        *sock;
+    RedisConn      *conn = self->sub_conn;
 
-    g_mutex_lock(&self->sub_mutex);
-    sock = self->sub_socket ? g_object_ref(self->sub_socket) : NULL;
-    g_mutex_unlock(&self->sub_mutex);
-
-    if (sock == NULL)
+    for (;;)
     {
-        post_error_event(self, "redis: subscribe socket is NULL");
-        return NULL;
-    }
+        g_autoptr(GError) error = NULL;
 
-    while (self->running)
-    {
-        GError   *error = NULL;
-        gboolean  ready;
-
-        ready = g_socket_condition_timed_wait(sock,
-                                              G_IO_IN,
-                                              500 * 1000, /* microseconds */
-                                              NULL,
-                                              &error);
-
-        /*
-         * The wait times out every 500ms by design, so at stop it has
-         * almost always just set a G_IO_ERROR_TIMED_OUT -- released here,
-         * not leaked on the way out.
-         */
-        if (!self->running)
+        if (!redis_wait(conn, self->sub_cancel, &error))
         {
-            g_clear_error(&error);
+            if (!g_cancellable_is_cancelled(self->sub_cancel))
+                post_error_event(self, error->message);
             break;
-        }
-
-        if (!ready)
-        {
-            if (error != NULL)
-            {
-                /* EAGAIN / timeout is expected; only log real errors */
-                if (!g_error_matches(error, G_IO_ERROR,
-                                     G_IO_ERROR_TIMED_OUT))
-                {
-                    post_error_event(self, error->message);
-                    g_error_free(error);
-                    break;
-                }
-                g_error_free(error);
-            }
-            continue;
         }
 
         /* It has said why. Going round again would say it for ever. */
-        if (!redis_parse_pubsub_reply(self, sock))
+        if (!redis_parse_pubsub_reply(self, conn))
             break;
     }
 
-    g_object_unref(sock);
     return NULL;
 }
 
 /*
  * redis_send_subscribe_commands:
  * Send SUBSCRIBE and PSUBSCRIBE commands for all tracked channels/patterns
- * over self->sub_socket. Called with sub_mutex held.
+ * over self->sub_conn; the reading thread has the answers. Called with
+ * sub_mutex held.
  */
 static void
 redis_send_subscribe_commands(PodRedisModule *self)
@@ -835,38 +935,32 @@ redis_send_subscribe_commands(PodRedisModule *self)
     {
         const gchar *ch = (const gchar *)l->data;
         const gchar *args[2];
-        gchar       *reply;
 
         args[0] = "SUBSCRIBE";
         args[1] = ch;
 
-        reply = redis_command(self->sub_socket, args, 2, &error);
-        if (reply == NULL)
+        if (!redis_send(self->sub_conn, args, 2, &error))
         {
             g_warning("redis: SUBSCRIBE failed for '%s': %s",
-                      ch, error ? error->message : "unknown");
+                      ch, error->message);
             g_clear_error(&error);
         }
-        g_free(reply);
     }
 
     for (l = self->subscribed_patterns; l != NULL; l = l->next)
     {
         const gchar *pat = (const gchar *)l->data;
         const gchar *args[2];
-        gchar       *reply;
 
         args[0] = "PSUBSCRIBE";
         args[1] = pat;
 
-        reply = redis_command(self->sub_socket, args, 2, &error);
-        if (reply == NULL)
+        if (!redis_send(self->sub_conn, args, 2, &error))
         {
             g_warning("redis: PSUBSCRIBE failed for '%s': %s",
-                      pat, error ? error->message : "unknown");
+                      pat, error->message);
             g_clear_error(&error);
         }
-        g_free(reply);
     }
 }
 
@@ -878,7 +972,7 @@ pod_redis_module_start(PodEventSource  *source,
                        GError         **error)
 {
     PodRedisModule *self = POD_REDIS_MODULE(source);
-    GSocket        *sock;
+    RedisConn      *conn;
 
     if (self->running)
         return TRUE;
@@ -889,13 +983,17 @@ pod_redis_module_start(PodEventSource  *source,
     else
         self->main_context = g_main_context_ref(g_main_context_default());
 
-    /* Open the subscribe socket */
-    sock = redis_connect(self, error);
-    if (sock == NULL)
+    /* Open the subscribe connection */
+    conn = redis_connect(self, error);
+    if (conn == NULL)
+    {
+        g_clear_pointer(&self->main_context, g_main_context_unref);
         return FALSE;
+    }
 
     g_mutex_lock(&self->sub_mutex);
-    self->sub_socket = sock;
+    self->sub_conn   = conn;
+    self->sub_cancel = g_cancellable_new();
     self->running    = TRUE;
 
     /* Send SUBSCRIBE/PSUBSCRIBE for any pre-configured channels */
@@ -927,21 +1025,19 @@ pod_redis_module_stop(PodEventSource *source)
 
     self->running = FALSE;
 
-    /* Wake the thread by closing the socket */
-    g_mutex_lock(&self->sub_mutex);
-    if (self->sub_socket != NULL)
-    {
-        g_socket_close(self->sub_socket, NULL);
-        g_clear_object(&self->sub_socket);
-    }
-    g_mutex_unlock(&self->sub_mutex);
-
-    /* Join the thread */
+    /* Wake the thread and join it: it reads until then. */
+    if (self->sub_cancel != NULL)
+        g_cancellable_cancel(self->sub_cancel);
     if (self->sub_thread != NULL)
     {
         g_thread_join(self->sub_thread);
         self->sub_thread = NULL;
     }
+
+    g_mutex_lock(&self->sub_mutex);
+    g_clear_pointer(&self->sub_conn, redis_conn_free);
+    g_clear_object(&self->sub_cancel);
+    g_mutex_unlock(&self->sub_mutex);
 
     if (self->main_context != NULL)
     {

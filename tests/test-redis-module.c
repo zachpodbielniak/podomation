@@ -24,6 +24,14 @@
 #include "../modules/redis/pod-redis-module.c"
 
 #include "pod-test-socketpair.h"
+#include "pod-test-variant.h"
+
+#include <glib/gstdio.h>
+
+#ifdef HAVE_GNUTLS
+#include <gnutls/gnutls.h>
+#include <gnutls/x509.h>
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */
@@ -905,14 +913,17 @@ wire_reply(const gchar  *bytes,
 {
 	GSocketConnection *ours;
 	GSocket           *server;
+	RedisConn         *conn;
 	gchar             *reply;
 
 	pod_test_socketpair(&ours, &server);
 	pod_test_socketpair_write(server, bytes, length);
 	g_object_unref(server);
 
-	reply = redis_parse_reply(g_socket_connection_get_socket(ours), error);
+	conn = redis_conn_new(G_IO_STREAM(ours));
 	g_object_unref(ours);
+	reply = redis_parse_reply(conn, error);
+	redis_conn_free(conn);
 	return reply;
 }
 
@@ -1116,8 +1127,8 @@ test_redis_wire_published(void)
 		g_object_unref(server);
 
 		self->main_context = g_main_context_ref(context);
-		self->sub_socket = g_object_ref(
-		    g_socket_connection_get_socket(ours));
+		self->sub_conn = redis_conn_new(G_IO_STREAM(ours));
+		self->sub_cancel = g_cancellable_new();
 		self->running = TRUE;
 		self->sub_thread = g_thread_new("redis-sub",
 		                                redis_sub_thread_func, self);
@@ -1135,6 +1146,433 @@ test_redis_wire_published(void)
 		g_object_unref(self);
 	}
 }
+
+/* ------------------------------------------------------------------ */
+/* TLS                                                                 */
+/* ------------------------------------------------------------------ */
+
+#ifdef HAVE_GNUTLS
+
+/* A self-signed certificate for localhost and 127.0.0.1, with its key. */
+static gchar *
+make_certificate(void)
+{
+	gnutls_x509_privkey_t key;
+	gnutls_x509_crt_t     crt;
+	gnutls_datum_t        pem;
+	GString              *text = g_string_new(NULL);
+	guint8                ip[4] = { 127, 0, 0, 1 };
+	time_t                now = time(NULL);
+
+	g_assert_cmpint(gnutls_x509_privkey_init(&key), ==, 0);
+	g_assert_cmpint(gnutls_x509_privkey_generate(key, GNUTLS_PK_ECDSA,
+	    GNUTLS_CURVE_TO_BITS(GNUTLS_ECC_CURVE_SECP256R1), 0), ==, 0);
+
+	g_assert_cmpint(gnutls_x509_crt_init(&crt), ==, 0);
+	gnutls_x509_crt_set_version(crt, 3);
+	gnutls_x509_crt_set_serial(crt, "\1", 1);
+	gnutls_x509_crt_set_activation_time(crt, now - 3600);
+	gnutls_x509_crt_set_expiration_time(crt, now + 3600);
+	gnutls_x509_crt_set_dn_by_oid(crt, GNUTLS_OID_X520_COMMON_NAME, 0,
+	                              "localhost", 9);
+	gnutls_x509_crt_set_subject_alt_name(crt, GNUTLS_SAN_DNSNAME,
+	                                     "localhost", 9,
+	                                     GNUTLS_FSAN_APPEND);
+	gnutls_x509_crt_set_subject_alt_name(crt, GNUTLS_SAN_IPADDRESS, ip, 4,
+	                                     GNUTLS_FSAN_APPEND);
+	gnutls_x509_crt_set_basic_constraints(crt, 1, -1);
+	gnutls_x509_crt_set_key(crt, key);
+	g_assert_cmpint(gnutls_x509_crt_sign2(crt, crt, key,
+	                                      GNUTLS_DIG_SHA256, 0), ==, 0);
+
+	g_assert_cmpint(gnutls_x509_crt_export2(crt, GNUTLS_X509_FMT_PEM,
+	                                        &pem), ==, 0);
+	g_string_append_len(text, (const gchar *)pem.data, pem.size);
+	gnutls_free(pem.data);
+	g_assert_cmpint(gnutls_x509_privkey_export2_pkcs8(key,
+	    GNUTLS_X509_FMT_PEM, NULL, 0, &pem), ==, 0);
+	g_string_append_len(text, (const gchar *)pem.data, pem.size);
+	gnutls_free(pem.data);
+
+	gnutls_x509_crt_deinit(crt);
+	gnutls_x509_privkey_deinit(key);
+	return g_string_free(text, FALSE);
+}
+
+/* Has the process trust @pem and nothing else, until trust(NULL). The
+ * database reads its file again for each connection, so it stays. */
+static void
+trust(const gchar *pem)
+{
+	static gchar           *path = NULL;
+	g_autoptr(GTlsDatabase) database = NULL;
+	GError                 *error = NULL;
+	gint                    fd;
+
+	if (path != NULL)
+		g_assert_cmpint(g_unlink(path), ==, 0);
+	g_clear_pointer(&path, g_free);
+
+	if (pem != NULL) {
+		fd = g_file_open_tmp("pod-redis-XXXXXX.pem", &path, &error);
+		g_assert_no_error(error);
+		g_close(fd, NULL);
+		g_file_set_contents(path, pem, -1, &error);
+		g_assert_no_error(error);
+		database = g_tls_file_database_new(path, &error);
+		g_assert_no_error(error);
+	}
+	g_tls_backend_set_default_database(g_tls_backend_get_default(),
+	                                   database);
+}
+
+/* A server for one client. What it gets over TLS is in @got; without a
+ * certificate it speaks no TLS, and @got is what came over the wire. */
+typedef struct {
+	GIOStream       *stream;       /* owned; or */
+	GSocketListener *listener;     /* one to accept from */
+	gchar           *pem;          /* its certificate, or NULL */
+	guint            clients;
+	GString         *got;
+	gboolean         secure;       /* a handshake was finished */
+} TlsServer;
+
+/* Answers what is complete in @line, a RESP command a line at a time. */
+static void
+tls_server_talk(TlsServer *server,
+                GIOStream *stream)
+{
+	GInputStream  *in = g_io_stream_get_input_stream(stream);
+	GOutputStream *out = g_io_stream_get_output_stream(stream);
+	gchar          buffer[4096];
+	gssize         n;
+
+	while ((n = g_input_stream_read(in, buffer, sizeof(buffer) - 1, NULL,
+	                                NULL)) > 0) {
+		const gchar *answer = "+OK\r\n";
+
+		buffer[n] = '\0';
+		g_string_append_len(server->got, buffer, n);
+		if (strstr(buffer, "SUBSCRIBE") != NULL)
+			/* In one write: more than one message in a record. */
+			answer = "*3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n"
+			         "*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$2\r\nhi\r\n"
+			         "*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$3\r\ntwo\r\n";
+		else if (strstr(buffer, "GET") != NULL)
+			answer = "$5\r\nvalue\r\n";
+		if (!g_output_stream_write_all(out, answer, strlen(answer),
+		                               NULL, NULL, NULL))
+			break;
+	}
+}
+
+static gpointer
+tls_server_thread(gpointer user_data)
+{
+	TlsServer *server = user_data;
+	guint      i;
+
+	for (i = 0; i < server->clients; i++) {
+		g_autoptr(GIOStream) stream = NULL;
+		g_autoptr(GIOStream) tls = NULL;
+
+		if (server->listener != NULL) {
+			stream = G_IO_STREAM(g_socket_listener_accept(
+			    server->listener, NULL, NULL, NULL));
+			g_assert_nonnull(stream);
+		} else
+			stream = g_object_ref(server->stream);
+
+		if (server->pem == NULL)
+			tls_server_talk(server, stream);
+		else {
+			g_autoptr(GTlsCertificate) certificate = NULL;
+			GError                    *error = NULL;
+
+			certificate = g_tls_certificate_new_from_pem(server->pem, -1,
+			                                             &error);
+			g_assert_no_error(error);
+			tls = g_tls_server_connection_new(stream, certificate,
+			                                  &error);
+			g_assert_no_error(error);
+			if (g_tls_connection_handshake(G_TLS_CONNECTION(tls), NULL,
+			                               NULL)) {
+				server->secure = TRUE;
+				tls_server_talk(server, tls);
+			}
+			g_io_stream_close(tls, NULL, NULL);
+		}
+		g_io_stream_close(stream, NULL, NULL);
+	}
+
+	return NULL;
+}
+
+static PodRedisModule *
+tls_client(void)
+{
+	return g_object_new(POD_TYPE_REDIS_MODULE, "host", "localhost",
+	                    "password", "hunter2", "db-index", (guint)3,
+	                    "use-tls", TRUE, NULL);
+}
+
+/* Opens a connection of @self to @server over a socketpair, whose thread
+ * is @thread: joined by the caller once the connection is gone. */
+static RedisConn *
+tls_open(PodRedisModule  *self,
+         TlsServer       *server,
+         GThread        **thread,
+         GError         **error)
+{
+	GSocketConnection *ours;
+	GSocket           *theirs;
+	RedisConn         *conn;
+
+	pod_test_socketpair(&ours, &theirs);
+	/* A test that goes wrong ends instead of hanging. */
+	g_socket_set_timeout(g_socket_connection_get_socket(ours), 10);
+	g_socket_set_timeout(theirs, 10);
+
+	server->stream = g_object_new(G_TYPE_SOCKET_CONNECTION, "socket",
+	                              theirs, NULL);
+	g_object_unref(theirs);
+	server->clients = 1;
+	server->got = g_string_new(NULL);
+	*thread = g_thread_new("tls-server", tls_server_thread, server);
+
+	conn = redis_open(self, ours, error);
+	if (conn == NULL)
+		g_io_stream_close(G_IO_STREAM(ours), NULL, NULL);
+	g_object_unref(ours);
+	return conn;
+}
+
+/* A trusted certificate: everything goes over TLS, both ways. */
+static void
+test_redis_tls_trusted(void)
+{
+	g_autofree gchar     *pem = make_certificate();
+	g_autoptr(GError)     error = NULL;
+	g_autofree gchar     *value = NULL;
+	static const gchar   *args[] = { "GET", "k" };
+	PodRedisModule       *self = tls_client();
+	TlsServer             server = { NULL };
+	GThread              *thread;
+	RedisConn            *conn;
+
+	trust(pem);
+	server.pem = pem;
+	conn = tls_open(self, &server, &thread, &error);
+	g_assert_no_error(error);
+	g_assert_true(G_IS_TLS_CONNECTION(conn->stream));
+	value = redis_command(conn, args, 2, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(value, ==, "value");
+	redis_conn_free(conn);
+	g_thread_join(thread);
+
+	g_assert_true(server.secure);
+	g_assert_cmpstr(server.got->str, ==,
+	                "*2\r\n$4\r\nAUTH\r\n$7\r\nhunter2\r\n"
+	                "*2\r\n$6\r\nSELECT\r\n$1\r\n3\r\n"
+	                "*2\r\n$3\r\nGET\r\n$1\r\nk\r\n");
+	g_string_free(server.got, TRUE);
+	g_object_unref(server.stream);
+	g_object_unref(self);
+	trust(NULL);
+}
+
+/* No connection, and no password sent: a certificate nobody vouches for,
+ * one for another host, and a server that speaks no TLS. */
+static void
+test_redis_tls_refused(void)
+{
+	g_autofree gchar *pem = make_certificate();
+	g_autofree gchar *other = make_certificate();
+	guint             i;
+
+	for (i = 0; i < 3; i++) {
+		g_autoptr(GError) error = NULL;
+		PodRedisModule   *self = tls_client();
+		TlsServer         server = { NULL };
+		GThread          *thread;
+
+		trust(i == 0 ? other : pem);
+		if (i == 1)
+			g_object_set(self, "host", "redis.example.com", NULL);
+		server.pem = i == 2 ? NULL : pem;
+
+		g_assert_null(tls_open(self, &server, &thread, &error));
+		g_assert_nonnull(error);
+		if (i < 2)
+			g_assert_error(error, G_TLS_ERROR,
+			               G_TLS_ERROR_BAD_CERTIFICATE);
+		g_thread_join(thread);
+
+		if (i < 2)
+			g_assert_cmpuint(server.got->len, ==, 0);
+		else {
+			/* A TLS handshake record, and nothing of ours in it. */
+			g_assert_cmpuint(server.got->len, >, 0);
+			g_assert_cmpint(server.got->str[0], ==, 0x16);
+			g_assert_null(g_strstr_len(server.got->str,
+			                           (gssize)server.got->len, "AUTH"));
+			g_assert_null(g_strstr_len(server.got->str,
+			                           (gssize)server.got->len,
+			                           "hunter2"));
+		}
+
+		g_string_free(server.got, TRUE);
+		g_object_unref(server.stream);
+		g_object_unref(self);
+	}
+	trust(NULL);
+}
+
+/* Lets @context run until @events holds @messages, for ten seconds. */
+static void
+wait_for_messages(GMainContext *context,
+                  WireEvents   *events,
+                  const gchar  *messages)
+{
+	gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+
+	while (g_strcmp0(events->messages->str, messages) != 0 &&
+	       g_get_monotonic_time() < end) {
+		if (!g_main_context_iteration(context, FALSE))
+			g_usleep(1000);
+	}
+	g_assert_cmpstr(events->messages->str, ==, messages);
+}
+
+/* The subscriber reads on its thread what the handler asked for on this
+ * one, two messages in one record included, and stops at once. */
+static void
+test_redis_tls_subscriber(void)
+{
+	g_autofree gchar        *pem = make_certificate();
+	g_autoptr(GMainContext)  context = g_main_context_new();
+	g_autoptr(GError)        error = NULL;
+	PodRedisModule          *self = tls_client();
+	TlsServer                server = { NULL };
+	WireEvents               events = { NULL, 0 };
+	GThread                 *thread;
+
+	trust(pem);
+	server.pem = pem;
+	events.messages = g_string_new(NULL);
+	g_signal_connect(self, "event-fired", G_CALLBACK(on_wire_event),
+	                 &events);
+
+	self->sub_conn = tls_open(self, &server, &thread, &error);
+	g_assert_no_error(error);
+	self->main_context = g_main_context_ref(context);
+	self->sub_cancel = g_cancellable_new();
+	self->running = TRUE;
+	self->sub_thread = g_thread_new("redis-sub", redis_sub_thread_func,
+	                                self);
+
+	g_assert_true(pod_event_handler_handle_event(
+	    POD_EVENT_HANDLER(self), "subscribe", NULL,
+	    pod_test_variant_owned(g_variant_new("(s)", "news")), NULL));
+	wait_for_messages(context, &events, "news=hi;news=two;");
+
+	pod_event_source_stop(POD_EVENT_SOURCE(self));
+	g_thread_join(thread);
+	g_assert_cmpuint(events.errors, ==, 0);
+	g_assert_true(server.secure);
+
+	g_string_free(events.messages, TRUE);
+	g_string_free(server.got, TRUE);
+	g_object_unref(server.stream);
+	g_object_unref(self);
+	trust(NULL);
+}
+
+/* The same by address: an action and the event source, each on its own
+ * connection to a listener on loopback. */
+static void
+test_redis_tls_loopback(void)
+{
+	g_autofree gchar          *pem = make_certificate();
+	g_autoptr(GMainContext)    context = g_main_context_new();
+	g_autoptr(GSocketListener) listener = g_socket_listener_new();
+	g_autoptr(GSocketAddress)  address = NULL;
+	g_autoptr(GSocketAddress)  bound = NULL;
+	g_autoptr(GVariant)        result = NULL;
+	GError                    *error = NULL;
+	PodRedisModule            *self = tls_client();
+	TlsServer                  server = { NULL };
+	WireEvents                 events = { NULL, 0 };
+	GThread                   *thread;
+	const gchar               *value = NULL;
+
+	if (g_getenv("POD_TEST_INTEGRATION") == NULL) {
+		g_test_skip("opens a port on loopback: POD_TEST_INTEGRATION=1");
+		g_object_unref(self);
+		return;
+	}
+
+	address = g_inet_socket_address_new_from_string("127.0.0.1", 0);
+	g_socket_listener_add_address(listener, address, G_SOCKET_TYPE_STREAM,
+	                              G_SOCKET_PROTOCOL_TCP, NULL, &bound,
+	                              &error);
+	g_assert_no_error(error);
+
+	trust(pem);
+	server.pem = pem;
+	server.listener = listener;
+	server.clients = 2;
+	server.got = g_string_new(NULL);
+	thread = g_thread_new("tls-server", tls_server_thread, &server);
+
+	g_object_set(self, "host", "127.0.0.1", "port",
+	             (guint)g_inet_socket_address_get_port(
+	                 G_INET_SOCKET_ADDRESS(bound)), NULL);
+	events.messages = g_string_new(NULL);
+	g_signal_connect(self, "event-fired", G_CALLBACK(on_wire_event),
+	                 &events);
+
+	g_assert_true(pod_event_handler_handle_event(
+	    POD_EVENT_HANDLER(self), "get", NULL,
+	    pod_test_variant_owned(g_variant_new("(s)", "k")), &result));
+	if (g_variant_is_floating(result))
+		g_variant_ref_sink(result);
+	g_assert_true(g_variant_lookup(result, "value", "&s", &value));
+	g_assert_cmpstr(value, ==, "value");
+
+	/* Asked for before there is a connection. */
+	self->subscribed_channels = g_list_append(NULL, g_strdup("news"));
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(self), context,
+	                                     &error));
+	g_assert_no_error(error);
+	wait_for_messages(context, &events, "news=hi;news=two;");
+	pod_event_source_stop(POD_EVENT_SOURCE(self));
+	g_thread_join(thread);
+
+	/* Untrusted, neither opens. */
+	{
+		g_autofree gchar *other = make_certificate();
+
+		g_string_truncate(server.got, 0);
+		trust(other);
+		server.clients = 1;
+		thread = g_thread_new("tls-server", tls_server_thread, &server);
+		g_assert_false(pod_event_source_start(POD_EVENT_SOURCE(self),
+		                                      context, &error));
+		g_assert_error(error, G_TLS_ERROR, G_TLS_ERROR_BAD_CERTIFICATE);
+		g_clear_error(&error);
+		g_thread_join(thread);
+		g_assert_cmpuint(server.got->len, ==, 0);
+	}
+
+	g_string_free(events.messages, TRUE);
+	g_string_free(server.got, TRUE);
+	g_object_unref(self);
+	trust(NULL);
+}
+
+#endif /* HAVE_GNUTLS */
 
 int
 main(int   argc,
@@ -1209,6 +1647,12 @@ main(int   argc,
 	g_test_add_func("/redis-module/handler-params-unknown",
 	                test_redis_module_handler_params_unknown);
 
+#ifdef HAVE_GNUTLS
+	g_test_add_func("/redis/tls/trusted", test_redis_tls_trusted);
+	g_test_add_func("/redis/tls/refused", test_redis_tls_refused);
+	g_test_add_func("/redis/tls/subscriber", test_redis_tls_subscriber);
+	g_test_add_func("/redis/tls/loopback", test_redis_tls_loopback);
+#endif
 	g_test_add_func("/redis/wire/replies", test_redis_wire_replies);
 	g_test_add_func("/redis/wire/bad-replies", test_redis_wire_bad_replies);
 	g_test_add_func("/redis/wire/depth", test_redis_wire_depth);
