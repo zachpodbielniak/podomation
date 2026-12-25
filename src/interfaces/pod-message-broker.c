@@ -181,6 +181,53 @@ pod_message_broker_connect(PodMessageBroker  *self,
 }
 
 void
+pod_message_broker_connect_async(PodMessageBroker    *self,
+                                 const gchar         *uri,
+                                 GAsyncReadyCallback  callback,
+                                 gpointer             user_data)
+{
+    PodMessageBrokerClass *klass;
+    GTask                 *task;
+    GError                *error = NULL;
+
+    g_return_if_fail(POD_IS_MESSAGE_BROKER(self));
+    g_return_if_fail(uri != NULL);
+
+    klass = POD_MESSAGE_BROKER_GET_CLASS(self);
+    if (klass->connect_async != NULL)
+    {
+        klass->connect_async(self, uri, callback, user_data);
+        return;
+    }
+
+    /* A broker with nothing to wait for: a directory, a queue name. */
+    task = g_task_new(self, NULL, callback, user_data);
+    g_task_set_source_tag(task, pod_message_broker_connect_async);
+    if (klass->connect(self, uri, &error))
+        g_task_return_boolean(task, TRUE);
+    else
+        g_task_return_error(task, error);
+    g_object_unref(task);
+}
+
+gboolean
+pod_message_broker_connect_finish(PodMessageBroker  *self,
+                                  GAsyncResult      *result,
+                                  GError           **error)
+{
+    PodMessageBrokerClass *klass;
+
+    g_return_val_if_fail(POD_IS_MESSAGE_BROKER(self), FALSE);
+
+    klass = POD_MESSAGE_BROKER_GET_CLASS(self);
+    if (klass->connect_finish != NULL)
+        return klass->connect_finish(self, result, error);
+
+    g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+    return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+void
 pod_message_broker_disconnect(PodMessageBroker *self)
 {
     PodMessageBrokerClass *klass;

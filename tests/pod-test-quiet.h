@@ -36,6 +36,9 @@ typedef struct {
 /* Only one bracket can be open at a time; these tests are serial. */
 static PodTestQuiet *pod_test_quiet_current = NULL;
 
+/* Other threads log too: GIO's own, and the server a test runs. */
+G_LOCK_DEFINE_STATIC(pod_test_quiet);
+
 G_GNUC_UNUSED static void
 pod_test_quiet_collect(const gchar    *domain,
                        GLogLevelFlags  level,
@@ -45,12 +48,12 @@ pod_test_quiet_collect(const gchar    *domain,
     (void)level;
     (void)user_data;
 
-    if (pod_test_quiet_current == NULL)
-        return;
-
-    g_string_append_printf(pod_test_quiet_current->log, "%s: %s\n",
-                           domain != NULL ? domain : "",
-                           message != NULL ? message : "");
+    G_LOCK(pod_test_quiet);
+    if (pod_test_quiet_current != NULL)
+        g_string_append_printf(pod_test_quiet_current->log, "%s: %s\n",
+                               domain != NULL ? domain : "",
+                               message != NULL ? message : "");
+    G_UNLOCK(pod_test_quiet);
 }
 
 G_GNUC_UNUSED static void
@@ -70,7 +73,9 @@ pod_test_quiet_begin(PodTestQuiet *q)
 G_GNUC_UNUSED static gchar *
 pod_test_quiet_end(PodTestQuiet *q)
 {
+    G_LOCK(pod_test_quiet);
     pod_test_quiet_current = NULL;
+    G_UNLOCK(pod_test_quiet);
 
     g_log_set_always_fatal(q->prev_fatal);
     g_log_set_default_handler(q->prev_handler, NULL);

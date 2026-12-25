@@ -52,6 +52,8 @@ static GParamSpec *mqtt_properties[N_MQTT_PROPERTIES] = { NULL, };
  * all of them configured with one id -- and a server drops the older of
  * two connections with the same.
  */
+#define DEFAULT_CLIENT_ID "podomation"
+
 G_LOCK_DEFINE_STATIC(client_ids);
 static GHashTable *client_ids = NULL;
 
@@ -102,18 +104,18 @@ pod_mqtt_module_create_broker(PodMqModule *mq_module)
 {
     PodMqttModule *self = POD_MQTT_MODULE(mq_module);
     PodMqttBroker *broker;
+    gchar         *id;
 
     broker = pod_mqtt_broker_new();
 
-    if (self->client_id != NULL && self->client_id[0] != '\0')
-    {
-        gchar *id = client_id_take(self->client_id);
-
-        pod_mqtt_broker_set_client_id(broker, id);
-        /* Free again when the broker, and its connection, are gone. */
-        g_object_set_data_full(G_OBJECT(broker), "pod-client-id", id,
-                               client_id_release);
-    }
+    /* The broker's own default is one id too, so a pod configured with
+     * none has to take it like any other. */
+    id = client_id_take(self->client_id != NULL && self->client_id[0] != '\0'
+                        ? self->client_id : DEFAULT_CLIENT_ID);
+    pod_mqtt_broker_set_client_id(broker, id);
+    /* Free again when the broker, and its connection, are gone. */
+    g_object_set_data_full(G_OBJECT(broker), "pod-client-id", id,
+                           client_id_release);
 
     if (self->keepalive_seconds > 0)
         pod_mqtt_broker_set_keepalive(broker, self->keepalive_seconds);
@@ -265,8 +267,11 @@ pod_mqtt_module_get_help(PodModule *module)
         "    a user name are not supported, and are refused.\n"
         "  - A lost connection is tried again after 5 seconds, then at\n"
         "    longer and longer intervals up to 5 minutes.\n"
-        "  - Two pods of one client_id connect as client_id and\n"
-        "    client_id-2, because a server allows one connection to each.\n"
+        "  - A publish with no connection is sent once there is one.\n"
+        "  - A server that does not answer a ping within keepalive_seconds,\n"
+        "    or takes nothing that is sent for 10 seconds, is let go of.\n"
+        "  - Two pods of one client_id, or of none, connect as client_id\n"
+        "    and client_id-2: a server allows one connection to each.\n"
         "  - A packet larger than 16 MB ends the connection.\n";
 }
 

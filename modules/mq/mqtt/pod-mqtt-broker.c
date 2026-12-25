@@ -33,6 +33,7 @@
 #define MQTT_DISCONNECT  0xE0
 
 #define MQTT_DEFAULT_KEEPALIVE 60
+#define MQTT_DEFAULT_CLIENT_ID "podomation"
 #define MQTT_READ_BUFSIZE      4096
 #define MQTT_DEFAULT_PORT      1883
 
@@ -45,9 +46,16 @@
  * of which would be held here before the packet could be looked at. */
 #define MQTT_MAX_INBOUND       (16 * 1024 * 1024)
 
-/* How long connecting, and then the server's answer, may take. The wait
- * is on the caller's thread, which is the engine's loop. */
+/* How long connecting may take: the name, the connection and the server's
+ * answer together, in seconds. */
 #define MQTT_CONNECT_TIMEOUT   10
+
+/* How long a server may go without taking anything of what is waiting to
+ * be sent, and how much may wait. A socket whose other end has stopped
+ * reading is full for ever, and a write that waits for it held up the
+ * engine's loop just as long. */
+#define MQTT_WRITE_TIMEOUT     10
+#define MQTT_MAX_OUTBOUND      (16 * 1024 * 1024)
 
 /* --- Private data --- */
 
@@ -57,18 +65,33 @@ struct _PodMqttBroker
 
     GSocketClient      *socket_client;
     GSocketConnection  *connection;
-    GInputStream       *input;
-    GOutputStream      *output;
 
     gchar              *client_id;
     guint               keepalive;
-    gboolean            connected;
+    gboolean            connected;      /* the server has accepted us */
+
+    /*
+     * Everything below is touched on one context only, the thread-default
+     * of whoever connected, and every source here is attached to it. A
+     * broker has no lock: a second thread was what put half its sources on
+     * a loop that was not its owner's.
+     */
+    GMainContext       *context;
+    GTask              *connect_task;   /* while connecting */
+    GCancellable       *connect_cancel;
+    GSource            *connect_deadline;
+    GError             *failure;        /* why connecting came to nothing */
 
     GHashTable         *subscriptions;  /* topic (gchar*) -> gboolean */
 
     GSource            *keepalive_source;
     GSource            *read_source;
     GByteArray         *buffer;         /* read and not yet handled */
+    GByteArray         *outbound;       /* to be sent, from outbound_sent */
+    gsize               outbound_sent;
+    GSource            *write_source;
+    GSource            *write_deadline;
+    gboolean            ping_unanswered;
     guint16             next_packet_id;
 };
 
@@ -175,25 +198,134 @@ mqtt_check_topic(const gchar  *topic,
     return mqtt_check_string("a topic", topic, error);
 }
 
+static void     mqtt_lose  (PodMqttBroker *self, GError *error);
+static gboolean mqtt_flush (PodMqttBroker *self, GError **error);
+
+static gboolean
+on_write_deadline(gpointer user_data)
+{
+    g_autoptr(PodMqttBroker) self = g_object_ref(POD_MQTT_BROKER(user_data));
+
+    mqtt_lose(self, g_error_new(POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                                "MQTT: the server has taken nothing for %d "
+                                "seconds", MQTT_WRITE_TIMEOUT));
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean
+on_socket_writable(GSocket *socket, GIOCondition condition, gpointer user_data)
+{
+    g_autoptr(PodMqttBroker) self = g_object_ref(POD_MQTT_BROKER(user_data));
+
+    (void)socket;
+    (void)condition;
+
+    /* Losing the connection destroys this source. */
+    mqtt_flush(self, NULL);
+    return G_SOURCE_CONTINUE;
+}
+
 /*
- * Build and send raw bytes over the output stream.
+ * mqtt_flush:
+ *
+ * Sends as much of what is waiting as the socket takes now. The rest goes
+ * when there is room again, and the connection goes when there is none for
+ * too long. Returns FALSE, with the connection gone, when it is broken.
+ */
+static gboolean
+mqtt_flush(PodMqttBroker *self, GError **error)
+{
+    GSocket  *socket = g_socket_connection_get_socket(self->connection);
+    gboolean  progress = FALSE;
+
+    while (self->outbound_sent < self->outbound->len)
+    {
+        GError *local_error = NULL;
+        gssize  n;
+
+        n = g_socket_send_with_blocking(
+            socket, (const gchar *)self->outbound->data + self->outbound_sent,
+            self->outbound->len - self->outbound_sent, FALSE, NULL,
+            &local_error);
+        if (n < 0 && g_error_matches(local_error, G_IO_ERROR,
+                                     G_IO_ERROR_WOULD_BLOCK))
+        {
+            g_error_free(local_error);
+            break;
+        }
+        if (n < 0)
+        {
+            if (error != NULL)
+                *error = g_error_copy(local_error);
+            mqtt_lose(self, local_error);
+            return FALSE;
+        }
+        self->outbound_sent += (gsize)n;
+        progress = progress || n > 0;
+    }
+
+    if (progress)
+        pod_source_clear(&self->write_deadline);
+
+    if (self->outbound_sent == self->outbound->len)
+    {
+        pod_source_clear(&self->write_source);
+        g_byte_array_set_size(self->outbound, 0);
+        self->outbound_sent = 0;
+        return TRUE;
+    }
+
+    /* What was sent is let go of now and then, not a byte at a time. */
+    if (self->outbound_sent > self->outbound->len / 2)
+    {
+        g_byte_array_remove_range(self->outbound, 0,
+                                  (guint)self->outbound_sent);
+        self->outbound_sent = 0;
+    }
+
+    if (self->write_source == NULL)
+    {
+        self->write_source = g_socket_create_source(socket, G_IO_OUT, NULL);
+        g_source_set_callback(self->write_source,
+                              G_SOURCE_FUNC(on_socket_writable), self, NULL);
+        g_source_attach(self->write_source, self->context);
+    }
+    if (self->write_deadline == NULL)
+        self->write_deadline = pod_timeout_source_attach_seconds(
+            self->context, MQTT_WRITE_TIMEOUT, on_write_deadline, self);
+
+    return TRUE;
+}
+
+/*
+ * Send raw bytes, or have them sent as soon as the server takes them. It
+ * never waits.
  */
 static gboolean
 mqtt_send_raw(PodMqttBroker *self, const guint8 *data, gsize len, GError **error)
 {
-    gsize written;
+    gsize waiting = self->outbound->len - self->outbound_sent;
 
-    if (self->output == NULL)
+    if (self->connection == NULL)
     {
         g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
-                    "MQTT: no output stream");
+                    "MQTT: not connected");
         return FALSE;
     }
 
-    if (!g_output_stream_write_all(self->output, data, len, &written, NULL, error))
+    /* One packet of any size, but not one after another. */
+    if (waiting > 0 && waiting + len > MQTT_MAX_OUTBOUND)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_MQ_PUBLISH,
+                    "MQTT: the server is not keeping up: %" G_GSIZE_FORMAT
+                    " bytes are waiting to be sent", waiting);
         return FALSE;
+    }
 
-    return TRUE;
+    g_byte_array_append(self->outbound, data, (guint)len);
+
+    /* Behind what is waiting already, its turn comes with that. */
+    return waiting > 0 || mqtt_flush(self, error);
 }
 
 /*
@@ -248,7 +380,7 @@ mqtt_send_connect(PodMqttBroker *self, GError **error)
     g_autoptr(GByteArray) body = g_byte_array_new();
     const gchar          *cid;
 
-    cid = (self->client_id != NULL) ? self->client_id : "podomation";
+    cid = (self->client_id != NULL) ? self->client_id : MQTT_DEFAULT_CLIENT_ID;
     if (!mqtt_check_string("client_id", cid, error))
         return FALSE;
 
@@ -337,16 +469,19 @@ mqtt_send_pingreq(PodMqttBroker *self, GError **error)
 }
 
 /*
- * Send an MQTT DISCONNECT packet.
+ * Send an MQTT DISCONNECT packet, if it can be sent now: the connection is
+ * closed right after, and a server that is gone does not miss it.
  */
-static gboolean
-mqtt_send_disconnect(PodMqttBroker *self, GError **error)
+static void
+mqtt_send_disconnect(PodMqttBroker *self)
 {
-    guint8 packet[2] = { MQTT_DISCONNECT, 0x00 };
-    return mqtt_send_raw(self, packet, 2, error);
-}
+    static const gchar packet[2] = { (gchar)MQTT_DISCONNECT, 0x00 };
 
-static void mqtt_close(PodMqttBroker *self);
+    if (self->outbound_sent == self->outbound->len)
+        g_socket_send_with_blocking(
+            g_socket_connection_get_socket(self->connection), packet,
+            sizeof(packet), FALSE, NULL, NULL);
+}
 
 /* --- Keepalive timer --- */
 
@@ -354,18 +489,20 @@ static gboolean
 keepalive_tick(gpointer user_data)
 {
     g_autoptr(PodMqttBroker) self = g_object_ref(POD_MQTT_BROKER(user_data));
-    g_autoptr(GError)        error = NULL;
 
-    if (!self->connected)
-        return G_SOURCE_REMOVE;
-
-    if (!mqtt_send_pingreq(self, &error))
+    /* A connection whose other end vanished looks like a quiet one: the
+     * question that got no answer is all there is to tell them apart. */
+    if (self->ping_unanswered)
     {
-        g_warning("MQTT: keepalive ping failed: %s", error->message);
-        mqtt_close(self);
+        mqtt_lose(self, g_error_new(POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                                    "MQTT: the server did not answer a ping "
+                                    "within %u seconds", self->keepalive));
         return G_SOURCE_REMOVE;
     }
 
+    /* A failure here has lost the connection, and said so. */
+    self->ping_unanswered = TRUE;
+    mqtt_send_pingreq(self, NULL);
     return G_SOURCE_CONTINUE;
 }
 
@@ -408,14 +545,30 @@ static void
 mqtt_close(PodMqttBroker *self)
 {
     gboolean was_connected = self->connected;
+    gsize    unsent = self->outbound->len - self->outbound_sent;
+
+    /* An attempt that is given up does not go on by itself. */
+    if (self->connect_cancel != NULL)
+    {
+        g_cancellable_cancel(self->connect_cancel);
+        g_clear_object(&self->connect_cancel);
+    }
+
+    if (was_connected && unsent > 0)
+        g_warning("MQTT: %" G_GSIZE_FORMAT " bytes the server had not taken "
+                  "yet are not sent", unsent);
 
     self->connected = FALSE;
+    self->ping_unanswered = FALSE;
+    pod_source_clear(&self->connect_deadline);
     pod_source_clear(&self->keepalive_source);
     pod_source_clear(&self->read_source);
+    pod_source_clear(&self->write_source);
+    pod_source_clear(&self->write_deadline);
     g_byte_array_set_size(self->buffer, 0);
+    g_byte_array_set_size(self->outbound, 0);
+    self->outbound_sent = 0;
 
-    self->input  = NULL;
-    self->output = NULL;
     if (self->connection != NULL)
     {
         g_io_stream_close(G_IO_STREAM(self->connection), NULL, NULL);
@@ -427,8 +580,106 @@ mqtt_close(PodMqttBroker *self)
 }
 
 /*
+ * mqtt_lose:
+ * @error: (transfer full): what went wrong
+ *
+ * Ends the connection, or the attempt at one. Whoever is waiting for the
+ * attempt is told why; a connection that was up has nobody waiting, so
+ * that is a warning.
+ */
+static void
+mqtt_lose(PodMqttBroker *self, GError *error)
+{
+    g_autoptr(GTask) task = g_steal_pointer(&self->connect_task);
+
+    if (!g_str_has_prefix(error->message, "MQTT: "))
+        g_prefix_error_literal(&error, "MQTT: ");
+
+    if (self->connected)
+    {
+        g_warning("%s; the connection is closed", error->message);
+        g_clear_error(&error);
+    }
+
+    mqtt_close(self);
+
+    if (error == NULL)
+        return;
+    if (task != NULL)
+    {
+        g_task_return_error(task, error);
+        return;
+    }
+    g_clear_error(&self->failure);
+    self->failure = error;
+}
+
+/*
+ * mqtt_accepted:
+ *
+ * The server has accepted the connection: there is no more hurry, and it
+ * is told now and then that we are here.
+ */
+static void
+mqtt_accepted(PodMqttBroker *self)
+{
+    g_autoptr(GTask) task = g_steal_pointer(&self->connect_task);
+
+    pod_source_clear(&self->connect_deadline);
+    g_clear_object(&self->connect_cancel);
+    self->connected = TRUE;
+    if (self->keepalive > 0)
+        self->keepalive_source = pod_timeout_source_attach_seconds(
+            self->context, self->keepalive, keepalive_tick, self);
+
+    g_signal_emit_by_name(self, "connection-changed", TRUE);
+    if (task != NULL)
+        g_task_return_boolean(task, TRUE);
+}
+
+/*
+ * mqtt_process_connack:
+ *
+ * The server's first packet: whether it accepts us. Returns FALSE when it
+ * does not, or when this is no such packet; nothing is done while there is
+ * not enough of it.
+ */
+static gboolean
+mqtt_process_connack(PodMqttBroker *self, gboolean *complete, GError **error)
+{
+    const guint8 *data = self->buffer->data;
+    guint8        code;
+
+    *complete = FALSE;
+
+    if ((data[0] & 0xF0) != MQTT_CONNACK || data[1] != 2)
+    {
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                            "MQTT: the server's answer is not a CONNACK");
+        return FALSE;
+    }
+
+    if (self->buffer->len < 4)
+        return TRUE;
+
+    code = data[3];
+    g_byte_array_remove_range(self->buffer, 0, 4);
+    *complete = TRUE;
+    if (code != 0)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                    "MQTT: CONNACK rejected (rc=0x%02X)", code);
+        return FALSE;
+    }
+
+    mqtt_accepted(self);
+    return TRUE;
+}
+
+/*
  * Process a complete MQTT packet. Handles PUBLISH (inbound), SUBACK,
- * UNSUBACK, PINGRESP, and logs others; a CONNACK is read while connecting.
+ * UNSUBACK, PINGRESP, and logs others; the CONNACK comes before all of them
+ * and is not handled here.
  * Returns FALSE when the packet makes no sense.
  */
 static gboolean
@@ -488,7 +739,7 @@ mqtt_process_packet(PodMqttBroker *self, guint8 pkt_type,
         break;
 
     case MQTT_PINGRESP:
-        g_debug("MQTT: PINGRESP received");
+        self->ping_unanswered = FALSE;
         break;
 
     default:
@@ -509,7 +760,7 @@ mqtt_process_packet(PodMqttBroker *self, guint8 pkt_type,
  * Returns FALSE when the stream can no longer be followed.
  */
 static gboolean
-mqtt_process_buffer(PodMqttBroker *self)
+mqtt_process_buffer(PodMqttBroker *self, GError **error)
 {
     while (self->connection != NULL && self->buffer->len >= 2)
     {
@@ -520,16 +771,35 @@ mqtt_process_buffer(PodMqttBroker *self)
         gint32             rem_len;
         gsize              header;
 
+        if (!self->connected)
+        {
+            gboolean complete;
+
+            if (!mqtt_process_connack(self, &complete, error))
+                return FALSE;
+            if (!complete)
+                return TRUE;
+            continue;
+        }
+
         rem_len = mqtt_decode_remaining_length(data + 1,
                                                self->buffer->len - 1,
                                                &rem_bytes);
+        if (rem_len < 0 && rem_bytes == 0)
+            return TRUE;
         if (rem_len < 0)
-            return rem_bytes == 0;
+        {
+            g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                                "MQTT: the server sent a packet whose length "
+                                "has no end");
+            return FALSE;
+        }
 
         if (rem_len > MQTT_MAX_INBOUND)
         {
-            g_warning("MQTT: the server sent a packet of %d bytes; at most "
-                      "%d are taken", rem_len, MQTT_MAX_INBOUND);
+            g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                        "MQTT: the server sent a packet of %d bytes; at most "
+                        "%d are taken", rem_len, MQTT_MAX_INBOUND);
             return FALSE;
         }
 
@@ -544,83 +814,67 @@ mqtt_process_buffer(PodMqttBroker *self)
                                   (guint)(header + (gsize)rem_len));
 
         if (!mqtt_process_packet(self, pkt_type, payload, (gsize)rem_len))
+        {
+            g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                                "MQTT: the server sent something that is not "
+                                "MQTT 3.1.1");
             return FALSE;
+        }
     }
 
     return TRUE;
 }
 
 /*
- * Read callback attached to the GLib main loop via a GSource watching the
- * socket's file descriptor.
+ * mqtt_read:
+ *
+ * Takes what the server has sent and handles it. The connection may be
+ * gone afterwards.
  */
+static void
+mqtt_read(PodMqttBroker *self)
+{
+    GError *error = NULL;
+    guint8  buf[MQTT_READ_BUFSIZE];
+    gssize  bytes_read;
+
+    bytes_read = g_socket_receive_with_blocking(
+        g_socket_connection_get_socket(self->connection), (gchar *)buf,
+        sizeof(buf), FALSE, NULL, &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
+    {
+        g_error_free(error);
+        return;
+    }
+
+    if (bytes_read == 0)
+        error = g_error_new_literal(POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                                    self->connected
+                                    ? "MQTT: closed by the server"
+                                    : "MQTT: the server closed the "
+                                      "connection instead of accepting it");
+    if (error != NULL)
+    {
+        mqtt_lose(self, error);
+        return;
+    }
+
+    g_byte_array_append(self->buffer, buf, (guint)bytes_read);
+    if (!mqtt_process_buffer(self, &error))
+        mqtt_lose(self, error);
+}
+
 static gboolean
 on_socket_readable(GSocket *socket, GIOCondition condition, gpointer user_data)
 {
     g_autoptr(PodMqttBroker) self = g_object_ref(POD_MQTT_BROKER(user_data));
-    g_autoptr(GError)        error = NULL;
-    guint8                   buf[MQTT_READ_BUFSIZE];
-    gssize                   bytes_read;
 
+    (void)socket;
     (void)condition;
 
-    bytes_read = g_socket_receive_with_blocking(socket, (gchar *)buf,
-                                                sizeof(buf), FALSE, NULL,
-                                                &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
-        return G_SOURCE_CONTINUE;
-
-    if (bytes_read <= 0)
-    {
-        g_warning("MQTT: connection lost: %s",
-                  error != NULL ? error->message : "closed by the server");
-        mqtt_close(self);
-        return G_SOURCE_REMOVE;
-    }
-
-    g_byte_array_append(self->buffer, buf, (guint)bytes_read);
-
-    if (!mqtt_process_buffer(self))
-    {
-        g_warning("MQTT: the server sent something that is not MQTT 3.1.1; "
-                  "closing the connection");
-        mqtt_close(self);
-    }
-
-    /* Whoever closed the connection has destroyed this source. */
+    /* Whoever closes the connection destroys this source. */
+    mqtt_read(self);
     return G_SOURCE_CONTINUE;
-}
-
-/*
- * Attach a GSource to the socket to watch for incoming data.
- */
-static void
-mqtt_start_read_source(PodMqttBroker *self)
-{
-    GSocket  *socket;
-    GSource  *source;
-
-    if (self->connection == NULL)
-        return;
-
-    socket = g_socket_connection_get_socket(self->connection);
-    if (socket == NULL)
-        return;
-
-    source = g_socket_create_source(socket, G_IO_IN, NULL);
-    g_source_set_callback(source, G_SOURCE_FUNC(on_socket_readable), self, NULL);
-
-    /*
-     * The thread-default, asked for by name. g_source_attach(src, NULL)
-     * is the *global default* -- checked against GLib 2.88.3 with a
-     * context pushed, after a comment here asserted the opposite -- so
-     * NULL would put the broker's socket on a loop an embedded host does
-     * not run and no MQTT message would ever be read.
-     */
-    g_source_attach(source, g_main_context_get_thread_default());
-
-    /* Held, so that closing can destroy it: it has no hold on the broker. */
-    self->read_source = source;
 }
 
 /* --- Parse URI helper --- */
@@ -678,46 +932,84 @@ mqtt_parse_uri(const gchar *uri, GError **error)
 /* --- PodMessageBroker virtual method implementations --- */
 
 /*
- * mqtt_handshake:
+ * mqtt_introduce:
+ * @conn: (transfer full): a connection to a server
  *
- * Introduces ourselves on the new connection and waits for the answer,
- * reading exactly it: what follows is for the read loop.
+ * Makes @conn the broker's connection and introduces ourselves on it. The
+ * answer is the first thing read. Returns FALSE, with the connection gone,
+ * when that cannot be sent.
  */
 static gboolean
-mqtt_handshake(PodMqttBroker *self, GError **error)
+mqtt_introduce(PodMqttBroker      *self,
+               GSocketConnection  *conn,
+               GError            **error)
 {
-    guint8 connack[4];
-    gsize  n = 0;
+    GSocket *socket = g_socket_connection_get_socket(conn);
+
+    self->connection = conn;
+
+    /* The time limit was for connecting, and it is on the socket: every
+     * wait on it would end with it, and a quiet topic is not a fault. */
+    g_socket_set_timeout(socket, 0);
 
     if (!mqtt_send_connect(self, error))
-        return FALSE;
-
-    if (!g_input_stream_read_all(self->input, connack, sizeof(connack), &n,
-                                 NULL, error))
-        return FALSE;
-
-    if (n < sizeof(connack))
     {
-        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
-                            "MQTT: the server closed the connection instead "
-                            "of accepting it");
+        /* Refused before it was sent, or sent and lost: closed either way. */
+        mqtt_close(self);
         return FALSE;
     }
 
-    if ((connack[0] & 0xF0) != MQTT_CONNACK || connack[1] != 2)
-    {
-        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
-                            "MQTT: the server's answer is not a CONNACK");
-        return FALSE;
-    }
+    /* Held, so that closing can destroy it: it has no hold on the broker. */
+    self->read_source = g_socket_create_source(socket, G_IO_IN, NULL);
+    g_source_set_callback(self->read_source,
+                          G_SOURCE_FUNC(on_socket_readable), self, NULL);
+    g_source_attach(self->read_source, self->context);
+    return TRUE;
+}
 
-    if (connack[3] != 0x00)
+/*
+ * mqtt_use_context:
+ *
+ * From here on the broker belongs to the caller's thread-default context.
+ * It is named: g_source_attach(src, NULL) is the *global default*, which
+ * is a loop an embedded host does not run for us.
+ */
+static void
+mqtt_use_context(PodMqttBroker *self)
+{
+    GMainContext *context = g_main_context_ref_thread_default();
+
+    g_clear_pointer(&self->context, g_main_context_unref);
+    self->context = context;
+}
+
+/* Whether connecting can begin at all; @address is where to. */
+static gboolean
+mqtt_prepare(PodMqttBroker       *self,
+             const gchar         *uri,
+             GSocketConnectable **address,
+             GError             **error)
+{
+    if (self->connected || self->connect_task != NULL)
     {
         g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
-                    "MQTT: CONNACK rejected (rc=0x%02X)", connack[3]);
+                    "MQTT: already %s",
+                    self->connected ? "connected" : "connecting");
         return FALSE;
     }
 
+    *address = mqtt_parse_uri(uri, error);
+    if (*address == NULL)
+        return FALSE;
+
+    if (self->socket_client == NULL)
+    {
+        self->socket_client = g_socket_client_new();
+        g_socket_client_set_timeout(self->socket_client,
+                                    MQTT_CONNECT_TIMEOUT);
+    }
+
+    mqtt_use_context(self);
     return TRUE;
 }
 
@@ -725,54 +1017,37 @@ mqtt_handshake(PodMqttBroker *self, GError **error)
  * mqtt_adopt_connection:
  * @conn: (transfer full): a connection to a server
  *
- * Makes @conn the broker's connection.
+ * Makes @conn the broker's connection and waits, on this thread, until the
+ * server accepts it.
  */
 static gboolean
 mqtt_adopt_connection(PodMqttBroker      *self,
                       GSocketConnection  *conn,
                       GError            **error)
 {
-    self->connection = conn;
-    self->input  = g_io_stream_get_input_stream(G_IO_STREAM(conn));
-    self->output = g_io_stream_get_output_stream(G_IO_STREAM(conn));
+    gint64 deadline = g_get_monotonic_time() +
+                      MQTT_CONNECT_TIMEOUT * G_USEC_PER_SEC;
 
-    if (!mqtt_handshake(self, error))
-    {
-        mqtt_close(self);
+    mqtt_use_context(self);
+    if (!mqtt_introduce(self, conn, error))
         return FALSE;
-    }
 
-    /* It was for the handshake. A quiet topic is not a fault. */
-    g_socket_set_timeout(g_socket_connection_get_socket(conn), 0);
-
-    self->connected = TRUE;
-    g_signal_emit_by_name(self, "connection-changed", TRUE);
-
-    /*
-     * Start keepalive timer.
-     *
-     * The GSource is held, not its id: g_source_remove() searches the
-     * default context, and this used to be paired with a
-     * g_timeout_add_seconds() that put the timer on the *global*
-     * default while the socket read source next to it goes on the
-     * thread-default. Two sources of one broker on two contexts, with a
-     * removal that could only ever find one of them.
-     *
-     * The thread-default, matching the read source. This broker is
-     * handed no context of its own -- the PodMessageBroker interface
-     * has no place for one -- so it cannot do better than that, and it
-     * has to say so by name: NULL is the *global default*, which is the
-     * bug this pair exists to avoid. See mqtt_start_read_source().
-     */
-    if (self->keepalive > 0)
+    while (self->connection != NULL && !self->connected)
     {
-        self->keepalive_source = pod_timeout_source_attach_seconds(
-            g_main_context_get_thread_default(),
-            self->keepalive, keepalive_tick, self);
+        GError *wait_error = NULL;
+        gint64  left = MAX(deadline - g_get_monotonic_time(), 0);
+
+        if (g_socket_condition_timed_wait(
+                g_socket_connection_get_socket(self->connection), G_IO_IN,
+                left, NULL, &wait_error))
+            mqtt_read(self);
+        else
+            mqtt_lose(self, wait_error);
     }
 
-    mqtt_start_read_source(self);
-    return TRUE;
+    if (!self->connected)
+        g_propagate_error(error, g_steal_pointer(&self->failure));
+    return self->connected;
 }
 
 static gboolean
@@ -784,44 +1059,109 @@ pod_mqtt_broker_connect_impl(PodMessageBroker  *broker,
     g_autoptr(GSocketConnectable)  address = NULL;
     GSocketConnection             *conn;
 
-    if (self->connected)
-    {
-        g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
-                    "MQTT: already connected");
+    if (!mqtt_prepare(self, uri, &address, error))
         return FALSE;
-    }
-
-    address = mqtt_parse_uri(uri, error);
-    if (address == NULL)
-        return FALSE;
-
-    if (self->socket_client == NULL)
-    {
-        self->socket_client = g_socket_client_new();
-        g_socket_client_set_timeout(self->socket_client,
-                                    MQTT_CONNECT_TIMEOUT);
-    }
 
     conn = g_socket_client_connect(self->socket_client, address, NULL, error);
-    if (conn == NULL || !mqtt_adopt_connection(self, conn, error))
-        return FALSE;
+    return conn != NULL && mqtt_adopt_connection(self, conn, error);
+}
 
-    g_debug("MQTT: connected to %s", uri);
-    return TRUE;
+static gboolean
+on_connect_deadline(gpointer user_data)
+{
+    g_autoptr(PodMqttBroker) self = g_object_ref(POD_MQTT_BROKER(user_data));
+
+    mqtt_lose(self, g_error_new(POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                                "MQTT: no answer from the server within %d "
+                                "seconds", MQTT_CONNECT_TIMEOUT));
+    return G_SOURCE_REMOVE;
+}
+
+/* @user_data is the task of the attempt this belongs to. */
+static void
+on_socket_connected(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    g_autoptr(GTask)   task = G_TASK(user_data);
+    PodMqttBroker     *self = POD_MQTT_BROKER(g_task_get_source_object(task));
+    GSocketConnection *conn;
+    GError            *error = NULL;
+
+    conn = g_socket_client_connect_finish(G_SOCKET_CLIENT(source), result,
+                                          &error);
+
+    /* The attempt is over: it took too long, or was called off. */
+    if (self->connect_task != task)
+    {
+        g_clear_object(&conn);
+        g_clear_error(&error);
+        return;
+    }
+
+    if (conn == NULL)
+        mqtt_lose(self, error);
+    else if (!mqtt_introduce(self, conn, &error))
+    {
+        /* Sending it may have lost the connection, which told the task. */
+        if (self->connect_task == task)
+            mqtt_lose(self, error);
+        else
+            g_error_free(error);
+    }
+}
+
+static void
+pod_mqtt_broker_connect_async_impl(PodMessageBroker    *broker,
+                                   const gchar         *uri,
+                                   GAsyncReadyCallback  callback,
+                                   gpointer             user_data)
+{
+    PodMqttBroker                 *self = POD_MQTT_BROKER(broker);
+    g_autoptr(GSocketConnectable)  address = NULL;
+    g_autoptr(GTask)               task = NULL;
+    GError                        *error = NULL;
+
+    task = g_task_new(self, NULL, callback, user_data);
+    g_task_set_source_tag(task, pod_mqtt_broker_connect_async_impl);
+
+    if (!mqtt_prepare(self, uri, &address, &error))
+    {
+        g_task_return_error(task, error);
+        return;
+    }
+
+    self->connect_task = g_object_ref(task);
+    self->connect_deadline = pod_timeout_source_attach_seconds(
+        self->context, MQTT_CONNECT_TIMEOUT, on_connect_deadline, self);
+    self->connect_cancel = g_cancellable_new();
+    g_socket_client_connect_async(self->socket_client, address,
+                                  self->connect_cancel,
+                                  on_socket_connected, g_object_ref(task));
+}
+
+static gboolean
+pod_mqtt_broker_connect_finish_impl(PodMessageBroker  *broker,
+                                    GAsyncResult      *result,
+                                    GError           **error)
+{
+    g_return_val_if_fail(g_task_is_valid(result, broker), FALSE);
+
+    return g_task_propagate_boolean(G_TASK(result), error);
 }
 
 static void
 pod_mqtt_broker_disconnect_impl(PodMessageBroker *broker)
 {
-    PodMqttBroker *self = POD_MQTT_BROKER(broker);
+    g_autoptr(PodMqttBroker) self = g_object_ref(POD_MQTT_BROKER(broker));
 
-    if (!self->connected)
-        return;
+    if (self->connected)
+        mqtt_send_disconnect(self);
 
-    mqtt_send_disconnect(self, NULL);
-    mqtt_close(self);
-
-    g_debug("MQTT: disconnected");
+    if (self->connect_task != NULL)
+        mqtt_lose(self, g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                            "MQTT: disconnected while "
+                                            "connecting"));
+    else
+        mqtt_close(self);
 }
 
 static gboolean
@@ -906,6 +1246,8 @@ pod_mqtt_broker_dispose(GObject *object)
         pod_mqtt_broker_disconnect_impl(POD_MESSAGE_BROKER(self));
 
     g_clear_object(&self->socket_client);
+    g_clear_error(&self->failure);
+    g_clear_pointer(&self->context, g_main_context_unref);
 
     G_OBJECT_CLASS(pod_mqtt_broker_parent_class)->dispose(object);
 }
@@ -918,6 +1260,7 @@ pod_mqtt_broker_finalize(GObject *object)
     g_free(self->client_id);
     g_hash_table_destroy(self->subscriptions);
     g_byte_array_unref(self->buffer);
+    g_byte_array_unref(self->outbound);
 
     G_OBJECT_CLASS(pod_mqtt_broker_parent_class)->finalize(object);
 }
@@ -939,6 +1282,8 @@ pod_mqtt_broker_class_init(PodMqttBrokerClass *klass)
     broker_class->publish      = pod_mqtt_broker_publish_impl;
     broker_class->subscribe    = pod_mqtt_broker_subscribe_impl;
     broker_class->unsubscribe  = pod_mqtt_broker_unsubscribe_impl;
+    broker_class->connect_async  = pod_mqtt_broker_connect_async_impl;
+    broker_class->connect_finish = pod_mqtt_broker_connect_finish_impl;
 }
 
 static void
@@ -946,9 +1291,7 @@ pod_mqtt_broker_init(PodMqttBroker *self)
 {
     self->socket_client      = NULL;
     self->connection         = NULL;
-    self->input              = NULL;
-    self->output             = NULL;
-    self->client_id          = g_strdup("podomation");
+    self->client_id          = g_strdup(MQTT_DEFAULT_CLIENT_ID);
     self->keepalive          = MQTT_DEFAULT_KEEPALIVE;
     self->connected          = FALSE;
     self->subscriptions      = g_hash_table_new_full(g_str_hash, g_str_equal,
@@ -956,6 +1299,7 @@ pod_mqtt_broker_init(PodMqttBroker *self)
     self->keepalive_source    = NULL;
     self->read_source        = NULL;
     self->buffer             = g_byte_array_new();
+    self->outbound           = g_byte_array_new();
     self->next_packet_id     = 0;
 }
 

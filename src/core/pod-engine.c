@@ -7515,6 +7515,8 @@ engine_parse_program(PodEngine   *self,
     {
         GMainContext *context = self->context;
 
+        g_main_context_push_thread_default(context);
+
         /* The same for handlers the new bindings resolved to. */
         engine_activate_binding_handlers(self);
 
@@ -7563,6 +7565,8 @@ engine_parse_program(PodEngine   *self,
                              G_CALLBACK(on_event_fired_cb),
                              self);
         }
+
+        g_main_context_pop_thread_default(context);
     }
 
     pod_dsl_program_free(program);
@@ -7951,6 +7955,13 @@ pod_engine_setup(PodEngine  *self,
     /* Call lifecycle hooks: on_engine_start */
     pod_engine_call_lifecycle_hooks_start(self);
 
+    /*
+     * With the engine's context pushed: a module that is only called, and
+     * so is never started as a source, learns here and nowhere else which
+     * context is its engine's.
+     */
+    g_main_context_push_thread_default(self->context);
+
     /* Activate all pod instances (creates providers, opens connections, etc.) */
     for (i = 0; i < self->pod_instances->len; i++)
     {
@@ -8017,6 +8028,8 @@ pod_engine_setup(PodEngine  *self,
                          G_CALLBACK(on_event_fired_cb),
                          self);
     }
+
+    g_main_context_pop_thread_default(self->context);
 
     /* Set up config file watching if enabled */
     if (pod_config_get_hot_reload_watch_config(self->config) &&

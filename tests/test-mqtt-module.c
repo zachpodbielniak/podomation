@@ -11,11 +11,38 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
+#include <gio/gunixsocketaddress.h>
 #include <string.h>
+
+#include "mock-event-source.h"
 
 #include "pod-test-context.h"
 #include "pod-test-quiet.h"
 #include "pod-test-socketpair.h"
+
+/*
+ * Where broker_uri leads in this test: to a socket in a directory of its
+ * own, whatever the uri says, so that connecting is done by the very code a
+ * pod uses and still needs no port.
+ */
+static gchar *server_path = NULL;
+
+static void
+connect_to_server_path(GSocketClient       *client,
+                       GSocketConnectable  *address,
+                       GCancellable        *cancellable,
+                       GAsyncReadyCallback  callback,
+                       gpointer             user_data)
+{
+    g_autoptr(GSocketAddress) local = g_unix_socket_address_new(server_path);
+
+    (void)address;
+    g_socket_client_connect_async(client, G_SOCKET_CONNECTABLE(local),
+                                  cancellable, callback, user_data);
+}
+
+#define g_socket_client_connect_async connect_to_server_path
 
 /* Included, not linked, so that the connection can be handed over. */
 #include "../modules/mq/base/pod-mq-module.c"
@@ -223,6 +250,145 @@ test_long_strings(void)
         g_assert_cmpmem(packet->data + 3 + lengths[i],
                         packet->len - 3 - lengths[i], "hello", 5);
     }
+}
+
+/* Runs @context until @done says so, or for @seconds. */
+typedef gboolean (*DoneFunc) (gpointer user_data);
+
+static gboolean
+run_until(GMainContext *context,
+          guint         seconds,
+          DoneFunc      done,
+          gpointer      user_data)
+{
+    gint64 end = g_get_monotonic_time() + seconds * G_USEC_PER_SEC;
+
+    while (!done(user_data) && g_get_monotonic_time() < end)
+    {
+        if (!g_main_context_iteration(context, FALSE))
+            g_usleep(1000);
+    }
+    return done(user_data);
+}
+
+static gboolean
+is_lost(gpointer broker)
+{
+    return !pod_message_broker_is_connected(POD_MESSAGE_BROKER(broker));
+}
+
+/* A server that takes nothing holds nobody up. What it has not taken goes
+ * when it does, whole and in order, or the connection goes. */
+static void
+test_server_stops_reading(void)
+{
+    g_autofree gchar *payload = g_strnfill(4 * 1024 * 1024, 'p');
+    PodTestQuiet      quiet;
+    g_autofree gchar *said = NULL;
+    GError           *error = NULL;
+    gint64            started;
+    guint             i;
+    Wire              wire;
+
+    wire_open(&wire);
+    started = g_get_monotonic_time();
+    for (i = 0; i < 3; i++)
+    {
+        g_autofree gchar *topic = g_strdup_printf("t%u", i);
+
+        g_assert_true(pod_message_broker_publish(
+            POD_MESSAGE_BROKER(wire.broker), topic, payload, &error));
+        g_assert_no_error(error);
+    }
+    g_assert_cmpint(g_get_monotonic_time() - started, <, 5 * G_USEC_PER_SEC);
+    pod_test_assert_source_on(wire.broker->write_source, wire.context);
+    pod_test_assert_source_on(wire.broker->write_deadline, wire.context);
+
+    /* There is an end to what may wait, and it is not the connection's. */
+    for (i = 0; i < 2 && error == NULL; i++)
+        pod_message_broker_publish(POD_MESSAGE_BROKER(wire.broker), "more",
+                                   payload, &error);
+    g_assert_error(error, POD_ERROR, POD_ERROR_MQ_PUBLISH);
+    g_clear_error(&error);
+    g_assert_true(pod_message_broker_is_connected(
+        POD_MESSAGE_BROKER(wire.broker)));
+
+    /* The server reads again. */
+    {
+        gsize     expected = wire.broker->outbound->len -
+                             wire.broker->outbound_sent;
+        GString  *read = g_string_new(NULL);
+        gint64    end = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+        while (wire.broker->outbound->len > 0 &&
+               g_get_monotonic_time() < end)
+        {
+            g_autofree gchar *part =
+                pod_test_socketpair_read_now(wire.server);
+
+            if (part != NULL)
+                g_string_append(read, part);
+            g_main_context_iteration(wire.context, FALSE);
+        }
+        g_assert_cmpuint(expected, >, 0);
+        g_assert_cmpuint(wire.broker->outbound->len, ==, 0);
+        g_assert_null(wire.broker->write_source);
+        g_assert_null(wire.broker->write_deadline);
+        g_string_free(read, TRUE);
+    }
+
+    /* It stops for good. */
+    g_assert_true(pod_message_broker_publish(
+        POD_MESSAGE_BROKER(wire.broker), "t", payload, &error));
+    g_assert_nonnull(wire.broker->write_deadline);
+    pod_test_quiet_begin(&quiet);
+    g_source_set_ready_time(wire.broker->write_deadline, 0);
+    g_assert_true(run_until(wire.context, 5, is_lost, wire.broker));
+    said = pod_test_quiet_end(&quiet);
+    g_assert_nonnull(strstr(said, "has taken nothing"));
+    g_assert_nonnull(strstr(said, "bytes the server had not taken"));
+    wire_close(&wire);
+}
+
+/* A server that vanished answers no ping, and that is all there is to
+ * tell it from a quiet one. */
+static void
+test_unanswered_ping(void)
+{
+    static const gchar pong[] = { (gchar)MQTT_PINGRESP, 0x00 };
+    PodTestQuiet       quiet;
+    g_autofree gchar  *said = NULL;
+    Wire               wire;
+    guint              i;
+
+    wire_open(&wire);
+    pod_source_clear(&wire.broker->keepalive_source);
+    wire.broker->keepalive_source = pod_timeout_source_attach_seconds(
+        wire.context, 60, keepalive_tick, wire.broker);
+
+    for (i = 0; i < 3; i++)
+    {
+        g_autoptr(GByteArray) ping = NULL;
+
+        g_source_set_ready_time(wire.broker->keepalive_source, 0);
+        g_main_context_iteration(wire.context, FALSE);
+        ping = read_packet(wire.server);
+        g_assert_cmpuint(ping->data[0], ==, MQTT_PINGREQ);
+        pod_test_socketpair_send(wire.server, wire.context, pong, 2);
+        g_assert_false(is_lost(wire.broker));
+    }
+
+    g_source_set_ready_time(wire.broker->keepalive_source, 0);
+    g_main_context_iteration(wire.context, FALSE);
+    g_assert_false(is_lost(wire.broker));
+
+    pod_test_quiet_begin(&quiet);
+    g_source_set_ready_time(wire.broker->keepalive_source, 0);
+    g_main_context_iteration(wire.context, FALSE);
+    said = pod_test_quiet_end(&quiet);
+    g_assert_true(is_lost(wire.broker));
+    g_assert_nonnull(strstr(said, "did not answer a ping"));
+    wire_close(&wire);
 }
 
 /* What has no place in the protocol is refused, and nothing is sent. */
@@ -582,6 +748,37 @@ test_client_ids(void)
     pod_module_deactivate(b);
 }
 
+/* One configured with no client id has the default, and only one has. */
+static void
+test_default_client_ids(void)
+{
+    g_autoptr(PodModule) a = g_object_new(POD_TYPE_MQTT_MODULE, NULL);
+    g_autoptr(PodModule) b = g_object_new(POD_TYPE_MQTT_MODULE,
+                                          "client-id", "", NULL);
+    g_autoptr(PodModule) c = g_object_new(POD_TYPE_MQTT_MODULE,
+                                          "client-id", "podomation", NULL);
+    PodModule           *all[3];
+    static const gchar  *const ids[] = {
+        "podomation", "podomation-2", "podomation-3"
+    };
+    guint                i;
+
+    all[0] = a;
+    all[1] = b;
+    all[2] = c;
+    for (i = 0; i < 3; i++)
+    {
+        PodMqttBroker *broker;
+
+        g_assert_true(pod_module_activate(all[i]));
+        broker = POD_MQTT_BROKER(pod_mq_module_get_broker(
+            POD_MQ_MODULE(all[i])));
+        g_assert_cmpstr(broker->client_id, ==, ids[i]);
+    }
+    for (i = 0; i < 3; i++)
+        pod_module_deactivate(all[i]);
+}
+
 /* A lost connection is asked for again, on the pod's own context. */
 static void
 test_lost_connection_is_retried(void)
@@ -615,11 +812,394 @@ test_lost_connection_is_retried(void)
     pod_module_deactivate(pod);
 }
 
+/* ------------------------------------------------------------------ */
+/* A whole engine                                                      */
+/* ------------------------------------------------------------------ */
+
+/* A server on @server_path, in a thread: it accepts everybody, says so
+ * unless it is @mute, and sends a message back to whoever sent it. */
+typedef struct
+{
+    GSocketListener *listener;
+    GCancellable    *cancel;
+    GThread         *thread;
+    gboolean         mute;
+    gint             connections;   /* atomic */
+} Server;
+
+static gpointer
+server_thread(gpointer user_data)
+{
+    Server *server = user_data;
+
+    for (;;)
+    {
+        g_autoptr(GSocketConnection) conn = NULL;
+        GSocket                     *socket;
+
+        conn = g_socket_listener_accept(server->listener, NULL,
+                                        server->cancel, NULL);
+        if (conn == NULL)
+            return NULL;
+        g_atomic_int_inc(&server->connections);
+        socket = g_socket_connection_get_socket(conn);
+
+        while (g_socket_condition_wait(socket, G_IO_IN, server->cancel,
+                                       NULL))
+        {
+            g_autoptr(GByteArray) packet = NULL;
+            guint8                type;
+
+            /* Readable with nothing to read is the end of it. */
+            if (g_socket_get_available_bytes(socket) <= 0)
+                break;
+            packet = read_packet(socket);
+            type = packet->data[0];
+            if (type == MQTT_CONNECT && !server->mute)
+                g_socket_send(socket, connack_ok, sizeof(connack_ok), NULL,
+                              NULL);
+            if (type == MQTT_PUBLISH)
+            {
+                g_autofree gchar     *topic = packet_string(packet, 1);
+                gsize                 skip = 3 + strlen(topic);
+                g_autofree gchar     *payload = g_strndup(
+                    (const gchar *)packet->data + skip, packet->len - skip);
+                g_autoptr(GByteArray) back = publish_packet(topic, payload);
+
+                g_socket_send(socket, (const gchar *)back->data, back->len,
+                              NULL, NULL);
+            }
+        }
+    }
+}
+
+static void
+server_open(Server   *server,
+            gboolean  mute)
+{
+    g_autoptr(GSocketAddress) address = g_unix_socket_address_new(server_path);
+    GError                   *error = NULL;
+
+    server->mute = mute;
+    server->connections = 0;
+    server->cancel = g_cancellable_new();
+    server->listener = g_socket_listener_new();
+    g_socket_listener_add_address(server->listener, address,
+                                  G_SOCKET_TYPE_STREAM,
+                                  G_SOCKET_PROTOCOL_DEFAULT, NULL, NULL,
+                                  &error);
+    g_assert_no_error(error);
+    server->thread = g_thread_new("mqtt-server", server_thread, server);
+}
+
+static void
+server_close(Server *server)
+{
+    g_cancellable_cancel(server->cancel);
+    g_thread_join(server->thread);
+    g_socket_listener_close(server->listener);
+    g_object_unref(server->listener);
+    g_object_unref(server->cancel);
+    g_unlink(server_path);
+}
+
+/* An engine on a context of its own, while another thread runs the default
+ * one, as the loop of a program that hosts it does. */
+typedef struct
+{
+    GMainContext *context;
+    PodEngine    *engine;
+    GThread      *other;
+    gint          other_stop;      /* atomic */
+    GThread      *engine_thread;
+    PodModule    *listener;
+    GString      *events;
+    guint         elsewhere;       /* events on another thread */
+} Host;
+
+static gpointer
+default_loop_thread(gpointer user_data)
+{
+    Host *host = user_data;
+
+    while (g_atomic_int_get(&host->other_stop) == 0)
+    {
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(500);
+    }
+    return NULL;
+}
+
+static void
+on_host_event(PodModule   *module,
+              const gchar *event_name,
+              GVariant    *event_data,
+              gpointer     user_data)
+{
+    Host *host = user_data;
+
+    if (g_thread_self() != host->engine_thread)
+        host->elsewhere++;
+    else
+        count_events(module, event_name, event_data, host->events);
+}
+
+static void
+host_open(Host        *host,
+          guint        handler_timeout,
+          const gchar *dsl)
+{
+    PodModuleManager *manager;
+    GError           *error = NULL;
+
+    memset(host, 0, sizeof(*host));
+    host->engine_thread = g_thread_self();
+    host->events = g_string_new(NULL);
+    host->context = g_main_context_new();
+    host->engine = pod_engine_new();
+    /* Named and not pushed, which is how clawtilla does it. */
+    pod_engine_set_main_context(host->engine, host->context);
+    pod_config_set_handler_timeout_seconds(
+        pod_engine_get_config(host->engine), handler_timeout);
+
+    manager = pod_engine_get_module_manager(host->engine);
+    g_assert_true(pod_module_manager_register(
+        manager, POD_MODULE(pod_mock_event_source_new())));
+    g_assert_true(pod_module_manager_register(
+        manager, g_object_new(POD_TYPE_MQTT_MODULE, "broker-uri",
+                              "mqtt://a.invalid", NULL)));
+    g_assert_true(pod_engine_parse_dsl(host->engine, dsl, &error));
+    g_assert_no_error(error);
+
+    host->other = g_thread_new("default-loop", default_loop_thread, host);
+    g_assert_true(pod_engine_start_embedded(host->engine, &error));
+    g_assert_no_error(error);
+}
+
+/* What the pod called @name is made of. */
+static PodModule *
+host_pod(Host        *host,
+         const gchar *name)
+{
+    return pod_pod_get_source(pod_engine_get_pod(host->engine, name));
+}
+
+static void
+host_fire(Host *host)
+{
+    pod_mock_event_source_fire(
+        POD_MOCK_EVENT_SOURCE(host_pod(host, "trigger")), "on_test", NULL);
+}
+
+static void
+host_close(Host *host)
+{
+    pod_engine_stop(host->engine);
+    g_atomic_int_set(&host->other_stop, 1);
+    g_thread_join(host->other);
+    g_object_unref(host->engine);
+    while (g_main_context_iteration(host->context, FALSE))
+        ;
+    g_main_context_unref(host->context);
+    g_string_free(host->events, TRUE);
+}
+
+static gboolean
+has_event(gpointer user_data)
+{
+    return ((Host *)user_data)->events->len > 0;
+}
+
+static gboolean
+is_up(gpointer module)
+{
+    return pod_message_broker_is_connected(
+        pod_mq_module_get_broker(POD_MQ_MODULE(module)));
+}
+
+static void
+assert_broker_on(PodModule    *module,
+                 GMainContext *context)
+{
+    PodMqttBroker *broker = POD_MQTT_BROKER(
+        pod_mq_module_get_broker(POD_MQ_MODULE(module)));
+
+    pod_test_assert_source_on(broker->read_source, context);
+    pod_test_assert_source_on(broker->keepalive_source, context);
+}
+
+static const gchar both_ways[] =
+    "pod trigger = mock_source->New();\n"
+    "pod q = mq_mqtt->new(\"t\");\n"
+    "trigger->on_test => q->publish(\"t\", \"hi\");\n";
+
+/* The server is not there when the engine starts, and it is a publish that
+ * finds it. Everything still happens on the engine's thread, and stopping
+ * the engine comes to an end. @handler_timeout is whether the engine calls
+ * a handler and waits for it, or calls it and takes its first answer. */
+static void
+check_late_server(guint handler_timeout)
+{
+    PodTestQuiet      quiet;
+    g_autofree gchar *said = NULL;
+    Server            server;
+    Host              host;
+
+    pod_test_quiet_begin(&quiet);
+    host_open(&host, handler_timeout, both_ways);
+    g_signal_connect(host_pod(&host, "q"), "event-fired",
+                     G_CALLBACK(on_host_event), &host);
+
+    host_fire(&host);
+    pod_test_drain(host.context, 50);
+    g_assert_false(is_up(host_pod(&host, "q")));
+
+    server_open(&server, FALSE);
+    host_fire(&host);
+    run_until(host.context, 10, has_event, &host);
+    said = pod_test_quiet_end(&quiet);
+    if (!has_event(&host))
+        g_error("no message came back:\n%s", said);
+    g_assert_nonnull(strstr(said, "cannot connect"));
+
+    g_assert_cmpstr(host.events->str, ==, "t=hi;");
+    g_assert_cmpuint(host.elsewhere, ==, 0);
+    assert_broker_on(host_pod(&host, "q"), host.context);
+
+    host_close(&host);
+    server_close(&server);
+}
+
+static void
+test_late_server(void)
+{
+    if (!g_test_subprocess())
+    {
+        /* Bounded: stopping is what used not to return. */
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+    check_late_server(5);
+}
+
+static void
+test_late_server_no_timeout(void)
+{
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_DEFAULT);
+        g_test_trap_assert_passed();
+        return;
+    }
+    check_late_server(0);
+}
+
+/* A module that is only called, never listened to, is told of its context
+ * by nothing but being activated. */
+static void
+test_called_module(void)
+{
+    static const gchar dsl[] =
+        "pod trigger = mock_source->New();\n"
+        "trigger->on_test => mq_mqtt->publish(\"t\", \"hi\");\n";
+    PodModule *module;
+    Server     server;
+    Host       host;
+
+    server_open(&server, FALSE);
+    host_open(&host, 0, dsl);
+    module = pod_module_manager_get_module(
+        pod_engine_get_module_manager(host.engine), "mq_mqtt");
+    host_fire(&host);
+    g_assert_true(run_until(host.context, 10, is_up, module));
+    assert_broker_on(module, host.context);
+    host_close(&host);
+    server_close(&server);
+}
+
+/* Connecting to a server that accepts and says nothing: the loop goes on,
+ * and a stop does not wait for it. */
+static gboolean
+count_tick(gpointer user_data)
+{
+    (*(guint *)user_data)++;
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean
+ten_ticks(gpointer user_data)
+{
+    return *(guint *)user_data >= 10;
+}
+
+static void
+test_mute_server(void)
+{
+    static const gchar dsl[] =
+        "pod trigger = mock_source->New();\n"
+        "pod q = mq_mqtt->new(\"t\");\n"
+        "trigger->on_test => q->publish(\"t\", \"hi\");\n";
+    PodTestQuiet       quiet;
+    g_autofree gchar  *said = NULL;
+    PodMqModulePrivate *priv;
+    PodMqttBroker     *broker;
+    GSource           *ticker;
+    guint              ticks = 0;
+    gint64             started;
+    Server             server;
+    Host               host;
+
+    server_open(&server, TRUE);
+    pod_test_quiet_begin(&quiet);
+    host_open(&host, 0, dsl);
+    priv = pod_mq_module_get_instance_private(
+        POD_MQ_MODULE(host_pod(&host, "q")));
+    broker = POD_MQTT_BROKER(priv->broker);
+    ticker = pod_timeout_source_attach(host.context, 10, count_tick, &ticks);
+
+    host_fire(&host);
+    g_assert_cmpuint(g_queue_get_length(&priv->waiting), ==, 1);
+    g_assert_true(run_until(host.context, 5, ten_ticks, &ticks));
+    g_assert_nonnull(broker->connect_task);
+    g_assert_null(priv->retry_source);
+
+    /* Its time is up, and another is set for later. */
+    g_source_set_ready_time(broker->connect_deadline, 0);
+    pod_test_drain(host.context, 20);
+    g_assert_null(broker->connect_task);
+    g_assert_cmpuint(g_queue_get_length(&priv->waiting), ==, 0);
+    pod_test_assert_source_on(priv->retry_source, host.context);
+
+    /* Stopped in the middle of the next. */
+    g_source_set_ready_time(priv->retry_source, 0);
+    ticks = 0;
+    g_assert_true(run_until(host.context, 5, ten_ticks, &ticks));
+    g_assert_nonnull(broker->connect_task);
+    started = g_get_monotonic_time();
+    pod_source_clear(&ticker);
+    host_close(&host);
+    g_assert_cmpint(g_get_monotonic_time() - started, <, 5 * G_USEC_PER_SEC);
+
+    said = pod_test_quiet_end(&quiet);
+    g_assert_nonnull(strstr(said, "publish to 't'"));
+    g_assert_nonnull(strstr(said, "no answer from the server"));
+    server_close(&server);
+}
+
 int
 main(int   argc,
      char *argv[])
 {
+    g_autofree gchar *directory = NULL;
+    gint              status;
+
     g_test_init(&argc, &argv, NULL);
+
+    directory = g_dir_make_tmp("pod-mqtt-XXXXXX", NULL);
+    server_path = g_build_filename(directory, "s", NULL);
 
     g_test_add_func("/mqtt/wire/long-strings", test_long_strings);
     g_test_add_func("/mqtt/wire/strings-refused", test_strings_refused);
@@ -628,11 +1208,23 @@ main(int   argc,
     g_test_add_func("/mqtt/wire/large-packet", test_large_packet);
     g_test_add_func("/mqtt/wire/bad-packets", test_bad_packets);
     g_test_add_func("/mqtt/wire/qos1", test_qos1_is_acknowledged);
+    g_test_add_func("/mqtt/wire/server-stops-reading",
+                    test_server_stops_reading);
+    g_test_add_func("/mqtt/wire/unanswered-ping", test_unanswered_ping);
     g_test_add_func("/mqtt/uris", test_uris);
     g_test_add_func("/mqtt/pod/subscribes", test_pod_subscribes);
     g_test_add_func("/mqtt/pod/inherits", test_pod_inherits);
     g_test_add_func("/mqtt/pod/client-ids", test_client_ids);
+    g_test_add_func("/mqtt/pod/default-client-ids", test_default_client_ids);
     g_test_add_func("/mqtt/pod/lost-connection", test_lost_connection_is_retried);
+    g_test_add_func("/mqtt/engine/late-server", test_late_server);
+    g_test_add_func("/mqtt/engine/late-server-no-timeout",
+                    test_late_server_no_timeout);
+    g_test_add_func("/mqtt/engine/called-module", test_called_module);
+    g_test_add_func("/mqtt/engine/mute-server", test_mute_server);
 
-    return g_test_run();
+    status = g_test_run();
+    g_rmdir(directory);
+    g_free(server_path);
+    return status;
 }

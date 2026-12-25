@@ -114,8 +114,8 @@ $(OUTDIR)/tests/test-mq-module: $(TESTDIR)/test-mq-module.c $(LIB_STATIC) | $(OU
 $(OUTDIR)/tests/test-redis-module: $(TESTDIR)/test-redis-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(if $(shell pkg-config --exists gnutls && echo 1),-DHAVE_GNUTLS=1 $(shell pkg-config --cflags gnutls)) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --libs gnutls 2>/dev/null)
 
-$(OUTDIR)/tests/test-mqtt-module: $(TESTDIR)/test-mqtt-module.c $(LIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/mq/base -Imodules/mq/mqtt -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS)
+$(OUTDIR)/tests/test-mqtt-module: $(TESTDIR)/test-mqtt-module.c $(TESTDIR)/mock-event-source.c $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/mq/base -Imodules/mq/mqtt -MMD -MP -MF $@.d $< $(TESTDIR)/mock-event-source.c -o $@ $(LIB_STATIC) $(LDFLAGS)
 
 $(OUTDIR)/tests/test-db-module: $(TESTDIR)/test-db-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/db/base -Imodules/db/sqlite -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lsqlite3

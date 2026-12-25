@@ -13,6 +13,7 @@
 #error "Only <podomation.h> can be included directly."
 #endif
 
+#include <gio/gio.h>
 #include <glib-object.h>
 
 G_BEGIN_DECLS
@@ -30,6 +31,9 @@ G_DECLARE_DERIVABLE_TYPE(PodMessageBroker, pod_message_broker, POD, MESSAGE_BROK
  * @publish: publish @payload to @topic
  * @subscribe: subscribe to messages on @topic
  * @unsubscribe: unsubscribe from @topic
+ * @connect_async: (nullable): start connecting to the broker at @uri
+ *   without waiting for it; %NULL when @connect never has to wait
+ * @connect_finish: (nullable): the outcome of @connect_async
  * @padding: reserved for ABI stability
  *
  * The class structure for #PodMessageBroker. Concrete implementations
@@ -56,8 +60,16 @@ struct _PodMessageBrokerClass
                               const gchar       *topic,
                               GError           **error);
 
+    void     (*connect_async)  (PodMessageBroker     *self,
+                                const gchar          *uri,
+                                GAsyncReadyCallback   callback,
+                                gpointer              user_data);
+    gboolean (*connect_finish) (PodMessageBroker     *self,
+                                GAsyncResult         *result,
+                                GError              **error);
+
     /* ABI stability padding */
-    gpointer padding[8];
+    gpointer padding[6];
 };
 
 /**
@@ -73,6 +85,40 @@ struct _PodMessageBrokerClass
 gboolean pod_message_broker_connect      (PodMessageBroker  *self,
                                           const gchar       *uri,
                                           GError           **error);
+
+/**
+ * pod_message_broker_connect_async:
+ * @self: a #PodMessageBroker
+ * @uri: the broker URI
+ * @callback: (scope async): called with the outcome
+ * @user_data: user data for @callback
+ *
+ * Connects to the message broker at @uri without waiting on this thread.
+ * pod_message_broker_disconnect() calls it off, and @callback is still
+ * called.
+ *
+ * The broker's sources, its signals and @callback all belong to the
+ * context that is the thread-default here. A broker is used from the
+ * thread that runs that context and from no other.
+ */
+void     pod_message_broker_connect_async  (PodMessageBroker     *self,
+                                            const gchar          *uri,
+                                            GAsyncReadyCallback   callback,
+                                            gpointer              user_data);
+
+/**
+ * pod_message_broker_connect_finish:
+ * @self: a #PodMessageBroker
+ * @result: the #GAsyncResult given to the callback
+ * @error: return location for a #GError, or %NULL
+ *
+ * Finishes pod_message_broker_connect_async().
+ *
+ * Returns: %TRUE when connected, %FALSE on error
+ */
+gboolean pod_message_broker_connect_finish (PodMessageBroker     *self,
+                                            GAsyncResult         *result,
+                                            GError              **error);
 
 /**
  * pod_message_broker_disconnect:
