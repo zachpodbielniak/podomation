@@ -17,6 +17,24 @@
  * See pod-util.h for why pod_variant_new_string_lossy() exists.
  */
 
+gchar *
+pod_double_to_string(gdouble value)
+{
+    static const gchar *const formats[] = { "%.15g", "%.16g", "%.17g" };
+    gchar buffer[G_ASCII_DTOSTR_BUF_SIZE];
+    guint i;
+
+    /* 17 always round-trips, and writes 0.1 as 0.10000000000000001. */
+    for (i = 0; i < G_N_ELEMENTS(formats); i++)
+    {
+        g_ascii_formatd(buffer, sizeof(buffer), formats[i], value);
+        if (g_ascii_strtod(buffer, NULL) == value)
+            break;
+    }
+
+    return g_strdup(buffer);
+}
+
 GVariant *
 pod_variant_new_string_lossy(const gchar *str)
 {

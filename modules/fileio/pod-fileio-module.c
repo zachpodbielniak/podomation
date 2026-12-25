@@ -1141,7 +1141,7 @@ json_node_to_string_value (JsonNode *node)
             return g_strdup_printf ("%" G_GINT64_FORMAT,
                                     json_node_get_int (node));
         case G_TYPE_DOUBLE:
-            return g_strdup_printf ("%g", json_node_get_double (node));
+            return pod_double_to_string (json_node_get_double (node));
         case G_TYPE_BOOLEAN:
             return g_strdup (json_node_get_boolean (node)
                              ? "true" : "false");

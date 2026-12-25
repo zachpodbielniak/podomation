@@ -435,6 +435,56 @@ test_json_module_handler_params_unknown(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Test: a number is the number that was written                       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_json_module_numbers(void)
+{
+	static const struct {
+		const gchar *json;
+		const gchar *text;
+	} numbers[] = {
+		{ "98765432.1",       "98765432.1" },
+		{ "1733222400.123456", "1733222400.123456" },
+		{ "0.1",              "0.1" },
+		{ "-2.5",             "-2.5" },
+		{ "1.5e300",          "1.5e+300" },
+		{ "12345678901234",   "12345678901234" }
+	};
+	static const gchar *const handlers[] = { "parse", "extract" };
+	PodJsonModule *m = g_object_new(POD_TYPE_JSON_MODULE, NULL);
+	guint          i;
+	guint          j;
+
+	for (i = 0; i < G_N_ELEMENTS(numbers); i++) {
+		for (j = 0; j < G_N_ELEMENTS(handlers); j++) {
+			g_autofree gchar    *json = NULL;
+			g_autoptr(GVariant)  params = NULL;
+			g_autoptr(GVariant)  result = NULL;
+			g_autoptr(GVariant)  value = NULL;
+			g_autofree gchar    *text = NULL;
+
+			json = g_strdup_printf("{\"value\": %s}", numbers[i].json);
+			params = g_variant_ref_sink(
+			    g_variant_new("(ss)", json, "value"));
+			g_assert_true(pod_event_handler_handle_event(
+			    POD_EVENT_HANDLER(m), handlers[j], NULL, params,
+			    &result));
+			g_variant_take_ref(result);
+			value = g_variant_lookup_value(result, "value", NULL);
+			g_assert_nonnull(value);
+			text = g_variant_is_of_type(value, G_VARIANT_TYPE_STRING)
+			    ? g_variant_dup_string(value, NULL)
+			    : g_variant_print(value, FALSE);
+			g_assert_cmpstr(text, ==, numbers[i].text);
+		}
+	}
+
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -481,6 +531,8 @@ main(int   argc,
 	                test_json_module_handler_params_length);
 	g_test_add_func("/json-module/handler-params/unknown",
 	                test_json_module_handler_params_unknown);
+
+	g_test_add_func("/json-module/numbers", test_json_module_numbers);
 
 	return g_test_run();
 }

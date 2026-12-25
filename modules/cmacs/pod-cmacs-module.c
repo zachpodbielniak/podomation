@@ -534,7 +534,7 @@ pod_cmacs_add_sv(GVariantBuilder *b,
     }
     else if (g_variant_is_of_type(value, G_VARIANT_TYPE_DOUBLE))
     {
-        gchar *s = g_strdup_printf("%g", g_variant_get_double(value));
+        gchar *s = pod_double_to_string(g_variant_get_double(value));
         g_variant_builder_add(b, "{@sv}", pod_variant_new_string_lossy(name), pod_variant_new_string_lossy(s));
         g_free(s);
     }

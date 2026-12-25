@@ -222,10 +222,10 @@ json_node_to_gvariant(JsonNode *node)
             }
             else if (vtype == G_TYPE_DOUBLE)
             {
-                gchar buf[64];
-                g_snprintf(buf, sizeof(buf), "%g",
-                           json_node_get_double(node));
-                return pod_variant_new_string_lossy(buf);
+                g_autofree gchar *text = NULL;
+
+                text = pod_double_to_string(json_node_get_double(node));
+                return pod_variant_new_string_lossy(text);
             }
             else if (vtype == G_TYPE_BOOLEAN)
             {

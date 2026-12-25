@@ -545,7 +545,7 @@ variant_to_display(GVariant *variant)
         return g_strdup_printf("%" G_GUINT64_FORMAT,
                                g_variant_get_uint64(variant));
     if (g_variant_is_of_type(variant, G_VARIANT_TYPE_DOUBLE))
-        return g_strdup_printf("%g", g_variant_get_double(variant));
+        return pod_double_to_string(g_variant_get_double(variant));
 
     return g_variant_print(variant, FALSE);
 }

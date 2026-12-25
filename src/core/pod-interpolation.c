@@ -9,6 +9,7 @@
 
 
 #include "pod-interpolation.h"
+#include "pod-util.h"
 #include "pod-error.h"
 #include "pod-subprocess.h"
 #include "config/pod-config.h"
@@ -72,7 +73,7 @@ variant_to_string(GVariant *variant)
                                g_variant_get_int64(variant));
 
     if (g_variant_is_of_type(variant, G_VARIANT_TYPE_DOUBLE))
-        return g_strdup_printf("%g", g_variant_get_double(variant));
+        return pod_double_to_string(g_variant_get_double(variant));
 
     if (g_variant_is_of_type(variant, G_VARIANT_TYPE_BOOLEAN))
         return g_strdup(g_variant_get_boolean(variant) ? "true" : "false");
@@ -931,11 +932,17 @@ try_evaluate_math(const gchar *expr,
                 return NULL;
             }
 
-            /* Format: integer when possible, otherwise %g */
+            /* An integer when it is one. Otherwise 15 digits: a sum has a
+             * rounding error in the last two, and 0.1 + 0.2 is "0.3". */
             if (result == (gdouble)(gint64)result)
                 return g_strdup_printf("%" G_GINT64_FORMAT, (gint64)result);
             else
-                return g_strdup_printf("%g", result);
+            {
+                gchar buffer[G_ASCII_DTOSTR_BUF_SIZE];
+
+                return g_strdup(g_ascii_formatd(buffer, sizeof(buffer),
+                                                "%.15g", result));
+            }
         }
     }
 

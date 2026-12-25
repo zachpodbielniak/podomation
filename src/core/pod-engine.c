@@ -674,7 +674,7 @@ evaluate_condition(PodDslCondition *cond,
         else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_UINT32))
             actual_str = g_strdup_printf("%u", g_variant_get_uint32(variant));
         else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_DOUBLE))
-            actual_str = g_strdup_printf("%g", g_variant_get_double(variant));
+            actual_str = pod_double_to_string(g_variant_get_double(variant));
         else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_BOOLEAN))
             actual_str = g_strdup(g_variant_get_boolean(variant) ? "true"
                                                                   : "false");
@@ -711,7 +711,7 @@ evaluate_condition(PodDslCondition *cond,
             actual_str = g_strdup_printf("%" G_GINT64_FORMAT,
                                           g_variant_get_int64(prop_val));
         else if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE_DOUBLE))
-            actual_str = g_strdup_printf("%g", g_variant_get_double(prop_val));
+            actual_str = pod_double_to_string(g_variant_get_double(prop_val));
         else if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE_BOOLEAN))
             actual_str = g_strdup(g_variant_get_boolean(prop_val) ? "true"
                                                                    : "false");
@@ -1469,7 +1469,7 @@ variant_value_to_string(GVariant *val)
         return g_strdup_printf("%" G_GINT64_FORMAT,
                                g_variant_get_int64(val));
     if (g_variant_is_of_type(val, G_VARIANT_TYPE_DOUBLE))
-        return g_strdup_printf("%g", g_variant_get_double(val));
+        return pod_double_to_string(g_variant_get_double(val));
 
     return g_variant_print(val, FALSE);
 }

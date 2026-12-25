@@ -139,7 +139,8 @@ push_statsd(PodMetricsModule *self,
     g_hash_table_iter_init(&iter, self->metrics);
     while (g_hash_table_iter_next(&iter, &key, &value))
     {
-        MetricEntry *entry = value;
+        MetricEntry      *entry = value;
+        g_autofree gchar *number = NULL;
         const gchar *suffix;
 
         switch (entry->type)
@@ -158,8 +159,9 @@ push_statsd(PodMetricsModule *self,
             break;
         }
 
-        g_string_append_printf(payload, "%s:%g|%s\n",
-                               entry->name, entry->value, suffix);
+        number = pod_double_to_string(entry->value);
+        g_string_append_printf(payload, "%s:%s|%s\n",
+                               entry->name, number, suffix);
         (*metric_count)++;
     }
 
@@ -252,7 +254,8 @@ push_prometheus(PodMetricsModule *self,
     g_hash_table_iter_init(&iter, self->metrics);
     while (g_hash_table_iter_next(&iter, &key, &value))
     {
-        MetricEntry *entry = value;
+        MetricEntry      *entry = value;
+        g_autofree gchar *number = NULL;
         const gchar *type_str;
 
         switch (entry->type)
@@ -273,8 +276,9 @@ push_prometheus(PodMetricsModule *self,
 
         g_string_append_printf(payload, "# TYPE %s %s\n",
                                entry->name, type_str);
-        g_string_append_printf(payload, "%s %g\n",
-                               entry->name, entry->value);
+        number = pod_double_to_string(entry->value);
+        g_string_append_printf(payload, "%s %s\n",
+                               entry->name, number);
         (*metric_count)++;
     }
 
@@ -308,7 +312,8 @@ push_prometheus(PodMetricsModule *self,
     g_hash_table_iter_init(&iter, self->metrics);
     while (g_hash_table_iter_next(&iter, &key, &value))
     {
-        MetricEntry *entry = value;
+        MetricEntry      *entry = value;
+        g_autofree gchar *number = NULL;
         const gchar *type_str;
 
         switch (entry->type)
@@ -329,8 +334,9 @@ push_prometheus(PodMetricsModule *self,
 
         g_string_append_printf(payload, "# TYPE %s %s\n",
                                entry->name, type_str);
-        g_string_append_printf(payload, "%s %g\n",
-                               entry->name, entry->value);
+        number = pod_double_to_string(entry->value);
+        g_string_append_printf(payload, "%s %s\n",
+                               entry->name, number);
         (*metric_count)++;
     }
 

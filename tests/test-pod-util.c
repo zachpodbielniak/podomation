@@ -86,12 +86,38 @@ test_secret_equal(void)
     g_assert_false(pod_secret_equal("secret", NULL));
 }
 
+/* The shortest text that is the number, whatever the locale writes for a
+ * decimal point. */
+static void
+test_double_to_string(void)
+{
+    static const struct
+    {
+        gdouble      value;
+        const gchar *text;
+    } numbers[] = {
+        { 0.0, "0" }, { 1.0, "1" }, { 0.1, "0.1" }, { -2.5, "-2.5" },
+        { 98765432.1, "98765432.1" }, { 0.1 + 0.2, "0.30000000000000004" },
+        { 1e21, "1e+21" }, { 123456789012345680.0, "1.2345678901234568e+17" }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(numbers); i++)
+    {
+        g_autofree gchar *text = pod_double_to_string(numbers[i].value);
+
+        g_assert_cmpstr(text, ==, numbers[i].text);
+        g_assert_true(g_ascii_strtod(text, NULL) == numbers[i].value);
+    }
+}
+
 int
 main(int   argc,
      char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
 
+    g_test_add_func("/pod-util/double-to-string", test_double_to_string);
     g_test_add_func("/pod-util/join-argv-survives-a-real-shell",
                     test_join_argv_survives_a_real_shell);
     g_test_add_func("/pod-util/word-is-option", test_word_is_option);

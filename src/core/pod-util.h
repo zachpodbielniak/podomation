@@ -27,6 +27,19 @@
 G_BEGIN_DECLS
 
 /**
+ * pod_double_to_string:
+ * @value: a number
+ *
+ * Writes a number in as few digits as read back to the same number, with
+ * a decimal point whatever the locale: 98765432.1, 0.1, 1.5. "%g" keeps
+ * six digits, so an amount or a timestamp that went through it was a
+ * different one.
+ *
+ * Returns: (transfer full): the number as text
+ */
+gchar *pod_double_to_string(gdouble value);
+
+/**
  * pod_variant_new_string_lossy:
  * @str: (nullable): text of unknown provenance
  *
