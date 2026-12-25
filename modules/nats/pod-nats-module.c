@@ -18,6 +18,17 @@
 
 #include "pod-nats-module.h"
 
+/* The server's own default for the largest payload, used until its INFO
+ * names another, and the most any server can be configured to. */
+#define NATS_DEFAULT_MAX_PAYLOAD (1024 * 1024)
+#define NATS_HARD_MAX_PAYLOAD    (64 * 1024 * 1024)
+
+/* The longest protocol line. An INFO carries every address of a cluster
+ * and is the only long one. */
+#define NATS_MAX_LINE            (1024 * 1024)
+
+#define NATS_READ_CHUNK          (64 * 1024)
+
 /* ------------------------------------------------------------------ */
 /* Private instance struct                                             */
 /* ------------------------------------------------------------------ */
@@ -36,9 +47,10 @@ struct _PodNatsModule
 
     /* Connection state */
     GSocketConnection *connection;
-    GDataInputStream  *input;
+    GInputStream      *input;             /* owned by the connection */
+    GCancellable      *read_cancel;       /* one per connection */
+    GByteArray        *buffer;            /* read and not yet handled */
     GOutputStream     *output;
-    GSource           *read_source;
     GMainContext      *main_context;
 
     /* Subscription tracking */
@@ -63,7 +75,9 @@ struct _PodNatsModule
     gchar             *pending_sid;
     gchar             *pending_reply;
     gsize              pending_len;
+    gsize              pending_header_len; /* HMSG: how much of it is headers */
     gboolean           reading_payload;
+    gsize              max_payload;
 };
 
 /* ------------------------------------------------------------------ */
@@ -164,6 +178,50 @@ nats_parse_url(const gchar *url, gchar **host, guint16 *port)
 /* NATS protocol formatting helpers                                    */
 /* ------------------------------------------------------------------ */
 
+/* Adds ",\"name\":value" with @value written as a JSON string: a password
+ * with a quote or a backslash in it made a CONNECT nobody could read. */
+static void
+nats_append_json_string(GString     *buf,
+                        const gchar *name,
+                        const gchar *value)
+{
+    g_autoptr(JsonNode) node = NULL;
+    g_autofree gchar   *text = NULL;
+
+    if (value == NULL || value[0] == '\0')
+        return;
+
+    node = json_node_init_string(json_node_alloc(), value);
+    text = json_to_string(node, FALSE);
+    g_string_append_printf(buf, ",\"%s\":%s", name, text);
+}
+
+/*
+ * nats_check_name:
+ *
+ * Whether @name can stand in a protocol line, which is split at spaces
+ * and ends at a line break. A subject is often made from an event, and
+ * one holding either would be read as something else.
+ */
+static gboolean
+nats_check_name(const gchar *what,
+                const gchar *name)
+{
+    const gchar *c;
+
+    for (c = name; c != NULL && *c != '\0'; c++)
+    {
+        if (g_ascii_isspace(*c) || g_ascii_iscntrl(*c))
+        {
+            g_warning("nats: %s cannot contain spaces or control "
+                      "characters; refused", what);
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
 static gchar *
 nats_build_connect_cmd(PodNatsModule *self)
 {
@@ -173,14 +231,9 @@ nats_build_connect_cmd(PodNatsModule *self)
     g_string_append(buf, "\"verbose\":false,\"pedantic\":false");
     g_string_append(buf, ",\"lang\":\"c\",\"version\":\"1.0\"");
 
-    if (self->token != NULL && self->token[0] != '\0')
-        g_string_append_printf(buf, ",\"auth_token\":\"%s\"", self->token);
-
-    if (self->user != NULL && self->user[0] != '\0')
-        g_string_append_printf(buf, ",\"user\":\"%s\"", self->user);
-
-    if (self->password != NULL && self->password[0] != '\0')
-        g_string_append_printf(buf, ",\"pass\":\"%s\"", self->password);
+    nats_append_json_string(buf, "auth_token", self->token);
+    nats_append_json_string(buf, "user", self->user);
+    nats_append_json_string(buf, "pass", self->password);
 
     g_string_append(buf, "}\r\n");
 
@@ -249,7 +302,7 @@ nats_send(PodNatsModule *self, const gchar *data, gsize len, GError **error)
 
 static void
 emit_on_message(PodNatsModule *self, const gchar *subject,
-                const gchar *data, const gchar *reply_to,
+                const gchar *data, gsize data_len, const gchar *reply_to,
                 const gchar *sid)
 {
     GVariantBuilder builder;
@@ -259,7 +312,7 @@ emit_on_message(PodNatsModule *self, const gchar *subject,
     g_variant_builder_add(&builder, "{sv}", "subject",
                           pod_variant_new_string_lossy(subject));
     g_variant_builder_add(&builder, "{sv}", "data",
-                          pod_variant_new_string_lossy(data));
+                          pod_variant_new_string_lossy_len(data, data_len));
     if (reply_to != NULL && reply_to[0] != '\0')
         g_variant_builder_add(&builder, "{sv}", "reply_to",
                               pod_variant_new_string_lossy(reply_to));
@@ -335,11 +388,28 @@ emit_on_error(PodNatsModule *self, const gchar *error_msg)
  * Parse the INFO JSON payload from the server. Extracts server_id
  * and version. Returns TRUE if parsed successfully.
  */
+static gchar *
+nats_dup_string_member(JsonObject  *obj,
+                       const gchar *name)
+{
+    JsonNode *node = json_object_get_member(obj, name);
+
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_STRING)
+        return NULL;
+
+    return g_strdup(json_node_get_string(node));
+}
+
 static gboolean
-nats_parse_info(const gchar *json_str, gchar **server_id, gchar **version)
+nats_parse_info(const gchar  *json_str,
+                gchar       **server_id,
+                gchar       **version,
+                gsize        *max_payload)
 {
     JsonParser *parser;
     JsonNode   *root;
+    JsonNode   *node;
     JsonObject *obj;
     gboolean    ret;
 
@@ -355,10 +425,15 @@ nats_parse_info(const gchar *json_str, gchar **server_id, gchar **version)
         if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
         {
             obj = json_node_get_object(root);
-            if (json_object_has_member(obj, "server_id"))
-                *server_id = g_strdup(json_object_get_string_member(obj, "server_id"));
-            if (json_object_has_member(obj, "version"))
-                *version = g_strdup(json_object_get_string_member(obj, "version"));
+            *server_id = nats_dup_string_member(obj, "server_id");
+            *version   = nats_dup_string_member(obj, "version");
+
+            node = json_object_get_member(obj, "max_payload");
+            if (node != NULL && JSON_NODE_HOLDS_VALUE(node) &&
+                json_node_get_value_type(node) == G_TYPE_INT64 &&
+                json_node_get_int(node) > 0)
+                *max_payload = (gsize)MIN(json_node_get_int(node),
+                                          NATS_HARD_MAX_PAYLOAD);
         }
     }
 
@@ -368,51 +443,61 @@ nats_parse_info(const gchar *json_str, gchar **server_id, gchar **version)
 
 /*
  * nats_parse_msg_line:
- * Parse a MSG header line: "MSG subject sid [reply_to] len"
- * Returns TRUE on success.
+ * Parse a message's first line:
+ *
+ *   MSG subject sid [reply_to] len
+ *   HMSG subject sid [reply_to] header_len total_len
+ *
+ * @payload_len is everything that follows the line, headers included, and
+ * @header_len how much of that is headers. Returns TRUE on success.
  */
 static gboolean
 nats_parse_msg_line(const gchar *line, gchar **subject, gchar **sid,
-                    gchar **reply_to, gsize *payload_len)
+                    gchar **reply_to, gsize *header_len,
+                    gsize *payload_len)
 {
-    gchar **parts;
-    guint   n;
+    g_auto(GStrv) parts = NULL;
+    guint64       lengths[2] = { 0, 0 };
+    guint         n_lengths;
+    guint         n;
+    guint         i;
 
     *subject     = NULL;
     *sid         = NULL;
     *reply_to    = NULL;
+    *header_len  = 0;
     *payload_len = 0;
 
-    /* Skip "MSG " prefix */
-    if (!g_str_has_prefix(line, "MSG "))
+    if (g_str_has_prefix(line, "MSG "))
+        n_lengths = 1;
+    else if (g_str_has_prefix(line, "HMSG "))
+        n_lengths = 2;
+    else
         return FALSE;
 
-    parts = g_strsplit(line + 4, " ", -1);
+    parts = g_strsplit(strchr(line, ' ') + 1, " ", 7);
     n = g_strv_length(parts);
 
-    if (n == 3)
-    {
-        /* MSG subject sid len */
-        *subject     = g_strdup(parts[0]);
-        *sid         = g_strdup(parts[1]);
-        *reply_to    = NULL;
-        *payload_len = (gsize)g_ascii_strtoull(parts[2], NULL, 10);
-    }
-    else if (n == 4)
-    {
-        /* MSG subject sid reply_to len */
-        *subject     = g_strdup(parts[0]);
-        *sid         = g_strdup(parts[1]);
-        *reply_to    = g_strdup(parts[2]);
-        *payload_len = (gsize)g_ascii_strtoull(parts[3], NULL, 10);
-    }
-    else
-    {
-        g_strfreev(parts);
+    if (n != 2 + n_lengths && n != 3 + n_lengths)
         return FALSE;
+
+    /* The lengths are the last fields. A length that is not a number says
+     * nothing about where the next line starts. */
+    for (i = 0; i < n_lengths; i++)
+    {
+        if (!g_ascii_string_to_unsigned(parts[n - n_lengths + i], 10, 0,
+                                        G_MAXSIZE / 2, &lengths[i], NULL))
+            return FALSE;
     }
 
-    g_strfreev(parts);
+    if (n_lengths == 2 && lengths[0] > lengths[1])
+        return FALSE;
+
+    *subject     = g_strdup(parts[0]);
+    *sid         = g_strdup(parts[1]);
+    *reply_to    = (n == 3 + n_lengths) ? g_strdup(parts[2]) : NULL;
+    *header_len  = (n_lengths == 2) ? (gsize)lengths[0] : 0;
+    *payload_len = (gsize)lengths[n_lengths - 1];
     return TRUE;
 }
 
@@ -487,16 +572,16 @@ nats_disconnect(PodNatsModule *self, const gchar *reason)
     was_connected = self->connected;
     self->connected = FALSE;
 
-    if (self->read_source != NULL)
+    if (self->read_cancel != NULL)
     {
-        g_source_destroy(self->read_source);
-        g_source_unref(self->read_source);
-        self->read_source = NULL;
+        g_cancellable_cancel(self->read_cancel);
+        g_clear_object(&self->read_cancel);
     }
 
-    g_clear_object(&self->input);
-    /* output is owned by the connection, just NULL our pointer */
+    /* Both owned by the connection, just NULL our pointers */
+    self->input  = NULL;
     self->output = NULL;
+    g_byte_array_set_size(self->buffer, 0);
 
     if (self->connection != NULL)
     {
@@ -510,7 +595,9 @@ nats_disconnect(PodNatsModule *self, const gchar *reason)
     g_clear_pointer(&self->pending_sid, g_free);
     g_clear_pointer(&self->pending_reply, g_free);
     self->pending_len = 0;
+    self->pending_header_len = 0;
     self->reading_payload = FALSE;
+    self->max_payload = NATS_DEFAULT_MAX_PAYLOAD;
 
     if (was_connected)
         emit_on_disconnect(self, reason);
@@ -523,21 +610,46 @@ nats_disconnect(PodNatsModule *self, const gchar *reason)
 /* Async read callback                                                 */
 /* ------------------------------------------------------------------ */
 
-static void nats_read_line_cb(GObject *source, GAsyncResult *res,
-                              gpointer user_data);
-static void nats_start_read(PodNatsModule *self);
+/*
+ * nats_protocol_error:
+ *
+ * Gives up on a connection whose place in the stream is lost. Reading on
+ * would take a publisher's bytes for the server's own lines.
+ */
+static void
+nats_protocol_error(PodNatsModule *self,
+                    const gchar   *reason)
+{
+    g_warning("nats: %s; closing the connection", reason);
+    emit_on_error(self, reason);
+    if (self->connected)
+        nats_disconnect(self, reason);
+}
 
 static void
 nats_process_line(PodNatsModule *self, const gchar *line)
 {
-    if (g_str_has_prefix(line, "MSG "))
+    if (g_str_has_prefix(line, "MSG ") || g_str_has_prefix(line, "HMSG "))
     {
         gchar *subject = NULL;
         gchar *sid     = NULL;
         gchar *reply   = NULL;
+        gsize  hlen    = 0;
         gsize  plen    = 0;
 
-        if (nats_parse_msg_line(line, &subject, &sid, &reply, &plen))
+        if (!nats_parse_msg_line(line, &subject, &sid, &reply, &hlen, &plen))
+        {
+            nats_protocol_error(self, "a message line could not be parsed");
+        }
+        else if (plen > self->max_payload)
+        {
+            g_free(subject);
+            g_free(sid);
+            g_free(reply);
+            nats_protocol_error(self, "a message is larger than the "
+                                      "server's own max_payload");
+        }
+        else
         {
             g_free(self->pending_subject);
             g_free(self->pending_sid);
@@ -547,14 +659,8 @@ nats_process_line(PodNatsModule *self, const gchar *line)
             self->pending_sid     = sid;
             self->pending_reply   = reply;
             self->pending_len     = plen;
+            self->pending_header_len = hlen;
             self->reading_payload = TRUE;
-        }
-        else
-        {
-            g_free(subject);
-            g_free(sid);
-            g_free(reply);
-            g_warning("nats: failed to parse MSG line: %s", line);
         }
     }
     else if (g_strcmp0(line, "PING") == 0)
@@ -604,7 +710,7 @@ nats_process_line(PodNatsModule *self, const gchar *line)
         gchar *host    = NULL;
         guint16 port   = 0;
 
-        nats_parse_info(line + 5, &srv_id, &version);
+        nats_parse_info(line + 5, &srv_id, &version, &self->max_payload);
 
         g_free(self->server_id);
         self->server_id = g_strdup(srv_id);
@@ -619,111 +725,219 @@ nats_process_line(PodNatsModule *self, const gchar *line)
     }
 }
 
+/*
+ * nats_process_payload:
+ *
+ * Emits the message whose line came before. @payload is its headers, if
+ * any, and its data, @len bytes in all; either may hold line breaks and
+ * NULs.
+ */
 static void
-nats_process_payload(PodNatsModule *self, const gchar *payload)
+nats_process_payload(PodNatsModule *self,
+                     const gchar   *payload,
+                     gsize          len)
 {
+    g_autofree gchar *subject = g_steal_pointer(&self->pending_subject);
+    g_autofree gchar *sid     = g_steal_pointer(&self->pending_sid);
+    g_autofree gchar *reply   = g_steal_pointer(&self->pending_reply);
+    gsize             skip    = MIN(self->pending_header_len, len);
+
     self->msgs_received++;
+
+    /* Before the event: a handler may read the next message itself. */
     self->reading_payload = FALSE;
-
-    emit_on_message(self, self->pending_subject, payload,
-                    self->pending_reply, self->pending_sid);
-
-    g_clear_pointer(&self->pending_subject, g_free);
-    g_clear_pointer(&self->pending_sid, g_free);
-    g_clear_pointer(&self->pending_reply, g_free);
     self->pending_len = 0;
+    self->pending_header_len = 0;
+
+    emit_on_message(self, subject, payload + skip, len - skip, reply, sid);
 }
 
+/*
+ * nats_process_buffer:
+ *
+ * Handles every complete item read so far. A message's data is counted,
+ * never looked through for a line break: what follows one inside it is
+ * still data.
+ *
+ * Emitting runs handlers, which may stop the module, lose the connection
+ * or wait for a reply and so come back in here, and each item is taken
+ * out of the buffer before it is emitted for that reason.
+ */
 static void
-nats_read_line_cb(GObject *source, GAsyncResult *res, gpointer user_data)
+nats_process_buffer(PodNatsModule *self)
 {
-    PodNatsModule    *self = POD_NATS_MODULE(user_data);
-    GDataInputStream *dis  = G_DATA_INPUT_STREAM(source);
-    gchar            *line;
-    gsize             len;
-    GError           *error = NULL;
-
-    line = g_data_input_stream_read_line_finish(dis, res, &len, &error);
-
-    if (line == NULL)
+    while (self->connected && self->buffer->len > 0)
     {
-        if (error != NULL)
+        g_autofree gchar *item = NULL;
+        const guint8     *data = self->buffer->data;
+        gsize             item_len;
+
+        if (self->reading_payload)
         {
-            if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            item_len = self->pending_len;
+            if (self->buffer->len < item_len + 2)
+                return;
+
+            if (data[item_len] != '\r' || data[item_len + 1] != '\n')
             {
-                g_warning("nats: read error: %s", error->message);
-                nats_disconnect(self, error->message);
+                nats_protocol_error(self, "a message did not end where its "
+                                          "length said");
+                return;
             }
-            g_error_free(error);
+
+            item = g_malloc(item_len + 1);
+            memcpy(item, data, item_len);
+            item[item_len] = '\0';
+            g_byte_array_remove_range(self->buffer, 0, (guint)item_len + 2);
+            nats_process_payload(self, item, item_len);
         }
         else
         {
-            nats_disconnect(self, "connection closed by server");
+            const guint8 *end;
+
+            end = memchr(data, '\n', self->buffer->len);
+            if (end == NULL)
+            {
+                if (self->buffer->len > NATS_MAX_LINE)
+                    nats_protocol_error(self, "a protocol line is too long");
+                return;
+            }
+
+            item_len = (gsize)(end - data);
+            if (item_len > 0 && data[item_len - 1] == '\r')
+                item = g_strndup((const gchar *)data, item_len - 1);
+            else
+                item = g_strndup((const gchar *)data, item_len);
+
+            g_byte_array_remove_range(self->buffer, 0, (guint)item_len + 1);
+            nats_process_line(self, item);
         }
+    }
+}
+
+/* One read: the module may be gone, or on another connection, when it
+ * ends, and the read holds neither open. */
+typedef struct
+{
+    GWeakRef      module;
+    GCancellable *cancel;
+} NatsRead;
+
+static void
+nats_read_free(NatsRead *read)
+{
+    g_weak_ref_clear(&read->module);
+    g_object_unref(read->cancel);
+    g_free(read);
+}
+
+static void nats_start_read(PodNatsModule *self);
+
+static void
+nats_read_cb(GObject      *source,
+             GAsyncResult *res,
+             gpointer      user_data)
+{
+    NatsRead                 *read = user_data;
+    g_autoptr(PodNatsModule)  self = NULL;
+    g_autoptr(GBytes)         bytes = NULL;
+    g_autoptr(GError)         error = NULL;
+    gboolean                  current;
+
+    bytes = g_input_stream_read_bytes_finish(G_INPUT_STREAM(source), res,
+                                             &error);
+    self = g_weak_ref_get(&read->module);
+    current = self != NULL && self->read_cancel == read->cancel;
+    nats_read_free(read);
+
+    if (!current)
+        return;
+
+    if (bytes == NULL)
+    {
+        g_warning("nats: read error: %s", error->message);
+        nats_disconnect(self, error->message);
         return;
     }
 
-    if (self->reading_payload)
-        nats_process_payload(self, line);
-    else
-        nats_process_line(self, line);
+    if (g_bytes_get_size(bytes) == 0)
+    {
+        nats_disconnect(self, "connection closed by server");
+        return;
+    }
 
-    g_free(line);
+    g_byte_array_append(self->buffer, g_bytes_get_data(bytes, NULL),
+                        (guint)g_bytes_get_size(bytes));
 
-    /* Continue reading if still running */
-    if (self->running && self->connected)
-        nats_start_read(self);
+    /* First, so that a handler that waits for a reply can be given it. */
+    nats_start_read(self);
+    nats_process_buffer(self);
 }
 
 static void
 nats_start_read(PodNatsModule *self)
 {
+    NatsRead *read;
+
     if (self->input == NULL || !self->running)
         return;
 
-    g_data_input_stream_read_line_async(self->input,
-                                        G_PRIORITY_DEFAULT,
-                                        NULL,
-                                        nats_read_line_cb,
-                                        self);
+    read = g_new0(NatsRead, 1);
+    g_weak_ref_init(&read->module, self);
+    read->cancel = g_object_ref(self->read_cancel);
+
+    /* The answer comes to the context that is the thread's default. */
+    g_main_context_push_thread_default(self->main_context);
+    g_input_stream_read_bytes_async(self->input, NATS_READ_CHUNK,
+                                    G_PRIORITY_DEFAULT, read->cancel,
+                                    nats_read_cb, read);
+    g_main_context_pop_thread_default(self->main_context);
 }
 
 /* ------------------------------------------------------------------ */
 /* Connection                                                          */
 /* ------------------------------------------------------------------ */
 
+static gboolean nats_adopt_connection(PodNatsModule     *self,
+                                      GSocketConnection *conn,
+                                      GError           **error);
+
 static gboolean
 nats_try_connect(PodNatsModule *self, GError **error)
 {
-    GSocketClient     *client;
-    GSocketConnection *conn;
-    GInputStream      *istream;
-    gchar             *host = NULL;
-    guint16            port = 4222;
-    gchar             *connect_cmd;
-    gsize              cmd_len;
+    g_autoptr(GSocketClient) client = NULL;
+    g_autofree gchar        *host = NULL;
+    GSocketConnection       *conn;
+    guint16                  port = 4222;
 
     nats_parse_url(self->url, &host, &port);
 
     client = g_socket_client_new();
     conn = g_socket_client_connect_to_host(client, host, port, NULL, error);
-    g_object_unref(client);
-
     if (conn == NULL)
-    {
-        g_free(host);
         return FALSE;
-    }
 
-    g_free(host);
+    return nats_adopt_connection(self, conn, error);
+}
+
+/*
+ * nats_adopt_connection:
+ * @conn: (transfer full): a connection to a server
+ *
+ * Introduces ourselves on @conn, subscribes again to everything we were
+ * subscribed to, and starts reading.
+ */
+static gboolean
+nats_adopt_connection(PodNatsModule     *self,
+                      GSocketConnection *conn,
+                      GError           **error)
+{
+    gchar *connect_cmd;
+    gsize  cmd_len;
 
     self->connection = conn;
-
-    istream = g_io_stream_get_input_stream(G_IO_STREAM(conn));
-    self->input = g_data_input_stream_new(istream);
-    g_data_input_stream_set_newline_type(self->input,
-                                         G_DATA_STREAM_NEWLINE_TYPE_CR_LF);
-
+    self->input = g_io_stream_get_input_stream(G_IO_STREAM(conn));
+    self->read_cancel = g_cancellable_new();
     self->output = g_io_stream_get_output_stream(G_IO_STREAM(conn));
 
     self->connected = TRUE;
@@ -897,7 +1111,19 @@ handle_publish(PodNatsModule *self,
         return FALSE;
     }
 
+    if (!nats_check_name("a subject", subject) ||
+        !nats_check_name("a reply subject", reply_to))
+        return FALSE;
+
     data_len = strlen(data);
+    if (data_len > self->max_payload)
+    {
+        g_warning("nats: publish: %" G_GSIZE_FORMAT " bytes is more than the "
+                  "server takes (%" G_GSIZE_FORMAT ")",
+                  data_len, self->max_payload);
+        return FALSE;
+    }
+
     cmd = nats_build_pub_cmd(subject, reply_to, data, data_len);
 
     if (!nats_send(self, cmd, strlen(cmd), &error))
@@ -945,6 +1171,10 @@ handle_subscribe(PodNatsModule *self,
         g_warning("nats: subscribe requires 'subject' param");
         return FALSE;
     }
+
+    if (!nats_check_name("a subject", subject) ||
+        !nats_check_name("a queue group", queue_group))
+        return FALSE;
 
     sid = self->next_sid++;
     sid_str = g_strdup_printf("%u", sid);
@@ -1072,7 +1302,8 @@ request_on_event(GObject     *source,
         g_variant_lookup(event_data, "data",    "&s", &data);
     }
 
-    if (subject != NULL && g_strcmp0(subject, ctx->inbox) == 0)
+    if (subject != NULL && ctx->response == NULL &&
+        g_strcmp0(subject, ctx->inbox) == 0)
     {
         ctx->response = g_strdup(data ? data : "");
         ctx->response_subject = g_strdup(subject);
@@ -1134,6 +1365,16 @@ handle_request(PodNatsModule *self,
     if (!self->connected)
     {
         g_warning("nats: request: not connected");
+        return FALSE;
+    }
+
+    if (!nats_check_name("a subject", subject))
+        return FALSE;
+
+    if (strlen(data) > self->max_payload)
+    {
+        g_warning("nats: request: the data is more than the server takes "
+                  "(%" G_GSIZE_FORMAT " bytes)", self->max_payload);
         return FALSE;
     }
 
@@ -1551,7 +1792,11 @@ pod_nats_module_get_help(PodModule *module)
         "  - Wildcard subjects: * matches single token, > matches one or more.\n"
         "  - Queue groups distribute messages across subscribers.\n"
         "  - Auto-reconnect with subscription recovery on disconnect.\n"
-        "  - PING/PONG keepalive handled automatically.\n";
+        "  - PING/PONG keepalive handled automatically.\n"
+        "  - Payloads may hold anything, line breaks included. One over\n"
+        "    the server's max_payload is refused before it is sent.\n"
+        "  - Subjects, queue groups and stream names with spaces or\n"
+        "    control characters are refused.\n";
 }
 
 static gboolean
@@ -1682,6 +1927,8 @@ pod_nats_module_finalize(GObject *object)
 
     if (self->subscriptions != NULL)
         g_hash_table_unref(self->subscriptions);
+
+    g_byte_array_unref(self->buffer);
 
     if (self->main_context != NULL)
         g_main_context_unref(self->main_context);
@@ -1863,7 +2110,9 @@ pod_nats_module_init(PodNatsModule *self)
     self->connection        = NULL;
     self->input             = NULL;
     self->output            = NULL;
-    self->read_source       = NULL;
+    self->read_cancel       = NULL;
+    self->buffer            = g_byte_array_new();
+    self->max_payload       = NATS_DEFAULT_MAX_PAYLOAD;
     self->main_context      = NULL;
     self->subscriptions     = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                      g_free, g_free);

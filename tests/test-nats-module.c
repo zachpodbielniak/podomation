@@ -11,6 +11,8 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 #include "pod-test-variant.h"
+#include "pod-test-quiet.h"
+#include "pod-test-socketpair.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -756,9 +758,10 @@ test_nats_protocol_parse_msg_3fields(void)
     gchar   *sid     = NULL;
     gchar   *reply   = NULL;
     gsize    plen    = 0;
+    gsize    hlen    = 0;
     gboolean ok;
 
-    ok = nats_parse_msg_line("MSG foo.bar 1 11", &subject, &sid, &reply, &plen);
+    ok = nats_parse_msg_line("MSG foo.bar 1 11", &subject, &sid, &reply, &hlen, &plen);
 
     g_assert_true(ok);
     g_assert_cmpstr(subject, ==, "foo.bar");
@@ -779,10 +782,11 @@ test_nats_protocol_parse_msg_4fields(void)
     gchar   *sid     = NULL;
     gchar   *reply   = NULL;
     gsize    plen    = 0;
+    gsize    hlen    = 0;
     gboolean ok;
 
     ok = nats_parse_msg_line("MSG foo.bar 1 _INBOX.abc 5",
-                             &subject, &sid, &reply, &plen);
+                             &subject, &sid, &reply, &hlen, &plen);
 
     g_assert_true(ok);
     g_assert_cmpstr(subject, ==, "foo.bar");
@@ -803,9 +807,10 @@ test_nats_protocol_parse_msg_invalid_prefix(void)
     gchar   *sid     = NULL;
     gchar   *reply   = NULL;
     gsize    plen    = 0;
+    gsize    hlen    = 0;
     gboolean ok;
 
-    ok = nats_parse_msg_line("PUB foo 5", &subject, &sid, &reply, &plen);
+    ok = nats_parse_msg_line("PUB foo 5", &subject, &sid, &reply, &hlen, &plen);
 
     g_assert_false(ok);
     g_assert_null(subject);
@@ -820,9 +825,10 @@ test_nats_protocol_parse_msg_too_few(void)
     gchar   *sid     = NULL;
     gchar   *reply   = NULL;
     gsize    plen    = 0;
+    gsize    hlen    = 0;
     gboolean ok;
 
-    ok = nats_parse_msg_line("MSG foo", &subject, &sid, &reply, &plen);
+    ok = nats_parse_msg_line("MSG foo", &subject, &sid, &reply, &hlen, &plen);
 
     g_assert_false(ok);
 }
@@ -835,9 +841,10 @@ test_nats_protocol_parse_msg_too_many(void)
     gchar   *sid     = NULL;
     gchar   *reply   = NULL;
     gsize    plen    = 0;
+    gsize    hlen    = 0;
     gboolean ok;
 
-    ok = nats_parse_msg_line("MSG a b c d e", &subject, &sid, &reply, &plen);
+    ok = nats_parse_msg_line("MSG a b c d e", &subject, &sid, &reply, &hlen, &plen);
 
     g_assert_false(ok);
 }
@@ -848,15 +855,18 @@ test_nats_protocol_parse_info(void)
 {
     gchar   *server_id = NULL;
     gchar   *version   = NULL;
+    gsize    max_payload = 7;
     gboolean ok;
 
     ok = nats_parse_info(
-        "{\"server_id\":\"NCXYZ\",\"version\":\"2.10.0\",\"proto\":1}",
-        &server_id, &version);
+        "{\"server_id\":\"NCXYZ\",\"version\":\"2.10.0\",\"proto\":1,"
+        "\"max_payload\":2048}",
+        &server_id, &version, &max_payload);
 
     g_assert_true(ok);
     g_assert_cmpstr(server_id, ==, "NCXYZ");
     g_assert_cmpstr(version, ==, "2.10.0");
+    g_assert_cmpuint(max_payload, ==, 2048);
 
     g_free(server_id);
     g_free(version);
@@ -868,13 +878,15 @@ test_nats_protocol_parse_info_minimal(void)
 {
     gchar   *server_id = NULL;
     gchar   *version   = NULL;
+    gsize    max_payload = 7;
     gboolean ok;
 
-    ok = nats_parse_info("{}", &server_id, &version);
+    ok = nats_parse_info("{}", &server_id, &version, &max_payload);
 
     g_assert_true(ok);
     g_assert_null(server_id);
     g_assert_null(version);
+    g_assert_cmpuint(max_payload, ==, 7);
 }
 
 /* Test: parse INFO with invalid JSON */
@@ -883,9 +895,10 @@ test_nats_protocol_parse_info_invalid(void)
 {
     gchar   *server_id = NULL;
     gchar   *version   = NULL;
+    gsize    max_payload = 7;
     gboolean ok;
 
-    ok = nats_parse_info("not json at all", &server_id, &version);
+    ok = nats_parse_info("not json at all", &server_id, &version, &max_payload);
 
     g_assert_false(ok);
     g_assert_null(server_id);
@@ -1096,7 +1109,7 @@ test_nats_process_payload(void)
 
     g_assert_cmpuint(m->msgs_received, ==, 0);
 
-    nats_process_payload(m, "hello");
+    nats_process_payload(m, "hello", 5);
 
     g_assert_cmpuint(m->msgs_received, ==, 1);
     g_assert_false(m->reading_payload);
@@ -1426,6 +1439,261 @@ test_nats_handler_subscribe_increments_sid(void)
 /* ================================================================== */
 /* main                                                                */
 /* ================================================================== */
+/* The stream: a connection, with the test as the server               */
+/* ================================================================== */
+
+typedef struct
+{
+    PodNatsModule *module;
+    GMainContext  *context;
+    GSocket       *server;
+    GString       *events;    /* "name:data;" for each event */
+    gboolean       ask;       /* make a request from the first message */
+    gchar         *answer;
+} NatsWire;
+
+static void
+nats_wire_event(PodNatsModule *module,
+                const gchar   *name,
+                GVariant      *data,
+                NatsWire      *wire)
+{
+    const gchar *text = "";
+
+    if (!g_variant_lookup(data, "data", "&s", &text) &&
+        !g_variant_lookup(data, "error", "&s", &text))
+        g_variant_lookup(data, "reason", "&s", &text);
+
+    g_string_append_printf(wire->events, "%s:%s;", name, text);
+
+    if (wire->ask && g_strcmp0(name, "on_message") == 0)
+    {
+        GVariant *result = NULL;
+
+        wire->ask = FALSE;
+        g_assert_true(pod_event_handler_handle_event(
+            POD_EVENT_HANDLER(module), "request", NULL,
+            pod_test_variant_owned(g_variant_new_parsed("{'subject': <'q'>, 'data': <'?'>}")),
+            &result));
+        g_assert_true(g_variant_lookup(result, "response", "s",
+                                       &wire->answer));
+        g_variant_unref(g_variant_ref_sink(result));
+    }
+}
+
+static void
+nats_wire_open(NatsWire *wire)
+{
+    GSocketConnection *ours;
+    GError            *error = NULL;
+
+    wire->context = g_main_context_new();
+    wire->events  = g_string_new(NULL);
+    wire->ask     = FALSE;
+    wire->answer  = NULL;
+    wire->module  = pod_nats_module_new();
+    g_signal_connect(wire->module, "event-fired",
+                     G_CALLBACK(nats_wire_event), wire);
+
+    wire->module->main_context = g_main_context_ref(wire->context);
+    wire->module->running = TRUE;
+
+    pod_test_socketpair(&ours, &wire->server);
+    g_assert_true(nats_adopt_connection(wire->module, ours, &error));
+    g_assert_no_error(error);
+    g_free(pod_test_socketpair_read_until(wire->server, wire->context,
+                                          "}\r\n"));
+}
+
+static void
+nats_wire_close(NatsWire *wire)
+{
+    PodTestQuiet quiet;
+
+    pod_test_quiet_begin(&quiet);
+    pod_event_source_stop(POD_EVENT_SOURCE(wire->module));
+    g_free(pod_test_quiet_end(&quiet));
+    pod_test_drain(wire->context, 100);
+
+    g_object_unref(wire->module);
+    g_object_unref(wire->server);
+    g_main_context_unref(wire->context);
+    g_string_free(wire->events, TRUE);
+    g_free(wire->answer);
+}
+
+static void
+nats_wire_send(NatsWire    *wire,
+               const gchar *data,
+               gssize       len)
+{
+    pod_test_socketpair_send(wire->server, wire->context, data, len);
+}
+
+/* A message's data is as long as the server says, whatever is in it: a
+ * line break used to end it, and the rest was read as the server's own
+ * lines. */
+static void
+test_nats_wire_payload_is_counted(void)
+{
+    NatsWire wire;
+
+    nats_wire_open(&wire);
+    nats_wire_send(&wire,
+                   "MSG a 1 22\r\none\r\nMSG b 2 3\r\nnot\r\nx\r\n"
+                   "MSG a 1 0\r\n\r\n"
+                   "HMSG a 1 12 16\r\nNATS/1.0\r\n\r\nbody\r\n"
+                   "MSG a 1 4\r\nlast\r\n", -1);
+    g_assert_cmpstr(wire.events->str, ==,
+                    "on_message:one\r\nMSG b 2 3\r\nnot\r\nx;"
+                    "on_message:;on_message:body;on_message:last;");
+    g_assert_cmpuint(wire.module->msgs_received, ==, 4);
+    nats_wire_close(&wire);
+}
+
+/* The same however the bytes arrive. */
+static void
+test_nats_wire_split_anywhere(void)
+{
+    static const gchar text[] =
+        "PING\r\nMSG a 1 6\r\n\r\n\r\n\r\n\r\nMSG a 1 2\r\nok\r\n";
+    NatsWire wire;
+    guint    i;
+
+    nats_wire_open(&wire);
+    for (i = 0; i < sizeof(text) - 1; i++)
+        nats_wire_send(&wire, text + i, 1);
+    g_assert_cmpstr(wire.events->str, ==,
+                    "on_message:\r\n\r\n\r\n;on_message:ok;");
+    nats_wire_close(&wire);
+}
+
+/* Each of these leaves no way to tell where the next line starts. */
+static void
+test_nats_wire_refuses(gconstpointer data)
+{
+    const gchar  *text = data;
+    PodTestQuiet  quiet;
+    NatsWire      wire;
+    gchar        *said;
+
+    nats_wire_open(&wire);
+    pod_test_quiet_begin(&quiet);
+    nats_wire_send(&wire, text, -1);
+    nats_wire_send(&wire, "\r\nMSG a 1 2\r\nno\r\n", -1);
+    said = pod_test_quiet_end(&quiet);
+
+    g_assert_nonnull(strstr(said, "closing the connection"));
+    g_assert_false(wire.module->connected);
+    g_assert_null(strstr(wire.events->str, "on_message"));
+    g_assert_nonnull(strstr(wire.events->str, "on_error:"));
+    g_assert_nonnull(strstr(wire.events->str, "on_disconnect:"));
+    g_free(said);
+    nats_wire_close(&wire);
+}
+
+/* A line with no end is given up on before it fills the memory. */
+static void
+test_nats_wire_endless_line(void)
+{
+    PodTestQuiet quiet;
+    NatsWire     wire;
+    gchar       *chunk;
+    guint        i;
+
+    chunk = g_strnfill(64 * 1024, 'x');
+    nats_wire_open(&wire);
+    pod_test_quiet_begin(&quiet);
+    for (i = 0; i < 40 && wire.module->connected; i++)
+        nats_wire_send(&wire, chunk, -1);
+    g_free(pod_test_quiet_end(&quiet));
+    g_free(chunk);
+
+    g_assert_false(wire.module->connected);
+    g_assert_cmpuint(i, >=, 16);
+    g_assert_cmpuint(i, <=, 20);
+    nats_wire_close(&wire);
+}
+
+/* A handler that waits for a reply is given it, though it runs from
+ * inside the reading of another message. */
+static gboolean
+nats_wire_answer(gpointer user_data)
+{
+    NatsWire         *wire = user_data;
+    g_autofree gchar *sent = NULL;
+    gchar           **words;
+    gchar            *reply;
+
+    sent = pod_test_socketpair_read_now(wire->server);
+    if (sent == NULL || strstr(sent, "PUB q ") == NULL)
+        return G_SOURCE_CONTINUE;
+
+    words = g_strsplit(strstr(sent, "PUB q "), " ", 4);
+    reply = g_strdup_printf("MSG %s 1 3\r\nyes\r\n", words[2]);
+    pod_test_socketpair_write(wire->server, reply, -1);
+    g_free(reply);
+    g_strfreev(words);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+test_nats_wire_request_from_a_message(void)
+{
+    NatsWire  wire;
+    GSource  *source;
+
+    nats_wire_open(&wire);
+    wire.ask = TRUE;
+    source = g_idle_source_new();
+    g_source_set_callback(source, nats_wire_answer, &wire, NULL);
+    g_source_attach(source, wire.context);
+    g_source_unref(source);
+
+    nats_wire_send(&wire, "MSG a 1 2\r\ngo\r\n", -1);
+    g_assert_cmpstr(wire.answer, ==, "yes");
+    nats_wire_close(&wire);
+}
+
+/* A subject is a word in a line, and a password a string in JSON. */
+static void
+test_nats_wire_names_are_words(void)
+{
+    static const gchar *const bad[] = { "a b", "a\r\nPING", "a\tb", NULL };
+    NatsWire       wire;
+    PodNatsModule *m;
+    gchar         *connect_cmd;
+    guint          i;
+
+    nats_wire_open(&wire);
+    for (i = 0; bad[i] != NULL; i++)
+    {
+        PodTestQuiet quiet;
+        gchar       *said;
+
+        pod_test_quiet_begin(&quiet);
+        g_assert_false(pod_event_handler_handle_event(
+            POD_EVENT_HANDLER(wire.module), "publish", NULL,
+            pod_test_variant_owned(g_variant_new("(ss)", bad[i], "x")), NULL));
+        g_assert_false(pod_event_handler_handle_event(
+            POD_EVENT_HANDLER(wire.module), "subscribe", NULL,
+            pod_test_variant_owned(g_variant_new("(s)", bad[i])), NULL));
+        said = pod_test_quiet_end(&quiet);
+        g_assert_nonnull(strstr(said, "refused"));
+        g_free(said);
+    }
+    g_assert_null(pod_test_socketpair_read_now(wire.server));
+    nats_wire_close(&wire);
+
+    m = pod_nats_module_new();
+    g_object_set(m, "user", "u", "password", "a\"b\\c", NULL);
+    connect_cmd = nats_build_connect_cmd(m);
+    g_assert_nonnull(strstr(connect_cmd, "\"pass\":\"a\\\"b\\\\c\"}"));
+    g_free(connect_cmd);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
 
 
 /* ------------------------------------------------------------------ */
@@ -1683,6 +1951,27 @@ main(int   argc,
                     test_instances_target_different_servers);
     g_test_add_func("/nats/instance/inherits-config",
                     test_instance_inherits_module_config);
+
+    g_test_add_func("/nats/wire/payload-is-counted",
+                    test_nats_wire_payload_is_counted);
+    g_test_add_func("/nats/wire/split-anywhere",
+                    test_nats_wire_split_anywhere);
+    g_test_add_data_func("/nats/wire/refuses/too-large",
+                         "MSG a 1 1048577", test_nats_wire_refuses);
+    g_test_add_data_func("/nats/wire/refuses/wrapping-length",
+                         "MSG a 1 18446744073709551615",
+                         test_nats_wire_refuses);
+    g_test_add_data_func("/nats/wire/refuses/no-length",
+                         "MSG a 1 many", test_nats_wire_refuses);
+    g_test_add_data_func("/nats/wire/refuses/headers-past-the-end",
+                         "HMSG a 1 9 4", test_nats_wire_refuses);
+    g_test_add_data_func("/nats/wire/refuses/wrong-end",
+                         "MSG a 1 2\r\nmore", test_nats_wire_refuses);
+    g_test_add_func("/nats/wire/endless-line", test_nats_wire_endless_line);
+    g_test_add_func("/nats/wire/request-from-a-message",
+                    test_nats_wire_request_from_a_message);
+    g_test_add_func("/nats/wire/names-are-words",
+                    test_nats_wire_names_are_words);
 
     return g_test_run();
 }
