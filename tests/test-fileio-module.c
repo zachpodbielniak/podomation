@@ -17,6 +17,7 @@
 #include <podomation.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/resource.h>
 #include "pod-test-variant.h"
 
 #include "../modules/fileio/pod-fileio-module.c"
@@ -1566,7 +1567,7 @@ test_link_after_the_look (void)
     g_assert_true (S_ISLNK (st.st_mode));
 
     /* Writing replaces the link. */
-    g_assert_true (file_place_write (&place, "ours", 4, NULL, &error));
+    g_assert_true (file_place_write (&place, "ours", 4, &error));
     g_assert_no_error (error);
     assert_file (base, "end", "ours");
     assert_file (next, "f", "theirs");
@@ -1576,6 +1577,195 @@ test_link_after_the_look (void)
     g_unlink (secret);
     g_rmdir (base);
     g_rmdir (next);
+    g_assert_cmpint (g_rmdir (top), ==, 0);
+}
+
+/* A file that is there keeps its mode when it is written again, private from
+ * the first byte; a new one has the umask's. */
+static void
+test_keeps_mode (void)
+{
+    static const struct
+    {
+        const gchar *handler;
+        gboolean     path_second;
+        const gchar *other;
+        const gchar *text;
+    } writers[] = {
+        { "write_file",    FALSE, "new",         "new" },
+        { "write_csv",     FALSE, "[[\"new\"]]", "new\n" },
+        { "base64_decode", TRUE,  "bmV3",        "new" }
+    };
+    static const mode_t modes[] = { 0600, 0640, 0755 };
+    mode_t mask = umask (022);
+    guint  i;
+
+    for (i = 0; i < 2 * G_N_ELEMENTS (writers); i++)
+    {
+        g_autofree gchar *top = g_dir_make_tmp ("pod-fileio-XXXXXX", NULL);
+        g_autofree gchar *path = g_build_filename (top, "f", NULL);
+        PodFileioModule  *m = pod_fileio_module_new ();
+        guint             w = i / 2;
+        struct stat       st;
+        guint             j;
+
+        if (i % 2 == 1)
+            g_object_set (m, "base-path", top, NULL);
+
+        for (j = 0; j < G_N_ELEMENTS (modes); j++)
+        {
+            struct timespec old[2] = { { 1000, 0 }, { 1000, 0 } };
+
+            g_assert_true (g_file_set_contents (path, "old", -1, NULL));
+            g_assert_cmpint (chmod (path, modes[j]), ==, 0);
+            g_assert_cmpint (utimensat (AT_FDCWD, path, old, 0), ==, 0);
+            g_assert_true (ask (m, writers[w].handler,
+                                writers[w].path_second ? writers[w].other
+                                                       : path,
+                                writers[w].path_second ? path
+                                                       : writers[w].other));
+            assert_file (top, "f", writers[w].text);
+            g_assert_cmpint (stat (path, &st), ==, 0);
+            g_assert_cmpuint (st.st_mode & 07777, ==, modes[j]);
+            g_assert_cmpint (st.st_mtim.tv_sec, !=, 1000);
+        }
+
+        g_unlink (path);
+        g_assert_true (ask (m, writers[w].handler,
+                            writers[w].path_second ? writers[w].other : path,
+                            writers[w].path_second ? path
+                                                   : writers[w].other));
+        g_assert_cmpint (stat (path, &st), ==, 0);
+        g_assert_cmpuint (st.st_mode & 07777, ==, 0644);
+
+        g_object_unref (m);
+        g_unlink (path);
+        g_assert_cmpint (g_rmdir (top), ==, 0);
+    }
+    umask (mask);
+}
+
+/* The mode is there before the contents are. */
+static void
+test_private_from_the_start (void)
+{
+    g_autofree gchar *top = g_dir_make_tmp ("pod-fileio-XXXXXX", NULL);
+    g_autofree gchar *temporary = NULL;
+    g_auto(FilePlace) place = FILE_PLACE_INIT;
+    struct stat       like;
+    struct stat       st;
+    GError           *error = NULL;
+    gint              fd;
+
+    memset (&like, 0, sizeof (like));
+    like.st_mode = S_IFREG | 0600;
+    g_assert_true (file_place_walk (&place, top, "/f", &error));
+    fd = file_place_begin (&place, &like, &temporary, &error);
+    g_assert_no_error (error);
+    g_assert_cmpint (fstat (fd, &st), ==, 0);
+    g_assert_cmpuint (st.st_mode & 07777, ==, 0600);
+    g_assert_cmpint (st.st_size, ==, 0);
+
+    /* One that failed is gone. */
+    errno = EIO;
+    g_assert_false (file_place_finish (&place, fd, temporary, FALSE,
+                                       &error));
+    g_assert_error (error, G_FILE_ERROR, G_FILE_ERROR_IO);
+    g_clear_error (&error);
+    g_assert_cmpint (g_rmdir (top), ==, 0);
+}
+
+static glong
+peak_memory (void)
+{
+    struct rusage usage;
+
+    g_assert_cmpint (getrusage (RUSAGE_SELF, &usage), ==, 0);
+    return usage.ru_maxrss;
+}
+
+/* A copy takes no more memory for a large file, and is the same file. */
+static void
+test_copy_in_pieces (void)
+{
+    static const off_t size = 96 * 1024 * 1024 + 5;
+    g_autofree gchar *top = g_dir_make_tmp ("pod-fileio-XXXXXX", NULL);
+    g_autofree gchar *from = g_build_filename (top, "from", NULL);
+    g_autofree gchar *to = g_build_filename (top, "to", NULL);
+    PodFileioModule  *m = pod_fileio_module_new ();
+    struct timespec   old[2] = { { 1000, 0 }, { 1000, 0 } };
+    struct stat       st;
+    gchar             end[5];
+    glong             before;
+    gint              fd;
+
+    g_object_set (m, "base-path", top, NULL);
+    fd = open (from, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    g_assert_cmpint (fd, >=, 0);
+    g_assert_cmpint (pwrite (fd, "tail!", 5, size - 5), ==, 5);
+    close (fd);
+    g_assert_cmpint (utimensat (AT_FDCWD, from, old, 0), ==, 0);
+
+    before = peak_memory ();
+    g_assert_true (ask (m, "copy_file", "from", "to"));
+    g_assert_cmpint (peak_memory () - before, <, 32 * 1024);
+
+    g_assert_cmpint (stat (to, &st), ==, 0);
+    g_assert_cmpint (st.st_size, ==, size);
+    g_assert_cmpuint (st.st_mode & 07777, ==, 0600);
+    g_assert_cmpint (st.st_mtim.tv_sec, ==, 1000);
+    fd = open (to, O_RDONLY);
+    g_assert_cmpint (pread (fd, end, 5, size - 5), ==, 5);
+    close (fd);
+    g_assert_cmpint (memcmp (end, "tail!", 5), ==, 0);
+
+    g_object_unref (m);
+    g_unlink (from);
+    g_unlink (to);
+    g_assert_cmpint (g_rmdir (top), ==, 0);
+}
+
+/* A move to another file system inside the base is a copy, and then the
+ * old one goes. */
+static void
+test_move_across (void)
+{
+    g_autofree gchar *top = g_dir_make_tmp ("pod-fileio-XXXXXX", NULL);
+    g_autofree gchar *from = g_build_filename (top, "from", NULL);
+    g_autofree gchar *other = g_strdup ("/dev/shm/pod-fileio-XXXXXX");
+    g_autofree gchar *to = NULL;
+    struct stat       here;
+    struct stat       there;
+
+    if (g_mkdtemp (other) == NULL)
+    {
+        g_rmdir (top);
+        g_test_skip ("no /dev/shm to move to");
+        return;
+    }
+    to = g_build_filename (other, "to", NULL);
+    g_assert_cmpint (stat (top, &here), ==, 0);
+    g_assert_cmpint (stat (other, &there), ==, 0);
+
+    if (here.st_dev == there.st_dev)
+        g_test_skip ("/dev/shm is the same file system");
+    else
+    {
+        PodFileioModule *m = pod_fileio_module_new ();
+
+        g_object_set (m, "base-path", "/", NULL);
+        g_assert_true (g_file_set_contents (from, "moved", -1, NULL));
+        g_assert_cmpint (chmod (from, 0600), ==, 0);
+        g_assert_true (ask (m, "move_file", from, to));
+        assert_file (other, "to", "moved");
+        g_assert_cmpint (stat (to, &there), ==, 0);
+        g_assert_cmpuint (there.st_mode & 07777, ==, 0600);
+        g_assert_false (g_file_test (from, G_FILE_TEST_EXISTS));
+        g_object_unref (m);
+        g_unlink (to);
+    }
+
+    g_assert_cmpint (g_rmdir (other), ==, 0);
     g_assert_cmpint (g_rmdir (top), ==, 0);
 }
 
@@ -1830,6 +2020,11 @@ main (int   argc,
     g_test_add_func ("/fileio/base-path/after-the-look",
                      test_link_after_the_look);
     g_test_add_func ("/fileio/base-path/swapped", test_link_swapped);
+    g_test_add_func ("/fileio/keeps-mode", test_keeps_mode);
+    g_test_add_func ("/fileio/private-from-the-start",
+                     test_private_from_the_start);
+    g_test_add_func ("/fileio/copy-in-pieces", test_copy_in_pieces);
+    g_test_add_func ("/fileio/move-across", test_move_across);
     g_test_add_func ("/fileio/links-themselves", test_links_themselves);
     g_test_add_func ("/fileio/edge/read-nonexistent",
                      test_read_file_nonexistent);

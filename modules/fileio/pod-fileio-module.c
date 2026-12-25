@@ -33,6 +33,7 @@
 /* ------------------------------------------------------------------ */
 
 #define DEFAULT_MAX_FILE_SIZE  (50ULL * 1024 * 1024)  /* 50 MB */
+#define FILE_COPY_PIECE        (256 * 1024)
 
 /* ------------------------------------------------------------------ */
 /* Config                                                              */
@@ -429,51 +430,89 @@ write_all (gint         fd,
     return TRUE;
 }
 
-/* Has @place appear, or be replaced, by a file made beside it, so that no
- * reader sees half of one and a link there is replaced, not written
- * through. @like, if any, gives the new file its mode and time. */
-static gboolean
-file_place_write (const FilePlace   *place,
-                  const gchar       *data,
-                  gsize              length,
-                  const struct stat *like,
-                  GError           **error)
+/*
+ * file_place_begin:
+ * @like: (nullable): the file whose mode the new one gets; with none it is
+ *   the umask's to say
+ * @temporary: (out): the new file's name until file_place_finish()
+ *
+ * Makes the file that is to take @place, beside it. Its mode is right
+ * before anything is in it: what is private must not be readable for a
+ * moment either.
+ */
+static gint
+file_place_begin (const FilePlace    *place,
+                  const struct stat  *like,
+                  gchar             **temporary,
+                  GError            **error)
 {
-    g_autofree gchar *temporary = NULL;
-    struct stat       old;
-    gboolean          ok;
-    gint              fd = -1;
-    guint             i;
+    struct stat made;
+    gint        fd = -1;
+    guint       i;
 
     for (i = 0; fd < 0 && i < 100; i++)
     {
-        g_free (temporary);
-        temporary = g_strdup_printf ("%s.%08x", place->name,
-                                     g_random_int ());
-        fd = openat (place->dir, temporary,
+        g_free (*temporary);
+        *temporary = g_strdup_printf ("%s.%08x", place->name,
+                                      g_random_int ());
+        fd = openat (place->dir, *temporary,
                      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                     0666);
+                     like != NULL ? 0600 : 0666);
         if (fd < 0 && errno != EEXIST)
             break;
     }
     if (fd < 0)
-        return file_failed (error, place->name);
-
-    ok = write_all (fd, data, length);
-    if (ok && like != NULL)
     {
-        struct timespec times[2];
-
-        times[0] = like->st_atim;
-        times[1] = like->st_mtim;
-        ok = fchmod (fd, like->st_mode & 0777) == 0;
-        futimens (fd, times);
+        file_failed (error, place->name);
+        return -1;
     }
+
+    /* A file system without modes refuses, and has the same for all. */
+    if (like != NULL && fchmod (fd, like->st_mode & 07777) != 0)
+    {
+        gint saved = errno;
+
+        if (fstat (fd, &made) != 0 ||
+            (made.st_mode & 0777 & ~like->st_mode) != 0)
+        {
+            errno = saved;
+            file_failed (error, place->name);
+            close (fd);
+            unlinkat (place->dir, *temporary, 0);
+            return -1;
+        }
+    }
+    return fd;
+}
+
+/*
+ * file_place_finish:
+ * @ok: whether @fd, which this closes, has everything in it; errno says
+ *   why not
+ *
+ * Has the new file appear at @place, or takes it away again. No reader sees
+ * half of one, and a link there is replaced, not written through.
+ */
+static gboolean
+file_place_finish (const FilePlace  *place,
+                   gint              fd,
+                   const gchar      *temporary,
+                   gboolean          ok,
+                   GError          **error)
+{
+    struct stat old;
+    gint        saved;
+
     /* The old contents are only given up for new ones that are there. */
     if (ok && file_place_stat (place, &old) && old.st_size > 0)
         ok = fsync (fd) == 0;
+
+    saved = errno;
     if (close (fd) != 0)
         ok = FALSE;
+    else
+        errno = saved;
+
     if (ok)
         ok = renameat (place->dir, temporary, place->dir, place->name) == 0;
 
@@ -485,16 +524,63 @@ file_place_write (const FilePlace   *place,
     return ok;
 }
 
+/* Writes a whole file. One that is there already keeps its mode, and gets
+ * the owner and group of a new file, as g_file_set_contents() has it. */
+static gboolean
+file_place_write (const FilePlace  *place,
+                  const gchar      *data,
+                  gsize             length,
+                  GError          **error)
+{
+    g_autofree gchar *temporary = NULL;
+    struct stat       old;
+    gboolean          replaces;
+    gint              fd;
+
+    replaces = file_place_stat (place, &old) && S_ISREG (old.st_mode);
+    fd = file_place_begin (place, replaces ? &old : NULL, &temporary, error);
+    if (fd < 0)
+        return FALSE;
+
+    return file_place_finish (place, fd, temporary,
+                              write_all (fd, data, length), error);
+}
+
+/* Copies what is left of one file to another, a piece at a time: it may be
+ * larger than the memory there is. */
+static gboolean
+copy_all (gint from,
+          gint to)
+{
+    g_autofree gchar *piece = g_malloc (FILE_COPY_PIECE);
+
+    for (;;)
+    {
+        gssize got = read (from, piece, FILE_COPY_PIECE);
+
+        if (got == 0)
+            return TRUE;
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got < 0 || !write_all (to, piece, (gsize) got))
+            return FALSE;
+    }
+}
+
 /* Copies one file to another, with its mode and time. */
 static gboolean
 file_place_copy (const FilePlace  *from,
                  const FilePlace  *to,
                  GError          **error)
 {
-    g_autofree gchar *contents = NULL;
-    gsize             length   = 0;
+    g_autofree gchar *temporary = NULL;
+    struct timespec   times[2];
     struct stat       st;
+    gboolean          ok;
+    gint              source;
+    gint              fd;
 
+    /* Looked at first, since opening a pipe waits for its other end. */
     if (!file_place_stat (from, &st))
         return file_failed (error, from->name);
     if (!S_ISREG (st.st_mode))
@@ -503,8 +589,34 @@ file_place_copy (const FilePlace  *from,
                      "'%s' is not a file", from->name);
         return FALSE;
     }
-    return file_place_read (from, 0, &contents, &length, error) &&
-           file_place_write (to, contents, length, &st, error);
+    source = file_place_open (from, O_RDONLY);
+    if (source < 0)
+        return file_failed (error, from->name);
+    if (fstat (source, &st) != 0)
+    {
+        file_failed (error, from->name);
+        close (source);
+        return FALSE;
+    }
+    st.st_mode &= ~(mode_t) 07000;
+
+    fd = file_place_begin (to, &st, &temporary, error);
+    if (fd < 0)
+    {
+        close (source);
+        return FALSE;
+    }
+
+    ok = copy_all (source, fd);
+    if (ok)
+    {
+        times[0] = st.st_atim;
+        times[1] = st.st_mtim;
+        futimens (fd, times);
+    }
+    ok = file_place_finish (to, fd, temporary, ok, error);
+    close (source);
+    return ok;
 }
 
 /* Moves @from, itself if it is a link, over @to. */
@@ -671,7 +783,7 @@ handler_write_file (PodFileioModule *self,
         }
     }
 
-    ok = file_place_write (&place, content, strlen (content), NULL, &error);
+    ok = file_place_write (&place, content, strlen (content), &error);
     if (!ok)
     {
         g_info ("FileioModule: write_file failed: %s", error->message);
@@ -1420,7 +1532,7 @@ handler_write_csv (PodFileioModule *self,
         g_string_append_c (csv, '\n');
     }
 
-    ok = file_place_write (&place, csv->str, csv->len, NULL, &error);
+    ok = file_place_write (&place, csv->str, csv->len, &error);
     if (!ok)
     {
         g_info ("FileioModule: write_csv failed: %s", error->message);
@@ -1956,8 +2068,8 @@ handler_base64_decode (PodFileioModule *self,
             return FALSE;
         }
 
-        ok = file_place_write (&place, (const gchar *) decoded, decoded_len,
-                               NULL, &error);
+        ok = file_place_write (&place, (const gchar *) decoded,
+                               decoded_len, &error);
         if (!ok)
         {
             g_info ("FileioModule: base64_decode write failed: %s",
