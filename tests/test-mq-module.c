@@ -648,11 +648,48 @@ test_mq_fifo_watch_reads_the_thread_default(void)
 	g_free(dir);
 }
 
+/* ------------------------------------------------------------------ */
+/* Test: a pod's directory is the module's, or its own argument        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_mq_fifo_instance_directory(void)
+{
+	PodModule           *tmpl = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+	g_autoptr(PodModule) plain = NULL;
+	g_autoptr(PodModule) own = NULL;
+	g_autofree gchar    *topics = NULL;
+	GPtrArray           *args = g_ptr_array_new();
+	PodConfig           *config = pod_config_new();
+
+	g_free(config->modules.mq_fifo.fifo_dir);
+	config->modules.mq_fifo.fifo_dir = g_strdup("/configured");
+	pod_module_configure(tmpl, config);
+
+	/* It was called "new", which is the constructor's name. */
+	plain = pod_module_create_instance(tmpl, "new", NULL);
+	g_assert_cmpstr(POD_FIFO_MODULE(plain)->fifo_dir, ==, "/configured");
+
+	g_ptr_array_add(args, (gpointer)"/own");
+	g_ptr_array_add(args, (gpointer)"jobs");
+	own = pod_module_create_instance(tmpl, "new", args);
+	g_assert_cmpstr(POD_FIFO_MODULE(own)->fifo_dir, ==, "/own");
+	g_object_get(own, "topics", &topics, NULL);
+	g_assert_cmpstr(topics, ==, "jobs");
+
+	g_ptr_array_unref(args);
+	g_object_unref(tmpl);
+	g_object_unref(config);
+}
+
 int
 main(int   argc,
      char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
+
+	g_test_add_func("/mq/fifo/instance-directory",
+	                test_mq_fifo_instance_directory);
 
 	/* Module lifecycle tests */
 	g_test_add_func("/mq/fifo/type-registration",

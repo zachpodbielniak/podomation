@@ -34,6 +34,20 @@
 
 #define MQTT_DEFAULT_KEEPALIVE 60
 #define MQTT_READ_BUFSIZE      4096
+#define MQTT_DEFAULT_PORT      1883
+
+/* The protocol's own limits: a string has a 16-bit length, and a packet
+ * a remaining length of four 7-bit groups. */
+#define MQTT_MAX_STRING        65535
+#define MQTT_MAX_REMAINING     268435455
+
+/* The largest packet taken from a server. The protocol allows 256 MB, all
+ * of which would be held here before the packet could be looked at. */
+#define MQTT_MAX_INBOUND       (16 * 1024 * 1024)
+
+/* How long connecting, and then the server's answer, may take. The wait
+ * is on the caller's thread, which is the engine's loop. */
+#define MQTT_CONNECT_TIMEOUT   10
 
 /* --- Private data --- */
 
@@ -53,7 +67,8 @@ struct _PodMqttBroker
     GHashTable         *subscriptions;  /* topic (gchar*) -> gboolean */
 
     GSource            *keepalive_source;
-    GCancellable       *read_cancellable;
+    GSource            *read_source;
+    GByteArray         *buffer;         /* read and not yet handled */
     guint16             next_packet_id;
 };
 
@@ -81,17 +96,83 @@ mqtt_encode_remaining_length(guint32 length, guint8 *buf)
 }
 
 /*
- * Write a UTF-8 string prefixed with a 2-byte big-endian length.
- * Returns the number of bytes written.
+ * Append a UTF-8 string prefixed with a 2-byte big-endian length.
  */
-static gsize
-mqtt_write_utf8_string(guint8 *buf, const gchar *str)
+static void
+mqtt_append_string(GByteArray *packet, const gchar *str)
 {
-    guint16 len = (guint16)strlen(str);
-    buf[0] = (guint8)(len >> 8);
-    buf[1] = (guint8)(len & 0xFF);
-    memcpy(buf + 2, str, len);
-    return 2 + len;
+    gsize  len = strlen(str);
+    guint8 prefix[2];
+
+    prefix[0] = (guint8)(len >> 8);
+    prefix[1] = (guint8)(len & 0xFF);
+    g_byte_array_append(packet, prefix, 2);
+    g_byte_array_append(packet, (const guint8 *)str, (guint)len);
+}
+
+static void
+mqtt_append_uint16(GByteArray *packet, guint16 value)
+{
+    guint8 bytes[2];
+
+    bytes[0] = (guint8)(value >> 8);
+    bytes[1] = (guint8)(value & 0xFF);
+    g_byte_array_append(packet, bytes, 2);
+}
+
+/*
+ * Whether @str can be written as an MQTT string. Its length goes in 16
+ * bits: a longer one was cut to what fitted there and copied whole into a
+ * packet sized for neither.
+ */
+static gboolean
+mqtt_check_string(const gchar  *what,
+                  const gchar  *str,
+                  GError      **error)
+{
+    gsize len = strlen(str);
+
+    if (len > MQTT_MAX_STRING)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_MQ_PUBLISH,
+                    "MQTT: %s is %" G_GSIZE_FORMAT " bytes long and the "
+                    "protocol allows %d", what, len, MQTT_MAX_STRING);
+        return FALSE;
+    }
+
+    if (!g_utf8_validate(str, (gssize)len, NULL))
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_MQ_PUBLISH,
+                    "MQTT: %s is not valid UTF-8", what);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/* A topic is a string of at least one character; one that is published
+ * to names a single topic. */
+static gboolean
+mqtt_check_topic(const gchar  *topic,
+                 gboolean      is_filter,
+                 GError      **error)
+{
+    if (topic == NULL || topic[0] == '\0')
+    {
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_PUBLISH,
+                            "MQTT: a topic cannot be empty");
+        return FALSE;
+    }
+
+    if (!is_filter && strpbrk(topic, "+#") != NULL)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_MQ_PUBLISH,
+                    "MQTT: cannot publish to '%s': + and # are for "
+                    "subscribing", topic);
+        return FALSE;
+    }
+
+    return mqtt_check_string("a topic", topic, error);
 }
 
 /*
@@ -116,61 +197,66 @@ mqtt_send_raw(PodMqttBroker *self, const guint8 *data, gsize len, GError **error
 }
 
 /*
+ * Send a packet: its first byte, the length of @body, and @body.
+ */
+static gboolean
+mqtt_send_packet(PodMqttBroker *self, guint8 type, const GByteArray *body,
+                 GError **error)
+{
+    g_autoptr(GByteArray) packet = NULL;
+    guint8                rem_buf[4];
+    gint                  rem_len;
+
+    if (body->len > MQTT_MAX_REMAINING)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_MQ_PUBLISH,
+                    "MQTT: a packet of %u bytes is more than the protocol "
+                    "allows", body->len);
+        return FALSE;
+    }
+
+    rem_len = mqtt_encode_remaining_length(body->len, rem_buf);
+
+    packet = g_byte_array_sized_new(1 + (guint)rem_len + body->len);
+    g_byte_array_append(packet, &type, 1);
+    g_byte_array_append(packet, rem_buf, (guint)rem_len);
+    g_byte_array_append(packet, body->data, body->len);
+
+    return mqtt_send_raw(self, packet->data, packet->len, error);
+}
+
+/* The next packet identifier. Zero is not one. */
+static guint16
+mqtt_next_packet_id(PodMqttBroker *self)
+{
+    if (++self->next_packet_id == 0)
+        self->next_packet_id = 1;
+    return self->next_packet_id;
+}
+
+/*
  * Build and send an MQTT CONNECT packet.
  */
 static gboolean
 mqtt_send_connect(PodMqttBroker *self, GError **error)
 {
-    const gchar *cid;
-    guint16      cid_len;
-    guint8       packet[256];
-    gsize        pos;
-    guint32      remaining;
-    guint8       rem_buf[4];
-    gint         rem_len;
+    static const guint8 header[] = {
+        0x00, 0x04, 'M', 'Q', 'T', 'T',  /* protocol name */
+        0x04,                            /* protocol level: 3.1.1 */
+        0x02                             /* flags: clean session */
+    };
+    g_autoptr(GByteArray) body = g_byte_array_new();
+    const gchar          *cid;
 
     cid = (self->client_id != NULL) ? self->client_id : "podomation";
-    cid_len = (guint16)strlen(cid);
+    if (!mqtt_check_string("client_id", cid, error))
+        return FALSE;
 
-    /*
-     * Variable header:
-     *   Protocol Name: 0x00 0x04 "MQTT" (6 bytes)
-     *   Protocol Level: 0x04 (1 byte)
-     *   Connect Flags: 0x02 (Clean Session) (1 byte)
-     *   Keep Alive: 2 bytes big-endian
-     * Payload:
-     *   Client ID: 2-byte length + string
-     */
-    remaining = 6 + 1 + 1 + 2 + 2 + cid_len;
-    rem_len = mqtt_encode_remaining_length(remaining, rem_buf);
+    g_byte_array_append(body, header, sizeof(header));
+    mqtt_append_uint16(body, (guint16)self->keepalive);
+    mqtt_append_string(body, cid);
 
-    pos = 0;
-    packet[pos++] = MQTT_CONNECT;
-    memcpy(packet + pos, rem_buf, rem_len);
-    pos += rem_len;
-
-    /* Protocol Name */
-    packet[pos++] = 0x00;
-    packet[pos++] = 0x04;
-    packet[pos++] = 'M';
-    packet[pos++] = 'Q';
-    packet[pos++] = 'T';
-    packet[pos++] = 'T';
-
-    /* Protocol Level (3.1.1 = 4) */
-    packet[pos++] = 0x04;
-
-    /* Connect Flags: Clean Session */
-    packet[pos++] = 0x02;
-
-    /* Keep Alive */
-    packet[pos++] = (guint8)(self->keepalive >> 8);
-    packet[pos++] = (guint8)(self->keepalive & 0xFF);
-
-    /* Client ID */
-    pos += mqtt_write_utf8_string(packet + pos, cid);
-
-    return mqtt_send_raw(self, packet, pos, error);
+    return mqtt_send_packet(self, MQTT_CONNECT, body, error);
 }
 
 /*
@@ -179,39 +265,17 @@ mqtt_send_connect(PodMqttBroker *self, GError **error)
 static gboolean
 mqtt_send_subscribe(PodMqttBroker *self, const gchar *topic, GError **error)
 {
-    guint16  topic_len;
-    guint32  remaining;
-    guint8   packet[256];
-    gsize    pos;
-    guint8   rem_buf[4];
-    gint     rem_len;
-    guint16  packet_id;
+    static const guint8   qos = 0x00;
+    g_autoptr(GByteArray) body = g_byte_array_new();
 
-    topic_len = (guint16)strlen(topic);
-    packet_id = ++self->next_packet_id;
+    if (!mqtt_check_topic(topic, TRUE, error))
+        return FALSE;
 
-    /* Variable header: packet id (2 bytes)
-     * Payload: topic string (2 + len) + QoS byte (1)
-     */
-    remaining = 2 + 2 + topic_len + 1;
-    rem_len = mqtt_encode_remaining_length(remaining, rem_buf);
+    mqtt_append_uint16(body, mqtt_next_packet_id(self));
+    mqtt_append_string(body, topic);
+    g_byte_array_append(body, &qos, 1);
 
-    pos = 0;
-    packet[pos++] = MQTT_SUBSCRIBE;
-    memcpy(packet + pos, rem_buf, rem_len);
-    pos += rem_len;
-
-    /* Packet Identifier */
-    packet[pos++] = (guint8)(packet_id >> 8);
-    packet[pos++] = (guint8)(packet_id & 0xFF);
-
-    /* Topic Filter */
-    pos += mqtt_write_utf8_string(packet + pos, topic);
-
-    /* Requested QoS: 0 */
-    packet[pos++] = 0x00;
-
-    return mqtt_send_raw(self, packet, pos, error);
+    return mqtt_send_packet(self, MQTT_SUBSCRIBE, body, error);
 }
 
 /*
@@ -220,33 +284,15 @@ mqtt_send_subscribe(PodMqttBroker *self, const gchar *topic, GError **error)
 static gboolean
 mqtt_send_unsubscribe(PodMqttBroker *self, const gchar *topic, GError **error)
 {
-    guint16  topic_len;
-    guint32  remaining;
-    guint8   packet[256];
-    gsize    pos;
-    guint8   rem_buf[4];
-    gint     rem_len;
-    guint16  packet_id;
+    g_autoptr(GByteArray) body = g_byte_array_new();
 
-    topic_len = (guint16)strlen(topic);
-    packet_id = ++self->next_packet_id;
+    if (!mqtt_check_topic(topic, TRUE, error))
+        return FALSE;
 
-    remaining = 2 + 2 + topic_len;
-    rem_len = mqtt_encode_remaining_length(remaining, rem_buf);
+    mqtt_append_uint16(body, mqtt_next_packet_id(self));
+    mqtt_append_string(body, topic);
 
-    pos = 0;
-    packet[pos++] = MQTT_UNSUBSCRIBE;
-    memcpy(packet + pos, rem_buf, rem_len);
-    pos += rem_len;
-
-    /* Packet Identifier */
-    packet[pos++] = (guint8)(packet_id >> 8);
-    packet[pos++] = (guint8)(packet_id & 0xFF);
-
-    /* Topic Filter */
-    pos += mqtt_write_utf8_string(packet + pos, topic);
-
-    return mqtt_send_raw(self, packet, pos, error);
+    return mqtt_send_packet(self, MQTT_UNSUBSCRIBE, body, error);
 }
 
 /*
@@ -256,46 +302,28 @@ static gboolean
 mqtt_send_publish(PodMqttBroker *self, const gchar *topic,
                   const gchar *payload, GError **error)
 {
-    guint16  topic_len;
-    gsize    payload_len;
-    guint32  remaining;
-    guint8  *packet;
-    gsize    pos;
-    guint8   rem_buf[4];
-    gint     rem_len;
-    gboolean ok;
+    g_autoptr(GByteArray) body = NULL;
+    gsize                 payload_len;
 
-    topic_len = (guint16)strlen(topic);
+    if (!mqtt_check_topic(topic, FALSE, error))
+        return FALSE;
+
     payload_len = (payload != NULL) ? strlen(payload) : 0;
-
-    /* Variable header: topic string (2 + topic_len)
-     * Payload: raw payload bytes
-     * QoS 0 = no packet identifier
-     */
-    remaining = 2 + topic_len + payload_len;
-    rem_len = mqtt_encode_remaining_length(remaining, rem_buf);
-
-    packet = g_malloc(1 + rem_len + remaining);
-
-    pos = 0;
-    packet[pos++] = MQTT_PUBLISH;  /* QoS 0, no retain, no DUP */
-    memcpy(packet + pos, rem_buf, rem_len);
-    pos += rem_len;
-
-    /* Topic Name */
-    pos += mqtt_write_utf8_string(packet + pos, topic);
-
-    /* Payload */
-    if (payload_len > 0)
+    if (payload_len > MQTT_MAX_REMAINING)
     {
-        memcpy(packet + pos, payload, payload_len);
-        pos += payload_len;
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_PUBLISH,
+                            "MQTT: the payload is more than the protocol "
+                            "allows");
+        return FALSE;
     }
 
-    ok = mqtt_send_raw(self, packet, pos, error);
-    g_free(packet);
+    body = g_byte_array_new();
+    mqtt_append_string(body, topic);
+    if (payload_len > 0)
+        g_byte_array_append(body, (const guint8 *)payload,
+                            (guint)payload_len);
 
-    return ok;
+    return mqtt_send_packet(self, MQTT_PUBLISH, body, error);
 }
 
 /*
@@ -318,22 +346,24 @@ mqtt_send_disconnect(PodMqttBroker *self, GError **error)
     return mqtt_send_raw(self, packet, 2, error);
 }
 
+static void mqtt_close(PodMqttBroker *self);
+
 /* --- Keepalive timer --- */
 
 static gboolean
 keepalive_tick(gpointer user_data)
 {
-    PodMqttBroker *self = POD_MQTT_BROKER(user_data);
-    GError        *error = NULL;
+    g_autoptr(PodMqttBroker) self = g_object_ref(POD_MQTT_BROKER(user_data));
+    g_autoptr(GError)        error = NULL;
 
     if (!self->connected)
         return G_SOURCE_REMOVE;
 
     if (!mqtt_send_pingreq(self, &error))
     {
-        g_warning("MQTT: keepalive ping failed: %s",
-                  error != NULL ? error->message : "unknown error");
-        g_clear_error(&error);
+        g_warning("MQTT: keepalive ping failed: %s", error->message);
+        mqtt_close(self);
+        return G_SOURCE_REMOVE;
     }
 
     return G_SOURCE_CONTINUE;
@@ -343,8 +373,9 @@ keepalive_tick(gpointer user_data)
 
 /*
  * Decode the MQTT variable-length remaining length from a buffer.
- * Returns the decoded value, sets @bytes_consumed to the number
- * of encoding bytes read, or -1 on error.
+ * Returns the decoded value and sets @bytes_consumed to the number of
+ * encoding bytes read. Returns -1 with @bytes_consumed 0 when @buf ends
+ * before the length does, and -1 when the length has no end.
  */
 static gint32
 mqtt_decode_remaining_length(const guint8 *buf, gsize avail, gint *bytes_consumed)
@@ -364,71 +395,92 @@ mqtt_decode_remaining_length(const guint8 *buf, gsize avail, gint *bytes_consume
         shift += 7;
     }
 
-    *bytes_consumed = -1;
+    *bytes_consumed = (i == 4) ? -1 : 0;
     return -1;
 }
 
 /*
- * Process a complete MQTT packet. Handles CONNACK, PUBLISH (inbound),
- * SUBACK, UNSUBACK, PINGRESP, and logs others.
+ * mqtt_close:
+ *
+ * Lets go of the connection and everything attached to it, and says so.
  */
 static void
+mqtt_close(PodMqttBroker *self)
+{
+    gboolean was_connected = self->connected;
+
+    self->connected = FALSE;
+    pod_source_clear(&self->keepalive_source);
+    pod_source_clear(&self->read_source);
+    g_byte_array_set_size(self->buffer, 0);
+
+    self->input  = NULL;
+    self->output = NULL;
+    if (self->connection != NULL)
+    {
+        g_io_stream_close(G_IO_STREAM(self->connection), NULL, NULL);
+        g_clear_object(&self->connection);
+    }
+
+    if (was_connected)
+        g_signal_emit_by_name(self, "connection-changed", FALSE);
+}
+
+/*
+ * Process a complete MQTT packet. Handles PUBLISH (inbound), SUBACK,
+ * UNSUBACK, PINGRESP, and logs others; a CONNACK is read while connecting.
+ * Returns FALSE when the packet makes no sense.
+ */
+static gboolean
 mqtt_process_packet(PodMqttBroker *self, guint8 pkt_type,
                     const guint8 *payload, gsize payload_len)
 {
     switch (pkt_type & 0xF0)
     {
-    case MQTT_CONNACK:
-        if (payload_len >= 2 && payload[1] == 0x00)
-        {
-            self->connected = TRUE;
-            g_signal_emit_by_name(self, "connection-changed", TRUE);
-            g_debug("MQTT: CONNACK accepted");
-        }
-        else
-        {
-            g_warning("MQTT: CONNACK rejected (rc=%u)",
-                      payload_len >= 2 ? payload[1] : 0xFF);
-        }
-        break;
-
     case MQTT_PUBLISH:
     {
         /* Parse inbound PUBLISH */
-        guint16      topic_len;
-        const gchar *topic;
-        const gchar *msg;
-        gsize        msg_len;
-        gchar       *topic_str;
-        gchar       *msg_str;
-        gsize        offset;
+        guint8            qos = (pkt_type >> 1) & 0x03;
+        gsize             topic_len;
+        gsize             offset;
+        g_autofree gchar *topic_str = NULL;
+        g_autofree gchar *msg_str = NULL;
 
         if (payload_len < 2)
-            break;
+            return FALSE;
 
-        topic_len = (guint16)((payload[0] << 8) | payload[1]);
-        if (payload_len < (gsize)(2 + topic_len))
-            break;
-
-        topic = (const gchar *)(payload + 2);
+        topic_len = ((gsize)payload[0] << 8) | payload[1];
         offset = 2 + topic_len;
 
-        /* QoS 0 has no packet identifier */
-        msg = (const gchar *)(payload + offset);
-        msg_len = payload_len - offset;
+        /* QoS 0 has no packet identifier. Every subscription asks for QoS
+         * 0, so a server has no reason to send anything else; 1 costs an
+         * acknowledgement, and 2 a conversation this client cannot have. */
+        if (qos > 1 || payload_len < offset + (qos == 1 ? 2 : 0))
+            return FALSE;
 
-        topic_str = g_strndup(topic, topic_len);
-        msg_str = g_strndup(msg, msg_len);
+        topic_str = g_strndup((const gchar *)(payload + 2), topic_len);
+
+        if (qos == 1)
+        {
+            g_autoptr(GByteArray) ack = g_byte_array_new();
+
+            g_byte_array_append(ack, payload + offset, 2);
+            mqtt_send_packet(self, MQTT_PUBACK, ack, NULL);
+            offset += 2;
+        }
+
+        msg_str = g_strndup((const gchar *)(payload + offset),
+                            payload_len - offset);
 
         g_signal_emit_by_name(self, "message-received", topic_str, msg_str);
-
-        g_free(topic_str);
-        g_free(msg_str);
         break;
     }
 
     case MQTT_SUBACK:
-        g_debug("MQTT: SUBACK received");
+        if (payload_len >= 3 && payload[2] >= 0x80)
+            g_warning("MQTT: the server refused a subscription");
+        else
+            g_debug("MQTT: SUBACK received");
         break;
 
     case MQTT_UNSUBACK:
@@ -443,70 +495,99 @@ mqtt_process_packet(PodMqttBroker *self, guint8 pkt_type,
         g_debug("MQTT: received packet type 0x%02X", pkt_type);
         break;
     }
+
+    return TRUE;
 }
 
+/*
+ * mqtt_process_buffer:
+ *
+ * Handles every complete packet read so far and leaves the start of the
+ * next one for more to arrive. A packet is taken out before it is handled,
+ * because a message runs handlers and those may come back to this broker.
+ *
+ * Returns FALSE when the stream can no longer be followed.
+ */
+static gboolean
+mqtt_process_buffer(PodMqttBroker *self)
+{
+    while (self->connection != NULL && self->buffer->len >= 2)
+    {
+        g_autofree guint8 *payload = NULL;
+        const guint8      *data = self->buffer->data;
+        guint8             pkt_type = data[0];
+        gint               rem_bytes = 0;
+        gint32             rem_len;
+        gsize              header;
+
+        rem_len = mqtt_decode_remaining_length(data + 1,
+                                               self->buffer->len - 1,
+                                               &rem_bytes);
+        if (rem_len < 0)
+            return rem_bytes == 0;
+
+        if (rem_len > MQTT_MAX_INBOUND)
+        {
+            g_warning("MQTT: the server sent a packet of %d bytes; at most "
+                      "%d are taken", rem_len, MQTT_MAX_INBOUND);
+            return FALSE;
+        }
+
+        header = 1 + (gsize)rem_bytes;
+        if (self->buffer->len < header + (gsize)rem_len)
+            return TRUE;
+
+        /* One byte more, so that an empty packet has an address too. */
+        payload = g_malloc((gsize)rem_len + 1);
+        memcpy(payload, data + header, (gsize)rem_len);
+        g_byte_array_remove_range(self->buffer, 0,
+                                  (guint)(header + (gsize)rem_len));
+
+        if (!mqtt_process_packet(self, pkt_type, payload, (gsize)rem_len))
+            return FALSE;
+    }
+
+    return TRUE;
+}
 
 /*
- * Synchronous read callback attached to the GLib main loop via
- * a GSource watching the socket's file descriptor.
+ * Read callback attached to the GLib main loop via a GSource watching the
+ * socket's file descriptor.
  */
 static gboolean
 on_socket_readable(GSocket *socket, GIOCondition condition, gpointer user_data)
 {
-    PodMqttBroker *self = POD_MQTT_BROKER(user_data);
-    guint8         buf[MQTT_READ_BUFSIZE];
-    gssize         bytes_read;
-    GError        *error = NULL;
-    gsize          pos;
+    g_autoptr(PodMqttBroker) self = g_object_ref(POD_MQTT_BROKER(user_data));
+    g_autoptr(GError)        error = NULL;
+    guint8                   buf[MQTT_READ_BUFSIZE];
+    gssize                   bytes_read;
 
     (void)condition;
 
-    bytes_read = g_socket_receive(socket, (gchar *)buf, sizeof(buf), NULL, &error);
+    bytes_read = g_socket_receive_with_blocking(socket, (gchar *)buf,
+                                                sizeof(buf), FALSE, NULL,
+                                                &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
+        return G_SOURCE_CONTINUE;
+
     if (bytes_read <= 0)
     {
-        if (error != NULL)
-        {
-            if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-                g_warning("MQTT: socket read error: %s", error->message);
-            g_clear_error(&error);
-        }
-
-        if (self->connected)
-        {
-            self->connected = FALSE;
-            g_signal_emit_by_name(self, "connection-changed", FALSE);
-        }
+        g_warning("MQTT: connection lost: %s",
+                  error != NULL ? error->message : "closed by the server");
+        mqtt_close(self);
         return G_SOURCE_REMOVE;
     }
 
-    /* Process packets from the buffer */
-    pos = 0;
-    while (pos < (gsize)bytes_read)
+    g_byte_array_append(self->buffer, buf, (guint)bytes_read);
+
+    if (!mqtt_process_buffer(self))
     {
-        guint8  pkt_type;
-        gint    rem_bytes;
-        gint32  rem_len;
-
-        if ((gsize)bytes_read - pos < 2)
-            break;
-
-        pkt_type = buf[pos];
-        rem_len = mqtt_decode_remaining_length(buf + pos + 1,
-                                                (gsize)bytes_read - pos - 1,
-                                                &rem_bytes);
-        if (rem_len < 0 || rem_bytes < 0)
-            break;
-
-        if (pos + 1 + rem_bytes + rem_len > (gsize)bytes_read)
-            break;  /* incomplete packet */
-
-        mqtt_process_packet(self, pkt_type,
-                            buf + pos + 1 + rem_bytes,
-                            (gsize)rem_len);
-
-        pos += 1 + rem_bytes + rem_len;
+        g_warning("MQTT: the server sent something that is not MQTT 3.1.1; "
+                  "closing the connection");
+        mqtt_close(self);
     }
 
+    /* Whoever closed the connection has destroyed this source. */
     return G_SOURCE_CONTINUE;
 }
 
@@ -526,7 +607,7 @@ mqtt_start_read_source(PodMqttBroker *self)
     if (socket == NULL)
         return;
 
-    source = g_socket_create_source(socket, G_IO_IN, self->read_cancellable);
+    source = g_socket_create_source(socket, G_IO_IN, NULL);
     g_source_set_callback(source, G_SOURCE_FUNC(on_socket_readable), self, NULL);
 
     /*
@@ -537,129 +618,132 @@ mqtt_start_read_source(PodMqttBroker *self)
      * not run and no MQTT message would ever be read.
      */
     g_source_attach(source, g_main_context_get_thread_default());
-    g_source_unref(source);
+
+    /* Held, so that closing can destroy it: it has no hold on the broker. */
+    self->read_source = source;
 }
 
 /* --- Parse URI helper --- */
 
 /*
- * Parse "mqtt://host:port" or "tcp://host:port" into host and port.
- * Defaults to port 1883 if not specified.
+ * Parse "mqtt://host:port", "tcp://host:port" or "host:port", with 1883
+ * for a port left out. Any other scheme is refused: "mqtts://host" used to
+ * be read as a host called "mqtts", and connecting without TLS to
+ * somebody who asked for it is no better.
  */
-static gboolean
-mqtt_parse_uri(const gchar *uri, gchar **host, guint16 *port)
+static GSocketConnectable *
+mqtt_parse_uri(const gchar *uri, GError **error)
 {
-    const gchar *p;
-    const gchar *host_start;
-    const gchar *colon;
+    g_autofree gchar *address = NULL;
+    const gchar      *rest = strstr(uri, "://");
+    gsize             len;
 
-    /* Strip scheme */
-    if (g_str_has_prefix(uri, "mqtt://"))
-        p = uri + 7;
-    else if (g_str_has_prefix(uri, "tcp://"))
-        p = uri + 6;
-    else
-        p = uri;
-
-    host_start = p;
-    colon = strchr(p, ':');
-
-    if (colon != NULL)
-    {
-        *host = g_strndup(host_start, colon - host_start);
-        *port = (guint16)g_ascii_strtoull(colon + 1, NULL, 10);
-        if (*port == 0)
-            *port = 1883;
-    }
+    if (rest == NULL)
+        rest = uri;
+    else if (g_str_has_prefix(uri, "mqtt://") ||
+             g_str_has_prefix(uri, "tcp://"))
+        rest += 3;
     else
     {
-        /* Strip trailing slash if present */
-        gsize len = strlen(host_start);
-        if (len > 0 && host_start[len - 1] == '/')
-            len--;
-        *host = g_strndup(host_start, len);
-        *port = 1883;
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                            "MQTT: broker_uri must start with mqtt:// or "
+                            "tcp://; TLS is not supported");
+        return NULL;
     }
 
-    return (*host != NULL && strlen(*host) > 0);
+    /* The URI is not repeated: this one has a password in it. */
+    if (strchr(rest, '@') != NULL)
+    {
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                            "MQTT: a user name in broker_uri is not "
+                            "supported");
+        return NULL;
+    }
+
+    address = g_strdup(rest);
+    len = strlen(address);
+    if (len > 0 && address[len - 1] == '/')
+        address[len - 1] = '\0';
+
+    if (address[0] == '\0')
+    {
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                            "MQTT: broker_uri names no host");
+        return NULL;
+    }
+
+    return g_network_address_parse(address, MQTT_DEFAULT_PORT, error);
 }
 
 /* --- PodMessageBroker virtual method implementations --- */
 
+/*
+ * mqtt_handshake:
+ *
+ * Introduces ourselves on the new connection and waits for the answer,
+ * reading exactly it: what follows is for the read loop.
+ */
 static gboolean
-pod_mqtt_broker_connect_impl(PodMessageBroker  *broker,
-                             const gchar       *uri,
-                             GError           **error)
+mqtt_handshake(PodMqttBroker *self, GError **error)
 {
-    PodMqttBroker     *self = POD_MQTT_BROKER(broker);
-    gchar             *host = NULL;
-    guint16            port = 1883;
-    GSocketConnection *conn;
-    guint8             connack_buf[4];
-    gssize             n;
+    guint8 connack[4];
+    gsize  n = 0;
 
-    if (self->connected)
+    if (!mqtt_send_connect(self, error))
+        return FALSE;
+
+    if (!g_input_stream_read_all(self->input, connack, sizeof(connack), &n,
+                                 NULL, error))
+        return FALSE;
+
+    if (n < sizeof(connack))
     {
-        g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
-                    "MQTT: already connected");
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                            "MQTT: the server closed the connection instead "
+                            "of accepting it");
         return FALSE;
     }
 
-    if (!mqtt_parse_uri(uri, &host, &port))
+    if ((connack[0] & 0xF0) != MQTT_CONNACK || connack[1] != 2)
     {
-        g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
-                    "MQTT: invalid URI '%s'", uri);
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                            "MQTT: the server's answer is not a CONNACK");
         return FALSE;
     }
 
-    /* Create socket client and connect */
-    if (self->socket_client == NULL)
-        self->socket_client = g_socket_client_new();
-
-    conn = g_socket_client_connect_to_host(self->socket_client,
-                                           host, port, NULL, error);
-    g_free(host);
-
-    if (conn == NULL)
+    if (connack[3] != 0x00)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                    "MQTT: CONNACK rejected (rc=0x%02X)", connack[3]);
         return FALSE;
+    }
 
+    return TRUE;
+}
+
+/*
+ * mqtt_adopt_connection:
+ * @conn: (transfer full): a connection to a server
+ *
+ * Makes @conn the broker's connection.
+ */
+static gboolean
+mqtt_adopt_connection(PodMqttBroker      *self,
+                      GSocketConnection  *conn,
+                      GError            **error)
+{
     self->connection = conn;
     self->input  = g_io_stream_get_input_stream(G_IO_STREAM(conn));
     self->output = g_io_stream_get_output_stream(G_IO_STREAM(conn));
 
-    /* Send MQTT CONNECT */
-    if (!mqtt_send_connect(self, error))
+    if (!mqtt_handshake(self, error))
     {
-        g_clear_object(&self->connection);
-        self->input = NULL;
-        self->output = NULL;
+        mqtt_close(self);
         return FALSE;
     }
 
-    /* Wait for CONNACK synchronously */
-    n = g_input_stream_read(self->input, connack_buf, 4, NULL, error);
-    if (n < 4)
-    {
-        if (n >= 0 && (error == NULL || *error == NULL))
-        {
-            g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
-                        "MQTT: short CONNACK read (%zd bytes)", n);
-        }
-        g_clear_object(&self->connection);
-        self->input = NULL;
-        self->output = NULL;
-        return FALSE;
-    }
-
-    if ((connack_buf[0] & 0xF0) != MQTT_CONNACK || connack_buf[3] != 0x00)
-    {
-        g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
-                    "MQTT: CONNACK rejected (rc=0x%02X)", connack_buf[3]);
-        g_clear_object(&self->connection);
-        self->input = NULL;
-        self->output = NULL;
-        return FALSE;
-    }
+    /* It was for the handshake. A quiet topic is not a fault. */
+    g_socket_set_timeout(g_socket_connection_get_socket(conn), 0);
 
     self->connected = TRUE;
     g_signal_emit_by_name(self, "connection-changed", TRUE);
@@ -687,12 +771,42 @@ pod_mqtt_broker_connect_impl(PodMessageBroker  *broker,
             self->keepalive, keepalive_tick, self);
     }
 
-    /* Start async read source */
-    self->read_cancellable = g_cancellable_new();
     mqtt_start_read_source(self);
+    return TRUE;
+}
+
+static gboolean
+pod_mqtt_broker_connect_impl(PodMessageBroker  *broker,
+                             const gchar       *uri,
+                             GError           **error)
+{
+    PodMqttBroker                 *self = POD_MQTT_BROKER(broker);
+    g_autoptr(GSocketConnectable)  address = NULL;
+    GSocketConnection             *conn;
+
+    if (self->connected)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                    "MQTT: already connected");
+        return FALSE;
+    }
+
+    address = mqtt_parse_uri(uri, error);
+    if (address == NULL)
+        return FALSE;
+
+    if (self->socket_client == NULL)
+    {
+        self->socket_client = g_socket_client_new();
+        g_socket_client_set_timeout(self->socket_client,
+                                    MQTT_CONNECT_TIMEOUT);
+    }
+
+    conn = g_socket_client_connect(self->socket_client, address, NULL, error);
+    if (conn == NULL || !mqtt_adopt_connection(self, conn, error))
+        return FALSE;
 
     g_debug("MQTT: connected to %s", uri);
-
     return TRUE;
 }
 
@@ -700,36 +814,12 @@ static void
 pod_mqtt_broker_disconnect_impl(PodMessageBroker *broker)
 {
     PodMqttBroker *self = POD_MQTT_BROKER(broker);
-    GError        *error = NULL;
 
     if (!self->connected)
         return;
 
-    /* Send DISCONNECT */
-    mqtt_send_disconnect(self, &error);
-    g_clear_error(&error);
-
-    /* Stop keepalive */
-    pod_source_clear(&self->keepalive_source);
-
-    /* Cancel read */
-    if (self->read_cancellable != NULL)
-    {
-        g_cancellable_cancel(self->read_cancellable);
-        g_clear_object(&self->read_cancellable);
-    }
-
-    /* Close connection */
-    if (self->connection != NULL)
-    {
-        g_io_stream_close(G_IO_STREAM(self->connection), NULL, NULL);
-        g_clear_object(&self->connection);
-    }
-    self->input = NULL;
-    self->output = NULL;
-
-    self->connected = FALSE;
-    g_signal_emit_by_name(self, "connection-changed", FALSE);
+    mqtt_send_disconnect(self, NULL);
+    mqtt_close(self);
 
     g_debug("MQTT: disconnected");
 }
@@ -816,7 +906,6 @@ pod_mqtt_broker_dispose(GObject *object)
         pod_mqtt_broker_disconnect_impl(POD_MESSAGE_BROKER(self));
 
     g_clear_object(&self->socket_client);
-    g_clear_object(&self->read_cancellable);
 
     G_OBJECT_CLASS(pod_mqtt_broker_parent_class)->dispose(object);
 }
@@ -828,6 +917,7 @@ pod_mqtt_broker_finalize(GObject *object)
 
     g_free(self->client_id);
     g_hash_table_destroy(self->subscriptions);
+    g_byte_array_unref(self->buffer);
 
     G_OBJECT_CLASS(pod_mqtt_broker_parent_class)->finalize(object);
 }
@@ -864,7 +954,8 @@ pod_mqtt_broker_init(PodMqttBroker *self)
     self->subscriptions      = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                      g_free, NULL);
     self->keepalive_source    = NULL;
-    self->read_cancellable   = NULL;
+    self->read_source        = NULL;
+    self->buffer             = g_byte_array_new();
     self->next_packet_id     = 0;
 }
 
@@ -892,5 +983,6 @@ pod_mqtt_broker_set_keepalive(PodMqttBroker *self,
 {
     g_return_if_fail(POD_IS_MQTT_BROKER(self));
 
-    self->keepalive = seconds;
+    /* It is sent in 16 bits. */
+    self->keepalive = MIN(seconds, 65535);
 }

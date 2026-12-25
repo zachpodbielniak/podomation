@@ -150,8 +150,10 @@ pod_mqueue_module_get_help(PodModule *module)
         "    becomes '_', and the name is truncated to fit.\n"
         "  - Queues are created automatically when create_on_subscribe is true.\n"
         "  - Message size is limited by max_msg_size.\n"
-        "  - Constructor arg overrides queue_prefix:\n"
-        "    mq_mqueue->new(\"/myapp\")\n";
+        "  - Constructor: new([queue_prefix[, topics]]). topics is a comma-\n"
+        "    separated list of what to listen to; without it, here or in\n"
+        "    the config, on_message never fires:\n"
+        "    mq_mqueue->new(\"/myapp\", \"jobs,results\")\n";
 }
 
 /* --- PodModule::create_instance --- */
@@ -161,27 +163,28 @@ pod_mqueue_module_create_instance(PodModule   *module,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
-    PodMqueueModule *tmpl = POD_MQUEUE_MODULE(module);
-    PodMqueueModule *inst;
+    PodModule   *instance;
+    const gchar *prefix;
 
-    (void)constructor_args;
+    (void)constructor_name;
 
-    inst = g_object_new(POD_TYPE_MQUEUE_MODULE, NULL);
+    /* The module's configuration first, this pod's arguments on top. The
+     * constructor's name was once taken for the prefix. */
+    instance = pod_module_new_instance(module);
 
-    /* Copy config from template */
-    inst->queue_prefix        = g_strdup(tmpl->queue_prefix);
-    inst->max_msg_size        = tmpl->max_msg_size;
-    inst->max_msgs            = tmpl->max_msgs;
-    inst->create_on_subscribe = tmpl->create_on_subscribe;
-
-    /* First constructor argument overrides queue_prefix */
-    if (constructor_name != NULL && constructor_name[0] != '\0')
+    prefix = pod_module_constructor_arg(constructor_args, 0);
+    if (prefix != NULL)
     {
+        PodMqueueModule *inst = POD_MQUEUE_MODULE(instance);
+
         g_free(inst->queue_prefix);
-        inst->queue_prefix = g_strdup(constructor_name);
+        inst->queue_prefix = g_strdup(prefix);
     }
 
-    return POD_MODULE(inst);
+    pod_module_apply_constructor_arg(instance, "topics",
+                                     constructor_args, 1);
+
+    return instance;
 }
 
 /* --- PodModule::activate override --- */

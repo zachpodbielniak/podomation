@@ -2096,9 +2096,9 @@ Modules that implement =PodEventSource= and can be used in pod declarations:
 | =process=        | =new(command, ...)=          | =on_success=, =on_error=                                                        | Command and optional arguments                    |
 | =public_ip=      | =new()=                      | =on_same=, =on_different=                                                       | (no args; configure interval in YAML)             |
 | =gpio=           | =new(pin)=                   | =on_high=, =on_low=, =on_change=                                                | GPIO pin number                                   |
-| =mq_mqtt=        | =new(topic)=                 | =on_message=                                                                    | MQTT topic to subscribe to                        |
-| =mq_fifo=        | =new(fifo_dir)=              | =on_message=                                                                    | FIFO directory (overrides config)                 |
-| =mq_mqueue=      | =new(queue_prefix)=          | =on_message=                                                                    | Queue prefix (overrides config)                   |
+| =mq_mqtt=        | =new([topics, broker_uri, client_id])= | =on_message=                                                          | Comma-separated topics to listen to               |
+| =mq_fifo=        | =new([fifo_dir, topics])=    | =on_message=                                                                    | FIFO directory (overrides config)                 |
+| =mq_mqueue=      | =new([queue_prefix, topics])= | =on_message=                                                                    | Queue prefix (overrides config)                   |
 | =ai_chat=        | =new()=                      | =on_response=, =on_chunk=, =on_error=                                           | (no args; configure provider in YAML)             |
 | =ai_claude_code= | =new()= or =new(session_id)= | =on_response=, =on_chunk=, =on_error=                                           | Optional session ID for resume                    |
 | =ai_opencode=    | =new()= or =new(session_id)= | =on_response=, =on_chunk=, =on_error=                                           | Optional session ID for resume                    |

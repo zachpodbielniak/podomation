@@ -9,8 +9,10 @@
 
 #include "pod-mq-module.h"
 #include "pod-enums.h"
+#include "pod-error.h"
 
 #include "core/pod-params.h"
+#include "core/pod-source.h"
 #include "core/pod-util.h"
 
 /**
@@ -39,10 +41,27 @@ typedef struct _PodMqModulePrivate PodMqModulePrivate;
 struct _PodMqModulePrivate
 {
     PodMessageBroker *broker;
-    gchar            *broker_uri;
+    gchar            *topics;            /* comma separated, or NULL */
     GMainContext     *context;
     gulong            message_handler_id;
+    gulong            connection_handler_id;
+    gboolean          started;
+    GSource          *retry_source;
+    guint             retry_seconds;
 };
+
+/* How long to wait before connecting again: the first time, and at most. */
+#define MQ_RETRY_FIRST_SECONDS 5
+#define MQ_RETRY_MAX_SECONDS   300
+
+enum
+{
+    PROP_0,
+    PROP_TOPICS,
+    N_PROPERTIES
+};
+
+static GParamSpec *mq_properties[N_PROPERTIES] = { NULL, };
 
 G_DEFINE_ABSTRACT_TYPE_WITH_CODE(PodMqModule, pod_mq_module, POD_TYPE_MODULE,
     G_ADD_PRIVATE(PodMqModule)
@@ -80,6 +99,146 @@ on_broker_message_received(PodMessageBroker *broker,
     g_variant_unref(event_data);
 }
 
+/* --- Connecting and subscribing --- */
+
+/* Subscribes to every topic asked for. */
+static void
+mq_subscribe_topics(PodMqModule *self)
+{
+    PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
+    g_auto(GStrv)       topics = NULL;
+    guint               i;
+
+    if (priv->topics == NULL)
+        return;
+
+    topics = g_strsplit(priv->topics, ",", -1);
+    for (i = 0; topics[i] != NULL; i++)
+    {
+        g_autoptr(GError) error = NULL;
+
+        g_strstrip(topics[i]);
+        if (topics[i][0] == '\0')
+            continue;
+
+        if (!pod_message_broker_subscribe(priv->broker, topics[i], &error))
+            g_warning("%s: cannot subscribe to '%s': %s",
+                      pod_module_get_name(POD_MODULE(self)), topics[i],
+                      error != NULL ? error->message : "unknown error");
+    }
+}
+
+/*
+ * mq_ensure_connected:
+ *
+ * Connects a module that has a server to connect to and is not connected
+ * to it. That is left until there is something to do: every module type
+ * is activated once as itself, whether or not a pod is made of it, and a
+ * server allows one connection to each client id.
+ *
+ * The broker's sources go to the context that is the thread's default,
+ * which is the engine's while this runs.
+ */
+static gboolean
+mq_ensure_connected(PodMqModule  *self,
+                    GError      **error)
+{
+    PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
+    PodMqModuleClass   *klass = POD_MQ_MODULE_GET_CLASS(self);
+    const gchar        *uri = NULL;
+    GMainContext       *context;
+    gboolean            ok;
+
+    if (priv->broker == NULL)
+    {
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                            "no broker: the module is not active");
+        return FALSE;
+    }
+
+    if (pod_message_broker_is_connected(priv->broker))
+        return TRUE;
+
+    if (klass->get_broker_uri != NULL)
+        uri = klass->get_broker_uri(self);
+
+    if (uri == NULL || uri[0] == '\0')
+    {
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                            "no connected broker");
+        return FALSE;
+    }
+
+    context = priv->context != NULL ? priv->context
+                                    : g_main_context_get_thread_default();
+    g_main_context_push_thread_default(context);
+    ok = pod_message_broker_connect(priv->broker, uri, error);
+    if (ok && priv->started)
+        mq_subscribe_topics(self);
+    g_main_context_pop_thread_default(context);
+
+    return ok;
+}
+
+static void mq_schedule_retry(PodMqModule *self);
+
+static gboolean
+mq_retry_cb(gpointer user_data)
+{
+    PodMqModule        *self = POD_MQ_MODULE(user_data);
+    PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
+    g_autoptr(GError)   error = NULL;
+
+    pod_source_clear(&priv->retry_source);
+
+    if (mq_ensure_connected(self, &error))
+    {
+        priv->retry_seconds = 0;
+        g_message("%s: connected again",
+                  pod_module_get_name(POD_MODULE(self)));
+    }
+    else
+    {
+        g_warning("%s: cannot connect: %s",
+                  pod_module_get_name(POD_MODULE(self)),
+                  error != NULL ? error->message : "unknown error");
+        mq_schedule_retry(self);
+    }
+
+    return G_SOURCE_REMOVE;
+}
+
+static void
+mq_schedule_retry(PodMqModule *self)
+{
+    PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
+
+    if (!priv->started || priv->retry_source != NULL)
+        return;
+
+    /* Connecting is waited for on the engine's loop, so a server that is
+     * gone for the day is asked less and less often. */
+    priv->retry_seconds = priv->retry_seconds == 0
+        ? MQ_RETRY_FIRST_SECONDS
+        : MIN(priv->retry_seconds * 2, MQ_RETRY_MAX_SECONDS);
+    priv->retry_source = pod_timeout_source_attach_seconds(
+        priv->context, priv->retry_seconds, mq_retry_cb, self);
+}
+
+static void
+on_broker_connection_changed(PodMessageBroker *broker,
+                             gboolean          connected,
+                             gpointer          user_data)
+{
+    PodMqModule      *self = POD_MQ_MODULE(user_data);
+    PodMqModuleClass *klass = POD_MQ_MODULE_GET_CLASS(self);
+
+    (void)broker;
+
+    if (!connected && klass->get_broker_uri != NULL)
+        mq_schedule_retry(self);
+}
+
 /* --- PodEventSource interface --- */
 
 static gboolean
@@ -89,10 +248,47 @@ pod_mq_module_source_start(PodEventSource  *source,
 {
     PodMqModule        *self = POD_MQ_MODULE(source);
     PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
+    g_autoptr(GError)   local_error = NULL;
 
-    (void)error;
+    if (priv->started)
+        return TRUE;
 
-    priv->context = context;
+    if (priv->broker == NULL)
+    {
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_MQ_CONNECTION,
+                            "the module is not active");
+        return FALSE;
+    }
+
+    priv->context = g_main_context_ref(
+        context != NULL ? context : g_main_context_default());
+
+    if (priv->topics == NULL || priv->topics[0] == '\0')
+    {
+        /* A pod that only publishes needs nothing more. */
+        priv->started = TRUE;
+        g_message("%s: no topics are configured, so on_message will not "
+                  "fire", pod_module_get_name(POD_MODULE(self)));
+        return TRUE;
+    }
+
+    if (pod_message_broker_is_connected(priv->broker))
+    {
+        priv->started = TRUE;
+        g_main_context_push_thread_default(priv->context);
+        mq_subscribe_topics(self);
+        g_main_context_pop_thread_default(priv->context);
+        return TRUE;
+    }
+
+    priv->started = TRUE;
+    if (!mq_ensure_connected(self, &local_error))
+    {
+        g_warning("%s: cannot connect: %s; trying again later",
+                  pod_module_get_name(POD_MODULE(self)),
+                  local_error->message);
+        mq_schedule_retry(self);
+    }
 
     return TRUE;
 }
@@ -103,7 +299,29 @@ pod_mq_module_source_stop(PodEventSource *source)
     PodMqModule        *self = POD_MQ_MODULE(source);
     PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
 
-    priv->context = NULL;
+    if (!priv->started)
+        return;
+
+    priv->started = FALSE;
+    priv->retry_seconds = 0;
+    pod_source_clear(&priv->retry_source);
+
+    if (priv->broker != NULL && priv->topics != NULL &&
+        pod_message_broker_is_connected(priv->broker))
+    {
+        g_auto(GStrv) topics = g_strsplit(priv->topics, ",", -1);
+        guint         i;
+
+        for (i = 0; topics[i] != NULL; i++)
+        {
+            g_strstrip(topics[i]);
+            if (topics[i][0] != '\0')
+                pod_message_broker_unsubscribe(priv->broker, topics[i],
+                                               NULL);
+        }
+    }
+
+    g_clear_pointer(&priv->context, g_main_context_unref);
 }
 
 static PodEventKind
@@ -170,15 +388,15 @@ pod_mq_module_handler_handle_event(PodEventHandler  *handler,
         return FALSE;
     }
 
-    if (priv->broker == NULL || !pod_message_broker_is_connected(priv->broker))
+    if (!mq_ensure_connected(self, &error))
     {
         /*
          * This used to be a bare `return FALSE`. A publish that goes
          * nowhere and says nothing is indistinguishable from one that
          * worked, from anywhere but the broker.
          */
-        g_warning("PodMqModule: publish to '%s' with no connected broker",
-                  topic);
+        g_warning("PodMqModule: publish to '%s': %s", topic, error->message);
+        g_clear_error(&error);
         return FALSE;
     }
 
@@ -265,7 +483,6 @@ pod_mq_module_activate(PodModule *module)
     PodMqModule        *self  = POD_MQ_MODULE(module);
     PodMqModulePrivate *priv  = pod_mq_module_get_instance_private(self);
     PodMqModuleClass   *klass = POD_MQ_MODULE_GET_CLASS(self);
-    GError             *error = NULL;
 
     if (klass->create_broker == NULL)
     {
@@ -285,19 +502,11 @@ pod_mq_module_activate(PodModule *module)
         g_signal_connect(priv->broker, "message-received",
                          G_CALLBACK(on_broker_message_received), self);
 
-    /* Connect to the broker */
-    if (priv->broker_uri != NULL)
-    {
-        if (!pod_message_broker_connect(priv->broker, priv->broker_uri, &error))
-        {
-            g_warning("PodMqModule: failed to connect to '%s': %s",
-                      priv->broker_uri,
-                      error != NULL ? error->message : "unknown error");
-            g_clear_error(&error);
-            return FALSE;
-        }
-    }
+    priv->connection_handler_id =
+        g_signal_connect(priv->broker, "connection-changed",
+                         G_CALLBACK(on_broker_connection_changed), self);
 
+    /* The connection itself waits: see mq_ensure_connected(). */
     return TRUE;
 }
 
@@ -307,14 +516,12 @@ pod_mq_module_deactivate(PodModule *module)
     PodMqModule        *self = POD_MQ_MODULE(module);
     PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
 
+    pod_mq_module_source_stop(POD_EVENT_SOURCE(self));
+
     if (priv->broker != NULL)
     {
-        if (priv->message_handler_id != 0)
-        {
-            g_signal_handler_disconnect(priv->broker, priv->message_handler_id);
-            priv->message_handler_id = 0;
-        }
-
+        g_clear_signal_handler(&priv->message_handler_id, priv->broker);
+        g_clear_signal_handler(&priv->connection_handler_id, priv->broker);
         pod_message_broker_disconnect(priv->broker);
         g_clear_object(&priv->broker);
     }
@@ -339,18 +546,7 @@ pod_mq_module_get_description(PodModule *module)
 static void
 pod_mq_module_dispose(GObject *object)
 {
-    PodMqModule        *self = POD_MQ_MODULE(object);
-    PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
-
-    if (priv->broker != NULL)
-    {
-        if (priv->message_handler_id != 0)
-        {
-            g_signal_handler_disconnect(priv->broker, priv->message_handler_id);
-            priv->message_handler_id = 0;
-        }
-        g_clear_object(&priv->broker);
-    }
+    pod_mq_module_deactivate(POD_MODULE(object));
 
     G_OBJECT_CLASS(pod_mq_module_parent_class)->dispose(object);
 }
@@ -361,9 +557,50 @@ pod_mq_module_finalize(GObject *object)
     PodMqModule        *self = POD_MQ_MODULE(object);
     PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
 
-    g_free(priv->broker_uri);
+    g_free(priv->topics);
 
     G_OBJECT_CLASS(pod_mq_module_parent_class)->finalize(object);
+}
+
+static void
+pod_mq_module_get_property(GObject    *object,
+                           guint       prop_id,
+                           GValue     *value,
+                           GParamSpec *pspec)
+{
+    PodMqModulePrivate *priv =
+        pod_mq_module_get_instance_private(POD_MQ_MODULE(object));
+
+    switch (prop_id)
+    {
+    case PROP_TOPICS:
+        g_value_set_string(value, priv->topics);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+        break;
+    }
+}
+
+static void
+pod_mq_module_set_property(GObject      *object,
+                           guint         prop_id,
+                           const GValue *value,
+                           GParamSpec   *pspec)
+{
+    PodMqModulePrivate *priv =
+        pod_mq_module_get_instance_private(POD_MQ_MODULE(object));
+
+    switch (prop_id)
+    {
+    case PROP_TOPICS:
+        g_free(priv->topics);
+        priv->topics = g_value_dup_string(value);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+        break;
+    }
 }
 
 /* --- Class and instance init --- */
@@ -376,13 +613,30 @@ pod_mq_module_class_init(PodMqModuleClass *klass)
 
     object_class->dispose  = pod_mq_module_dispose;
     object_class->finalize = pod_mq_module_finalize;
+    object_class->get_property = pod_mq_module_get_property;
+    object_class->set_property = pod_mq_module_set_property;
 
     module_class->activate        = pod_mq_module_activate;
     module_class->deactivate      = pod_mq_module_deactivate;
     module_class->get_name        = pod_mq_module_get_name;
     module_class->get_description = pod_mq_module_get_description;
 
-    klass->create_broker = NULL;
+    klass->create_broker  = NULL;
+    klass->get_broker_uri = NULL;
+
+    /**
+     * PodMqModule:topics:
+     *
+     * The topics a pod of this module listens to, separated by commas.
+     */
+    mq_properties[PROP_TOPICS] =
+        g_param_spec_string("topics", "Topics",
+                            "Topics to subscribe to, separated by commas",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    g_object_class_install_properties(object_class, N_PROPERTIES,
+                                      mq_properties);
 }
 
 static void
@@ -390,10 +644,7 @@ pod_mq_module_init(PodMqModule *self)
 {
     PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
 
-    priv->broker             = NULL;
-    priv->broker_uri         = NULL;
-    priv->context            = NULL;
-    priv->message_handler_id = 0;
+    priv->broker = NULL;
 }
 
 /* --- Public API --- */

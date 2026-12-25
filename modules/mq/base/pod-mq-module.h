@@ -26,6 +26,9 @@ G_DECLARE_DERIVABLE_TYPE(PodMqModule, pod_mq_module, POD, MQ_MODULE, PodModule)
  * PodMqModuleClass:
  * @parent_class: the parent class structure
  * @create_broker: virtual method to create the concrete #PodMessageBroker
+ * @get_broker_uri: (nullable): virtual method naming the server to connect
+ *   to when there is something to publish or subscribe to; a subclass
+ *   without one connects its broker itself
  * @padding: reserved for ABI stability
  *
  * The class structure for #PodMqModule. Concrete MQ modules (MQTT, AMQP,
@@ -44,8 +47,10 @@ struct _PodMqModuleClass
 
     PodMessageBroker *(*create_broker) (PodMqModule *self);
 
+    const gchar      *(*get_broker_uri) (PodMqModule *self);
+
     /* ABI stability padding */
-    gpointer padding[4];
+    gpointer padding[3];
 };
 
 /**

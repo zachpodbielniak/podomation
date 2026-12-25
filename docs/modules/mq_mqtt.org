@@ -67,6 +67,7 @@ modules:
     broker_uri: "mqtt://broker.example.com:1883"
     client_id: "podomation"
     keepalive_seconds: 60
+    topics: "sensors/#, alerts/+"
 #+end_src
 
 | Field               | Default        | Description                |
@@ -74,6 +75,15 @@ modules:
 | =broker_uri=        | ---            | MQTT broker URI (required) |
 | =client_id=         | ="podomation"= | MQTT client identifier     |
 | =keepalive_seconds= | =60=           | Keepalive ping interval    |
+| =topics=            | ---            | Comma-separated topics to listen to; =+= and =#= are wildcards |
+
+- The constructor is =new([topics[, broker_uri[, client_id]]])=; what it leaves out comes from the configuration.
+- *A pod with no topics only publishes*: =on_message= never fires.
+- =broker_uri= is =mqtt://host[:port]= or =tcp://host[:port]=. TLS (=mqtts://=) and a user name in the URI are not supported and are refused.
+- The connection is made off the engine's thread. One that is lost or cannot be made raises a warning and is tried again after 5 seconds, then at longer and longer intervals up to 5 minutes, and the topics are subscribed again.
+- A broker keeps one connection per client id, so the second pod with the same =client_id= in one engine connects as =client_id-2=. Give two engines on one broker different ids.
+- A packet larger than 16 MiB, or one whose lengths do not add up, ends the connection.
+- Until VENTURE #1034 the module never opened a connection: a publish reported success and nothing was sent.
 
 --------------
 
@@ -82,12 +92,12 @@ modules:
 :CUSTOM_ID: example
 :END:
 #+begin_example
-mq = mq_mqtt->new();
+pod mq = mq_mqtt->new("sensors/#");
 
 # Forward sensor readings to a webhook
 mq->on_message => webhook->post("https://api.example.com/sensor");
 
 # Publish a heartbeat every minute
-ticker = timer_event->new(60000);
-ticker->on_tick => mq->publish({"topic": "status/heartbeat", "payload": "ok"});
+pod ticker = timer->new(60000);
+ticker->on_tick => mq->publish("status/heartbeat", "ok");
 #+end_example

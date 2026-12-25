@@ -173,6 +173,12 @@ The first constructor argument overrides =queue_prefix=:
 mq = mq_mqueue->new("/myapp");
 #+end_example
 
+The second is a comma-separated list of topics to listen to, the same as =topics:= in the configuration. With neither, =on_message= never fires and the pod only publishes:
+
+#+begin_example
+mq = mq_mqueue->new("/myapp", "jobs,results");
+#+end_example
+
 *** Queue names
 :PROPERTIES:
 :CUSTOM_ID: queue-names

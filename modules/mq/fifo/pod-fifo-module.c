@@ -141,8 +141,10 @@ pod_fifo_module_get_help(PodModule *module)
         "  - Each topic maps to a FIFO file: {fifo_dir}/{topic}\n"
         "  - FIFOs are created automatically when create_on_subscribe is true.\n"
         "  - Line-delimited mode splits input by newlines into separate messages.\n"
-        "  - Constructor arg overrides fifo_dir:\n"
-        "    mq_fifo->new(\"/var/spool/myapp\")\n";
+        "  - Constructor: new([fifo_dir[, topics]]). topics is a comma-\n"
+        "    separated list of what to listen to; without it, here or in\n"
+        "    the config, on_message never fires:\n"
+        "    mq_fifo->new(\"/var/spool/myapp\", \"jobs,results\")\n";
 }
 
 /* --- PodModule::create_instance --- */
@@ -152,26 +154,29 @@ pod_fifo_module_create_instance(PodModule   *module,
                                  const gchar *constructor_name,
                                  GPtrArray   *constructor_args)
 {
-    PodFifoModule *tmpl = POD_FIFO_MODULE(module);
-    PodFifoModule *inst;
+    PodModule   *instance;
+    const gchar *dir;
 
-    (void)constructor_args;
+    (void)constructor_name;
 
-    inst = g_object_new(POD_TYPE_FIFO_MODULE, NULL);
+    /* The module's configuration first, this pod's arguments on top. The
+     * constructor's name was once taken for the directory, so that every
+     * fifo pod kept its pipes in one called "new". */
+    instance = pod_module_new_instance(module);
 
-    /* Copy config from template */
-    inst->fifo_dir            = g_strdup(tmpl->fifo_dir);
-    inst->line_delimited      = tmpl->line_delimited;
-    inst->create_on_subscribe = tmpl->create_on_subscribe;
-
-    /* First constructor argument overrides fifo_dir */
-    if (constructor_name != NULL && constructor_name[0] != '\0')
+    dir = pod_module_constructor_arg(constructor_args, 0);
+    if (dir != NULL)
     {
+        PodFifoModule *inst = POD_FIFO_MODULE(instance);
+
         g_free(inst->fifo_dir);
-        inst->fifo_dir = g_strdup(constructor_name);
+        inst->fifo_dir = g_strdup(dir);
     }
 
-    return POD_MODULE(inst);
+    pod_module_apply_constructor_arg(instance, "topics",
+                                     constructor_args, 1);
+
+    return instance;
 }
 
 /* --- PodModule::activate override --- */

@@ -110,6 +110,9 @@ $(OUTDIR)/tests/test-ssh-module: $(TESTDIR)/test-ssh-module.c $(LIB_STATIC) | $(
 $(OUTDIR)/tests/test-mq-module: $(TESTDIR)/test-mq-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/mq/base -Imodules/mq/fifo -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS)
 
+$(OUTDIR)/tests/test-mqtt-module: $(TESTDIR)/test-mqtt-module.c $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/mq/base -Imodules/mq/mqtt -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS)
+
 $(OUTDIR)/tests/test-db-module: $(TESTDIR)/test-db-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -Imodules/db/base -Imodules/db/sqlite -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) -lsqlite3
 
@@ -121,12 +124,12 @@ $(OUTDIR)/tests/test-bacon-module: $(TESTDIR)/test-bacon-module.c modules/bacon/
 $(OUTDIR)/tests/test-bacon-threads: $(TESTDIR)/test-bacon-threads.c $(LIB_STATIC) | $(OUTDIR)/tests modules
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(BACON_DIR)/src -I$(CRISPY_DIR)/src -MMD -MP -MF $@.d $< -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS) -lreadline
 
-$(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
-	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
-
 # Loads every built module, which take what they need of the library from here.
 $(OUTDIR)/tests/test-module-config: $(TESTDIR)/test-module-config.c $(LIB_STATIC) | $(OUTDIR)/tests modules
 	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS)
+
+$(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
 
 $(OUTDIR)/tests/test-ai-grok-build-module: $(TESTDIR)/test-ai-grok-build-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/grok_build -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS)
