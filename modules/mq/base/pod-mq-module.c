@@ -43,6 +43,8 @@ struct _PodMqModulePrivate
     PodMessageBroker *broker;
     gchar            *topics;            /* comma separated, or NULL */
     GMainContext     *context;           /* the broker's, and ours */
+    GMutex            context_lock;      /* a publish may come from another
+                                          * thread while a stop clears it */
     gulong            message_handler_id;
     gulong            connection_handler_id;
     gboolean          started;
@@ -118,6 +120,41 @@ on_broker_message_received(PodMessageBroker *broker,
 }
 
 /* --- Connecting and subscribing --- */
+
+/* The broker's context is set and cleared on its own thread, which reads it
+ * as it is. Any other goes through these. */
+static void
+mq_set_context(PodMqModule  *self,
+               GMainContext *context)
+{
+    PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
+    GMainContext       *old;
+
+    if (context != NULL)
+        g_main_context_ref(context);
+
+    g_mutex_lock(&priv->context_lock);
+    old = priv->context;
+    priv->context = context;
+    g_mutex_unlock(&priv->context_lock);
+
+    if (old != NULL)
+        g_main_context_unref(old);
+}
+
+/* Returns: (transfer full): the broker's context, or the default one */
+static GMainContext *
+mq_ref_context(PodMqModule *self)
+{
+    PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
+    GMainContext       *context;
+
+    g_mutex_lock(&priv->context_lock);
+    context = g_main_context_ref(priv->context != NULL
+                                 ? priv->context : g_main_context_default());
+    g_mutex_unlock(&priv->context_lock);
+    return context;
+}
 
 /* Subscribes to every topic asked for. */
 static void
@@ -410,9 +447,8 @@ pod_mq_module_source_start(PodEventSource  *source,
         return FALSE;
     }
 
-    g_clear_pointer(&priv->context, g_main_context_unref);
-    priv->context = g_main_context_ref(
-        context != NULL ? context : g_main_context_default());
+    mq_set_context(self, context != NULL ? context
+                                         : g_main_context_default());
 
     if (!mq_has_topics(self))
     {
@@ -615,7 +651,7 @@ pod_mq_module_handler_handle_event_async(PodEventHandler     *handler,
                                          gpointer             user_data)
 {
     PodMqModule        *self = POD_MQ_MODULE(handler);
-    PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
+    g_autoptr(GMainContext) context = NULL;
     g_autoptr(GTask)    task = NULL;
     const gchar        *topic = NULL;
     const gchar        *payload = NULL;
@@ -652,7 +688,8 @@ pod_mq_module_handler_handle_event_async(PodEventHandler     *handler,
 
     /* At once when this is that context's thread, which it nearly always
      * is, and over there otherwise. */
-    g_main_context_invoke_full(priv->context, G_PRIORITY_DEFAULT,
+    context = mq_ref_context(self);
+    g_main_context_invoke_full(context, G_PRIORITY_DEFAULT,
                                mq_publish_task_cb, g_object_ref(task),
                                g_object_unref);
 }
@@ -756,7 +793,6 @@ pod_mq_module_handler_handle_event(PodEventHandler  *handler,
                                    GVariant        **result)
 {
     PodMqModule            *self = POD_MQ_MODULE(handler);
-    PodMqModulePrivate     *priv = pod_mq_module_get_instance_private(self);
     g_autoptr(GMainContext) context = NULL;
     g_autoptr(GError)       error = NULL;
     const gchar            *topic = NULL;
@@ -778,8 +814,7 @@ pod_mq_module_handler_handle_event(PodEventHandler  *handler,
         return FALSE;
     }
 
-    context = g_main_context_ref(priv->context != NULL
-                                 ? priv->context : g_main_context_default());
+    context = mq_ref_context(self);
     if (g_main_context_acquire(context))
     {
         ok = mq_publish(self, topic, payload, NULL, &queued, &error);
@@ -847,6 +882,7 @@ pod_mq_module_activate(PodModule *module)
     PodMqModule        *self  = POD_MQ_MODULE(module);
     PodMqModulePrivate *priv  = pod_mq_module_get_instance_private(self);
     PodMqModuleClass   *klass = POD_MQ_MODULE_GET_CLASS(self);
+    g_autoptr(GMainContext) context = NULL;
 
     if (klass->create_broker == NULL)
     {
@@ -872,8 +908,8 @@ pod_mq_module_activate(PodModule *module)
 
     /* What is only published through is never started, so this is all it
      * is told of its context. The engine pushes its own. */
-    g_clear_pointer(&priv->context, g_main_context_unref);
-    priv->context = g_main_context_ref_thread_default();
+    context = g_main_context_ref_thread_default();
+    mq_set_context(self, context);
 
     /* The connection itself waits: see mq_connect(). */
     return TRUE;
@@ -895,7 +931,7 @@ pod_mq_module_deactivate(PodModule *module)
         g_clear_object(&priv->broker);
     }
 
-    g_clear_pointer(&priv->context, g_main_context_unref);
+    mq_set_context(self, NULL);
 }
 
 static const gchar *
@@ -929,6 +965,7 @@ pod_mq_module_finalize(GObject *object)
     PodMqModulePrivate *priv = pod_mq_module_get_instance_private(self);
 
     g_free(priv->topics);
+    g_mutex_clear(&priv->context_lock);
 
     G_OBJECT_CLASS(pod_mq_module_parent_class)->finalize(object);
 }
@@ -1017,6 +1054,7 @@ pod_mq_module_init(PodMqModule *self)
 
     priv->broker = NULL;
     g_queue_init(&priv->waiting);
+    g_mutex_init(&priv->context_lock);
 }
 
 /* --- Public API --- */
