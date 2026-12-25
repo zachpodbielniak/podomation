@@ -33,6 +33,9 @@ struct _PodEmailModule
     guint32   last_uid;        /* highest UID seen so far */
 };
 
+/* Whether @protocol is one of plain, starttls and ssl. */
+gboolean pod_email_protocol_is_known(const gchar *protocol);
+
 /* Interface inits (defined in source/handler .c files) */
 void pod_email_module_event_source_init (PodEventSourceInterface  *iface);
 void pod_email_module_event_handler_init(PodEventHandlerInterface *iface);

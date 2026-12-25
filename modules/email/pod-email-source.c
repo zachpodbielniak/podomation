@@ -118,6 +118,14 @@ emit_error(PodEmailModule *self,
     g_variant_unref(event_data);
 }
 
+gboolean
+pod_email_protocol_is_known(const gchar *protocol)
+{
+    static const gchar *const known[] = { "plain", "starttls", "ssl", NULL };
+
+    return protocol != NULL && g_strv_contains(known, protocol);
+}
+
 /* --- Core IMAP poll --- */
 
 static void
@@ -137,6 +145,20 @@ email_imap_poll(PodEmailModule *self)
     if (self->imap_server == NULL || self->imap_server[0] == '\0')
     {
         g_warning("email: imap_server not configured, skipping poll");
+        return;
+    }
+
+    /* A misspelt protocol was a plain connection, password and all. */
+    if (!pod_email_protocol_is_known(self->imap_protocol))
+    {
+        g_autofree gchar *said = NULL;
+
+        said = g_strdup_printf("imap_protocol '%s' is none of plain, "
+                               "starttls and ssl",
+                               self->imap_protocol != NULL
+                               ? self->imap_protocol : "");
+        g_warning("email: %s", said);
+        emit_error(self, said);
         return;
     }
 

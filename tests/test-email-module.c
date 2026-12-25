@@ -19,6 +19,8 @@
 #include "../modules/email/pod-email-handler.c"
 #include "../modules/email/pod-email-module.c"
 
+#include "pod-test-quiet.h"
+
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */
 /* ------------------------------------------------------------------ */
@@ -712,6 +714,31 @@ test_email_module_handler_params_unknown(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* A protocol that is not one was a plain connection with the password. */
+static void
+test_email_module_unknown_protocol(void)
+{
+	PodEmailModule   *m;
+	PodTestQuiet      quiet;
+	g_autofree gchar *said = NULL;
+
+	g_assert_true(pod_email_protocol_is_known("plain"));
+	g_assert_true(pod_email_protocol_is_known("starttls"));
+	g_assert_true(pod_email_protocol_is_known("ssl"));
+	g_assert_false(pod_email_protocol_is_known("SSL "));
+	g_assert_false(pod_email_protocol_is_known(NULL));
+
+	/* Refused before anything is connected to. */
+	m = g_object_new(POD_TYPE_EMAIL_MODULE,
+	                 "imap-server", "mail.invalid", "imap-user", "me",
+	                 "imap-pass", "pw", "imap-protocol", "tls", NULL);
+	pod_test_quiet_begin(&quiet);
+	email_imap_poll(m);
+	said = pod_test_quiet_end(&quiet);
+	g_assert_nonnull(strstr(said, "is none of plain"));
+	g_object_unref(m);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -751,6 +778,8 @@ main(int   argc,
 	                test_email_module_property_smtp_server);
 	g_test_add_func("/email-module/property-smtp-port",
 	                test_email_module_property_smtp_port);
+	g_test_add_func("/email-module/unknown-protocol",
+	                test_email_module_unknown_protocol);
 	g_test_add_func("/email-module/property-smtp-protocol",
 	                test_email_module_property_smtp_protocol);
 	g_test_add_func("/email-module/property-smtp-user",

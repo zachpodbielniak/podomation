@@ -44,6 +44,16 @@ email_smtp_send(PodEmailModule  *self,
         return FALSE;
     }
 
+    /* A misspelt protocol was a plain connection, password and all. */
+    if (!pod_email_protocol_is_known(self->smtp_protocol))
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_NETWORK,
+                    "email: smtp_protocol '%s' is none of plain, starttls "
+                    "and ssl",
+                    self->smtp_protocol != NULL ? self->smtp_protocol : "");
+        return FALSE;
+    }
+
     /* --- Allocate SMTP session --- */
     smtp = mailsmtp_new(0, NULL);
     if (smtp == NULL)
