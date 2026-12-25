@@ -1551,6 +1551,87 @@ test_nats_wire_payload_is_counted(void)
     nats_wire_close(&wire);
 }
 
+/* Has @module try a connection whose other end is gone already. */
+static void
+nats_try_dead_connection(PodNatsModule *module)
+{
+    GSocketConnection *ours;
+    GSocket           *server;
+    g_autoptr(GError)  error = NULL;
+
+    pod_test_socketpair(&ours, &server);
+    g_object_unref(server);
+    g_assert_false(nats_adopt_connection(module, ours, &error));
+    g_assert_nonnull(error);
+}
+
+/* However an attempt fails there is one timer for the next, on the
+ * module's context, and a stop leaves none. */
+static void
+test_nats_reconnect_one_timer(void)
+{
+    PodTestQuiet  quiet;
+    NatsWire      wire;
+    GSource      *timer;
+    guint         i;
+
+    nats_wire_open(&wire);
+    g_object_set(wire.module, "reconnect-delay-ms", (guint)3600000, NULL);
+    pod_test_quiet_begin(&quiet);
+
+    nats_disconnect(wire.module, "test");
+    timer = wire.module->reconnect_source;
+    pod_test_assert_source_on(timer, wire.context);
+
+    /* One that is lost while it is made, and says so, has both reasons. */
+    for (i = 0; i < 5; i++)
+    {
+        nats_try_dead_connection(wire.module);
+        nats_schedule_reconnect(wire.module);
+        g_assert_true(wire.module->reconnect_source == timer);
+    }
+
+    g_source_ref(timer);
+    pod_event_source_stop(POD_EVENT_SOURCE(wire.module));
+    g_assert_null(wire.module->reconnect_source);
+    pod_test_assert_source_destroyed(timer);
+    g_source_unref(timer);
+
+    g_free(pod_test_quiet_end(&quiet));
+    nats_wire_close(&wire);
+}
+
+/* Being accepted is not being served: only what a server says starts the
+ * count of failed attempts again. */
+static void
+test_nats_reconnect_count(void)
+{
+    PodTestQuiet quiet;
+    NatsWire     wire;
+
+    nats_wire_open(&wire);
+    wire.module->reconnect_count = 7;
+
+    pod_test_quiet_begin(&quiet);
+    nats_disconnect(wire.module, "test");
+    {
+        GSocketConnection *ours;
+
+        g_object_unref(wire.server);
+        pod_test_socketpair(&ours, &wire.server);
+        g_assert_true(nats_adopt_connection(wire.module, ours, NULL));
+    }
+    g_free(pod_test_quiet_end(&quiet));
+    g_assert_cmpuint(wire.module->reconnect_count, ==, 7);
+
+    nats_wire_send(&wire, "INFO {\"server_id\":\"x\"}\r\n", -1);
+    g_assert_cmpuint(wire.module->reconnect_count, ==, 0);
+    wire.module->reconnect_count = 7;
+    nats_wire_send(&wire, "PONG\r\n", -1);
+    g_assert_cmpuint(wire.module->reconnect_count, ==, 0);
+    nats_wire_close(&wire);
+}
+
 /* The same however the bytes arrive. */
 static void
 test_nats_wire_split_anywhere(void)
@@ -1952,6 +2033,9 @@ main(int   argc,
     g_test_add_func("/nats/instance/inherits-config",
                     test_instance_inherits_module_config);
 
+    g_test_add_func("/nats/reconnect/one-timer",
+                    test_nats_reconnect_one_timer);
+    g_test_add_func("/nats/reconnect/count", test_nats_reconnect_count);
     g_test_add_func("/nats/wire/payload-is-counted",
                     test_nats_wire_payload_is_counted);
     g_test_add_func("/nats/wire/split-anywhere",

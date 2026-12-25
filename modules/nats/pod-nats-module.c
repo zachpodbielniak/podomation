@@ -68,7 +68,7 @@ struct _PodNatsModule
 
     /* Reconnect */
     guint              reconnect_count;
-    guint              timer_id;          /* reconnect timer source id */
+    GSource           *reconnect_source;  /* the one timer, or NULL */
 
     /* Partial read state for MSG payloads */
     gchar             *pending_subject;
@@ -506,6 +506,7 @@ nats_parse_msg_line(const gchar *line, gchar **subject, gchar **sid,
 /* ------------------------------------------------------------------ */
 
 static void nats_disconnect(PodNatsModule *self, const gchar *reason);
+static void nats_schedule_reconnect(PodNatsModule *self);
 static gboolean nats_try_connect(PodNatsModule *self, GError **error);
 
 static gboolean
@@ -514,7 +515,7 @@ nats_reconnect_timer_cb(gpointer user_data)
     PodNatsModule *self = POD_NATS_MODULE(user_data);
     GError        *error = NULL;
 
-    self->timer_id = 0;
+    pod_source_clear(&self->reconnect_source);
 
     if (!self->running)
         return G_SOURCE_REMOVE;
@@ -535,33 +536,30 @@ nats_reconnect_timer_cb(gpointer user_data)
                   error ? error->message : "unknown");
         g_clear_error(&error);
 
-        /* Schedule another attempt */
-        if (self->running)
-        {
-            GSource *timer;
-
-            timer = g_timeout_source_new(self->reconnect_delay_ms);
-            g_source_set_callback(timer, nats_reconnect_timer_cb, self, NULL);
-            self->timer_id = g_source_attach(timer, self->main_context);
-            g_source_unref(timer);
-        }
+        nats_schedule_reconnect(self);
     }
 
     return G_SOURCE_REMOVE;
 }
 
+/*
+ * nats_schedule_reconnect:
+ *
+ * Has another attempt made later, unless one is waiting already. Losing a
+ * connection asks for one, and so does failing to make it, and the same
+ * attempt can come to both: each used to set a timer, over the other's, so
+ * there were twice as many attempts every round and no stopping those
+ * whose timer had been forgotten.
+ */
 static void
 nats_schedule_reconnect(PodNatsModule *self)
 {
-    GSource *timer;
-
-    if (!self->running || self->timer_id != 0)
+    if (!self->running || self->reconnect_source != NULL)
         return;
 
-    timer = g_timeout_source_new(self->reconnect_delay_ms);
-    g_source_set_callback(timer, nats_reconnect_timer_cb, self, NULL);
-    self->timer_id = g_source_attach(timer, self->main_context);
-    g_source_unref(timer);
+    self->reconnect_source = pod_timeout_source_attach(
+        self->main_context, self->reconnect_delay_ms,
+        nats_reconnect_timer_cb, self);
 }
 
 static void
@@ -602,8 +600,7 @@ nats_disconnect(PodNatsModule *self, const gchar *reason)
     if (was_connected)
         emit_on_disconnect(self, reason);
 
-    if (self->running)
-        nats_schedule_reconnect(self);
+    nats_schedule_reconnect(self);
 }
 
 /* ------------------------------------------------------------------ */
@@ -677,7 +674,7 @@ nats_process_line(PodNatsModule *self, const gchar *line)
     }
     else if (g_strcmp0(line, "PONG") == 0)
     {
-        /* Response to our PING, ignore */
+        self->reconnect_count = 0;
     }
     else if (g_str_has_prefix(line, "+OK"))
     {
@@ -709,6 +706,11 @@ nats_process_line(PodNatsModule *self, const gchar *line)
         gchar *version = NULL;
         gchar *host    = NULL;
         guint16 port   = 0;
+
+        /* A server is there. That something accepted a connection does not
+         * say so: a proxy with nothing behind it does too, and an attempt
+         * that got no further counts as one that failed. */
+        self->reconnect_count = 0;
 
         nats_parse_info(line + 5, &srv_id, &version, &self->max_payload);
 
@@ -941,7 +943,6 @@ nats_adopt_connection(PodNatsModule     *self,
     self->output = g_io_stream_get_output_stream(G_IO_STREAM(conn));
 
     self->connected = TRUE;
-    self->reconnect_count = 0;
 
     /* Send CONNECT */
     connect_cmd = nats_build_connect_cmd(self);
@@ -1029,15 +1030,7 @@ pod_nats_module_stop(PodEventSource *source)
 
     self->running = FALSE;
 
-    /* Cancel reconnect timer */
-    if (self->timer_id != 0)
-    {
-        GSource *s = g_main_context_find_source_by_id(self->main_context,
-                                                       self->timer_id);
-        if (s != NULL)
-            g_source_destroy(s);
-        self->timer_id = 0;
-    }
+    pod_source_clear(&self->reconnect_source);
 
     if (self->connected)
         nats_disconnect(self, "stopped");
@@ -2123,7 +2116,6 @@ pod_nats_module_init(PodNatsModule *self)
     self->running           = FALSE;
     self->server_id         = NULL;
     self->reconnect_count   = 0;
-    self->timer_id          = 0;
     self->pending_subject   = NULL;
     self->pending_sid       = NULL;
     self->pending_reply     = NULL;
