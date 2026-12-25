@@ -115,6 +115,10 @@ pod_redis_module_get_help(PodModule *module)
         "\n"
         "  on_error           Connection or subscribe error\n"
         "    Data: error (string)\n"
+        "    on_error is a word of the DSL: write r->/on_error/ => ...\n"
+        "\n"
+        "  on_disconnected    The subscriptions are gone; follows on_error\n"
+        "    Data: error (string)\n"
         "\n"
         "HANDLERS\n"
         "  subscribe          Subscribe to channel(s) for events\n"
@@ -186,8 +190,10 @@ pod_redis_module_get_help(PodModule *module)
         "    included, and there is no fall back to a plain connection.\n"
         "  - A reply over 64 MB, a line over 64 KB or lists nested over 16\n"
         "    deep end the connection with an error.\n"
-        "  - A lost subscription raises on_error once and is not opened\n"
-        "    again; the pod has to be started again.\n";
+        "  - connect_timeout_ms is for connecting and for what is sent. A\n"
+        "    subscription may be quiet for any length of time.\n"
+        "  - A lost subscription raises on_error and on_disconnected once\n"
+        "    and is not opened again; the pod has to be started again.\n";
 }
 
 static gboolean

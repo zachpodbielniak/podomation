@@ -25,6 +25,7 @@ static const gchar *source_events[] = {
     "on_message",       /* message received on subscribed channel */
     "on_subscribe_ok",  /* successfully subscribed */
     "on_error",         /* connection or subscribe error */
+    "on_disconnected",  /* the subscriptions are gone */
     NULL
 };
 
@@ -60,6 +61,8 @@ redis_conn_free(RedisConn *conn)
 
     g_io_stream_close(conn->stream, NULL, NULL);
     g_object_unref(conn->stream);
+    g_clear_object(&conn->socket);
+    g_clear_object(&conn->cancellable);
     g_free(conn);
 }
 
@@ -79,7 +82,8 @@ redis_receive(RedisConn *conn,
         gssize r;
 
         r = g_input_stream_read(g_io_stream_get_input_stream(conn->stream),
-                                conn->buf, sizeof(conn->buf), NULL, error);
+                                conn->buf, sizeof(conn->buf), conn->cancellable,
+                                error);
         if (r == 0)
             g_set_error_literal(error, G_IO_ERROR,
                                 G_IO_ERROR_CONNECTION_CLOSED,
@@ -107,6 +111,13 @@ redis_waited(GObject *stream,
     return G_SOURCE_REMOVE;
 }
 
+static gboolean
+redis_write_late(gpointer user_data)
+{
+    *(gboolean *)user_data = TRUE;
+    return G_SOURCE_REMOVE;
+}
+
 /*
  * redis_wait:
  * Wait, for as long as it takes, for something to read. Whether there is
@@ -114,9 +125,8 @@ redis_waited(GObject *stream,
  * no data (a session ticket), and data that is no longer in the socket.
  */
 static gboolean
-redis_wait(RedisConn     *conn,
-           GCancellable  *cancellable,
-           GError       **error)
+redis_wait(RedisConn  *conn,
+           GError    **error)
 {
     GPollableInputStream *in;
 
@@ -132,7 +142,8 @@ redis_wait(RedisConn     *conn,
 
         r = g_pollable_input_stream_read_nonblocking(in, conn->buf,
                                                      sizeof(conn->buf),
-                                                     cancellable, &local);
+                                                     conn->cancellable,
+                                                     &local);
         if (r > 0)
         {
             conn->pos = 0;
@@ -153,7 +164,7 @@ redis_wait(RedisConn     *conn,
         }
 
         context = g_main_context_new();
-        source  = g_pollable_input_stream_create_source(in, cancellable);
+        source  = g_pollable_input_stream_create_source(in, conn->cancellable);
         g_source_set_callback(source, G_SOURCE_FUNC(redis_waited), &waited,
                               NULL);
         g_source_attach(source, context);
@@ -443,8 +454,82 @@ redis_format_command(const gchar * const *args, gint argc)
 }
 
 /*
+ * redis_write:
+ * Write all of @text, or give up when the server takes no more of it for
+ * send_timeout_ms. The limit is ours and not the socket's, because the
+ * socket has one for reading and writing both, and a subscription is read
+ * for as long as it takes.
+ */
+static gboolean
+redis_write(RedisConn    *conn,
+            const gchar  *text,
+            GError      **error)
+{
+    GPollableOutputStream *out;
+    gsize                  left = strlen(text);
+
+    out = G_POLLABLE_OUTPUT_STREAM(
+        g_io_stream_get_output_stream(conn->stream));
+
+    while (left > 0)
+    {
+        g_autoptr(GMainContext) context = NULL;
+        g_autoptr(GSource)      source = NULL;
+        g_autoptr(GSource)      limit = NULL;
+        g_autoptr(GError)       local = NULL;
+        gboolean                waited = FALSE;
+        gboolean                late = FALSE;
+        gssize                  n;
+
+        n = g_pollable_output_stream_write_nonblocking(
+            out, text, left, conn->cancellable, &local);
+        if (n >= 0)
+        {
+            text += n;
+            left -= (gsize)n;
+            continue;
+        }
+        if (!g_error_matches(local, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
+        {
+            g_propagate_error(error, g_steal_pointer(&local));
+            return FALSE;
+        }
+
+        context = g_main_context_new();
+        source  = g_pollable_output_stream_create_source(out,
+                                                         conn->cancellable);
+        g_source_set_callback(source, G_SOURCE_FUNC(redis_waited), &waited,
+                              NULL);
+        g_source_attach(source, context);
+        if (conn->send_timeout_ms > 0)
+        {
+            limit = g_timeout_source_new(conn->send_timeout_ms);
+            g_source_set_callback(limit, redis_write_late, &late, NULL);
+            g_source_attach(limit, context);
+        }
+        while (!waited && !late)
+            g_main_context_iteration(context, TRUE);
+        if (limit != NULL)
+            g_source_destroy(limit);
+        g_source_destroy(source);
+
+        if (late && !waited)
+        {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
+                                "redis: the server does not take what is "
+                                "sent to it");
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
+/*
  * redis_send:
- * Send a command over @conn, and leave its reply to whoever reads it.
+ * Send a command over @conn, and leave its reply to whoever reads it. The
+ * connection is of no use after a failure, because part of the command may
+ * have gone; whoever is reading it finds that it has ended.
  */
 gboolean
 redis_send(RedisConn           *conn,
@@ -454,9 +539,12 @@ redis_send(RedisConn           *conn,
 {
     g_autofree gchar *cmd = redis_format_command(args, argc);
 
-    return g_output_stream_write_all(
-        g_io_stream_get_output_stream(conn->stream),
-        cmd, strlen(cmd), NULL, NULL, error);
+    if (redis_write(conn, cmd, error))
+        return TRUE;
+
+    if (conn->socket != NULL)
+        g_socket_shutdown(conn->socket, TRUE, TRUE, NULL);
+    return FALSE;
 }
 
 /*
@@ -537,6 +625,8 @@ redis_open(PodRedisModule     *self,
         stream = g_object_ref(G_IO_STREAM(socket));
 
     conn = redis_conn_new(stream);
+    conn->socket = g_object_ref(g_socket_connection_get_socket(socket));
+    conn->send_timeout_ms = self->connect_timeout_ms;
 
     if (self->password != NULL && self->password[0] != '\0' &&
         !redis_command_ok(conn, "AUTH", self->password,
@@ -585,6 +675,31 @@ redis_connect(PodRedisModule *self, GError **error)
     return redis_open(self, socket, error);
 }
 
+/*
+ * redis_conn_subscriber:
+ * Make @conn, just opened, the one messages arrive on. It is read until
+ * @cancellable ends that, however long nothing comes: the time limit that
+ * was for connecting stayed on the socket, and ended every subscription
+ * that was quiet for as long. A server that is gone without a word is
+ * noticed by asking the other end now and then.
+ */
+void
+redis_conn_subscriber(RedisConn    *conn,
+                      GCancellable *cancellable)
+{
+    g_set_object(&conn->cancellable, cancellable);
+
+    if (conn->socket == NULL)
+        return;
+
+    g_socket_set_timeout(conn->socket, 0);
+    g_socket_set_keepalive(conn->socket, TRUE);
+    /* Not every socket is TCP, and it matters to none whether it took. */
+    g_socket_set_option(conn->socket, IPPROTO_TCP, TCP_KEEPIDLE, 60, NULL);
+    g_socket_set_option(conn->socket, IPPROTO_TCP, TCP_KEEPINTVL, 15, NULL);
+    g_socket_set_option(conn->socket, IPPROTO_TCP, TCP_KEEPCNT, 4, NULL);
+}
+
 /* --- Subscribe thread data --- */
 
 typedef struct
@@ -623,6 +738,7 @@ subscribe_idle_data_free(SubscribeIdleData *data)
 typedef struct
 {
     PodRedisModule *self;
+    const gchar    *event_name;
     gchar          *error_msg;
 } ErrorIdleData;
 
@@ -703,7 +819,8 @@ emit_on_error_idle(gpointer user_data)
                           pod_variant_new_string_lossy(data->error_msg));
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
-    g_signal_emit_by_name(data->self, "event-fired", "on_error", event_data);
+    g_signal_emit_by_name(data->self, "event-fired", data->event_name,
+                          event_data);
     g_variant_unref(event_data);
 
     return G_SOURCE_REMOVE;
@@ -755,14 +872,18 @@ post_subscribe_event(PodRedisModule *self,
     g_source_unref(idle);
 }
 
+/* @event_name is on_error or on_disconnected: both say what happened. */
 static void
-post_error_event(PodRedisModule *self, const gchar *msg)
+post_error_event(PodRedisModule *self,
+                 const gchar    *event_name,
+                 const gchar    *msg)
 {
     ErrorIdleData *data;
     GSource       *idle;
 
     data            = g_slice_new0(ErrorIdleData);
     data->self      = g_object_ref(self);
+    data->event_name = event_name;
     data->error_msg = g_strdup(msg);
 
     idle = g_idle_source_new();
@@ -770,6 +891,24 @@ post_error_event(PodRedisModule *self, const gchar *msg)
                           (GDestroyNotify)error_idle_data_free);
     g_source_attach(idle, self->main_context);
     g_source_unref(idle);
+}
+
+/*
+ * post_lost:
+ * The connection the subscriptions were on cannot be read any more. The
+ * event has a name of its own because on_error is also a subscription the
+ * server refused, after which the others go on.
+ */
+static void
+post_lost(PodRedisModule *self,
+          const GError   *error)
+{
+    g_mutex_lock(&self->sub_mutex);
+    self->sub_lost = TRUE;
+    g_mutex_unlock(&self->sub_mutex);
+
+    post_error_event(self, "on_error", error->message);
+    post_error_event(self, "on_disconnected", error->message);
 }
 
 /*
@@ -785,7 +924,9 @@ post_error_event(PodRedisModule *self, const gchar *msg)
  * or where the next message starts is not known.
  */
 static gboolean
-redis_parse_pubsub_reply(PodRedisModule *self, RedisConn *conn)
+redis_parse_pubsub_reply(PodRedisModule  *self,
+                         RedisConn       *conn,
+                         GError         **error_out)
 {
     gchar  *line;
     gint64  count = 0;
@@ -810,13 +951,18 @@ redis_parse_pubsub_reply(PodRedisModule *self, RedisConn *conn)
             g_autofree gchar *said = g_strdup_printf("redis error: %s",
                                                      line + 1);
 
-            post_error_event(self, said);
+            post_error_event(self, "on_error", said);
+            g_free(line);
+            return TRUE;
         }
-        else
-            g_warning("redis: unexpected pubsub prefix '%c'",
-                      g_ascii_isprint(line[0]) ? line[0] : '?');
+
+        /* Nothing says what this is or how long, so whatever follows it
+         * would be read as something it is not. */
+        g_set_error(&error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                    "redis: a published message cannot start with '%c'",
+                    g_ascii_isprint(line[0]) ? line[0] : '?');
         g_free(line);
-        return TRUE;
+        goto done_err;
     }
 
     ok = redis_parse_length(line + 1, &count, &error);
@@ -873,11 +1019,7 @@ redis_parse_pubsub_reply(PodRedisModule *self, RedisConn *conn)
 
 done_err:
     ok = FALSE;
-    if (error != NULL)
-    {
-        post_error_event(self, error->message);
-        g_error_free(error);
-    }
+    g_propagate_error(error_out, error);
 
 done:
     g_free(kind);
@@ -904,16 +1046,14 @@ redis_sub_thread_func(gpointer user_data)
     {
         g_autoptr(GError) error = NULL;
 
-        if (!redis_wait(conn, self->sub_cancel, &error))
-        {
-            if (!g_cancellable_is_cancelled(self->sub_cancel))
-                post_error_event(self, error->message);
-            break;
-        }
+        if (redis_wait(conn, &error) &&
+            redis_parse_pubsub_reply(self, conn, &error))
+            continue;
 
-        /* It has said why. Going round again would say it for ever. */
-        if (!redis_parse_pubsub_reply(self, conn))
-            break;
+        /* Said once: going round again would say it for ever. */
+        if (!g_cancellable_is_cancelled(conn->cancellable))
+            post_lost(self, error);
+        break;
     }
 
     return NULL;
@@ -994,7 +1134,9 @@ pod_redis_module_start(PodEventSource  *source,
     g_mutex_lock(&self->sub_mutex);
     self->sub_conn   = conn;
     self->sub_cancel = g_cancellable_new();
+    self->sub_lost   = FALSE;
     self->running    = TRUE;
+    redis_conn_subscriber(conn, self->sub_cancel);
 
     /* Send SUBSCRIBE/PSUBSCRIBE for any pre-configured channels */
     if (self->subscribed_channels != NULL ||

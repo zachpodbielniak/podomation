@@ -13,6 +13,33 @@
 
 #include <podomation.h>
 #include <string.h>
+#include <gio/gunixsocketaddress.h>
+
+/*
+ * Where every host leads when this is set: a socket in a directory of the
+ * test's own, so that a pod is started by the very code that starts one
+ * and still needs no port.
+ */
+static gchar *server_path = NULL;
+
+static GSocketConnection *
+connect_to_server_path(GSocketClient  *client,
+                       const gchar    *host,
+                       guint16         port,
+                       GCancellable   *cancellable,
+                       GError        **error)
+{
+	g_autoptr(GSocketAddress) local = NULL;
+
+	if (server_path == NULL)
+		return g_socket_client_connect_to_host(client, host, port,
+		                                       cancellable, error);
+	local = g_unix_socket_address_new(server_path);
+	return g_socket_client_connect(client, G_SOCKET_CONNECTABLE(local),
+	                               cancellable, error);
+}
+
+#define g_socket_client_connect_to_host connect_to_server_path
 
 /*
  * Include the module sources directly so the test compiles as a single
@@ -24,6 +51,7 @@
 #include "../modules/redis/pod-redis-module.c"
 
 #include "pod-test-socketpair.h"
+#include "pod-test-quiet.h"
 #include "pod-test-variant.h"
 
 #include <glib/gstdio.h>
@@ -149,7 +177,7 @@ test_redis_module_supported_events(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: event count is 3                                              */
+/* Test: event count is 4                                              */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -166,7 +194,7 @@ test_redis_module_supported_events_count(void)
 	while (events[count] != NULL)
 		count++;
 
-	g_assert_cmpuint(count, ==, 3);
+	g_assert_cmpuint(count, ==, 4);
 
 	g_object_unref(m);
 }
@@ -1066,6 +1094,7 @@ test_redis_wire_sizes(void)
 typedef struct {
 	GString *messages;
 	guint    errors;
+	guint    lost;
 } WireEvents;
 
 static void
@@ -1082,7 +1111,12 @@ on_wire_event(PodModule   *module,
 
 	if (g_strcmp0(event_name, "on_error") == 0)
 		events->errors++;
-	else if (g_strcmp0(event_name, "on_message") == 0) {
+	else if (g_strcmp0(event_name, "on_disconnected") == 0) {
+		g_assert_true(g_variant_lookup(event_data, "error", "&s",
+		                               &message));
+		g_assert_cmpstr(message, !=, "");
+		events->lost++;
+	} else if (g_strcmp0(event_name, "on_message") == 0) {
 		g_variant_lookup(event_data, "channel", "&s", &channel);
 		g_variant_lookup(event_data, "message", "&s", &message);
 		g_string_append_printf(events->messages, "%s=%s;", channel,
@@ -1107,6 +1141,11 @@ test_redis_wire_published(void)
 		  "*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$2\r\nno\r\n",
 		  "c=hi;" },
 		{ "*2\r\n+message\r\n+c\r\n", "" },
+		/* Not something a message starts with: what follows it may be
+		 * the middle of anything. */
+		{ "?what\r\n"
+		  "*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$2\r\nno\r\n", "" },
+		{ "\r\n*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$2\r\nno\r\n", "" },
 		{ "", "" }
 	};
 	guint i;
@@ -1116,7 +1155,7 @@ test_redis_wire_published(void)
 		PodRedisModule          *self = pod_redis_module_new();
 		GSocketConnection       *ours;
 		GSocket                 *server;
-		WireEvents               events = { NULL, 0 };
+		WireEvents               events = { NULL, 0, 0 };
 
 		events.messages = g_string_new(NULL);
 		g_signal_connect(self, "event-fired", G_CALLBACK(on_wire_event),
@@ -1129,6 +1168,7 @@ test_redis_wire_published(void)
 		self->main_context = g_main_context_ref(context);
 		self->sub_conn = redis_conn_new(G_IO_STREAM(ours));
 		self->sub_cancel = g_cancellable_new();
+		redis_conn_subscriber(self->sub_conn, self->sub_cancel);
 		self->running = TRUE;
 		self->sub_thread = g_thread_new("redis-sub",
 		                                redis_sub_thread_func, self);
@@ -1139,12 +1179,164 @@ test_redis_wire_published(void)
 
 		g_assert_cmpstr(events.messages->str, ==, streams[i].messages);
 		g_assert_cmpuint(events.errors, ==, 1);
+		g_assert_cmpuint(events.lost, ==, 1);
+
+		/* Asking for more on it is refused, not lost. */
+		{
+			PodTestQuiet      quiet;
+			g_autofree gchar *said = NULL;
+
+			pod_test_quiet_begin(&quiet);
+			g_assert_false(pod_event_handler_handle_event(
+			    POD_EVENT_HANDLER(self), "subscribe", NULL,
+			    pod_test_variant_owned(g_variant_new("(s)", "news")),
+			    NULL));
+			said = pod_test_quiet_end(&quiet);
+			g_assert_nonnull(strstr(said, "is lost"));
+		}
 
 		pod_event_source_stop(POD_EVENT_SOURCE(self));
 		g_string_free(events.messages, TRUE);
 		g_object_unref(ours);
 		g_object_unref(self);
 	}
+}
+
+/* Lets @context run until @events holds @messages, for ten seconds. */
+static void
+wait_for_messages(GMainContext *context,
+                  WireEvents   *events,
+                  const gchar  *messages)
+{
+	gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+
+	while (g_strcmp0(events->messages->str, messages) != 0 &&
+	       g_get_monotonic_time() < end) {
+		if (!g_main_context_iteration(context, FALSE))
+			g_usleep(1000);
+	}
+	g_assert_cmpstr(events->messages->str, ==, messages);
+}
+
+/* Opens server_path, for a server to accept on. */
+static GSocketListener *
+listen_on_server_path(void)
+{
+	g_autofree gchar         *directory = NULL;
+	g_autoptr(GSocketAddress) address = NULL;
+	GSocketListener          *listener = g_socket_listener_new();
+	GError                   *error = NULL;
+
+	directory = g_dir_make_tmp("pod-redis-XXXXXX", &error);
+	g_assert_no_error(error);
+	server_path = g_build_filename(directory, "s", NULL);
+	address = g_unix_socket_address_new(server_path);
+	g_socket_listener_add_address(listener, address, G_SOCKET_TYPE_STREAM,
+	                              G_SOCKET_PROTOCOL_DEFAULT, NULL, NULL,
+	                              &error);
+	g_assert_no_error(error);
+	return listener;
+}
+
+static void
+close_server_path(GSocketListener *listener)
+{
+	g_autofree gchar *directory = g_path_get_dirname(server_path);
+
+	g_socket_listener_close(listener);
+	g_object_unref(listener);
+	g_unlink(server_path);
+	g_rmdir(directory);
+	g_clear_pointer(&server_path, g_free);
+}
+
+/* Announces a message and then sends it a byte at a time, until nobody is
+ * there or for fifteen seconds. */
+static gpointer
+dripping_server_thread(gpointer user_data)
+{
+	static const gchar            start[] = "*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n"
+	                                        "$1000\r\n";
+	g_autoptr(GSocketConnection) conn = NULL;
+	GSocket                     *socket;
+	gint64                       end;
+
+	conn = g_socket_listener_accept(user_data, NULL, NULL, NULL);
+	g_assert_nonnull(conn);
+	socket = g_socket_connection_get_socket(conn);
+	end = g_get_monotonic_time() + 15 * G_TIME_SPAN_SECOND;
+
+	g_socket_send(socket, start, sizeof(start) - 1, NULL, NULL);
+	while (g_get_monotonic_time() < end &&
+	       g_socket_send(socket, "x", 1, NULL, NULL) == 1)
+		g_usleep(20000);
+	return NULL;
+}
+
+/* A message that never ends does not hold up a stop. */
+static void
+test_redis_stop_mid_message(void)
+{
+	g_autoptr(GMainContext) context = g_main_context_new();
+	GSocketListener        *listener = listen_on_server_path();
+	PodRedisModule         *self = pod_redis_module_new();
+	GError                 *error = NULL;
+	WireEvents              events = { NULL, 0, 0 };
+	GThread                *thread;
+	gint64                  started;
+
+	events.messages = g_string_new(NULL);
+	g_signal_connect(self, "event-fired", G_CALLBACK(on_wire_event),
+	                 &events);
+	thread = g_thread_new("dripping", dripping_server_thread, listener);
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(self), context,
+	                                     &error));
+	g_assert_no_error(error);
+	g_usleep(200000);
+
+	started = g_get_monotonic_time();
+	pod_event_source_stop(POD_EVENT_SOURCE(self));
+	g_assert_cmpint(g_get_monotonic_time() - started, <,
+	                5 * G_TIME_SPAN_SECOND);
+
+	/* Stopping it is not losing it. */
+	pod_test_drain(context, 100);
+	g_assert_cmpuint(events.errors + events.lost, ==, 0);
+
+	g_thread_join(thread);
+	close_server_path(listener);
+	g_string_free(events.messages, TRUE);
+	g_object_unref(self);
+}
+
+/* A server that takes nothing: what is sent to it is given up in time. */
+static void
+test_redis_send_gives_up(void)
+{
+	g_autofree gchar  *text = g_strnfill(8 * 1024 * 1024, 'x');
+	g_autoptr(GError)  error = NULL;
+	const gchar       *args[2];
+	GSocketConnection *ours;
+	GSocket           *server;
+	RedisConn         *conn;
+
+	args[0] = "ECHO";
+	args[1] = text;
+	pod_test_socketpair(&ours, &server);
+	conn = redis_conn_new(G_IO_STREAM(ours));
+	conn->socket = g_object_ref(g_socket_connection_get_socket(ours));
+	conn->send_timeout_ms = 200;
+	g_assert_false(redis_send(conn, args, 2, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT);
+	/* Half a command has gone, so there is no going on. */
+	g_clear_error(&error);
+	args[1] = "x";
+	g_assert_false(redis_send(conn, args, 2, &error));
+	g_assert_nonnull(error);
+
+	redis_conn_free(conn);
+	g_object_unref(ours);
+	g_object_unref(server);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1235,6 +1427,7 @@ typedef struct {
 	guint            clients;
 	GString         *got;
 	gboolean         secure;       /* a handshake was finished */
+	gulong           late;         /* microseconds until one more message */
 } TlsServer;
 
 /* Answers what is complete in @line, a RESP command a line at a time. */
@@ -1263,6 +1456,13 @@ tls_server_talk(TlsServer *server,
 		if (!g_output_stream_write_all(out, answer, strlen(answer),
 		                               NULL, NULL, NULL))
 			break;
+		if (server->late > 0 && strstr(buffer, "SUBSCRIBE") != NULL) {
+			answer = "*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n"
+			         "$4\r\nlate\r\n";
+			g_usleep(server->late);
+			g_output_stream_write_all(out, answer, strlen(answer),
+			                          NULL, NULL, NULL);
+		}
 	}
 }
 
@@ -1429,22 +1629,6 @@ test_redis_tls_refused(void)
 	trust(NULL);
 }
 
-/* Lets @context run until @events holds @messages, for ten seconds. */
-static void
-wait_for_messages(GMainContext *context,
-                  WireEvents   *events,
-                  const gchar  *messages)
-{
-	gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
-
-	while (g_strcmp0(events->messages->str, messages) != 0 &&
-	       g_get_monotonic_time() < end) {
-		if (!g_main_context_iteration(context, FALSE))
-			g_usleep(1000);
-	}
-	g_assert_cmpstr(events->messages->str, ==, messages);
-}
-
 /* The subscriber reads on its thread what the handler asked for on this
  * one, two messages in one record included, and stops at once. */
 static void
@@ -1455,7 +1639,7 @@ test_redis_tls_subscriber(void)
 	g_autoptr(GError)        error = NULL;
 	PodRedisModule          *self = tls_client();
 	TlsServer                server = { NULL };
-	WireEvents               events = { NULL, 0 };
+	WireEvents               events = { NULL, 0, 0 };
 	GThread                 *thread;
 
 	trust(pem);
@@ -1468,6 +1652,7 @@ test_redis_tls_subscriber(void)
 	g_assert_no_error(error);
 	self->main_context = g_main_context_ref(context);
 	self->sub_cancel = g_cancellable_new();
+	redis_conn_subscriber(self->sub_conn, self->sub_cancel);
 	self->running = TRUE;
 	self->sub_thread = g_thread_new("redis-sub", redis_sub_thread_func,
 	                                self);
@@ -1489,6 +1674,61 @@ test_redis_tls_subscriber(void)
 	trust(NULL);
 }
 
+/* A pod whose channel has nothing to say for longer than connecting may
+ * take is still subscribed. */
+static void
+check_quiet_subscription(gboolean use_tls)
+{
+	g_autofree gchar       *pem = make_certificate();
+	g_autoptr(GMainContext) context = g_main_context_new();
+	PodRedisModule         *self = tls_client();
+	TlsServer               server = { NULL };
+	WireEvents              events = { NULL, 0, 0 };
+	GError                 *error = NULL;
+	GThread                *thread;
+
+	trust(pem);
+	server.pem = use_tls ? pem : NULL;
+	server.listener = listen_on_server_path();
+	server.clients = 1;
+	server.got = g_string_new(NULL);
+	server.late = 2500000;
+	thread = g_thread_new("server", tls_server_thread, &server);
+
+	events.messages = g_string_new(NULL);
+	g_signal_connect(self, "event-fired", G_CALLBACK(on_wire_event),
+	                 &events);
+	g_object_set(self, "use-tls", use_tls, "connect-timeout-ms",
+	             (guint)1000, NULL);
+	self->subscribed_channels = g_list_append(NULL, g_strdup("news"));
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(self), context,
+	                                     &error));
+	g_assert_no_error(error);
+
+	wait_for_messages(context, &events, "news=hi;news=two;news=late;");
+	g_assert_cmpuint(events.errors + events.lost, ==, 0);
+
+	pod_event_source_stop(POD_EVENT_SOURCE(self));
+	g_thread_join(thread);
+	close_server_path(server.listener);
+	g_string_free(events.messages, TRUE);
+	g_string_free(server.got, TRUE);
+	g_object_unref(self);
+	trust(NULL);
+}
+
+static void
+test_redis_quiet_plain(void)
+{
+	check_quiet_subscription(FALSE);
+}
+
+static void
+test_redis_quiet_tls(void)
+{
+	check_quiet_subscription(TRUE);
+}
+
 /* The same by address: an action and the event source, each on its own
  * connection to a listener on loopback. */
 static void
@@ -1503,7 +1743,7 @@ test_redis_tls_loopback(void)
 	GError                    *error = NULL;
 	PodRedisModule            *self = tls_client();
 	TlsServer                  server = { NULL };
-	WireEvents                 events = { NULL, 0 };
+	WireEvents                 events = { NULL, 0, 0 };
 	GThread                   *thread;
 	const gchar               *value = NULL;
 
@@ -1652,7 +1892,12 @@ main(int   argc,
 	g_test_add_func("/redis/tls/refused", test_redis_tls_refused);
 	g_test_add_func("/redis/tls/subscriber", test_redis_tls_subscriber);
 	g_test_add_func("/redis/tls/loopback", test_redis_tls_loopback);
+	g_test_add_func("/redis/quiet/plain", test_redis_quiet_plain);
+	g_test_add_func("/redis/quiet/tls", test_redis_quiet_tls);
 #endif
+	g_test_add_func("/redis/wire/stop-mid-message",
+	                test_redis_stop_mid_message);
+	g_test_add_func("/redis/wire/send-gives-up", test_redis_send_gives_up);
 	g_test_add_func("/redis/wire/replies", test_redis_wire_replies);
 	g_test_add_func("/redis/wire/bad-replies", test_redis_wire_bad_replies);
 	g_test_add_func("/redis/wire/depth", test_redis_wire_depth);

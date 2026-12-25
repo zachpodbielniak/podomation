@@ -22,6 +22,9 @@
 typedef struct
 {
     GIOStream *stream;      /* owned */
+    GSocket   *socket;      /* what is under the stream; owned, or NULL */
+    GCancellable *cancellable; /* ends a read or a write; owned, or NULL */
+    guint      send_timeout_ms; /* 0 for as long as it takes */
     gsize      pos;
     gsize      len;
     gchar      buf[16384];  /* a TLS record */
@@ -45,6 +48,7 @@ struct _PodRedisModule
     GThread     *sub_thread;
     GMutex       sub_mutex;
     gboolean     running;
+    gboolean     sub_lost;             /* with sub_mutex held */
     GList       *subscribed_channels;  /* list of gchar* channel names */
     GList       *subscribed_patterns;  /* list of gchar* glob patterns */
 
@@ -64,6 +68,8 @@ RedisConn *redis_open       (PodRedisModule       *self,
                              GError              **error);
 RedisConn *redis_conn_new   (GIOStream            *stream);
 void     redis_conn_free    (RedisConn            *conn);
+void     redis_conn_subscriber(RedisConn          *conn,
+                             GCancellable         *cancellable);
 gboolean redis_send         (RedisConn            *conn,
                              const gchar * const  *args,
                              gint                  argc,

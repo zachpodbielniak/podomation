@@ -60,6 +60,7 @@ handle_subscribe(PodRedisModule *self,
 {
     const gchar  *channels_str = NULL;
     gchar       **channels;
+    gboolean      lost;
     gint          i;
 
     (void)event_data;
@@ -88,7 +89,7 @@ handle_subscribe(PodRedisModule *self,
             self->subscribed_channels, g_strdup(ch));
 
         /* Send immediately if the connection is up */
-        if (self->sub_conn != NULL && self->running)
+        if (self->sub_conn != NULL && self->running && !self->sub_lost)
         {
             args[0] = "SUBSCRIBE";
             args[1] = ch;
@@ -105,8 +106,16 @@ handle_subscribe(PodRedisModule *self,
         g_free(ch);
     }
 
+    lost = self->running && self->sub_lost;
     g_mutex_unlock(&self->sub_mutex);
     g_strfreev(channels);
+
+    if (lost)
+    {
+        g_warning("redis: subscribe: the subscription connection is lost; it "
+                  "is opened again when the pod is started again");
+        return FALSE;
+    }
 
     if (result != NULL)
         *result = g_variant_new_parsed("{'success': <true>}");
@@ -124,6 +133,7 @@ handle_psubscribe(PodRedisModule *self,
 {
     const gchar  *patterns_str = NULL;
     gchar       **patterns;
+    gboolean      lost;
     gint          i;
 
     (void)event_data;
@@ -150,7 +160,7 @@ handle_psubscribe(PodRedisModule *self,
         self->subscribed_patterns = g_list_append(
             self->subscribed_patterns, g_strdup(pat));
 
-        if (self->sub_conn != NULL && self->running)
+        if (self->sub_conn != NULL && self->running && !self->sub_lost)
         {
             args[0] = "PSUBSCRIBE";
             args[1] = pat;
@@ -167,8 +177,16 @@ handle_psubscribe(PodRedisModule *self,
         g_free(pat);
     }
 
+    lost = self->running && self->sub_lost;
     g_mutex_unlock(&self->sub_mutex);
     g_strfreev(patterns);
+
+    if (lost)
+    {
+        g_warning("redis: psubscribe: the subscription connection is lost; it "
+                  "is opened again when the pod is started again");
+        return FALSE;
+    }
 
     if (result != NULL)
         *result = g_variant_new_parsed("{'success': <true>}");
