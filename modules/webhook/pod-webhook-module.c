@@ -20,6 +20,9 @@
 
 #include "pod-webhook-module.h"
 
+/* The most of an answer that is kept for the pod. */
+#define WEBHOOK_MAX_RESPONSE_BYTES (1024 * 1024)
+
 /* ------------------------------------------------------------------ */
 /* PodWebhookModule instance                                          */
 /* ------------------------------------------------------------------ */
@@ -204,6 +207,36 @@ variant_to_json_string(GVariant *variant)
     return json_str;
 }
 
+/*
+ * webhook_result:
+ *
+ * What a pod is told of an answer. @body is @body's length long and has
+ * no NUL after it, so it is never read as a C string.
+ *
+ * Returns: (transfer floating): an `a{sv}`
+ */
+static GVariant *
+webhook_result(guint        status_code,
+               const gchar *url,
+               GBytes      *body)
+{
+    GVariantBuilder  rb;
+    const gchar     *text = NULL;
+    gsize            length = 0;
+
+    if (body != NULL)
+        text = g_bytes_get_data(body, &length);
+
+    g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&rb, "{sv}", "status_code",
+                          g_variant_new_uint32(status_code));
+    g_variant_builder_add(&rb, "{sv}", "url",
+                          pod_variant_new_string_lossy(url));
+    g_variant_builder_add(&rb, "{sv}", "response_body",
+                          pod_variant_new_string_lossy_len(text, length));
+    return g_variant_builder_end(&rb);
+}
+
 /* ------------------------------------------------------------------ */
 /* PodEventHandler interface                                          */
 /* ------------------------------------------------------------------ */
@@ -221,6 +254,7 @@ pod_webhook_module_handle_event(PodEventHandler  *handler,
     SoupMessage      *msg  = NULL;
     GBytes           *request_body = NULL;
     GBytes           *response_body = NULL;
+    gboolean          truncated = FALSE;
     GError           *error = NULL;
 
     g_return_val_if_fail(event_name != NULL, FALSE);
@@ -287,8 +321,9 @@ pod_webhook_module_handle_event(PodEventHandler  *handler,
     g_bytes_unref(request_body);
 
     /* Send the request synchronously */
-    response_body = pod_http_send_and_read(self->session, msg,
-                                               NULL, &error);
+    response_body = pod_http_send_and_read_bounded(self->session, msg,
+                                                   WEBHOOK_MAX_RESPONSE_BYTES,
+                                                   &truncated, NULL, &error);
 
     if (error != NULL)
     {
@@ -304,26 +339,12 @@ pod_webhook_module_handle_event(PodEventHandler  *handler,
     {
         guint status_code = soup_message_get_status(msg);
         g_message("Webhook: POST to %s -> %u", url, status_code);
+        if (truncated)
+            g_warning("Webhook: the answer from %s is over %d bytes; "
+                      "the rest is dropped", url, WEBHOOK_MAX_RESPONSE_BYTES);
 
         if (result != NULL)
-        {
-            GVariantBuilder rb;
-            const gchar    *resp_text = "";
-            gsize           resp_len  = 0;
-
-            if (response_body != NULL)
-                resp_text = g_bytes_get_data(response_body, &resp_len);
-
-            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&rb, "{sv}", "status_code",
-                                  g_variant_new_uint32(status_code));
-            g_variant_builder_add(&rb, "{sv}", "url",
-                                  pod_variant_new_string_lossy(url));
-            g_variant_builder_add(&rb, "{sv}", "response_body",
-                                  pod_variant_new_string_lossy(
-                                      resp_text != NULL ? resp_text : ""));
-            *result = g_variant_builder_end(&rb);
-        }
+            *result = webhook_result(status_code, url, response_body);
     }
 
     if (response_body != NULL)
@@ -414,7 +435,8 @@ pod_webhook_module_get_help(PodModule *module)
         "HANDLERS\n"
         "  post    POST event_data as JSON to a URL\n"
         "    Params: url (string, required)\n"
-        "    Returns: {status_code (uint32), url (string), response_body (string)}\n"
+        "    Returns: {status_code (uint32), url (string), response_body (string,\n"
+        "      the first 1 MiB of it)}\n"
         "\n"
         "EXAMPLES\n"
         "  # Post to a webhook on file change, log the response status\n"

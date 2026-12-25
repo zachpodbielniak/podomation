@@ -340,6 +340,47 @@ test_webhook_module_handler_params_unknown(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Test: the answer is as long as it is, wherever its bytes end        */
+/* ------------------------------------------------------------------ */
+
+static void
+test_webhook_module_result(void)
+{
+	static const struct {
+		const gchar *data;
+		gsize        length;
+		const gchar *text;
+	} bodies[] = {
+		{ "accepted, and what follows it in memory", 8, "accepted" },
+		{ "a\0b", 3, "a\357\277\275b" },
+		{ "\377ok", 3, "\357\277\275ok" },
+		{ "", 0, "" }
+	};
+	guint i;
+
+	for (i = 0; i <= G_N_ELEMENTS(bodies); i++) {
+		g_autoptr(GBytes)   body = NULL;
+		g_autoptr(GVariant) result = NULL;
+		const gchar        *text = NULL;
+		const gchar        *expected = "";
+		guint               status = 0;
+
+		/* The last time round there is none at all. */
+		if (i < G_N_ELEMENTS(bodies)) {
+			body = g_bytes_new_static(bodies[i].data, bodies[i].length);
+			expected = bodies[i].text;
+		}
+
+		result = g_variant_ref_sink(
+		    webhook_result(202, "https://example.com/hook", body));
+		g_assert_true(g_variant_lookup(result, "status_code", "u", &status));
+		g_assert_cmpuint(status, ==, 202);
+		g_assert_true(g_variant_lookup(result, "response_body", "&s", &text));
+		g_assert_cmpstr(text, ==, expected);
+	}
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -376,6 +417,7 @@ main(int   argc,
 	                test_webhook_module_parent_type);
 	g_test_add_func("/webhook-module/handler-params/post",
 	                test_webhook_module_handler_params_post);
+	g_test_add_func("/webhook-module/result", test_webhook_module_result);
 	g_test_add_func("/webhook-module/handler-params/unknown",
 	                test_webhook_module_handler_params_unknown);
 

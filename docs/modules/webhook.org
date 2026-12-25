@@ -28,7 +28,7 @@ POST the event data as JSON to a URL.
 |-----------------+------+----------------------------------|
 | =status_code=   | =u=  | HTTP status code from the server |
 | =url=           | =s=  | URL that was POSTed to           |
-| =response_body= | =s=  | Response body from the server    |
+| =response_body= | =s=  | Response body from the server, its first 1 MiB (longer is cut with a warning) |
 
 The request body is the triggering event's data serialized as a JSON object.
 The =Content-Type= header is set to =application/json=.
