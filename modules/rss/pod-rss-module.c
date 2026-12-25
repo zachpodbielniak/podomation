@@ -21,6 +21,10 @@
 
 #include "pod-rss-module.h"
 
+/* The most of one feed that is read: some publish years of entries, and
+ * none publishes this much. */
+#define RSS_MAX_FEED_BYTES (16 * 1024 * 1024)
+
 /* --- Instance struct --- */
 
 struct _PodRssModule
@@ -213,6 +217,7 @@ parse_feed_item(const gchar  *item_text,
     /* For Atom, <link> is usually an empty element with href attribute */
     if (is_atom)
     {
+        const gchar *item_end = item_text + strlen(item_text);
         const gchar *lp;
         gchar        href_val[2048];
 
@@ -220,10 +225,16 @@ parse_feed_item(const gchar  *item_text,
         lp   = strstr(item_text, "<link");
         while (lp != NULL)
         {
+            const gchar *tag_end = strchr(lp, '>');
             const gchar *href;
 
-            href = strstr(lp, "href=\"");
-            if (href != NULL && href < strchr(lp, '>'))
+            if (tag_end == NULL)
+                break;
+
+            /* Only as far as the tag goes: to the end of the entry for
+             * each of its links is the square of its length. */
+            href = g_strstr_len(lp, tag_end - lp, "href=\"");
+            if (href != NULL)
             {
                 const gchar *val_start;
                 const gchar *val_end;
@@ -243,7 +254,7 @@ parse_feed_item(const gchar  *item_text,
                     break;
                 }
             }
-            lp = strstr(lp + 1, "<link");
+            lp = g_strstr_len(tag_end + 1, item_end - (tag_end + 1), "<link");
         }
     }
     else
@@ -254,6 +265,8 @@ parse_feed_item(const gchar  *item_text,
     /* GUID is required — skip items without one */
     if (guid == NULL || guid[0] == '\0')
     {
+        g_clear_pointer(&guid, g_free);
+
         /* Fall back to link as GUID */
         if (link != NULL && link[0] != '\0')
             guid = g_strdup(link);
@@ -389,8 +402,8 @@ on_feed_response(GObject      *source,
     const gchar     *data;
     gsize            data_len;
 
-    bytes = pod_http_send_and_read_finish(SOUP_SESSION(source),
-                                              result, &error);
+    bytes = pod_http_send_and_read_bounded_finish(SOUP_SESSION(source),
+                                                  result, &error);
 
     if (bytes == NULL || error != NULL)
     {
@@ -461,11 +474,11 @@ rss_poll_all(PodRssModule *self)
         fd->module = g_object_ref(self);
         fd->url    = g_strdup(url);
 
-        soup_session_send_and_read_async(self->session, msg,
-                                         G_PRIORITY_DEFAULT,
-                                         NULL,
-                                         on_feed_response,
-                                         fd);
+        pod_http_send_and_read_bounded_async(self->session, msg,
+                                             RSS_MAX_FEED_BYTES,
+                                             NULL,
+                                             on_feed_response,
+                                             fd);
         g_object_unref(msg);
     }
 }
@@ -548,7 +561,7 @@ pod_rss_module_get_help(PodModule *module)
         "          description (string), guid (string), pub_date (string),\n"
         "          author (string)\n"
         "\n"
-        "  on_feed_error   Failed to fetch or parse a feed\n"
+        "  on_feed_error   Failed to fetch or parse a feed, or it is over 16 MiB\n"
         "    Data: url (string), error (string)\n"
         "\n"
         "HANDLERS\n"
@@ -719,53 +732,29 @@ pod_rss_module_create_instance(PodModule   *self,
                                const gchar *constructor_name,
                                GPtrArray   *constructor_args)
 {
-    PodRssModule *instance;
-    const gchar  *url = NULL;
+    PodModule    *instance;
+    PodRssModule *inst;
+    const gchar  *url;
+    GList        *l;
 
     (void)constructor_name;
 
-    instance = pod_rss_module_new();
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    inst = POD_RSS_MODULE(instance);
 
-    /* Inherit the module-level defaults, then apply constructor args. */
-    {
-        guint interval = 0;
-        guint max_items = 0;
+    /* The feeds are in no property. */
+    for (l = POD_RSS_MODULE(self)->feed_urls; l != NULL; l = l->next)
+        inst->feed_urls = g_list_append(inst->feed_urls, g_strdup(l->data));
 
-        g_object_get(self, "poll-interval-seconds", &interval,
-                     "max-items-per-feed", &max_items, NULL);
-        if (interval > 0)
-            g_object_set(instance, "poll-interval-seconds", interval, NULL);
-        if (max_items > 0)
-            g_object_set(instance, "max-items-per-feed", max_items, NULL);
-    }
-
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
-
-        if (arg != NULL && arg[0] != '\0')
-            url = arg;
-    }
-
-    if (constructor_args != NULL && constructor_args->len > 1)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 1);
-
-        if (arg != NULL && arg[0] != '\0')
-        {
-            guint64 parsed = g_ascii_strtoull(arg, NULL, 10);
-
-            if (parsed > 0)
-                g_object_set(instance, "poll-interval-seconds",
-                             (guint)parsed, NULL);
-        }
-    }
-
+    url = pod_module_constructor_arg(constructor_args, 0);
     if (url != NULL)
-        instance->feed_urls = g_list_append(instance->feed_urls,
-                                            g_strdup(url));
+        inst->feed_urls = g_list_append(inst->feed_urls, g_strdup(url));
 
-    return POD_MODULE(instance);
+    pod_module_apply_constructor_arg(instance, "poll-interval-seconds",
+                                     constructor_args, 1);
+
+    return instance;
 }
 
 static void

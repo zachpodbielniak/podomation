@@ -254,6 +254,58 @@ test_check_passes_an_unanswered_message(void)
     g_assert_no_error(error);
 }
 
+/* An answer is read as far as is allowed and no further. */
+static void
+test_read_bounded(void)
+{
+    static const struct
+    {
+        gsize    size;
+        gsize    max;
+        gboolean over;
+    } reads[] = {
+        { 0, 0, FALSE }, { 0, 10, FALSE }, { 10, 10, FALSE },
+        { 11, 10, TRUE }, { 1, 0, TRUE }, { 200000, 200000, FALSE },
+        { 200001, 200000, TRUE }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(reads); i++)
+    {
+        g_autofree gchar        *text = g_strnfill(reads[i].size, 'x');
+        g_autoptr(GBytes)        sent = g_bytes_new(text, reads[i].size);
+        g_autoptr(GInputStream)  first = NULL;
+        g_autoptr(GInputStream)  second = NULL;
+        g_autoptr(GBytes)        whole = NULL;
+        g_autoptr(GBytes)        cut = NULL;
+        g_autoptr(GError)        error = NULL;
+        gboolean                 truncated = !reads[i].over;
+
+        first = g_memory_input_stream_new_from_bytes(sent);
+        whole = pod_http_read_bounded(first, reads[i].max, NULL, NULL,
+                                      &error);
+        if (reads[i].over)
+        {
+            g_assert_null(whole);
+            g_assert_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE);
+            g_clear_error(&error);
+        }
+        else
+        {
+            g_assert_no_error(error);
+            g_assert_cmpuint(g_bytes_get_size(whole), ==, reads[i].size);
+        }
+
+        second = g_memory_input_stream_new_from_bytes(sent);
+        cut = pod_http_read_bounded(second, reads[i].max, &truncated, NULL,
+                                    &error);
+        g_assert_no_error(error);
+        g_assert_cmpint(truncated, ==, reads[i].over);
+        g_assert_cmpuint(g_bytes_get_size(cut), ==,
+                         MIN(reads[i].size, reads[i].max));
+    }
+}
+
 /* ================================================================== */
 /* Over loopback: one server redirects, the other counts who arrives  */
 /* ================================================================== */
@@ -496,6 +548,74 @@ test_anonymous_request_still_follows(Fixture       *fixture,
 }
 
 static void
+on_bounded(GObject      *source,
+           GAsyncResult *result,
+           gpointer      user_data)
+{
+    Pending *pending = user_data;
+
+    pending->body = pod_http_send_and_read_bounded_finish(
+        SOUP_SESSION(source), result, &pending->error);
+    pending->done = TRUE;
+}
+
+/* The bounded read: whole, too long, and a refused redirect. The answer
+ * is "landed", six bytes. */
+static void
+test_bounded_answers(Fixture       *fixture,
+                     gconstpointer  user_data)
+{
+    static const struct
+    {
+        gsize              max;
+        PodHttpCredentials credentials;
+    } sends[] = {
+        { 6, POD_HTTP_NO_CREDENTIALS },
+        { 5, POD_HTTP_NO_CREDENTIALS },
+        { 6, POD_HTTP_CARRIES_CREDENTIALS }
+    };
+    g_autoptr(SoupSession) session = soup_session_new();
+    g_autofree gchar      *url = NULL;
+    guint                  i;
+
+    (void)user_data;
+    url = g_strconcat(fixture->origin_url, "/feed.xml", NULL);
+
+    for (i = 0; i < G_N_ELEMENTS(sends); i++)
+    {
+        g_autoptr(SoupMessage) message = NULL;
+        Pending                pending = { NULL, NULL, FALSE };
+        gint64                 deadline;
+
+        message = pod_http_message_new("GET", url, sends[i].credentials);
+        pod_http_send_and_read_bounded_async(session, message, sends[i].max,
+                                             NULL, on_bounded, &pending);
+
+        deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+        while (!pending.done && g_get_monotonic_time() < deadline)
+            g_main_context_iteration(NULL, TRUE);
+        g_assert_true(pending.done);
+
+        if (i == 0)
+        {
+            g_assert_no_error(pending.error);
+            g_assert_cmpuint(g_bytes_get_size(pending.body), ==, 6);
+            g_bytes_unref(pending.body);
+            continue;
+        }
+
+        g_assert_null(pending.body);
+        if (i == 1)
+            g_assert_error(pending.error, G_IO_ERROR,
+                           G_IO_ERROR_MESSAGE_TOO_LARGE);
+        else
+            g_assert_error(pending.error, POD_ERROR,
+                           POD_ERROR_HTTP_REDIRECT_REFUSED);
+        g_clear_error(&pending.error);
+    }
+}
+
+static void
 skip_loopback(void)
 {
     g_test_skip("loopback HTTP tests: set POD_TEST_INTEGRATION=1");
@@ -531,6 +651,8 @@ main(int    argc,
     g_test_add_func("/http-redirects/check/passes-an-unanswered-message",
                     test_check_passes_an_unanswered_message);
 
+    g_test_add_func("/http-redirects/read-bounded", test_read_bounded);
+
     if (g_getenv("POD_TEST_INTEGRATION") == NULL)
     {
         g_test_add_func("/http-redirects/loopback", skip_loopback);
@@ -546,6 +668,9 @@ main(int    argc,
     g_test_add("/http-redirects/loopback/anonymous-request-still-follows",
                Fixture, NULL, fixture_set_up,
                test_anonymous_request_still_follows, fixture_tear_down);
+    g_test_add("/http-redirects/loopback/bounded-answers",
+               Fixture, NULL, fixture_set_up,
+               test_bounded_answers, fixture_tear_down);
 
     return g_test_run();
 }

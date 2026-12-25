@@ -188,6 +188,85 @@ GBytes *pod_http_send_and_read_finish(SoupSession   *session,
                                       GError       **error);
 
 /**
+ * pod_http_read_bounded: (skip)
+ * @stream: what to read, to its end
+ * @max_bytes: the most to keep
+ * @truncated: (out) (nullable): set when there was more than @max_bytes;
+ *   %NULL to have that be an error
+ * @cancellable: (nullable): a #GCancellable
+ * @error: return location for a #GError
+ *
+ * Reads @stream without holding more than @max_bytes of it. How much a
+ * server sends is the server's to say, and an answer read to its end
+ * whatever its length is memory the server spends.
+ *
+ * Returns: (transfer full) (nullable): what was read; %NULL with @error
+ *   set to %G_IO_ERROR_MESSAGE_TOO_LARGE when there was more and
+ *   @truncated is %NULL
+ */
+GBytes *pod_http_read_bounded(GInputStream  *stream,
+                              gsize          max_bytes,
+                              gboolean      *truncated,
+                              GCancellable  *cancellable,
+                              GError       **error);
+
+/**
+ * pod_http_send_and_read_bounded: (skip)
+ * @session: the session
+ * @message: the message, from pod_http_message_new()
+ * @max_bytes: the most of the body to read, as it is after decompression
+ * @truncated: (out) (nullable): as for pod_http_read_bounded()
+ * @cancellable: (nullable): a #GCancellable
+ * @error: return location for a #GError
+ *
+ * pod_http_send_and_read() for an answer that should be of a sensible
+ * size: see pod_http_read_bounded().
+ *
+ * Returns: (transfer full) (nullable): the body, or %NULL with @error set
+ */
+GBytes *pod_http_send_and_read_bounded(SoupSession   *session,
+                                       SoupMessage   *message,
+                                       gsize          max_bytes,
+                                       gboolean      *truncated,
+                                       GCancellable  *cancellable,
+                                       GError       **error);
+
+/**
+ * pod_http_send_and_read_bounded_async: (skip)
+ * @session: the session
+ * @message: the message, from pod_http_message_new()
+ * @max_bytes: the most the body may be, as it is after decompression
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: called on the thread-default context when it is done
+ * @user_data: data for @callback
+ *
+ * Sends @message and reads its answer, giving up on one longer than
+ * @max_bytes.
+ */
+void pod_http_send_and_read_bounded_async(SoupSession         *session,
+                                          SoupMessage         *message,
+                                          gsize                max_bytes,
+                                          GCancellable        *cancellable,
+                                          GAsyncReadyCallback  callback,
+                                          gpointer             user_data);
+
+/**
+ * pod_http_send_and_read_bounded_finish: (skip)
+ * @session: the session
+ * @result: the result handed to the callback
+ * @error: return location for a #GError
+ *
+ * The answer to pod_http_send_and_read_bounded_async(). A redirect that
+ * was refused is an error, as in pod_http_send_and_read().
+ *
+ * Returns: (transfer full) (nullable): the body, or %NULL with @error set;
+ *   %G_IO_ERROR_MESSAGE_TOO_LARGE when it was longer than allowed
+ */
+GBytes *pod_http_send_and_read_bounded_finish(SoupSession   *session,
+                                              GAsyncResult  *result,
+                                              GError       **error);
+
+/**
  * pod_http_server_listen:
  * @server: the server
  * @bind_address: (nullable): the address to listen on

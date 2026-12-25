@@ -1391,6 +1391,64 @@ test_instances_are_independent(void)
     g_object_unref(tmpl);
 }
 
+/* ------------------------------------------------------------------ */
+/* Test: an Atom link is looked for in its own tag                     */
+/* ------------------------------------------------------------------ */
+
+static void
+test_rss_module_atom_link_in_its_tag(void)
+{
+	static const struct {
+		const gchar *links;
+		const gchar *link;
+	} entries[] = {
+		{ "<link rel=\"a\"/><link href=\"https://e.com/1\"/>",
+		  "https://e.com/1" },
+		{ "<link>text</link><a href=\"https://e.com/not\">x</a>", "" },
+		{ "<link", "" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(entries); i++) {
+		g_autofree gchar    *item = NULL;
+		g_autofree gchar    *guid = NULL;
+		g_autoptr(GVariant)  data = NULL;
+		const gchar         *link = NULL;
+
+		item = g_strconcat("<entry><id>1</id>", entries[i].links, NULL);
+		data = parse_feed_item(item, "https://e.com/", TRUE, &guid);
+		g_assert_nonnull(data);
+		g_assert_true(g_variant_lookup(data, "link", "&s", &link));
+		g_assert_cmpstr(link, ==, entries[i].link);
+	}
+}
+
+/*
+ * An entry of nothing but links is read once, not once for each of them.
+ * 400000 of them took over a minute, with every pod waiting; read once it
+ * is some milliseconds, so the bound is far from both.
+ */
+static void
+test_rss_module_many_links(void)
+{
+	GString             *item = g_string_new("<entry><id>1</id>");
+	g_autofree gchar    *guid = NULL;
+	g_autoptr(GVariant)  data = NULL;
+	gint64               began;
+	guint                i;
+
+	for (i = 0; i < 400000; i++)
+		g_string_append(item, "<link>");
+	g_string_append(item, "</entry>");
+
+	began = g_get_monotonic_time();
+	data = parse_feed_item(item->str, "https://e.com/", TRUE, &guid);
+	g_assert_nonnull(data);
+	g_assert_cmpint(g_get_monotonic_time() - began, <,
+	                5 * G_TIME_SPAN_SECOND);
+	g_string_free(item, TRUE);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1489,6 +1547,10 @@ main(int   argc,
 	                test_rss_module_parse_feed_item_all_empty_returns_null);
 	g_test_add_func("/rss-module/parse-feed-item/variant-keys",
 	                test_rss_module_parse_feed_item_variant_keys);
+	g_test_add_func("/rss-module/parse-feed-item/atom-link-in-its-tag",
+	                test_rss_module_atom_link_in_its_tag);
+	g_test_add_func("/rss-module/parse-feed-item/many-links",
+	                test_rss_module_many_links);
 	g_test_add_func("/rss-module/process-feed-body/rss",
 	                test_rss_module_process_feed_body_rss);
 	g_test_add_func("/rss-module/process-feed-body/atom",

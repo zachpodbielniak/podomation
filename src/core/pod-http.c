@@ -262,6 +262,215 @@ pod_http_send_and_read_finish(SoupSession   *session,
     return (GBytes *)g_steal_pointer(&body);
 }
 
+#define POD_HTTP_READ_CHUNK (64 * 1024)
+
+/* What was read past the limit is why it is known to be past it. */
+static void
+set_too_large(GError **error,
+              gsize    max_bytes)
+{
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                "The answer is larger than the %" G_GSIZE_FORMAT
+                " bytes allowed", max_bytes);
+}
+
+GBytes *
+pod_http_read_bounded(GInputStream  *stream,
+                      gsize          max_bytes,
+                      gboolean      *truncated,
+                      GCancellable  *cancellable,
+                      GError       **error)
+{
+    g_autoptr(GByteArray) body = NULL;
+
+    g_return_val_if_fail(G_IS_INPUT_STREAM(stream), NULL);
+
+    if (truncated != NULL)
+        *truncated = FALSE;
+
+    body = g_byte_array_new();
+    for (;;)
+    {
+        g_autoptr(GBytes) chunk = NULL;
+        gconstpointer     data;
+        gsize             length = 0;
+        gsize             room = max_bytes - body->len;
+
+        chunk = g_input_stream_read_bytes(stream, POD_HTTP_READ_CHUNK,
+                                          cancellable, error);
+        if (chunk == NULL)
+            return NULL;
+
+        data = g_bytes_get_data(chunk, &length);
+        if (length == 0)
+            break;
+
+        if (length > room)
+        {
+            if (truncated == NULL)
+            {
+                set_too_large(error, max_bytes);
+                return NULL;
+            }
+
+            g_byte_array_append(body, data, (guint)room);
+            *truncated = TRUE;
+            break;
+        }
+
+        g_byte_array_append(body, data, (guint)length);
+    }
+
+    return g_byte_array_free_to_bytes((GByteArray *)g_steal_pointer(&body));
+}
+
+GBytes *
+pod_http_send_and_read_bounded(SoupSession   *session,
+                               SoupMessage   *message,
+                               gsize          max_bytes,
+                               gboolean      *truncated,
+                               GCancellable  *cancellable,
+                               GError       **error)
+{
+    g_autoptr(GInputStream) stream = NULL;
+
+    g_return_val_if_fail(SOUP_IS_SESSION(session), NULL);
+    g_return_val_if_fail(SOUP_IS_MESSAGE(message), NULL);
+
+    stream = soup_session_send(session, message, cancellable, error);
+    if (stream == NULL)
+        return NULL;
+
+    if (!pod_http_check_redirect(message, error))
+        return NULL;
+
+    return pod_http_read_bounded(stream, max_bytes, truncated, cancellable,
+                                 error);
+}
+
+/* One answer on its way in. */
+typedef struct
+{
+    SoupMessage  *message;
+    GInputStream *stream;
+    GByteArray   *body;
+    gsize         max_bytes;
+} BoundedRead;
+
+static void
+bounded_read_free(gpointer data)
+{
+    BoundedRead *r = data;
+
+    g_object_unref(r->message);
+    g_clear_object(&r->stream);
+    g_byte_array_unref(r->body);
+    g_free(r);
+}
+
+static void
+bounded_chunk_cb(GObject      *source,
+                 GAsyncResult *result,
+                 gpointer      user_data)
+{
+    g_autoptr(GTask)  task = G_TASK(user_data);
+    g_autoptr(GBytes) chunk = NULL;
+    BoundedRead      *r = g_task_get_task_data(task);
+    GError           *error = NULL;
+    gconstpointer     data;
+    gsize             length = 0;
+
+    chunk = g_input_stream_read_bytes_finish(G_INPUT_STREAM(source), result,
+                                             &error);
+    if (chunk == NULL)
+    {
+        g_task_return_error(task, error);
+        return;
+    }
+
+    data = g_bytes_get_data(chunk, &length);
+    if (length == 0)
+    {
+        g_task_return_pointer(task,
+                              g_bytes_new(r->body->data, r->body->len),
+                              (GDestroyNotify)g_bytes_unref);
+        return;
+    }
+
+    if (length > r->max_bytes - r->body->len)
+    {
+        set_too_large(&error, r->max_bytes);
+        g_task_return_error(task, error);
+        return;
+    }
+
+    g_byte_array_append(r->body, data, (guint)length);
+    g_input_stream_read_bytes_async(r->stream, POD_HTTP_READ_CHUNK,
+                                    G_PRIORITY_DEFAULT,
+                                    g_task_get_cancellable(task),
+                                    bounded_chunk_cb, g_object_ref(task));
+}
+
+static void
+bounded_sent_cb(GObject      *source,
+                GAsyncResult *result,
+                gpointer      user_data)
+{
+    g_autoptr(GTask)  task = G_TASK(user_data);
+    BoundedRead      *r = g_task_get_task_data(task);
+    GError           *error = NULL;
+
+    r->stream = soup_session_send_finish(SOUP_SESSION(source), result,
+                                         &error);
+    if (r->stream == NULL || !pod_http_check_redirect(r->message, &error))
+    {
+        g_task_return_error(task, error);
+        return;
+    }
+
+    g_input_stream_read_bytes_async(r->stream, POD_HTTP_READ_CHUNK,
+                                    G_PRIORITY_DEFAULT,
+                                    g_task_get_cancellable(task),
+                                    bounded_chunk_cb, g_object_ref(task));
+}
+
+void
+pod_http_send_and_read_bounded_async(SoupSession         *session,
+                                     SoupMessage         *message,
+                                     gsize                max_bytes,
+                                     GCancellable        *cancellable,
+                                     GAsyncReadyCallback  callback,
+                                     gpointer             user_data)
+{
+    GTask       *task;
+    BoundedRead *r;
+
+    g_return_if_fail(SOUP_IS_SESSION(session));
+    g_return_if_fail(SOUP_IS_MESSAGE(message));
+
+    r = g_new0(BoundedRead, 1);
+    r->message   = g_object_ref(message);
+    r->body      = g_byte_array_new();
+    r->max_bytes = max_bytes;
+
+    task = g_task_new(session, cancellable, callback, user_data);
+    g_task_set_source_tag(task, pod_http_send_and_read_bounded_async);
+    g_task_set_task_data(task, r, bounded_read_free);
+
+    soup_session_send_async(session, message, G_PRIORITY_DEFAULT,
+                            cancellable, bounded_sent_cb, task);
+}
+
+GBytes *
+pod_http_send_and_read_bounded_finish(SoupSession   *session,
+                                      GAsyncResult  *result,
+                                      GError       **error)
+{
+    g_return_val_if_fail(g_task_is_valid(result, session), NULL);
+
+    return g_task_propagate_pointer(G_TASK(result), error);
+}
+
 gboolean
 pod_http_server_listen(SoupServer    *server,
                        const gchar   *bind_address,
