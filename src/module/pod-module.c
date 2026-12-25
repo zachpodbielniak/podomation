@@ -782,7 +782,8 @@ module_has_text(PodModule   *self,
     return TRUE;
 }
 
-/* Whether @self is a listener that will accept anybody. */
+/* Whether @self is a listener that will accept anybody, or anybody who
+ * knows a user's name. */
 static gboolean
 module_is_open(PodModule *self)
 {
@@ -798,6 +799,9 @@ module_is_open(PodModule *self)
 
         if (!module_has_text(self, credentials[i], &filled))
             continue;
+        /* A name is nothing to keep, so it takes the password too. */
+        if (filled && g_str_equal(credentials[i], "auth-user"))
+            module_has_text(self, "auth-pass", &filled);
         if (filled)
             return FALSE;
         takes_one = TRUE;
@@ -854,10 +858,10 @@ pod_module_check_credentials(PodModule  *self,
     if (priv->unknown != NULL && module_is_open(self))
     {
         g_set_error(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
-                    "%s: no credential is set and '%s' is not a setting of "
+                    "%s: a credential is missing and '%s' is not a setting of "
                     "this module; not listening, because it may be the "
-                    "credential, misspelt, and every caller would be "
-                    "accepted", pod_module_get_name(self), priv->unknown);
+                    "credential, misspelt, and callers would be accepted "
+                    "without it", pod_module_get_name(self), priv->unknown);
         return FALSE;
     }
 

@@ -512,3 +512,35 @@ pod_http_server_listen(SoupServer    *server,
 
     return ok;
 }
+
+gboolean
+pod_http_check_basic_auth(const gchar  *module_name,
+                          const gchar  *auth_user,
+                          const gchar  *auth_pass,
+                          GError      **error)
+{
+    gboolean has_user = auth_user != NULL && auth_user[0] != '\0';
+    gboolean has_pass = auth_pass != NULL && auth_pass[0] != '\0';
+
+    g_return_val_if_fail(module_name != NULL, FALSE);
+
+    if (has_pass && !has_user)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+                    "%s: auth_pass is set without auth_user, and a password "
+                    "alone is not checked; not listening", module_name);
+        return FALSE;
+    }
+
+    if (!has_user)
+        g_warning("%s: %s, accepting all incoming requests", module_name,
+                  auth_user != NULL ? "auth_user is set but empty"
+                                    : "no auth_user configured");
+    else if (!has_pass)
+        g_warning("%s: %s, accepting auth_user with an empty password",
+                  module_name,
+                  auth_pass != NULL ? "auth_pass is set but empty"
+                                    : "no auth_pass configured");
+
+    return TRUE;
+}

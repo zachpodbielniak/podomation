@@ -728,7 +728,11 @@ test_http_bind_address_not_an_ip(void)
 	m = pod_http_module_new(1);
 	g_object_set(m, "bind-address", "not-an-ip", NULL);
 
+	/* No auth_user: it says so. */
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*no auth_user configured*");
 	g_assert_false(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+	g_test_assert_expected_messages();
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
 	g_clear_error(&error);
 
@@ -782,7 +786,11 @@ test_http_listens_where_and_how_it_is_told(void)
 
 	ctx = g_main_context_new();
 	g_assert_true(g_main_context_get_thread_default() == NULL);
+	/* No auth_user: it says so. */
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*no auth_user configured*");
 	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), ctx, &error));
+	g_test_assert_expected_messages();
 	g_assert_no_error(error);
 
 	listeners = soup_server_get_listeners(m->server);

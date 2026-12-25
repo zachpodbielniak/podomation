@@ -300,4 +300,24 @@ gboolean pod_http_server_listen(SoupServer    *server,
                                 GMainContext  *context,
                                 GError       **error);
 
+/**
+ * pod_http_check_basic_auth:
+ * @module_name: the listener, for what is said about it
+ * @auth_user: (nullable): the name its callers have to give
+ * @auth_pass: (nullable): the password that goes with it
+ * @error: return location for a #GError
+ *
+ * Says, before a listener opens, what its HTTP Basic authentication
+ * settings let in. Without a name nobody is asked for anything, which is
+ * allowed and a warning; so is a name with no password. A password with no
+ * name would not be asked for either, and somebody who set one did not
+ * mean that, so it is refused.
+ *
+ * Returns: %FALSE with @error set when the listener should not open
+ */
+gboolean pod_http_check_basic_auth(const gchar  *module_name,
+                                   const gchar  *auth_user,
+                                   const gchar  *auth_pass,
+                                   GError      **error);
+
 G_END_DECLS

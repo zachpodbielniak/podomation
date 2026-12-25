@@ -979,13 +979,84 @@ test_secret_in_file(void)
             if (g_strcmp0(files[j].said, "misspelt") == 0)
             {
                 g_clear_error(&error);
-                set_setting(instance,
-                            listeners[i].user != NULL ? listeners[i].user
-                                                      : listeners[i].secret,
+                if (listeners[i].user != NULL)
+                {
+                    /* A name alone is no credential. */
+                    set_setting(instance, listeners[i].user,
+                                g_variant_new_string("me"));
+                    g_assert_false(pod_module_check_credentials(instance,
+                                                                &error));
+                    g_assert_nonnull(strstr(error->message, "misspelt"));
+                    g_clear_error(&error);
+                }
+                set_setting(instance, listeners[i].secret,
                             g_variant_new_string("right"));
                 g_assert_true(pod_module_check_credentials(instance,
                                                            &error));
                 g_assert_no_error(error);
+            }
+            g_object_unref(engine);
+        }
+    }
+}
+
+/* http and alertmanager say what they let in, as the webhook modules do. */
+static void
+test_open_basic_auth(void)
+{
+    static const struct
+    {
+        const gchar *user;
+        const gchar *pass;
+        const gchar *said;    /* NULL: nothing */
+    } settings[] = {
+        { NULL, NULL, "no auth_user configured, accepting all" },
+        { "",   NULL, "auth_user is set but empty, accepting all" },
+        { "me", NULL, "no auth_pass configured, accepting auth_user" },
+        { "me", "",   "auth_pass is set but empty, accepting auth_user" },
+        { "me", "pw", NULL }
+    };
+    static const gchar *const modules[] = { "http", "alertmanager" };
+    guint i;
+    guint j;
+
+    for (i = 0; i < G_N_ELEMENTS(modules); i++)
+    {
+        const gchar *const names[] = { modules[i], NULL };
+
+        for (j = 0; j < G_N_ELEMENTS(settings); j++)
+        {
+            PodEngine           *engine = engine_new(names, NULL, NULL);
+            PodModule           *module = engine_module(engine, modules[i]);
+            g_autoptr(PodModule) instance = NULL;
+            g_autoptr(GError)    error = NULL;
+            g_autofree gchar    *said = NULL;
+            PodTestQuiet         quiet;
+
+            /* It is said before the port is opened, and with an address
+             * that is none, no port is. */
+            set_setting(module, "bind_address",
+                        g_variant_new_string("nowhere"));
+            if (settings[j].user != NULL)
+                set_setting(module, "auth_user",
+                            g_variant_new_string(settings[j].user));
+            if (settings[j].pass != NULL)
+                set_setting(module, "auth_pass",
+                            g_variant_new_string(settings[j].pass));
+            instance = pod_module_create_instance(module, "new", NULL);
+
+            pod_test_quiet_begin(&quiet);
+            g_assert_false(pod_event_source_start(
+                POD_EVENT_SOURCE(instance), NULL, &error));
+            said = pod_test_quiet_end(&quiet);
+            g_assert_nonnull(strstr(error->message, "nowhere"));
+
+            if (settings[j].said == NULL)
+                g_assert_null(strstr(said, "accepting"));
+            else
+            {
+                g_assert_nonnull(strstr(said, settings[j].said));
+                g_assert_nonnull(strstr(said, modules[i]));
             }
             g_object_unref(engine);
         }
@@ -1246,6 +1317,7 @@ main(int   argc,
     g_test_add_func("/module-config/reload", test_reload);
     g_test_add_func("/module-config/unusable-secret", test_unusable_secret);
     g_test_add_func("/module-config/secret-in-file", test_secret_in_file);
+    g_test_add_func("/module-config/open-basic-auth", test_open_basic_auth);
     g_test_add_func("/module-config/unknown-ctor-keyword",
                     test_unknown_ctor_keyword);
     g_test_add_func("/module-config/default-ports", test_default_ports);

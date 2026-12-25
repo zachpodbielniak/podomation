@@ -366,15 +366,9 @@ pod_alertmanager_module_start(PodEventSource  *source,
         return TRUE;
     }
 
-    if (self->auth_pass != NULL && self->auth_pass[0] != '\0' &&
-        (self->auth_user == NULL || self->auth_user[0] == '\0'))
-    {
-        g_set_error_literal(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
-                            "alertmanager: auth_pass is set without auth_user, "
-                            "and a password alone is not checked; "
-                            "not listening");
+    if (!pod_http_check_basic_auth("alertmanager", self->auth_user,
+                                   self->auth_pass, error))
         return FALSE;
-    }
 
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);
