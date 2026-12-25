@@ -617,6 +617,10 @@ pod_slack_module_start(PodEventSource  *source,
         return TRUE;
     }
 
+    if (self->signing_secret == NULL || self->signing_secret[0] == '\0')
+        g_warning("slack: no signing_secret configured, "
+                  "accepting all incoming webhooks");
+
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);
 

@@ -436,13 +436,11 @@ test_discord_module_verify_signature_null_key(void)
 
 	/*
 	 * NULL or empty public_key_hex means no key is configured.
-	 * Both HAVE_GNUTLS and !HAVE_GNUTLS paths return TRUE with a
-	 * warning in this case.
+	 * There is nothing to check against, which start() has warned
+	 * about once.
 	 */
-	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*no public_key*");
 	result = discord_verify_signature(NULL, "sig", "ts",
 	                                  body, strlen(body));
-	g_test_assert_expected_messages();
 	g_assert_true(result);
 }
 
@@ -456,10 +454,8 @@ test_discord_module_verify_signature_empty_key(void)
 	const gchar *body = "{\"type\":1}";
 	gboolean result;
 
-	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*");
 	result = discord_verify_signature("", "sig", "ts",
 	                                  body, strlen(body));
-	g_test_assert_expected_messages();
 	g_assert_true(result);
 }
 
@@ -475,7 +471,8 @@ test_discord_module_verify_signature_null_sig_header(void)
 
 	/*
 	 * With HAVE_GNUTLS: a real key is set but sig_header is NULL ->
-	 * returns FALSE.  Without HAVE_GNUTLS: always TRUE.
+	 * returns FALSE.  Without HAVE_GNUTLS: nothing can be checked,
+	 * so nothing is accepted.
 	 * We only assert the GnuTLS path here; guard with ifdef so the
 	 * test is meaningful on both build configurations.
 	 */
@@ -495,7 +492,7 @@ test_discord_module_verify_signature_null_sig_header(void)
 	    NULL, "1700000000",
 	    body, strlen(body));
 	g_test_assert_expected_messages();
-	g_assert_true(result);
+	g_assert_false(result);
 #endif
 }
 
@@ -532,7 +529,7 @@ test_discord_module_verify_signature_null_ts_header(void)
 	    NULL,
 	    body, strlen(body));
 	g_test_assert_expected_messages();
-	g_assert_true(result);
+	g_assert_false(result);
 #endif
 }
 
@@ -571,7 +568,7 @@ test_discord_module_verify_signature_bad_key_hex(void)
 	    "1700000000",
 	    body, strlen(body));
 	g_test_assert_expected_messages();
-	g_assert_true(result);
+	g_assert_false(result);
 #endif
 }
 
@@ -606,7 +603,7 @@ test_discord_module_verify_signature_bad_sig_hex(void)
 	    "1700000000",
 	    body, strlen(body));
 	g_test_assert_expected_messages();
-	g_assert_true(result);
+	g_assert_false(result);
 #endif
 }
 

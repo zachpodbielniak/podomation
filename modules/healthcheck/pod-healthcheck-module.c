@@ -447,27 +447,18 @@ pod_healthcheck_module_create_instance(PodModule   *self,
                                         const gchar *constructor_name,
                                         GPtrArray   *constructor_args)
 {
-    const gchar *url = NULL;
-    guint        interval_seconds = 30;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL)
-    {
-        if (constructor_args->len > 0)
-            url = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "url",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "interval-seconds",
+                                     constructor_args, 1);
 
-        if (constructor_args->len > 1)
-        {
-            const gchar *arg = g_ptr_array_index(constructor_args, 1);
-            guint64 val = g_ascii_strtoull(arg, NULL, 10);
-            if (val > 0 && val <= G_MAXUINT)
-                interval_seconds = (guint)val;
-        }
-    }
-
-    return POD_MODULE(pod_healthcheck_module_new(url, interval_seconds));
+    return instance;
 }
 
 /* ------------------------------------------------------------------ */
@@ -604,7 +595,7 @@ pod_healthcheck_module_class_init(PodHealthcheckModuleClass *klass)
                             "URL to health-check",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**
@@ -618,7 +609,7 @@ pod_healthcheck_module_class_init(PodHealthcheckModuleClass *klass)
                           "Health check interval in seconds",
                           1, G_MAXUINT, 30,
                           G_PARAM_READWRITE |
-                          G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

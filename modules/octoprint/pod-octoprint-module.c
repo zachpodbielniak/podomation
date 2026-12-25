@@ -269,30 +269,20 @@ pod_octoprint_module_create_instance(PodModule   *self,
                                      const gchar *constructor_name,
                                      GPtrArray   *constructor_args)
 {
-    const gchar *base_url = "";
-    const gchar *api_key  = "";
-    guint        poll     = OCTOPRINT_DEFAULT_POLL_SECONDS;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        base_url = g_ptr_array_index(constructor_args, 0);
-    if (constructor_args != NULL && constructor_args->len > 1)
-        api_key = g_ptr_array_index(constructor_args, 1);
-    if (constructor_args != NULL && constructor_args->len > 2)
-    {
-        guint64 v = g_ascii_strtoull(
-            g_ptr_array_index(constructor_args, 2), NULL, 10);
-        if (v > 0 && v <= G_MAXUINT)
-            poll = (guint)v;
-    }
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "base-url",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "api-key",
+                                     constructor_args, 1);
+    pod_module_apply_constructor_arg(instance, "poll-seconds",
+                                     constructor_args, 2);
 
-    return POD_MODULE(g_object_new(POD_TYPE_OCTOPRINT_MODULE,
-                                   "base-url",      base_url,
-                                   "api-key",       api_key,
-                                   "poll-seconds",  poll,
-                                   NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo octoprint_constructor_params[] = {
@@ -399,19 +389,19 @@ pod_octoprint_module_class_init(PodOctoprintModuleClass *klass)
         g_param_spec_string("base-url", "Base URL",
                             "OctoPrint base URL (e.g. http://octopi.local)",
                             "",
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
     octoprint_properties[PROP_API_KEY] =
         g_param_spec_string("api-key", "API Key",
                             "OctoPrint API key",
                             "",
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
     octoprint_properties[PROP_POLL_SECONDS] =
         g_param_spec_uint("poll-seconds", "Poll seconds",
                           "Poll cadence (seconds)",
                           1, G_MAXUINT, OCTOPRINT_DEFAULT_POLL_SECONDS,
-                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_OCTOPRINT_PROPERTIES,

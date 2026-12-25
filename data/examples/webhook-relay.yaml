@@ -26,7 +26,6 @@ pods: |
 modules:
   inotify:
     enabled: true
-    recursive: false
   cron:
     enabled: true
   webhook:

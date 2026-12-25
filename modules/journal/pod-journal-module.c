@@ -322,8 +322,7 @@ pod_journal_module_get_config_example(PodModule *module)
         "  journal:\n"
         "    enabled: true\n"
         "    match_unit: \"\"\n"
-        "    match_pattern: \"\"\n"
-        "    poll_interval_ms: 500\n";
+        "    match_pattern: \"\"\n";
 }
 
 static const gchar *
@@ -336,7 +335,6 @@ pod_journal_module_get_help(PodModule *module)
         "    enabled: true\n"
         "    match_unit: \"\"        # Filter by systemd unit (e.g. \"sshd.service\")\n"
         "    match_pattern: \"\"     # Regex filter applied to MESSAGE field\n"
-        "    poll_interval_ms: 500  # (reserved for future use)\n"
         "\n"
         "  DSL:\n"
         "    journal->config(match_filter: \"sshd.service\");\n"
@@ -413,15 +411,16 @@ pod_journal_module_create_instance(PodModule   *self,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
-    const gchar *match = NULL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        match = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "match-filter",
+                                     constructor_args, 0);
 
-    return POD_MODULE(pod_journal_module_new(match));
+    return instance;
 }
 
 /* --- Constructor parameter introspection --- */
@@ -540,7 +539,7 @@ pod_journal_module_class_init(PodJournalModuleClass *klass)
                             "Journal entry match filter string",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

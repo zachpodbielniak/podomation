@@ -25,6 +25,8 @@ enum
     PROP_HOST,
     PROP_USER,
     PROP_PORT,
+    PROP_POLL_INTERVAL_SECONDS,
+    PROP_CAPACITY_THRESHOLD,
     N_PROPERTIES
 };
 
@@ -237,14 +239,6 @@ pod_fs_zfs_module_deactivate(PodModule *module)
         iface->stop(POD_EVENT_SOURCE(module));
 }
 
-static void
-pod_fs_zfs_module_configure_impl(PodModule *module,
-                                  gpointer   config)
-{
-    (void)module;
-    (void)config;
-}
-
 /* --- create_instance / get_constructor_params --- */
 
 static const PodConstructorParamInfo fs_zfs_constructor_params[] = {
@@ -275,66 +269,27 @@ static const PodConstructorParamInfo fs_zfs_constructor_params[] = {
     }
 };
 
-/*
- * Optional constructor arguments arrive as empty strings when the engine
- * pads a kwargs call, so treat "" as absent.
- */
-static const gchar *
-fs_zfs_ctor_arg(GPtrArray *args, guint index)
-{
-    const gchar *value;
-
-    if (args == NULL || index >= args->len)
-        return NULL;
-
-    value = g_ptr_array_index(args, index);
-    if (value == NULL || value[0] == '\0')
-        return NULL;
-
-    return value;
-}
-
 static PodModule *
 pod_fs_zfs_module_create_instance(PodModule   *self,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
-    PodFsZfsModule *instance;
-    const gchar    *pool_name;
-    const gchar    *host;
-    const gchar    *user;
-    const gchar    *port;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    pool_name = fs_zfs_ctor_arg(constructor_args, 0);
-    if (pool_name == NULL)
-        pool_name = "*";
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "pool-name",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "host",
+                                     constructor_args, 1);
+    pod_module_apply_constructor_arg(instance, "user",
+                                     constructor_args, 2);
+    pod_module_apply_constructor_arg(instance, "port",
+                                     constructor_args, 3);
 
-    instance = pod_fs_zfs_module_new(pool_name);
-
-    host = fs_zfs_ctor_arg(constructor_args, 1);
-    user = fs_zfs_ctor_arg(constructor_args, 2);
-    port = fs_zfs_ctor_arg(constructor_args, 3);
-
-    if (host != NULL)
-        g_object_set(instance, "host", host, NULL);
-    if (user != NULL)
-        g_object_set(instance, "user", user, NULL);
-
-    if (port != NULL)
-    {
-        guint64 parsed = g_ascii_strtoull(port, NULL, 10);
-
-        if (parsed >= 1 && parsed <= 65535)
-            g_object_set(instance, "port", (guint)parsed, NULL);
-        else
-            g_warning("fs_zfs: ignoring out-of-range port '%s' for host '%s'",
-                      port, host != NULL ? host : "");
-    }
-
-    return POD_MODULE(instance);
+    return instance;
 }
 
 gchar *
@@ -376,6 +331,12 @@ pod_fs_zfs_module_get_property(GObject    *object,
     case PROP_PORT:
         g_value_set_uint(value, self->port);
         break;
+    case PROP_POLL_INTERVAL_SECONDS:
+        g_value_set_uint(value, self->poll_interval_seconds);
+        break;
+    case PROP_CAPACITY_THRESHOLD:
+        g_value_set_uint(value, self->capacity_threshold);
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
         break;
@@ -406,6 +367,12 @@ pod_fs_zfs_module_set_property(GObject      *object,
         break;
     case PROP_PORT:
         self->port = g_value_get_uint(value);
+        break;
+    case PROP_POLL_INTERVAL_SECONDS:
+        self->poll_interval_seconds = g_value_get_uint(value);
+        break;
+    case PROP_CAPACITY_THRESHOLD:
+        self->capacity_threshold = g_value_get_uint(value);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -469,7 +436,6 @@ pod_fs_zfs_module_class_init(PodFsZfsModuleClass *klass)
     module_class->get_help               = pod_fs_zfs_module_get_help;
     module_class->activate               = pod_fs_zfs_module_activate;
     module_class->deactivate             = pod_fs_zfs_module_deactivate;
-    module_class->configure              = pod_fs_zfs_module_configure_impl;
     module_class->create_instance        = pod_fs_zfs_module_create_instance;
     module_class->get_constructor_params = pod_fs_zfs_module_get_constructor_params;
 
@@ -484,7 +450,7 @@ pod_fs_zfs_module_class_init(PodFsZfsModuleClass *klass)
                             "ZFS pool to watch, or \"*\" for all pools",
                             "*",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**
@@ -513,6 +479,18 @@ pod_fs_zfs_module_class_init(PodFsZfsModuleClass *klass)
                           "Port",
                           "SSH port for a remote pool (0 = ssh default)",
                           0, 65535, 0,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    fs_zfs_properties[PROP_POLL_INTERVAL_SECONDS] =
+        g_param_spec_uint("poll-interval-seconds", "Seconds between two polls",
+                          "Seconds between two polls",
+                          1, G_MAXUINT, 60,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    fs_zfs_properties[PROP_CAPACITY_THRESHOLD] =
+        g_param_spec_uint("capacity-threshold", "Capacity percentage that raises on_capacity_threshold",
+                          "Capacity percentage that raises on_capacity_threshold",
+                          1, 100, 80,
                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

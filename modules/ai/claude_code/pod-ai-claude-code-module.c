@@ -360,6 +360,7 @@ pod_ai_claude_code_module_create_instance(PodModule   *module,
     inst->session_persist   = tmpl->session_persist;
     inst->skip_permissions  = tmpl->skip_permissions;
     inst->working_directory = g_strdup(tmpl->working_directory);
+    g_free(inst->mode);
     inst->mode              = g_strdup(tmpl->mode);
 
     if (tmpl->options != NULL)

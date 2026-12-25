@@ -266,20 +266,16 @@ pod_sysmon_module_create_instance(PodModule   *self,
                                   const gchar *constructor_name,
                                   GPtrArray   *constructor_args)
 {
-    guint poll = SYSMON_DEFAULT_POLL_S;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        guint64 v = g_ascii_strtoull(g_ptr_array_index(constructor_args, 0),
-                                     NULL, 10);
-        if (v > 0 && v <= G_MAXUINT)
-            poll = (guint)v;
-    }
-    return POD_MODULE(g_object_new(POD_TYPE_SYSMON_MODULE,
-                                   "poll-seconds", poll, NULL));
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "poll-seconds",
+                                     constructor_args, 0);
+
+    return instance;
 }
 
 static const PodConstructorParamInfo sysmon_constructor_params[] = {
@@ -361,7 +357,7 @@ pod_sysmon_module_class_init(PodSysmonModuleClass *klass)
     sysmon_properties[PROP_POLL_SECONDS] =
         g_param_spec_uint("poll-seconds", "Poll seconds", "Sample cadence",
                           1, G_MAXUINT, SYSMON_DEFAULT_POLL_S,
-                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
     g_object_class_install_properties(object_class, N_SYSMON_PROPERTIES,
                                       sysmon_properties);

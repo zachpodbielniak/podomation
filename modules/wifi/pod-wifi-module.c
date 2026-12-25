@@ -683,27 +683,18 @@ pod_wifi_module_create_instance(PodModule   *self,
                                 const gchar *constructor_name,
                                 GPtrArray   *constructor_args)
 {
-    const gchar *interface     = "";
-    guint        scan_interval = WIFI_DEFAULT_SCAN_INTERVAL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        interface = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "interface",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "scan-interval",
+                                     constructor_args, 1);
 
-    if (constructor_args != NULL && constructor_args->len > 1)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 1);
-        guint64      val = g_ascii_strtoull(arg, NULL, 10);
-        if (val <= G_MAXUINT)
-            scan_interval = (guint)val;
-    }
-
-    return POD_MODULE(g_object_new(POD_TYPE_WIFI_MODULE,
-                                   "interface", interface,
-                                   "scan-interval", scan_interval,
-                                   NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo wifi_constructor_params[] = {
@@ -836,7 +827,7 @@ pod_wifi_module_class_init(PodWifiModuleClass *klass)
                             "WiFi interface, or empty for all WiFi devices",
                             "",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     wifi_properties[PROP_SCAN_INTERVAL] =
@@ -844,7 +835,7 @@ pod_wifi_module_class_init(PodWifiModuleClass *klass)
                           "Seconds between automatic scans (0 = NM default)",
                           0, G_MAXUINT, WIFI_DEFAULT_SCAN_INTERVAL,
                           G_PARAM_READWRITE |
-                          G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_WIFI_PROPERTIES,

@@ -471,6 +471,8 @@ test_power_module_create_instance_bad_arg(void)
 
     /* A non-numeric / zero arg falls back to the default interval. */
     g_ptr_array_add(args, g_strdup("not-a-number"));
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*poll-interval-ms*kept*");
     inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
     g_assert_nonnull(inst);
     g_object_get(inst, "poll-interval-ms", &interval, NULL);

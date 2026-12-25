@@ -217,14 +217,6 @@ pod_udev_module_deactivate(PodModule *module)
         iface->stop(POD_EVENT_SOURCE(module));
 }
 
-static void
-pod_udev_module_configure_impl(PodModule *module,
-                                gpointer   config)
-{
-    (void)module;
-    (void)config;
-}
-
 /* --- GObject overrides --- */
 
 static void
@@ -315,33 +307,22 @@ pod_udev_module_create_instance(PodModule   *self,
                                 const gchar *constructor_name,
                                 GPtrArray   *constructor_args)
 {
-    const gchar *subsystem = NULL;
-    const gchar *devtype   = NULL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "subsystem",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "devtype",
+                                     constructor_args, 1);
 
-        if (arg != NULL && arg[0] != '\0')
-            subsystem = arg;
-    }
-
-    if (constructor_args != NULL && constructor_args->len > 1)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 1);
-
-        if (arg != NULL && arg[0] != '\0')
-            devtype = arg;
-    }
-
-    if (subsystem == NULL)
+    if (POD_UDEV_MODULE(instance)->subsystem == NULL)
         g_warning("udev: pod created with no subsystem; "
                   "use udev->new(\"block\")");
 
-    return POD_MODULE(pod_udev_module_new(subsystem, devtype));
+    return instance;
 }
 
 static void
@@ -361,7 +342,6 @@ pod_udev_module_class_init(PodUdevModuleClass *klass)
     module_class->get_help               = pod_udev_module_get_help;
     module_class->activate               = pod_udev_module_activate;
     module_class->deactivate             = pod_udev_module_deactivate;
-    module_class->configure              = pod_udev_module_configure_impl;
     module_class->create_instance        = pod_udev_module_create_instance;
     module_class->get_constructor_params = pod_udev_module_get_constructor_params;
 
@@ -376,7 +356,7 @@ pod_udev_module_class_init(PodUdevModuleClass *klass)
                             "Udev subsystem to monitor",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**
@@ -391,7 +371,7 @@ pod_udev_module_class_init(PodUdevModuleClass *klass)
                             "Optional device type filter",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

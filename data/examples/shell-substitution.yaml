@@ -90,7 +90,6 @@ modules:
     enabled: true
   inotify:
     enabled: true
-    recursive: false
   network:
     enabled: true
     timeout_seconds: 10

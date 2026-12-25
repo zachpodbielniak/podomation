@@ -1077,8 +1077,7 @@ pod_postgres_module_get_config_example(PodModule *module)
     return
         "  db_postgres:\n"
         "    enabled: false\n"
-        "    connection_string: \"\"\n"
-        "    listen_channels: \"\"\n";
+        "    connection_string: \"\"\n";
 }
 
 static const gchar *
@@ -1096,7 +1095,6 @@ pod_postgres_module_get_help(PodModule *module)
         "    user: \"\"\n"
         "    password: \"\"\n"
         "    sslmode: \"prefer\"\n"
-        "    listen_channels: \"\"     # Comma-separated LISTEN channels\n"
         "\n"
         "CONSTRUCTOR\n"
         "  new([connection_string])   Create a PostgreSQL database instance\n"

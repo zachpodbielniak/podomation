@@ -9,6 +9,7 @@
 
 
 #include "pod-event-source.h"
+#include "../module/pod-module.h"
 
 /**
  * SECTION:pod-event-source
@@ -63,6 +64,11 @@ pod_event_source_start(PodEventSource  *self,
 
     iface = POD_EVENT_SOURCE_GET_IFACE(self);
     g_return_val_if_fail(iface->start != NULL, FALSE);
+
+    /* Here, and not in each webhook module, so that the next one has it. */
+    if (POD_IS_MODULE(self) &&
+        !pod_module_check_credentials(POD_MODULE(self), error))
+        return FALSE;
 
     /*
      * Start with @context pushed. A SoupServer, a GSocketService, a

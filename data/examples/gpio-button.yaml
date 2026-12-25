@@ -28,7 +28,6 @@ pods: |
 modules:
   gpio:
     enabled: true
-    chip_path: "/dev/gpiochip0"
   timer:
     enabled: true
   log:

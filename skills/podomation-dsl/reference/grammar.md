@@ -356,7 +356,9 @@ network->config_from_file("/etc/podomation/network.yaml");
 
 `->config(key: value)` is validated against the module's real GObject properties, so an
 unknown key is a hard error at validate time. Check names with
-`podomation help-module <module>` first.
+`podomation help-module <module>` first. What it sets reaches every pod made from the
+module afterwards; a pod's own constructor arguments win. An unknown key in the YAML
+`modules:` block is only a warning (`modules.NAME.KEY is ignored`), so read the log.
 
 ## Embedded languages
 

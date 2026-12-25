@@ -171,24 +171,18 @@ pod_market_module_create_instance(PodModule   *self,
                                   const gchar *constructor_name,
                                   GPtrArray   *constructor_args)
 {
-    const gchar *ids = "bitcoin";
-    guint        poll = MARKET_DEFAULT_POLL_MIN;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        ids = g_ptr_array_index(constructor_args, 0);
-    if (constructor_args != NULL && constructor_args->len > 1)
-    {
-        guint64 v = g_ascii_strtoull(g_ptr_array_index(constructor_args, 1),
-                                     NULL, 10);
-        if (v > 0 && v <= G_MAXUINT)
-            poll = (guint)v;
-    }
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "ids",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "poll-min",
+                                     constructor_args, 1);
 
-    return POD_MODULE(g_object_new(POD_TYPE_MARKET_MODULE,
-                                   "ids", ids, "poll-min", poll, NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo market_constructor_params[] = {
@@ -281,12 +275,12 @@ pod_market_module_class_init(PodMarketModuleClass *klass)
 
     market_properties[PROP_IDS] =
         g_param_spec_string("ids", "Ids", "CoinGecko ids", "bitcoin",
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
     market_properties[PROP_POLL_MIN] =
         g_param_spec_uint("poll-min", "Poll minutes", "Poll cadence (minutes)",
                           1, G_MAXUINT, MARKET_DEFAULT_POLL_MIN,
-                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_MARKET_PROPERTIES,

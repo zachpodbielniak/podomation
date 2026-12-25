@@ -778,6 +778,10 @@ pod_forgejo_module_start(PodEventSource  *source,
         return TRUE;
     }
 
+    if (self->webhook_secret == NULL || self->webhook_secret[0] == '\0')
+        g_warning("forgejo: no webhook_secret configured, "
+                  "accepting all incoming webhooks");
+
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);
 

@@ -708,7 +708,7 @@ email->config(smtp_server: "smtp.example.com", smtp_port: 587,
 email->config_from_file("/etc/podomation/email.yaml");
 #+end_src
 
-*How it works:* The engine converts underscore-separated kwarg names (e.g., =smtp_server=) to GObject property names (e.g., =smtp-server=) and calls =g_object_set()= on the template module. Type coercion from GVariant to GValue is automatic (string, boolean, integer, double).
+*How it works:* The engine converts underscore-separated kwarg names (e.g., =smtp_server=) to GObject property names (e.g., =smtp-server=) and sets the property on the template module with =pod_module_set_setting()=. Type coercion from GVariant to GValue is automatic (string, boolean, integer, double); a name the module does not have, and a value that cannot be the property's, are errors. A pod made afterwards inherits all of it.
 
 *Pod constructors also support kwargs:*
 
@@ -729,7 +729,9 @@ To support DSL kwargs in a custom module:
 2. Implement =set_property()= and =get_property()= on the GObject class.
 3. The engine handles the rest --- no additional code needed for =->config()= kwargs.
 
-For =->config_from_file()=, the engine loads the YAML via =pod_config_load_from_file()= and passes it to the module's =configure()= vfunc.
+For =->config_from_file()= the engine loads the YAML via =pod_config_load_module_file()= and configures the module from it. The file is either a whole configuration with a =modules:= block or just the module's own keys. =->new_from_config()= does the same to that one pod.
+
+A key of the =modules:= block needs no code either: one that has no field in =PodConfig= is set on the property of the same name, and one with no property is reported as ignored. Override =configure()= only for a setting that is not a property, and never with an empty function: a module with its own =configure()= is taken to have read its fields, so an empty one hides a key nobody reads.
 
 ** Module Loading
 :PROPERTIES:
@@ -841,13 +843,14 @@ my_module_create_instance(PodModule   *self,
                           const gchar *constructor_name,
                           GPtrArray   *constructor_args)
 {
-    MyModule *instance = my_module_new();
+    PodModule *instance;
 
-    /* YAML config first, constructor arguments on top. */
-    pod_module_inherit_config(POD_MODULE(instance), self);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "url", constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "port", constructor_args, 1);
 
-    /* ... apply constructor_args ... */
-    return POD_MODULE(instance);
+    return instance;
 }
 #+end_src
 
@@ -856,8 +859,12 @@ Three rules:
 1. *Make the parameters optional and inherit the config.* configure() writes the
    =modules:= block into the registered template module, so a create_instance()
    that builds a bare instance throws that configuration away.
-   =pod_module_inherit_config()= copies every readable, writable,
-   non-construct-only property from the template. Existing deployments that
+   =pod_module_new_instance()= makes one that has it: =configure()= is run
+   on it too, and every readable, writable property that is not
+   construct-only is copied from the template, so do not make a setting
+   construct-only. =pod_module_apply_constructor_arg()= leaves the
+   configured value alone when the argument is absent, and warns when it
+   cannot be used. Existing deployments that
    configure everything in YAML and write =my_module->new()= keep working.
 2. *Also declare =get_constructor_params()=.* Without it the engine cannot map
    keyword arguments onto positional order, and the LSP cannot offer a

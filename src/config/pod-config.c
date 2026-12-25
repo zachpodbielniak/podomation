@@ -89,6 +89,10 @@ pod_config_clear_all(PodConfig *self)
 	g_clear_pointer(&self->state_persistence_path, g_free);
 	g_clear_pointer(&self->global_vars, g_hash_table_unref);
 	g_clear_pointer(&self->pod_vars, g_hash_table_unref);
+	g_clear_pointer(&self->module_settings, g_hash_table_unref);
+	g_clear_pointer(&self->module_unresolved, g_hash_table_unref);
+	g_clear_pointer(&self->module_fields, g_hash_table_unref);
+	g_clear_pointer(&self->module_blocks, g_hash_table_unref);
 }
 
 static void
@@ -158,6 +162,18 @@ pod_config_clear_strings(PodConfig *self)
 
 	/* log */
 	g_clear_pointer(&m->log.log_file, g_free);
+
+	/* journal, socket, dns_monitor, matrix, metrics */
+	g_clear_pointer(&m->journal.match_unit, g_free);
+	g_clear_pointer(&m->journal.match_pattern, g_free);
+	g_clear_pointer(&m->socket.default_address, g_free);
+	g_clear_pointer(&m->socket.socket_type, g_free);
+	g_clear_pointer(&m->dns_monitor.dns_server, g_free);
+	g_clear_pointer(&m->matrix.homeserver, g_free);
+	g_clear_pointer(&m->matrix.access_token, g_free);
+	g_clear_pointer(&m->matrix.user_id, g_free);
+	g_clear_pointer(&m->metrics.endpoint, g_free);
+	g_clear_pointer(&m->metrics.protocol, g_free);
 
 	/* container */
 	g_clear_pointer(&m->container.runtime, g_free);
@@ -234,6 +250,15 @@ pod_config_clear_strings(PodConfig *self)
 
     /* state_store: release the configured path on reload and disposal. */
     g_clear_pointer(&m->state_store.db_path, g_free);
+
+	/* db_sqlite, db_postgres */
+	g_clear_pointer(&m->db_sqlite.db_path, g_free);
+	g_clear_pointer(&m->db_postgres.connection_string, g_free);
+	g_clear_pointer(&m->db_postgres.host, g_free);
+	g_clear_pointer(&m->db_postgres.dbname, g_free);
+	g_clear_pointer(&m->db_postgres.user, g_free);
+	g_clear_pointer(&m->db_postgres.password, g_free);
+	g_clear_pointer(&m->db_postgres.sslmode, g_free);
 
 	/* homeassistant */
 	g_clear_pointer(&m->homeassistant.url, g_free);
@@ -674,7 +699,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->github.webhook_secret = NULL;
 	m->github.access_token   = NULL;
 	m->github.webhook_path   = g_strdup("/github");
-	m->github.listen_port    = 9876;
+	m->github.listen_port    = 0;       /* no port, no listener */
 	m->github.bind_address   = g_strdup("0.0.0.0");
 
 	/* gitlab (disabled by default) */
@@ -683,7 +708,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->gitlab.webhook_secret = NULL;
 	m->gitlab.access_token   = NULL;
 	m->gitlab.webhook_path   = g_strdup("/gitlab");
-	m->gitlab.listen_port    = 9877;
+	m->gitlab.listen_port    = 0;
 	m->gitlab.bind_address   = g_strdup("0.0.0.0");
 
 	/* rss (disabled by default) */
@@ -865,6 +890,25 @@ pod_config_set_defaults(PodConfig *self)
 	m->qbittorrent.poll_interval_ms         = 5000;
 	m->qbittorrent.stall_threshold_seconds  = 300;
 	m->qbittorrent.free_space_threshold_gb    = 5;
+
+	/*
+	 * db_sqlite, db_postgres: the modules' own defaults, since their
+	 * configure() takes every one of these as it stands.
+	 */
+	m->db_sqlite.enabled         = FALSE;
+	m->db_sqlite.db_path         = NULL;
+	m->db_sqlite.wal_mode        = TRUE;
+	m->db_sqlite.busy_timeout_ms = 5000;
+	m->db_sqlite.foreign_keys    = TRUE;
+
+	m->db_postgres.enabled           = FALSE;
+	m->db_postgres.connection_string = NULL;
+	m->db_postgres.host              = NULL;
+	m->db_postgres.port              = 5432;
+	m->db_postgres.dbname            = NULL;
+	m->db_postgres.user              = NULL;
+	m->db_postgres.password          = NULL;
+	m->db_postgres.sslmode           = NULL;
 
 	/* udev */
 	m->udev.enabled          = FALSE;
@@ -1893,20 +1937,35 @@ pod_config_populate_from_root(PodConfig    *self,
 /* Internal: helper to read a single module's mapping into its struct  */
 /* ------------------------------------------------------------------ */
 
-/**
- * pod_config_read_module_string:
- *
- * If @key exists in @map, replace the target gchar** field.
+/*
+ * The keys the loader below has asked for, as "<map address>/<key>", on
+ * the thread that is loading; NULL outside pod_config_load_module_configs().
+ * Whatever is in a module's block and was never asked for is a key this
+ * file does not know, which used to vanish without a word.
  */
+static GPrivate module_keys_read = G_PRIVATE_INIT(NULL);
+
+static void
+pod_config_note_key(YamlMapping *map,
+                    const gchar *key)
+{
+	GHashTable *read = g_private_get(&module_keys_read);
+
+	if (read != NULL)
+		g_hash_table_add(read, g_strdup_printf("%p/%s", (gpointer)map, key));
+}
+
 /**
  * pod_config_expand_env_vars:
  *
  * Expand `${VAR_NAME}` references in @input using g_getenv().
- * Unset variables expand to empty string. Returns a newly allocated
- * string that the caller must free with g_free().
+ * Unset variables expand to empty string, and set @unresolved (nullable),
+ * as an empty one does. Returns a newly allocated string that the caller
+ * must free with g_free().
  */
 static gchar *
-pod_config_expand_env_vars(const gchar *input)
+pod_config_expand_env_vars(const gchar *input,
+                           gboolean    *unresolved)
 {
 	GString     *result;
 	const gchar *p;
@@ -1934,8 +1993,10 @@ pod_config_expand_env_vars(const gchar *input)
 
 				var_name = g_strndup(start, (gsize)(close - start));
 				env_val  = g_getenv(var_name);
-				if (env_val != NULL)
+				if (env_val != NULL && *env_val != '\0')
 					g_string_append(result, env_val);
+				else if (unresolved != NULL)
+					*unresolved = TRUE;
 				p = close + 1;
 			} else {
 				g_string_append_c(result, *p);
@@ -1950,6 +2011,46 @@ pod_config_expand_env_vars(const gchar *input)
 	return g_string_free(result, FALSE);
 }
 
+gboolean
+pod_config_setting_is_inbound_credential(const gchar *name)
+{
+	static const gchar *const names[] = {
+		"signing_secret", "webhook_secret", "public_key",
+		"auth_user", "auth_pass", NULL
+	};
+	g_autofree gchar *key = NULL;
+
+	g_return_val_if_fail(name != NULL, FALSE);
+
+	key = g_strdelimit(g_strdup(name), "-", '_');
+	return g_strv_contains(names, key);
+}
+
+gchar *
+pod_config_expand_setting(const gchar *name,
+                          const gchar *value,
+                          gboolean    *unresolved)
+{
+	g_autofree gchar *expanded = NULL;
+	gboolean          missing = FALSE;
+
+	g_return_val_if_fail(name != NULL, NULL);
+
+	expanded = pod_config_expand_env_vars(value, &missing);
+	if (unresolved != NULL)
+		*unresolved = missing;
+
+	if (missing && pod_config_setting_is_inbound_credential(name))
+		return g_strdup("");
+
+	return (gchar *)g_steal_pointer(&expanded);
+}
+
+/**
+ * pod_config_read_module_string:
+ *
+ * If @key exists in @map, replace the target gchar** field.
+ */
 static void
 pod_config_read_module_string(YamlMapping  *map,
                               const gchar  *key,
@@ -1957,10 +2058,11 @@ pod_config_read_module_string(YamlMapping  *map,
 {
 	const gchar *val;
 
+	pod_config_note_key(map, key);
 	val = yaml_mapping_get_string_member(map, key);
 	if (val != NULL) {
 		g_free(*field);
-		*field = pod_config_expand_env_vars(val);
+		*field = pod_config_expand_setting(key, val, NULL);
 	}
 }
 
@@ -1974,6 +2076,7 @@ pod_config_read_module_uint(YamlMapping *map,
                             const gchar *key,
                             guint       *field)
 {
+	pod_config_note_key(map, key);
 	if (yaml_mapping_has_member(map, key))
 		*field = (guint)yaml_mapping_get_int_member(map, key);
 }
@@ -1983,6 +2086,7 @@ pod_config_read_module_double(YamlMapping *map,
                               const gchar *key,
                               gdouble     *field)
 {
+	pod_config_note_key(map, key);
 	if (yaml_mapping_has_member(map, key))
 		*field = yaml_mapping_get_double_member(map, key);
 }
@@ -2017,7 +2121,7 @@ pod_config_collect_option(YamlMapping *mapping,
 
 	g_hash_table_insert(out,
 	                    g_strdup(member_name),
-	                    pod_config_expand_env_vars(scalar));
+	                    pod_config_expand_env_vars(scalar, NULL));
 }
 
 /**
@@ -2037,6 +2141,7 @@ pod_config_read_module_options(YamlMapping  *map,
 {
 	YamlMapping *opts;
 
+	pod_config_note_key(map, "options");
 	opts = yaml_mapping_get_mapping_member(map, "options");
 	if (opts == NULL)
 		return;
@@ -2058,6 +2163,7 @@ pod_config_read_module_bool(YamlMapping *map,
                             const gchar *key,
                             gboolean    *field)
 {
+	pod_config_note_key(map, key);
 	if (yaml_mapping_has_member(map, key))
 		*field = yaml_mapping_get_boolean_member(map, key);
 }
@@ -2067,7 +2173,7 @@ pod_config_read_module_bool(YamlMapping *map,
 /* ------------------------------------------------------------------ */
 
 static void
-pod_config_load_module_configs(PodConfig   *self,
+pod_config_load_module_structs(PodConfig   *self,
                                YamlMapping *modules_map)
 {
 	YamlMapping      *mod;
@@ -2105,15 +2211,12 @@ pod_config_load_module_configs(PodConfig   *self,
 	mod = yaml_mapping_get_mapping_member(modules_map, "inotify");
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled", &m->inotify.enabled);
-		pod_config_read_module_bool(mod, "recursive", &m->inotify.recursive);
 	}
 
 	/* process */
 	mod = yaml_mapping_get_mapping_member(modules_map, "process");
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled", &m->process.enabled);
-		pod_config_read_module_string(mod, "default_shell",
-		                              &m->process.default_shell);
 		pod_config_read_module_uint(mod, "timeout_seconds",
 		                            &m->process.timeout_seconds);
 	}
@@ -2170,7 +2273,6 @@ pod_config_load_module_configs(PodConfig   *self,
 	mod = yaml_mapping_get_mapping_member(modules_map, "gpio");
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled", &m->gpio.enabled);
-		pod_config_read_module_string(mod, "chip_path", &m->gpio.chip_path);
 	}
 
 	/* public_ip */
@@ -2195,14 +2297,12 @@ pod_config_load_module_configs(PodConfig   *self,
 	mod = yaml_mapping_get_mapping_member(modules_map, "print");
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled", &m->print.enabled);
-		pod_config_read_module_bool(mod, "colorize", &m->print.colorize);
 	}
 
 	/* log */
 	mod = yaml_mapping_get_mapping_member(modules_map, "log");
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled", &m->log.enabled);
-		pod_config_read_module_string(mod, "log_file", &m->log.log_file);
 	}
 
 	/* system */
@@ -2233,8 +2333,6 @@ pod_config_load_module_configs(PodConfig   *self,
 		                              &m->journal.match_unit);
 		pod_config_read_module_string(mod, "match_pattern",
 		                              &m->journal.match_pattern);
-		pod_config_read_module_uint(mod, "poll_interval_ms",
-		                            &m->journal.poll_interval_ms);
 	}
 
 	/* exec_pipe */
@@ -2253,8 +2351,6 @@ pod_config_load_module_configs(PodConfig   *self,
 		                              &m->socket.default_address);
 		pod_config_read_module_uint(mod, "default_port",
 		                            &m->socket.default_port);
-		pod_config_read_module_string(mod, "socket_type",
-		                              &m->socket.socket_type);
 	}
 
 	/* cert_monitor */
@@ -2271,8 +2367,6 @@ pod_config_load_module_configs(PodConfig   *self,
 	mod = yaml_mapping_get_mapping_member(modules_map, "dns_monitor");
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled", &m->dns_monitor.enabled);
-		pod_config_read_module_string(mod, "dns_server",
-		                              &m->dns_monitor.dns_server);
 		pod_config_read_module_uint(mod, "check_interval_seconds",
 		                            &m->dns_monitor.check_interval_seconds);
 	}
@@ -2315,7 +2409,6 @@ pod_config_load_module_configs(PodConfig   *self,
 	mod = yaml_mapping_get_mapping_member(modules_map, "container");
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled", &m->container.enabled);
-		pod_config_read_module_string(mod, "runtime", &m->container.runtime);
 		pod_config_read_module_string(mod, "socket_path",
 		                              &m->container.socket_path);
 		pod_config_read_module_string(mod, "default_connection",
@@ -2582,6 +2675,7 @@ pod_config_load_module_configs(PodConfig   *self,
 		{
 			YamlSequence *filters;
 
+			pod_config_note_key(mod, "event_filters");
 			filters = yaml_mapping_get_sequence_member(mod, "event_filters");
 			if (filters != NULL) {
 				guint i;
@@ -2623,6 +2717,7 @@ pod_config_load_module_configs(PodConfig   *self,
 		{
 			const gchar *prio_str;
 
+			pod_config_note_key(mod, "default_priority");
 			prio_str = yaml_mapping_get_string_member(mod,
 			                                          "default_priority");
 			if (prio_str != NULL)
@@ -3035,6 +3130,42 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->qbittorrent.free_space_threshold_gb);
 	}
 
+	/* db_sqlite */
+	mod = yaml_mapping_get_mapping_member(modules_map, "db_sqlite");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod,   "enabled",
+		                            &m->db_sqlite.enabled);
+		pod_config_read_module_string(mod, "db_path",
+		                              &m->db_sqlite.db_path);
+		pod_config_read_module_bool(mod,   "wal_mode",
+		                            &m->db_sqlite.wal_mode);
+		pod_config_read_module_uint(mod,   "busy_timeout_ms",
+		                            &m->db_sqlite.busy_timeout_ms);
+		pod_config_read_module_bool(mod,   "foreign_keys",
+		                            &m->db_sqlite.foreign_keys);
+	}
+
+	/* db_postgres */
+	mod = yaml_mapping_get_mapping_member(modules_map, "db_postgres");
+	if (mod != NULL) {
+		pod_config_read_module_bool(mod,   "enabled",
+		                            &m->db_postgres.enabled);
+		pod_config_read_module_string(mod, "connection_string",
+		                              &m->db_postgres.connection_string);
+		pod_config_read_module_string(mod, "host",
+		                              &m->db_postgres.host);
+		pod_config_read_module_uint(mod,   "port",
+		                            &m->db_postgres.port);
+		pod_config_read_module_string(mod, "dbname",
+		                              &m->db_postgres.dbname);
+		pod_config_read_module_string(mod, "user",
+		                              &m->db_postgres.user);
+		pod_config_read_module_string(mod, "password",
+		                              &m->db_postgres.password);
+		pod_config_read_module_string(mod, "sslmode",
+		                              &m->db_postgres.sslmode);
+	}
+
 	/* udev */
 	mod = yaml_mapping_get_mapping_member(modules_map, "udev");
 	if (mod != NULL) {
@@ -3044,8 +3175,6 @@ pod_config_load_module_configs(PodConfig   *self,
 		                              &m->udev.subsystem_filter);
 		pod_config_read_module_string(mod, "devtype_filter",
 		                              &m->udev.devtype_filter);
-		pod_config_read_module_uint(mod,   "debounce_ms",
-		                            &m->udev.debounce_ms);
 	}
 
 	/* fs_mount */
@@ -3053,8 +3182,6 @@ pod_config_load_module_configs(PodConfig   *self,
 	if (mod != NULL) {
 		pod_config_read_module_bool(mod, "enabled",
 		                            &m->fs_mount.enabled);
-		pod_config_read_module_bool(mod, "watch_all",
-		                            &m->fs_mount.watch_all);
 	}
 
 	/* fs_zfs */
@@ -3066,10 +3193,6 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->fs_zfs.poll_interval_seconds);
 		pod_config_read_module_uint(mod,   "capacity_threshold",
 		                            &m->fs_zfs.capacity_threshold);
-		pod_config_read_module_string(mod, "zpool_path",
-		                              &m->fs_zfs.zpool_path);
-		pod_config_read_module_string(mod, "zfs_path",
-		                              &m->fs_zfs.zfs_path);
 	}
 
 	/* fs_btrfs */
@@ -3081,8 +3204,6 @@ pod_config_load_module_configs(PodConfig   *self,
 		                            &m->fs_btrfs.poll_interval_seconds);
 		pod_config_read_module_uint(mod,   "capacity_threshold",
 		                            &m->fs_btrfs.capacity_threshold);
-		pod_config_read_module_string(mod, "btrfs_path",
-		                              &m->fs_btrfs.btrfs_path);
 	}
 
 	/* vm_proxmox */
@@ -3118,4 +3239,254 @@ pod_config_load_module_configs(PodConfig   *self,
 		pod_config_read_module_uint(mod,   "reconnect_interval_s",
 		                            &m->vm_virtmanager.reconnect_interval_s);
 	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Internal: what a module's block says that no struct field holds     */
+/* ------------------------------------------------------------------ */
+
+/* Where pod_config_collect_module() has got to. */
+typedef struct
+{
+	PodConfig   *config;
+	const gchar *module_name;
+	GHashTable  *read;
+} ModuleCollect;
+
+/* @table's entry for @module_name, made when there is none. */
+static GHashTable *
+pod_config_module_table(GHashTable  **table,
+                        const gchar  *module_name)
+{
+	GHashTable *inner;
+
+	if (*table == NULL)
+		*table = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+		                               (GDestroyNotify)g_hash_table_unref);
+
+	inner = g_hash_table_lookup(*table, module_name);
+	if (inner == NULL)
+	{
+		inner = g_hash_table_new_full(g_str_hash, g_str_equal,
+		                              g_free, g_free);
+		g_hash_table_insert(*table, g_strdup(module_name), inner);
+	}
+
+	return inner;
+}
+
+static void
+pod_config_collect_key(YamlMapping *mapping,
+                       const gchar *key,
+                       YamlNode    *node,
+                       gpointer     user_data)
+{
+	ModuleCollect    *collect = user_data;
+	g_autofree gchar *read_as = NULL;
+	g_autofree gchar *value = NULL;
+	const gchar      *scalar = NULL;
+	gboolean          unresolved = FALSE;
+	gboolean          known;
+
+	if (key == NULL || node == NULL)
+		return;
+
+	read_as = g_strdup_printf("%p/%s", (gpointer)mapping, key);
+	known = g_strcmp0(key, "enabled") == 0 ||
+	        g_hash_table_contains(collect->read, read_as);
+
+	if (yaml_node_get_node_type(node) == YAML_NODE_SCALAR)
+		scalar = yaml_node_get_scalar(node);
+
+	if (scalar == NULL)
+	{
+		/* A null is a key left blank, not a setting. */
+		if (!known && yaml_node_get_node_type(node) != YAML_NODE_NULL)
+			g_warning("pod-config: modules.%s.%s is not a setting this "
+			          "version knows; it is ignored",
+			          collect->module_name, key);
+		return;
+	}
+
+	value = pod_config_expand_setting(key, scalar, &unresolved);
+	if (unresolved)
+		g_hash_table_insert(
+			pod_config_module_table(&collect->config->module_unresolved,
+			                        collect->module_name),
+			g_strdup(key), g_strdup(key));
+
+	if (g_strcmp0(key, "enabled") == 0)
+		return;
+
+	/* One with a field is kept as well, for a module that never looks at
+	 * its fields. */
+	g_hash_table_insert(
+		pod_config_module_table(known ? &collect->config->module_fields
+		                              : &collect->config->module_settings,
+		                        collect->module_name),
+		g_strdup(key), g_steal_pointer(&value));
+}
+
+static void
+pod_config_collect_module(YamlMapping *mapping,
+                          const gchar *module_name,
+                          YamlNode    *node,
+                          gpointer     user_data)
+{
+	ModuleCollect *collect = user_data;
+	YamlMapping   *block;
+
+	(void)mapping;
+
+	if (module_name == NULL || node == NULL ||
+	    yaml_node_get_node_type(node) != YAML_NODE_MAPPING)
+		return;
+
+	block = yaml_node_get_mapping(node);
+	if (block == NULL)
+		return;
+
+	/* A second load into the same config says these again, or not at all. */
+	if (collect->config->module_settings != NULL)
+		g_hash_table_remove(collect->config->module_settings, module_name);
+	if (collect->config->module_fields != NULL)
+		g_hash_table_remove(collect->config->module_fields, module_name);
+	if (collect->config->module_unresolved != NULL)
+		g_hash_table_remove(collect->config->module_unresolved, module_name);
+
+	if (!yaml_mapping_has_member(block, "enabled") ||
+	    yaml_mapping_get_boolean_member(block, "enabled"))
+	{
+		if (collect->config->module_blocks == NULL)
+			collect->config->module_blocks = g_hash_table_new_full(
+				g_str_hash, g_str_equal, g_free, NULL);
+		g_hash_table_add(collect->config->module_blocks,
+		                 g_strdup(module_name));
+	}
+
+	collect->module_name = module_name;
+	yaml_mapping_foreach_member(block, pod_config_collect_key, collect);
+}
+
+static void
+pod_config_load_module_configs(PodConfig   *self,
+                               YamlMapping *modules_map)
+{
+	g_autoptr(GHashTable) read = NULL;
+	ModuleCollect         collect = { NULL, NULL, NULL };
+
+	read = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+
+	g_private_set(&module_keys_read, read);
+	pod_config_load_module_structs(self, modules_map);
+	g_private_set(&module_keys_read, NULL);
+
+	collect.config = self;
+	collect.read   = read;
+	yaml_mapping_foreach_member(modules_map, pod_config_collect_module,
+	                            &collect);
+}
+
+GHashTable *
+pod_config_get_module_settings(PodConfig   *self,
+                               const gchar *module_name)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	g_return_val_if_fail(module_name != NULL, NULL);
+
+	if (self->module_settings == NULL)
+		return NULL;
+	return g_hash_table_lookup(self->module_settings, module_name);
+}
+
+GHashTable *
+pod_config_get_module_fields(PodConfig   *self,
+                             const gchar *module_name)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	g_return_val_if_fail(module_name != NULL, NULL);
+
+	if (self->module_fields == NULL)
+		return NULL;
+	return g_hash_table_lookup(self->module_fields, module_name);
+}
+
+GHashTable *
+pod_config_get_module_blocks(PodConfig *self)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	return self->module_blocks;
+}
+
+GHashTable *
+pod_config_get_unresolved_settings(PodConfig   *self,
+                                   const gchar *module_name)
+{
+	g_return_val_if_fail(POD_IS_CONFIG(self), NULL);
+	g_return_val_if_fail(module_name != NULL, NULL);
+
+	if (self->module_unresolved == NULL)
+		return NULL;
+	return g_hash_table_lookup(self->module_unresolved, module_name);
+}
+
+gboolean
+pod_config_load_module_file(PodConfig    *self,
+                            const gchar  *module_name,
+                            const gchar  *path,
+                            GError      **error)
+{
+	static const gchar *const sections[] = {
+		"modules", "engine", "pods", "variables", "module_paths", NULL
+	};
+	g_autoptr(YamlParser) parser = NULL;
+	YamlNode    *root_node;
+	YamlMapping *root = NULL;
+	YamlMapping *modules_map;
+	guint        i;
+
+	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(module_name != NULL, FALSE);
+	g_return_val_if_fail(path != NULL, FALSE);
+
+	parser = yaml_parser_new();
+	if (!yaml_parser_load_from_file(parser, path, error))
+		return FALSE;
+
+	root_node = yaml_parser_get_root(parser);
+	if (root_node != NULL &&
+	    yaml_node_get_node_type(root_node) == YAML_NODE_MAPPING)
+		root = yaml_node_get_mapping(root_node);
+
+	if (root == NULL)
+	{
+		g_set_error(error, POD_ERROR, POD_ERROR_CONFIG_PARSE,
+		            "'%s' is not a YAML mapping", path);
+		return FALSE;
+	}
+
+	modules_map = yaml_mapping_get_mapping_member(root, "modules");
+	if (modules_map != NULL &&
+	    yaml_mapping_get_mapping_member(modules_map, module_name) != NULL)
+		return pod_config_populate_from_root(self, root, error);
+
+	for (i = 0; sections[i] != NULL; i++)
+	{
+		if (yaml_mapping_has_member(root, sections[i]))
+		{
+			g_set_error(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+			            "'%s' has no modules.%s section", path, module_name);
+			return FALSE;
+		}
+	}
+
+	/* The module's own block, with nothing round it. */
+	{
+		g_autoptr(YamlMapping) wrapped = yaml_mapping_new();
+
+		yaml_mapping_set_mapping_member(wrapped, module_name, root);
+		pod_config_load_module_configs(self, wrapped);
+	}
+
+	return TRUE;
 }

@@ -2764,15 +2764,16 @@ pod_git_module_create_instance(PodModule   *self,
                                const gchar *constructor_name,
                                GPtrArray   *constructor_args)
 {
-    const gchar *repo_path = NULL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        repo_path = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "repo-path",
+                                     constructor_args, 0);
 
-    return POD_MODULE(pod_git_module_new(repo_path));
+    return instance;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2915,7 +2916,7 @@ pod_git_module_class_init(PodGitModuleClass *klass)
                             "Path to the git repository root",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**

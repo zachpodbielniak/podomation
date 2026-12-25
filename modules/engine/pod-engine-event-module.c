@@ -757,20 +757,19 @@ engine_event_create_instance(PodModule   *self,
                              const gchar *constructor_name,
                              GPtrArray   *constructor_args)
 {
-    PodEngineEventModule *instance;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
     (void)constructor_args;
 
-    instance = pod_engine_event_module_new();
+    instance = pod_module_new_instance(self);
 
     /* Track instance so prototype can forward on_shutdown */
     if (active_instances == NULL)
         active_instances = g_ptr_array_new();
     g_ptr_array_add(active_instances, instance);
 
-    return POD_MODULE(instance);
+    return instance;
 }
 
 /* ------------------------------------------------------------------ */

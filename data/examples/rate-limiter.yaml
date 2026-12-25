@@ -47,7 +47,6 @@ modules:
     enabled: true
   inotify:
     enabled: true
-    recursive: false
   webhook:
     enabled: true
     timeout_seconds: 10

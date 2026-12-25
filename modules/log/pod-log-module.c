@@ -430,8 +430,7 @@ pod_log_module_get_config_example(PodModule *module)
     (void)module;
     return
         "  log:\n"
-        "    enabled: true\n"
-        "    log_file: \"\"\n";
+        "    enabled: true\n";
 }
 
 static const gchar *
@@ -442,7 +441,6 @@ pod_log_module_get_help(PodModule *module)
         "CONFIG\n"
         "  log:\n"
         "    enabled: true\n"
-        "    log_file: \"\"  # Optional log file path (empty = stderr only)\n"
         "\n"
         "HANDLERS\n"
         "  write_info       Log a message at INFO level (g_message)\n"

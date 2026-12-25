@@ -35,10 +35,8 @@ modules:
     bind_address: "0.0.0.0"
   inotify:
     enabled: true
-    recursive: false
   process:
     enabled: true
-    default_shell: "/bin/sh"
     timeout_seconds: 30
   email:
     enabled: true
@@ -68,7 +66,6 @@ modules:
     create_on_subscribe: true
   gpio:
     enabled: false
-    chip_path: "/dev/gpiochip0"
   public_ip:
     enabled: true
     check_url: "https://api.ipify.org"
@@ -78,10 +75,8 @@ modules:
     timeout_seconds: 30
   print:
     enabled: true
-    colorize: true
   log:
     enabled: true
-    log_file: ""
   system:
     enabled: true
   dbus:
@@ -91,7 +86,6 @@ modules:
     enabled: true
     match_unit: ""
     match_pattern: ""
-    poll_interval_ms: 500
   exec_pipe:
     enabled: true
     max_line_length: 65536
@@ -99,14 +93,12 @@ modules:
     enabled: true
     default_address: "127.0.0.1"
     default_port: 0
-    socket_type: "tcp"
   cert_monitor:
     enabled: true
     warning_days: 30
     check_interval_seconds: 86400
   dns_monitor:
     enabled: true
-    dns_server: ""
     check_interval_seconds: 300
   state_store:
     enabled: true
@@ -123,7 +115,6 @@ modules:
     enabled: true
   container:
     enabled: false
-    runtime: "podman"
     socket_path: ""
     # Seconds of silence on the API socket before a read fails. Per read,
     # so a pull that keeps streaming progress is never cut off. 0 waits

@@ -45,7 +45,6 @@ modules:
     db_path: /var/lib/podomation/state.db
   inotify:
     enabled: true
-    recursive: false
   healthcheck:
     enabled: true
   log:

@@ -764,28 +764,20 @@ pod_astronomical_module_create_instance(PodModule   *self,
                                         const gchar *constructor_name,
                                         GPtrArray   *constructor_args)
 {
-    gdouble lat = 0.0;
-    gdouble lon = 0.0;
-    guint   interval = 60;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        lat = g_ascii_strtod(g_ptr_array_index(constructor_args, 0), NULL);
-    if (constructor_args != NULL && constructor_args->len > 1)
-        lon = g_ascii_strtod(g_ptr_array_index(constructor_args, 1), NULL);
-    if (constructor_args != NULL && constructor_args->len > 2)
-    {
-        guint64 v = g_ascii_strtoull(g_ptr_array_index(constructor_args, 2),
-                                     NULL, 10);
-        if (v > 0 && v <= G_MAXUINT)
-            interval = (guint)v;
-    }
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "latitude",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "longitude",
+                                     constructor_args, 1);
+    pod_module_apply_constructor_arg(instance, "check-interval-seconds",
+                                     constructor_args, 2);
 
-    return POD_MODULE(g_object_new(POD_TYPE_ASTRONOMICAL_MODULE,
-                                   "latitude", lat, "longitude", lon,
-                                   "check-interval-seconds", interval, NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo astro_constructor_params[] = {

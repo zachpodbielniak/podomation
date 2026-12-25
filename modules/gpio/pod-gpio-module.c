@@ -177,8 +177,7 @@ pod_gpio_module_get_config_example(PodModule *module)
     (void)module;
     return
         "  gpio:\n"
-        "    enabled: false\n"
-        "    chip_path: \"/dev/gpiochip0\"\n";
+        "    enabled: false\n";
 }
 
 static const gchar *
@@ -189,7 +188,6 @@ pod_gpio_module_get_help(PodModule *module)
         "CONFIG\n"
         "  gpio:\n"
         "    enabled: false\n"
-        "    chip_path: \"/dev/gpiochip0\"   # GPIO chip device path\n"
         "\n"
         "  DSL:\n"
         "    gpio->config(pin: 17);\n"
@@ -261,14 +259,6 @@ pod_gpio_module_deactivate(PodModule *module)
         if (iface->stop != NULL)
             iface->stop(POD_EVENT_SOURCE(self));
     }
-}
-
-static void
-pod_gpio_module_configure(PodModule *module,
-                          gpointer   config)
-{
-    (void)module;
-    (void)config;
 }
 
 /* ------------------------------------------------------------------ */
@@ -371,27 +361,22 @@ pod_gpio_module_create_instance(PodModule   *self,
                                 const gchar *constructor_name,
                                 GPtrArray   *constructor_args)
 {
-    guint pin = 0;
+    PodModule *instance;
+    guint      pin = 0;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "pin",
+                                     constructor_args, 0);
 
-        if (arg != NULL && arg[0] != '\0')
-            pin = (guint)g_ascii_strtoull(arg, NULL, 10);
-        else
-            g_warning("gpio: pod created with no pin; use gpio->new(17)");
-    }
-    else
-    {
+    /* Pin 0 is a pin, but not one anybody asks for by leaving it out. */
+    g_object_get(instance, "pin", &pin, NULL);
+    if (pin == 0 && pod_module_constructor_arg(constructor_args, 0) == NULL)
         g_warning("gpio: pod created with no pin; use gpio->new(17)");
-    }
 
-    /* "pin" is construct-only, so it must be set at construction. */
-    return POD_MODULE(g_object_new(POD_TYPE_GPIO_MODULE, "pin", pin, NULL));
+    return instance;
 }
 
 static void
@@ -411,7 +396,6 @@ pod_gpio_module_class_init(PodGpioModuleClass *klass)
     module_class->get_help           = pod_gpio_module_get_help;
     module_class->activate           = pod_gpio_module_activate;
     module_class->deactivate      = pod_gpio_module_deactivate;
-    module_class->configure       = pod_gpio_module_configure;
     module_class->create_instance = pod_gpio_module_create_instance;
     module_class->get_constructor_params =
         pod_gpio_module_get_constructor_params;
@@ -420,7 +404,7 @@ pod_gpio_module_class_init(PodGpioModuleClass *klass)
         g_param_spec_uint("pin", "Pin", "GPIO pin number",
                           0, G_MAXUINT, 0,
                           G_PARAM_READWRITE |
-                          G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class,

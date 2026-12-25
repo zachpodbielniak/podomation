@@ -2820,15 +2820,16 @@ pod_matrix_module_create_instance(PodModule   *self,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
-    const gchar *room_id = NULL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        room_id = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "room-id",
+                                     constructor_args, 0);
 
-    return POD_MODULE(pod_matrix_module_new(room_id));
+    return instance;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2957,7 +2958,7 @@ pod_matrix_module_class_init(PodMatrixModuleClass *klass)
                             "Matrix room ID to monitor",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

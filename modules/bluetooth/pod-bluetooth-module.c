@@ -206,21 +206,16 @@ pod_bluetooth_module_create_instance(PodModule   *self,
                                      const gchar *constructor_name,
                                      GPtrArray   *constructor_args)
 {
-    guint threshold = BT_DEFAULT_BATTERY_THRESHOLD;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
-        guint64      val = g_ascii_strtoull(arg, NULL, 10);
-        if (val > 0 && val <= 100)
-            threshold = (guint)val;
-    }
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "battery-threshold",
+                                     constructor_args, 0);
 
-    return POD_MODULE(g_object_new(POD_TYPE_BLUETOOTH_MODULE,
-                                   "battery-threshold", threshold, NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo bt_constructor_params[] = {
@@ -322,7 +317,7 @@ pod_bluetooth_module_class_init(PodBluetoothModuleClass *klass)
         g_param_spec_uint("battery-threshold", "Battery threshold",
                           "Percent below which on_battery_low fires",
                           1, 100, BT_DEFAULT_BATTERY_THRESHOLD,
-                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_BT_PROPERTIES,

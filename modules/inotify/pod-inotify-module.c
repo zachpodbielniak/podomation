@@ -241,8 +241,7 @@ pod_inotify_module_get_config_example(PodModule *module)
     (void)module;
     return
         "  inotify:\n"
-        "    enabled: true\n"
-        "    recursive: false\n";
+        "    enabled: true\n";
 }
 
 static const gchar *
@@ -253,7 +252,6 @@ pod_inotify_module_get_help(PodModule *module)
         "CONFIG\n"
         "  inotify:\n"
         "    enabled: true\n"
-        "    recursive: false    # Watch subdirectories (not yet implemented)\n"
         "\n"
         "  DSL:\n"
         "    inotify->config(watch_path: \"/var/spool/jobs\");\n"
@@ -428,24 +426,20 @@ pod_inotify_module_create_instance(PodModule   *self,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
-    const gchar *path = NULL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "watch-path",
+                                     constructor_args, 0);
 
-        if (arg != NULL && arg[0] != '\0')
-            path = arg;
-    }
-
-    if (path == NULL)
+    if (POD_INOTIFY_MODULE(instance)->watch_path == NULL)
         g_warning("inotify: pod created with no watch path; "
                   "use inotify->new(\"/path/to/watch\")");
 
-    return POD_MODULE(pod_inotify_module_new(path));
+    return instance;
 }
 
 static void
@@ -481,7 +475,7 @@ pod_inotify_module_class_init(PodInotifyModuleClass *klass)
                             "File or directory path to watch",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

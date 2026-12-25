@@ -582,17 +582,16 @@ pod_ethernet_module_create_instance(PodModule   *self,
                                     const gchar *constructor_name,
                                     GPtrArray   *constructor_args)
 {
-    const gchar *interface = "";
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        interface = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "interface",
+                                     constructor_args, 0);
 
-    return POD_MODULE(g_object_new(POD_TYPE_ETHERNET_MODULE,
-                                   "interface", interface,
-                                   NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo ethernet_constructor_params[] = {
@@ -714,7 +713,7 @@ pod_ethernet_module_class_init(PodEthernetModuleClass *klass)
                             "Specific interface, or empty for all ethernet",
                             "",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_ETHERNET_PROPERTIES,

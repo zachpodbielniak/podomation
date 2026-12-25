@@ -923,23 +923,16 @@ pod_power_module_create_instance(PodModule   *self,
                                  const gchar *constructor_name,
                                  GPtrArray   *constructor_args)
 {
-    guint poll_interval_ms = POWER_POLL_INTERVAL_MS;
+    PodModule *instance;
 
-    (void)self;
-    (void)constructor_name;   /* always "new" */
+    (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
-        guint64      val = g_ascii_strtoull(arg, NULL, 10);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "poll-interval-ms",
+                                     constructor_args, 0);
 
-        if (val > 0 && val <= G_MAXUINT)
-            poll_interval_ms = (guint)val;
-    }
-
-    return POD_MODULE(g_object_new(POD_TYPE_POWER_MODULE,
-                                   "poll-interval-ms", poll_interval_ms,
-                                   NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo power_constructor_params[] = {
@@ -1083,7 +1076,7 @@ pod_power_module_class_init(PodPowerModuleClass *klass)
                           "sysfs fallback poll cadence in milliseconds",
                           1, G_MAXUINT, POWER_POLL_INTERVAL_MS,
                           G_PARAM_READWRITE |
-                          G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     power_properties[PROP_LOW_THRESHOLD] =
@@ -1092,7 +1085,7 @@ pod_power_module_class_init(PodPowerModuleClass *klass)
                           "Battery percentage that triggers on_low",
                           0, 100, POWER_LOW_THRESHOLD,
                           G_PARAM_READWRITE |
-                          G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     power_properties[PROP_CRITICAL_THRESHOLD] =
@@ -1101,7 +1094,7 @@ pod_power_module_class_init(PodPowerModuleClass *klass)
                           "Battery percentage that triggers on_critical",
                           0, 100, POWER_CRITICAL_THRESHOLD,
                           G_PARAM_READWRITE |
-                          G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     power_properties[PROP_MONITOR_PROFILES] =
@@ -1110,7 +1103,7 @@ pod_power_module_class_init(PodPowerModuleClass *klass)
                              "Watch power-profiles-daemon for profile changes",
                              TRUE,
                              G_PARAM_READWRITE |
-                             G_PARAM_CONSTRUCT_ONLY |
+                             G_PARAM_CONSTRUCT |
                              G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class,

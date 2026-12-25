@@ -24,6 +24,10 @@ enum
     PROP_HOST,
     PROP_TOKEN_ID,
     PROP_TOKEN_SECRET,
+    PROP_VERIFY_SSL,
+    PROP_POLL_INTERVAL_SECONDS,
+    PROP_RESOURCE_THRESHOLD_CPU,
+    PROP_RESOURCE_THRESHOLD_MEMORY,
     N_PROPERTIES
 };
 
@@ -73,7 +77,7 @@ pod_vm_proxmox_module_get_help(PodModule *module)
         "    host: \"https://pve.example.com:8006\"   # Proxmox VE API URL\n"
         "    token_id: \"user@pam!automation\"         # API token ID\n"
         "    token_secret: \"uuid-secret\"              # API token secret\n"
-        "    verify_ssl: true                          # Verify TLS certificates\n"
+        "    verify_ssl: true                          # false has no effect: always verified\n"
         "    poll_interval_seconds: 30                 # Polling interval for state changes\n"
         "    resource_threshold_cpu: 90                # CPU usage %% threshold for alerts\n"
         "    resource_threshold_memory: 85             # Memory usage %% threshold for alerts\n"
@@ -306,14 +310,6 @@ pod_vm_proxmox_module_deactivate(PodModule *module)
         iface->stop(POD_EVENT_SOURCE(module));
 }
 
-static void
-pod_vm_proxmox_module_configure_impl(PodModule *module,
-                                     gpointer   config)
-{
-    (void)module;
-    (void)config;
-}
-
 /* --- create_instance / get_constructor_params --- */
 
 static const PodConstructorParamInfo vm_proxmox_constructor_params[] = {
@@ -342,35 +338,20 @@ pod_vm_proxmox_module_create_instance(PodModule   *self,
                                       const gchar *constructor_name,
                                       GPtrArray   *constructor_args)
 {
-    PodVmProxmoxModule *instance;
-    const gchar        *host = NULL;
-    const gchar        *token_id = NULL;
-    const gchar        *token_secret = NULL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL)
-    {
-        if (constructor_args->len > 0)
-            host = g_ptr_array_index(constructor_args, 0);
-        if (constructor_args->len > 1)
-            token_id = g_ptr_array_index(constructor_args, 1);
-        if (constructor_args->len > 2)
-            token_secret = g_ptr_array_index(constructor_args, 2);
-    }
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "host",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "token-id",
+                                     constructor_args, 1);
+    pod_module_apply_constructor_arg(instance, "token-secret",
+                                     constructor_args, 2);
 
-    if (host == NULL || host[0] == '\0')
-        host = "https://localhost:8006";
-
-    if (token_id == NULL)
-        token_id = "";
-
-    if (token_secret == NULL)
-        token_secret = "";
-
-    instance = pod_vm_proxmox_module_new(host, token_id, token_secret);
-    return POD_MODULE(instance);
+    return instance;
 }
 
 static const PodConstructorParamInfo *
@@ -402,6 +383,18 @@ pod_vm_proxmox_module_get_property(GObject    *object,
     case PROP_TOKEN_SECRET:
         g_value_set_string(value, self->token_secret);
         break;
+    case PROP_VERIFY_SSL:
+        g_value_set_boolean(value, self->verify_ssl);
+        break;
+    case PROP_POLL_INTERVAL_SECONDS:
+        g_value_set_uint(value, self->poll_interval_seconds);
+        break;
+    case PROP_RESOURCE_THRESHOLD_CPU:
+        g_value_set_uint(value, self->resource_threshold_cpu);
+        break;
+    case PROP_RESOURCE_THRESHOLD_MEMORY:
+        g_value_set_uint(value, self->resource_threshold_memory);
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
         break;
@@ -429,6 +422,18 @@ pod_vm_proxmox_module_set_property(GObject      *object,
     case PROP_TOKEN_SECRET:
         g_free(self->token_secret);
         self->token_secret = g_value_dup_string(value);
+        break;
+    case PROP_VERIFY_SSL:
+        self->verify_ssl = g_value_get_boolean(value);
+        break;
+    case PROP_POLL_INTERVAL_SECONDS:
+        self->poll_interval_seconds = g_value_get_uint(value);
+        break;
+    case PROP_RESOURCE_THRESHOLD_CPU:
+        self->resource_threshold_cpu = g_value_get_uint(value);
+        break;
+    case PROP_RESOURCE_THRESHOLD_MEMORY:
+        self->resource_threshold_memory = g_value_get_uint(value);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -493,7 +498,6 @@ pod_vm_proxmox_module_class_init(PodVmProxmoxModuleClass *klass)
     module_class->get_help               = pod_vm_proxmox_module_get_help;
     module_class->activate               = pod_vm_proxmox_module_activate;
     module_class->deactivate             = pod_vm_proxmox_module_deactivate;
-    module_class->configure              = pod_vm_proxmox_module_configure_impl;
     module_class->create_instance        = pod_vm_proxmox_module_create_instance;
     module_class->get_constructor_params = pod_vm_proxmox_module_get_constructor_params;
 
@@ -508,7 +512,7 @@ pod_vm_proxmox_module_class_init(PodVmProxmoxModuleClass *klass)
                             "Proxmox VE host URL",
                             "https://localhost:8006",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**
@@ -522,7 +526,7 @@ pod_vm_proxmox_module_class_init(PodVmProxmoxModuleClass *klass)
                             "Proxmox API token ID",
                             "",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**
@@ -536,8 +540,32 @@ pod_vm_proxmox_module_class_init(PodVmProxmoxModuleClass *klass)
                             "Proxmox API token secret UUID",
                             "",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
+
+    vm_proxmox_properties[PROP_VERIFY_SSL] =
+        g_param_spec_boolean("verify-ssl", "Verify TLS certificates",
+                          "Verify TLS certificates",
+                          TRUE,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    vm_proxmox_properties[PROP_POLL_INTERVAL_SECONDS] =
+        g_param_spec_uint("poll-interval-seconds", "Seconds between two polls",
+                          "Seconds between two polls",
+                          1, G_MAXUINT, 30,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    vm_proxmox_properties[PROP_RESOURCE_THRESHOLD_CPU] =
+        g_param_spec_uint("resource-threshold-cpu", "CPU percentage that raises on_resource_threshold",
+                          "CPU percentage that raises on_resource_threshold",
+                          1, 100, 90,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    vm_proxmox_properties[PROP_RESOURCE_THRESHOLD_MEMORY] =
+        g_param_spec_uint("resource-threshold-memory", "Memory percentage that raises on_resource_threshold",
+                          "Memory percentage that raises on_resource_threshold",
+                          1, 100, 85,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,
                                       vm_proxmox_properties);

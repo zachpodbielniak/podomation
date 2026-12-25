@@ -155,16 +155,16 @@ pod_telegram_module_create_instance(PodModule   *self,
                                     const gchar *constructor_name,
                                     GPtrArray   *constructor_args)
 {
-    const gchar *token = "";
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        token = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "token",
+                                     constructor_args, 0);
 
-    return POD_MODULE(g_object_new(POD_TYPE_TELEGRAM_MODULE,
-                                   "token", token, NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo telegram_constructor_params[] = {
@@ -252,7 +252,7 @@ pod_telegram_module_class_init(PodTelegramModuleClass *klass)
 
     telegram_properties[PROP_TOKEN] =
         g_param_spec_string("token", "Token", "Telegram Bot API token", "",
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_TELEGRAM_PROPERTIES,

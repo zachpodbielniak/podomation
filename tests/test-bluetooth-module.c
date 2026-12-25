@@ -161,6 +161,8 @@ static void test_bt_constructor(void)
 
     g_ptr_array_set_size(args, 0);
     g_ptr_array_add(args, g_strdup("bogus"));
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*battery-threshold*kept*");
     inst = pod_module_create_instance(POD_MODULE(t), "new", args);
     g_object_get(inst, "battery-threshold", &thr, NULL);
     g_assert_cmpuint(thr, ==, BT_DEFAULT_BATTERY_THRESHOLD);

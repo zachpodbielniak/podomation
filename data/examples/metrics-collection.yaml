@@ -50,7 +50,6 @@ modules:
     flush_interval_seconds: 60
   inotify:
     enabled: true
-    recursive: false
   healthcheck:
     enabled: true
   socket:

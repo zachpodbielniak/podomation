@@ -13,6 +13,7 @@
 #include <json-glib/json-glib.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
@@ -113,6 +114,59 @@ param_string (GVariant *params, gsize idx)
 /* ------------------------------------------------------------------ */
 
 /*
+ * real_path:
+ *
+ * The path with "." and "..", and every link in the part of it that
+ * exists, resolved. The last names may not exist yet (a file about to be
+ * written), so the longest existing leading part is resolved and the rest
+ * put back.
+ */
+static gchar *
+real_path (const gchar *path)
+{
+    g_autofree gchar *head = g_canonicalize_filename (path, NULL);
+    g_autofree gchar *tail = g_strdup ("");
+
+    for (;;)
+    {
+        g_autofree gchar *parent = NULL;
+        g_autofree gchar *name   = NULL;
+        gchar            *joined;
+        char             *found;
+
+        found = realpath (head, NULL);
+        if (found != NULL)
+        {
+            gchar *result;
+
+            result = (*tail != '\0') ? g_build_filename (found, tail, NULL)
+                                     : g_strdup (found);
+            free (found);
+            return result;
+        }
+
+        /*
+         * Only a name that is not there may be left as it is. A link that
+         * leads nowhere is there, and a write through it would make its
+         * target.
+         */
+        if (errno != ENOENT ||
+            g_file_test (head, G_FILE_TEST_IS_SYMLINK) ||
+            g_strcmp0 (head, "/") == 0)
+            return NULL;
+
+        name   = g_path_get_basename (head);
+        parent = g_path_get_dirname (head);
+        joined = (*tail != '\0') ? g_build_filename (name, tail, NULL)
+                                 : g_strdup (name);
+        g_free (tail);
+        tail = joined;
+        g_free (head);
+        head = g_steal_pointer (&parent);
+    }
+}
+
+/*
  * resolve_path:
  *
  * If base_path is set, resolves @path relative to it and ensures the
@@ -123,31 +177,36 @@ static gchar *
 resolve_path (PodFileioModule *self,
               const gchar     *path)
 {
+    g_autofree gchar *base     = NULL;
+    g_autofree gchar *joined   = NULL;
+    g_autofree gchar *resolved = NULL;
+    gsize             len;
+
     if (path == NULL)
         return NULL;
 
-    if (self->config.base_path != NULL && self->config.base_path[0] != '\0')
+    if (self->config.base_path == NULL || self->config.base_path[0] == '\0')
+        return g_strdup (path);
+
+    joined = g_path_is_absolute (path)
+        ? g_strdup (path)
+        : g_build_filename (self->config.base_path, path, NULL);
+
+    base     = real_path (self->config.base_path);
+    resolved = real_path (joined);
+
+    /* Inside means the directory itself or below it: "/data" is not "/database". */
+    len = (base != NULL) ? strlen (base) : 0;
+    if (base == NULL || resolved == NULL ||
+        !g_str_has_prefix (resolved, base) ||
+        (len > 1 && resolved[len] != '\0' && resolved[len] != '/'))
     {
-        gchar *resolved;
-
-        if (g_path_is_absolute (path))
-            resolved = g_strdup (path);
-        else
-            resolved = g_build_filename (self->config.base_path, path, NULL);
-
-        /* Security: ensure resolved path starts with base_path */
-        if (!g_str_has_prefix (resolved, self->config.base_path))
-        {
-            g_info ("FileioModule: path '%s' escapes base_path '%s'",
-                       path, self->config.base_path);
-            g_free (resolved);
-            return NULL;
-        }
-
-        return resolved;
+        g_info ("FileioModule: path '%s' escapes base_path '%s'",
+                path, self->config.base_path);
+        return NULL;
     }
 
-    return g_strdup (path);
+    return g_steal_pointer (&resolved);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2155,10 +2214,9 @@ pod_fileio_module_create_instance (PodModule   *self,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
-    (void) self;
     (void) constructor_name;
     (void) constructor_args;
-    return POD_MODULE (pod_fileio_module_new ());
+    return pod_module_new_instance (self);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2175,13 +2233,83 @@ pod_fileio_module_finalize (GObject *object)
     G_OBJECT_CLASS (pod_fileio_module_parent_class)->finalize (object);
 }
 
+/*
+ * The two settings the help lists. Neither had a property, so a base_path
+ * in the configuration restricted nothing.
+ */
+enum
+{
+    PROP_0,
+    PROP_BASE_PATH,
+    PROP_MAX_FILE_SIZE
+};
+
+static void
+pod_fileio_module_get_property (GObject    *object,
+                                guint       prop_id,
+                                GValue     *value,
+                                GParamSpec *pspec)
+{
+    PodFileioModule *self = POD_FILEIO_MODULE (object);
+
+    switch (prop_id)
+    {
+    case PROP_BASE_PATH:
+        g_value_set_string (value, self->config.base_path);
+        break;
+    case PROP_MAX_FILE_SIZE:
+        g_value_set_uint64 (value, self->config.max_file_size);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+        break;
+    }
+}
+
+static void
+pod_fileio_module_set_property (GObject      *object,
+                                guint         prop_id,
+                                const GValue *value,
+                                GParamSpec   *pspec)
+{
+    PodFileioModule *self = POD_FILEIO_MODULE (object);
+
+    switch (prop_id)
+    {
+    case PROP_BASE_PATH:
+        g_free (self->config.base_path);
+        self->config.base_path = g_value_dup_string (value);
+        break;
+    case PROP_MAX_FILE_SIZE:
+        self->config.max_file_size = g_value_get_uint64 (value);
+        break;
+    default:
+        G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+        break;
+    }
+}
+
 static void
 pod_fileio_module_class_init (PodFileioModuleClass *klass)
 {
     GObjectClass   *object_class = G_OBJECT_CLASS (klass);
     PodModuleClass *module_class = POD_MODULE_CLASS (klass);
 
-    object_class->finalize = pod_fileio_module_finalize;
+    object_class->finalize     = pod_fileio_module_finalize;
+    object_class->get_property = pod_fileio_module_get_property;
+    object_class->set_property = pod_fileio_module_set_property;
+
+    g_object_class_install_property (object_class, PROP_BASE_PATH,
+        g_param_spec_string ("base-path", "Base path",
+                             "Directory every path has to stay in "
+                             "(empty = anywhere)",
+                             NULL,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property (object_class, PROP_MAX_FILE_SIZE,
+        g_param_spec_uint64 ("max-file-size", "Maximum file size",
+                             "Largest file read, in bytes",
+                             1, G_MAXUINT64, DEFAULT_MAX_FILE_SIZE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
     module_class->get_name           = pod_fileio_module_get_name;
     module_class->get_description    = pod_fileio_module_get_description;

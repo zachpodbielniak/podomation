@@ -50,7 +50,6 @@ pod_process_module_get_config_example(PodModule *module)
     return
         "  process:\n"
         "    enabled: true\n"
-        "    default_shell: \"/bin/sh\"\n"
         "    timeout_seconds: 30\n";
 }
 
@@ -62,7 +61,6 @@ pod_process_module_get_help(PodModule *module)
         "CONFIG\n"
         "  process:\n"
         "    enabled: true\n"
-        "    default_shell: \"/bin/sh\"   # Shell used for command execution\n"
         "    timeout_seconds: 30        # Max execution time per command\n"
         "\n"
         "  DSL:\n"
@@ -237,7 +235,7 @@ pod_process_module_class_init(PodProcessModuleClass *klass)
                             "Command to execute",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

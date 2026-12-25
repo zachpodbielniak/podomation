@@ -50,7 +50,6 @@ modules:
     default_port: 9000
   inotify:
     enabled: true
-    recursive: false
   webhook:
     enabled: true
     timeout_seconds: 10

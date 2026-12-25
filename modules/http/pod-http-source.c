@@ -205,7 +205,7 @@ pod_http_module_request_handler(SoupServer        *server,
     (void)server;
     (void)query;
 
-    if (self->auth_user != NULL)
+    if (self->auth_user != NULL && self->auth_user[0] != '\0')
     {
         SoupMessageHeaders *req_headers;
         const gchar        *auth;
@@ -258,6 +258,16 @@ pod_http_module_start(PodEventSource  *source,
 
     if (self->listening)
         return TRUE;
+
+    if (self->auth_pass != NULL && self->auth_pass[0] != '\0' &&
+        (self->auth_user == NULL || self->auth_user[0] == '\0'))
+    {
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+                            "http: auth_pass is set without auth_user, "
+                            "and a password alone is not checked; "
+                            "not listening");
+        return FALSE;
+    }
 
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);

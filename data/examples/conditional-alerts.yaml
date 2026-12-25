@@ -79,7 +79,6 @@ modules:
     interval_seconds: 300
   process:
     enabled: true
-    default_shell: "/bin/sh"
     timeout_seconds: 120
   network:
     enabled: true

@@ -416,27 +416,21 @@ pod_cert_monitor_module_create_instance(PodModule   *self,
                                         const gchar *constructor_name,
                                         GPtrArray   *constructor_args)
 {
-    const gchar *hostname = "localhost";
-    guint        port     = 443;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        hostname = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "hostname",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "port",
+                                     constructor_args, 1);
 
-        if (constructor_args->len > 1)
-        {
-            const gchar *arg = g_ptr_array_index(constructor_args, 1);
-            guint64 val = g_ascii_strtoull(arg, NULL, 10);
+    if (POD_CERT_MONITOR_MODULE(instance)->hostname == NULL)
+        g_object_set(instance, "hostname", "localhost", NULL);
 
-            if (val > 0 && val <= 65535)
-                port = (guint)val;
-        }
-    }
-
-    return POD_MODULE(pod_cert_monitor_module_new(hostname, port));
+    return instance;
 }
 
 /* --- Constructor parameter introspection --- */
@@ -565,7 +559,7 @@ pod_cert_monitor_module_class_init(PodCertMonitorModuleClass *klass)
                             "Hostname to monitor",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**
@@ -579,7 +573,7 @@ pod_cert_monitor_module_class_init(PodCertMonitorModuleClass *klass)
                           "TLS port to connect to",
                           1, 65535, 443,
                           G_PARAM_READWRITE |
-                          G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

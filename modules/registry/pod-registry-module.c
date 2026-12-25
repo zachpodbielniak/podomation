@@ -143,35 +143,41 @@ pod_registry_module_configure(PodModule *module, gpointer config)
 static PodModule *
 pod_registry_module_create_instance(PodModule *self, const gchar *constructor_name, GPtrArray *args)
 {
-	const gchar *values[] = { "", "", "", "5", "*", "", "" };
-	g_autoptr(PodRegistryModule) instance = NULL;
+	static const gchar *const names[] = {
+		"base-url", "repo", "token", "poll-min", "tag-pattern", "username", "password"
+	};
+	g_autoptr(PodModule) instance = NULL;
+	const gchar *arg;
 	guint64 poll;
 	guint i;
-	(void)self;
-	if (g_strcmp0(constructor_name, "new") != 0 || args == NULL || args->len < 2 || args->len > 7)
+	if (g_strcmp0(constructor_name, "new") != 0 || (args != NULL && args->len > G_N_ELEMENTS(names)))
 		return NULL;
-	for (i = 0; i < args->len; i++)
+	/* Keyword constructors pad omitted optional positions with empty
+	 * strings. Those keep what the module was configured with. */
+	instance = pod_module_new_instance(self);
+	for (i = 0; args != NULL && i < args->len; i++)
 	{
 		if (g_ptr_array_index(args, i) == NULL) return NULL;
-		/* Keyword constructors pad omitted optional positions with empty
-		 * strings. Preserve defaults for those positions. */
-		if (i < 2 || ((const gchar *)g_ptr_array_index(args, i))[0] != '\0')
-			values[i] = g_ptr_array_index(args, i);
+		arg = pod_module_constructor_arg(args, i);
+		if (arg == NULL) continue;
+		if (i == 3)
+		{
+			if (!g_ascii_string_to_unsigned(arg, 10, 1, G_MAXUINT / 60, &poll, NULL)) return NULL;
+			g_object_set(instance, "poll-min", (guint)poll, NULL);
+		}
+		else
+			g_object_set(instance, names[i], arg, NULL);
 	}
-	if (!g_ascii_string_to_unsigned(values[3], 10, 1, G_MAXUINT / 60, &poll, NULL)) return NULL;
-	instance = g_object_new(POD_TYPE_REGISTRY_MODULE,
-		"base-url", values[0], "repo", values[1], "token", values[2], "poll-min", (guint)poll,
-		"tag-pattern", values[4], "username", values[5], "password", values[6], NULL);
-	if (!pod_registry_validate(instance, NULL)) return NULL;
-	return POD_MODULE(g_steal_pointer(&instance));
+	if (!pod_registry_validate(POD_REGISTRY_MODULE(instance), NULL)) return NULL;
+	return (PodModule *)g_steal_pointer(&instance);
 }
 
 static const PodConstructorParamInfo *
 pod_registry_module_get_constructor_params(PodModule *self, guint *n_params)
 {
 	static const PodConstructorParamInfo params[] = {
-		{ "base_url", "string", "Registry v2 HTTP(S) base URL", TRUE },
-		{ "repo", "string", "Repository path (Docker Hub official images use library/name)", TRUE },
+		{ "base_url", "string", "Registry v2 HTTP(S) base URL; required unless configured", FALSE },
+		{ "repo", "string", "Repository path (Docker Hub official images use library/name); required unless configured", FALSE },
 		{ "token", "string", "Optional pre-issued bearer token", FALSE },
 		{ "poll_min", "integer", "Poll interval in minutes; default 5", FALSE },
 		{ "tag_pattern", "string", "Exact tag or */? glob; default *", FALSE },
@@ -244,7 +250,7 @@ pod_registry_module_class_init(PodRegistryModuleClass *klass)
 {
 	GObjectClass *object_class = G_OBJECT_CLASS(klass);
 	PodModuleClass *module_class = POD_MODULE_CLASS(klass);
-	GParamFlags flags = G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS;
+	GParamFlags flags = G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS;
 	object_class->get_property = pod_registry_module_get_property;
 	object_class->set_property = pod_registry_module_set_property;
 	object_class->dispose = pod_registry_module_dispose;

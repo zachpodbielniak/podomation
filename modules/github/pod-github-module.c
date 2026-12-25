@@ -172,15 +172,49 @@ static void
 pod_github_module_configure_impl(PodModule *module,
                                  gpointer   config)
 {
-    (void)module;
-    (void)config;
+    PodGithubModule *self;
+    PodConfig       *cfg;
+    PodGithubConfig *gc;
 
-    /*
-     * GitHub module does not yet have a dedicated PodConfig section.
-     * Configuration is done via GObject properties / DSL params.
-     * When a PodGithubConfig struct is added to PodConfig, populate
-     * fields here like the gotify module does.
-     */
+    if (config == NULL)
+        return;
+
+    self = POD_GITHUB_MODULE(module);
+    cfg  = POD_CONFIG(config);
+    gc   = &cfg->modules.github;
+
+    if (gc->api_url != NULL)
+    {
+        g_free(self->api_url);
+        self->api_url = g_strdup(gc->api_url);
+    }
+
+    if (gc->webhook_secret != NULL)
+    {
+        g_free(self->webhook_secret);
+        self->webhook_secret = g_strdup(gc->webhook_secret);
+    }
+
+    if (gc->access_token != NULL)
+    {
+        g_free(self->access_token);
+        self->access_token = g_strdup(gc->access_token);
+    }
+
+    if (gc->webhook_path != NULL)
+    {
+        g_free(self->webhook_path);
+        self->webhook_path = g_strdup(gc->webhook_path);
+    }
+
+    if (gc->listen_port > 0)
+        self->listen_port = gc->listen_port;
+
+    if (gc->bind_address != NULL)
+    {
+        g_free(self->bind_address);
+        self->bind_address = g_strdup(gc->bind_address);
+    }
 }
 
 /* --- GObject lifecycle --- */

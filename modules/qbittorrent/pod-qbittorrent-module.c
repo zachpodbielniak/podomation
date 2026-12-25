@@ -1908,10 +1908,9 @@ pod_qbittorrent_module_create_instance (PodModule   *self,
                                         const gchar *constructor_name,
                                         GPtrArray   *constructor_args)
 {
-    (void) self;
     (void) constructor_name;
     (void) constructor_args;
-    return POD_MODULE (pod_qbittorrent_module_new ());
+    return pod_module_new_instance (self);
 }
 
 /* ------------------------------------------------------------------ */

@@ -272,28 +272,25 @@ pod_systemd_module_create_instance(PodModule   *tmpl,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
-    const gchar      *units = "";
-    const gchar      *bus   = "system";
+    PodModule        *instance;
     PodSystemdModule *inst;
 
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        units = g_ptr_array_index(constructor_args, 0);
-    if (constructor_args != NULL && constructor_args->len > 1)
-        bus = g_ptr_array_index(constructor_args, 1);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(tmpl);
+    pod_module_apply_constructor_arg(instance, "units",
+                                     constructor_args, 0);
 
-    inst = POD_SYSTEMD_MODULE(g_object_new(POD_TYPE_SYSTEMD_MODULE,
-                                            "units", units, NULL));
-    inst->use_user_bus = (g_strcmp0(bus, "user") == 0);
+    inst = POD_SYSTEMD_MODULE(instance);
+    inst->use_user_bus = (g_strcmp0(pod_module_constructor_arg(
+        constructor_args, 1), "user") == 0);
 
-    /* Propagate use_sudo from the template, but only for system-bus
-     * instances.  sudo systemctl operates on system units; it cannot
-     * control user units (it would address root's session, not ours). */
-    if (!inst->use_user_bus)
-        inst->use_sudo = POD_SYSTEMD_MODULE(tmpl)->use_sudo;
+    /* use_sudo is for system-bus instances only: sudo systemctl operates
+     * on system units and would address root's session, not ours. */
+    inst->use_sudo = !inst->use_user_bus && POD_SYSTEMD_MODULE(tmpl)->use_sudo;
 
-    return POD_MODULE(inst);
+    return instance;
 }
 
 static const PodConstructorParamInfo sd_constructor_params[] = {
@@ -382,7 +379,7 @@ pod_systemd_module_class_init(PodSystemdModuleClass *klass)
 
     sd_properties[PROP_UNITS] =
         g_param_spec_string("units", "Units", "Units to watch", "",
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
     g_object_class_install_properties(object_class, N_SD_PROPERTIES,
                                       sd_properties);

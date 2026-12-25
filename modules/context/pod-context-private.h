@@ -15,7 +15,7 @@ struct _PodContextModule
 {
     PodModule parent_instance;
 
-    gchar    *initial;      /* CONSTRUCT_ONLY: starting context name */
+    gchar    *initial;      /* starting context name */
 
     gboolean      monitoring;
     GMainContext *context;  /* not owned */

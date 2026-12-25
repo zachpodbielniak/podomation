@@ -165,28 +165,18 @@ pod_disk_module_create_instance(PodModule   *self,
                                 const gchar *constructor_name,
                                 GPtrArray   *constructor_args)
 {
-    const gchar *mounts = "/";
-    guint        poll = DISK_DEFAULT_POLL_S;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *m = g_ptr_array_index(constructor_args, 0);
-        if (m != NULL && m[0] != '\0')
-            mounts = m;
-    }
-    if (constructor_args != NULL && constructor_args->len > 1)
-    {
-        guint64 v = g_ascii_strtoull(g_ptr_array_index(constructor_args, 1),
-                                     NULL, 10);
-        if (v > 0 && v <= G_MAXUINT)
-            poll = (guint)v;
-    }
-    return POD_MODULE(g_object_new(POD_TYPE_DISK_MODULE,
-                                   "mounts", mounts, "poll-seconds", poll,
-                                   NULL));
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "mounts",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "poll-seconds",
+                                     constructor_args, 1);
+
+    return instance;
 }
 
 static const PodConstructorParamInfo disk_constructor_params[] = {
@@ -278,12 +268,12 @@ pod_disk_module_class_init(PodDiskModuleClass *klass)
 
     disk_properties[PROP_MOUNTS] =
         g_param_spec_string("mounts", "Mounts", "Mountpoints to watch", "/",
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
     disk_properties[PROP_POLL_SECONDS] =
         g_param_spec_uint("poll-seconds", "Poll seconds", "Usage poll cadence",
                           1, G_MAXUINT, DISK_DEFAULT_POLL_S,
-                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_DISK_PROPERTIES,

@@ -140,7 +140,8 @@ pod_discord_module_get_help(PodModule *module)
         "\n"
         "NOTES\n"
         "  - Ed25519 signature verification requires GnuTLS at compile time.\n"
-        "    Without it, verification is skipped with a warning logged.\n"
+        "    Without it, or without a usable public_key, the pod does\n"
+        "    not start.\n"
         "  - Discord PING interactions (type=1) are responded to automatically\n"
         "    and do not produce an event.\n"
         "  - Discord API base URL: https://discord.com/api/v10\n";

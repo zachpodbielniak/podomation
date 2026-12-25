@@ -412,7 +412,7 @@ pod_public_ip_module_class_init(PodPublicIpModuleClass *klass)
                             "Expected public IP address",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

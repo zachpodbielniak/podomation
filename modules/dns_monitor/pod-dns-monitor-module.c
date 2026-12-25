@@ -369,7 +369,6 @@ pod_dns_monitor_module_get_config_example(PodModule *module)
     return
         "  dns_monitor:\n"
         "    enabled: true\n"
-        "    dns_server: \"\"\n"
         "    check_interval_seconds: 300\n";
 }
 
@@ -381,7 +380,6 @@ pod_dns_monitor_module_get_help(PodModule *module)
         "CONFIG\n"
         "  dns_monitor:\n"
         "    enabled: true\n"
-        "    dns_server: \"\"                  # (reserved, uses system resolver)\n"
         "    check_interval_seconds: 300      # Seconds between DNS lookups\n"
         "\n"
         "  DSL:\n"
@@ -420,8 +418,7 @@ pod_dns_monitor_module_get_help(PodModule *module)
         "NOTES\n"
         "  - Constructor args: hostname (string), record_type (string,\n"
         "    default \"A\"). Supported types: A, AAAA, MX, SRV, TXT, NS, SOA.\n"
-        "  - Uses GResolver (system resolver); the dns_server config field\n"
-        "    is reserved for future custom resolver support.\n"
+        "  - Uses GResolver (the system resolver).\n"
         "  - Addresses are sorted and comma-joined for stable comparison.\n"
         "  - First check fires immediately on start, then periodically.\n"
         "  - on_changed fires on the very first check (previous is empty).\n";
@@ -464,21 +461,21 @@ pod_dns_monitor_module_create_instance(PodModule   *self,
                                        const gchar *constructor_name,
                                        GPtrArray   *constructor_args)
 {
-    const gchar *hostname    = "localhost";
-    const gchar *record_type = "A";
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        hostname = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "hostname",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "record-type",
+                                     constructor_args, 1);
 
-        if (constructor_args->len > 1)
-            record_type = g_ptr_array_index(constructor_args, 1);
-    }
+    if (POD_DNS_MONITOR_MODULE(instance)->hostname == NULL)
+        g_object_set(instance, "hostname", "localhost", NULL);
 
-    return POD_MODULE(pod_dns_monitor_module_new(hostname, record_type));
+    return instance;
 }
 
 /* --- Constructor parameter introspection --- */
@@ -610,7 +607,7 @@ pod_dns_monitor_module_class_init(PodDnsMonitorModuleClass *klass)
                             "Hostname to monitor",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**
@@ -624,7 +621,7 @@ pod_dns_monitor_module_class_init(PodDnsMonitorModuleClass *klass)
                             "DNS record type to query",
                             "A",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

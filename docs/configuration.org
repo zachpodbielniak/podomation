@@ -124,12 +124,10 @@ modules:
   # --- Inotify (filesystem watcher) ---
   inotify:
     enabled: true
-    recursive: false    # Watch directories recursively
 
   # --- Process (subprocess execution) ---
   process:
     enabled: true
-    default_shell: "/bin/sh"    # Shell used for command execution
     timeout_seconds: 30         # Bounds run_file/run_inline of bash and
                                 # bacon, and their inline blocks, when
                                 # handler_timeout_seconds is 0 (0 = never)
@@ -154,11 +152,11 @@ modules:
     broker_uri: "mqtt://localhost:1883"      # MQTT broker URI (required when enabled)
     client_id: "podomation"                 # MQTT client identifier
     keepalive_seconds: 60                   # Keep-alive interval
+    topics: ""                              # Comma-separated topics on_message listens to
 
   # --- GPIO ---
   gpio:
     enabled: false                          # Disabled by default
-    chip_path: "/dev/gpiochip0"             # GPIO chip device path (required when enabled)
 
   # --- Public IP monitor ---
   public_ip:
@@ -174,12 +172,10 @@ modules:
   # --- Print (stdout output) ---
   print:
     enabled: true
-    colorize: true              # Enable ANSI colour output
 
   # --- Log (structured logging) ---
   log:
     enabled: true
-    log_file: ""                # Path to log file; empty = stdout
 
   # --- System (hostname, uptime, shell exec) ---
   system:
@@ -389,9 +385,22 @@ The engine validates module configurations at startup, before any modules are lo
 | =email=   | =enabled: true= but =smtp_server= is empty | =CONFIG_INVALID: smtp_server is required=  |
 | =http=    | =enabled: true= but =default_port= is 0    | =CONFIG_INVALID: default_port must be > 0= |
 | =mq_mqtt= | =enabled: true= but =broker_uri= is empty  | =CONFIG_INVALID: broker_uri is required=   |
-| =gpio=    | =enabled: true= but =chip_path= is empty   | =CONFIG_INVALID: chip_path is required=    |
 
 This catches misconfiguration at startup rather than at 3 AM when a cron job first tries to send email.
+
+*** Which keys a module takes
+:PROPERTIES:
+:CUSTOM_ID: which-keys-a-module-takes
+:END:
+Every key of a =modules:= block is one of the module's settings, with =_= for =-=: the ones =podomation help-module NAME= lists under CONFIG. They reach the module and every pod made from it, however the pod is written; a pod's own constructor arguments win over them. =->config(key: value)= and =->config_from_file()= set the same settings and reach pods the same way.
+
+- A key the module does not have is a warning, =modules.NAME.KEY is ignored=, and so is a block for a module that is not loaded. With =->config()= it is an error and the program does not load.
+- A value that cannot be the setting's (a word for a number, a number out of range, a fraction for an integer) is a warning and the setting keeps what it had.
+- A secret reference that could not be resolved (=${NAME}= with no such secret) in the setting that authenticates callers stops that listener: =webhook_secret=, =signing_secret=, =public_key=, =auth_user= and =auth_pass=. It would otherwise listen without checking anybody.
+- A webhook listener (github, gitlab, gitea, forgejo, sentry, slack) with no secret configured starts and warns that its calls are not verified. discord without a usable public key, and http or alertmanager with =auth_pass= and no =auth_user=, do not start.
+- =listen_port= of github and gitlab has no default in the file any more (it was 9876 and 9877, and no pod ever got it): not set, the pod uses the port it was made with, or the module's own default.
+
+Before VENTURE #1031 most of these were dropped without a word: a pod was made from the module's defaults, so =->config(webhook_secret: ...)= was accepted and the calls were not verified.
 
 ** Environment Variables
 :PROPERTIES:
@@ -443,9 +452,7 @@ Both read each connection on a thread of their own, bounded (64 KiB a request li
 | =modules.http.auth_pass=             | (empty)                      |
 | =modules.http.enable_body_parsing=   | =false=                      |
 | =modules.inotify.enabled=            | =true=                       |
-| =modules.inotify.recursive=          | =false=                      |
 | =modules.process.enabled=            | =true=                       |
-| =modules.process.default_shell=      | =/bin/sh=                    |
 | =modules.process.timeout_seconds=    | =30=                         |
 | =modules.email.enabled=              | =true=                       |
 | =modules.email.smtp_port=            | =587=                        |
@@ -457,14 +464,11 @@ Both read each connection on a thread of their own, bounded (64 KiB a request li
 | =modules.mq_mqtt.client_id=          | =podomation=                 |
 | =modules.mq_mqtt.keepalive_seconds=  | =60=                         |
 | =modules.gpio.enabled=               | =false=                      |
-| =modules.gpio.chip_path=             | =/dev/gpiochip0=             |
 | =modules.public_ip.enabled=          | =true=                       |
 | =modules.public_ip.check_url=        | =https://api.ipify.org=      |
 | =modules.public_ip.interval_seconds= | =300=                        |
 | =modules.webhook.enabled=            | =true=                       |
 | =modules.webhook.timeout_seconds=    | =30=                         |
 | =modules.print.enabled=              | =true=                       |
-| =modules.print.colorize=             | =true=                       |
 | =modules.log.enabled=                | =true=                       |
-| =modules.log.log_file=               | (empty = stdout)             |
 | =modules.system.enabled=             | =true=                       |

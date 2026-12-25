@@ -294,24 +294,16 @@ pod_vm_virtmanager_module_create_instance(PodModule   *self,
                                            const gchar *constructor_name,
                                            GPtrArray   *constructor_args)
 {
-    PodVmVirtmanagerModule *template = POD_VM_VIRTMANAGER_MODULE(self);
-    PodVmVirtmanagerModule *instance;
-    const gchar            *uri;
+    PodModule *instance;
 
     (void)constructor_name;
 
-    uri = NULL;
-    if (constructor_args != NULL && constructor_args->len > 0)
-        uri = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "uri",
+                                     constructor_args, 0);
 
-    if (uri == NULL || uri[0] == '\0')
-        uri = "qemu:///system";
-
-    /* The engine configures the template only; a pod is an instance. */
-    instance = pod_vm_virtmanager_module_new(uri);
-    instance->auto_reconnect       = template->auto_reconnect;
-    instance->reconnect_interval_s = template->reconnect_interval_s;
-    return POD_MODULE(instance);
+    return instance;
 }
 
 static const PodConstructorParamInfo *
@@ -444,7 +436,7 @@ pod_vm_virtmanager_module_class_init(PodVmVirtmanagerModuleClass *klass)
                             "Libvirt connection URI",
                             "qemu:///system",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

@@ -204,20 +204,16 @@ pod_clipboard_module_create_instance(PodModule   *self,
                                      const gchar *constructor_name,
                                      GPtrArray   *constructor_args)
 {
-    guint poll = CLIP_DEFAULT_POLL_S;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
-        guint64      val = g_ascii_strtoull(arg, NULL, 10);
-        if (val > 0 && val <= G_MAXUINT)
-            poll = (guint)val;
-    }
-    return POD_MODULE(g_object_new(POD_TYPE_CLIPBOARD_MODULE,
-                                   "poll-interval", poll, NULL));
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "poll-interval",
+                                     constructor_args, 0);
+
+    return instance;
 }
 
 static const PodConstructorParamInfo clip_constructor_params[] = {
@@ -310,7 +306,7 @@ pod_clipboard_module_class_init(PodClipboardModuleClass *klass)
         g_param_spec_uint("poll-interval", "Poll interval",
                           "Seconds between clipboard polls",
                           1, G_MAXUINT, CLIP_DEFAULT_POLL_S,
-                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
     g_object_class_install_properties(object_class, N_CLIP_PROPERTIES,
                                       clip_properties);

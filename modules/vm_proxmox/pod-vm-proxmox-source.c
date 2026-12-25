@@ -438,12 +438,14 @@ pod_vm_proxmox_module_start(PodEventSource  *source,
     /* Create HTTP session */
     self->session = soup_session_new();
 
+    /*
+     * Turning verification off was accepted and never did anything. Say
+     * so: somebody reading the failed handshakes would look elsewhere.
+     */
     if (!self->verify_ssl)
-    {
-        g_object_set(self->session,
-                     "tls-interaction", NULL,
-                     NULL);
-    }
+        g_warning("Podomation: vm_proxmox: verify_ssl: false has no effect, "
+                  "certificates are still verified; add the server's CA to "
+                  "the system's trusted certificates");
 
     self->running = TRUE;
 

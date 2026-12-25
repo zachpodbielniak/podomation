@@ -46,10 +46,8 @@ pods: |
 modules:
   inotify:
     enabled: true
-    recursive: false
   process:
     enabled: true
-    default_shell: "/bin/sh"
     timeout_seconds: 60
   email:
     enabled: true

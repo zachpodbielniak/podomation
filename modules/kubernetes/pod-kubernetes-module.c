@@ -742,11 +742,14 @@ pod_kubernetes_module_create_instance(PodModule   *self,
                                        const gchar *constructor_name,
                                        GPtrArray   *constructor_args)
 {
-    (void)self;
+    PodModule *instance;
+
     (void)constructor_name;
     (void)constructor_args;
 
-    return POD_MODULE(pod_kubernetes_module_new());
+    instance = pod_module_new_instance(self);
+
+    return instance;
 }
 
 /* --- Class and instance init --- */

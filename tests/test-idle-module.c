@@ -207,6 +207,8 @@ static void test_idle_constructor(void)
 
     /* bad arg falls back to default */
     g_ptr_array_add(args, g_strdup("xyz"));
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*poll-interval*kept*");
     inst = pod_module_create_instance(POD_MODULE(tmpl), "new", args);
     g_object_get(inst, "poll-interval", &poll, NULL);
     g_assert_cmpuint(poll, ==, IDLE_DEFAULT_POLL_S);

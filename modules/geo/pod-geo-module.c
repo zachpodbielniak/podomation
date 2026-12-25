@@ -197,24 +197,24 @@ pod_geo_module_create_instance(PodModule   *self,
                                const gchar *constructor_name,
                                GPtrArray   *constructor_args)
 {
-    GeoMethod method = GEO_METHOD_AUTO;
-    gdouble   lat = 0.0;
-    gdouble   lon = 0.0;
+    PodModule *instance;
+    const gchar *method;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        method = geo_method_from_string(g_ptr_array_index(constructor_args, 0));
-    if (constructor_args != NULL && constructor_args->len > 1)
-        lat = g_ascii_strtod(g_ptr_array_index(constructor_args, 1), NULL);
-    if (constructor_args != NULL && constructor_args->len > 2)
-        lon = g_ascii_strtod(g_ptr_array_index(constructor_args, 2), NULL);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "manual-lat",
+                                     constructor_args, 1);
+    pod_module_apply_constructor_arg(instance, "manual-lon",
+                                     constructor_args, 2);
 
-    return POD_MODULE(g_object_new(POD_TYPE_GEO_MODULE,
-                                   "method", (guint)method,
-                                   "manual-lat", lat,
-                                   "manual-lon", lon, NULL));
+    method = pod_module_constructor_arg(constructor_args, 0);
+    if (method != NULL)
+        g_object_set(instance, "method",
+                     (guint)geo_method_from_string(method), NULL);
+
+    return instance;
 }
 
 static const PodConstructorParamInfo geo_constructor_params[] = {
@@ -308,17 +308,17 @@ pod_geo_module_class_init(PodGeoModuleClass *klass)
     geo_properties[PROP_METHOD] =
         g_param_spec_uint("method", "Method", "Location method",
                           0, GEO_METHOD_MANUAL, GEO_METHOD_AUTO,
-                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
     geo_properties[PROP_MANUAL_LAT] =
         g_param_spec_double("manual-lat", "Manual lat", "Manual latitude",
                             -90.0, 90.0, 0.0,
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
     geo_properties[PROP_MANUAL_LON] =
         g_param_spec_double("manual-lon", "Manual lon", "Manual longitude",
                             -180.0, 180.0, 0.0,
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_GEO_PROPERTIES,

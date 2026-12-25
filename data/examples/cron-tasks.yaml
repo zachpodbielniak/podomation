@@ -31,7 +31,6 @@ modules:
     enabled: true
   process:
     enabled: true
-    default_shell: "/bin/sh"
     timeout_seconds: 300
   log:
     enabled: true

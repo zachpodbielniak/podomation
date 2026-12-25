@@ -1360,6 +1360,73 @@ test_write_file_create_mode (void)
     g_object_unref (m);
 }
 
+/*
+ * test_base_path:
+ *
+ * What is inside a configured base_path: the directory and what is below
+ * it, after "..", a neighbour with the same beginning and every link have
+ * been followed.
+ */
+static void
+test_base_path (void)
+{
+    g_autofree gchar *top = g_dir_make_tmp ("pod-fileio-XXXXXX", NULL);
+    g_autofree gchar *real_top = realpath (top, NULL);
+    g_autofree gchar *base = g_build_filename (top, "data", NULL);
+    g_autofree gchar *next = g_build_filename (top, "database", NULL);
+    g_autofree gchar *link = g_build_filename (base, "out", NULL);
+    g_autofree gchar *dangling = g_build_filename (base, "new", NULL);
+    g_autofree gchar *target = g_build_filename (top, "made", NULL);
+    g_autofree gchar *good = g_build_filename (base, "a.txt", NULL);
+    g_autofree gchar *real_good = g_build_filename (real_top, "data",
+                                                    "a.txt", NULL);
+    g_autofree gchar *neighbour = g_build_filename (next, "a.txt", NULL);
+    const gchar      *refused[5];
+    PodFileioModule  *m = pod_fileio_module_new ();
+    gchar            *resolved;
+    guint             i;
+
+    g_assert_cmpint (g_mkdir (base, 0700), ==, 0);
+    g_assert_cmpint (g_mkdir (next, 0700), ==, 0);
+    g_assert_cmpint (symlink (next, link), ==, 0);
+    g_assert_cmpint (symlink (target, dangling), ==, 0);
+
+    /* Nothing configured, nothing restricted. */
+    resolved = resolve_path (m, neighbour);
+    g_assert_cmpstr (resolved, ==, neighbour);
+    g_free (resolved);
+
+    g_object_set (m, "base-path", base, NULL);
+
+    resolved = resolve_path (m, "a.txt");
+    g_assert_cmpstr (resolved, ==, real_good);
+    g_free (resolved);
+    resolved = resolve_path (m, good);
+    g_assert_cmpstr (resolved, ==, real_good);
+    g_free (resolved);
+    resolved = resolve_path (m, "not/yet/there.txt");
+    g_assert_nonnull (resolved);
+    g_free (resolved);
+
+    refused[0] = "../database/a.txt";
+    refused[1] = neighbour;
+    refused[2] = "out/a.txt";
+    refused[3] = "new";
+    refused[4] = "not/../../database/a.txt";
+    for (i = 0; i < G_N_ELEMENTS (refused); i++)
+    {
+        resolved = resolve_path (m, refused[i]);
+        g_assert_cmpstr (resolved, ==, NULL);
+    }
+
+    g_object_unref (m);
+    g_unlink (link);
+    g_unlink (dangling);
+    g_rmdir (base);
+    g_rmdir (next);
+    g_rmdir (top);
+}
+
 /* ------------------------------------------------------------------ */
 /* 34. read_file on non-existent file                                  */
 /* ------------------------------------------------------------------ */
@@ -1503,6 +1570,7 @@ main (int   argc,
     /* Edge cases */
     g_test_add_func ("/fileio/edge/write-create-mode",
                      test_write_file_create_mode);
+    g_test_add_func ("/fileio/base-path", test_base_path);
     g_test_add_func ("/fileio/edge/read-nonexistent",
                      test_read_file_nonexistent);
     g_test_add_func ("/fileio/edge/unsupported-handler",

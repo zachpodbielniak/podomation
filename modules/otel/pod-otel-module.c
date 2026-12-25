@@ -1936,8 +1936,7 @@ pod_otel_module_get_config_example(PodModule *module)
 		"    enabled: true\n"
 		"    endpoint: \"http://localhost:4318\"\n"
 		"    service_name: \"podomation\"\n"
-		"    flush_interval_ms: 5000\n"
-		"    batch_size: 100\n";
+		"    flush_interval_ms: 5000\n";
 }
 
 static const gchar *
@@ -1951,7 +1950,6 @@ pod_otel_module_get_help(PodModule *module)
 		"    endpoint: \"http://localhost:4318\"   # OTLP HTTP endpoint\n"
 		"    service_name: \"podomation\"          # service.name resource attribute\n"
 		"    flush_interval_ms: 5000               # auto-flush interval (0 = immediate)\n"
-		"    batch_size: 100                        # max items per export batch\n"
 		"\n"
 		"HANDLERS\n"
 		"  start_span       Start a new trace span\n"
@@ -2122,13 +2120,101 @@ pod_otel_module_finalize(GObject *object)
 	G_OBJECT_CLASS(pod_otel_module_parent_class)->finalize(object);
 }
 
+/*
+ * The settings the help has always listed. Without a property for each of
+ * them a configured endpoint was dropped, and everything went to localhost.
+ */
+enum
+{
+	PROP_0,
+	PROP_ENDPOINT,
+	PROP_SERVICE_NAME,
+	PROP_FLUSH_INTERVAL_MS
+};
+
+static void
+pod_otel_module_get_property(GObject    *object,
+                             guint       prop_id,
+                             GValue     *value,
+                             GParamSpec *pspec)
+{
+	PodOtelModule *self = POD_OTEL_MODULE(object);
+
+	switch (prop_id)
+	{
+	case PROP_ENDPOINT:
+		g_value_set_string(value, self->endpoint);
+		break;
+	case PROP_SERVICE_NAME:
+		g_value_set_string(value, self->service_name);
+		break;
+	case PROP_FLUSH_INTERVAL_MS:
+		g_value_set_uint(value, self->flush_interval_ms);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+		break;
+	}
+}
+
+/* An empty endpoint or service name is the default, not an empty one. */
+static void
+pod_otel_module_set_property(GObject      *object,
+                             guint         prop_id,
+                             const GValue *value,
+                             GParamSpec   *pspec)
+{
+	PodOtelModule *self = POD_OTEL_MODULE(object);
+	const gchar   *text;
+
+	switch (prop_id)
+	{
+	case PROP_ENDPOINT:
+		text = g_value_get_string(value);
+		g_free(self->endpoint);
+		self->endpoint = g_strdup((text != NULL && *text != '\0')
+		                          ? text : OTEL_DEFAULT_ENDPOINT);
+		break;
+	case PROP_SERVICE_NAME:
+		text = g_value_get_string(value);
+		g_free(self->service_name);
+		self->service_name = g_strdup((text != NULL && *text != '\0')
+		                              ? text : OTEL_DEFAULT_SERVICE_NAME);
+		break;
+	case PROP_FLUSH_INTERVAL_MS:
+		self->flush_interval_ms = g_value_get_uint(value);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+		break;
+	}
+}
+
 static void
 pod_otel_module_class_init(PodOtelModuleClass *klass)
 {
 	GObjectClass   *gobject_class = G_OBJECT_CLASS(klass);
 	PodModuleClass *module_class  = POD_MODULE_CLASS(klass);
 
-	gobject_class->finalize = pod_otel_module_finalize;
+	gobject_class->finalize     = pod_otel_module_finalize;
+	gobject_class->get_property = pod_otel_module_get_property;
+	gobject_class->set_property = pod_otel_module_set_property;
+
+	g_object_class_install_property(gobject_class, PROP_ENDPOINT,
+		g_param_spec_string("endpoint", "Endpoint",
+		                    "OTLP HTTP endpoint", OTEL_DEFAULT_ENDPOINT,
+		                    G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+	g_object_class_install_property(gobject_class, PROP_SERVICE_NAME,
+		g_param_spec_string("service-name", "Service name",
+		                    "The service.name resource attribute",
+		                    OTEL_DEFAULT_SERVICE_NAME,
+		                    G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+	g_object_class_install_property(gobject_class, PROP_FLUSH_INTERVAL_MS,
+		g_param_spec_uint("flush-interval-ms", "Flush interval",
+		                  "Milliseconds between two automatic exports "
+		                  "(0 = none)",
+		                  0, G_MAXUINT, OTEL_DEFAULT_FLUSH_MS,
+		                  G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
 	module_class->get_name           = pod_otel_module_get_name;
 	module_class->get_description    = pod_otel_module_get_description;

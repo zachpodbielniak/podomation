@@ -5200,17 +5200,16 @@ pod_container_module_create_instance(PodModule   *self,
                                        const gchar *constructor_name,
                                        GPtrArray   *constructor_args)
 {
-    const gchar        *uri = NULL;
-    PodContainerModule *inst;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len >= 1)
-        uri = (const gchar *)g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "connection-uri",
+                                     constructor_args, 0);
 
-    inst = pod_container_module_new_with_connection(uri);
-    return POD_MODULE(inst);
+    return instance;
 }
 
 /* ------------------------------------------------------------------ */

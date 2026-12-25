@@ -285,21 +285,20 @@ pod_dbus_module_create_instance(PodModule   *self,
                                 const gchar *constructor_name,
                                 GPtrArray   *constructor_args)
 {
-    const gchar *bus_name       = NULL;
-    const gchar *object_path    = NULL;
-    const gchar *interface_name = NULL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len >= 3)
-    {
-        bus_name       = g_ptr_array_index(constructor_args, 0);
-        object_path    = g_ptr_array_index(constructor_args, 1);
-        interface_name = g_ptr_array_index(constructor_args, 2);
-    }
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "bus-name",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "object-path",
+                                     constructor_args, 1);
+    pod_module_apply_constructor_arg(instance, "interface-name",
+                                     constructor_args, 2);
 
-    return POD_MODULE(pod_dbus_module_new(bus_name, object_path, interface_name));
+    return instance;
 }
 
 /* --- Constructor parameter introspection --- */
@@ -444,7 +443,7 @@ pod_dbus_module_class_init(PodDbusModuleClass *klass)
                             "D-Bus well-known bus name",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**
@@ -458,7 +457,7 @@ pod_dbus_module_class_init(PodDbusModuleClass *klass)
                             "D-Bus object path",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**
@@ -472,7 +471,7 @@ pod_dbus_module_class_init(PodDbusModuleClass *klass)
                             "D-Bus interface name",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

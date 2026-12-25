@@ -63,6 +63,11 @@ struct _PodCronModule
     PodModule parent_instance;
 
     gchar      *cron_expression;
+
+    /* Whether anybody chose it. The property's default is every minute,
+     * which a pod that was given no schedule must not run on. */
+    gboolean    expression_given;
+    gboolean    constructed;
     CronFields  fields;
     gboolean    fields_valid;
     gchar      *parse_error;        /* why the schedule was refused, or NULL */
@@ -733,6 +738,7 @@ pod_cron_module_set_property(GObject      *object,
     case PROP_CRON_EXPRESSION:
         g_free(self->cron_expression);
         self->cron_expression = g_value_dup_string(value);
+        self->expression_given = self->constructed;
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -793,24 +799,33 @@ pod_cron_module_create_instance(PodModule   *self,
                                 const gchar *constructor_name,
                                 GPtrArray   *constructor_args)
 {
-    const gchar *expression = NULL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "cron-expression",
+                                     constructor_args, 0);
+
+    if (pod_module_constructor_arg(constructor_args, 0) == NULL &&
+        !POD_CRON_MODULE(self)->expression_given)
     {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
-
-        if (arg != NULL && arg[0] != '\0')
-            expression = arg;
-    }
-
-    if (expression == NULL)
+        g_object_set(instance, "cron-expression", NULL, NULL);
         g_warning("cron: pod created with no cron expression; "
                   "use cron->new(\"0 3 * * *\")");
+    }
 
-    return POD_MODULE(pod_cron_module_new(expression));
+    return instance;
+}
+
+static void
+pod_cron_module_constructed(GObject *object)
+{
+    G_OBJECT_CLASS(pod_cron_module_parent_class)->constructed(object);
+
+    /* What is set from here on is set by somebody. */
+    POD_CRON_MODULE(object)->constructed = TRUE;
 }
 
 static void
@@ -821,6 +836,7 @@ pod_cron_module_class_init(PodCronModuleClass *klass)
 
     object_class->get_property = pod_cron_module_get_property;
     object_class->set_property = pod_cron_module_set_property;
+    object_class->constructed  = pod_cron_module_constructed;
     object_class->dispose      = pod_cron_module_dispose;
     object_class->finalize     = pod_cron_module_finalize;
 
@@ -846,7 +862,7 @@ pod_cron_module_class_init(PodCronModuleClass *klass)
                             "Cron schedule expression (min hour dom month dow)",
                             "* * * * *",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

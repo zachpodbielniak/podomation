@@ -13,6 +13,7 @@
 #error "Only <podomation.h> can be included directly."
 #endif
 
+#include <gio/gio.h>
 #include <glib-object.h>
 #include <gmodule.h>
 
@@ -308,11 +309,91 @@ PodModule   *pod_module_create_instance (PodModule   *self,
                                          GPtrArray   *constructor_args);
 
 /**
+ * pod_module_new_instance:
+ * @tmpl: the registered template module
+ *
+ * Makes a module of @tmpl's type with @tmpl's configuration, for a
+ * create_instance() implementation to apply its arguments to.
+ *
+ * Returns: (transfer full): a new #PodModule instance
+ */
+PodModule   *pod_module_new_instance    (PodModule   *tmpl);
+
+/**
+ * pod_module_constructor_arg:
+ * @constructor_args: (nullable) (element-type utf8): the arguments given
+ *   to create_instance()
+ * @index: which one
+ *
+ * Returns a positional constructor argument. A keyword constructor call
+ * pads each optional position left out with an empty string, so an empty
+ * argument reads as one that was not given.
+ *
+ * Returns: (transfer none) (nullable): the argument, or %NULL
+ */
+const gchar *pod_module_constructor_arg (GPtrArray   *constructor_args,
+                                         guint        index);
+
+/**
+ * pod_module_apply_constructor_arg:
+ * @self: the instance being made
+ * @property_name: the property the argument sets
+ * @constructor_args: (nullable) (element-type utf8): the arguments given
+ *   to create_instance()
+ * @index: which one
+ *
+ * Sets a property from a positional constructor argument. One that was
+ * not given leaves the module's configured value alone; one the property
+ * cannot hold does the same, with a warning.
+ *
+ * Returns: %TRUE when the property was set
+ */
+gboolean     pod_module_apply_constructor_arg (PodModule   *self,
+                                               const gchar *property_name,
+                                               GPtrArray   *constructor_args,
+                                               guint        index);
+
+/**
+ * pod_module_set_setting:
+ * @self: a #PodModule
+ * @name: a property's name, with dashes or underscores
+ * @value: the value, of whatever type it was written as
+ * @error: (nullable): return location for a #GError
+ *
+ * Sets a property the way `module->config(name: value)` does. The value is
+ * converted to the property's own type, and `${VAR}` in a string is read
+ * from the environment as it is in a config file.
+ *
+ * Returns: %FALSE with @error set when there is no such setting, or it
+ *   cannot hold the value
+ */
+gboolean     pod_module_set_setting     (PodModule   *self,
+                                         const gchar *name,
+                                         GVariant    *value,
+                                         GError     **error);
+
+/**
+ * pod_module_check_credentials:
+ * @self: a #PodModule
+ * @error: (nullable): return location for a #GError
+ *
+ * Whether every credential @self was told to check its callers against is
+ * there to be used. pod_event_source_start() refuses to start a module
+ * for which it is not, because a listener with no secret accepts anybody.
+ *
+ * Returns: %FALSE with @error set when one was configured and could not
+ *   be read
+ */
+gboolean     pod_module_check_credentials (PodModule *self,
+                                           GError   **error);
+
+/**
  * pod_module_inherit_config:
  * @dst: the new per-pod instance
  * @src: the registered template module, already configured from YAML
  *
- * Copies every readable and writable GObject property from @src to @dst.
+ * Gives @dst the configuration @src has: what configure() was last given,
+ * then every readable and writable GObject property.
  *
  * The template module is where the `modules:` YAML block lands, via
  * configure(). A create_instance() implementation that builds a bare

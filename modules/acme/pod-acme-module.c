@@ -149,21 +149,16 @@ pod_acme_module_create_instance(PodModule   *self,
                                 const gchar *constructor_name,
                                 GPtrArray   *constructor_args)
 {
-    const gchar *client = "acme.sh";
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = (const gchar *)g_ptr_array_index(constructor_args, 0);
-        if (arg != NULL && arg[0] != '\0')
-            client = arg;
-    }
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "client",
+                                     constructor_args, 0);
 
-    return POD_MODULE(g_object_new(POD_TYPE_ACME_MODULE,
-                                   "client", client,
-                                   NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo acme_constructor_params[] = {
@@ -259,7 +254,7 @@ pod_acme_module_class_init(PodAcmeModuleClass *klass)
                             "ACME client executable (e.g. acme.sh or certbot)",
                             "acme.sh",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
     g_object_class_install_properties(object_class, N_ACME_PROPERTIES,
                                       acme_properties);

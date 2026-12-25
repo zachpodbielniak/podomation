@@ -27,6 +27,9 @@ enum
     PROP_SITE,
     PROP_VERIFY_SSL,
     PROP_IS_UDM,
+    PROP_USERNAME,
+    PROP_PASSWORD,
+    PROP_POLL_INTERVAL,
     N_PROPERTIES
 };
 
@@ -529,28 +532,19 @@ pod_unifi_module_deactivate(PodModule *module)
         iface->stop(POD_EVENT_SOURCE(module));
 }
 
-static void
-pod_unifi_module_configure_impl(PodModule *module,
-                                gpointer   config)
-{
-    (void)module;
-    (void)config;
-    /*
-     * Config is read from constructor args and properties.
-     * If PodConfig gains a unifi section, parse it here.
-     */
-}
-
 static PodModule *
 pod_unifi_module_create_instance(PodModule   *self,
                                  const gchar *constructor_name,
                                  GPtrArray   *constructor_args)
 {
-    (void)self;
+    PodModule *instance;
+
     (void)constructor_name;
     (void)constructor_args;
 
-    return POD_MODULE(pod_unifi_module_new());
+    instance = pod_module_new_instance(self);
+
+    return instance;
 }
 
 static const gchar *
@@ -589,6 +583,15 @@ pod_unifi_module_get_property(GObject    *object,
     case PROP_IS_UDM:
         g_value_set_boolean(value, self->is_udm);
         break;
+    case PROP_USERNAME:
+        g_value_set_string(value, self->username);
+        break;
+    case PROP_PASSWORD:
+        g_value_set_string(value, self->password);
+        break;
+    case PROP_POLL_INTERVAL:
+        g_value_set_uint(value, self->poll_interval_ms);
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
         break;
@@ -621,6 +624,17 @@ pod_unifi_module_set_property(GObject      *object,
         break;
     case PROP_IS_UDM:
         self->is_udm = g_value_get_boolean(value);
+        break;
+    case PROP_USERNAME:
+        g_free(self->username);
+        self->username = g_value_dup_string(value);
+        break;
+    case PROP_PASSWORD:
+        g_free(self->password);
+        self->password = g_value_dup_string(value);
+        break;
+    case PROP_POLL_INTERVAL:
+        self->poll_interval_ms = g_value_get_uint(value);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -705,7 +719,6 @@ pod_unifi_module_class_init(PodUnifiModuleClass *klass)
     module_class->get_help           = pod_unifi_module_get_help;
     module_class->activate           = pod_unifi_module_activate;
     module_class->deactivate         = pod_unifi_module_deactivate;
-    module_class->configure          = pod_unifi_module_configure_impl;
     module_class->create_instance    = pod_unifi_module_create_instance;
 
     (void)pod_unifi_module_get_dependencies_impl;
@@ -749,6 +762,24 @@ pod_unifi_module_class_init(PodUnifiModuleClass *klass)
                              G_PARAM_READWRITE |
                              G_PARAM_CONSTRUCT |
                              G_PARAM_STATIC_STRINGS);
+
+    unifi_properties[PROP_USERNAME] =
+        g_param_spec_string("username", "Local user to sign in as",
+                          "Local user to sign in as",
+                          NULL,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    unifi_properties[PROP_PASSWORD] =
+        g_param_spec_string("password", "Password of that user",
+                          "Password of that user",
+                          NULL,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    unifi_properties[PROP_POLL_INTERVAL] =
+        g_param_spec_uint("poll-interval", "Milliseconds between two polls",
+                          "Milliseconds between two polls",
+                          100, G_MAXUINT, 10000,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,
                                       unifi_properties);

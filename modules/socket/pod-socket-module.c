@@ -52,8 +52,7 @@ pod_socket_module_get_config_example(PodModule *module)
         "  socket:\n"
         "    enabled: true\n"
         "    default_address: \"127.0.0.1\"\n"
-        "    default_port: 0\n"
-        "    socket_type: \"tcp\"\n";
+        "    default_port: 0\n";
 }
 
 static const gchar *
@@ -66,7 +65,6 @@ pod_socket_module_get_help(PodModule *module)
         "    enabled: true\n"
         "    default_address: \"127.0.0.1\"   # Bind address\n"
         "    default_port: 0                # Port (0 = auto-assign)\n"
-        "    socket_type: \"tcp\"             # \"tcp\" or \"udp\"\n"
         "\n"
         "  DSL:\n"
         "    socket->config(address: \"0.0.0.0\", port: 9000);\n"
@@ -157,27 +155,18 @@ pod_socket_module_create_instance(PodModule   *self,
                                   const gchar *constructor_name,
                                   GPtrArray   *constructor_args)
 {
-    const gchar *address = "0.0.0.0";
-    guint        port    = 0;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        address = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "address",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "port",
+                                     constructor_args, 1);
 
-        if (constructor_args->len > 1)
-        {
-            const gchar *arg = g_ptr_array_index(constructor_args, 1);
-            guint64 val = g_ascii_strtoull(arg, NULL, 10);
-
-            if (val <= 65535)
-                port = (guint)val;
-        }
-    }
-
-    return POD_MODULE(pod_socket_module_new(address, port));
+    return instance;
 }
 
 /* --- Constructor parameter introspection --- */
@@ -324,7 +313,7 @@ pod_socket_module_class_init(PodSocketModuleClass *klass)
                             "Address to bind to",
                             "0.0.0.0",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     /**
@@ -338,7 +327,7 @@ pod_socket_module_class_init(PodSocketModuleClass *klass)
                           "TCP port to listen on",
                           0, 65535, 0,
                           G_PARAM_READWRITE |
-                          G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

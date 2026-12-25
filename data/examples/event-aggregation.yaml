@@ -56,7 +56,6 @@ modules:
     default_max_events: 50
   inotify:
     enabled: true
-    recursive: true
   dbus:
     enabled: true
     use_system_bus: true

@@ -83,9 +83,10 @@ hex_decode(const gchar *hex,
  * Public key and signature are hex-encoded.
  *
  * Requires GnuTLS for actual Ed25519 verification.
- * If GnuTLS is not available (HAVE_GNUTLS not defined), verification is
- * skipped with a warning.
- * If public_key_hex is NULL or empty, verification is skipped with a warning.
+ * If GnuTLS is not available (HAVE_GNUTLS not defined), a call that should
+ * be checked is refused; start() refuses such a configuration first.
+ * If public_key_hex is NULL or empty there is nothing to check against and
+ * every call passes; start() warns about that once.
  */
 gboolean
 discord_verify_signature(const gchar *public_key_hex,
@@ -108,11 +109,7 @@ discord_verify_signature(const gchar *public_key_hex,
     int                 ret;
 
     if (public_key_hex == NULL || public_key_hex[0] == '\0')
-    {
-        g_warning("discord: no public_key configured, "
-                  "skipping signature verification");
         return TRUE;
-    }
 
     if (sig_header == NULL || sig_header[0] == '\0')
         return FALSE;
@@ -206,14 +203,9 @@ discord_verify_signature(const gchar *public_key_hex,
 
     if (public_key_hex != NULL && public_key_hex[0] != '\0')
     {
-        g_warning("discord: Ed25519 signature verification requires GnuTLS "
-                  "(not available at compile time); skipping verification. "
-                  "Rebuild with GnuTLS to enable security.");
-    }
-    else
-    {
-        g_warning("discord: no public_key configured, "
-                  "skipping signature verification");
+        g_warning("discord: checking a signature requires GnuTLS, which "
+                  "this build does not have; refused");
+        return FALSE;
     }
 
     return TRUE;
@@ -728,6 +720,29 @@ pod_discord_module_start(PodEventSource  *source,
         g_message("discord: listen_port is 0, webhook listener disabled");
         return TRUE;
     }
+
+    if (self->public_key != NULL && self->public_key[0] != '\0')
+    {
+        /* A key that cannot be used must not become no key at all. */
+        if (strlen(self->public_key) != 64 ||
+            strspn(self->public_key, "0123456789abcdefABCDEF") != 64)
+        {
+            g_set_error_literal(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+                                "discord: public_key is not 64 hex digits; "
+                                "not listening");
+            return FALSE;
+        }
+#ifndef HAVE_GNUTLS
+        g_set_error_literal(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+                            "discord: public_key is set and this build has "
+                            "no GnuTLS to check signatures with; not "
+                            "listening");
+        return FALSE;
+#endif
+    }
+    else
+        g_warning("discord: no public_key configured, "
+                  "accepting all incoming webhooks");
 
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);

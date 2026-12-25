@@ -391,15 +391,16 @@ pod_exec_pipe_module_create_instance(PodModule   *self,
                                      const gchar *constructor_name,
                                      GPtrArray   *constructor_args)
 {
-    const gchar *command = NULL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        command = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "command",
+                                     constructor_args, 0);
 
-    return POD_MODULE(pod_exec_pipe_module_new(command));
+    return instance;
 }
 
 /* --- Constructor parameter introspection --- */
@@ -516,7 +517,7 @@ pod_exec_pipe_module_class_init(PodExecPipeModuleClass *klass)
                             "Shell command to execute and stream output from",
                             NULL,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,

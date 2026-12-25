@@ -193,8 +193,7 @@ pod_print_module_get_config_example(PodModule *module)
     (void)module;
     return
         "  print:\n"
-        "    enabled: true\n"
-        "    colorize: true\n";
+        "    enabled: true\n";
 }
 
 static const gchar *
@@ -205,7 +204,6 @@ pod_print_module_get_help(PodModule *module)
         "CONFIG\n"
         "  print:\n"
         "    enabled: true\n"
-        "    colorize: true  # Enable colored output (reserved for future use)\n"
         "\n"
         "HANDLERS\n"
         "  string_line    Print a string followed by a newline to stdout\n"

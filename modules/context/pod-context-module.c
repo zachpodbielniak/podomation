@@ -152,20 +152,16 @@ pod_context_module_create_instance(PodModule   *self,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
-    const gchar *initial = "default";
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
-        if (arg != NULL && arg[0] != '\0')
-            initial = arg;
-    }
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "initial",
+                                     constructor_args, 0);
 
-    return POD_MODULE(g_object_new(POD_TYPE_CONTEXT_MODULE,
-                                   "initial", initial, NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo ctx_constructor_params[] = {
@@ -267,7 +263,7 @@ pod_context_module_class_init(PodContextModuleClass *klass)
         g_param_spec_string("initial", "Initial context",
                             "Starting context name",
                             "default",
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
     g_object_class_install_properties(object_class, N_CTX_PROPERTIES,
                                       ctx_properties);

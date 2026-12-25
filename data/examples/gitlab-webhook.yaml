@@ -85,8 +85,7 @@ modules:
     bind_address: "0.0.0.0"
   email:
     enabled: true
-    smtp_host: "smtp.example.com"
+    smtp_server: "smtp.example.com"
     smtp_port: 587
-    from_address: "podomation@example.com"
   log:
     enabled: true

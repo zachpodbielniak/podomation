@@ -206,31 +206,7 @@ pod_fs_mount_module_deactivate(PodModule *module)
         iface->stop(POD_EVENT_SOURCE(module));
 }
 
-static void
-pod_fs_mount_module_configure_impl(PodModule *module,
-                                   gpointer   config)
-{
-    (void)module;
-    (void)config;
-}
-
 /* --- Constructor instance creation --- */
-
-/* Optional args arrive as empty strings when the engine pads kwargs. */
-static const gchar *
-fs_mount_ctor_arg(GPtrArray *args, guint index)
-{
-    const gchar *value;
-
-    if (args == NULL || index >= args->len)
-        return NULL;
-
-    value = g_ptr_array_index(args, index);
-    if (value == NULL || value[0] == '\0')
-        return NULL;
-
-    return value;
-}
 
 gchar **
 pod_fs_mount_wrap_argv(PodFsMountModule *self, const gchar *const *argv)
@@ -243,42 +219,22 @@ pod_fs_mount_module_create_instance(PodModule   *self,
                                     const gchar *constructor_name,
                                     GPtrArray   *constructor_args)
 {
-    PodFsMountModule *instance;
-    const gchar      *mountpoint;
-    const gchar      *host;
-    const gchar      *user;
-    const gchar      *port;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    mountpoint = fs_mount_ctor_arg(constructor_args, 0);
-    if (mountpoint == NULL)
-        mountpoint = "*";
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "watch-mountpoint",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "host",
+                                     constructor_args, 1);
+    pod_module_apply_constructor_arg(instance, "user",
+                                     constructor_args, 2);
+    pod_module_apply_constructor_arg(instance, "port",
+                                     constructor_args, 3);
 
-    instance = pod_fs_mount_module_new(mountpoint);
-
-    host = fs_mount_ctor_arg(constructor_args, 1);
-    user = fs_mount_ctor_arg(constructor_args, 2);
-    port = fs_mount_ctor_arg(constructor_args, 3);
-
-    if (host != NULL)
-        g_object_set(instance, "host", host, NULL);
-    if (user != NULL)
-        g_object_set(instance, "user", user, NULL);
-
-    if (port != NULL)
-    {
-        guint64 parsed = g_ascii_strtoull(port, NULL, 10);
-
-        if (parsed >= 1 && parsed <= 65535)
-            g_object_set(instance, "port", (guint)parsed, NULL);
-        else
-            g_warning("fs_mount: ignoring out-of-range port '%s' for host "
-                      "'%s'", port, host != NULL ? host : "");
-    }
-
-    return POD_MODULE(instance);
+    return instance;
 }
 
 /* --- Constructor parameter introspection --- */
@@ -430,7 +386,6 @@ pod_fs_mount_module_class_init(PodFsMountModuleClass *klass)
     module_class->get_help               = pod_fs_mount_module_get_help;
     module_class->activate               = pod_fs_mount_module_activate;
     module_class->deactivate             = pod_fs_mount_module_deactivate;
-    module_class->configure              = pod_fs_mount_module_configure_impl;
     module_class->create_instance        = pod_fs_mount_module_create_instance;
     module_class->get_constructor_params = pod_fs_mount_module_get_constructor_params;
 
@@ -445,7 +400,7 @@ pod_fs_mount_module_class_init(PodFsMountModuleClass *klass)
                             "Mountpoint to watch, or \"*\" for all",
                             "*",
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     fs_mount_properties[PROP_HOST] =

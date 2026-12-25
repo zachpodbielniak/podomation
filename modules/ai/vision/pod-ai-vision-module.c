@@ -354,6 +354,7 @@ pod_ai_vision_module_create_instance(PodModule   *module,
 
     inst = g_object_new(POD_TYPE_AI_VISION_MODULE, NULL);
 
+    g_free(inst->provider_name);
     inst->provider_name = g_strdup(tmpl->provider_name);
     inst->model         = g_strdup(tmpl->model);
     inst->api_key       = g_strdup(tmpl->api_key);

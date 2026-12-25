@@ -784,22 +784,16 @@ pod_cmacs_module_create_instance(PodModule   *self,
                                  const gchar *constructor_name,
                                  GPtrArray   *constructor_args)
 {
-    const gchar *bus_name = CMACS_DEFAULT_BUS;
+    PodModule *instance;
 
-    (void)self;
-    (void)constructor_name;   /* always "new" */
+    (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "bus-name",
+                                     constructor_args, 0);
 
-        if (arg != NULL && *arg != '\0')
-            bus_name = arg;
-    }
-
-    return POD_MODULE(g_object_new(POD_TYPE_CMACS_MODULE,
-                                   "bus-name", bus_name,
-                                   NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo cmacs_constructor_params[] = {
@@ -919,7 +913,7 @@ pod_cmacs_module_class_init(PodCmacsModuleClass *klass)
                             "D-Bus well-known name of the target cmacs instance",
                             CMACS_DEFAULT_BUS,
                             G_PARAM_READWRITE |
-                            G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class,

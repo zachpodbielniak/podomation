@@ -223,28 +223,20 @@ pod_weather_module_create_instance(PodModule   *self,
                                    const gchar *constructor_name,
                                    GPtrArray   *constructor_args)
 {
-    gdouble lat = 0.0;
-    gdouble lon = 0.0;
-    guint   poll = WEATHER_DEFAULT_POLL_MIN;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-        lat = g_ascii_strtod(g_ptr_array_index(constructor_args, 0), NULL);
-    if (constructor_args != NULL && constructor_args->len > 1)
-        lon = g_ascii_strtod(g_ptr_array_index(constructor_args, 1), NULL);
-    if (constructor_args != NULL && constructor_args->len > 2)
-    {
-        guint64 v = g_ascii_strtoull(g_ptr_array_index(constructor_args, 2),
-                                     NULL, 10);
-        if (v > 0 && v <= G_MAXUINT)
-            poll = (guint)v;
-    }
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "lat",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "lon",
+                                     constructor_args, 1);
+    pod_module_apply_constructor_arg(instance, "poll-min",
+                                     constructor_args, 2);
 
-    return POD_MODULE(g_object_new(POD_TYPE_WEATHER_MODULE,
-                                   "lat", lat, "lon", lon,
-                                   "poll-min", poll, NULL));
+    return instance;
 }
 
 static const PodConstructorParamInfo weather_constructor_params[] = {
@@ -332,16 +324,16 @@ pod_weather_module_class_init(PodWeatherModuleClass *klass)
 
     weather_properties[PROP_LAT] =
         g_param_spec_double("lat", "Latitude", "Latitude", -90.0, 90.0, 0.0,
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
     weather_properties[PROP_LON] =
         g_param_spec_double("lon", "Longitude", "Longitude", -180.0, 180.0, 0.0,
-                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
     weather_properties[PROP_POLL_MIN] =
         g_param_spec_uint("poll-min", "Poll minutes", "Poll cadence (minutes)",
                           1, G_MAXUINT, WEATHER_DEFAULT_POLL_MIN,
-                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_WEATHER_PROPERTIES,

@@ -902,42 +902,26 @@ pod_forgejo_poll_module_create_instance(PodModule   *self,
                                         const gchar *constructor_name,
                                         GPtrArray   *constructor_args)
 {
-    PodForgejoPollModule *instance;
-    const gchar          *access_token  = NULL;
-    const gchar          *api_url       = NULL;
-    const gchar          *scope         = NULL;
-    const gchar          *scope_type    = NULL;
-    const gchar          *poll_str      = NULL;
-    const gchar          *branch_filter = NULL;
+    PodModule *instance;
 
-    (void)self;
     (void)constructor_name;
 
-    if (constructor_args != NULL)
-    {
-        if (constructor_args->len > 0)
-            access_token = g_ptr_array_index(constructor_args, 0);
-        if (constructor_args->len > 1)
-            api_url = g_ptr_array_index(constructor_args, 1);
-        if (constructor_args->len > 2)
-            scope = g_ptr_array_index(constructor_args, 2);
-        if (constructor_args->len > 3)
-            scope_type = g_ptr_array_index(constructor_args, 3);
-        if (constructor_args->len > 4)
-            poll_str = g_ptr_array_index(constructor_args, 4);
-        if (constructor_args->len > 5)
-            branch_filter = g_ptr_array_index(constructor_args, 5);
-    }
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "access-token",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "api-url",
+                                     constructor_args, 1);
+    pod_module_apply_constructor_arg(instance, "scope",
+                                     constructor_args, 2);
+    pod_module_apply_constructor_arg(instance, "scope-type",
+                                     constructor_args, 3);
+    pod_module_apply_constructor_arg(instance, "poll-interval",
+                                     constructor_args, 4);
+    pod_module_apply_constructor_arg(instance, "branch-filter",
+                                     constructor_args, 5);
 
-    instance = pod_forgejo_poll_module_new(access_token, api_url, scope, scope_type);
-
-    if (poll_str != NULL && poll_str[0] != '\0')
-        g_object_set(instance, "poll-interval",
-                     (guint)g_ascii_strtoull(poll_str, NULL, 10), NULL);
-    if (branch_filter != NULL && branch_filter[0] != '\0')
-        g_object_set(instance, "branch-filter", branch_filter, NULL);
-
-    return POD_MODULE(instance);
+    return instance;
 }
 
 static const PodConstructorParamInfo *

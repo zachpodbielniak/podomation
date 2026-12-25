@@ -93,7 +93,6 @@ modules:
     bind_address: "0.0.0.0"
   inotify:
     enabled: true
-    recursive: false
   journal:
     enabled: true
   network:

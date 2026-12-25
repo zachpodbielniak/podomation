@@ -98,6 +98,12 @@ struct _PodConfig
 
 	GHashTable       *global_vars;  /* (element-type utf8 utf8) — global variables */
 	GHashTable       *pod_vars;     /* (element-type utf8 GHashTable) — pod_name -> {name -> value} */
+
+	/* What the modules: section said that no field above has room for. */
+	GHashTable       *module_settings;    /* (element-type utf8 GHashTable) — module -> {key -> value} */
+	GHashTable       *module_fields;      /* (element-type utf8 GHashTable) — the same, of what has a field */
+	GHashTable       *module_blocks;      /* (element-type utf8) — set of the modules named */
+	GHashTable       *module_unresolved;  /* (element-type utf8 GHashTable) — module -> set of keys */
 };
 
 /* ------------------------------------------------------------------ */
@@ -616,5 +622,115 @@ guint pod_config_get_pod_failure_threshold(PodConfig *self);
 void  pod_config_set_pod_failure_threshold(PodConfig *self, guint threshold);
 guint pod_config_get_pod_recovery_interval_seconds(PodConfig *self);
 void  pod_config_set_pod_recovery_interval_seconds(PodConfig *self, guint seconds);
+
+/* ------------------------------------------------------------------ */
+/* Module settings outside PodModuleConfigs                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * pod_config_load_module_file:
+ * @self: a #PodConfig
+ * @module_name: the module the file configures
+ * @path: path to a YAML file
+ * @error: (nullable): return location for a #GError
+ *
+ * Loads @path for one module, as `config_from_file()` and
+ * `new_from_config()` do. The file is either a whole config, whose
+ * `modules:` section holds @module_name's block, or that block alone.
+ *
+ * A file with nothing in it for @module_name is an error: it used to be
+ * read, applied as nothing but defaults, and reported as a success.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean pod_config_load_module_file(PodConfig    *self,
+                                     const gchar  *module_name,
+                                     const gchar  *path,
+                                     GError      **error);
+
+/**
+ * pod_config_get_module_settings:
+ * @self: a #PodConfig
+ * @module_name: the name of the `modules:` block
+ *
+ * Returns the scalar settings of a module's block that #PodModuleConfigs
+ * has no field for, `enabled` excepted. pod_module_configure() applies
+ * each to the module's property of that name and reports the rest.
+ *
+ * Returns: (transfer none) (nullable) (element-type utf8 utf8): the
+ *   settings, or %NULL when there are none
+ */
+GHashTable *pod_config_get_module_settings(PodConfig   *self,
+                                           const gchar *module_name);
+
+/**
+ * pod_config_get_module_fields:
+ * @self: a #PodConfig
+ * @module_name: the name of the `modules:` block
+ *
+ * Returns the scalar settings of a module's block that #PodModuleConfigs
+ * does have a field for. A module that has no configure() of its own
+ * never looks at those fields, so pod_module_configure() treats these as
+ * it does pod_config_get_module_settings() for such a module.
+ *
+ * Returns: (transfer none) (nullable) (element-type utf8 utf8): the
+ *   settings, or %NULL when there are none
+ */
+GHashTable *pod_config_get_module_fields(PodConfig   *self,
+                                         const gchar *module_name);
+
+/**
+ * pod_config_get_module_blocks:
+ * @self: a #PodConfig
+ *
+ * Returns the names of the blocks under `modules:`, those with
+ * `enabled: false` excepted, so that one naming no module can be told.
+ *
+ * Returns: (transfer none) (nullable) (element-type utf8 utf8): a set of
+ *   names, or %NULL when there are none
+ */
+GHashTable *pod_config_get_module_blocks(PodConfig *self);
+
+/**
+ * pod_config_get_unresolved_settings:
+ * @self: a #PodConfig
+ * @module_name: the name of the `modules:` block
+ *
+ * Returns the keys of a module's block whose value names an environment
+ * variable that is unset or empty.
+ *
+ * Returns: (transfer none) (nullable) (element-type utf8 utf8): a set of
+ *   keys, or %NULL when there are none
+ */
+GHashTable *pod_config_get_unresolved_settings(PodConfig   *self,
+                                               const gchar *module_name);
+
+/**
+ * pod_config_expand_setting:
+ * @name: the setting's name
+ * @value: (nullable): its value as written
+ * @unresolved: (out) (optional): whether a variable in it was unset or empty
+ *
+ * Expands `${VAR}` in a module setting from the environment. An inbound
+ * credential with any part missing comes back empty, never as what is
+ * left of it: the rest is in the config file, not a secret.
+ *
+ * Returns: (transfer full) (nullable): the value to use
+ */
+gchar *pod_config_expand_setting(const gchar *name,
+                                 const gchar *value,
+                                 gboolean    *unresolved);
+
+/**
+ * pod_config_setting_is_inbound_credential:
+ * @name: a setting's name, with dashes or underscores
+ *
+ * Whether a setting is what a listener checks its callers against: a
+ * webhook's signing secret or public key, or basic authentication. A
+ * listener told to use one it does not have must not start.
+ *
+ * Returns: %TRUE for such a setting
+ */
+gboolean pod_config_setting_is_inbound_credential(const gchar *name);
 
 G_END_DECLS

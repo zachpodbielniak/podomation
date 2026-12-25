@@ -23,6 +23,9 @@ enum
     PROP_0,
     PROP_PORT,
     PROP_BIND_ADDRESS,
+    PROP_AUTH_USER,
+    PROP_AUTH_PASS,
+    PROP_ENABLE_BODY_PARSING,
     N_PROPERTIES
 };
 
@@ -192,6 +195,15 @@ pod_http_module_get_property(GObject    *object,
     case PROP_BIND_ADDRESS:
         g_value_set_string(value, self->bind_address);
         break;
+    case PROP_AUTH_USER:
+        g_value_set_string(value, self->auth_user);
+        break;
+    case PROP_AUTH_PASS:
+        g_value_set_string(value, self->auth_pass);
+        break;
+    case PROP_ENABLE_BODY_PARSING:
+        g_value_set_boolean(value, self->enable_body_parsing);
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
         break;
@@ -214,6 +226,17 @@ pod_http_module_set_property(GObject      *object,
     case PROP_BIND_ADDRESS:
         g_free(self->bind_address);
         self->bind_address = g_value_dup_string(value);
+        break;
+    case PROP_AUTH_USER:
+        g_free(self->auth_user);
+        self->auth_user = g_value_dup_string(value);
+        break;
+    case PROP_AUTH_PASS:
+        g_free(self->auth_pass);
+        self->auth_pass = g_value_dup_string(value);
+        break;
+    case PROP_ENABLE_BODY_PARSING:
+        self->enable_body_parsing = g_value_get_boolean(value);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -288,56 +311,18 @@ pod_http_module_create_instance(PodModule   *self,
                                 const gchar *constructor_name,
                                 GPtrArray   *constructor_args)
 {
-    PodHttpModule *instance;
-    guint          port = 0;
-    const gchar   *bind_address = NULL;
+    PodModule *instance;
 
     (void)constructor_name;
 
-    if (constructor_args != NULL && constructor_args->len > 0)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 0);
+    /* The module's configuration first, this pod's arguments on top. */
+    instance = pod_module_new_instance(self);
+    pod_module_apply_constructor_arg(instance, "port",
+                                     constructor_args, 0);
+    pod_module_apply_constructor_arg(instance, "bind-address",
+                                     constructor_args, 1);
 
-        if (arg != NULL && arg[0] != '\0')
-        {
-            guint64 parsed = g_ascii_strtoull(arg, NULL, 10);
-
-            if (parsed >= 1 && parsed <= 65535)
-                port = (guint)parsed;
-            else
-                g_warning("http: ignoring out-of-range port '%s'", arg);
-        }
-    }
-
-    if (constructor_args != NULL && constructor_args->len > 1)
-    {
-        const gchar *arg = g_ptr_array_index(constructor_args, 1);
-
-        if (arg != NULL && arg[0] != '\0')
-            bind_address = arg;
-    }
-
-    /* No port given: inherit whatever the module-level config set. */
-    if (port == 0)
-        g_object_get(self, "port", &port, NULL);
-
-    instance = pod_http_module_new(port);
-
-    if (bind_address != NULL)
-        g_object_set(instance, "bind-address", bind_address, NULL);
-    else
-    {
-        gchar *inherited = NULL;
-
-        g_object_get(self, "bind-address", &inherited, NULL);
-        if (inherited != NULL)
-        {
-            g_object_set(instance, "bind-address", inherited, NULL);
-            g_free(inherited);
-        }
-    }
-
-    return POD_MODULE(instance);
+    return instance;
 }
 
 static void
@@ -373,7 +358,7 @@ pod_http_module_class_init(PodHttpModuleClass *klass)
                           "TCP port to listen on",
                           1, 65535, 8080,
                           G_PARAM_READWRITE |
-                          G_PARAM_CONSTRUCT_ONLY |
+                          G_PARAM_CONSTRUCT |
                           G_PARAM_STATIC_STRINGS);
 
     /**
@@ -389,6 +374,40 @@ pod_http_module_class_init(PodHttpModuleClass *klass)
                             G_PARAM_READWRITE |
                             G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);
+
+    /**
+     * PodHttpModule:auth-user:
+     *
+     * The name a caller must give with HTTP Basic authentication; %NULL or
+     * empty to ask for none.
+     */
+    http_properties[PROP_AUTH_USER] =
+        g_param_spec_string("auth-user", "Auth User",
+                            "Basic authentication user name",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * PodHttpModule:auth-pass:
+     *
+     * The password that goes with #PodHttpModule:auth-user.
+     */
+    http_properties[PROP_AUTH_PASS] =
+        g_param_spec_string("auth-pass", "Auth Password",
+                            "Basic authentication password",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * PodHttpModule:enable-body-parsing:
+     *
+     * Whether a JSON body's members are added to the event.
+     */
+    http_properties[PROP_ENABLE_BODY_PARSING] =
+        g_param_spec_boolean("enable-body-parsing", "Enable Body Parsing",
+                             "Parse JSON request bodies",
+                             FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPERTIES,
                                       http_properties);

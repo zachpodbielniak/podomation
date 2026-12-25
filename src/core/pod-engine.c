@@ -1477,15 +1477,8 @@ variant_value_to_string(GVariant *val)
 /*
  * apply_kwargs_to_module:
  *
- * Applies keyword arguments directly to a module's GObject properties.
- * Kwarg names use underscores in the DSL (e.g. smtp_server) which are
- * mapped to dash-separated GObject property names (e.g. smtp-server).
- *
- * Supported GVariant types → GValue conversions:
- *   string  → G_TYPE_STRING
- *   boolean → G_TYPE_BOOLEAN
- *   int64   → G_TYPE_INT, G_TYPE_UINT, G_TYPE_INT64
- *   double  → G_TYPE_DOUBLE
+ * Applies the keyword arguments of `module->config(...)` to a module's
+ * GObject properties; see pod_module_set_setting().
  *
  * Returns TRUE on success, FALSE if a property name is unknown or
  * a type conversion fails (sets @error).
@@ -1495,82 +1488,15 @@ apply_kwargs_to_module(PodModule    *module,
                        GHashTable   *kwargs,
                        GError      **error)
 {
-    GHashTableIter  iter;
-    gpointer        key;
-    gpointer        value;
+    GHashTableIter iter;
+    gpointer       key;
+    gpointer       value;
 
     g_hash_table_iter_init(&iter, kwargs);
     while (g_hash_table_iter_next(&iter, &key, &value))
     {
-        const gchar *kwarg_name = (const gchar *)key;
-        GVariant    *variant    = (GVariant *)value;
-        gchar       *prop_name;
-        GParamSpec  *pspec;
-
-        /* Convert underscore to dash for GObject property lookup */
-        prop_name = g_strdup(kwarg_name);
-        {
-            gchar *p;
-            for (p = prop_name; *p != '\0'; p++)
-            {
-                if (*p == '_')
-                    *p = '-';
-            }
-        }
-
-        pspec = g_object_class_find_property(
-            G_OBJECT_GET_CLASS(module), prop_name);
-
-        if (pspec == NULL)
-        {
-            g_set_error(error, POD_ERROR, POD_ERROR_DSL_INVALID_BINDING,
-                        "Module '%s' has no property '%s'",
-                        pod_module_get_name(module),
-                        prop_name);
-            g_free(prop_name);
+        if (!pod_module_set_setting(module, key, value, error))
             return FALSE;
-        }
-
-        /* Set the property based on the GVariant type */
-        if (g_variant_is_of_type(variant, G_VARIANT_TYPE_STRING))
-        {
-            g_object_set(module, prop_name,
-                         g_variant_get_string(variant, NULL), NULL);
-        }
-        else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_BOOLEAN))
-        {
-            g_object_set(module, prop_name,
-                         g_variant_get_boolean(variant), NULL);
-        }
-        else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_INT64))
-        {
-            gint64 ival = g_variant_get_int64(variant);
-
-            if (G_IS_PARAM_SPEC_INT(pspec))
-                g_object_set(module, prop_name, (gint)ival, NULL);
-            else if (G_IS_PARAM_SPEC_UINT(pspec))
-                g_object_set(module, prop_name, (guint)ival, NULL);
-            else if (G_IS_PARAM_SPEC_INT64(pspec))
-                g_object_set(module, prop_name, ival, NULL);
-            else if (G_IS_PARAM_SPEC_UINT64(pspec))
-                g_object_set(module, prop_name, (guint64)ival, NULL);
-            else
-                g_object_set(module, prop_name, (gint)ival, NULL);
-        }
-        else if (g_variant_is_of_type(variant, G_VARIANT_TYPE_DOUBLE))
-        {
-            g_object_set(module, prop_name,
-                         g_variant_get_double(variant), NULL);
-        }
-        else
-        {
-            /* Fall back to string conversion */
-            gchar *str_val = variant_value_to_string(variant);
-            g_object_set(module, prop_name, str_val, NULL);
-            g_free(str_val);
-        }
-
-        g_free(prop_name);
     }
 
     return TRUE;
@@ -1582,7 +1508,7 @@ apply_kwargs_to_module(PodModule    *module,
  * Loads a YAML config file and applies it to the given module via its
  * configure() vfunc. If the file has a top-level `modules:` key, the
  * relevant module section is extracted. Otherwise the YAML is treated
- * as a bare module config block.
+ * as a bare module config block. See pod_config_load_module_file().
  *
  * Returns TRUE on success, FALSE on error (sets @error).
  */
@@ -1596,7 +1522,8 @@ configure_module_from_file(PodEngine   *self,
 
     temp_cfg = pod_config_new();
 
-    if (!pod_config_load_from_file(temp_cfg, file_path, error))
+    if (!pod_config_load_module_file(temp_cfg, pod_module_get_name(module),
+                                     file_path, error))
     {
         g_object_unref(temp_cfg);
         return FALSE;
@@ -6126,6 +6053,38 @@ pod_engine_get_config(PodEngine *self)
 
 /* --- Module management --- */
 
+/*
+ * engine_report_unknown_modules:
+ *
+ * Says which blocks under `modules:` configure nothing: a misspelt name
+ * was read, matched no module, and left the real one on its defaults.
+ */
+static void
+engine_report_unknown_modules(PodEngine *self)
+{
+    GHashTable     *blocks = pod_config_get_module_blocks(self->config);
+    GHashTableIter  iter;
+    gpointer        name;
+
+    if (blocks == NULL)
+        return;
+
+    g_hash_table_iter_init(&iter, blocks);
+    while (g_hash_table_iter_next(&iter, &name, NULL))
+    {
+        const gchar *module_name = name;
+
+        if (g_str_equal(module_name, "engine_event"))
+            module_name = "engine";
+
+        if (pod_module_manager_get_module(self->module_manager,
+                                          module_name) == NULL)
+            g_warning("pod-engine: the config has settings for a module "
+                      "'%s', and none of that name is loaded",
+                      (const gchar *)name);
+    }
+}
+
 gboolean
 pod_engine_load_modules(PodEngine  *self,
                         GError    **error)
@@ -6144,6 +6103,7 @@ pod_engine_load_modules(PodEngine  *self,
 
     /* Configure all loaded modules with the engine's config */
     pod_module_manager_configure_all(self->module_manager, self->config);
+    engine_report_unknown_modules(self);
 
     (void)error;
 
@@ -7297,7 +7257,10 @@ engine_parse_program(PodEngine   *self,
             GPtrArray  *ctor_args;
             GHashTable *ctor_kwargs;
             GPtrArray  *mapped_args = NULL;
+            gboolean    from_config;
 
+            from_config = g_strcmp0(pod_pod_get_constructor_name(pod),
+                                    "new_from_config") == 0;
             ctor_args   = pod_pod_get_constructor_args(pod);
             ctor_kwargs = pod_pod_get_constructor_kwargs(pod);
 
@@ -7388,13 +7351,48 @@ engine_parse_program(PodEngine   *self,
                 ctor_args   = interp_args;
             }
 
-            instance = pod_module_create_instance(
-                source_module,
-                pod_pod_get_constructor_name(pod),
-                ctor_args);
+            /*
+             * new_from_config(path) is new() on a copy of the module
+             * configured from that file. The path is the engine's: a
+             * module given it as its first argument took it for an
+             * interval or a token.
+             */
+            if (from_config)
+            {
+                g_autoptr(PodModule) configured = NULL;
+                const gchar         *cfg_path;
 
-            if (mapped_args != NULL)
-                g_ptr_array_unref(mapped_args);
+                cfg_path = pod_module_constructor_arg(ctor_args, 0);
+                configured = pod_module_new_instance(source_module);
+
+                if (cfg_path == NULL)
+                    g_set_error(error,
+                                POD_ERROR,
+                                POD_ERROR_DSL_INVALID_BINDING,
+                                "Pod '%s': new_from_config() requires "
+                                "a file path argument",
+                                pod_pod_get_name(pod));
+
+                if (cfg_path == NULL ||
+                    !configure_module_from_file(self, configured,
+                                                cfg_path, error))
+                {
+                    g_clear_pointer(&mapped_args, g_ptr_array_unref);
+                    pod_dsl_program_free(program);
+                    return FALSE;
+                }
+
+                instance = pod_module_create_instance(configured, "new",
+                                                      NULL);
+            }
+            else
+                instance = pod_module_create_instance(
+                    source_module,
+                    pod_pod_get_constructor_name(pod),
+                    ctor_args);
+
+            /* Not before the last use of ctor_args, which may be these. */
+            g_clear_pointer(&mapped_args, g_ptr_array_unref);
 
             if (instance == NULL)
             {
@@ -7407,40 +7405,6 @@ engine_parse_program(PodEngine   *self,
                             pod_pod_get_source_module_name(pod));
                 pod_dsl_program_free(program);
                 return FALSE;
-            }
-
-            /*
-             * Handle new_from_config(): after creating the instance,
-             * load the specified YAML config and apply it via configure().
-             */
-            if (g_strcmp0(pod_pod_get_constructor_name(pod),
-                          "new_from_config") == 0)
-            {
-                const gchar *cfg_path = NULL;
-
-                if (ctor_args != NULL && ctor_args->len > 0)
-                    cfg_path = g_ptr_array_index(ctor_args, 0);
-
-                if (cfg_path == NULL || *cfg_path == '\0')
-                {
-                    g_set_error(error,
-                                POD_ERROR,
-                                POD_ERROR_DSL_INVALID_BINDING,
-                                "Pod '%s': new_from_config() requires "
-                                "a file path argument",
-                                pod_pod_get_name(pod));
-                    g_object_unref(instance);
-                    pod_dsl_program_free(program);
-                    return FALSE;
-                }
-
-                if (!configure_module_from_file(self, instance,
-                                                cfg_path, error))
-                {
-                    g_object_unref(instance);
-                    pod_dsl_program_free(program);
-                    return FALSE;
-                }
             }
 
             g_ptr_array_add(self->pod_instances, instance); /* engine owns it */
@@ -8319,6 +8283,7 @@ pod_engine_reload_config(PodEngine  *self,
 
     /* Reconfigure all modules with updated config */
     pod_module_manager_configure_all(self->module_manager, config);
+    engine_report_unknown_modules(self);
 
     /* A pipe parked on a pending answer is failed and unwound first, and
      * what queued up behind it dispatched. */
@@ -8384,57 +8349,13 @@ pod_engine_reload_config(PodEngine  *self,
             }
         }
 
-        /* 5. Activate and start new pod instances */
-        {
-            GMainContext *ctx;
-
-            ctx = self->context;
-
-            for (j = 0; j < self->pod_instances->len; j++)
-            {
-                PodModule *inst;
-
-                inst = g_ptr_array_index(self->pod_instances, j);
-                pod_module_configure(inst, config);
-                if (!pod_module_activate(inst))
-                {
-                    g_warning("pod-engine: failed to activate "
-                              "reloaded instance '%s'",
-                              pod_module_get_name(inst));
-                }
-            }
-
-            for (j = 0; j < self->pods->len; j++)
-            {
-                PodPod    *pod;
-                PodModule *src;
-
-                pod = g_ptr_array_index(self->pods, j);
-                src = pod_pod_get_source(pod);
-
-                if (src == NULL || !POD_IS_EVENT_SOURCE(src))
-                    continue;
-
-                {
-                    GError *src_error = NULL;
-
-                    if (!pod_event_source_start(POD_EVENT_SOURCE(src),
-                                                 ctx, &src_error))
-                    {
-                        g_warning("pod-engine: failed to start "
-                                  "reloaded source for pod '%s': %s",
-                                  pod_pod_get_name(pod),
-                                  src_error->message);
-                        g_error_free(src_error);
-                        continue;
-                    }
-                }
-
-                g_signal_connect(src, "event-fired",
-                                 G_CALLBACK(on_event_fired_cb),
-                                 self);
-            }
-        }
+        /*
+         * The engine is running, so pod_engine_parse_dsl() has activated,
+         * started and connected each new pod itself. A second pass here
+         * connected each one again, so that every event after a reload was
+         * dispatched twice, and configured each instance over what its
+         * program had set: a signing secret given with config() was gone.
+         */
 
         g_message("pod-engine: hot-reload complete — %u pods active",
                   self->pods->len);
