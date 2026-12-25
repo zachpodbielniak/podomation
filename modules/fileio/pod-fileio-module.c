@@ -8,6 +8,11 @@
  * utilities (base64, checksums).
  */
 
+/* O_PATH */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include <podomation.h>
 
 #include <json-glib/json-glib.h>
@@ -16,6 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 #include "pod-fileio-module.h"
@@ -167,33 +175,143 @@ real_path (const gchar *path)
 }
 
 /*
- * resolve_path:
+ * FilePlace:
  *
- * If base_path is set, resolves @path relative to it and ensures the
- * resolved path stays within base_path.  Returns a newly-allocated
- * string the caller must g_free(), or NULL on error.
+ * Where a handler works: a name in a directory held open. With a base_path
+ * the directory was reached from the base one name at a time and through
+ * no link, so whatever is swapped for a link after the path was looked at,
+ * nothing outside the base is reached. With none it is the working
+ * directory and the path as it was given.
  */
-static gchar *
-resolve_path (PodFileioModule *self,
-              const gchar     *path)
+typedef struct
 {
-    g_autofree gchar *base     = NULL;
-    g_autofree gchar *joined   = NULL;
-    g_autofree gchar *resolved = NULL;
-    gsize             len;
+    gint     dir;       /* AT_FDCWD, or a descriptor of our own */
+    gchar   *name;
+    gboolean beneath;   /* the name itself may not be a link */
+} FilePlace;
+
+static void
+file_place_clear (FilePlace *place)
+{
+    if (place->dir >= 0)
+        close (place->dir);
+    place->dir = AT_FDCWD;
+    g_clear_pointer (&place->name, g_free);
+}
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC (FilePlace, file_place_clear)
+
+#define FILE_PLACE_INIT { AT_FDCWD, NULL, FALSE }
+
+static gboolean
+file_failed (GError      **error,
+             const gchar  *name)
+{
+    gint saved = errno;
+
+    g_set_error (error, G_FILE_ERROR, g_file_error_from_errno (saved),
+                 "%s: %s", name, g_strerror (saved));
+    return FALSE;
+}
+
+/*
+ * file_place_walk:
+ * @base: the directory to stay in
+ * @inside: a path below it, without "." and ".."
+ *
+ * Opens the directory of @inside. This is what holds: the names were
+ * resolved a moment ago, and one that has become a link since is refused
+ * by the kernel, not followed.
+ */
+static gboolean
+file_place_walk (FilePlace    *place,
+                 const gchar  *base,
+                 const gchar  *inside,
+                 GError      **error)
+{
+    g_auto(GStrv) names = g_strsplit (inside, "/", -1);
+    const gchar  *name = NULL;
+    gint          dir;
+    guint         i;
+
+    dir = open (base, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0)
+        return file_failed (error, base);
+
+    for (i = 0; names[i] != NULL; i++)
+    {
+        gint next;
+
+        if (*names[i] == '\0')
+            continue;
+
+        if (name != NULL)
+        {
+            next = openat (dir, name,
+                           O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (next < 0)
+            {
+                file_failed (error, name);
+                close (dir);
+                return FALSE;
+            }
+            close (dir);
+            dir = next;
+        }
+        name = names[i];
+    }
+
+    place->dir     = dir;
+    place->name    = g_strdup (name != NULL ? name : ".");
+    place->beneath = TRUE;
+    return TRUE;
+}
+
+/*
+ * find_place:
+ * @itself: work on @path itself when it is a link, not on what it leads to
+ *
+ * Finds @path, which with a base_path has to be in it. A link on the way is
+ * followed as long as it stays inside.
+ */
+static gboolean
+find_place (PodFileioModule *self,
+            const gchar     *path,
+            gboolean         itself,
+            FilePlace       *place)
+{
+    g_autofree gchar  *base     = NULL;
+    g_autofree gchar  *joined   = NULL;
+    g_autofree gchar  *resolved = NULL;
+    g_autoptr(GError)  error    = NULL;
+    gsize              len;
 
     if (path == NULL)
-        return NULL;
+        return FALSE;
 
     if (self->config.base_path == NULL || self->config.base_path[0] == '\0')
-        return g_strdup (path);
+    {
+        place->name = g_strdup (path);
+        return TRUE;
+    }
 
     joined = g_path_is_absolute (path)
         ? g_strdup (path)
         : g_build_filename (self->config.base_path, path, NULL);
 
-    base     = real_path (self->config.base_path);
-    resolved = real_path (joined);
+    base = real_path (self->config.base_path);
+    if (itself)
+    {
+        g_autofree gchar *whole  = g_canonicalize_filename (joined, NULL);
+        g_autofree gchar *parent = g_path_get_dirname (whole);
+        g_autofree gchar *name   = g_path_get_basename (whole);
+        g_autofree gchar *real   = real_path (parent);
+
+        if (real != NULL)
+            resolved = g_build_filename (real, name, NULL);
+    }
+    else
+        resolved = real_path (joined);
 
     /* Inside means the directory itself or below it: "/data" is not "/database". */
     len = (base != NULL) ? strlen (base) : 0;
@@ -203,10 +321,216 @@ resolve_path (PodFileioModule *self,
     {
         g_info ("FileioModule: path '%s' escapes base_path '%s'",
                 path, self->config.base_path);
-        return NULL;
+        return FALSE;
     }
 
-    return g_steal_pointer (&resolved);
+    if (!file_place_walk (place, self->config.base_path, resolved + len,
+                          &error))
+    {
+        g_info ("FileioModule: %s", error->message);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Opens @place, which has to be the thing itself when it is in a base. */
+static gint
+file_place_open (const FilePlace *place,
+                 gint             flags)
+{
+    return openat (place->dir, place->name,
+                   flags | O_CLOEXEC | (place->beneath ? O_NOFOLLOW : 0),
+                   0666);
+}
+
+static gboolean
+file_place_stat (const FilePlace *place,
+                 struct stat     *st)
+{
+    return fstatat (place->dir, place->name, st,
+                    place->beneath ? AT_SYMLINK_NOFOLLOW : 0) == 0;
+}
+
+/*
+ * file_place_read:
+ * @limit: how much there may be, or 0 for any amount
+ *
+ * Reads the whole file, with a NUL after it.
+ */
+static gboolean
+file_place_read (const FilePlace  *place,
+                 guint64           limit,
+                 gchar           **contents,
+                 gsize            *length,
+                 GError          **error)
+{
+    g_autoptr(GString) text = NULL;
+    struct stat        st;
+    gchar              chunk[16384];
+    gssize             got;
+    gint               fd;
+
+    fd = file_place_open (place, O_RDONLY);
+    if (fd < 0)
+        return file_failed (error, place->name);
+
+    text = g_string_new (NULL);
+    if (fstat (fd, &st) == 0 && limit > 0 && st.st_size > 0 &&
+        (guint64) st.st_size > limit)
+        goto too_large;
+
+    while ((got = read (fd, chunk, sizeof (chunk))) != 0)
+    {
+        if (got < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            file_failed (error, place->name);
+            close (fd);
+            return FALSE;
+        }
+        /* Counted as it comes: not every file says how long it is. */
+        if (limit > 0 && text->len + (gsize) got > limit)
+            goto too_large;
+        g_string_append_len (text, chunk, got);
+    }
+
+    close (fd);
+    *length   = text->len;
+    *contents = g_string_free (g_steal_pointer (&text), FALSE);
+    return TRUE;
+
+too_large:
+    close (fd);
+    g_set_error (error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                 "'%s' exceeds max size (%" G_GUINT64_FORMAT " bytes)",
+                 place->name, limit);
+    return FALSE;
+}
+
+static gboolean
+write_all (gint         fd,
+           const gchar *data,
+           gsize        length)
+{
+    while (length > 0)
+    {
+        gssize put = write (fd, data, length);
+
+        if (put < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            return FALSE;
+        }
+        data   += put;
+        length -= (gsize) put;
+    }
+    return TRUE;
+}
+
+/* Has @place appear, or be replaced, by a file made beside it, so that no
+ * reader sees half of one and a link there is replaced, not written
+ * through. @like, if any, gives the new file its mode and time. */
+static gboolean
+file_place_write (const FilePlace   *place,
+                  const gchar       *data,
+                  gsize              length,
+                  const struct stat *like,
+                  GError           **error)
+{
+    g_autofree gchar *temporary = NULL;
+    struct stat       old;
+    gboolean          ok;
+    gint              fd = -1;
+    guint             i;
+
+    for (i = 0; fd < 0 && i < 100; i++)
+    {
+        g_free (temporary);
+        temporary = g_strdup_printf ("%s.%08x", place->name,
+                                     g_random_int ());
+        fd = openat (place->dir, temporary,
+                     O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                     0666);
+        if (fd < 0 && errno != EEXIST)
+            break;
+    }
+    if (fd < 0)
+        return file_failed (error, place->name);
+
+    ok = write_all (fd, data, length);
+    if (ok && like != NULL)
+    {
+        struct timespec times[2];
+
+        times[0] = like->st_atim;
+        times[1] = like->st_mtim;
+        ok = fchmod (fd, like->st_mode & 0777) == 0;
+        futimens (fd, times);
+    }
+    /* The old contents are only given up for new ones that are there. */
+    if (ok && file_place_stat (place, &old) && old.st_size > 0)
+        ok = fsync (fd) == 0;
+    if (close (fd) != 0)
+        ok = FALSE;
+    if (ok)
+        ok = renameat (place->dir, temporary, place->dir, place->name) == 0;
+
+    if (!ok)
+    {
+        file_failed (error, place->name);
+        unlinkat (place->dir, temporary, 0);
+    }
+    return ok;
+}
+
+/* Copies one file to another, with its mode and time. */
+static gboolean
+file_place_copy (const FilePlace  *from,
+                 const FilePlace  *to,
+                 GError          **error)
+{
+    g_autofree gchar *contents = NULL;
+    gsize             length   = 0;
+    struct stat       st;
+
+    if (!file_place_stat (from, &st))
+        return file_failed (error, from->name);
+    if (!S_ISREG (st.st_mode))
+    {
+        g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_REGULAR_FILE,
+                     "'%s' is not a file", from->name);
+        return FALSE;
+    }
+    return file_place_read (from, 0, &contents, &length, error) &&
+           file_place_write (to, contents, length, &st, error);
+}
+
+/* Moves @from, itself if it is a link, over @to. */
+static gboolean
+file_place_move (const FilePlace  *from,
+                 const FilePlace  *to,
+                 GError          **error)
+{
+    struct stat st;
+
+    if (file_place_stat (to, &st) && S_ISDIR (st.st_mode))
+    {
+        errno = EISDIR;
+        return file_failed (error, to->name);
+    }
+    if (renameat (from->dir, from->name, to->dir, to->name) == 0)
+        return TRUE;
+    if (errno != EXDEV)
+        return file_failed (error, from->name);
+
+    /* Another file system is mounted inside the base. */
+    if (!file_place_copy (from, to, error))
+        return FALSE;
+    if (unlinkat (from->dir, from->name, 0) != 0)
+        return file_failed (error, from->name);
+    return TRUE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -233,7 +557,7 @@ handler_read_file (PodFileioModule *self,
                    GVariant       **result)
 {
     const gchar *path_param;
-    gchar       *path;
+    g_auto(FilePlace) place = FILE_PLACE_INIT;
     gchar       *contents = NULL;
     gsize        length   = 0;
     GError      *error    = NULL;
@@ -247,42 +571,33 @@ handler_read_file (PodFileioModule *self,
         return FALSE;
     }
 
-    path = resolve_path (self, path_param);
-    if (path == NULL)
+    if (!find_place (self, path_param, FALSE, &place))
     {
         if (result) *result = NULL;
         return FALSE;
     }
 
-    /* Check file size before reading */
-    {
-        GStatBuf st;
-        if (g_stat (path, &st) == 0)
-        {
-            if ((guint64) st.st_size > self->config.max_file_size)
-            {
-                g_info ("FileioModule: file '%s' exceeds max size "
-                           "(%" G_GUINT64_FORMAT " > %" G_GUINT64_FORMAT ")",
-                           path, (guint64) st.st_size,
-                           self->config.max_file_size);
-                g_free (path);
-                if (result) *result = NULL;
-                return FALSE;
-            }
-        }
-    }
-
     g_variant_builder_init (&b, G_VARIANT_TYPE ("a{sv}"));
 
-    if (g_file_get_contents (path, &contents, &length, &error))
+    if (file_place_read (&place, self->config.max_file_size, &contents,
+                         &length, &error))
     {
         g_variant_builder_add (&b, "{sv}", "content",
-                               g_variant_new_string (contents));
+                               pod_variant_new_string_lossy (contents));
         g_variant_builder_add (&b, "{sv}", "size",
                                g_variant_new_int64 ((gint64) length));
         g_variant_builder_add (&b, "{sv}", "exists",
                                g_variant_new_boolean (TRUE));
         g_free (contents);
+    }
+    else if (g_error_matches (error, G_IO_ERROR,
+                              G_IO_ERROR_MESSAGE_TOO_LARGE))
+    {
+        g_info ("FileioModule: %s", error->message);
+        g_clear_error (&error);
+        g_variant_builder_clear (&b);
+        if (result) *result = NULL;
+        return FALSE;
     }
     else
     {
@@ -293,12 +608,10 @@ handler_read_file (PodFileioModule *self,
         g_variant_builder_add (&b, "{sv}", "exists",
                                g_variant_new_boolean (FALSE));
         g_clear_error (&error);
-        g_free (path);
         if (result) *result = g_variant_builder_end (&b);
         return FALSE;
     }
 
-    g_free (path);
     if (result) *result = g_variant_builder_end (&b);
     return TRUE;
 }
@@ -315,8 +628,9 @@ handler_write_file (PodFileioModule *self,
     const gchar *path_param;
     const gchar *content;
     const gchar *mode;
-    gchar       *path;
+    g_auto(FilePlace) place = FILE_PLACE_INIT;
     GError      *error = NULL;
+    struct stat  st;
     gboolean     ok;
     GVariantBuilder b;
 
@@ -331,8 +645,7 @@ handler_write_file (PodFileioModule *self,
         return FALSE;
     }
 
-    path = resolve_path (self, path_param);
-    if (path == NULL)
+    if (!find_place (self, path_param, FALSE, &place))
     {
         if (result) *result = NULL;
         return FALSE;
@@ -341,11 +654,10 @@ handler_write_file (PodFileioModule *self,
     /* mode "create" — fail if file already exists */
     if (mode != NULL && g_strcmp0 (mode, "create") == 0)
     {
-        if (g_file_test (path, G_FILE_TEST_EXISTS))
+        if (file_place_stat (&place, &st))
         {
             g_info ("FileioModule: write_file mode=create but '%s' exists",
-                    path);
-            g_free (path);
+                    path_param);
             if (result)
             {
                 g_variant_builder_init (&b, G_VARIANT_TYPE ("a{sv}"));
@@ -359,7 +671,7 @@ handler_write_file (PodFileioModule *self,
         }
     }
 
-    ok = g_file_set_contents (path, content, (gssize) strlen (content), &error);
+    ok = file_place_write (&place, content, strlen (content), NULL, &error);
     if (!ok)
     {
         g_info ("FileioModule: write_file failed: %s", error->message);
@@ -372,7 +684,6 @@ handler_write_file (PodFileioModule *self,
     g_variant_builder_add (&b, "{sv}", "bytes_written",
                            g_variant_new_int64 (ok ? (gint64) strlen (content) : 0));
 
-    g_free (path);
     if (result) *result = g_variant_builder_end (&b);
     return ok;
 }
@@ -388,8 +699,9 @@ handler_append_file (PodFileioModule *self,
 {
     const gchar *path_param;
     const gchar *content;
-    gchar       *path;
+    g_auto(FilePlace) place = FILE_PLACE_INIT;
     FILE        *fp;
+    gint         fd;
     gsize        written;
     gsize        content_len;
     gboolean     ok;
@@ -405,19 +717,18 @@ handler_append_file (PodFileioModule *self,
         return FALSE;
     }
 
-    path = resolve_path (self, path_param);
-    if (path == NULL)
+    if (!find_place (self, path_param, FALSE, &place))
     {
         if (result) *result = NULL;
         return FALSE;
     }
 
-    fp = fopen (path, "a");
+    fd = file_place_open (&place, O_WRONLY | O_APPEND | O_CREAT);
+    fp = (fd >= 0) ? fdopen (fd, "a") : NULL;
     if (fp == NULL)
     {
         g_info ("FileioModule: append_file cannot open '%s': %s",
-                   path, g_strerror (errno));
-        g_free (path);
+                   path_param, g_strerror (errno));
         if (result)
         {
             g_variant_builder_init (&b, G_VARIANT_TYPE ("a{sv}"));
@@ -433,7 +744,8 @@ handler_append_file (PodFileioModule *self,
     content_len = strlen (content);
     written     = fwrite (content, 1, content_len, fp);
     ok          = (written == content_len);
-    fclose (fp);
+    if (fclose (fp) != 0)
+        ok = FALSE;
 
     g_variant_builder_init (&b, G_VARIANT_TYPE ("a{sv}"));
     g_variant_builder_add (&b, "{sv}", "success",
@@ -441,7 +753,6 @@ handler_append_file (PodFileioModule *self,
     g_variant_builder_add (&b, "{sv}", "bytes_written",
                            g_variant_new_int64 ((gint64) written));
 
-    g_free (path);
     if (result) *result = g_variant_builder_end (&b);
     return ok;
 }
@@ -456,7 +767,7 @@ handler_delete_file (PodFileioModule *self,
                      GVariant       **result)
 {
     const gchar *path_param;
-    gchar       *path;
+    g_auto(FilePlace) place = FILE_PLACE_INIT;
     gboolean     ok;
 
     path_param = param_string (params, 0);
@@ -467,19 +778,17 @@ handler_delete_file (PodFileioModule *self,
         return FALSE;
     }
 
-    path = resolve_path (self, path_param);
-    if (path == NULL)
+    if (!find_place (self, path_param, TRUE, &place))
     {
         if (result) *result = NULL;
         return FALSE;
     }
 
-    ok = (g_unlink (path) == 0);
+    ok = (unlinkat (place.dir, place.name, 0) == 0);
     if (!ok)
         g_info ("FileioModule: delete_file failed for '%s': %s",
-                   path, g_strerror (errno));
+                   path_param, g_strerror (errno));
 
-    g_free (path);
     if (result) *result = make_success_result (ok);
     return ok;
 }
@@ -495,10 +804,8 @@ handler_copy_file (PodFileioModule *self,
 {
     const gchar *src_param;
     const gchar *dst_param;
-    gchar       *src_path;
-    gchar       *dst_path;
-    GFile       *src_file;
-    GFile       *dst_file;
+    g_auto(FilePlace) src = FILE_PLACE_INIT;
+    g_auto(FilePlace) dst = FILE_PLACE_INIT;
     GError      *error = NULL;
     gboolean     ok;
 
@@ -512,32 +819,30 @@ handler_copy_file (PodFileioModule *self,
         return FALSE;
     }
 
-    src_path = resolve_path (self, src_param);
-    dst_path = resolve_path (self, dst_param);
-
-    if (src_path == NULL || dst_path == NULL)
+    if (!find_place (self, src_param, FALSE, &src) ||
+        !find_place (self, dst_param, FALSE, &dst))
     {
-        g_free (src_path);
-        g_free (dst_path);
         if (result) *result = NULL;
         return FALSE;
     }
 
-    src_file = g_file_new_for_path (src_path);
-    dst_file = g_file_new_for_path (dst_path);
+    if (src.beneath)
+    {
+        ok = file_place_copy (&src, &dst, &error);
+    }
+    else
+    {
+        g_autoptr(GFile) src_file = g_file_new_for_path (src_param);
+        g_autoptr(GFile) dst_file = g_file_new_for_path (dst_param);
 
-    ok = g_file_copy (src_file, dst_file, G_FILE_COPY_OVERWRITE,
-                      NULL, NULL, NULL, &error);
+        ok = g_file_copy (src_file, dst_file, G_FILE_COPY_OVERWRITE,
+                          NULL, NULL, NULL, &error);
+    }
     if (!ok)
     {
         g_info ("FileioModule: copy_file failed: %s", error->message);
         g_clear_error (&error);
     }
-
-    g_object_unref (src_file);
-    g_object_unref (dst_file);
-    g_free (src_path);
-    g_free (dst_path);
 
     if (result) *result = make_success_result (ok);
     return ok;
@@ -554,10 +859,8 @@ handler_move_file (PodFileioModule *self,
 {
     const gchar *src_param;
     const gchar *dst_param;
-    gchar       *src_path;
-    gchar       *dst_path;
-    GFile       *src_file;
-    GFile       *dst_file;
+    g_auto(FilePlace) src = FILE_PLACE_INIT;
+    g_auto(FilePlace) dst = FILE_PLACE_INIT;
     GError      *error = NULL;
     gboolean     ok;
 
@@ -571,32 +874,30 @@ handler_move_file (PodFileioModule *self,
         return FALSE;
     }
 
-    src_path = resolve_path (self, src_param);
-    dst_path = resolve_path (self, dst_param);
-
-    if (src_path == NULL || dst_path == NULL)
+    if (!find_place (self, src_param, TRUE, &src) ||
+        !find_place (self, dst_param, TRUE, &dst))
     {
-        g_free (src_path);
-        g_free (dst_path);
         if (result) *result = NULL;
         return FALSE;
     }
 
-    src_file = g_file_new_for_path (src_path);
-    dst_file = g_file_new_for_path (dst_path);
+    if (src.beneath)
+    {
+        ok = file_place_move (&src, &dst, &error);
+    }
+    else
+    {
+        g_autoptr(GFile) src_file = g_file_new_for_path (src_param);
+        g_autoptr(GFile) dst_file = g_file_new_for_path (dst_param);
 
-    ok = g_file_move (src_file, dst_file, G_FILE_COPY_OVERWRITE,
-                      NULL, NULL, NULL, &error);
+        ok = g_file_move (src_file, dst_file, G_FILE_COPY_OVERWRITE,
+                          NULL, NULL, NULL, &error);
+    }
     if (!ok)
     {
         g_info ("FileioModule: move_file failed: %s", error->message);
         g_clear_error (&error);
     }
-
-    g_object_unref (src_file);
-    g_object_unref (dst_file);
-    g_free (src_path);
-    g_free (dst_path);
 
     if (result) *result = make_success_result (ok);
     return ok;
@@ -612,8 +913,8 @@ handler_file_exists (PodFileioModule *self,
                      GVariant       **result)
 {
     const gchar *path_param;
-    gchar       *path;
-    GStatBuf     st;
+    g_auto(FilePlace) place = FILE_PLACE_INIT;
+    struct stat  st;
     gboolean     exists;
     gboolean     is_file      = FALSE;
     gboolean     is_directory = FALSE;
@@ -628,14 +929,13 @@ handler_file_exists (PodFileioModule *self,
         return FALSE;
     }
 
-    path   = resolve_path (self, path_param);
-    if (path == NULL)
+    if (!find_place (self, path_param, FALSE, &place))
     {
         if (result) *result = NULL;
         return FALSE;
     }
 
-    exists = (g_stat (path, &st) == 0);
+    exists = file_place_stat (&place, &st);
     if (exists)
     {
         is_file      = S_ISREG (st.st_mode);
@@ -653,7 +953,6 @@ handler_file_exists (PodFileioModule *self,
     g_variant_builder_add (&b, "{sv}", "size",
                            g_variant_new_int64 (size));
 
-    g_free (path);
     if (result) *result = g_variant_builder_end (&b);
     return TRUE;
 }
@@ -669,9 +968,10 @@ handler_list_directory (PodFileioModule *self,
 {
     const gchar *path_param;
     const gchar *pattern;
-    gchar       *path;
-    GDir        *dir;
-    GError      *error   = NULL;
+    g_auto(FilePlace) place = FILE_PLACE_INIT;
+    DIR         *dir;
+    struct dirent *found;
+    gint         fd;
     GString     *names;
     gint         count   = 0;
     const gchar *entry;
@@ -687,27 +987,30 @@ handler_list_directory (PodFileioModule *self,
         return FALSE;
     }
 
-    path = resolve_path (self, path_param);
-    if (path == NULL)
+    if (!find_place (self, path_param, FALSE, &place))
     {
         if (result) *result = NULL;
         return FALSE;
     }
 
-    dir = g_dir_open (path, 0, &error);
+    fd  = file_place_open (&place, O_RDONLY | O_DIRECTORY);
+    dir = (fd >= 0) ? fdopendir (fd) : NULL;
     if (dir == NULL)
     {
-        g_info ("FileioModule: list_directory failed: %s", error->message);
-        g_clear_error (&error);
-        g_free (path);
+        g_info ("FileioModule: list_directory failed: %s",
+                g_strerror (errno));
         if (result) *result = NULL;
         return FALSE;
     }
 
     names = g_string_new ("");
 
-    while ((entry = g_dir_read_name (dir)) != NULL)
+    while ((found = readdir (dir)) != NULL)
     {
+        entry = found->d_name;
+        if (g_strcmp0 (entry, ".") == 0 || g_strcmp0 (entry, "..") == 0)
+            continue;
+
         /* Apply glob filter if specified */
         if (pattern != NULL && pattern[0] != '\0')
         {
@@ -721,16 +1024,15 @@ handler_list_directory (PodFileioModule *self,
         count++;
     }
 
-    g_dir_close (dir);
+    closedir (dir);
 
     g_variant_builder_init (&b, G_VARIANT_TYPE ("a{sv}"));
     g_variant_builder_add (&b, "{sv}", "count",
                            g_variant_new_int64 ((gint64) count));
     g_variant_builder_add (&b, "{sv}", "names",
-                           g_variant_new_string (names->str));
+                           pod_variant_new_string_lossy (names->str));
     g_string_free (names, TRUE);
 
-    g_free (path);
     if (result) *result = g_variant_builder_end (&b);
     return TRUE;
 }
@@ -831,7 +1133,7 @@ handler_read_csv (PodFileioModule *self,
     const gchar *header_str;
     gchar        delimiter;
     gboolean     has_header;
-    gchar       *path;
+    g_auto(FilePlace) place = FILE_PLACE_INIT;
     gchar       *contents = NULL;
     gsize        length   = 0;
     GError      *error    = NULL;
@@ -863,22 +1165,19 @@ handler_read_csv (PodFileioModule *self,
                  ? delim_str[0] : ',';
     has_header = (header_str == NULL || g_strcmp0 (header_str, "true") == 0);
 
-    path = resolve_path (self, path_param);
-    if (path == NULL)
+    if (!find_place (self, path_param, FALSE, &place))
     {
         if (result) *result = NULL;
         return FALSE;
     }
 
-    if (!g_file_get_contents (path, &contents, &length, &error))
+    if (!file_place_read (&place, 0, &contents, &length, &error))
     {
         g_info ("FileioModule: read_csv failed: %s", error->message);
         g_clear_error (&error);
-        g_free (path);
         if (result) *result = NULL;
         return FALSE;
     }
-    g_free (path);
 
     lines   = g_strsplit (contents, "\n", -1);
     g_free (contents);
@@ -1001,7 +1300,7 @@ handler_write_csv (PodFileioModule *self,
     const gchar *delim_str;
     const gchar *headers_str;
     gchar        delimiter;
-    gchar       *path;
+    g_auto(FilePlace) place = FILE_PLACE_INIT;
     JsonParser  *parser;
     JsonNode    *root;
     JsonArray   *rows;
@@ -1027,8 +1326,7 @@ handler_write_csv (PodFileioModule *self,
     delimiter = (delim_str != NULL && delim_str[0] != '\0')
                 ? delim_str[0] : ',';
 
-    path = resolve_path (self, path_param);
-    if (path == NULL)
+    if (!find_place (self, path_param, FALSE, &place))
     {
         if (result) *result = NULL;
         return FALSE;
@@ -1042,7 +1340,6 @@ handler_write_csv (PodFileioModule *self,
                    error->message);
         g_clear_error (&error);
         g_object_unref (parser);
-        g_free (path);
         if (result) *result = NULL;
         return FALSE;
     }
@@ -1052,7 +1349,6 @@ handler_write_csv (PodFileioModule *self,
     {
         g_info ("FileioModule: write_csv data must be a JSON array");
         g_object_unref (parser);
-        g_free (path);
         if (result) *result = NULL;
         return FALSE;
     }
@@ -1124,7 +1420,7 @@ handler_write_csv (PodFileioModule *self,
         g_string_append_c (csv, '\n');
     }
 
-    ok = g_file_set_contents (path, csv->str, (gssize) csv->len, &error);
+    ok = file_place_write (&place, csv->str, csv->len, NULL, &error);
     if (!ok)
     {
         g_info ("FileioModule: write_csv failed: %s", error->message);
@@ -1139,7 +1435,6 @@ handler_write_csv (PodFileioModule *self,
 
     g_string_free (csv, TRUE);
     g_object_unref (parser);
-    g_free (path);
 
     if (result) *result = g_variant_builder_end (&b);
     return ok;
@@ -1577,28 +1872,25 @@ handler_base64_encode (PodFileioModule *self,
 
     if (file_path_param != NULL && file_path_param[0] != '\0')
     {
-        gchar  *path;
+        g_auto(FilePlace) place = FILE_PLACE_INIT;
         gchar  *contents = NULL;
         gsize   length   = 0;
         GError *error    = NULL;
 
-        path = resolve_path (self, file_path_param);
-        if (path == NULL)
+        if (!find_place (self, file_path_param, FALSE, &place))
         {
             if (result) *result = NULL;
             return FALSE;
         }
 
-        if (!g_file_get_contents (path, &contents, &length, &error))
+        if (!file_place_read (&place, 0, &contents, &length, &error))
         {
             g_info ("FileioModule: base64_encode file read failed: %s",
                        error->message);
             g_clear_error (&error);
-            g_free (path);
             if (result) *result = NULL;
             return FALSE;
         }
-        g_free (path);
 
         encoded = g_base64_encode ((const guchar *) contents, length);
         g_free (contents);
@@ -1653,20 +1945,19 @@ handler_base64_decode (PodFileioModule *self,
     /* Write to file if output_path specified */
     if (output_path_param != NULL && output_path_param[0] != '\0')
     {
-        gchar    *path;
+        g_auto(FilePlace) place = FILE_PLACE_INIT;
         GError   *error = NULL;
         gboolean  ok;
 
-        path = resolve_path (self, output_path_param);
-        if (path == NULL)
+        if (!find_place (self, output_path_param, FALSE, &place))
         {
             g_free (decoded);
             if (result) *result = NULL;
             return FALSE;
         }
 
-        ok = g_file_set_contents (path, (const gchar *) decoded,
-                                  (gssize) decoded_len, &error);
+        ok = file_place_write (&place, (const gchar *) decoded, decoded_len,
+                               NULL, &error);
         if (!ok)
         {
             g_info ("FileioModule: base64_decode write failed: %s",
@@ -1674,7 +1965,6 @@ handler_base64_decode (PodFileioModule *self,
             g_clear_error (&error);
         }
 
-        g_free (path);
         g_variant_builder_init (&b, G_VARIANT_TYPE ("a{sv}"));
         g_variant_builder_add (&b, "{sv}", "decoded",
                                g_variant_new_string ("(written to file)"));
@@ -1715,7 +2005,7 @@ handler_checksum (PodFileioModule *self,
 {
     const gchar  *path_param;
     const gchar  *algo_str;
-    gchar        *path;
+    g_auto(FilePlace) place = FILE_PLACE_INIT;
     gchar        *contents = NULL;
     gsize         length   = 0;
     GError       *error    = NULL;
@@ -1735,8 +2025,7 @@ handler_checksum (PodFileioModule *self,
         return FALSE;
     }
 
-    path = resolve_path (self, path_param);
-    if (path == NULL)
+    if (!find_place (self, path_param, FALSE, &place))
     {
         if (result) *result = NULL;
         return FALSE;
@@ -1759,16 +2048,14 @@ handler_checksum (PodFileioModule *self,
         algo_name = "sha256";
     }
 
-    if (!g_file_get_contents (path, &contents, &length, &error))
+    if (!file_place_read (&place, 0, &contents, &length, &error))
     {
         g_info ("FileioModule: checksum file read failed: %s",
                    error->message);
         g_clear_error (&error);
-        g_free (path);
         if (result) *result = NULL;
         return FALSE;
     }
-    g_free (path);
 
     checksum = g_checksum_new (ctype);
     g_checksum_update (checksum, (const guchar *) contents, (gssize) length);
@@ -2185,7 +2472,10 @@ pod_fileio_module_get_help (PodModule *module)
         "\n"
         "NOTES\n"
         "  - If base_path is set, all paths are resolved relative to it and\n"
-        "    operations outside that directory are blocked.\n"
+        "    operations outside that directory are blocked. A link inside it\n"
+        "    is followed only to somewhere inside it.\n"
+        "  - delete_file and move_file act on a link itself, never on what it\n"
+        "    leads to.\n"
         "  - max_file_size prevents accidentally reading huge files into memory.\n"
         "  - CSV parsing follows RFC 4180: quoted fields, escaped double-quotes,\n"
         "    and CRLF line endings are handled correctly.\n"

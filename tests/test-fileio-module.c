@@ -10,6 +10,10 @@
  * translation unit without requiring a separate Makefile rule.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include <podomation.h>
 #include <string.h>
 #include <unistd.h>
@@ -1360,53 +1364,89 @@ test_write_file_create_mode (void)
     g_object_unref (m);
 }
 
+/* Asks @name of @m with one or two words, and drops the answer. */
+static gboolean
+ask (PodFileioModule *m,
+     const gchar     *name,
+     const gchar     *first,
+     const gchar     *second)
+{
+    GVariant *result = NULL;
+    gboolean  ok;
+
+    ok = pod_event_handler_handle_event (POD_EVENT_HANDLER (m), name, NULL,
+                                         make_params (first, second, NULL),
+                                         &result);
+    if (result != NULL)
+        g_variant_unref (g_variant_ref_sink (result));
+    return ok;
+}
+
+static void
+assert_file (const gchar *directory,
+             const gchar *name,
+             const gchar *expected)
+{
+    g_autofree gchar *path = g_build_filename (directory, name, NULL);
+    g_autofree gchar *text = NULL;
+
+    g_file_get_contents (path, &text, NULL, NULL);
+    g_assert_cmpstr (text, ==, expected);
+}
+
 /*
  * test_base_path:
  *
  * What is inside a configured base_path: the directory and what is below
- * it, after "..", a neighbour with the same beginning and every link have
- * been followed.
+ * it, by whatever name it is reached, and nothing else.
  */
 static void
 test_base_path (void)
 {
+    static const gchar *const reading[] = {
+        "read_file", "read_csv", "checksum", "list_directory"
+    };
     g_autofree gchar *top = g_dir_make_tmp ("pod-fileio-XXXXXX", NULL);
-    g_autofree gchar *real_top = realpath (top, NULL);
     g_autofree gchar *base = g_build_filename (top, "data", NULL);
     g_autofree gchar *next = g_build_filename (top, "database", NULL);
-    g_autofree gchar *link = g_build_filename (base, "out", NULL);
+    g_autofree gchar *out = g_build_filename (base, "out", NULL);
     g_autofree gchar *dangling = g_build_filename (base, "new", NULL);
     g_autofree gchar *target = g_build_filename (top, "made", NULL);
     g_autofree gchar *good = g_build_filename (base, "a.txt", NULL);
-    g_autofree gchar *real_good = g_build_filename (real_top, "data",
-                                                    "a.txt", NULL);
+    g_autofree gchar *sub = g_build_filename (base, "sub", NULL);
+    g_autofree gchar *in = g_build_filename (base, "in", NULL);
     g_autofree gchar *neighbour = g_build_filename (next, "a.txt", NULL);
     const gchar      *refused[5];
     PodFileioModule  *m = pod_fileio_module_new ();
-    gchar            *resolved;
     guint             i;
+    guint             j;
 
     g_assert_cmpint (g_mkdir (base, 0700), ==, 0);
     g_assert_cmpint (g_mkdir (next, 0700), ==, 0);
-    g_assert_cmpint (symlink (next, link), ==, 0);
+    g_assert_cmpint (g_mkdir (sub, 0700), ==, 0);
+    g_assert_cmpint (symlink (next, out), ==, 0);
     g_assert_cmpint (symlink (target, dangling), ==, 0);
+    g_assert_cmpint (symlink (sub, in), ==, 0);
 
     /* Nothing configured, nothing restricted. */
-    resolved = resolve_path (m, neighbour);
-    g_assert_cmpstr (resolved, ==, neighbour);
-    g_free (resolved);
+    g_assert_true (ask (m, "write_file", neighbour, "theirs"));
 
     g_object_set (m, "base-path", base, NULL);
 
-    resolved = resolve_path (m, "a.txt");
-    g_assert_cmpstr (resolved, ==, real_good);
-    g_free (resolved);
-    resolved = resolve_path (m, good);
-    g_assert_cmpstr (resolved, ==, real_good);
-    g_free (resolved);
-    resolved = resolve_path (m, "not/yet/there.txt");
-    g_assert_nonnull (resolved);
-    g_free (resolved);
+    g_assert_true (ask (m, "write_file", "a.txt", "ours"));
+    g_assert_true (ask (m, "append_file", good, "+"));
+    assert_file (base, "a.txt", "ours+");
+    g_assert_true (ask (m, "list_directory", base, NULL));
+    g_assert_true (ask (m, "list_directory", ".", "*"));
+    /* A link that stays inside, though it names the whole path. */
+    g_assert_true (ask (m, "copy_file", "a.txt", "in/b.txt"));
+    assert_file (sub, "b.txt", "ours+");
+    g_assert_true (ask (m, "move_file", "in/b.txt", "sub/c.txt"));
+    assert_file (sub, "c.txt", "ours+");
+    g_assert_true (ask (m, "delete_file", "in/c.txt", NULL));
+    assert_file (sub, "c.txt", NULL);
+    /* Allowed, and not there. */
+    g_assert_false (ask (m, "write_file", "not/yet/there.txt", "x"));
 
     refused[0] = "../database/a.txt";
     refused[1] = neighbour;
@@ -1415,16 +1455,232 @@ test_base_path (void)
     refused[4] = "not/../../database/a.txt";
     for (i = 0; i < G_N_ELEMENTS (refused); i++)
     {
-        resolved = resolve_path (m, refused[i]);
-        g_assert_cmpstr (resolved, ==, NULL);
+        for (j = 0; j < G_N_ELEMENTS (reading); j++)
+            g_assert_false (ask (m, reading[j], refused[i], NULL));
+        g_assert_false (ask (m, "write_file", refused[i], "no"));
+        g_assert_false (ask (m, "append_file", refused[i], "no"));
+        g_assert_false (ask (m, "base64_decode", "bm8=", refused[i]));
+        g_assert_false (ask (m, "write_csv", refused[i], "[[\"no\"]]"));
+        g_assert_false (ask (m, "copy_file", "a.txt", refused[i]));
+        g_assert_false (ask (m, "copy_file", refused[i], "b.txt"));
+        if (i != 3)
+        {
+            g_assert_false (ask (m, "delete_file", refused[i], NULL));
+            g_assert_false (ask (m, "move_file", refused[i], "b.txt"));
+            g_assert_false (ask (m, "move_file", "a.txt", refused[i]));
+        }
+    }
+    assert_file (next, "a.txt", "theirs");
+    assert_file (base, "a.txt", "ours+");
+    assert_file (top, "made", NULL);
+
+    g_object_unref (m);
+    g_unlink (neighbour);
+    g_unlink (good);
+    g_unlink (out);
+    g_unlink (dangling);
+    g_unlink (in);
+    g_rmdir (sub);
+    g_rmdir (base);
+    g_rmdir (next);
+    g_assert_cmpint (g_rmdir (top), ==, 0);
+}
+
+/* delete_file and move_file act on a link, with a base_path and without,
+ * and what it leads to stays as it was. */
+static void
+test_links_themselves (void)
+{
+    guint with_base;
+
+    for (with_base = 0; with_base < 2; with_base++)
+    {
+        g_autofree gchar *top = g_dir_make_tmp ("pod-fileio-XXXXXX", NULL);
+        g_autofree gchar *file = g_build_filename (top, "file", NULL);
+        g_autofree gchar *link = g_build_filename (top, "link", NULL);
+        g_autofree gchar *moved = g_build_filename (top, "moved", NULL);
+        g_autofree gchar *lost = g_build_filename (top, "lost", NULL);
+        PodFileioModule  *m = pod_fileio_module_new ();
+
+        if (with_base)
+            g_object_set (m, "base-path", top, NULL);
+
+        g_assert_true (g_file_set_contents (file, "kept", -1, NULL));
+        g_assert_cmpint (symlink ("file", link), ==, 0);
+        g_assert_cmpint (symlink ("/nowhere/at/all", lost), ==, 0);
+
+        g_assert_true (ask (m, "move_file", link, moved));
+        g_assert_false (g_file_test (link, G_FILE_TEST_IS_SYMLINK));
+        g_assert_true (g_file_test (moved, G_FILE_TEST_IS_SYMLINK));
+        assert_file (top, "file", "kept");
+
+        g_assert_true (ask (m, "delete_file", moved, NULL));
+        g_assert_false (g_file_test (moved, G_FILE_TEST_IS_SYMLINK));
+        assert_file (top, "file", "kept");
+
+        /* Even one that leads nowhere, or out. */
+        g_assert_true (ask (m, "delete_file", lost, NULL));
+        g_assert_false (g_file_test (lost, G_FILE_TEST_IS_SYMLINK));
+
+        g_object_unref (m);
+        g_unlink (file);
+        g_assert_cmpint (g_rmdir (top), ==, 0);
+    }
+}
+
+/* A name that becomes a link after it was looked at is refused where it is
+ * opened, on the way and at the end. */
+static void
+test_link_after_the_look (void)
+{
+    g_autofree gchar  *top = g_dir_make_tmp ("pod-fileio-XXXXXX", NULL);
+    g_autofree gchar  *base = g_build_filename (top, "base", NULL);
+    g_autofree gchar  *next = g_build_filename (top, "next", NULL);
+    g_autofree gchar  *secret = g_build_filename (next, "f", NULL);
+    g_autofree gchar  *way = g_build_filename (base, "way", NULL);
+    g_autofree gchar  *end = g_build_filename (base, "end", NULL);
+    g_autofree gchar  *text = NULL;
+    g_auto(FilePlace)  place = FILE_PLACE_INIT;
+    struct stat        st;
+    gsize              length;
+    GError            *error = NULL;
+
+    g_assert_cmpint (g_mkdir (base, 0700), ==, 0);
+    g_assert_cmpint (g_mkdir (next, 0700), ==, 0);
+    g_assert_true (g_file_set_contents (secret, "theirs", -1, NULL));
+    g_assert_cmpint (symlink (next, way), ==, 0);
+    g_assert_cmpint (symlink (secret, end), ==, 0);
+
+    g_assert_false (file_place_walk (&place, base, "/way/f", &error));
+    g_assert_nonnull (error);
+    g_clear_error (&error);
+
+    g_assert_true (file_place_walk (&place, base, "/end", &error));
+    g_assert_no_error (error);
+    g_assert_false (file_place_read (&place, 0, &text, &length, &error));
+    g_assert_nonnull (error);
+    g_clear_error (&error);
+    g_assert_cmpint (file_place_open (&place, O_WRONLY | O_APPEND | O_CREAT),
+                     ==, -1);
+    g_assert_true (file_place_stat (&place, &st));
+    g_assert_true (S_ISLNK (st.st_mode));
+
+    /* Writing replaces the link. */
+    g_assert_true (file_place_write (&place, "ours", 4, NULL, &error));
+    g_assert_no_error (error);
+    assert_file (base, "end", "ours");
+    assert_file (next, "f", "theirs");
+
+    g_unlink (end);
+    g_unlink (way);
+    g_unlink (secret);
+    g_rmdir (base);
+    g_rmdir (next);
+    g_assert_cmpint (g_rmdir (top), ==, 0);
+}
+
+static void
+drop_message (const gchar    *domain G_GNUC_UNUSED,
+              GLogLevelFlags  level G_GNUC_UNUSED,
+              const gchar    *message G_GNUC_UNUSED,
+              gpointer        user_data G_GNUC_UNUSED)
+{
+}
+
+static gint swapping = 0;
+
+static gpointer
+swap_thread (gpointer user_data)
+{
+    gchar **names = user_data;
+
+    while (g_atomic_int_get (&swapping))
+        renameat2 (AT_FDCWD, names[0], AT_FDCWD, names[1], RENAME_EXCHANGE);
+    return NULL;
+}
+
+/* The same while somebody does it all the time. */
+static void
+test_link_swapped (void)
+{
+    g_autofree gchar *top = g_dir_make_tmp ("pod-fileio-XXXXXX", NULL);
+    g_autofree gchar *base = g_build_filename (top, "base", NULL);
+    g_autofree gchar *next = g_build_filename (top, "next", NULL);
+    g_autofree gchar *secret = g_build_filename (next, "f", NULL);
+    g_autofree gchar *directory = g_build_filename (base, "a", NULL);
+    g_autofree gchar *link = g_build_filename (base, "l", NULL);
+    g_autofree gchar *inside = g_build_filename (directory, "f", NULL);
+    gchar            *names[2];
+    PodFileioModule  *m = pod_fileio_module_new ();
+    GThread          *thread;
+    guint             i;
+    guint             n_read = 0;
+    guint             quiet;
+
+    g_assert_cmpint (g_mkdir (base, 0700), ==, 0);
+    g_assert_cmpint (g_mkdir (next, 0700), ==, 0);
+    g_assert_cmpint (g_mkdir (directory, 0700), ==, 0);
+    g_assert_true (g_file_set_contents (secret, "theirs", -1, NULL));
+    g_assert_true (g_file_set_contents (inside, "ours", -1, NULL));
+    g_assert_cmpint (symlink (next, link), ==, 0);
+    names[0] = directory;
+    names[1] = link;
+    if (renameat2 (AT_FDCWD, names[0], AT_FDCWD, names[1],
+                   RENAME_EXCHANGE) != 0)
+    {
+        g_test_skip ("this file system does not exchange names");
+    }
+    else
+    {
+        g_assert_cmpint (renameat2 (AT_FDCWD, names[0], AT_FDCWD, names[1],
+                                    RENAME_EXCHANGE), ==, 0);
+        g_object_set (m, "base-path", base, NULL);
+        g_atomic_int_set (&swapping, 1);
+        thread = g_thread_new ("swap", swap_thread, names);
+        quiet = g_log_set_handler (G_LOG_DOMAIN, G_LOG_LEVEL_INFO,
+                                   drop_message, NULL);
+
+        for (i = 0; i < 20000; i++)
+        {
+            GVariant    *result = NULL;
+            const gchar *text;
+
+            if (!pod_event_handler_handle_event (POD_EVENT_HANDLER (m),
+                                                 "read_file", NULL,
+                                                 make_params ("a/f", NULL),
+                                                 &result))
+            {
+                if (result != NULL)
+                    g_variant_unref (g_variant_ref_sink (result));
+                continue;
+            }
+            g_variant_ref_sink (result);
+            g_assert_true (g_variant_lookup (result, "content", "&s",
+                                             &text));
+            g_assert_cmpstr (text, ==, "ours");
+            g_variant_unref (result);
+            n_read++;
+        }
+
+        g_atomic_int_set (&swapping, 0);
+        g_thread_join (thread);
+        g_log_remove_handler (G_LOG_DOMAIN, quiet);
+        g_test_message ("%u of %u reads went through", n_read, i);
+
+        /* Where both ended up is chance. */
+        if (g_file_test (directory, G_FILE_TEST_IS_SYMLINK))
+            renameat2 (AT_FDCWD, names[0], AT_FDCWD, names[1],
+                       RENAME_EXCHANGE);
     }
 
     g_object_unref (m);
+    g_unlink (inside);
     g_unlink (link);
-    g_unlink (dangling);
+    g_unlink (secret);
+    g_rmdir (directory);
     g_rmdir (base);
     g_rmdir (next);
-    g_rmdir (top);
+    g_assert_cmpint (g_rmdir (top), ==, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1570,7 +1826,11 @@ main (int   argc,
     /* Edge cases */
     g_test_add_func ("/fileio/edge/write-create-mode",
                      test_write_file_create_mode);
-    g_test_add_func ("/fileio/base-path", test_base_path);
+    g_test_add_func ("/fileio/base-path/inside", test_base_path);
+    g_test_add_func ("/fileio/base-path/after-the-look",
+                     test_link_after_the_look);
+    g_test_add_func ("/fileio/base-path/swapped", test_link_swapped);
+    g_test_add_func ("/fileio/links-themselves", test_links_themselves);
     g_test_add_func ("/fileio/edge/read-nonexistent",
                      test_read_file_nonexistent);
     g_test_add_func ("/fileio/edge/unsupported-handler",
