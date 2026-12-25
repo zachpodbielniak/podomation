@@ -23,6 +23,8 @@
 #include "../modules/redis/pod-redis-handler.c"
 #include "../modules/redis/pod-redis-module.c"
 
+#include "pod-test-socketpair.h"
+
 /* ------------------------------------------------------------------ */
 /* Test: GType registration returns a valid, non-zero type             */
 /* ------------------------------------------------------------------ */
@@ -891,6 +893,249 @@ test_instance_inherits_module_config(void)
     g_object_unref(tmpl);
 }
 
+/* ------------------------------------------------------------------ */
+/* What a server may send                                              */
+/* ------------------------------------------------------------------ */
+
+/* Has the client read @bytes and then the end of the connection. */
+static gchar *
+wire_reply(const gchar  *bytes,
+           gssize        length,
+           GError      **error)
+{
+	GSocketConnection *ours;
+	GSocket           *server;
+	gchar             *reply;
+
+	pod_test_socketpair(&ours, &server);
+	pod_test_socketpair_write(server, bytes, length);
+	g_object_unref(server);
+
+	reply = redis_parse_reply(g_socket_connection_get_socket(ours), error);
+	g_object_unref(ours);
+	return reply;
+}
+
+static void
+test_redis_wire_replies(void)
+{
+	static const struct {
+		const gchar *bytes;
+		const gchar *reply;
+	} good[] = {
+		{ "+OK\r\n", "OK" },
+		{ ":-42\r\n", "-42" },
+		{ "$6\r\nfoobar\r\n", "foobar" },
+		{ "$4\r\na\r\nb\r\n", "a\r\nb" },
+		{ "$0\r\n\r\n", "" },
+		{ "$-1\r\n", "" },
+		{ "*0\r\n", "" },
+		{ "*-1\r\n", "" },
+		{ "*3\r\n+a\r\n*2\r\n:1\r\n:2\r\n$1\r\nb\r\n", "a\n1\n2\nb" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(good); i++) {
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *reply = wire_reply(good[i].bytes, -1, &error);
+
+		g_assert_no_error(error);
+		g_assert_cmpstr(reply, ==, good[i].reply);
+	}
+}
+
+static void
+test_redis_wire_bad_replies(void)
+{
+	static const gchar *const bad[] = {
+		"\r\n",
+		"?\r\n",
+		"$\r\n",
+		"$x\r\n",
+		"$-2\r\n",
+		"$3x\r\nabc\r\n",
+		"$ 3\r\nabc\r\n",
+		"$2\r\nabc\r\n",
+		"$3\r\nab",
+		"$99999999999999999999\r\n",
+		"$9223372036854775807\r\n",
+		"*-2\r\n",
+		"*4294967297\r\n",
+		"*2\r\n+a\r\n",
+		"*1\r\n-ERR no\r\n"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *reply = wire_reply(bad[i], -1, &error);
+
+		if (reply != NULL)
+			g_error("\"%s\" was read as \"%s\"", bad[i], reply);
+		g_assert_nonnull(error);
+	}
+}
+
+/* Arrays in arrays, as deep as is allowed and then one more. */
+static void
+test_redis_wire_depth(void)
+{
+	guint depth;
+
+	for (depth = REDIS_MAX_DEPTH; depth <= REDIS_MAX_DEPTH + 1; depth++) {
+		g_autoptr(GString) bytes = g_string_new(NULL);
+		g_autoptr(GError)  error = NULL;
+		g_autofree gchar  *reply = NULL;
+		guint              i;
+
+		for (i = 0; i < depth; i++)
+			g_string_append(bytes, "*1\r\n");
+		g_string_append(bytes, "+x\r\n");
+
+		reply = wire_reply(bytes->str, -1, &error);
+		if (depth <= REDIS_MAX_DEPTH)
+			g_assert_cmpstr(reply, ==, "x");
+		else
+			g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+	}
+}
+
+/* What is announced is not set aside until it comes, and what comes is
+ * counted over the whole reply. */
+static void
+test_redis_wire_sizes(void)
+{
+	g_autoptr(GString) line = g_string_new("+");
+	g_autoptr(GError)  error = NULL;
+	g_autofree gchar  *reply = NULL;
+	gsize              left = 10;
+	guint              i;
+
+	g_assert_null(wire_reply("$67108865\r\n", -1, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+	g_clear_error(&error);
+
+	g_assert_null(wire_reply("$67108864\r\nx", -1, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE);
+	g_clear_error(&error);
+
+	g_assert_null(wire_reply("$60000000\r\nx", -1, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED);
+	g_clear_error(&error);
+
+	/* A line without an end. */
+	for (i = 0; i < REDIS_MAX_LINE_BYTES + 10; i++)
+		g_string_append_c(line, 'x');
+	g_assert_null(wire_reply(line->str, (gssize)line->len, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE);
+	g_clear_error(&error);
+
+	/* Small parts, together too many. */
+	g_assert_true(redis_take(&left, 6, &error));
+	g_assert_false(redis_take(&left, 6, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE);
+	g_clear_error(&error);
+
+	/* A long one that is allowed comes whole. */
+	{
+		g_autofree gchar *text = g_strnfill(100000, 'y');
+		g_autofree gchar *bytes = g_strdup_printf("$100000\r\n%s\r\n",
+		                                          text);
+
+		reply = wire_reply(bytes, -1, &error);
+		g_assert_no_error(error);
+		g_assert_cmpstr(reply, ==, text);
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Published messages                                                  */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+	GString *messages;
+	guint    errors;
+} WireEvents;
+
+static void
+on_wire_event(PodModule   *module,
+              const gchar *event_name,
+              GVariant    *event_data,
+              gpointer     user_data)
+{
+	WireEvents  *events = user_data;
+	const gchar *channel = NULL;
+	const gchar *message = NULL;
+
+	(void)module;
+
+	if (g_strcmp0(event_name, "on_error") == 0)
+		events->errors++;
+	else if (g_strcmp0(event_name, "on_message") == 0) {
+		g_variant_lookup(event_data, "channel", "&s", &channel);
+		g_variant_lookup(event_data, "message", "&s", &message);
+		g_string_append_printf(events->messages, "%s=%s;", channel,
+		                       message);
+	}
+}
+
+/* Messages are read until one cannot be, and that is said once: the
+ * reader went round for ever, saying it each time. */
+static void
+test_redis_wire_published(void)
+{
+	static const struct {
+		const gchar *bytes;
+		const gchar *messages;
+	} streams[] = {
+		{ "*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$2\r\nhi\r\n"
+		  "*4\r\n$8\r\npmessage\r\n$1\r\n*\r\n$1\r\nd\r\n$1\r\nx\r\n",
+		  "c=hi;d=x;" },
+		{ "*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$2\r\nhi\r\n"
+		  "*5\r\n+message\r\n+c\r\n+1\r\n+2\r\n+3\r\n"
+		  "*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$2\r\nno\r\n",
+		  "c=hi;" },
+		{ "*2\r\n+message\r\n+c\r\n", "" },
+		{ "", "" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(streams); i++) {
+		g_autoptr(GMainContext)  context = g_main_context_new();
+		PodRedisModule          *self = pod_redis_module_new();
+		GSocketConnection       *ours;
+		GSocket                 *server;
+		WireEvents               events = { NULL, 0 };
+
+		events.messages = g_string_new(NULL);
+		g_signal_connect(self, "event-fired", G_CALLBACK(on_wire_event),
+		                 &events);
+
+		pod_test_socketpair(&ours, &server);
+		pod_test_socketpair_write(server, streams[i].bytes, -1);
+		g_object_unref(server);
+
+		self->main_context = g_main_context_ref(context);
+		self->sub_socket = g_object_ref(
+		    g_socket_connection_get_socket(ours));
+		self->running = TRUE;
+		self->sub_thread = g_thread_new("redis-sub",
+		                                redis_sub_thread_func, self);
+
+		/* It ends by itself. */
+		g_thread_join(g_steal_pointer(&self->sub_thread));
+		pod_test_drain(context, 1000);
+
+		g_assert_cmpstr(events.messages->str, ==, streams[i].messages);
+		g_assert_cmpuint(events.errors, ==, 1);
+
+		pod_event_source_stop(POD_EVENT_SOURCE(self));
+		g_string_free(events.messages, TRUE);
+		g_object_unref(ours);
+		g_object_unref(self);
+	}
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -964,6 +1209,11 @@ main(int   argc,
 	g_test_add_func("/redis-module/handler-params-unknown",
 	                test_redis_module_handler_params_unknown);
 
+	g_test_add_func("/redis/wire/replies", test_redis_wire_replies);
+	g_test_add_func("/redis/wire/bad-replies", test_redis_wire_bad_replies);
+	g_test_add_func("/redis/wire/depth", test_redis_wire_depth);
+	g_test_add_func("/redis/wire/sizes", test_redis_wire_sizes);
+	g_test_add_func("/redis/wire/published", test_redis_wire_published);
 	g_test_add_func("/redis/instance/keeps-ctor-target",
 	                test_instance_keeps_ctor_target);
 	g_test_add_func("/redis/instance/different-servers",

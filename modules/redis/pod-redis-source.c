@@ -31,78 +31,273 @@ static const gchar *source_events[] = {
 /* --- RESP Protocol Helpers --- */
 
 /*
+ * What one reply may come to. Its lengths are the server's word, and a
+ * reply inside a reply is a call inside a call, on a stack the server
+ * could otherwise use up.
+ */
+#define REDIS_MAX_REPLY_BYTES (64 * 1024 * 1024)
+#define REDIS_MAX_LINE_BYTES  (64 * 1024)
+#define REDIS_MAX_DEPTH       16
+
+/* Bulk data is read this much at a time, into memory it has filled. */
+#define REDIS_READ_CHUNK      (64 * 1024)
+
+/*
+ * redis_receive:
+ * Receive up to @n bytes, with the end of the connection an error.
+ */
+static gboolean
+redis_receive(GSocket  *sock,
+              gchar    *buf,
+              gsize     n,
+              gsize    *got,
+              GError  **error)
+{
+    gssize r;
+
+    r = g_socket_receive(sock, buf, n, NULL, error);
+    if (r == 0)
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED,
+                            "redis: connection closed");
+    if (r <= 0)
+        return FALSE;
+
+    *got = (gsize)r;
+    return TRUE;
+}
+
+/*
+ * redis_take:
+ * Count @n bytes against what the reply has left.
+ */
+static gboolean
+redis_take(gsize   *left,
+           gsize    n,
+           GError **error)
+{
+    if (n > *left)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                    "redis: a reply over %d bytes is refused",
+                    REDIS_MAX_REPLY_BYTES);
+        return FALSE;
+    }
+
+    *left -= n;
+    return TRUE;
+}
+
+/*
  * redis_read_line:
- * Read one line ending in \r\n from @sock. Returns a newly-allocated
- * string without the trailing \r\n, or NULL on error.
+ * Read one CRLF-terminated line from @sock, one byte at a time so that
+ * nothing after it is consumed. Returns a newly-allocated string without
+ * the CRLF, or NULL on error, a closed connection or a line longer than
+ * REDIS_MAX_LINE_BYTES.
  */
 gchar *
 redis_read_line(GSocket *sock, GError **error)
 {
-    GString *buf;
-    gchar    ch;
-    gssize   n;
-
-    buf = g_string_sized_new(64);
+    g_autoptr(GString) buf = g_string_new(NULL);
 
     for (;;)
     {
-        n = g_socket_receive(sock, &ch, 1, NULL, error);
-        if (n <= 0)
-        {
-            g_string_free(buf, TRUE);
-            if (n == 0)
-                g_set_error_literal(error, G_IO_ERROR,
-                                    G_IO_ERROR_CONNECTION_CLOSED,
-                                    "redis: connection closed");
+        gchar ch;
+        gsize got = 0;
+
+        if (!redis_receive(sock, &ch, 1, &got, error))
             return NULL;
+
+        if (ch == '\n' && buf->len > 0 && buf->str[buf->len - 1] == '\r')
+        {
+            g_string_truncate(buf, buf->len - 1);
+            return g_string_free((GString *)g_steal_pointer(&buf), FALSE);
         }
 
-        if (ch == '\n' && buf->len > 0 &&
-            buf->str[buf->len - 1] == '\r')
+        if (buf->len >= REDIS_MAX_LINE_BYTES)
         {
-            /* Remove the \r */
-            g_string_truncate(buf, buf->len - 1);
-            break;
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                        "redis: a line over %d bytes is refused",
+                        REDIS_MAX_LINE_BYTES);
+            return NULL;
         }
 
         g_string_append_c(buf, ch);
     }
-
-    return g_string_free(buf, FALSE);
 }
 
 /*
  * redis_read_bytes:
  * Read exactly @n bytes from @sock. Returns a newly-allocated buffer
- * (null-terminated for convenience), or NULL on error.
+ * (null-terminated for convenience), or NULL on error. The buffer grows
+ * as the bytes arrive: @n was announced, not sent.
  */
 gchar *
 redis_read_bytes(GSocket *sock, gsize n, GError **error)
 {
-    gchar  *buf;
-    gsize   total;
-    gssize  got;
+    g_autoptr(GString) buf = NULL;
 
-    buf   = g_malloc(n + 1);
-    total = 0;
-
-    while (total < n)
+    if (n > REDIS_MAX_REPLY_BYTES)
     {
-        got = g_socket_receive(sock, buf + total, n - total, NULL, error);
-        if (got <= 0)
-        {
-            g_free(buf);
-            if (got == 0)
-                g_set_error_literal(error, G_IO_ERROR,
-                                    G_IO_ERROR_CONNECTION_CLOSED,
-                                    "redis: connection closed");
-            return NULL;
-        }
-        total += (gsize)got;
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                    "redis: a reply over %d bytes is refused",
+                    REDIS_MAX_REPLY_BYTES);
+        return NULL;
     }
 
-    buf[n] = '\0';
-    return buf;
+    buf = g_string_new(NULL);
+    while (buf->len < n)
+    {
+        gsize had = buf->len;
+        gsize got = 0;
+
+        g_string_set_size(buf, had + MIN(n - had, REDIS_READ_CHUNK));
+        if (!redis_receive(sock, buf->str + had, buf->len - had, &got, error))
+            return NULL;
+        g_string_truncate(buf, had + got);
+    }
+
+    return g_string_free((GString *)g_steal_pointer(&buf), FALSE);
+}
+
+/*
+ * redis_parse_length:
+ * Read the length of a bulk string or an array: digits and nothing else,
+ * or the "-1" that stands for nil.
+ */
+static gboolean
+redis_parse_length(const gchar  *text,
+                   gint64       *length,
+                   GError      **error)
+{
+    guint64 value = 0;
+
+    if (g_strcmp0(text, "-1") == 0)
+    {
+        *length = -1;
+        return TRUE;
+    }
+
+    if (!g_ascii_string_to_unsigned(text, 10, 0, REDIS_MAX_REPLY_BYTES,
+                                    &value, NULL))
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "redis: a reply gives a length that is not one, "
+                            "or is over the limit");
+        return FALSE;
+    }
+
+    *length = (gint64)value;
+    return TRUE;
+}
+
+/*
+ * redis_parse_nested:
+ * redis_parse_reply() for a reply @depth arrays down, with @left bytes
+ * left for all of it.
+ */
+static gchar *
+redis_parse_nested(GSocket  *sock,
+                   guint     depth,
+                   gsize    *left,
+                   GError  **error)
+{
+    g_autofree gchar *line = NULL;
+    gint64            length = 0;
+
+    line = redis_read_line(sock, error);
+    if (line == NULL || !redis_take(left, strlen(line) + 2, error))
+        return NULL;
+
+    switch (line[0])
+    {
+    case '\0':
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "redis: empty reply line");
+        return NULL;
+
+    case '+':
+        /* Simple string: "+OK\r\n" -- everything after '+' */
+    case ':':
+        /* Integer: ":42\r\n" -- the integer as a string */
+        return g_strdup(line + 1);
+
+    case '-':
+        /* Error: "-ERR ...\r\n" */
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                    "redis error: %s", line + 1);
+        return NULL;
+
+    case '$':
+        {
+            /* Bulk string: "$6\r\nfoobar\r\n" or "$-1\r\n" for nil */
+            gchar *data;
+
+            if (!redis_parse_length(line + 1, &length, error))
+                return NULL;
+            if (length < 0)
+                return g_strdup("");
+            if (!redis_take(left, (gsize)length + 2, error))
+                return NULL;
+
+            data = redis_read_bytes(sock, (gsize)length + 2, error);
+            if (data == NULL)
+                return NULL;
+
+            if (data[length] != '\r' || data[length + 1] != '\n')
+            {
+                g_set_error_literal(error, G_IO_ERROR,
+                                    G_IO_ERROR_INVALID_DATA,
+                                    "redis: a bulk string does not end "
+                                    "where it was said to");
+                g_free(data);
+                return NULL;
+            }
+
+            data[length] = '\0';
+            return data;
+        }
+
+    case '*':
+        {
+            /* Array: "*3\r\n..." */
+            g_autoptr(GString) joined = NULL;
+            gint64             i;
+
+            if (!redis_parse_length(line + 1, &length, error))
+                return NULL;
+            if (length < 0)
+                return g_strdup("");
+            if (depth >= REDIS_MAX_DEPTH)
+            {
+                g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "redis: a reply nested over %d deep is refused",
+                            REDIS_MAX_DEPTH);
+                return NULL;
+            }
+
+            joined = g_string_new(NULL);
+            for (i = 0; i < length; i++)
+            {
+                g_autofree gchar *elem = NULL;
+
+                elem = redis_parse_nested(sock, depth + 1, left, error);
+                if (elem == NULL)
+                    return NULL;
+
+                if (i > 0)
+                    g_string_append_c(joined, '\n');
+                g_string_append(joined, elem);
+            }
+
+            return g_string_free((GString *)g_steal_pointer(&joined), FALSE);
+        }
+
+    default:
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                    "redis: unknown RESP prefix '%c'",
+                    g_ascii_isprint(line[0]) ? line[0] : '?');
+        return NULL;
+    }
 }
 
 /*
@@ -111,116 +306,17 @@ redis_read_bytes(GSocket *sock, gsize n, GError **error)
  * representation, or NULL on error. For array replies (multi-bulk),
  * returns a newline-joined concatenation of all elements. Nil bulk
  * string ($-1) returns an empty string.
+ *
+ * A reply over REDIS_MAX_REPLY_BYTES, or nested over REDIS_MAX_DEPTH, is
+ * an error. After any error but the server's own the rest of the reply is
+ * still to come, so the connection is of no more use.
  */
 gchar *
 redis_parse_reply(GSocket *sock, GError **error)
 {
-    gchar  *line;
-    gchar   prefix;
-    gchar  *result;
+    gsize left = REDIS_MAX_REPLY_BYTES;
 
-    line = redis_read_line(sock, error);
-    if (line == NULL)
-        return NULL;
-
-    if (line[0] == '\0')
-    {
-        g_free(line);
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                            "redis: empty reply line");
-        return NULL;
-    }
-
-    prefix = line[0];
-
-    switch (prefix)
-    {
-    case '+':
-        /* Simple string: "+OK\r\n" — return everything after '+' */
-        result = g_strdup(line + 1);
-        g_free(line);
-        return result;
-
-    case '-':
-        /* Error: "-ERR ...\r\n" */
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    "redis error: %s", line + 1);
-        g_free(line);
-        return NULL;
-
-    case ':':
-        /* Integer: ":42\r\n" — return the integer string */
-        result = g_strdup(line + 1);
-        g_free(line);
-        return result;
-
-    case '$':
-        {
-            /* Bulk string: "$6\r\nfoobar\r\n" or "$-1\r\n" for nil */
-            glong  len;
-            gchar *data;
-
-            len = strtol(line + 1, NULL, 10);
-            g_free(line);
-
-            if (len < 0)
-            {
-                /* Nil bulk string */
-                return g_strdup("");
-            }
-
-            /* Read len bytes plus trailing \r\n */
-            data = redis_read_bytes(sock, (gsize)len + 2, error);
-            if (data == NULL)
-                return NULL;
-
-            /* Strip trailing \r\n */
-            data[len] = '\0';
-
-            return data;
-        }
-
-    case '*':
-        {
-            /* Array: "*3\r\n..." */
-            glong        count;
-            gint         i;
-            GString     *joined;
-
-            count = strtol(line + 1, NULL, 10);
-            g_free(line);
-
-            if (count < 0)
-                return g_strdup("");
-
-            joined = g_string_new(NULL);
-
-            for (i = 0; i < (gint)count; i++)
-            {
-                gchar *elem;
-
-                elem = redis_parse_reply(sock, error);
-                if (elem == NULL)
-                {
-                    g_string_free(joined, TRUE);
-                    return NULL;
-                }
-
-                if (i > 0)
-                    g_string_append_c(joined, '\n');
-                g_string_append(joined, elem);
-                g_free(elem);
-            }
-
-            return g_string_free(joined, FALSE);
-        }
-
-    default:
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    "redis: unknown RESP prefix '%c'", prefix);
-        g_free(line);
-        return NULL;
-    }
+    return redis_parse_nested(sock, 0, &left, error);
 }
 
 /*
@@ -260,17 +356,20 @@ redis_command(GSocket             *sock,
               gint                 argc,
               GError             **error)
 {
-    gchar  *cmd;
-    gsize   len;
-    gssize  sent;
+    g_autofree gchar *cmd = redis_format_command(args, argc);
+    gsize             len = strlen(cmd);
+    gsize             done = 0;
 
-    cmd  = redis_format_command(args, argc);
-    len  = strlen(cmd);
-    sent = g_socket_send(sock, cmd, len, NULL, error);
-    g_free(cmd);
+    /* A long value goes in more than one piece. */
+    while (done < len)
+    {
+        gssize sent = g_socket_send(sock, cmd + done, len - done, NULL,
+                                    error);
 
-    if (sent < 0)
-        return NULL;
+        if (sent < 0)
+            return NULL;
+        done += (gsize)sent;
+    }
 
     return redis_parse_reply(sock, error);
 }
@@ -554,12 +653,17 @@ post_error_event(PodRedisModule *self, const gchar *msg)
  * Regular:  *3 [message, channel, payload]
  * Pattern:  *4 [pmessage, pattern, channel, payload]
  * Subscribe ack: *3 [subscribe/psubscribe, channel, count]
+ *
+ * Returns FALSE when the connection can no longer be read: it is closed,
+ * or where the next message starts is not known.
  */
-static void
+static gboolean
 redis_parse_pubsub_reply(PodRedisModule *self, GSocket *sock)
 {
     gchar  *line;
-    glong   count;
+    gint64  count = 0;
+    gsize   left  = REDIS_MAX_REPLY_BYTES;
+    gboolean ok   = TRUE;
     GError *error = NULL;
     gchar  *kind    = NULL;
     gchar  *arg1    = NULL;
@@ -569,44 +673,41 @@ redis_parse_pubsub_reply(PodRedisModule *self, GSocket *sock)
     /* Read array header */
     line = redis_read_line(sock, &error);
     if (line == NULL)
-    {
-        if (error != NULL)
-        {
-            post_error_event(self, error->message);
-            g_error_free(error);
-        }
-        return;
-    }
+        goto done_err;
 
     if (line[0] != '*')
     {
         g_warning("redis: unexpected pubsub prefix '%c'", line[0]);
         g_free(line);
-        return;
+        return TRUE;
     }
 
-    count = strtol(line + 1, NULL, 10);
+    ok = redis_parse_length(line + 1, &count, &error);
     g_free(line);
+    if (!ok)
+        goto done_err;
 
-    if (count < 3)
+    if (count < 3 || count > 4)
     {
-        g_warning("redis: pubsub array too short (%ld)", count);
-        return;
+        g_set_error(&error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                    "redis: a published message is 3 or 4 parts, not %"
+                    G_GINT64_FORMAT, count);
+        goto done_err;
     }
 
     /* Read elements */
-    kind = redis_parse_reply(sock, &error);
+    kind = redis_parse_nested(sock, 1, &left, &error);
     if (kind == NULL) goto done_err;
 
-    arg1 = redis_parse_reply(sock, &error);
+    arg1 = redis_parse_nested(sock, 1, &left, &error);
     if (arg1 == NULL) goto done_err;
 
-    arg2 = redis_parse_reply(sock, &error);
+    arg2 = redis_parse_nested(sock, 1, &left, &error);
     if (arg2 == NULL) goto done_err;
 
     if (count >= 4)
     {
-        arg3 = redis_parse_reply(sock, &error);
+        arg3 = redis_parse_nested(sock, 1, &left, &error);
         if (arg3 == NULL) goto done_err;
     }
 
@@ -634,6 +735,7 @@ redis_parse_pubsub_reply(PodRedisModule *self, GSocket *sock)
     goto done;
 
 done_err:
+    ok = FALSE;
     if (error != NULL)
     {
         post_error_event(self, error->message);
@@ -645,6 +747,7 @@ done:
     g_free(arg1);
     g_free(arg2);
     g_free(arg3);
+    return ok;
 }
 
 /*
@@ -708,7 +811,9 @@ redis_sub_thread_func(gpointer user_data)
             continue;
         }
 
-        redis_parse_pubsub_reply(self, sock);
+        /* It has said why. Going round again would say it for ever. */
+        if (!redis_parse_pubsub_reply(self, sock))
+            break;
     }
 
     g_object_unref(sock);

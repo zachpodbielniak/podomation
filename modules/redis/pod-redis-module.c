@@ -179,7 +179,11 @@ pod_redis_module_get_help(PodModule *module)
         "NOTES\n"
         "  - Subscribe source runs a background thread for blocking receive.\n"
         "  - Signal emissions are marshalled back to the main GMainContext.\n"
-        "  - Patterns use Redis glob syntax: *, ?, [abc].\n";
+        "  - Patterns use Redis glob syntax: *, ?, [abc].\n"
+        "  - A reply over 64 MB, a line over 64 KB or lists nested over 16\n"
+        "    deep end the connection with an error.\n"
+        "  - A lost subscription raises on_error once and is not opened\n"
+        "    again; the pod has to be started again.\n";
 }
 
 static gboolean
