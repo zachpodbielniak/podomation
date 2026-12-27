@@ -428,7 +428,8 @@ void pod_engine_set_resume_func(PodEngine           *self,
  * a write made from inside a handler should not raise events, while a
  * write made by anybody else meanwhile should (it is queued).
  *
- * Returns: %TRUE on the dispatch's own stack
+ * Returns: %TRUE on the dispatch's own stack, outside any main loop a
+ *   handler is being waited for in
  */
 gboolean pod_engine_is_dispatching_here(PodEngine *self);
 
@@ -443,6 +444,10 @@ gboolean pod_engine_has_parked_pipe(PodEngine *self);
 /**
  * pod_engine_get_queued_event_count:
  * @self: a #PodEngine
+ *
+ * Events wait here while another is dispatched, 10,000 of them and 64 MiB
+ * of their data at most; what is dropped beyond that is counted in
+ * #PodEngineStats.events_dropped.
  *
  * Returns: how many events wait for the dispatch in progress to finish
  */

@@ -188,6 +188,18 @@ struct _PodEngine
     GQueue           *queued_events;
     guint             plain_depth;
     guint             parking_blocked;
+
+    /*
+     * The queue's bounds and its emptying. @main_depth is how deep in main
+     * loops the running dispatch is: an event that arrives deeper than that
+     * comes from a loop one of its handlers waits in, not from the handler.
+     */
+    gint              main_depth;
+    gsize             queued_bytes;
+    guint64           queue_dropped;     /* since the queue was last empty */
+    GSource          *drain_source;      /* (owned) (nullable) */
+    gboolean          settling;          /* stopping or reloading: no more */
+    gboolean          reload_wanted;     /* once the dispatch has finished */
     PodEngineResumeFunc resume_func;
     gpointer          resume_data;
     GDestroyNotify    resume_destroy;
@@ -2211,6 +2223,15 @@ dispatch_binding(PodEngine   *self,
                     const gchar *stage_result_name;
                     GVariant    *stage_params = NULL;
                     gboolean     stage_ok;
+
+                    /* The engine stopped while the handler before was
+                     * waited for: the modules are off, and what is left
+                     * of the pipe with them. */
+                    if (engine_dispatch_aborting(self))
+                    {
+                        ok = FALSE;
+                        break;
+                    }
 
                     stage_binding = g_ptr_array_index(pipe_stages,
                                                        stage_idx);
@@ -4977,6 +4998,30 @@ engine_on_dispatch_stack(PodEngine *self)
     return self->dispatch != NULL && dispatch_runs_here(self->dispatch);
 }
 
+/*
+ * Whether the caller is a handler of the live dispatch, and not a source
+ * dispatched by a main loop that handler is waiting in. Both run on the
+ * dispatch's stack; only the first may be dispatched on top of it. The
+ * second was too: each event that arrived while a slow handler was waited
+ * for ran inside that wait and waited in a loop of its own, until a flood
+ * of them had used the stack up.
+ */
+static gboolean
+engine_in_handler(PodEngine *self)
+{
+    return (engine_on_dispatch_stack(self) || self->plain_depth > 0) &&
+           g_main_depth() <= self->main_depth;
+}
+
+/* Whether an event is being dispatched and cannot be waited out from here:
+ * one parked on a pending answer can be, engine_settle() ends it. */
+static gboolean
+engine_is_busy(PodEngine *self)
+{
+    return self->plain_depth > 0 ||
+           (self->dispatch != NULL && self->dispatch->parked_on == NULL);
+}
+
 static gboolean
 engine_dispatch_aborting(PodEngine *self)
 {
@@ -5113,6 +5158,7 @@ dispatch_switch_in(PodDispatch *d)
         g_private_set(&dispatch_starting, d);
         d->started = TRUE;
     }
+    d->engine->main_depth = g_main_depth();
     dispatch_asan_enter(d, &save);
     swapcontext(&d->caller, &d->context);
     dispatch_asan_left(save);
@@ -5126,6 +5172,14 @@ dispatch_park(PodDispatch *d)
     swapcontext(&d->context, &d->caller);
     dispatch_asan_entered(d);
 }
+
+/*
+ * What may wait behind a dispatch. A source that is faster than the
+ * handlers behind it for good has to lose events somewhere, and here is
+ * where it is said.
+ */
+#define POD_QUEUE_MAX_EVENTS (10000u)
+#define POD_QUEUE_MAX_BYTES  ((gsize)64u * 1024u * 1024u)
 
 static void
 queued_event_free(PodQueuedEvent *q)
@@ -5168,7 +5222,8 @@ engine_dispatch_now(PodEngine      *self,
     d = dispatch_new(self, source, event_name, event_data);
     if (d == NULL)
     {
-        self->plain_depth++;
+        if (self->plain_depth++ == 0)
+            self->main_depth = g_main_depth();
         engine_dispatch_event(source, event_name, event_data, self);
         self->plain_depth--;
         return;
@@ -5183,27 +5238,181 @@ engine_dispatch_now(PodEngine      *self,
     }
 }
 
+static gsize
+event_data_size(GVariant *event_data)
+{
+    return event_data != NULL ? g_variant_get_size(event_data) : 0;
+}
+
+/* An event that has to wait for the dispatch in progress, or for those
+ * that already wait. Dropped when too much waits, or nothing more will be
+ * dispatched. */
+static void
+engine_queue_event(PodEngine      *self,
+                   PodEventSource *source,
+                   const gchar    *event_name,
+                   GVariant       *event_data)
+{
+    PodQueuedEvent *q;
+    gsize           size  = event_data_size(event_data);
+    guint           count = g_queue_get_length(self->queued_events);
+
+    if (self->settling || count >= POD_QUEUE_MAX_EVENTS ||
+        (count > 0 && self->queued_bytes + size > POD_QUEUE_MAX_BYTES))
+    {
+        self->stats->events_dropped++;
+        if (self->queue_dropped++ == 0)
+            g_warning("pod-engine: '%s' is dropped, and so are the events "
+                      "after it: %s", event_name,
+                      self->settling
+                      ? "the engine is stopping or reloading"
+                      : "they arrive faster than their handlers finish, "
+                        "and too many wait already");
+        return;
+    }
+
+    q = g_new0(PodQueuedEvent, 1);
+    q->source     = g_object_ref(source);
+    q->event_name = g_strdup(event_name);
+    q->event_data = event_data != NULL ? g_variant_ref(event_data) : NULL;
+    g_queue_push_tail(self->queued_events, q);
+    self->queued_bytes += size;
+}
+
+static PodQueuedEvent *
+engine_unqueue_event(PodEngine *self)
+{
+    PodQueuedEvent *q = g_queue_pop_head(self->queued_events);
+
+    if (q != NULL)
+        self->queued_bytes -= event_data_size(q->event_data);
+
+    if (g_queue_is_empty(self->queued_events) && self->queue_dropped > 0)
+    {
+        g_message("pod-engine: the queue is empty again; %" G_GUINT64_FORMAT
+                  " event(s) were dropped", self->queue_dropped);
+        self->queue_dropped = 0;
+    }
+    return q;
+}
+
+static void engine_reload_requested(PodEngine *self);
+
 /*
- * Dispatches what queued up while a dispatch was alive, in order, until
- * the queue is empty or one of them parks. Once the engine has stopped,
- * what is left is dropped: its sources are disconnected and its program
- * may be gone.
+ * Dispatches one queued event, and stays for the next. One at a time from
+ * a source, not all of them in a loop: whoever fired the first event is
+ * let go, and the program's other sources, a reload and a stop get their
+ * turn between two however long the queue is.
+ */
+static gboolean
+engine_drain_cb(gpointer data)
+{
+    PodEngine      *self   = g_object_ref(data);
+    GSource        *source = g_main_current_source();
+    PodQueuedEvent *q;
+    gboolean        more   = FALSE;
+
+    if (self->dispatch == NULL && self->plain_depth == 0)
+    {
+        if (self->reload_wanted)
+        {
+            self->reload_wanted = FALSE;
+            engine_reload_requested(self);
+        }
+        else if ((q = engine_unqueue_event(self)) != NULL)
+        {
+            engine_dispatch_now(self, q->source, q->event_name,
+                                q->event_data);
+            queued_event_free(q);
+        }
+        /* One that parked is followed by engine_dispatch_settled(). */
+        more = self->dispatch == NULL &&
+               (self->reload_wanted ||
+                !g_queue_is_empty(self->queued_events));
+    }
+
+    /* A stop or a reload meanwhile has taken this source away. */
+    if (self->drain_source != source)
+        more = FALSE;
+    else if (!more)
+        g_clear_pointer(&self->drain_source, g_source_unref);
+
+    g_object_unref(self);
+    return more ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
+/*
+ * After a dispatch: sees to it that what queued up behind it, and a reload
+ * that waited for it, get their turn, in order. Once the engine has
+ * stopped, what is left is dropped: its sources are disconnected and its
+ * program may be gone.
  */
 static void
 engine_drain(PodEngine *self)
 {
     PodQueuedEvent *q;
 
-    while (self->dispatch == NULL &&
-           (q = g_queue_pop_head(self->queued_events)) != NULL)
+    if (self->dispatch != NULL || self->plain_depth > 0)
+        return;
+
+    if (self->state == POD_ENGINE_STATE_STOPPED)
     {
-        if (self->state == POD_ENGINE_STATE_STOPPED)
-            g_debug("pod-engine: dropping '%s', queued behind a parked "
-                    "pipe, because the engine has stopped", q->event_name);
-        else
+        self->reload_wanted = FALSE;
+        while ((q = engine_unqueue_event(self)) != NULL)
+        {
+            g_debug("pod-engine: dropping '%s', queued behind another "
+                    "event, because the engine has stopped", q->event_name);
+            queued_event_free(q);
+        }
+        return;
+    }
+
+    if (self->drain_source != NULL ||
+        (!self->reload_wanted && g_queue_is_empty(self->queued_events)))
+        return;
+
+    self->drain_source = g_idle_source_new();
+    g_source_set_priority(self->drain_source, G_PRIORITY_DEFAULT);
+    g_source_set_callback(self->drain_source, engine_drain_cb, self, NULL);
+    g_source_set_static_name(self->drain_source, "pod-engine-queue");
+    g_source_attach(self->drain_source, self->context);
+}
+
+/*
+ * Dispatches what has queued up now, in place, because the program it is
+ * for is about to go. For no longer than the graceful shutdown timeout:
+ * a full queue behind a slow handler is hours of work, and the rest is
+ * dropped with a warning.
+ */
+static void
+engine_drain_in_place(PodEngine *self)
+{
+    gint64          deadline;
+    guint           dropped = 0;
+    PodQueuedEvent *q;
+
+    g_clear_pointer(&self->drain_source, pod_engine_destroy_source);
+    deadline = g_get_monotonic_time() +
+        (gint64)self->config->graceful_shutdown_timeout * G_USEC_PER_SEC;
+
+    while (self->dispatch == NULL && self->plain_depth == 0 &&
+           (q = engine_unqueue_event(self)) != NULL)
+    {
+        if (self->state != POD_ENGINE_STATE_STOPPED &&
+            g_get_monotonic_time() < deadline)
             engine_dispatch_now(self, q->source, q->event_name,
                                 q->event_data);
+        else
+            dropped++;
         queued_event_free(q);
+    }
+
+    if (dropped > 0)
+    {
+        self->stats->events_dropped += dropped;
+        g_warning("pod-engine: %u waiting event(s) were dropped: the engine "
+                  "is stopping or reloading, and did not get to them in %u s",
+                  dropped, self->config->graceful_shutdown_timeout);
     }
 }
 
@@ -5213,8 +5422,8 @@ engine_drain(PodEngine *self)
  * Signal handler connected to each PodEventSource's "event-fired" signal.
  * Picks the stack the event is dispatched on (see "Dispatches that can
  * park" above): nested, on this one, when a handler of the live dispatch
- * raised it; queued when a dispatch is alive anyway; on a new stack of
- * its own otherwise.
+ * raised it; queued when a dispatch is alive anyway, or others already
+ * wait; on a new stack of its own otherwise.
  */
 static void
 on_event_fired_cb(PodEventSource *source,
@@ -5224,23 +5433,16 @@ on_event_fired_cb(PodEventSource *source,
 {
     PodEngine *self = POD_ENGINE(user_data);
 
-    if (engine_on_dispatch_stack(self) || self->plain_depth > 0)
+    if (engine_in_handler(self))
     {
         engine_dispatch_event(source, event_name, event_data, self);
         return;
     }
 
-    if (self->dispatch != NULL)
+    if (self->dispatch != NULL || self->plain_depth > 0 ||
+        !g_queue_is_empty(self->queued_events))
     {
-        PodQueuedEvent *q;
-
-        q = g_new0(PodQueuedEvent, 1);
-        q->source     = g_object_ref(source);
-        q->event_name = g_strdup(event_name);
-        q->event_data = event_data != NULL ? g_variant_ref(event_data) : NULL;
-        g_queue_push_tail(self->queued_events, q);
-        g_debug("pod-engine: '%s' queued behind a dispatch in progress",
-                event_name);
+        engine_queue_event(self, source, event_name, event_data);
         return;
     }
 
@@ -5487,8 +5689,9 @@ pod_pending_wait(PodPending  *self,
  * Before the engine stops or reloads: no handler may park from here on, a
  * parked pipe is resumed at once with G_IO_ERROR_CANCELLED and unwound
  * (its remaining steps are skipped), and whatever queued up behind it is
- * dispatched now, in place. A dispatch an embedder has suspended cannot be
- * switched in from here; it is marked, and unwinds the next time it runs.
+ * dispatched now, in place. A dispatch an embedder has suspended, or whose
+ * handler waits in the main loop this was called from, cannot be switched
+ * in from here; it is marked, and unwinds the next time it runs.
  */
 static void
 engine_settle(PodEngine *self)
@@ -5496,14 +5699,11 @@ engine_settle(PodEngine *self)
     PodDispatch *d = self->dispatch;
 
     self->parking_blocked++;
-    if (d == NULL)
-    {
-        engine_drain(self);
-        return;
-    }
+    self->settling = TRUE;
 
-    d->aborting = TRUE;
-    if (d->parked_on != NULL)
+    if (d != NULL)
+        d->aborting = TRUE;
+    if (d != NULL && d->parked_on != NULL)
     {
         PodPending *pending = pod_pending_ref(d->parked_on);
 
@@ -5515,11 +5715,14 @@ engine_settle(PodEngine *self)
                                            "handler was waiting"));
         pending_resume(pending);
     }
-    else
+    else if (d != NULL)
     {
-        g_message("pod-engine: '%s' is being dispatched on a suspended "
-                  "stack; it unwinds when it next runs", d->event_name);
+        g_message("pod-engine: '%s' is still being dispatched; it unwinds "
+                  "when it next runs", d->event_name);
     }
+
+    engine_drain_in_place(self);
+    self->settling = FALSE;
 }
 
 void
@@ -5542,7 +5745,7 @@ pod_engine_is_dispatching_here(PodEngine *self)
 {
     g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
 
-    return engine_on_dispatch_stack(self) || self->plain_depth > 0;
+    return engine_in_handler(self);
 }
 
 gboolean
@@ -5577,18 +5780,26 @@ on_unix_signal_cb(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
-/**
- * on_sighup_cb:
+/*
+ * engine_reload_requested:
  *
- * Signal handler for SIGHUP. Triggers a configuration reload.
+ * A reload nobody waits for the answer of. While an event is dispatched it
+ * waits for that to finish, and goes before what is queued: refused, as
+ * pod_engine_reload_config() does it, a changed file would never be read
+ * on a program that is always busy, since nobody asks again.
  */
-static gboolean
-on_sighup_cb(gpointer user_data)
+static void
+engine_reload_requested(PodEngine *self)
 {
-    PodEngine *self = POD_ENGINE(user_data);
-    GError    *error = NULL;
+    GError *error = NULL;
 
-    g_message("pod-engine: received SIGHUP, reloading configuration...");
+    if (self->state == POD_ENGINE_STATE_RUNNING && engine_is_busy(self))
+    {
+        g_message("pod-engine: reloading once the event being dispatched "
+                  "has finished");
+        self->reload_wanted = TRUE;
+        return;
+    }
 
     if (!pod_engine_reload_config(self, &error))
     {
@@ -5599,6 +5810,20 @@ on_sighup_cb(gpointer user_data)
     {
         g_message("pod-engine: configuration reloaded successfully");
     }
+}
+
+/**
+ * on_sighup_cb:
+ *
+ * Signal handler for SIGHUP. Triggers a configuration reload.
+ */
+static gboolean
+on_sighup_cb(gpointer user_data)
+{
+    PodEngine *self = POD_ENGINE(user_data);
+
+    g_message("pod-engine: received SIGHUP, reloading configuration...");
+    engine_reload_requested(self);
 
     return G_SOURCE_CONTINUE;
 }
@@ -5616,7 +5841,6 @@ on_config_file_changed_cb(GFileMonitor      *monitor,
                            gpointer           user_data)
 {
     PodEngine *self = POD_ENGINE(user_data);
-    GError    *error = NULL;
 
     (void)monitor;
     (void)file;
@@ -5629,16 +5853,7 @@ on_config_file_changed_cb(GFileMonitor      *monitor,
     }
 
     g_message("pod-engine: config file changed, reloading...");
-
-    if (!pod_engine_reload_config(self, &error))
-    {
-        g_warning("pod-engine: reload failed: %s", error->message);
-        g_error_free(error);
-    }
-    else
-    {
-        g_message("pod-engine: configuration reloaded successfully");
-    }
+    engine_reload_requested(self);
 }
 
 /* --- GObject overrides --- */
@@ -5690,6 +5905,7 @@ pod_engine_dispose(GObject *object)
 
     /* No dispatch is alive here: each holds a reference to the engine.
      * What queued behind the last one was dispatched or dropped then. */
+    g_clear_pointer(&self->drain_source, pod_engine_destroy_source);
     if (self->queued_events != NULL)
     {
         g_queue_free_full(self->queued_events,
@@ -8243,7 +8459,22 @@ pod_engine_stop(PodEngine *self)
      * This allows modules like engine_event to emit on_shutdown events
      * that still dispatch through the normal binding pipeline.
      */
-    pod_engine_call_lifecycle_hooks_stop(self);
+    {
+        PodDispatch *d        = self->dispatch;
+        gboolean     aborting = d != NULL && d->aborting;
+        gint         depth    = self->main_depth;
+
+        /* Called from a loop a handler waits in, as a signal is: the hooks'
+         * events are ours, not strangers' to queue behind that handler,
+         * and it is the handler's pipe that unwinds, not theirs. */
+        if (d != NULL && dispatch_runs_here(d))
+            d->aborting = FALSE;
+        self->main_depth = g_main_depth();
+        pod_engine_call_lifecycle_hooks_stop(self);
+        self->main_depth = depth;
+        if (d != NULL && self->dispatch == d)
+            d->aborting = aborting;
+    }
 
     /* Cancel recovery timers before stopping sources — prevents timer
      * callbacks from firing during or after shutdown. Removal destroys
@@ -8340,11 +8571,13 @@ pod_engine_reload_config(PodEngine  *self,
      * freeing the statements its stack stands on would be a use after
      * free: that reload is refused, before any setting has changed.
      */
-    if (self->dispatch != NULL && self->dispatch->parked_on == NULL)
+    if (engine_is_busy(self))
     {
         g_set_error(error, POD_ERROR, POD_ERROR_RELOAD_FAILED,
                     "Cannot reload: '%s' is still being dispatched; reload "
-                    "again once it has finished", self->dispatch->event_name);
+                    "again once it has finished",
+                    self->dispatch != NULL ? self->dispatch->event_name
+                                           : "an event");
         return FALSE;
     }
 
@@ -8359,6 +8592,12 @@ pod_engine_reload_config(PodEngine  *self,
     /* A pipe parked on a pending answer is failed and unwound first, and
      * what queued up behind it dispatched. */
     engine_settle(self);
+    if (self->state != POD_ENGINE_STATE_RUNNING)
+    {
+        g_set_error(error, POD_ERROR, POD_ERROR_RELOAD_FAILED,
+                    "Cannot reload: the engine was stopped meanwhile");
+        return FALSE;
+    }
     self->parking_blocked--;
 
     /* Re-parse DSL if present — full hot reload */

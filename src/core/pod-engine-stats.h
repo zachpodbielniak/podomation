@@ -43,6 +43,8 @@ typedef struct _PodEngineStats {
 	guint64 handler_duration_total_us;
 	guint64 pipe_chains_executed;
 	gint64  start_time_us;     /* g_get_monotonic_time() at creation */
+	guint64 events_dropped;    /* the queue behind a dispatch was full, or
+	                            * the engine stopped before it got to them */
 } PodEngineStats;
 
 GType           pod_engine_stats_get_type (void) G_GNUC_CONST;

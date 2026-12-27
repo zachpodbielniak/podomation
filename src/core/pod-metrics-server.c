@@ -119,6 +119,14 @@ pod_metrics_format_prometheus(const PodEngineStats *stats)
         stats->handlers_failed);
 
     g_string_append(buf,
+        "# HELP podomation_events_dropped_total "
+        "Events dropped because too many waited behind a handler.\n"
+        "# TYPE podomation_events_dropped_total counter\n");
+    g_string_append_printf(buf,
+        "podomation_events_dropped_total %" G_GUINT64_FORMAT "\n",
+        stats->events_dropped);
+
+    g_string_append(buf,
         "# HELP podomation_handler_timeouts_total "
         "Handlers that timed out.\n"
         "# TYPE podomation_handler_timeouts_total counter\n");
