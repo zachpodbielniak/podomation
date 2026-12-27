@@ -1284,12 +1284,12 @@ test_container_handler_params_create(void)
     params = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(m), "create", &n);
     g_assert_nonnull(params);
     /*
-     * Nine since init landed (eight before, with selinux_level).  The
+     * Ten since seccomp_profile landed (nine before, with init).  The
      * count is asserted rather than just the names because the metadata
      * is what generates MCP tool schemas downstream: a parameter that
      * exists and is not described is a parameter no caller can discover.
      */
-    g_assert_cmpuint(n, ==, 9);
+    g_assert_cmpuint(n, ==, 10);
     g_assert_cmpstr(params[0].name, ==, "image");
     g_assert_true(params[0].required);
     g_assert_false(params[1].required); /* name is optional */
@@ -1302,6 +1302,8 @@ test_container_handler_params_create(void)
     g_assert_cmpstr(params[8].name, ==, "init");
     g_assert_cmpstr(params[8].type_name, ==, "boolean");
     g_assert_false(params[8].required);
+    g_assert_cmpstr(params[9].name, ==, "seccomp_profile");
+    g_assert_false(params[9].required);
     g_object_unref(m);
 }
 
@@ -1434,6 +1436,39 @@ test_container_spec_init_false(void)
     JsonObject *obj = json_node_get_object(json_parser_get_root(parser));
 
     g_assert_false(json_object_has_member(obj, "init"));
+}
+
+/* The profile's path as it was given, no member without one, and a
+ * relative path refused: podman's service is somewhere else. */
+static void
+test_container_spec_seccomp_profile(void)
+{
+    static const gchar *const none[] = { NULL, "" };
+    g_autoptr(GError) error = NULL;
+    g_autofree gchar *body = NULL;
+    guint i;
+
+    body = container_build_create_spec("alpine", NULL, NULL, NULL, NULL,
+                                       NULL, NULL, NULL, FALSE,
+                                       "/srv/filter.json", &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(strstr(body,
+        "\"seccomp_profile_path\":\"/srv/filter.json\""));
+
+    for (i = 0; i < G_N_ELEMENTS(none); i++)
+    {
+        g_autofree gchar *plain = container_build_create_spec(
+            "alpine", NULL, NULL, NULL, NULL, NULL, NULL, NULL, FALSE,
+            none[i], &error);
+
+        g_assert_no_error(error);
+        g_assert_null(strstr(plain, "seccomp"));
+    }
+
+    g_assert_null(container_build_create_spec("alpine", NULL, NULL, NULL,
+                                              NULL, NULL, NULL, NULL, FALSE,
+                                              "filter.json", &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4233,7 +4268,7 @@ test_container_create_bad_volumes(void)
 
         g_assert_null(container_build_create_spec("alpine", NULL, NULL, NULL,
                                                   bad[i], NULL, NULL, NULL,
-                                                  FALSE, &error));
+                                                  FALSE, NULL, &error));
         g_assert_nonnull(error);
         g_assert_nonnull(strstr(error->message, "volume"));
     }
@@ -4880,6 +4915,8 @@ main(int   argc,
                     test_container_spec_no_init);
     g_test_add_func("/container/spec-init-true",
                     test_container_spec_init_true);
+    g_test_add_func("/container/spec-seccomp-profile",
+                    test_container_spec_seccomp_profile);
     g_test_add_func("/container/spec-init-false",
                     test_container_spec_init_false);
     g_test_add_func("/container/handler-params-kill",

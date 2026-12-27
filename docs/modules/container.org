@@ -139,7 +139,7 @@ Read a field with =​{event->container_name}=.
 | =pause=    | =target=                                     | =container_id=, =paused=                               |
 | =unpause=  | =target=                                     | =container_id=, =unpaused=                             |
 | =remove=   | =target=, =force=                            | =container_id=, =removed=                              |
-| =create=   | =image=, =name=, =env=, =ports=, =volumes=, =mounts=, =command=, =selinux_level=, =init= | =container_id=, =created=           |
+| =create=   | =image=, =name=, =env=, =ports=, =volumes=, =mounts=, =command=, =selinux_level=, =init=, =seccomp_profile= | =container_id=, =created=           |
 | =pull=     | =image=                                      | =image=, =pulled=                                      |
 | =exec=     | =target=, =command=                          | =exit_code=, =stdout=, =stderr=                        |
 | =logs=     | =target=, =tail=, =since=                    | =container_id=, =stdout=, =stderr=                     |
@@ -253,6 +253,7 @@ Create a container from an image, without starting it.
 | =command=  | string | JSON array of strings to run                                            |
 | =selinux_level= | string | SELinux MCS level, =s0:cN= or =s0:cN,cM=; see below                |
 | =init=     | boolean | Run podman's init (catatonit) as PID 1; see below                  |
+| =seccomp_profile= | string | Path of a seccomp profile; see below (since 1.7.0)             |
 
 Without =command= the image's own entrypoint runs.  For a plain base
 image that means the container exits the moment it starts, which is fine
@@ -284,6 +285,11 @@ into the create spec.  Omitted or false leaves the key out, so the spec
 is the one a create sent before this parameter existed.  The host's
 podman has to provide catatonit; a create that asks for init without it
 fails at the runtime.
+
+=seccomp_profile= is the absolute path of a seccomp profile in JSON, the
+format of =/usr/share/containers/seccomp.json=: which system calls the
+container may make.  podman's service opens it, so it is a path on the
+machine podman runs on.  Omitted or empty, podman uses its own.
 
 A failure carries an =error= key describing it, and an HTTP error from
 the runtime (an image that is not pulled answers 404) is a failure, not

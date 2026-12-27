@@ -3980,6 +3980,7 @@ container_build_create_spec(const gchar  *image,
                             const gchar  *command_json,
                             const gchar  *selinux_level,
                             gboolean      init,
+                            const gchar  *seccomp_profile,
                             GError      **error)
 {
     g_autoptr(JsonBuilder) builder = NULL;
@@ -3996,6 +3997,16 @@ container_build_create_spec(const gchar  *image,
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                     "container create: selinux_level '%s' is not an MCS "
                     "level like s0:c100,c200", selinux_level);
+        return NULL;
+    }
+
+    /* podman's service opens it, from a directory that is not ours. */
+    if (seccomp_profile != NULL && seccomp_profile[0] != '\0' &&
+        !g_path_is_absolute(seccomp_profile))
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "container create: seccomp_profile '%s' is not an "
+                    "absolute path", seccomp_profile);
         return NULL;
     }
 
@@ -4132,6 +4143,13 @@ container_build_create_spec(const gchar  *image,
         json_builder_add_boolean_value(builder, TRUE);
     }
 
+    /* The system calls it may make; unset is podman's own filter. */
+    if (seccomp_profile != NULL && seccomp_profile[0] != '\0')
+    {
+        json_builder_set_member_name(builder, "seccomp_profile_path");
+        json_builder_add_string_value(builder, seccomp_profile);
+    }
+
     json_builder_end_object(builder);
 
     root = json_builder_get_root(builder);
@@ -4154,7 +4172,7 @@ pod_container_module_build_create_spec(const gchar  *image,
 {
     return container_build_create_spec(image, name, env_json, ports_json,
                                        NULL, mounts_json, command_json,
-                                       selinux_level, init, error);
+                                       selinux_level, init, NULL, error);
 }
 
 static gboolean
@@ -4182,12 +4200,14 @@ handle_create(PodContainerModule *self,
      * and "1"/"0".  Absent stays false, and false emits no key.
      */
     gboolean    init = pod_params_get_boolean(params, "init", 8, FALSE);
+    const gchar *seccomp_profile =
+        handler_get_param_string(params, "seccomp_profile", 9);
     gboolean    ok;
     const gchar *id_str = NULL;
 
     body = container_build_create_spec(image, name, env, ports, volumes,
                                        mounts, command, selinux_level, init,
-                                       error);
+                                       seccomp_profile, error);
     if (body == NULL)
     {
         if (result != NULL)
@@ -4784,6 +4804,10 @@ pod_container_module_get_handler_params(PodEventHandler *self,
                               "orphaned children are reaped; omitted or "
                               "false leaves the key out of the create spec. "
                               "Needs catatonit on the host",
+                                                                FALSE },
+        { "seccomp_profile", "string", "Path of a seccomp profile (JSON) on "
+                              "the machine podman runs on; podman's own is "
+                              "used when omitted",
                                                                 FALSE }
     };
     static const PodHandlerParamInfo kill_params[] = {
@@ -5116,7 +5140,7 @@ pod_container_module_get_help(PodModule *module)
         "                       Fetch container logs -> {stdout, stderr}\n"
         "  stats(target)        Container stats -> {cpu_percent, memory_percent, ...}\n"
         "  exec(target, cmd)    Execute command -> {exit_code, stdout, stderr}\n"
-        "  create(image, ..., selinux_level?, init?)\n"
+        "  create(image, ..., selinux_level?, init?, seccomp_profile?)\n"
         "                       Create container -> {container_id, created}\n"
         "                       init: true runs podman's catatonit as PID 1\n"
         "  kill(target, sig)    Send signal (default SIGKILL) -> {container_id, killed}\n"
