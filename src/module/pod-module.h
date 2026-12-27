@@ -166,11 +166,23 @@ struct _PodModuleClass
  * its name correctly. Nothing checked this before: an installed
  * /usr/lib64 module built against an older header loaded silently.
  *
- * Bump it whenever #PodModuleClass changes shape --- a new vfunc taking
- * a padding slot counts, because a module built after the bump will set
- * a pointer an older engine reads as padding.
+ * Bump it whenever a struct both sides read changes shape:
+ *
+ * - #PodModuleClass --- a new vfunc taking a padding slot counts, because
+ *   a module built after the bump will set a pointer an older engine
+ *   reads as padding;
+ * - any struct in #PodModuleConfigs, which `configure` is handed whole:
+ *   one new field moves the settings of every module after it, and an
+ *   older module takes a number for a pointer;
+ * - #PodEngineStats.
+ *
+ * tests/test-module-abi.c holds their sizes and fails when one changes
+ * under the same number.
+ *
+ * 2: `tls_ca_file` in #PodEmailConfig, `events_dropped` in
+ * #PodEngineStats (1.6.0, stamped from 1.6.1 on).
  */
-#define POD_MODULE_ABI_VERSION (1)
+#define POD_MODULE_ABI_VERSION (2)
 
 /**
  * PodModuleAbiVersionFunc:

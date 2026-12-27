@@ -196,6 +196,27 @@ test_every_shipped_module_is_stamped(void)
         g_test_skip("no built modules to check");
 }
 
+/*
+ * What engine and modules both read, by size.  A new setting for one module
+ * moves those of all modules after it, and a module of the release before
+ * then takes a number for a pointer: that one crashed in configure(), with
+ * the same ABI number on both sides.
+ *
+ * When this fails, raise POD_MODULE_ABI_VERSION and then correct the row.
+ */
+static void
+test_shared_structs_keep_their_size(void)
+{
+#if GLIB_SIZEOF_VOID_P == 8
+    g_assert_cmpuint(POD_MODULE_ABI_VERSION, ==, 2);
+    g_assert_cmpuint(sizeof(PodModuleClass), ==, 240);
+    g_assert_cmpuint(sizeof(PodModuleConfigs), ==, 2664);
+    g_assert_cmpuint(sizeof(PodEngineStats), ==, 160);
+#else
+    g_test_skip("the sizes are those of a 64-bit build");
+#endif
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -210,6 +231,9 @@ main(int   argc,
                     test_unstamped_module_loads_with_a_warning);
     g_test_add_func("/module-abi/every-shipped-module-is-stamped",
                     test_every_shipped_module_is_stamped);
+
+    g_test_add_func("/module-abi/shared-structs-keep-their-size",
+                    test_shared_structs_keep_their_size);
 
     return g_test_run();
 }

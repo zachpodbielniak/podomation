@@ -360,9 +360,15 @@ tell whether such a module is actually incompatible, and refusing on that would
 break every module built before the check existed --- including third-party
 ones --- to catch a hypothetical one.
 
-Bump =POD_MODULE_ABI_VERSION= whenever =PodModuleClass= changes shape. Taking a
-padding slot for a new vfunc counts: a module built after the bump sets a
-pointer an older engine reads as padding.
+Bump =POD_MODULE_ABI_VERSION= whenever a struct that both sides read changes shape:
+
+- =PodModuleClass=. Taking a padding slot for a new vfunc counts: a module built after the bump sets a pointer an older engine reads as padding.
+- Any struct in =PodModuleConfigs=. =configure()= is handed all of them, so a new field in one moves the settings of every module after it.
+- =PodEngineStats=.
+
+=tests/test-module-abi.c= holds the three sizes and fails when one changes under the same number. It does not see two fields that change places.
+
+After an update whose number differs, modules in =/usr/lib64/podomation/modules= from the older release are refused by name until they are rebuilt.
 
 *** Step 4: Create the Makefile
 :PROPERTIES:

@@ -429,21 +429,21 @@ $(ABI_FIXTURE_DIR):
 # POD_MODULE_ABI_VERSION comes from the header, so "good" cannot drift
 # out of agreement with the engine when the version is bumped, and
 # "mismatch" cannot accidentally agree with it.
-$(ABI_FIXTURE_DIR)/libpod-module-abi-good.so: $(ABI_FIXTURE_SRC) | $(ABI_FIXTURE_DIR)
+$(ABI_FIXTURE_DIR)/libpod-module-abi-good.so: $(ABI_FIXTURE_SRC) $(SRCDIR)/module/pod-module.h | $(ABI_FIXTURE_DIR)
 	$(CC) $(CFLAGS) -I$(SRCDIR) -shared -fPIC \
 		-DFIXTURE_TYPE_NAME=\"PodAbiFixtureGood\" \
 		-DFIXTURE_MODULE_NAME=\"abi_fixture_good\" \
 		-DFIXTURE_ABI=POD_MODULE_ABI_VERSION \
 		$< -o $@ $(PKG_LIBS)
 
-$(ABI_FIXTURE_DIR)/libpod-module-abi-mismatch.so: $(ABI_FIXTURE_SRC) | $(ABI_FIXTURE_DIR)
+$(ABI_FIXTURE_DIR)/libpod-module-abi-mismatch.so: $(ABI_FIXTURE_SRC) $(SRCDIR)/module/pod-module.h | $(ABI_FIXTURE_DIR)
 	$(CC) $(CFLAGS) -I$(SRCDIR) -shared -fPIC \
 		-DFIXTURE_TYPE_NAME=\"PodAbiFixtureMismatch\" \
 		-DFIXTURE_MODULE_NAME=\"abi_fixture_mismatch\" \
 		-DFIXTURE_ABI='(POD_MODULE_ABI_VERSION + 1)' \
 		$< -o $@ $(PKG_LIBS)
 
-$(ABI_FIXTURE_DIR)/libpod-module-abi-silent.so: $(ABI_FIXTURE_SRC) | $(ABI_FIXTURE_DIR)
+$(ABI_FIXTURE_DIR)/libpod-module-abi-silent.so: $(ABI_FIXTURE_SRC) $(SRCDIR)/module/pod-module.h | $(ABI_FIXTURE_DIR)
 	$(CC) $(CFLAGS) -I$(SRCDIR) -shared -fPIC \
 		-DFIXTURE_TYPE_NAME=\"PodAbiFixtureSilent\" \
 		-DFIXTURE_MODULE_NAME=\"abi_fixture_silent\" \

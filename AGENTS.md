@@ -588,7 +588,11 @@ class and a GType registration cannot be undone. A module exporting no stamp is
 loaded with a warning: absent is "it did not say", not "it said no", and
 refusing on it would break every module built before the check existed.
 `POD_MODULE_DECLARE_ABI()` emits the symbol and every shipped module has it;
-`tests/test-module-abi.c` fails if one loses it, and it checks the built `.so`
+the same bump is due when any struct in `PodModuleConfigs` or `PodEngineStats`
+changes, since `configure` is handed all of them (1.6.0 added an email field without
+it, and an installed homeassistant module read a number as a pointer);
+`tests/test-module-abi.c` holds the sizes and fails if one changed under the same number,
+and fails if a module loses its stamp, and it checks the built `.so`
 files rather than grepping the sources -- a macro in a file the module's
 Makefile does not compile would pass a grep.
 
