@@ -23,6 +23,29 @@ static const gchar *handler_events[] = {
 
 /* --- SMTP send implementation --- */
 
+/*
+ * Whether the server at the other end of @smtp is the one configured. When
+ * it is not, @smtp is gone: closed, with nothing more said to it.
+ */
+static gboolean
+email_smtp_server_is_right(PodEmailModule  *self,
+                           mailsmtp        *smtp,
+                           GError         **error)
+{
+    if (pod_email_check_server(smtp->stream, self->smtp_server,
+                               self->smtp_port, self->tls_ca_file, error))
+        return TRUE;
+
+    g_prefix_error(error, "email: SMTP: ");
+    if (smtp->stream != NULL)
+    {
+        mailstream_close(smtp->stream);
+        smtp->stream = NULL;
+    }
+    mailsmtp_free(smtp);
+    return FALSE;
+}
+
 static gboolean
 email_smtp_send(PodEmailModule  *self,
                 const gchar     *to,
@@ -35,7 +58,7 @@ email_smtp_send(PodEmailModule  *self,
     int         r;
     gchar      *message;
     gsize       message_len;
-    const char *recipients[2];
+    gboolean    secured = FALSE;
 
     if (self->smtp_server == NULL || self->smtp_server[0] == '\0')
     {
@@ -66,7 +89,11 @@ email_smtp_send(PodEmailModule  *self,
     /* --- Connect --- */
     if (g_strcmp0(self->smtp_protocol, "ssl") == 0)
     {
-        r = mailsmtp_ssl_connect(smtp, self->smtp_server, self->smtp_port);
+        r = mailsmtp_ssl_connect_with_callback(smtp, self->smtp_server,
+                                               self->smtp_port,
+                                               pod_email_name_server,
+                                               self->smtp_server);
+        secured = TRUE;
     }
     else
     {
@@ -81,6 +108,9 @@ email_smtp_send(PodEmailModule  *self,
         mailsmtp_free(smtp);
         return FALSE;
     }
+
+    if (secured && !email_smtp_server_is_right(self, smtp, error))
+        return FALSE;
 
     /* --- EHLO --- */
     r = mailesmtp_ehlo(smtp);
@@ -100,7 +130,9 @@ email_smtp_send(PodEmailModule  *self,
     /* --- STARTTLS upgrade if requested --- */
     if (g_strcmp0(self->smtp_protocol, "starttls") == 0)
     {
-        r = mailsmtp_socket_starttls(smtp);
+        r = mailsmtp_socket_starttls_with_callback(smtp,
+                                                   pod_email_name_server,
+                                                   self->smtp_server);
         if (r != MAILSMTP_NO_ERROR)
         {
             g_set_error(error, POD_ERROR, POD_ERROR_NETWORK,
@@ -108,6 +140,9 @@ email_smtp_send(PodEmailModule  *self,
             mailsmtp_free(smtp);
             return FALSE;
         }
+
+        if (!email_smtp_server_is_right(self, smtp, error))
+            return FALSE;
 
         /* Re-issue EHLO after STARTTLS as required by RFC 3207 */
         r = mailesmtp_ehlo(smtp);
@@ -204,8 +239,6 @@ email_smtp_send(PodEmailModule  *self,
     /* --- Cleanup --- */
     mailsmtp_quit(smtp);
     mailsmtp_free(smtp);
-
-    (void)recipients;
 
     return TRUE;
 }

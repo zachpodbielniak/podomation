@@ -15,6 +15,7 @@
  * translation unit without requiring a separate Makefile rule.
  * Order matters: source/handler first, then module.
  */
+#include "../modules/email/pod-email-tls.c"
 #include "../modules/email/pod-email-source.c"
 #include "../modules/email/pod-email-handler.c"
 #include "../modules/email/pod-email-module.c"

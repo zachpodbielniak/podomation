@@ -126,6 +126,33 @@ pod_email_protocol_is_known(const gchar *protocol)
     return protocol != NULL && g_strv_contains(known, protocol);
 }
 
+/*
+ * Whether the server at the other end of @imap is the one configured. When
+ * it is not, the source says so and @imap is gone: closed, not logged out
+ * of, with nothing more said to it.
+ */
+static gboolean
+email_imap_server_is_right(PodEmailModule *self,
+                           mailimap       *imap)
+{
+    g_autoptr(GError) error = NULL;
+
+    if (pod_email_check_server(imap->imap_stream, self->imap_server,
+                               self->imap_port, self->tls_ca_file, &error))
+        return TRUE;
+
+    g_prefix_error(&error, "IMAP: ");
+    g_warning("email: %s", error->message);
+    emit_error(self, error->message);
+    if (imap->imap_stream != NULL)
+    {
+        mailstream_close(imap->imap_stream);
+        imap->imap_stream = NULL;
+    }
+    mailimap_free(imap);
+    return FALSE;
+}
+
 /* --- Core IMAP poll --- */
 
 static void
@@ -133,7 +160,7 @@ email_imap_poll(PodEmailModule *self)
 {
     mailimap              *imap;
     int                    r;
-    gchar                 *uid_range;
+    gboolean               first;
     struct mailimap_set   *fetch_set;
     struct mailimap_fetch_type *fetch_type;
     struct mailimap_fetch_att  *att_body;
@@ -173,14 +200,23 @@ email_imap_poll(PodEmailModule *self)
     /* --- Connect --- */
     if (g_strcmp0(self->imap_protocol, "ssl") == 0)
     {
-        r = mailimap_ssl_connect(imap, self->imap_server, self->imap_port);
+        r = mailimap_ssl_connect_with_callback(imap, self->imap_server,
+                                               self->imap_port,
+                                               pod_email_name_server,
+                                               self->imap_server);
     }
     else
     {
         r = mailimap_socket_connect(imap, self->imap_server, self->imap_port);
     }
 
-    if (r != MAILIMAP_NO_ERROR && r != MAILIMAP_NO_ERROR_AUTHENTICATED)
+    /*
+     * "* OK", what every server that wants a login greets with, is
+     * NON_AUTHENTICATED, and it was taken for a failure: the source never
+     * read a message from any of them.
+     */
+    if (r != MAILIMAP_NO_ERROR && r != MAILIMAP_NO_ERROR_AUTHENTICATED &&
+        r != MAILIMAP_NO_ERROR_NON_AUTHENTICATED)
     {
         gchar *msg;
 
@@ -193,10 +229,16 @@ email_imap_poll(PodEmailModule *self)
         return;
     }
 
+    if (g_strcmp0(self->imap_protocol, "ssl") == 0 &&
+        !email_imap_server_is_right(self, imap))
+        return;
+
     /* --- STARTTLS upgrade if requested --- */
     if (g_strcmp0(self->imap_protocol, "starttls") == 0)
     {
-        r = mailimap_socket_starttls(imap);
+        r = mailimap_socket_starttls_with_callback(imap,
+                                                   pod_email_name_server,
+                                                   self->imap_server);
         if (r != MAILIMAP_NO_ERROR)
         {
             gchar *msg;
@@ -208,6 +250,9 @@ email_imap_poll(PodEmailModule *self)
             mailimap_free(imap);
             return;
         }
+
+        if (!email_imap_server_is_right(self, imap))
+            return;
     }
 
     /* --- Authenticate --- */
@@ -248,10 +293,37 @@ email_imap_poll(PodEmailModule *self)
         }
     }
 
+    /*
+     * The first look at a mailbox only finds where new mail begins: what
+     * was there before is not new, and a mailbox of years would be fetched
+     * whole and reported, on every start. A mailbox made again counts its
+     * messages from the start, which UIDVALIDITY says, so that is a first
+     * look too.
+     */
+    first = (self->uid_validity == 0);
+    if (imap->imap_selection_info != NULL)
+    {
+        guint32 validity = MAX(imap->imap_selection_info->sel_uidvalidity, 1);
+        guint32 next     = imap->imap_selection_info->sel_uidnext;
+
+        if (self->uid_validity != validity)
+        {
+            first              = TRUE;
+            self->uid_validity = validity;
+            self->last_uid     = 0;
+        }
+
+        if (first && next > 0)
+        {
+            self->last_uid = next - 1;
+            mailimap_logout(imap);
+            mailimap_free(imap);
+            return;
+        }
+    }
+
     /* --- Build UID fetch range: last_uid+1:* --- */
-    uid_range = g_strdup_printf("%u:*", self->last_uid + 1);
     fetch_set = mailimap_set_new_interval(self->last_uid + 1, 0);
-    g_free(uid_range);
 
     if (fetch_set == NULL)
     {
@@ -273,10 +345,14 @@ email_imap_poll(PodEmailModule *self)
     }
 
     att_uid  = mailimap_fetch_att_new_uid();
-    att_body = mailimap_fetch_att_new_rfc822();  /* RFC822 = full message */
-
     mailimap_fetch_type_new_fetch_att_list_add(fetch_type, att_uid);
-    mailimap_fetch_type_new_fetch_att_list_add(fetch_type, att_body);
+
+    /* A server that gave no UIDNEXT is asked for the numbers alone. */
+    if (!first)
+    {
+        att_body = mailimap_fetch_att_new_rfc822();  /* the full message */
+        mailimap_fetch_type_new_fetch_att_list_add(fetch_type, att_body);
+    }
 
     /* --- UID FETCH --- */
     fetch_result = NULL;
@@ -295,6 +371,10 @@ email_imap_poll(PodEmailModule *self)
         else
         {
             gchar *msg;
+
+            /* Not known where new mail begins, so asked again. */
+            if (first)
+                self->uid_validity = 0;
 
             msg = g_strdup_printf("IMAP UID FETCH failed: error %d", r);
             g_warning("email: %s", msg);

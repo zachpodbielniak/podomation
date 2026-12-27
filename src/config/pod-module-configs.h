@@ -120,6 +120,8 @@ typedef struct _PodProcessConfig {
  * @imap_pass: IMAP authentication password
  * @imap_mailbox: mailbox to monitor (default "INBOX")
  * @imap_poll_interval_ms: polling interval in milliseconds (default 30000)
+ * @tls_ca_file: PEM certificates to trust besides the system's, for a
+ *   server whose certificate no public CA signed
  *
  * Configuration for the email combined source/handler module.
  */
@@ -139,6 +141,8 @@ typedef struct _PodEmailConfig {
 	gchar    *imap_pass;
 	gchar    *imap_mailbox;
 	guint     imap_poll_interval_ms;
+	/* both */
+	gchar    *tls_ca_file;
 } PodEmailConfig;
 
 /**

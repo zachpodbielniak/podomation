@@ -31,6 +31,8 @@ enum
     PROP_IMAP_PASS,
     PROP_IMAP_MAILBOX,
     PROP_IMAP_POLL_INTERVAL_MS,
+    /* both */
+    PROP_TLS_CA_FILE,
     N_PROPS
 };
 
@@ -79,7 +81,8 @@ pod_email_module_get_config_example(PodModule *module)
         "    imap_user: \"\"\n"
         "    imap_pass: \"\"\n"
         "    imap_mailbox: \"INBOX\"\n"
-        "    imap_poll_interval_ms: 30000\n";
+        "    imap_poll_interval_ms: 30000\n"
+        "    tls_ca_file: \"\"\n";
 }
 
 static const gchar *
@@ -102,6 +105,7 @@ pod_email_module_get_help(PodModule *module)
         "    imap_pass: \"password\"               # IMAP login password\n"
         "    imap_mailbox: \"INBOX\"               # Mailbox to monitor\n"
         "    imap_poll_interval_ms: 30000        # Poll interval in milliseconds\n"
+        "    tls_ca_file: \"/etc/ssl/mail-ca.pem\" # Certificates trusted besides the system's\n"
         "\n"
         "  DSL:\n"
         "    email->config(smtp_server: \"smtp.example.com\", smtp_port: 587,\n"
@@ -136,6 +140,11 @@ pod_email_module_get_help(PodModule *module)
         "                   \"subject: Service exited\", \"body: my-service has stopped.\");\n"
         "\n"
         "NOTES\n"
+        "  - With ssl and starttls the server's certificate must be signed by a CA\n"
+        "    the system or tls_ca_file trusts and name the server as configured;\n"
+        "    otherwise nothing is sent, the password least of all. A loopback host\n"
+        "    is not checked.\n"
+        "  - Mail that was there before the source started is not reported.\n"
         "  - The IMAP source connects, fetches new messages, then disconnects on\n"
         "    each poll. This avoids persistent connection management complexity.\n"
         "  - UIDs are tracked across polls so messages are never double-processed.\n"
@@ -231,6 +240,12 @@ pod_email_module_configure_impl(PodModule *module,
         self->imap_mailbox = g_strdup(ecfg->imap_mailbox);
     }
 
+    if (ecfg->tls_ca_file != NULL)
+    {
+        g_free(self->tls_ca_file);
+        self->tls_ca_file = g_strdup(ecfg->tls_ca_file);
+    }
+
     if (ecfg->imap_poll_interval_ms > 0)
         self->imap_poll_interval_ms = ecfg->imap_poll_interval_ms;
 }
@@ -282,6 +297,9 @@ pod_email_module_get_property(GObject    *object,
         break;
     case PROP_IMAP_POLL_INTERVAL_MS:
         g_value_set_uint(value, self->imap_poll_interval_ms);
+        break;
+    case PROP_TLS_CA_FILE:
+        g_value_set_string(value, self->tls_ca_file);
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -344,6 +362,10 @@ pod_email_module_set_property(GObject      *object,
     case PROP_IMAP_POLL_INTERVAL_MS:
         self->imap_poll_interval_ms = g_value_get_uint(value);
         break;
+    case PROP_TLS_CA_FILE:
+        g_free(self->tls_ca_file);
+        self->tls_ca_file = g_value_dup_string(value);
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
         break;
@@ -374,6 +396,7 @@ pod_email_module_finalize(GObject *object)
     g_free(self->imap_user);
     g_free(self->imap_pass);
     g_free(self->imap_mailbox);
+    g_free(self->tls_ca_file);
 
     G_OBJECT_CLASS(pod_email_module_parent_class)->finalize(object);
 }
@@ -472,6 +495,12 @@ pod_email_module_class_init(PodEmailModuleClass *klass)
                           "Milliseconds between IMAP polls",
                           1000, G_MAXUINT, 30000,
                           G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_TLS_CA_FILE] =
+        g_param_spec_string("tls-ca-file", "TLS CA File",
+                            "PEM certificates to trust besides the system's",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 
     g_object_class_install_properties(obj_class, N_PROPS, props);
 }

@@ -9,9 +9,14 @@
 
 #include "pod-email-module.h"
 
+#include <libetpan/libetpan.h>
+
 struct _PodEmailModule
 {
     PodModule parent_instance;
+
+    /* PEM certificates trusted besides the system's, for both servers */
+    gchar    *tls_ca_file;
 
     /* SMTP */
     gchar    *smtp_server;
@@ -31,10 +36,20 @@ struct _PodEmailModule
     gboolean  listening;
     GSource    *poll_source;
     guint32   last_uid;        /* highest UID seen so far */
+    guint32   uid_validity;    /* what last_uid counts in; 0 before a poll */
 };
 
 /* Whether @protocol is one of plain, starttls and ssl. */
 gboolean pod_email_protocol_is_known(const gchar *protocol);
+
+/* TLS (pod-email-tls.c) */
+void     pod_email_name_server (struct mailstream_ssl_context *context,
+                                void                          *data);
+gboolean pod_email_check_server(mailstream   *stream,
+                                const gchar  *host,
+                                guint         port,
+                                const gchar  *ca_file,
+                                GError      **error);
 
 /* Interface inits (defined in source/handler .c files) */
 void pod_email_module_event_source_init (PodEventSourceInterface  *iface);

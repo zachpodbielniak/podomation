@@ -1,11 +1,20 @@
-* email --- Email Sender
+* email --- Email Sender and Receiver
 :PROPERTIES:
 :CUSTOM_ID: email--email-sender
 :END:
-*Role:* Event Handler
+*Role:* Event Source and Handler
 *DSL name:* =email=
 
-Sends email via SMTP using libetpan. Supports STARTTLS and SSL/TLS.
+Sends email via SMTP and reports new mail in an IMAP mailbox, using libetpan. Supports STARTTLS and SSL/TLS.
+
+--------------
+
+** Events
+:PROPERTIES:
+:CUSTOM_ID: events
+:END:
+- =on_new_message= :: Mail that arrived in =imap_mailbox=. Data: =from=, =to=, =subject=, =body=, =date=, =message_id= (strings) and =uid=. The mailbox is looked at every =imap_poll_interval_ms=. Mail that was there before the source started is not reported, nor is mail that arrives while it is stopped.
+- =on_error= :: The server could not be reached, was not the one configured (see [[#certificates][Certificates]]) or refused. Data: =error=.
 
 --------------
 
@@ -51,7 +60,26 @@ modules:
     smtp_protocol: "starttls"   # "starttls" (the default), "ssl" or "plain"; anything else is refused
     smtp_user: "user@example.com"
     smtp_pass: "secret"
+    imap_server: "imap.example.com"
+    imap_port: 993
+    imap_protocol: "ssl"        # as smtp_protocol; "ssl" is the default
+    imap_user: "user@example.com"
+    imap_pass: "secret"
+    imap_mailbox: "INBOX"
+    imap_poll_interval_ms: 30000
+    tls_ca_file: ""             # PEM certificates to trust besides the system's
 #+end_src
+
+*** Certificates
+:PROPERTIES:
+:CUSTOM_ID: certificates
+:END:
+With =ssl= and =starttls= the server has to prove that it is the one configured before anything is said to it: its certificate must be in date, signed by an authority this machine trusts, and carry the name in =smtp_server= or =imap_server=. When it does not, the send fails or =on_error= is raised, the message says what was wrong, and the user and the password are not sent. (Before 1.6.0 any certificate was accepted.)
+
+- *A server with a private or self-signed certificate:* put its CA's certificate, or the self-signed certificate itself, in a PEM file and name it in =tls_ca_file=. It is trusted for both servers, besides the system's.
+- *A wrong name:* use the name that is in the certificate, or have the certificate made for the name you use. There is no setting that skips the check.
+- *A server on this machine* (=localhost=, =127.0.0.0/8=, =::1=) is not checked, so a local mail bridge works as it is.
+- =plain= has no TLS at all and sends the password as it is.
 
 --------------
 

@@ -44,7 +44,8 @@ engine:
   # Per-handler timeout in seconds. 0 = disabled (no timeout).
   # At the deadline the dispatch fails with a timeout and the handler is
   # cancelled; one that cannot stop is abandoned and may still finish and
-  # act later. See architecture.org#handler-timeout.
+  # act later. See architecture.org#handler-timeout. Events that arrive
+  # meanwhile wait their turn, 10000 at most (engine-features.org).
   # Default: 30
   handler_timeout_seconds: 30
 
@@ -132,7 +133,7 @@ modules:
                                 # bacon, and their inline blocks, when
                                 # handler_timeout_seconds is 0 (0 = never)
 
-  # --- Email (SMTP sender) ---
+  # --- Email (SMTP sender, IMAP source) ---
   email:
     enabled: true
     smtp_server: ""             # SMTP server hostname (required when enabled)
@@ -140,6 +141,14 @@ modules:
     smtp_protocol: "starttls"   # One of: plain, starttls, ssl
     smtp_user: ""               # SMTP authentication username
     smtp_pass: ""               # SMTP authentication password
+    imap_server: ""             # IMAP server hostname (receiving; "" = off)
+    imap_port: 993              # IMAP server port
+    imap_protocol: "ssl"        # One of: plain, starttls, ssl
+    imap_user: ""               # IMAP authentication username
+    imap_pass: ""               # IMAP authentication password
+    imap_mailbox: "INBOX"       # Mailbox to watch
+    imap_poll_interval_ms: 30000
+    tls_ca_file: ""             # PEM certificates trusted besides the system's
 
   # --- Network (HTTP client) ---
   network:

@@ -146,6 +146,7 @@ pod_config_clear_strings(PodConfig *self)
 	g_clear_pointer(&m->email.imap_user, g_free);
 	g_clear_pointer(&m->email.imap_pass, g_free);
 	g_clear_pointer(&m->email.imap_mailbox, g_free);
+	g_clear_pointer(&m->email.tls_ca_file, g_free);
 
 	/* network */
 	g_clear_pointer(&m->network.default_user_agent, g_free);
@@ -509,6 +510,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->email.imap_pass            = g_strdup("");
 	m->email.imap_mailbox         = g_strdup("INBOX");
 	m->email.imap_poll_interval_ms = 30000;
+	m->email.tls_ca_file          = g_strdup("");
 
 	/* network */
 	m->network.enabled            = TRUE;
@@ -2243,6 +2245,8 @@ pod_config_load_module_structs(PodConfig   *self,
 		                              &m->email.imap_mailbox);
 		pod_config_read_module_uint(mod, "imap_poll_interval_ms",
 		                            &m->email.imap_poll_interval_ms);
+		pod_config_read_module_string(mod, "tls_ca_file",
+		                              &m->email.tls_ca_file);
 	}
 
 	/* network */
