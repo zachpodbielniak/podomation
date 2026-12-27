@@ -777,7 +777,6 @@ pod_fs_btrfs_module_start(PodEventSource  *source,
                           GError         **error)
 {
     PodFsBtrfsModule *self = POD_FS_BTRFS_MODULE(source);
-    GSource *timer;
 
     if (self->running)
         return TRUE;
@@ -794,17 +793,14 @@ pod_fs_btrfs_module_start(PodEventSource  *source,
     /* Run the first poll immediately to seed state */
     poll_callback(self);
 
-    /* Set up periodic polling */
-    timer = g_timeout_source_new_seconds(self->poll_interval_seconds);
-    g_source_set_callback(timer, poll_callback, self, NULL);
-
-    if (context != NULL)
-        g_source_attach(timer, context);
-    else
-        g_source_attach(timer, g_main_context_default());
-
-    self->poll_source_id = g_source_get_id(timer);
-    g_source_unref(timer);
+    /*
+     * Set up periodic polling. The source is held and not its id: an id
+     * is looked up in the default context, so on an engine with one of
+     * its own the stop below found nothing, and the poll went on against
+     * a stopped module -- or took an unrelated source with that number.
+     */
+    self->poll_source = pod_timeout_source_attach_seconds(
+        context, self->poll_interval_seconds, poll_callback, self);
 
     return TRUE;
 }
@@ -817,14 +813,7 @@ pod_fs_btrfs_module_stop(PodEventSource *source)
     if (!self->running)
         return;
 
-    if (self->poll_source_id != 0)
-    {
-        GSource *s = g_main_context_find_source_by_id(NULL,
-                                                       self->poll_source_id);
-        if (s != NULL)
-            g_source_destroy(s);
-        self->poll_source_id = 0;
-    }
+    pod_source_clear(&self->poll_source);
 
     self->running = FALSE;
 }

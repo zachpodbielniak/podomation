@@ -501,7 +501,7 @@ pod_fs_btrfs_module_init(PodFsBtrfsModule *self)
     self->mountpoint             = NULL;
     self->poll_interval_seconds  = 60;
     self->capacity_threshold     = 80;
-    self->poll_source_id         = 0;
+    self->poll_source            = NULL;
     self->last_device_stats      = NULL;
     self->last_subvolumes        = NULL;
     self->last_capacity          = 0;

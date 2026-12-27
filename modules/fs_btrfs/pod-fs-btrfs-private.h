@@ -36,7 +36,7 @@ struct _PodFsBtrfsModule
     guint       capacity_threshold;     /* percentage, default 80 */
 
     /* State tracking for change detection */
-    guint       poll_source_id;
+    GSource    *poll_source;
     GHashTable *last_device_stats;      /* device path -> error counts */
     GPtrArray  *last_subvolumes;        /* cached subvolume list */
     guint       last_capacity;          /* cached capacity percentage */

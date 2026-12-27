@@ -15,6 +15,7 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-context.h"
 #include "../modules/fs_btrfs/pod-fs-btrfs-source.c"
 #include "../modules/fs_btrfs/pod-fs-btrfs-handler.c"
 #include "../modules/fs_btrfs/pod-fs-btrfs-module.c"
@@ -944,6 +945,30 @@ test_btrfs_handler_quotes_paths(void)
     fake_program_remove(dir);
 }
 
+/*
+ * An engine with a context of its own: the poll is there, and a stop
+ * ends it there.
+ */
+static void
+test_stop_on_own_context(void)
+{
+    g_autoptr(GMainContext) context = g_main_context_new();
+    g_autoptr(PodFsBtrfsModule) m = NULL;
+    g_autoptr(GSource) held = NULL;
+    g_autoptr(GError) error = NULL;
+
+    m = pod_fs_btrfs_module_new("/nonexistent/btrfs");
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), context,
+                                         &error));
+    g_assert_no_error(error);
+    pod_test_assert_source_on(m->poll_source, context);
+
+    held = g_source_ref(m->poll_source);
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    g_assert_true(g_source_is_destroyed(held));
+    g_assert_null(m->poll_source);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -951,6 +976,8 @@ main(int   argc,
     g_test_init(&argc, &argv, NULL);
 
     /* Type registration and interfaces */
+    g_test_add_func("/fs_btrfs/source/stop-on-own-context",
+                    test_stop_on_own_context);
     g_test_add_func("/fs_btrfs/handler/quotes-paths",
                     test_btrfs_handler_quotes_paths);
     g_test_add_func("/fs_btrfs/type/registration",
