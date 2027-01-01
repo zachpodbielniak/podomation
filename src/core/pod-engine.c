@@ -224,6 +224,7 @@ struct _PodEngine
     guint             last_filter_id;
     gboolean          filters_full;      /* said so, until one fits again */
     guint64           ended_pipes;       /* pod_dispatch_end_pipe() */
+    GHashTable       *unknown_pods;      /* set of names warned about */
     GQueue           *queued_events;
     guint             plain_depth;
     guint             parking_blocked;
@@ -2077,6 +2078,35 @@ engine_guard_allows(PodEngine      *self,
 }
 
 /*
+ * engine_rule_pod:
+ *
+ * The pod a rule is about: the one settled when the program was parsed, or
+ * else -- in a file that an `include` has read just now -- the one of that
+ * name. One that there is none of cannot fire, but that its rule is never
+ * run may not be what was meant: it is said, once for each name, and the
+ * event has not been past all its rules if it has the rule's name.
+ */
+static PodPod *
+engine_rule_pod(PodEngine   *self,
+                PodPod      *pod,
+                const gchar *pod_name,
+                const gchar *pattern,
+                const gchar *event_name)
+{
+    if (pod == NULL && pod_name != NULL)
+        pod = g_hash_table_lookup(self->pods_by_name, pod_name);
+    if (pod != NULL || !engine_event_matches(self, pattern, event_name))
+        return pod;
+
+    engine_frame(self)->skipped = TRUE;
+    if (pod_name != NULL &&
+        g_hash_table_add(self->unknown_pods, g_strdup(pod_name)))
+        g_warning("pod-engine: a rule for '%s->%s' is never run: there is "
+                  "no such pod", pod_name, pattern);
+    return NULL;
+}
+
+/*
  * engine_block_allows:
  *
  * Whether a block runs for this event. An inline one must have been
@@ -2087,6 +2117,7 @@ engine_guard_allows(PodEngine      *self,
 static PodVerdict
 engine_block_allows(PodEngine      *self,
                     PodPod         *pod,
+                    const gchar    *pod_name,
                     const gchar    *block_event,
                     PodDslCondNode *guard,
                     const gchar    *event_name,
@@ -2096,6 +2127,7 @@ engine_block_allows(PodEngine      *self,
     if (block_event == NULL)
         return POD_VERDICT_YES;
 
+    pod = engine_rule_pod(self, pod, pod_name, block_event, event_name);
     if (pod == NULL ||
         pod_pod_get_source(pod) != POD_MODULE(firing_source) ||
         !engine_event_matches(self, block_event, event_name))
@@ -2833,10 +2865,9 @@ dispatch_statements(PodEngine      *self,
                     if (dsl_b->pod_name == NULL)
                         continue;
 
-                    pod = dsl_b->rt_pod;
-                    if (pod == NULL)
-                        pod = g_hash_table_lookup(self->pods_by_name,
-                                                  dsl_b->pod_name);
+                    pod = engine_rule_pod(self, dsl_b->rt_pod,
+                                          dsl_b->pod_name, dsl_b->event_name,
+                                          event_name);
                     if (pod == NULL)
                         continue;
 
@@ -4047,6 +4078,7 @@ dispatch_statements(PodEngine      *self,
                 guint                b;
 
                 allowed = engine_block_allows(self, par->rt_pod,
+                                              par->pod_name,
                                               par->event_name, par->guard,
                                               event_name, firing_source,
                                               result_scope);
@@ -4151,6 +4183,7 @@ dispatch_statements(PodEngine      *self,
                 PodVerdict       allowed;
 
                 allowed = engine_block_allows(self, sync->rt_pod,
+                                              sync->pod_name,
                                               sync->event_name, sync->guard,
                                               event_name, firing_source,
                                               result_scope);
@@ -6470,7 +6503,8 @@ statements_have_rules(PodEngine      *self,
                       GHashTable     *seen);
 
 /* Whether what is written after @pod (or, unresolved, the pod called
- * @pod_name) and @pattern would be reached by this event. */
+ * @pod_name) and @pattern could be reached by this event. Nobody knows of a
+ * pod that is not there, and such a rule is reported as skipped. */
 static gboolean
 engine_pod_event_matches(PodEngine      *self,
                          PodPod         *pod,
@@ -6482,7 +6516,7 @@ engine_pod_event_matches(PodEngine      *self,
     if (pod == NULL && pod_name != NULL)
         pod = g_hash_table_lookup(self->pods_by_name, pod_name);
 
-    return pod != NULL && pod_pod_get_source(pod) == POD_MODULE(source) &&
+    return (pod == NULL || pod_pod_get_source(pod) == POD_MODULE(source)) &&
            event_name_matches(pattern, event_name) != POD_VERDICT_NO;
 }
 
@@ -6537,15 +6571,16 @@ statement_has_rules(PodEngine       *self,
         return FALSE;
 
     case POD_DSL_STMT_RETRY:
-        /* on_failure runs only after something in the body has. */
-        return statements_have_rules(self, program,
+        /* A `break` or a condition fails a body that calls nothing. */
+        return stmt->retry_block->on_failure != NULL ||
+               statements_have_rules(self, program,
                                      stmt->retry_block->body_stmts,
                                      source, event_name, seen);
 
     case POD_DSL_STMT_PARALLEL:
         return (stmt->parallel_block->event_name == NULL ||
                 engine_pod_event_matches(self, stmt->parallel_block->rt_pod,
-                                         NULL,
+                                         stmt->parallel_block->pod_name,
                                          stmt->parallel_block->event_name,
                                          source, event_name)) &&
                statements_have_rules(self, program,
@@ -6555,7 +6590,7 @@ statement_has_rules(PodEngine       *self,
     case POD_DSL_STMT_SYNC:
         return (stmt->sync_block->event_name == NULL ||
                 engine_pod_event_matches(self, stmt->sync_block->rt_pod,
-                                         NULL,
+                                         stmt->sync_block->pod_name,
                                          stmt->sync_block->event_name,
                                          source, event_name)) &&
                statements_have_rules(self, program,
@@ -6608,6 +6643,17 @@ statement_has_rules(PodEngine       *self,
                                          source, event_name, seen);
         }
 
+    case POD_DSL_STMT_FUNC_DECL:
+        /*
+         * Called or not. Which body a name stands for changes as the
+         * walker gets to another declaration of it, here or in a block,
+         * and that lasts from one event to the next.
+         */
+        return g_hash_table_add(seen, stmt->func_decl) &&
+               statements_have_rules(self, program,
+                                     stmt->func_decl->body_stmts,
+                                     source, event_name, seen);
+
     /* Run for every event; what is in the file is not known here. */
     case POD_DSL_STMT_INCLUDE:
     case POD_DSL_STMT_CRISPY_INCLUDE:
@@ -6621,9 +6667,8 @@ statement_has_rules(PodEngine       *self,
     case POD_DSL_STMT_BASH_SOURCE:
     case POD_DSL_STMT_BACON_SOURCE:
     case POD_DSL_STMT_CONFIG:
-    /* Call no handler: a value is interpolated, a function only declared. */
+    /* Call no handler: a value is interpolated. */
     case POD_DSL_STMT_VAR_DECL:
-    case POD_DSL_STMT_FUNC_DECL:
     case POD_DSL_STMT_WAIT:
     case POD_DSL_STMT_BREAK:
     case POD_DSL_STMT_CONTINUE:
@@ -6879,6 +6924,7 @@ pod_engine_dispose(GObject *object)
      * What queued behind the last one was dispatched or dropped then. */
     g_clear_pointer(&self->drain_source, pod_engine_destroy_source);
     g_clear_pointer(&self->live, g_ptr_array_unref);
+    g_clear_pointer(&self->unknown_pods, g_hash_table_unref);
     if (self->queued_events != NULL)
     {
         g_queue_free_full(self->queued_events,
@@ -7152,6 +7198,8 @@ pod_engine_init(PodEngine *self)
     self->self_pod_states     = pod_self_pod_states_new();
     self->event_seq           = 0;
     self->live                = g_ptr_array_new();
+    self->unknown_pods        = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                      g_free, NULL);
     self->dispatch            = NULL;
     self->plain_frame         = NULL;
     self->queued_events       = g_queue_new();
@@ -7454,6 +7502,16 @@ engine_block_resolve_pod(PodEngine    *self,
     return TRUE;
 }
 
+/* A function may be there for a program that is still to come, so a pod it
+ * names and there is none of does not refuse the program. */
+static void
+engine_warn_function_pod(const gchar *pod_name,
+                         const gchar *event_name)
+{
+    g_warning("pod-engine: a function has a rule for '%s->%s', and there is "
+              "no such pod: the rule will not run", pod_name, event_name);
+}
+
 /*
  * pod_engine_create_bindings_from_stmts:
  *
@@ -7466,6 +7524,7 @@ engine_block_resolve_pod(PodEngine    *self,
 static gboolean
 pod_engine_create_bindings_from_stmts(PodEngine  *self,
                                        GPtrArray  *statements,
+                                       gboolean    in_function,
                                        GError    **error)
 {
     guint i;
@@ -7481,6 +7540,10 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             PodDslBinding *dsl_b = stmt->binding;
             PodPod        *pod;
 
+            /* A direct call belongs in a function, and has no pod. */
+            if (in_function && dsl_b->pod_name == NULL)
+                continue;
+
             /* Reject unbound direct handler calls before the hash lookup */
             if (!pod_engine_check_binding_bound(dsl_b,
                                                 "in a conditional or nested block",
@@ -7488,6 +7551,11 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                 return FALSE;
 
             pod = g_hash_table_lookup(self->pods_by_name, dsl_b->pod_name);
+            if (pod == NULL && in_function)
+            {
+                engine_warn_function_pod(dsl_b->pod_name, dsl_b->event_name);
+                continue;
+            }
             if (pod == NULL)
             {
                 g_set_error(error,
@@ -7621,7 +7689,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             if (cond->then_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
-                        self, cond->then_stmts, error))
+                        self, cond->then_stmts, in_function, error))
                 {
                     return FALSE;
                 }
@@ -7637,7 +7705,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                     if (elif_br->stmts != NULL)
                     {
                         if (!pod_engine_create_bindings_from_stmts(
-                                self, elif_br->stmts, error))
+                                self, elif_br->stmts, in_function, error))
                         {
                             return FALSE;
                         }
@@ -7648,7 +7716,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             if (cond->else_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
-                        self, cond->else_stmts, error))
+                        self, cond->else_stmts, in_function, error))
                 {
                     return FALSE;
                 }
@@ -7661,7 +7729,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             if (retry->body_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
-                        self, retry->body_stmts, error))
+                        self, retry->body_stmts, in_function, error))
                 {
                     return FALSE;
                 }
@@ -7703,6 +7771,12 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
         {
             PodDslParallelBlock *par = stmt->parallel_block;
 
+            if (in_function && par->pod_name != NULL &&
+                !g_hash_table_contains(self->pods_by_name, par->pod_name))
+            {
+                engine_warn_function_pod(par->pod_name, par->event_name);
+                continue;
+            }
             if (!engine_block_resolve_pod(self, par->pod_name, &par->rt_pod,
                                           error))
                 return FALSE;
@@ -7710,7 +7784,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             if (par->body_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
-                        self, par->body_stmts, error))
+                        self, par->body_stmts, in_function, error))
                 {
                     return FALSE;
                 }
@@ -7720,6 +7794,12 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
         {
             PodDslSyncBlock *sy = stmt->sync_block;
 
+            if (in_function && sy->pod_name != NULL &&
+                !g_hash_table_contains(self->pods_by_name, sy->pod_name))
+            {
+                engine_warn_function_pod(sy->pod_name, sy->event_name);
+                continue;
+            }
             if (!engine_block_resolve_pod(self, sy->pod_name, &sy->rt_pod,
                                           error))
                 return FALSE;
@@ -7727,7 +7807,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             if (sy->body_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
-                        self, sy->body_stmts, error))
+                        self, sy->body_stmts, in_function, error))
                 {
                     return FALSE;
                 }
@@ -7740,7 +7820,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             if (seq->body_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
-                        self, seq->body_stmts, error))
+                        self, seq->body_stmts, in_function, error))
                 {
                     return FALSE;
                 }
@@ -7753,7 +7833,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             if (fe->body_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
-                        self, fe->body_stmts, error))
+                        self, fe->body_stmts, in_function, error))
                 {
                     return FALSE;
                 }
@@ -7772,7 +7852,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
                 if (sc->body_stmts != NULL)
                 {
                     if (!pod_engine_create_bindings_from_stmts(
-                            self, sc->body_stmts, error))
+                            self, sc->body_stmts, in_function, error))
                     {
                         return FALSE;
                     }
@@ -7786,7 +7866,7 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             if (tb->body_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
-                        self, tb->body_stmts, error))
+                        self, tb->body_stmts, in_function, error))
                 {
                     return FALSE;
                 }
@@ -7794,11 +7874,19 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
             if (tb->error_stmts != NULL)
             {
                 if (!pod_engine_create_bindings_from_stmts(
-                        self, tb->error_stmts, error))
+                        self, tb->error_stmts, in_function, error))
                 {
                     return FALSE;
                 }
             }
+        }
+        else if (stmt->kind == POD_DSL_STMT_FUNC_DECL)
+        {
+            /* Its bindings are called for the event the function is called
+             * in, and used to be left without a handler to call. */
+            if (!pod_engine_create_bindings_from_stmts(
+                    self, stmt->func_decl->body_stmts, TRUE, error))
+                return FALSE;
         }
     }
 
@@ -8446,7 +8534,7 @@ engine_parse_program(PodEngine   *self,
     if (program->statements != NULL)
     {
         if (!pod_engine_create_bindings_from_stmts(self, program->statements,
-                                                    error))
+                                                   FALSE, error))
         {
             pod_dsl_program_free(program);
             return FALSE;

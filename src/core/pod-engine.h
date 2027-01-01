@@ -547,9 +547,10 @@ void pod_engine_cancel_filter(PodEngine *self,
  * %FALSE is certain.
  *
  * A pod that is failed or a circuit breaker that is open still counts:
- * there is a rule, and the outcome is %POD_FILTER_SKIPPED. A function
- * counts where it is called, not where it is declared. An `include` and a
- * script run by one always count, since what they do is not known here.
+ * there is a rule, and the outcome is %POD_FILTER_SKIPPED. So do a rule for
+ * a pod that there is none of, what is in a function, whether it is called
+ * or not, and a `retry` with an `on_failure`. An `include` and a script run
+ * by one always count, since what they do is not known here.
  *
  * Returns: %TRUE when a rule could run
  *

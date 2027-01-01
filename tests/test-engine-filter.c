@@ -1455,9 +1455,28 @@ test_outcomes(void)
 		  " on_failure => pend->fail();\n", "failed", "" },
 		/* rules that could not be run at all */
 		{ "if event->n == \"n\" { nowhere(); }\n", "skipped", "" },
+		/* rules in a function are like those anywhere */
 		{ "fn f() { m->on_x => pend->record(\"1\"); }\nf();\n",
-		  "skipped", "" },
+		  "ran", "[1]" },
 		{ "fn f() { m->on_y => pend->record(\"1\"); }\nf();\n",
+		  "ran", "" },
+		{ "fn f() { m->on_x => pend->record(\"1\")"
+		  " | pend->record(\"2\"); }\nf();\nf();\n",
+		  "ran", "[1][2][1][2]" },
+		{ "fn f() { m->on_x => sync { pend->record(\"1\"); };"
+		  " pend->record(\"2\"); }\nf();\n", "ran", "[1][2]" },
+		{ "fn f() { m->on_x => parallel { pend->record(\"1\"); }; }\n"
+		  "f();\n", "ran", "[1]" },
+		{ "fn f() { m->on_x => bash { true }; }\nf();\n",
+		  "ran", "[script]" },
+		{ "fn f() { m->on_y => sync { pend->record(\"1\"); }; }\nf();\n",
+		  "ran", "" },
+		/* a pod that there is none of */
+		{ "fn f() { z->on_x => pend->record(\"1\"); }\nf();\n",
+		  "skipped", "" },
+		{ "fn f() { z->on_x => sync { pend->record(\"1\"); }; }\nf();\n",
+		  "skipped", "" },
+		{ "fn f() { z->on_y => sync { pend->record(\"1\"); }; }\nf();\n",
 		  "ran", "" },
 		/* scripts, and files */
 		{ "m->on_x => bash { true };\n", "ran", "[script]" },
@@ -1479,7 +1498,8 @@ test_outcomes(void)
 
 		dsl = g_strconcat("pod m = mock_source->New();\n",
 		                  cases[i].rules, NULL);
-		bench_init1(&b, dsl);
+		/* A program that names no such pod in a function is told so. */
+		QUIETLY(bench_init1(&b, dsl));
 		QUIETLY(outcome = filter(&b, "m", "on_x", "n"));
 		if (g_strcmp0(outcome, cases[i].outcome) != 0)
 			g_test_message("case %u: %s", i, cases[i].rules);
@@ -1961,7 +1981,9 @@ test_has_rules_for(void)
 		  " else { m->on_x => pend->record(\"1\"); }\n", TRUE },
 		{ "retry(1) { m->on_x => pend->record(\"1\"); };\n", TRUE },
 		{ "retry(1) { m->on_y => pend->record(\"1\"); }"
-		  " on_failure => pend->record(\"2\");\n", FALSE },
+		  ";\n", FALSE },
+		{ "retry(0) { break; } on_failure => pend->record(\"1\");\n",
+		  TRUE },
 		{ "foreach i in event->n {"
 		  " m->on_x => pend->record(\"1\"); };\n", TRUE },
 		{ "switch event->n { case \"n\" {"
@@ -1981,18 +2003,22 @@ test_has_rules_for(void)
 		{ "m->on_x => sync { pend->record(\"1\"); };\n", TRUE },
 		{ "m->on_y => sync { pend->record(\"1\"); };\n", FALSE },
 		/* nor has a function called in it */
-		{ "fn f() { pend->record(\"1\"); }\n"
-		  "m->on_x => parallel { f(); };\n", TRUE },
-		{ "fn f() { pend->record(\"1\"); }\n"
-		  "m->on_y => parallel { f(); };\n", FALSE },
-		{ "fn f() { pend->record(\"1\"); }\n"
-		  "p->on_x => parallel { f(); };\n", FALSE },
-		{ "fn f() { pend->record(\"1\"); }\n"
-		  "m->on_y => sync { f(); };\n", FALSE },
+		{ "m->on_x => parallel { f(); };\n", TRUE },
+		{ "m->on_y => parallel { f(); };\n", FALSE },
+		{ "p->on_x => parallel { f(); };\n", FALSE },
+		{ "m->on_y => sync { f(); };\n", FALSE },
 		{ "parallel { m->on_x => pend->record(\"1\"); };\n", TRUE },
 		{ "sync { m->on_y => pend->record(\"1\"); };\n", FALSE },
-		/* functions: where they are called */
-		{ "fn f() { pend->record(\"1\"); }\n", FALSE },
+		/* functions, called or not: which body a name stands for may
+		 * change as the walker gets to another declaration */
+		{ "fn f() { pend->record(\"1\"); }\n", TRUE },
+		{ "fn f() { var q = \"1\"; }\nif event->n == \"n\" {"
+		  " fn f() { pend->record(\"1\"); } }\nf();\n", TRUE },
+		{ "fn f() { pend->record(\"1\"); }\nf();\n"
+		  "fn f() { var q = \"1\"; }\n", TRUE },
+		{ "fn f() { z->on_x => sync { pend->record(\"1\"); }; }\nf();\n",
+		  TRUE },
+		{ "fn f() { z->on_x => pend->record(\"1\"); }\nf();\n", TRUE },
 		{ "fn f() { pend->record(\"1\"); }\nf();\n", TRUE },
 		{ "fn f() { m->on_y => pend->record(\"1\"); }\nf();\n", FALSE },
 		{ "fn f() { m->on_x => pend->record(\"1\"); }\n"
@@ -2024,7 +2050,7 @@ test_has_rules_for(void)
 		                  "pod p = mock_source->New();\n",
 		                  cases[i].rules, NULL);
 		g_test_message("case %u: %s", i, cases[i].rules);
-		bench_init1(&b, dsl);
+		QUIETLY(bench_init1(&b, dsl));
 		has = pod_engine_has_rules_for(b.engine, bench_source(&b, "m"),
 		                               "on_x");
 		g_assert_cmpint(has, ==, cases[i].has);
@@ -2032,7 +2058,7 @@ test_has_rules_for(void)
 		assert_log(&b, "");
 		if (!has)
 		{
-			/* A binding in a function is not made, and warns. */
+			/* A function that is not declared warns. */
 			QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "n"),
 			                        ==, "ran"));
 			assert_log(&b, "");
