@@ -268,6 +268,10 @@ PodEngineState pod_engine_get_state(PodEngine *self);
  * the DSL, and reconfigures modules. The engine must be in the
  * %POD_ENGINE_STATE_RUNNING state.
  *
+ * The rules there are go on until the new ones are whole. When the file
+ * cannot be read, or its program is refused, they stay, with the settings
+ * they had, and @error says why.
+ *
  * Returns: %TRUE on success, %FALSE on error
  */
 gboolean pod_engine_reload_config(PodEngine  *self,

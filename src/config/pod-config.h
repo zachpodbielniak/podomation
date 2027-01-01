@@ -180,6 +180,20 @@ gboolean pod_config_load_from_string(PodConfig    *self,
 gboolean pod_config_reload(PodConfig  *self,
                            GError    **error);
 
+/**
+ * pod_config_exchange:
+ * @self: a #PodConfig
+ * @other: another
+ *
+ * Gives each of the two all the settings of the other, and the file they
+ * were loaded from. For taking over a config that has been loaded and looked
+ * at, in the object others know, and for going back to what it was.
+ *
+ * Since: 1.8.0
+ */
+void pod_config_exchange(PodConfig *self,
+                         PodConfig *other);
+
 /* ------------------------------------------------------------------ */
 /* Config search                                                       */
 /* ------------------------------------------------------------------ */

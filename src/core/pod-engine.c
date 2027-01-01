@@ -150,6 +150,22 @@ typedef struct {
     PodDslFuncDecl *decl;        /* (borrowed), from PodEventFrame.includes */
 } IncludedFunction;
 
+/*
+ * EngineRules:
+ *
+ * All that pod_engine_parse_dsl() makes. A reload makes another set beside
+ * the one that is running, and only lets go of that once the new one is
+ * whole.
+ */
+typedef struct {
+    GPtrArray  *pods;              /* PodPod* */
+    GHashTable *pods_by_name;      /* name -> PodPod* (weak refs) */
+    GPtrArray  *pod_instances;     /* per-pod source module instances */
+    GPtrArray  *programs;          /* EngineProgram* */
+    GPtrArray  *failure_bindings;  /* retry on_failure PodBinding* */
+    GHashTable *circuit_breakers;  /* PodBinding* -> PodCircuitBreakerCtx* */
+} EngineRules;
+
 struct _PodEngine
 {
     GObject           parent_instance;
@@ -258,6 +274,7 @@ struct _PodEngine
     GSource          *drain_source;      /* (owned) (nullable) */
     gboolean          settling;          /* stopping or reloading: no more */
     gboolean          reload_wanted;     /* once the dispatch has finished */
+    gboolean          reloading;         /* between two sets of rules */
     PodEngineResumeFunc resume_func;
     gpointer          resume_data;
     GDestroyNotify    resume_destroy;
@@ -5617,11 +5634,13 @@ engine_is_busy(PodEngine *self)
 }
 
 /* Whether an event a source fires has to wait in the queue: behind another
- * such until it has finished, and behind any that is being run. */
+ * such until it has finished, behind any that is being run, and while the
+ * rules are being exchanged. */
 static gboolean
 engine_events_wait(PodEngine *self)
 {
-    return self->dispatch != NULL || engine_is_busy(self);
+    return self->dispatch != NULL || self->reloading ||
+           engine_is_busy(self);
 }
 
 /* Whether the dispatch the walker runs in is being unwound. */
@@ -6544,7 +6563,8 @@ pod_engine_dispatch_filter(PodEngine        *self,
     if (event_data != NULL)
         g_variant_ref_sink(event_data);
 
-    if (self->state != POD_ENGINE_STATE_RUNNING || self->settling)
+    if (self->state != POD_ENGINE_STATE_RUNNING || self->settling ||
+        self->reloading)
     {
         g_debug("pod-engine: '%s' is not filtered: the engine is not "
                 "running", event_name);
@@ -7006,11 +7026,12 @@ on_config_file_changed_cb(GFileMonitor      *monitor,
     (void)file;
     (void)other_file;
 
-    if (event_type != G_FILE_MONITOR_EVENT_CHANGED &&
-        event_type != G_FILE_MONITOR_EVENT_CREATED)
-    {
+    /* Not while it is being written: the hint comes once whoever wrote it
+     * has closed it, and after another file has been put in its place. It
+     * also comes two seconds after the last change, so a writer that stops
+     * for longer is not found out. */
+    if (event_type != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT)
         return;
-    }
 
     g_message("pod-engine: config file changed, reloading...");
     engine_reload_requested(self);
@@ -7295,6 +7316,63 @@ pod_engine_class_init(PodEngineClass *klass)
                      G_TYPE_STRING);
 }
 
+static EngineRules
+engine_rules_new(void)
+{
+    EngineRules rules;
+
+    rules.pods             = g_ptr_array_new_with_free_func(g_object_unref);
+    /* Keys are borrowed from the PodPods, which the array owns. */
+    rules.pods_by_name     = g_hash_table_new(g_str_hash, g_str_equal);
+    rules.pod_instances    = g_ptr_array_new_with_free_func(g_object_unref);
+    rules.programs         = g_ptr_array_new_with_free_func(
+                                 engine_program_free);
+    rules.failure_bindings = g_ptr_array_new_with_free_func(g_object_unref);
+    rules.circuit_breakers = g_hash_table_new_full(
+        g_direct_hash, g_direct_equal, NULL,
+        (GDestroyNotify)pod_circuit_breaker_ctx_free);
+    return rules;
+}
+
+/* Takes @rules over; those before are the caller's to have taken out. */
+static void
+engine_rules_install(PodEngine   *self,
+                     EngineRules  rules)
+{
+    self->pods             = rules.pods;
+    self->pods_by_name     = rules.pods_by_name;
+    self->pod_instances    = rules.pod_instances;
+    self->programs         = rules.programs;
+    self->failure_bindings = rules.failure_bindings;
+    self->circuit_breakers = rules.circuit_breakers;
+}
+
+/* The rules the engine has, for the caller; it must install others. */
+static EngineRules
+engine_rules_take(PodEngine *self)
+{
+    EngineRules rules;
+
+    rules.pods             = self->pods;
+    rules.pods_by_name     = self->pods_by_name;
+    rules.pod_instances    = self->pod_instances;
+    rules.programs         = self->programs;
+    rules.failure_bindings = self->failure_bindings;
+    rules.circuit_breakers = self->circuit_breakers;
+    return rules;
+}
+
+static void
+engine_rules_clear(EngineRules *rules)
+{
+    g_clear_pointer(&rules->pods_by_name, g_hash_table_unref);
+    g_clear_pointer(&rules->pods, g_ptr_array_unref);
+    g_clear_pointer(&rules->pod_instances, g_ptr_array_unref);
+    g_clear_pointer(&rules->programs, g_ptr_array_unref);
+    g_clear_pointer(&rules->failure_bindings, g_ptr_array_unref);
+    g_clear_pointer(&rules->circuit_breakers, g_hash_table_unref);
+}
+
 static void
 pod_engine_init(PodEngine *self)
 {
@@ -7313,22 +7391,10 @@ pod_engine_init(PodEngine *self)
 
     self->main_loop      = NULL;
     self->state          = POD_ENGINE_STATE_IDLE;
-    self->pods           = g_ptr_array_new_with_free_func(g_object_unref);
-    self->pods_by_name   = g_hash_table_new_full(g_str_hash,
-                                                  g_str_equal,
-                                                  NULL,    /* keys are borrowed from PodPod */
-                                                  NULL);   /* values are weak refs */
-    self->pod_instances       = g_ptr_array_new_with_free_func(g_object_unref);
-    self->programs            = g_ptr_array_new_with_free_func(
-                                    engine_program_free);
-    self->failure_bindings    = g_ptr_array_new_with_free_func(g_object_unref);
+    engine_rules_install(self, engine_rules_new());
     self->persistent_scope    = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                        g_free,
                                                        (GDestroyNotify)g_variant_unref);
-    self->circuit_breakers    = g_hash_table_new_full(g_direct_hash,
-                                                       g_direct_equal,
-                                                       NULL,
-                                                       (GDestroyNotify)pod_circuit_breaker_ctx_free);
     self->stats               = pod_engine_stats_new();
     self->config_monitor      = NULL;
     self->sighup_source       = NULL;
@@ -8038,6 +8104,155 @@ pod_engine_create_bindings_from_stmts(PodEngine  *self,
 
 /* --- DSL processing --- */
 
+/*
+ * engine_apply_config_stmts:
+ *
+ * Config statements like `email->config(smtp_host: "...")` and
+ * `email->config_from_file("/path")` are applied to the template modules
+ * BEFORE pod instantiation so that new instances inherit the configured
+ * state.
+ */
+static gboolean
+engine_apply_config_stmts(PodEngine      *self,
+                          PodDslProgram  *program,
+                          GError        **error)
+{
+    guint i;
+
+    for (i = 0; i < program->config_stmts->len; i++)
+    {
+        PodDslConfigStmt *cstmt;
+        PodModule        *target_module;
+
+        cstmt = g_ptr_array_index(program->config_stmts, i);
+
+        /* Find the template module by name */
+        target_module = pod_module_manager_get_module(
+            self->module_manager, cstmt->module_name);
+
+        if (target_module == NULL)
+        {
+            g_set_error(error,
+                        POD_ERROR,
+                        POD_ERROR_DSL_UNKNOWN_MODULE,
+                        "Config statement references unknown module '%s'",
+                        cstmt->module_name);
+            return FALSE;
+        }
+
+        if (g_strcmp0(cstmt->method_name, "config") == 0)
+        {
+            /* Apply kwargs directly as GObject properties */
+            if (cstmt->kwargs != NULL &&
+                g_hash_table_size(cstmt->kwargs) > 0)
+            {
+                if (!apply_kwargs_to_module(target_module,
+                                            cstmt->kwargs, error))
+                {
+                    return FALSE;
+                }
+            }
+        }
+        else if (g_strcmp0(cstmt->method_name, "config_from_file") == 0)
+        {
+            /* Load YAML and call configure() */
+            const gchar *file_path = NULL;
+
+            if (cstmt->args != NULL && cstmt->args->len > 0)
+                file_path = g_ptr_array_index(cstmt->args, 0);
+
+            if (file_path == NULL || *file_path == '\0')
+            {
+                g_set_error(error,
+                            POD_ERROR,
+                            POD_ERROR_DSL_INVALID_BINDING,
+                            "config_from_file() requires a file path argument");
+                return FALSE;
+            }
+
+            if (!configure_module_from_file(self, target_module,
+                                            file_path, error))
+            {
+                return FALSE;
+            }
+        }
+    }
+
+    return TRUE;
+}
+
+/*
+ * engine_start_pods:
+ *
+ * Activates and starts the event sources of the pods from @first on, and
+ * connects their event-fired signals. Without this, pods created via the
+ * REPL or subsequent parse_dsl calls sit silent: their event sources are
+ * never attached to the GMainContext.
+ */
+static void
+engine_start_pods(PodEngine *self,
+                  guint      first)
+{
+    GMainContext *context = self->context;
+    guint         i;
+
+    if (first >= self->pods->len)
+        return;
+
+    g_main_context_push_thread_default(context);
+
+    /* The same for handlers the new bindings resolved to. */
+    engine_activate_binding_handlers(self);
+
+    for (i = first; i < self->pods->len; i++)
+    {
+        PodPod    *pod;
+        PodModule *source;
+
+        pod = g_ptr_array_index(self->pods, i);
+        source = pod_pod_get_source(pod);
+
+        if (source == NULL)
+            continue;
+
+        /* Activate the instance */
+        if (!pod_module_activate(source))
+        {
+            g_warning("pod-engine: failed to activate instance "
+                      "for pod '%s'",
+                      pod_pod_get_name(pod));
+        }
+
+        if (!POD_IS_EVENT_SOURCE(source))
+            continue;
+
+        /* Start the event source */
+        {
+            GError *source_error = NULL;
+
+            if (!pod_event_source_start(POD_EVENT_SOURCE(source),
+                                         context,
+                                         &source_error))
+            {
+                g_warning("pod-engine: failed to hot-start "
+                          "event source for pod '%s': %s",
+                          pod_pod_get_name(pod),
+                          source_error->message);
+                g_error_free(source_error);
+                continue;
+            }
+        }
+
+        /* Connect event dispatch */
+        g_signal_connect(source,
+                         "event-fired",
+                         G_CALLBACK(on_event_fired_cb),
+                         self);
+    }
+
+    g_main_context_pop_thread_default(context);
+}
+
 static gboolean
 engine_parse_program(PodEngine   *self,
                      const gchar *dsl_text,
@@ -8093,74 +8308,11 @@ engine_parse_program(PodEngine   *self,
         g_signal_emit(self, engine_signals[SIGNAL_POD_CREATED], 0, pod);
     }
 
-    /* Step 2b: Process module config statements.
-     *
-     * Config statements like `email->config(smtp_host: "...")` and
-     * `email->config_from_file("/path")` are applied to the template
-     * modules BEFORE pod instantiation so that new instances inherit
-     * the configured state.
-     */
-    for (i = 0; i < program->config_stmts->len; i++)
+    /* Step 2b: Process module config statements. */
+    if (!engine_apply_config_stmts(self, program, error))
     {
-        PodDslConfigStmt *cstmt;
-        PodModule        *target_module;
-
-        cstmt = g_ptr_array_index(program->config_stmts, i);
-
-        /* Find the template module by name */
-        target_module = pod_module_manager_get_module(
-            self->module_manager, cstmt->module_name);
-
-        if (target_module == NULL)
-        {
-            g_set_error(error,
-                        POD_ERROR,
-                        POD_ERROR_DSL_UNKNOWN_MODULE,
-                        "Config statement references unknown module '%s'",
-                        cstmt->module_name);
-            pod_dsl_program_free(program);
-            return FALSE;
-        }
-
-        if (g_strcmp0(cstmt->method_name, "config") == 0)
-        {
-            /* Apply kwargs directly as GObject properties */
-            if (cstmt->kwargs != NULL &&
-                g_hash_table_size(cstmt->kwargs) > 0)
-            {
-                if (!apply_kwargs_to_module(target_module,
-                                            cstmt->kwargs, error))
-                {
-                    pod_dsl_program_free(program);
-                    return FALSE;
-                }
-            }
-        }
-        else if (g_strcmp0(cstmt->method_name, "config_from_file") == 0)
-        {
-            /* Load YAML and call configure() */
-            const gchar *file_path = NULL;
-
-            if (cstmt->args != NULL && cstmt->args->len > 0)
-                file_path = g_ptr_array_index(cstmt->args, 0);
-
-            if (file_path == NULL || *file_path == '\0')
-            {
-                g_set_error(error,
-                            POD_ERROR,
-                            POD_ERROR_DSL_INVALID_BINDING,
-                            "config_from_file() requires a file path argument");
-                pod_dsl_program_free(program);
-                return FALSE;
-            }
-
-            if (!configure_module_from_file(self, target_module,
-                                            file_path, error))
-            {
-                pod_dsl_program_free(program);
-                return FALSE;
-            }
-        }
+        pod_dsl_program_free(program);
+        return FALSE;
     }
 
     /* Step 2c: Process crispy/bash/bacon source and include statements.
@@ -8978,74 +9130,10 @@ engine_parse_program(PodEngine   *self,
         program = NULL;
     }
 
-    /*
-     * Hot-start: if the engine is already running (i.e. this is a
-     * dynamic DSL eval, not the initial load before start), activate
-     * and start event sources for the newly created pods, and connect
-     * their event-fired signals.
-     *
-     * Without this, pods created via the REPL or subsequent parse_dsl
-     * calls sit silent — their event sources are never attached to
-     * the GMainContext.
-     */
-    if (self->state == POD_ENGINE_STATE_RUNNING &&
-        self->pods->len > pods_before)
-    {
-        GMainContext *context = self->context;
-
-        g_main_context_push_thread_default(context);
-
-        /* The same for handlers the new bindings resolved to. */
-        engine_activate_binding_handlers(self);
-
-        for (i = pods_before; i < self->pods->len; i++)
-        {
-            PodPod    *pod;
-            PodModule *source;
-
-            pod = g_ptr_array_index(self->pods, i);
-            source = pod_pod_get_source(pod);
-
-            if (source == NULL)
-                continue;
-
-            /* Activate the instance */
-            if (!pod_module_activate(source))
-            {
-                g_warning("pod-engine: failed to activate instance "
-                          "for pod '%s'",
-                          pod_pod_get_name(pod));
-            }
-
-            if (!POD_IS_EVENT_SOURCE(source))
-                continue;
-
-            /* Start the event source */
-            {
-                GError *source_error = NULL;
-
-                if (!pod_event_source_start(POD_EVENT_SOURCE(source),
-                                             context,
-                                             &source_error))
-                {
-                    g_warning("pod-engine: failed to hot-start "
-                              "event source for pod '%s': %s",
-                              pod_pod_get_name(pod),
-                              source_error->message);
-                    g_error_free(source_error);
-                    continue;
-                }
-            }
-
-            /* Connect event dispatch */
-            g_signal_connect(source,
-                             "event-fired",
-                             G_CALLBACK(on_event_fired_cb),
-                             self);
-        }
-
-        g_main_context_pop_thread_default(context);
-    }
+    /* Hot-start, when this is not the initial load before the start. A
+     * reload starts them itself, when those before have stopped. */
+    if (self->state == POD_ENGINE_STATE_RUNNING && !self->reloading)
+        engine_start_pods(self, pods_before);
 
     pod_dsl_program_free(program);
     return TRUE;
@@ -9749,12 +9837,77 @@ pod_engine_get_state(PodEngine *self)
 
 /* --- Hot reload --- */
 
+/* Stops the sources of rules that others have taken the place of, and lets
+ * go of them. */
+static void
+engine_rules_retire(PodEngine   *self,
+                    EngineRules *rules)
+{
+    guint i;
+
+    for (i = 0; i < rules->pods->len; i++)
+    {
+        PodPod    *pod = g_ptr_array_index(rules->pods, i);
+        PodModule *source = pod_pod_get_source(pod);
+
+        g_signal_handlers_disconnect_by_func(pod, on_pod_health_changed,
+                                             self);
+
+        if (source == NULL || !POD_IS_EVENT_SOURCE(source))
+            continue;
+
+        g_signal_handlers_disconnect_by_func(source, on_event_fired_cb,
+                                             self);
+        pod_event_source_stop(POD_EVENT_SOURCE(source));
+    }
+
+    /* They point at these pods; the new ones have not run yet. */
+    g_hash_table_remove_all(self->recovery_timers);
+
+    engine_rules_clear(rules);
+}
+
+/*
+ * Back to the config that @before holds, after a program that came with
+ * another was refused. That one may have configured the modules before it
+ * got to its mistake, so what the program of @before has to say to them is
+ * said again.
+ */
+static void
+engine_restore_config(PodEngine *self,
+                      PodConfig *before)
+{
+    PodConfig        *config = self->config;
+    const gchar      *dsl_text;
+    g_autoptr(GError) error = NULL;
+    g_autofree gchar *whole = NULL;
+    PodDslProgram    *program = NULL;
+
+    pod_config_exchange(config, before);
+    pod_module_manager_configure_all(self->module_manager, config);
+
+    dsl_text = pod_config_get_pods_dsl(config);
+    if (dsl_text == NULL || *dsl_text == '\0')
+        return;
+
+    whole = preprocess_includes(dsl_text, config, self->stats, &error);
+    if (whole != NULL)
+        program = pod_dsl_parser_parse(self->dsl_parser, whole, &error);
+    if (program == NULL ||
+        !engine_apply_config_stmts(self, program, &error))
+        g_warning("pod-engine: the modules cannot be given back the settings "
+                  "of the program that goes on: %s", error->message);
+    g_clear_pointer(&program, pod_dsl_program_free);
+}
+
 gboolean
 pod_engine_reload_config(PodEngine  *self,
                           GError    **error)
 {
-    PodConfig   *config;
-    const gchar *dsl_text;
+    g_autoptr(PodConfig)  fresh = NULL;
+    PodConfig            *config;
+    const gchar          *dsl_text;
+    gboolean              reloaded = TRUE;
 
     g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
 
@@ -9791,16 +9944,33 @@ pod_engine_reload_config(PodEngine  *self,
         return FALSE;
     }
 
-    /* Reload the config from disk */
-    if (!pod_config_reload(config, error))
+    /*
+     * Read the config and go through its program first: a file with a
+     * mistake in it, or one that is being written just now, must leave the
+     * settings and the rules there are. No rules would let all through that
+     * they hold back.
+     */
+    fresh = pod_config_new();
+    if (!pod_config_load_from_file(fresh, pod_config_get_path(config), error))
         return FALSE;
 
-    /* Reconfigure all modules with updated config */
-    pod_module_manager_configure_all(self->module_manager, config);
-    engine_report_unknown_modules(self);
+    dsl_text = pod_config_get_pods_dsl(fresh);
+    if (dsl_text != NULL && *dsl_text != '\0')
+    {
+        g_autofree gchar *whole = NULL;
+        PodDslProgram    *program;
 
-    /* A pipe parked on a pending answer is failed and unwound first, and
-     * what queued up behind it dispatched. */
+        whole = preprocess_includes(dsl_text, fresh, self->stats, error);
+        if (whole == NULL)
+            return FALSE;
+        program = pod_dsl_parser_parse(self->dsl_parser, whole, error);
+        if (program == NULL)
+            return FALSE;
+        pod_dsl_program_free(program);
+    }
+
+    /* Pipes parked on a pending answer are failed and unwound first, and
+     * what queued up behind them dispatched. */
     engine_settle(self);
     if (self->state != POD_ENGINE_STATE_RUNNING)
     {
@@ -9810,83 +9980,52 @@ pod_engine_reload_config(PodEngine  *self,
     }
     self->parking_blocked--;
 
-    /* Re-parse DSL if present — full hot reload */
+    /* Nothing is dispatched until there is one whole set of rules again. */
+    self->reloading = TRUE;
+
+    /* Reconfigure all modules with the new config; @fresh has the old. */
+    pod_config_exchange(config, fresh);
+    pod_module_manager_configure_all(self->module_manager, config);
+    engine_report_unknown_modules(self);
+
+    /* Parse the DSL, if there is any — full hot reload */
     dsl_text = pod_config_get_pods_dsl(config);
     if (dsl_text != NULL && *dsl_text != '\0')
     {
-        guint  j;
+        EngineRules before = engine_rules_take(self);
 
         g_message("pod-engine: hot-reloading DSL definitions");
 
-        /* 1. Stop all event sources and disconnect ALL signals */
-        for (j = 0; j < self->pods->len; j++)
+        /* The new pods, beside the old, which go on until these are made */
+        engine_rules_install(self, engine_rules_new());
+        reloaded = pod_engine_parse_dsl(self, dsl_text, error);
+        if (!reloaded)
         {
-            PodPod    *pod;
-            PodModule *src;
+            EngineRules refused = engine_rules_take(self);
 
-            pod = g_ptr_array_index(self->pods, j);
-
-            /* Disconnect health-changed handler before clearing pod */
-            g_signal_handlers_disconnect_by_func(pod,
-                                                  on_pod_health_changed,
-                                                  self);
-
-            src = pod_pod_get_source(pod);
-
-            if (src == NULL || !POD_IS_EVENT_SOURCE(src))
-                continue;
-
-            g_signal_handlers_disconnect_by_func(src,
-                                                  on_event_fired_cb,
-                                                  self);
-            pod_event_source_stop(POD_EVENT_SOURCE(src));
+            engine_rules_install(self, before);
+            engine_rules_clear(&refused);
+            engine_restore_config(self, fresh);
         }
-
-        /* Cancel all recovery timers before clearing pods —
-         * prevents timer callbacks from accessing freed PodPod objects */
-        g_hash_table_remove_all(self->recovery_timers);
-
-        /* 2. Clear old pods and instances */
-        g_ptr_array_set_size(self->pods, 0);
-        g_hash_table_remove_all(self->pods_by_name);
-        g_ptr_array_set_size(self->pod_instances, 0);
-
-        /* 3. Clear the old programs */
-        g_ptr_array_set_size(self->programs, 0);
-        g_ptr_array_set_size(self->failure_bindings, 0);
-        g_hash_table_remove_all(self->circuit_breakers);
-
-        /* 4. Re-parse DSL and create new pods */
+        else
         {
-            GError *dsl_error = NULL;
-
-            if (!pod_engine_parse_dsl(self, dsl_text, &dsl_error))
-            {
-                g_warning("pod-engine: DSL re-parse failed: %s",
-                          dsl_error->message);
-                g_error_free(dsl_error);
-                /* Engine continues running with no pods */
-            }
+            engine_rules_retire(self, &before);
+            g_hash_table_remove_all(self->unknown_pods);
+            if (self->state == POD_ENGINE_STATE_RUNNING)
+                engine_start_pods(self, 0);
+            g_message("pod-engine: hot-reload complete — %u pods active",
+                      self->pods->len);
         }
-
-        /*
-         * The engine is running, so pod_engine_parse_dsl() has activated,
-         * started and connected each new pod itself. A second pass here
-         * connected each one again, so that every event after a reload was
-         * dispatched twice, and configured each instance over what its
-         * program had set: a signing secret given with config() was gone.
-         */
-
-        g_message("pod-engine: hot-reload complete — %u pods active",
-                  self->pods->len);
     }
 
     /* A var may be made of the YAML variables, which have just changed. */
     engine_var_cache_clear(self);
+    self->reloading = FALSE;
+    if (reloaded)
+        self->stats->config_reloads++;
 
-    self->stats->config_reloads++;
-
-    return TRUE;
+    engine_drain(self);
+    return reloaded;
 }
 
 /* --- Observability --- */

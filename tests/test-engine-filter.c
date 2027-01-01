@@ -448,10 +448,11 @@ bench_parse(Bench       *b,
 }
 
 /* An engine whose handlers run on the engine's thread, with the given
- * programs; the last argument is NULL. */
+ * programs, a list that ends with NULL, and @config to load, if any. */
 static void
-bench_init(Bench              *b,
-           const gchar *const *dsl)
+bench_init_with(Bench              *b,
+                const gchar *const *dsl,
+                const gchar        *config)
 {
 	PodModuleManager  *manager;
 	g_autoptr(GError)  error = NULL;
@@ -471,10 +472,20 @@ bench_init(Bench              *b,
 	pod_module_manager_register(manager,
 		POD_MODULE(g_object_new(TEST_TYPE_SCRIPT, NULL)));
 	script_log = b->pend;
+	if (config != NULL)
+		g_assert_true(pod_config_load_from_file(
+			pod_engine_get_config(b->engine), config, NULL));
 	for (; *dsl != NULL; dsl++)
 		bench_parse(b, *dsl);
 	pod_engine_start_embedded(b->engine, &error);
 	g_assert_no_error(error);
+}
+
+static void
+bench_init(Bench              *b,
+           const gchar *const *dsl)
+{
+	bench_init_with(b, dsl, NULL);
 }
 
 static void
@@ -1264,6 +1275,207 @@ test_reload(void)
 	}
 	g_unlink(path);
 	g_unlink(pods);
+	g_rmdir(dir);
+}
+
+/* What the files below have in common: @greeting for the settings, and
+ * the program, each line of it indented by two. */
+#define RELOAD_YAML(greeting, program)                                 \
+	"engine:\n  handler_timeout_seconds: 0\n"                      \
+	"  hot_reload:\n    sighup: true\n    watch_config: true\n"     \
+	"variables:\n  global:\n    greeting: " greeting "\n"          \
+	"pods: |\n" program
+#define RELOAD_PROGRAM                                                 \
+	"  var v = \"{greeting}\";\n"                                   \
+	"  pod m = mock_source->New();\n"                              \
+	"  m->on_x => pend->record(\"{v}\");\n"                         \
+	"  m->on_message => pend->later(\"{event->n}\");\n"
+
+static void
+bench_init_file(Bench       *b,
+                const gchar *path)
+{
+	static const gchar *const none[] = { NULL };
+
+	g_assert_true(g_file_set_contents(
+		path, RELOAD_YAML("one", RELOAD_PROGRAM), -1, NULL));
+	bench_init(b, none);
+	g_assert_true(pod_config_load_from_file(
+		pod_engine_get_config(b->engine), path, NULL));
+	bench_parse(b, pod_config_get_pods_dsl(
+		pod_engine_get_config(b->engine)));
+}
+
+/*
+ * Breaks if a file with a mistake in it is taken for no rules, or for half
+ * of its settings: whatever the mistake, and wherever the reload comes to
+ * it. The source is the one there was, too, so its rules are found.
+ */
+static void
+test_reload_mistake(void)
+{
+	static const struct
+	{
+		const gchar *text;
+		gboolean     aborts;  /* found only after parked ones went */
+	} cases[] = {
+		{ "engine: [\n", FALSE },
+		{ "just text\n", FALSE },
+		{ "", FALSE },
+		{ RELOAD_YAML("two", "  pod m = mock_source->New();\n"
+		              "  m->on_x => pend->record(\"2\")\n"), FALSE },
+		{ RELOAD_YAML("two", "  pod m = mock_source->New();\n"
+		              "  m->on_x where event->n =~ \"(x\" =>"
+		              " pend->record(\"2\");\n"), FALSE },
+		{ RELOAD_YAML("two", "  include \"/nonexistent/x.pod\";\n"),
+		  FALSE },
+		{ RELOAD_YAML("two", "  pod m = mock_source->New();\n"
+		              "  z->on_x => pend->record(\"2\");\n"), TRUE },
+		{ RELOAD_YAML("two", "  pod m = mock_source->New();\n"
+		              "  m->on_x => nowhere->record(\"2\");\n"), TRUE },
+		{ RELOAD_YAML("two", "  pod m = nowhere->New();\n"), TRUE }
+	};
+	g_autofree gchar *dir = g_dir_make_tmp("pod-filter-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "config.yaml", NULL);
+	guint             i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(GError)  error = NULL;
+		PodEventSource    *source;
+		guint64            reloads;
+		gboolean           reloaded = TRUE;
+		Bench              b;
+
+		g_test_message("case %u: %s", i, cases[i].text);
+		bench_init_file(&b, path);
+		source = bench_source(&b, "m");
+		reloads = pod_engine_get_stats(b.engine)->config_reloads;
+		g_assert_cmpstr(filter(&b, "m", "on_message", "p"), ==,
+		                "parked");
+
+		g_assert_true(g_file_set_contents(path, cases[i].text, -1,
+		                                  NULL));
+		QUIETLY(reloaded = pod_engine_reload_config(b.engine, &error));
+		g_assert_false(reloaded);
+		g_assert_nonnull(error);
+		g_assert_true(pod_engine_is_running(b.engine));
+		g_assert_cmpuint(
+			pod_engine_get_stats(b.engine)->config_reloads, ==,
+			reloads);
+
+		g_assert_true(bench_source(&b, "m") == source);
+		g_assert_true(pod_engine_has_rules_for(b.engine, source,
+		                                       "on_x"));
+		g_assert_cmpstr(filter(&b, "m", "on_x", "x"), ==, "ran");
+		fire(&b, "m", "on_x", "x");
+		assert_log(&b, "[one][one]");
+
+		if (cases[i].aborts)
+		{
+			assert_done(&b, "1:aborted ");
+			answer_late(&b);
+		}
+		else
+		{
+			answer(&b, "p");
+			assert_done(&b, "1:ran ");
+		}
+
+		/* And the file put right is taken. */
+		g_clear_error(&error);
+		g_assert_true(g_file_set_contents(
+			path, RELOAD_YAML("three", RELOAD_PROGRAM), -1, NULL));
+		pod_engine_reload_config(b.engine, &error);
+		g_assert_no_error(error);
+		g_assert_cmpstr(filter(&b, "m", "on_x", "x"), ==, "ran");
+		assert_log(&b, "[three]");
+		bench_clear(&b);
+	}
+	g_unlink(path);
+	g_rmdir(dir);
+}
+
+/* Runs the main loop until the engine has reloaded @n times, and then for
+ * as long as another reload may take to come. */
+static void
+run_until_reloaded(Bench   *b,
+                   guint64  n)
+{
+	gint64 end = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+
+	while (pod_engine_get_stats(b->engine)->config_reloads < n &&
+	       g_get_monotonic_time() < end)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_cmpuint(pod_engine_get_stats(b->engine)->config_reloads, ==,
+	                 n);
+}
+
+/* The same when nobody waits for the answer: a signal, and a file that is
+ * watched, which is not looked at before it is written. */
+static void
+test_reload_unasked(void)
+{
+	static const gchar first[] = RELOAD_YAML("two",
+		"  pod m = mock_source->New();\n");
+	g_autofree gchar *dir = g_dir_make_tmp("pod-filter-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "config.yaml", NULL);
+	static const gchar *const none[] = { NULL };
+	Bench             b;
+	FILE             *file;
+	gint64            end;
+	GError           *error = NULL;
+	PodTestQuiet      quiet;
+	g_autofree gchar *said = NULL;
+
+	g_assert_true(g_file_set_contents(
+		path, RELOAD_YAML("one", RELOAD_PROGRAM), -1, NULL));
+	/* Watched from the start, so the engine has to know of it then. */
+	bench_init_with(&b, none, path);
+	bench_parse(&b, pod_config_get_pods_dsl(
+		pod_engine_get_config(b.engine)));
+
+	pod_test_quiet_begin(&quiet);
+	/* Half of it would do as a program that lets everything through. */
+	file = fopen(path, "w");
+	g_assert_nonnull(file);
+	g_assert_cmpint(fputs(first, file), >=, 0);
+	fflush(file);
+	/* After two seconds without a change GIO takes it for written. */
+	end = g_get_monotonic_time() + G_TIME_SPAN_SECOND;
+	while (g_get_monotonic_time() < end)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_cmpuint(pod_engine_get_stats(b.engine)->config_reloads, ==, 0);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "x"), ==, "ran");
+	assert_log(&b, "[one]");
+	g_assert_cmpint(fputs("  m->on_x => pend->record(\"whole\");\n", file),
+	                >=, 0);
+	fclose(file);
+	run_until_reloaded(&b, 1);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "x"), ==, "ran");
+	assert_log(&b, "[whole]");
+
+	/* Put in its place, as an editor does. */
+	g_assert_true(g_file_set_contents(
+		path, RELOAD_YAML("three", RELOAD_PROGRAM), -1, &error));
+	run_until_reloaded(&b, 2);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "x"), ==, "ran");
+	assert_log(&b, "[three]");
+
+	/* With a mistake in it, on either way. */
+	g_assert_true(g_file_set_contents(
+		path, RELOAD_YAML("four", "  pod m = mock_source->New()\n"), -1,
+		NULL));
+	end = g_get_monotonic_time() + 4 * G_TIME_SPAN_SECOND;
+	while (g_get_monotonic_time() < end)
+		g_main_context_iteration(NULL, FALSE);
+	said = pod_test_quiet_end(&quiet);
+	g_assert_nonnull(strstr(said, "reload failed: line"));
+	g_assert_cmpuint(pod_engine_get_stats(b.engine)->config_reloads, ==, 2);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "x"), ==, "ran");
+	assert_log(&b, "[three]");
+	bench_clear(&b);
+	g_unlink(path);
 	g_rmdir(dir);
 }
 
@@ -2331,6 +2543,8 @@ main(int   argc,
 	g_test_add_func("/filter/stop-in-loop", test_stop_in_loop);
 	g_test_add_func("/filter/reload", test_reload);
 	g_test_add_func("/filter/reload-refused", test_reload_refused);
+	g_test_add_func("/filter/reload-mistake", test_reload_mistake);
+	g_test_add_func("/filter/reload-unasked", test_reload_unasked);
 	g_test_add_func("/filter/cancel", test_cancel);
 	g_test_add_func("/filter/cancel-answered", test_cancel_answered);
 	g_test_add_func("/filter/cancel-busy", test_cancel_busy);

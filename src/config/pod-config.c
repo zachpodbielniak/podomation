@@ -1060,7 +1060,6 @@ pod_config_reload(PodConfig  *self,
                   GError    **error)
 {
 	g_autoptr(PodConfig) fresh = NULL;
-	g_autofree gchar    *path = NULL;
 
 	g_return_val_if_fail(POD_IS_CONFIG(self), FALSE);
 
@@ -1073,22 +1072,33 @@ pod_config_reload(PodConfig  *self,
 	}
 
 	/*
-	 * Read the file into a config of its own first: one that cannot be
-	 * read, or is not a config, must leave the running settings as they
-	 * are. The path is copied because the reset below clears it -- it
-	 * used to be read back afterwards, as NULL, so every reload failed,
-	 * without an error to say so, over settings it had already reset.
+	 * Read the file into a config of its own: one that cannot be read, or
+	 * is not a config, must leave the running settings as they are. Read
+	 * once, since it may be another file the second time.
 	 */
-	path = g_strdup(self->config_path);
 	fresh = pod_config_new();
-	if (!pod_config_load_from_file(fresh, path, error))
+	if (!pod_config_load_from_file(fresh, self->config_path, error))
 		return FALSE;
 
-	/* Reset to defaults before re-reading */
-	pod_config_clear_all(self);
-	pod_config_set_defaults(self);
+	pod_config_exchange(self, fresh);
+	return TRUE;
+}
 
-	return pod_config_load_from_file(self, path, error);
+void
+pod_config_exchange(PodConfig *self,
+                    PodConfig *other)
+{
+	const gsize          from = G_STRUCT_OFFSET(PodConfig, modules);
+	const gsize          size = sizeof(PodConfig) - from;
+	g_autofree gpointer  held = NULL;
+
+	g_return_if_fail(POD_IS_CONFIG(self));
+	g_return_if_fail(POD_IS_CONFIG(other));
+
+	/* Nothing but values and what they own, after the GObject. */
+	held = g_memdup2((guint8 *)self + from, size);
+	memcpy((guint8 *)self + from, (guint8 *)other + from, size);
+	memcpy((guint8 *)other + from, held, size);
 }
 
 /* ------------------------------------------------------------------ */
