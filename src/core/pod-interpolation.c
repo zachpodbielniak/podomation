@@ -503,7 +503,7 @@ apply_pipe_filter(gchar       *value,
         else
         {
             gchar *escaped = g_regex_escape_string(pattern, -1);
-            regex = g_regex_new(escaped, 0, 0, NULL);
+            regex = g_regex_new(escaped, G_REGEX_OPTIMIZE, 0, NULL);
             g_free(escaped);
             if (regex != NULL)
             {
@@ -537,7 +537,7 @@ apply_pipe_filter(gchar       *value,
 
         /* Compile the regex, once it is known to get through the value */
         regex = filter_regex_check(pattern, value, replacement != NULL, &err)
-                ? g_regex_new(pattern, 0, 0, &err) : NULL;
+                ? g_regex_new(pattern, G_REGEX_OPTIMIZE, 0, &err) : NULL;
         if (regex == NULL)
         {
             WARN_UNRESOLVED("pod-interpolation: invalid regex '%s': %s",
@@ -754,7 +754,7 @@ apply_pipe_filter_strict(gchar    *value,
         else
         {
             gchar *escaped = g_regex_escape_string(pattern, -1);
-            regex = g_regex_new(escaped, 0, 0, NULL);
+            regex = g_regex_new(escaped, G_REGEX_OPTIMIZE, 0, NULL);
             g_free(escaped);
             if (regex != NULL)
             {
@@ -789,7 +789,7 @@ apply_pipe_filter_strict(gchar    *value,
 
         regex = filter_regex_check(pattern, value, replacement != NULL,
                                    &regex_err)
-                ? g_regex_new(pattern, 0, 0, &regex_err) : NULL;
+                ? g_regex_new(pattern, G_REGEX_OPTIMIZE, 0, &regex_err) : NULL;
         if (regex == NULL)
         {
             g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
@@ -1163,6 +1163,40 @@ extract_property(GVariant    *variant,
               prop_name, g_variant_get_type_string(prop_val), dict_key);
     g_variant_unref(prop_val);
     return NULL;
+}
+
+/*
+ * lookup_result:
+ *
+ * The result @prop is to be looked up in: the one called @name. The groups
+ * that a =~ has names for are in scope one by one, as rematch__NAME, and
+ * not in `rematch` itself, which has the numbered ones; for such a group it
+ * is the group's text.
+ *
+ * Returns: (transfer none) (nullable): the result, or %NULL when there is
+ *   none
+ */
+static GVariant *
+lookup_result(GHashTable  *scope,
+              const gchar *name,
+              const gchar *prop)
+{
+    GVariant           *result = g_hash_table_lookup(scope, name);
+    GVariant           *group;
+    g_autofree gchar   *key = NULL;
+    g_autoptr(GVariant) member = NULL;
+
+    if (result == NULL || strcmp(name, "rematch") != 0 ||
+        !g_variant_is_of_type(result, G_VARIANT_TYPE("a{sv}")))
+        return result;
+
+    member = g_variant_lookup_value(result, prop, NULL);
+    if (member != NULL)
+        return result;
+
+    key = g_strdup_printf("rematch__%s", prop);
+    group = g_hash_table_lookup(scope, key);
+    return group != NULL ? group : result;
 }
 
 static gchar *
@@ -1623,7 +1657,7 @@ resolve_expression(const gchar *expr,
     }
 
     /* Look up the result in scope */
-    variant = g_hash_table_lookup(result_scope, name);
+    variant = lookup_result(result_scope, name, prop);
     if (variant == NULL)
     {
         WARN_UNRESOLVED("pod-interpolation: result '%s' not found in scope",
@@ -2768,7 +2802,7 @@ resolve_reference_strict(gchar       *ref,
     }
 
     /* Look up the result in scope */
-    variant = g_hash_table_lookup(result_scope, name);
+    variant = lookup_result(result_scope, name, prop);
     if (variant == NULL)
     {
         g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_RESULT,

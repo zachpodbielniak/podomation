@@ -33,6 +33,10 @@
 /* A callout does next to nothing, and the clock is asked every so many. */
 #define CALLOUTS_PER_LOOK (64u)
 
+/* The same for matches, in which a callout may never have been reached often
+ * enough. Asking is a system call, and dearer than an easy match. */
+#define MATCHES_PER_LOOK (16u)
+
 /*
  * The functions, out of the library GLib has loaded already. Not linked:
  * whatever links libpodomation.a would have to name one more library, for
@@ -158,6 +162,7 @@ pod_regex_check(const gchar  *pattern,
     pcre2_match_data    *data;
     gsize                length;
     gsize                at = 0;
+    guint                matches = 0;
     int                  rc;
 
     g_return_val_if_fail(pattern != NULL, FALSE);
@@ -199,7 +204,8 @@ pod_regex_check(const gchar  *pattern,
 
             at = end > at ? end
                           : (gsize)(g_utf8_next_char(text + at) - text);
-            if (thread_time_ns() > budget.deadline_ns)
+            if (++matches % MATCHES_PER_LOOK == 0 &&
+                thread_time_ns() > budget.deadline_ns)
                 rc = PCRE2_ERROR_CALLOUT;
         }
     }

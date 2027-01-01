@@ -1903,6 +1903,46 @@ test_regex_slow(void)
 	bench_clear(&b);
 }
 
+/* Breaks if a filter that replaces a great many takes time by the square of
+ * them: this text took each more than a second. */
+static void
+test_regex_many_matches(void)
+{
+	static const gchar *const filters[] = {
+		"regex(\\\"1\\\", \\\"\\\")", "replace(\\\"1\\\", \\\"\\\")"
+	};
+	guint i;
+	guint strict;
+
+	for (i = 0; i < G_N_ELEMENTS(filters); i++)
+		for (strict = 0; strict < 2; strict++)
+		{
+			g_autofree gchar *dsl = NULL;
+			GString          *text = g_string_new(NULL);
+			g_autofree gchar *message = NULL;
+			gint64            started;
+			Bench             b;
+
+			while (text->len < 160 * 1024)
+				g_string_append(text, "1 ");
+			message = g_string_free(text, FALSE);
+			dsl = g_strdup_printf("pod m = mock_source->New();\n"
+				"m->on_x => pend->record(\"{event->n|%s}\");\n",
+				filters[i]);
+			bench_init1(&b, dsl);
+			pod_config_set_interpolation_strict(
+				pod_engine_get_config(b.engine), strict);
+			started = g_get_monotonic_time();
+			g_assert_cmpstr(filter(&b, "m", "on_x", message), ==,
+			                "ran");
+			g_assert_cmpint(g_get_monotonic_time() - started, <,
+			                G_TIME_SPAN_SECOND);
+			g_assert_cmpuint(b.pend->log->len, ==, 80 * 1024 + 2);
+			g_string_truncate(b.pend->log, 0);
+			bench_clear(&b);
+		}
+}
+
 /* Breaks if groups are not what they were, or a long ordinary message does
  * not get through. */
 static void
@@ -1921,9 +1961,9 @@ test_regex_groups(void)
 		"pod m = mock_source->New();\n"
 		"m->on_x where event->n =~ \"order (\\\\d+) by (?P<who>\\\\w+)\" =>"
 		" pend->record(\"{rematch->0}|{rematch->1}|"
-		"{rematch[-1]->value}\");\n");
+		"{rematch[-1]->value}|{rematch->who}\");\n");
 	g_assert_cmpstr(filter(&b, "m", "on_x", message), ==, "ran");
-	assert_log(&b, "[order 42 by ann|42|ann]");
+	assert_log(&b, "[order 42 by ann|42|ann|ann]");
 	bench_clear(&b);
 }
 
@@ -2653,6 +2693,7 @@ main(int   argc,
 	g_test_add_func("/filter/outcome/undecided", test_outcome_undecided);
 	g_test_add_func("/filter/include-functions", test_include_functions);
 	g_test_add_func("/filter/regex/slow", test_regex_slow);
+	g_test_add_func("/filter/regex/many-matches", test_regex_many_matches);
 	g_test_add_func("/filter/regex/groups", test_regex_groups);
 	g_test_add_func("/filter/regex/invalid", test_regex_invalid);
 	g_test_add_func("/filter/outcome/strict", test_outcome_strict);
