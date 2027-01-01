@@ -586,6 +586,9 @@ gboolean pod_engine_has_rules_for(PodEngine      *self,
  * `retry` or `try`, the pod's health or a #PodFilterOutcome. Rules after
  * this one run as they would have. The handler goes on and returns %TRUE.
  *
+ * It is without effect if the handler is given up at its timeout: that is a
+ * failure and is counted as one, whatever the handler said before.
+ *
  * It may be called from any thread. On another than the engine's -- a
  * handler with a timeout runs on a worker -- the pipe is found by
  * @event_data alone, so every event being dispatched with this very

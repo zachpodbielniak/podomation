@@ -52,6 +52,7 @@ G_DECLARE_FINAL_TYPE(TestPend, test_pend, TEST, PEND, PodModule)
  * nap(), nap_fail()  run while it does, and succeed or fail
  * slow()          on a worker, waits until the test releases it
  * call()          calls the test
+ * end_hang()      ends its pipe, and is then given up at its timeout
  * unsure()        fails, because it could not decide
  * unsure_ok()     says so, and succeeds all the same
  * unsure_end()    could not decide, and ends its pipe as well
@@ -184,6 +185,12 @@ pend_handle_event(PodEventHandler  *handler,
 		pod_dispatch_undecided(event_data);
 		return g_strcmp0(name, "unsure_ok") == 0;
 	}
+	if (g_strcmp0(name, "end_hang") == 0)
+	{
+		pod_dispatch_end_pipe(event_data);
+		g_usleep(3000 * 1000);   /* a timeout of 1 s may take 2 */
+		return TRUE;
+	}
 	if (g_strcmp0(name, "unsure_slow") == 0)
 	{
 		pod_dispatch_undecided(event_data);
@@ -271,7 +278,7 @@ pend_supported(PodEventHandler *handler)
 		"later", "record", "chain", "fail", "end", "end_failing",
 		"end_later", "late_end", "nap", "nap_fail", "loop", "slow",
 		"call", "unsure", "unsure_ok", "unsure_end", "unsure_later",
-		"unsure_slow", "late_unsure", "act", NULL
+		"unsure_slow", "late_unsure", "act", "end_hang", NULL
 	};
 
 	(void)handler;
@@ -2550,6 +2557,56 @@ test_end_pipe_late(void)
 	}
 }
 
+/* Breaks if a handler that ended its pipe and then hung is not a timeout:
+ * the event got past the rule, and nothing counted it. */
+static void
+test_end_pipe_and_timeout(void)
+{
+	static const OutcomeCase cases[] = {
+		{ "m->on_x => pend->end_hang() | pend->record(\"1\");\n",
+		  "failed", "" },
+		{ "m->on_x => pend->end_hang()"
+		  " circuit_breaker(threshold: 1, reset: \"1h\");\n",
+		  "failed", "" },
+		{ "retry(3, delay: 1) { m->on_x => pend->end_hang(); }"
+		  " on_failure => pend->record(\"{error->type}\");\n",
+		  "ran", "[retry_skipped_abandoned]" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *dsl = NULL;
+		const gchar      *outcome = NULL;
+		const gchar      *next = NULL;
+		Bench             b;
+
+		dsl = g_strconcat("pod m = mock_source->New();\n",
+		                  cases[i].rules, NULL);
+		g_test_message("case %u: %s", i, cases[i].rules);
+		bench_init1(&b, dsl);
+		pod_config_set_handler_timeout_seconds(
+			pod_engine_get_config(b.engine), 1);
+		QUIETLY(outcome = filter(&b, "m", "on_x", "n"));
+		g_assert_cmpstr(outcome, ==, cases[i].outcome);
+		assert_log(&b, cases[i].log);
+		g_assert_cmpuint(
+			pod_engine_get_stats(b.engine)->handlers_failed, ==, 1);
+		g_assert_cmpuint(pod_engine_get_ended_pipe_count(b.engine), ==,
+		                 0);
+		g_assert_cmpuint(
+			pod_pod_get_consecutive_failures(
+				pod_engine_get_pod(b.engine, "m")), ==, 1);
+		if (i == 1)
+		{
+			QUIETLY(next = filter(&b, "m", "on_x", "n"));
+			g_assert_cmpstr(next, ==, "skipped");
+		}
+		QUIETLY(g_usleep(2500 * 1000); pump());
+		bench_clear(&b);
+	}
+}
+
 /* ------------------------------------------------------------------ */
 /* pod_dispatch_undecided()                                            */
 /* ------------------------------------------------------------------ */
@@ -3291,6 +3348,7 @@ main(int   argc,
 	g_test_add_func("/filter/end-pipe/from-worker",
 	                test_end_pipe_from_worker);
 	g_test_add_func("/filter/end-pipe/late", test_end_pipe_late);
+	g_test_add_func("/filter/end-pipe/timeout", test_end_pipe_and_timeout);
 	g_test_add_func("/filter/undecided/everywhere", test_undecided);
 	g_test_add_func("/filter/undecided/used-up", test_undecided_is_used_up);
 	g_test_add_func("/filter/undecided/breaker", test_undecided_and_breaker);

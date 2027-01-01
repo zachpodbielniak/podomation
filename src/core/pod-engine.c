@@ -1328,9 +1328,10 @@ on_handler_timeout_cb(gpointer user_data)
     ctx->engine->stats->handler_timeouts++;
     event_frame_abandoned(ctx->frame, 1);
 
-    /* It said that it could not decide, and then did not return: that is a
+    /* Whatever it has said of its call, it did not return: that is a
      * timeout like any other. */
     G_LOCK(dispatches);
+    ctx->frame->end_pipe  = FALSE;
     ctx->frame->undecided = FALSE;
     G_UNLOCK(dispatches);
 
