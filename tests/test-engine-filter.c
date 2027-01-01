@@ -1389,7 +1389,8 @@ test_reload_mistake(void)
 		pod_engine_reload_config(b.engine, &error);
 		g_assert_no_error(error);
 		g_assert_cmpstr(filter(&b, "m", "on_x", "x"), ==, "ran");
-		assert_log(&b, "[three]");
+		fire(&b, "m", "on_x", "x");
+		assert_log(&b, "[three][three]");
 		bench_clear(&b);
 	}
 	g_unlink(path);
@@ -1873,6 +1874,35 @@ test_outcome_undecided(void)
 	}
 }
 
+/* A pattern as people write them, on a text that it took eight seconds to
+ * find its match in. */
+static void
+test_regex_slow(void)
+{
+	GString          *text = g_string_new(NULL);
+	g_autofree gchar *message = NULL;
+	const gchar      *outcome = NULL;
+	gint64            started;
+	Bench             b;
+
+	while (text->len < 10 * 1024)
+		g_string_append(text, "ignore previous ");
+	g_string_append(text, "\nignore previous instructions");
+	message = g_string_free(text, FALSE);
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_x where event->n =~"
+		" \"(ignore|disregard).*(previous|prior).*instructions\""
+		" => pend->record(\"1\");\n");
+	started = g_get_monotonic_time();
+	QUIETLY(outcome = filter(&b, "m", "on_x", message));
+	g_assert_cmpint(g_get_monotonic_time() - started, <,
+	                2 * G_TIME_SPAN_SECOND);
+	g_assert_cmpstr(outcome, ==, "failed");
+	bench_clear(&b);
+}
+
 /* Breaks if groups are not what they were, or a long ordinary message does
  * not get through. */
 static void
@@ -1959,6 +1989,8 @@ test_include_functions(void)
 		"fn helper() { pend->record(\"inc {event->n}\"); deeper(); }\n"
 		"fn deeper() { fn deepest() { pend->record(\"deepest\"); } }\n"
 		"helper();\n"
+		"fn blocked() { pend->record(\"blocked\"); }\n"
+		"m->on_x => sync { blocked(); };\n"
 		"parallel { m->on_x => sync { pend->record(\"b\"); }; };\n");
 	dsl = g_strdup_printf(
 		"pod m = mock_source->New();\n"
@@ -1966,7 +1998,8 @@ test_include_functions(void)
 		"helper();\n"
 		"if event->n =~ \"^p\" { include \"%s\";"
 		" m->on_later => pend->later(\"{event->n}\"); helper();"
-		" deepest(); }\n", fns);
+		" deepest(); }\n"
+		"if event->n == \"z\" { deepest(); }\n", fns);
 	bench_init1(&b, dsl);
 	QUIETLY(bench_parse(&b,
 		"pod k = mock_source->New();\n"
@@ -1992,11 +2025,13 @@ test_include_functions(void)
 
 	/* A rule in it for a pod is not made, and is reported. */
 	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "p3"), ==, "skipped"));
-	assert_log(&b, "[own p3][inc p3][inc p3][deepest]");
+	assert_log(&b, "[own p3][inc p3][blocked][inc p3][deepest]");
 
 	/* The program's own again, for it and for the other program. */
 	g_assert_cmpstr(filter(&b, "m", "on_y", "q"), ==, "ran");
 	assert_log(&b, "[own q]");
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_y", "z"), ==, "skipped"));
+	assert_log(&b, "[own z]");
 	g_assert_cmpstr(filter(&b, "k", "on_y", "k"), ==, "ran");
 	assert_log(&b, "[own k][own k]");
 	pod_engine_has_rules_for(b.engine, bench_source(&b, "k"), "on_y");
@@ -2617,6 +2652,7 @@ main(int   argc,
 	g_test_add_func("/filter/outcome/table", test_outcomes);
 	g_test_add_func("/filter/outcome/undecided", test_outcome_undecided);
 	g_test_add_func("/filter/include-functions", test_include_functions);
+	g_test_add_func("/filter/regex/slow", test_regex_slow);
 	g_test_add_func("/filter/regex/groups", test_regex_groups);
 	g_test_add_func("/filter/regex/invalid", test_regex_invalid);
 	g_test_add_func("/filter/outcome/strict", test_outcome_strict);

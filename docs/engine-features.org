@@ -490,7 +490,7 @@ These are skipped: a rule whose pod is failed, whose circuit breaker is open or 
 
 These are neither, and the outcome is =RAN=:
 
-- a =break=, =continue= or =return= at the top of a program, which ends the program for the event: rules below it do not run;
+- a =break=, =continue= or =return= at the top of a program, which ends the program for the event: rules below it do not run. In a function it ends the function;
 - without strict mode, a property that is not there: a condition on it is false, a =foreach= over it does nothing, and it is an empty string anywhere else, with a warning;
 - a condition on a result that is not there at all, which is how a program for several pods tells them apart;
 - a pipe that a handler has ended (see below). The steps behind a handler that may do that do not run, so a rule that blocks must not be such a step: give it a binding of its own.
