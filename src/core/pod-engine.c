@@ -55,6 +55,7 @@ typedef struct _PodDispatch PodDispatch;
 typedef struct _PodEventFrame PodEventFrame;
 
 static PodEventFrame *engine_frame(PodEngine *self);
+static void event_frame_abandoned(PodEventFrame *frame, guint64 n);
 static gboolean engine_dispatch_aborting(PodEngine *self);
 static gboolean engine_call_uncounted(PodEngine *self);
 static gboolean engine_dispatch_cancelled(PodEngine *self);
@@ -128,7 +129,8 @@ struct _PodEventFrame
     GVariant       *event_data;  /* (borrowed) (nullable) */
     PodSelfContext *self_ctx;    /* the chain: what `self` names */
     EngineProgram  *program;     /* the one being walked (borrowed) */
-    guint64         abandoned;   /* handlers left running at a timeout */
+    guint64         abandoned;   /* handlers left running at a timeout;
+                                  * changed under `dispatches` */
     gboolean        failed;      /* a rule failed and nothing caught it */
     gboolean        skipped;     /* a rule for it could not be run */
     gboolean        end_pipe;    /* pod_dispatch_end_pipe(); `dispatches` */
@@ -236,7 +238,8 @@ struct _PodEngine
     /* pod_engine_dispatch_filter(): those of @live that are its own */
     guint             n_filters;
     guint             last_filter_id;
-    gboolean          filters_full;      /* said so, until one fits again */
+    gint64            filters_warned_at; /* when it was last said that */
+    guint             filters_refused;   /* there was no room, and since */
     guint64           ended_pipes;       /* pod_dispatch_end_pipe() */
     GHashTable       *unknown_pods;      /* set of names warned about */
     GQueue           *queued_events;
@@ -1228,7 +1231,7 @@ on_handler_timeout_cb(gpointer user_data)
     ctx->success   = FALSE;
 
     ctx->engine->stats->handler_timeouts++;
-    ctx->frame->abandoned++;
+    event_frame_abandoned(ctx->frame, 1);
 
     g_set_error(&ctx->error,
                 POD_ERROR,
@@ -5524,6 +5527,16 @@ event_frame_open(PodEventFrame  *frame,
     G_UNLOCK(dispatches);
 }
 
+/* Handlers of @frame's event have been left running at their timeout. */
+static void
+event_frame_abandoned(PodEventFrame *frame,
+                      guint64        n)
+{
+    G_LOCK(dispatches);
+    frame->abandoned += n;
+    G_UNLOCK(dispatches);
+}
+
 /* Closes the innermost event of this stack. */
 static void
 event_frame_close(PodEventFrame *frame)
@@ -5543,7 +5556,7 @@ event_frame_close(PodEventFrame *frame)
     /* A `retry` round the handler that raised this event asks. What became
      * of this one's rules is not the outer event's business. */
     if (frame->outer != NULL)
-        frame->outer->abandoned += frame->abandoned;
+        event_frame_abandoned(frame->outer, frame->abandoned);
     else if (d != NULL)
     {
         d->failed  = frame->failed;
@@ -5658,13 +5671,15 @@ pod_dispatch_end_pipe(GVariant *event_data)
 
     G_LOCK(dispatches);
 
-    /* On the stack of the handler's own event there is no doubt which. */
+    /* On the stack of the handler's own event there is no doubt which,
+     * unless it is from a loop that a later handler is waited for in. */
     for (i = 0; dispatch_live != NULL && i < dispatch_live->len; i++)
     {
         PodDispatch *d = g_ptr_array_index(dispatch_live, i);
 
         if (dispatch_runs_here(d) && d->frame != NULL &&
-            d->frame->event_data == event_data)
+            d->frame->event_data == event_data &&
+            g_main_depth() <= d->main_depth)
         {
             d->frame->end_pipe = TRUE;
             G_UNLOCK(dispatches);
@@ -5677,7 +5692,9 @@ pod_dispatch_end_pipe(GVariant *event_data)
     {
         PodEventFrame *frame = g_ptr_array_index(frame_live, i);
 
-        if (frame->event_data == event_data)
+        /* Nobody can tell a handler that was abandoned from the one that
+         * runs by now, and the pipe of that one must not end for it. */
+        if (frame->event_data == event_data && frame->abandoned == 0)
             frame->end_pipe = TRUE;
     }
     G_UNLOCK(dispatches);
@@ -6474,6 +6491,10 @@ engine_settle(PodEngine *self)
 /* Each has a stack, and one that nobody answers keeps it. */
 #define POD_FILTER_MAX_LIVE (64u)
 
+/* That there is no room is said once in this time, however often one comes
+ * free and is taken. */
+#define POD_FILTER_WARN_INTERVAL (60 * G_TIME_SPAN_SECOND)
+
 /* An id no live filter has, never 0. */
 static guint
 engine_next_filter_id(PodEngine *self)
@@ -6497,24 +6518,27 @@ engine_next_filter_id(PodEngine *self)
     return self->last_filter_id;
 }
 
-guint
+gboolean
 pod_engine_dispatch_filter(PodEngine        *self,
                            PodEventSource   *source,
                            const gchar      *event_name,
                            GVariant         *event_data,
+                           guint            *id,
                            PodFilterOutcome *outcome,
                            PodFilterDone     done,
                            gpointer          user_data)
 {
-    PodFilterOutcome  result = POD_FILTER_SKIPPED;
-    PodDispatch      *d      = NULL;
-    guint             id     = 0;
+    PodFilterOutcome  result    = POD_FILTER_SKIPPED;
+    PodDispatch      *d         = NULL;
+    gboolean          done_with = TRUE;
 
+    if (id != NULL)
+        *id = 0;
     if (outcome != NULL)
         *outcome = POD_FILTER_SKIPPED;
-    g_return_val_if_fail(POD_IS_ENGINE(self), 0);
-    g_return_val_if_fail(POD_IS_EVENT_SOURCE(source), 0);
-    g_return_val_if_fail(event_name != NULL, 0);
+    g_return_val_if_fail(POD_IS_ENGINE(self), TRUE);
+    g_return_val_if_fail(POD_IS_EVENT_SOURCE(source), TRUE);
+    g_return_val_if_fail(event_name != NULL, TRUE);
 
     g_object_ref(self);
     if (event_data != NULL)
@@ -6527,15 +6551,22 @@ pod_engine_dispatch_filter(PodEngine        *self,
     }
     else if (self->n_filters >= POD_FILTER_MAX_LIVE)
     {
-        if (!self->filters_full)
-            g_warning("pod-engine: '%s' is not filtered, nor are those after "
-                      "it: %u wait for their rules already", event_name,
-                      self->n_filters);
-        self->filters_full = TRUE;
+        gint64 now = g_get_monotonic_time();
+
+        self->filters_refused++;
+        if (self->filters_warned_at == 0 ||
+            now - self->filters_warned_at >= POD_FILTER_WARN_INTERVAL)
+        {
+            g_warning("pod-engine: '%s' is not filtered: %u wait for their "
+                      "rules already (%u refused for that since this was "
+                      "last said)", event_name, self->n_filters,
+                      self->filters_refused);
+            self->filters_warned_at = now;
+            self->filters_refused   = 0;
+        }
     }
     else
     {
-        self->filters_full = FALSE;
         d = dispatch_new(self, source, event_name, event_data);
         if (d == NULL)
             g_warning("pod-engine: '%s' is not filtered: there is no stack "
@@ -6551,6 +6582,10 @@ pod_engine_dispatch_filter(PodEngine        *self,
          */
         d->filter_id = engine_next_filter_id(self);
         self->n_filters++;
+        /* Before any rule runs: a handler that is waited for in a main
+         * loop keeps this call, and what that loop runs may cancel it. */
+        if (id != NULL)
+            *id = d->filter_id;
         dispatch_switch_in(d);
 
         if (d->done)
@@ -6563,16 +6598,21 @@ pod_engine_dispatch_filter(PodEngine        *self,
         {
             d->filter_done = done;
             d->filter_data = user_data;
-            id = d->filter_id;
+            done_with = FALSE;
         }
         engine_drain(self);
     }
 
-    if (outcome != NULL && id == 0)
-        *outcome = result;
+    if (done_with)
+    {
+        if (id != NULL)
+            *id = 0;
+        if (outcome != NULL)
+            *outcome = result;
+    }
     g_clear_pointer(&event_data, g_variant_unref);
     g_object_unref(self);
-    return id;
+    return done_with;
 }
 
 void

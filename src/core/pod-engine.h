@@ -449,7 +449,7 @@ gboolean pod_engine_has_parked_pipe(PodEngine *self);
 /**
  * PodFilterDone:
  * @engine: the engine
- * @id: what pod_engine_dispatch_filter() returned
+ * @id: what pod_engine_dispatch_filter() set
  * @outcome: what became of the event
  * @user_data: what pod_engine_dispatch_filter() was given
  *
@@ -472,6 +472,9 @@ typedef void (*PodFilterDone)(PodEngine        *engine,
  * @event_name: the event's name
  * @event_data: (nullable): what the rules see as `event`; a floating
  *   reference is sunk
+ * @id: (out) (optional): what pod_engine_cancel_filter() knows the event by.
+ *   It is set before the first rule runs, and is 0 again when this returns
+ *   %TRUE, so it must stay where it is until this returns
  * @outcome: (out) (optional): what became of the event, when it is
  *   finished with already; %POD_FILTER_SKIPPED until it is
  * @done: (nullable) (scope async) (closure user_data): told when it is
@@ -491,34 +494,42 @@ typedef void (*PodFilterDone)(PodEngine        *engine,
  * is parked.
  *
  * When no rule parks (see #PodPending) the event is finished with before
- * this is: the answer is 0 and @done is never called. Otherwise it is an id
- * for pod_engine_cancel_filter(), and @done is called exactly once, also
- * when the filter is cancelled and when the engine stops or reloads.
+ * this is, and @done is never called. Otherwise @done is called exactly
+ * once, also when the filter is cancelled and when the engine stops or
+ * reloads.
  *
- * At most 64 events may be on their way at a time. One more is not
- * dispatched, and neither is any while the engine is not running or is
- * reloading: that is %POD_FILTER_SKIPPED.
+ * In an engine whose handlers have a timeout this call waits for each of
+ * them in a main loop. What that loop runs may cancel the event by @id, and
+ * may bring in the next message: one filtered from there is on top of this
+ * one, which cannot end before it has. A caller that gets its messages from
+ * that loop should queue them until this returns.
+ *
+ * At most 64 events may be on their way at a time, whoever they are from,
+ * so a caller with many senders has to see to it that none takes all of
+ * them. One more is not dispatched, and neither is any while the engine is
+ * not running or is reloading: that is %POD_FILTER_SKIPPED.
  *
  * Call it on the engine's thread. @event_data reaches the handlers as the
  * very #GVariant passed here.
  *
- * Returns: 0 when the event is finished with and @outcome is set, or the id
- *   of a filter that is still on its way
+ * Returns: %TRUE when the event is finished with and @outcome is set,
+ *   %FALSE when it is still on its way and @done will be called
  *
  * Since: 1.8.0
  */
-guint pod_engine_dispatch_filter(PodEngine        *self,
-                                 PodEventSource   *source,
-                                 const gchar      *event_name,
-                                 GVariant         *event_data,
-                                 PodFilterOutcome *outcome,
-                                 PodFilterDone     done,
-                                 gpointer          user_data);
+gboolean pod_engine_dispatch_filter(PodEngine        *self,
+                                    PodEventSource   *source,
+                                    const gchar      *event_name,
+                                    GVariant         *event_data,
+                                    guint            *id,
+                                    PodFilterOutcome *outcome,
+                                    PodFilterDone     done,
+                                    gpointer          user_data);
 
 /**
  * pod_engine_cancel_filter:
  * @self: a #PodEngine
- * @id: what pod_engine_dispatch_filter() returned
+ * @id: what pod_engine_dispatch_filter() set
  *
  * Gives up an event that is still on its way. The handler it is parked in
  * is answered with %G_IO_ERROR_CANCELLED, the steps and rules after it are
@@ -574,7 +585,10 @@ gboolean pod_engine_has_rules_for(PodEngine      *self,
  * It may be called from any thread. On another than the engine's -- a
  * handler with a timeout runs on a worker -- the pipe is found by
  * @event_data alone, so every event being dispatched with this very
- * #GVariant is meant, and %NULL finds none.
+ * #GVariant is meant, and %NULL finds none. Once a handler of an event has
+ * been given up at its timeout, calls from another thread no longer end
+ * that event's pipes: the call may be that handler's, and the pipe a later
+ * rule's. The steps after such a handler run.
  *
  * Since: 1.8.0
  */

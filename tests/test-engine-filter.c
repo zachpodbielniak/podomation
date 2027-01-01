@@ -47,6 +47,8 @@ G_DECLARE_FINAL_TYPE(TestPend, test_pend, TEST, PEND, PodModule)
  * end_later(tag)  parks, and ends its pipe from a worker thread
  * loop(tag)       waits for @tag in a main loop of its own, as the nats
  *                 module's request does
+ * late_end()      is given up at its timeout, and then ends its pipe
+ * nap(), nap_fail()  run while it does, and succeed or fail
  * slow()          on a worker, waits until the test releases it
  * call()          calls the test
  */
@@ -63,6 +65,7 @@ struct _TestPend
 	GMutex        lock;        /* everything below */
 	GCond         cond;
 	gboolean      released;
+	gboolean      late;        /* late_end() has made its call */
 	GString      *log;
 };
 
@@ -151,6 +154,28 @@ pend_handle_event(PodEventHandler  *handler,
 		self->called(self->called_data);
 		return TRUE;
 	}
+	if (g_strcmp0(name, "late_end") == 0)
+	{
+		/* Its timeout has passed once a later handler runs. */
+		g_mutex_lock(&self->lock);
+		while (!self->released)
+			g_cond_wait(&self->cond, &self->lock);
+		pod_dispatch_end_pipe(event_data);
+		self->late = TRUE;
+		g_cond_broadcast(&self->cond);
+		g_mutex_unlock(&self->lock);
+		return TRUE;
+	}
+	if (g_strcmp0(name, "nap") == 0 || g_strcmp0(name, "nap_fail") == 0)
+	{
+		g_mutex_lock(&self->lock);
+		self->released = TRUE;
+		g_cond_broadcast(&self->cond);
+		while (!self->late)
+			g_cond_wait(&self->cond, &self->lock);
+		g_mutex_unlock(&self->lock);
+		return g_strcmp0(name, "nap") == 0;
+	}
 	if (g_strcmp0(name, "slow") == 0)
 	{
 		g_mutex_lock(&self->lock);
@@ -201,7 +226,8 @@ pend_supported(PodEventHandler *handler)
 {
 	static const gchar *const names[] = {
 		"later", "record", "chain", "fail", "end", "end_failing",
-		"end_later", "loop", "slow", "call", NULL
+		"end_later", "late_end", "nap", "nap_fail", "loop", "slow",
+		"call", NULL
 	};
 
 	(void)handler;
@@ -534,11 +560,13 @@ filter(Bench       *b,
        const gchar *n)
 {
 	PodFilterOutcome outcome = POD_FILTER_ABORTED;
+	gboolean         finished;
 
-	b->last = pod_engine_dispatch_filter(b->engine, bench_source(b, pod),
-	                                     event, event_new(n), &outcome,
-	                                     on_done, b);
-	return b->last != 0 ? "parked" : outcome_name(outcome);
+	finished = pod_engine_dispatch_filter(b->engine, bench_source(b, pod),
+	                                      event, event_new(n), &b->last,
+	                                      &outcome, on_done, b);
+	g_assert_cmpint(finished, ==, b->last == 0);
+	return finished ? outcome_name(outcome) : "parked";
 }
 
 /* The answer to later(tag): its text, in the pipe. */
@@ -1390,6 +1418,41 @@ test_cancel_busy(void)
 	bench_clear(&b);
 }
 
+static gboolean
+cancel_first_cb(gpointer data)
+{
+	Bench *b = data;
+
+	g_assert_cmpuint(b->last, !=, 0);
+	pod_engine_cancel_filter(b->engine, b->last);
+	release_cb(b);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * Where handlers have a timeout the caller is kept until they answer.
+ * Breaks if what is run meanwhile does not know the id to cancel it by, or
+ * if the steps after that handler run all the same.
+ */
+static void
+test_cancel_in_handler_timeout_wait(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_message => pend->slow() | pend->record(\"1\");\n"
+		"m->on_message => pend->record(\"2\");\n");
+	pod_config_set_handler_timeout_seconds(
+		pod_engine_get_config(b.engine), 30);
+	g_idle_add(cancel_first_cb, &b);
+	g_assert_cmpstr(filter(&b, "m", "on_message", "x"), ==, "aborted");
+	g_assert_cmpuint(b.last, ==, 0);
+	assert_log(&b, "");
+	assert_done(&b, "");
+	bench_clear(&b);
+}
+
 /* Breaks if a pod cannot go while its rule is parked. */
 static void
 test_remove_pod_parked(void)
@@ -1846,6 +1909,17 @@ test_outcome_over_cap(void)
 	pod_test_quiet_begin(&quiet);
 	g_assert_cmpstr(filter(&b, "m", "on_message", "x"), ==, "skipped");
 	g_assert_cmpstr(filter(&b, "m", "on_message", "y"), ==, "skipped");
+	/* Nor again each time that one comes free and is taken. */
+	for (i = 1; i < 6; i++)
+	{
+		g_autofree gchar *tag = g_strdup_printf("m%u", i);
+
+		answer(&b, tag);
+		g_assert_cmpstr(filter(&b, "m", "on_message", tag), ==,
+		                "parked");
+		g_assert_cmpstr(filter(&b, "m", "on_message", "z"), ==,
+		                "skipped");
+	}
 	said = pod_test_quiet_end(&quiet);
 	first = strstr(said, "is not filtered");
 	g_assert_nonnull(first);
@@ -2028,6 +2102,38 @@ test_end_pipe_from_worker(void)
 
 	/* Nobody's event. */
 	pod_dispatch_end_pipe(NULL);
+}
+
+/* Breaks if the call of a handler that was given up at its timeout ends the
+ * pipe of a later rule, whose failure or whose next step is then lost. */
+static void
+test_end_pipe_late(void)
+{
+	static const OutcomeCase cases[] = {
+		{ "m->on_x => pend->nap_fail();\n", "failed", "" },
+		{ "m->on_x => pend->nap() | pend->record(\"1\");\n", "ran", "[1]" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *dsl = NULL;
+		const gchar      *outcome = NULL;
+		Bench             b;
+
+		dsl = g_strconcat("pod m = mock_source->New();\n"
+			"try { m->on_x => pend->late_end(); } on_error {"
+			" var z = \"1\"; };\n", cases[i].rules, NULL);
+		bench_init1(&b, dsl);
+		pod_config_set_handler_timeout_seconds(
+			pod_engine_get_config(b.engine), 1);
+		QUIETLY(outcome = filter(&b, "m", "on_x", "n"); pump());
+		g_assert_cmpstr(outcome, ==, cases[i].outcome);
+		assert_log(&b, cases[i].log);
+		g_assert_cmpuint(pod_engine_get_ended_pipe_count(b.engine), ==,
+		                 0);
+		bench_clear(&b);
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -2228,6 +2334,8 @@ main(int   argc,
 	g_test_add_func("/filter/cancel", test_cancel);
 	g_test_add_func("/filter/cancel-answered", test_cancel_answered);
 	g_test_add_func("/filter/cancel-busy", test_cancel_busy);
+	g_test_add_func("/filter/cancel-in-wait",
+	                test_cancel_in_handler_timeout_wait);
 	g_test_add_func("/filter/remove-pod-parked", test_remove_pod_parked);
 	g_test_add_func("/filter/outcome/table", test_outcomes);
 	g_test_add_func("/filter/outcome/undecided", test_outcome_undecided);
@@ -2243,6 +2351,7 @@ main(int   argc,
 	g_test_add_func("/filter/end-pipe/breaker", test_end_pipe_and_breaker);
 	g_test_add_func("/filter/end-pipe/from-worker",
 	                test_end_pipe_from_worker);
+	g_test_add_func("/filter/end-pipe/late", test_end_pipe_late);
 	g_test_add_func("/filter/has-rules-for/table", test_has_rules_for);
 	g_test_add_func("/filter/has-rules-for/programs",
 	                test_has_rules_for_programs);
