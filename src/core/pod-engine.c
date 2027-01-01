@@ -50,6 +50,10 @@
  * the dispatch it runs in is being unwound. */
 typedef struct _PodDispatch PodDispatch;
 
+/* What the walker keeps for the event it is working on; see below. */
+typedef struct _PodEventFrame PodEventFrame;
+
+static PodEventFrame *engine_frame(PodEngine *self);
 static gboolean engine_dispatch_aborting(PodEngine *self);
 
 /**
@@ -100,6 +104,30 @@ typedef struct {
                                 * the program's var values, evaluated once */
 } EngineProgram;
 
+/*
+ * PodEventFrame:
+ *
+ * One event being dispatched, for as long as it is: engine_dispatch_event()
+ * opens it and closes it. An event a handler raises is dispatched on top
+ * of its own, so frames nest (@outer); the innermost of a stack is the one
+ * the walker running on that stack works for, and engine_frame() finds it
+ * by the stack.
+ *
+ * These used to be fields of the engine, saved and restored around a
+ * nested event. That held while one dispatch at most was alive: with two
+ * parked, whichever was answered first ran on with what the other had
+ * left there.
+ */
+struct _PodEventFrame
+{
+    PodEventFrame  *outer;       /* the event whose handler raised this one */
+    PodEngine      *engine;
+    GVariant       *event_data;  /* (borrowed) (nullable) */
+    PodSelfContext *self_ctx;    /* the chain: what `self` names */
+    EngineProgram  *program;     /* the one being walked (borrowed) */
+    guint64         abandoned;   /* handlers left running at a timeout */
+};
+
 struct _PodEngine
 {
     GObject           parent_instance;
@@ -135,7 +163,6 @@ struct _PodEngine
     GPtrArray        *programs;          /* EngineProgram*, owned: every parsed
                                           * program that needs its statements
                                           * walked, in the order it was parsed */
-    EngineProgram    *program;           /* the one being walked (borrowed) */
     GPtrArray        *failure_bindings;  /* retry on_failure PodBinding*, owned */
     GHashTable       *persistent_scope;  /* persistent result variables across events */
     GHashTable       *circuit_breakers;  /* PodBinding* -> PodCircuitBreakerCtx* */
@@ -150,7 +177,6 @@ struct _PodEngine
 
     /* Context injection */
     GVariant         *app_context;       /* application context dict (nullable) */
-    guint64           abandoned_handlers; /* handlers left running at a timeout */
     PodAdminServer   *admin_server;      /* engine.admin.enabled (nullable) */
     PodMetricsServer *metrics_server;    /* engine.metrics.enabled (nullable) */
 
@@ -167,32 +193,34 @@ struct _PodEngine
     /* Pipeline tracer (nullable — owned reference) */
     PodTracer        *tracer;
 
-    /* The `self` namespace. pod_states holds each pod's identity and its
-     * pod-lifespan store; self_ctx is the chain currently being
-     * dispatched, borrowed from the stack frame in on_event_fired_cb. */
+    /* The `self` namespace: each pod's identity and its pod-lifespan
+     * store. The chain being dispatched is in its PodEventFrame. */
     PodSelfPodStates *self_pod_states;
-    PodSelfContext   *self_ctx;
     guint64           event_seq;
 
     /*
-     * Pending answers (pod-pending.h). @dispatch is the one event being
-     * dispatched on a stack of its own -- running, parked on a pending
-     * answer, or suspended by an embedder that switched stacks under it
-     * -- and every event that arrives from any other stack meanwhile
-     * waits in @queued_events, in order. @plain_depth counts dispatches
-     * run on the caller's stack instead (no stack could be mapped).
-     * While @parking_blocked is non-zero -- the engine is stopping or
-     * reloading -- no handler may park.
+     * Pending answers (pod-pending.h). @live holds every event that is
+     * being dispatched on a stack of its own -- running, parked on a
+     * pending answer, or suspended by an embedder that switched stacks
+     * under it. @dispatch is the one among them that a source fired, and
+     * every event that arrives from any other stack meanwhile waits in
+     * @queued_events, in order. @plain_depth counts dispatches run on the
+     * caller's stack instead (no stack could be mapped), and @plain_frame
+     * is the innermost event of those. While @parking_blocked is non-zero
+     * -- the engine is stopping or reloading -- no handler may park.
      */
+    GPtrArray        *live;              /* PodDispatch* (borrowed), oldest first */
     PodDispatch      *dispatch;
+    PodEventFrame    *plain_frame;
     GQueue           *queued_events;
     guint             plain_depth;
     guint             parking_blocked;
 
     /*
      * The queue's bounds and its emptying. @main_depth is how deep in main
-     * loops the running dispatch is: an event that arrives deeper than that
-     * comes from a loop one of its handlers waits in, not from the handler.
+     * loops a dispatch on the caller's stack is (PodDispatch has its own):
+     * an event that arrives deeper than that comes from a loop one of its
+     * handlers waits in, not from the handler.
      */
     gint              main_depth;
     gsize             queued_bytes;
@@ -590,13 +618,15 @@ engine_self_sync(PodEngine   *self,
                  const gchar *pod_name,
                  GHashTable  *result_scope)
 {
-    if (self->self_ctx == NULL || result_scope == NULL)
+    PodEventFrame *frame = engine_frame(self);
+
+    if (frame == NULL || result_scope == NULL)
         return;
 
     if (pod_name != NULL)
-        pod_self_context_set_pod(self->self_ctx, pod_name);
+        pod_self_context_set_pod(frame->self_ctx, pod_name);
 
-    pod_self_context_sync_scope(self->self_ctx, result_scope);
+    pod_self_context_sync_scope(frame->self_ctx, result_scope);
 }
 
 /**
@@ -623,11 +653,13 @@ engine_self_record(PodEngine   *self,
                    gint64       duration_us,
                    GVariant    *result)
 {
-    if (self->self_ctx == NULL)
+    PodEventFrame *frame = engine_frame(self);
+
+    if (frame == NULL)
         return;
 
     pod_self_context_record_step(
-        self->self_ctx,
+        frame->self_ctx,
         pod_name,
         event_name,
         handler != NULL ? pod_module_get_name(handler) : NULL,
@@ -1055,6 +1087,7 @@ pod_engine_unix_signal_add(PodEngine   *self,
 typedef struct _PodAsyncDispatchCtx {
     gint          ref_count;
     PodEngine    *engine;        /* weak; never touched once abandoned */
+    PodEventFrame *frame;        /* the event it is called for; likewise */
     gchar        *event_name;
     gchar        *func_name;
     GCancellable *cancellable;
@@ -1128,7 +1161,7 @@ on_handler_timeout_cb(gpointer user_data)
     ctx->success   = FALSE;
 
     ctx->engine->stats->handler_timeouts++;
-    ctx->engine->abandoned_handlers++;
+    ctx->frame->abandoned++;
 
     g_set_error(&ctx->error,
                 POD_ERROR,
@@ -1261,7 +1294,7 @@ dispatch_binding_with_timeout(PodEngine       *self,
         gboolean ok;
 
         ok = pod_self_module_invoke(POD_SELF_MODULE(handler),
-                                    self->self_ctx,
+                                    engine_frame(self)->self_ctx,
                                     func_name, params,
                                     result_name != NULL ? &result : NULL);
 
@@ -1328,6 +1361,7 @@ dispatch_binding_with_timeout(PodEngine       *self,
         ctx = g_new0(PodAsyncDispatchCtx, 1);
         ctx->ref_count   = 1;
         ctx->engine      = self;
+        ctx->frame       = engine_frame(self);
         ctx->event_name  = g_strdup(event_name);
         ctx->func_name   = g_strdup(func_name);
         ctx->cancellable = g_cancellable_new();
@@ -2412,28 +2446,29 @@ engine_call_with_text(PodEventHandler  *handler,
  * is there for the next line, and two automation files may each have a
  * notify() of their own.
  *
- * @owner is set to the program that declared it, which is the one its
- * body belongs to.
+ * @program is the calling one. @owner is set to the program that declared
+ * the function, which is the one its body belongs to.
  */
 static PodDslFuncDecl *
 engine_find_function(PodEngine      *self,
+                     EngineProgram  *program,
                      const gchar    *name,
                      EngineProgram **owner)
 {
     PodDslFuncDecl *found = NULL;
     guint           i;
 
-    *owner = self->program;
-    if (self->program != NULL && self->program->dsl->func_decls != NULL)
-        found = g_hash_table_lookup(self->program->dsl->func_decls, name);
+    *owner = program;
+    if (program->dsl->func_decls != NULL)
+        found = g_hash_table_lookup(program->dsl->func_decls, name);
 
     for (i = self->programs->len; found == NULL && i > 0; i--)
     {
-        EngineProgram *program = g_ptr_array_index(self->programs, i - 1);
+        EngineProgram *other = g_ptr_array_index(self->programs, i - 1);
 
-        if (program->dsl->func_decls != NULL)
-            found = g_hash_table_lookup(program->dsl->func_decls, name);
-        *owner = program;
+        if (other->dsl->func_decls != NULL)
+            found = g_hash_table_lookup(other->dsl->func_decls, name);
+        *owner = other;
     }
 
     return found;
@@ -2441,6 +2476,7 @@ engine_find_function(PodEngine      *self,
 
 static void
 engine_restore_own_vars(PodEngine     *self,
+                        EngineProgram *caller,
                         EngineProgram *owner,
                         GHashTable    *scope);
 
@@ -2573,7 +2609,7 @@ dispatch_statements(PodEngine      *self,
                     {
                         ok = pod_self_module_invoke(
                             POD_SELF_MODULE(handler_mod),
-                            self->self_ctx,
+                            engine_frame(self)->self_ctx,
                             dsl_b->handler_name, params,
                             dsl_b->result_name != NULL ? &result : NULL);
                     }
@@ -3015,8 +3051,8 @@ dispatch_statements(PodEngine      *self,
                  * too ran its `$(cmd)` on every event (VENTURE #892).
                  * Only a var declared inside a block is a runtime one.
                  */
-                if (g_ptr_array_find(self->program->dsl->var_decls, decl,
-                                     NULL))
+                if (g_ptr_array_find(engine_frame(self)->program->dsl->var_decls,
+                                     decl, NULL))
                     break;
 
                 evaluated = pod_interpolate_string_with_config(
@@ -3071,7 +3107,8 @@ dispatch_statements(PodEngine      *self,
                     }
 
                     {
-                        guint64 abandoned_before = self->abandoned_handlers;
+                        PodEventFrame *frame = engine_frame(self);
+                        guint64        abandoned_before = frame->abandoned;
 
                         body_result = dispatch_statements(
                             self, retry->body_stmts, event_name, event_data,
@@ -3087,7 +3124,7 @@ dispatch_statements(PodEngine      *self,
                          */
                         if (body_result != POD_DISPATCH_OK &&
                             body_result != POD_DISPATCH_RETURN &&
-                            self->abandoned_handlers != abandoned_before)
+                            frame->abandoned != abandoned_before)
                         {
                             abandoned = TRUE;
                             g_warning("pod-engine: retry skipped for event "
@@ -3894,7 +3931,7 @@ dispatch_statements(PodEngine      *self,
         case POD_DSL_STMT_FUNC_DECL:
             {
                 PodDslFuncDecl *fdecl = stmt->func_decl;
-                PodDslProgram  *own = self->program->dsl;
+                PodDslProgram  *own = engine_frame(self)->program->dsl;
 
                 /* Register the function with its program. This allows
                  * runtime-defined functions (inside conditionals etc.)
@@ -3913,8 +3950,9 @@ dispatch_statements(PodEngine      *self,
             {
                 PodDslFuncCall *fcall = stmt->func_call;
                 PodDslFuncDecl *fdecl;
+                PodEventFrame  *frame = engine_frame(self);
                 EngineProgram  *owner;
-                EngineProgram  *caller = self->program;
+                EngineProgram  *caller = frame->program;
                 GHashTable     *child_scope;
                 GHashTableIter  sc_iter;
                 gpointer        sk;
@@ -3923,7 +3961,8 @@ dispatch_statements(PodEngine      *self,
                 guint           pi;
 
                 /* Look up the function declaration */
-                fdecl = engine_find_function(self, fcall->name, &owner);
+                fdecl = engine_find_function(self, caller, fcall->name,
+                                             &owner);
                 if (fdecl == NULL)
                 {
                     g_warning("pod-engine: function '%s' not declared",
@@ -3944,7 +3983,7 @@ dispatch_statements(PodEngine      *self,
                 }
 
                 if (owner != caller)
-                    engine_restore_own_vars(self, owner, child_scope);
+                    engine_restore_own_vars(self, caller, owner, child_scope);
 
                 /* Bind positional parameters */
                 for (pi = 0;
@@ -3993,11 +4032,11 @@ dispatch_statements(PodEngine      *self,
 
                 /* Execute the function body, as part of its own program:
                  * what it calls in turn is looked for there first. */
-                self->program = owner;
+                frame->program = owner;
                 call_r = dispatch_statements(self, fdecl->body_stmts,
                                              event_name, event_data,
                                              firing_source, child_scope);
-                self->program = caller;
+                frame->program = caller;
 
                 /* Extract return value if the function returned one */
                 if (call_r == POD_DISPATCH_RETURN)
@@ -4347,10 +4386,11 @@ program_get_vars(PodEngine   *self,
  */
 static void
 engine_restore_own_vars(PodEngine     *self,
+                        EngineProgram *caller,
                         EngineProgram *owner,
                         GHashTable    *scope)
 {
-    GPtrArray     *caller_vars = self->program->dsl->var_decls;
+    GPtrArray     *caller_vars = caller->dsl->var_decls;
     VarCacheEntry *entry;
     guint          index;
     guint          tier;
@@ -4536,6 +4576,13 @@ on_pod_recovery_timeout(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
+static void event_frame_open(PodEventFrame  *frame,
+                             PodEngine      *self,
+                             PodEventSource *source,
+                             const gchar    *event_name,
+                             GVariant       *event_data);
+static void event_frame_close(PodEventFrame *frame);
+
 /**
  * engine_dispatch_event:
  *
@@ -4553,12 +4600,10 @@ engine_dispatch_event(PodEventSource *source,
                       GVariant       *event_data,
                       gpointer        user_data)
 {
-    PodEngine      *self = POD_ENGINE(user_data);
-    guint           i;
-    guint           n_programs;
-    PodSelfContext *chain_ctx;
-    PodSelfContext *saved_ctx;
-    PodSelfModule  *self_mod;
+    PodEngine     *self = POD_ENGINE(user_data);
+    PodEventFrame  frame;
+    guint          i;
+    guint          n_programs;
 
     self->stats->events_dispatched++;
 
@@ -4594,28 +4639,7 @@ engine_dispatch_event(PodEventSource *source,
         g_date_time_unref(now);
     }
 
-    /*
-     * Open the `self` chain context. Everything this event triggers —
-     * every binding, pipe stage, block and nested branch — shares it, and
-     * it is torn down at the bottom of this function, which is what makes
-     * the chain store's lifespan exactly one event.
-     *
-     * The module keeps a stack rather than a single slot because a
-     * handler may emit an event that dispatches a nested chain; the inner
-     * chain must not clobber the outer one. self_ctx is saved and
-     * restored here for the same reason.
-     */
-    chain_ctx = pod_self_context_new(event_name,
-                                     pod_module_get_name(POD_MODULE(source)),
-                                     ++self->event_seq,
-                                     self->self_pod_states);
-
-    self_mod = engine_self_module(self);
-    if (self_mod != NULL)
-        pod_self_module_push_context(self_mod, chain_ctx);
-
-    saved_ctx      = self->self_ctx;
-    self->self_ctx = chain_ctx;
+    event_frame_open(&frame, self, source, event_name, event_data);
 
     /* Plain bindings, pod by pod */
     for (i = 0; i < self->pods->len; i++)
@@ -4773,7 +4797,6 @@ engine_dispatch_event(PodEventSource *source,
     for (i = 0; i < n_programs; i++)
     {
         EngineProgram *program = g_ptr_array_index(self->programs, i);
-        EngineProgram *saved_program;
         GHashTable    *result_scope;
 
         /* Unwinding a parked pipe (engine_settle()): no further programs. */
@@ -4815,23 +4838,15 @@ engine_dispatch_event(PodEventSource *source,
 
         engine_self_sync(self, NULL, result_scope);
 
-        saved_program = self->program;
-        self->program = program;
+        frame.program = program;
         dispatch_statements(self, program->dsl->statements, event_name,
                             event_data, source, result_scope);
-        self->program = saved_program;
+        frame.program = NULL;
 
         g_hash_table_unref(result_scope);
     }
 
-    /* Close the chain: the chain store and step history die here, which
-     * is what bounds their lifespan to a single event. */
-    self->self_ctx = saved_ctx;
-
-    if (self_mod != NULL)
-        pod_self_module_pop_context(self_mod);
-
-    pod_self_context_unref(chain_ctx);
+    event_frame_close(&frame);
 }
 
 /* --- Dispatches that can park (pod-pending.h) --- */
@@ -4845,14 +4860,17 @@ engine_dispatch_event(PodEventSource *source,
  * until the answer comes and the stack is switched back in from a source
  * on the engine's context. Nothing iterates a main loop in place to wait.
  *
- * The walker was never written to be entered twice at once: the `self`
- * chain context, the circuit breakers and the result scope all assume one
- * event at a time. So while a dispatch is alive -- parked, or suspended by
- * an embedder that switched stacks under one of its handlers -- an event
- * arriving from any other stack is queued, and the queue is drained in
- * order once the dispatch has finished. An event a handler raises from
- * the dispatch's own stack is dispatched there and then, nested, as it
- * always was.
+ * What the walker knows about the event it works on is on that stack too,
+ * or in the event's PodEventFrame, so several dispatches may be alive at
+ * once. They share what belongs to the engine: the circuit breakers, the
+ * pods' health, the persistent results and self's per-pod stores.
+ *
+ * Events are still dispatched one at a time and in order. While one that a
+ * source fired is alive -- parked, or suspended by an embedder that
+ * switched stacks under one of its handlers -- an event arriving from any
+ * other stack is queued, and the queue is drained in order once the
+ * dispatch has finished. An event a handler raises from the dispatch's own
+ * stack is dispatched there and then, nested, as it always was.
  *
  * A stack is 8 MiB of address space committed only as it is touched, with
  * a guard below it that is never mapped readable: an overflow faults
@@ -4876,6 +4894,8 @@ struct _PodDispatch
     gchar          *event_name;
     GVariant       *event_data;  /* (owned) (nullable) */
     PodPending     *parked_on;   /* (nullable): the answer it waits for */
+    PodEventFrame  *frame;       /* innermost event on this stack */
+    gint            main_depth;  /* in main loops, where it was switched in */
     gboolean        started;
     gboolean        done;
     gboolean        aborting;    /* the engine is stopping: unwind */
@@ -4991,15 +5011,92 @@ dispatch_runs_here(PodDispatch *d)
     return addr >= low && addr < low + POD_DISPATCH_STACK_SIZE;
 }
 
-/* Whether the calling code runs on @self's live dispatch. */
-static gboolean
-engine_on_dispatch_stack(PodEngine *self)
+/* The dispatch of @self the calling code runs on the stack of, if any. */
+static PodDispatch *
+engine_dispatch_here(PodEngine *self)
 {
-    return self->dispatch != NULL && dispatch_runs_here(self->dispatch);
+    guint i;
+
+    for (i = self->live->len; i > 0; i--)
+    {
+        PodDispatch *d = g_ptr_array_index(self->live, i - 1);
+
+        if (dispatch_runs_here(d))
+            return d;
+    }
+    return NULL;
+}
+
+/* The event the walker running on this stack works for. Never %NULL in
+ * the walker; a handler may be on a stack of its embedder's. */
+static PodEventFrame *
+engine_frame(PodEngine *self)
+{
+    PodDispatch *d = engine_dispatch_here(self);
+
+    return d != NULL ? d->frame : self->plain_frame;
 }
 
 /*
- * Whether the caller is a handler of the live dispatch, and not a source
+ * Opens the `self` chain context. Everything this event triggers -- every
+ * binding, pipe stage, block and nested branch -- shares it, and it is
+ * torn down when the frame is closed, which is what makes the chain
+ * store's lifespan exactly one event.
+ *
+ * The module keeps a stack of chains because a handler may raise an event
+ * that dispatches a nested one, and the inner chain must not clobber the
+ * outer; a dispatch that parks takes its own off it (dispatch_park()).
+ */
+static void
+event_frame_open(PodEventFrame  *frame,
+                 PodEngine      *self,
+                 PodEventSource *source,
+                 const gchar    *event_name,
+                 GVariant       *event_data)
+{
+    PodDispatch    *d     = engine_dispatch_here(self);
+    PodEventFrame **inner = d != NULL ? &d->frame : &self->plain_frame;
+    PodSelfModule  *self_mod;
+
+    memset(frame, 0, sizeof *frame);
+    frame->engine     = self;
+    frame->event_data = event_data;
+    frame->self_ctx   = pod_self_context_new(
+        event_name, pod_module_get_name(POD_MODULE(source)),
+        ++self->event_seq, self->self_pod_states);
+
+    self_mod = engine_self_module(self);
+    if (self_mod != NULL)
+        pod_self_module_push_context(self_mod, frame->self_ctx);
+
+    frame->outer = *inner;
+    *inner       = frame;
+}
+
+/* Closes the innermost event of this stack. */
+static void
+event_frame_close(PodEventFrame *frame)
+{
+    PodEngine      *self  = frame->engine;
+    PodDispatch    *d     = engine_dispatch_here(self);
+    PodEventFrame **inner = d != NULL ? &d->frame : &self->plain_frame;
+    PodSelfModule  *self_mod;
+
+    g_assert(*inner == frame);
+    *inner = frame->outer;
+
+    /* A `retry` round the handler that raised this event asks. */
+    if (frame->outer != NULL)
+        frame->outer->abandoned += frame->abandoned;
+
+    self_mod = engine_self_module(self);
+    if (self_mod != NULL)
+        pod_self_module_pop_context(self_mod);
+    pod_self_context_unref(frame->self_ctx);
+}
+
+/*
+ * Whether the caller is a handler of a live dispatch, and not a source
  * dispatched by a main loop that handler is waiting in. Both run on the
  * dispatch's stack; only the first may be dispatched on top of it. The
  * second was too: each event that arrived while a slow handler was waited
@@ -5009,8 +5106,28 @@ engine_on_dispatch_stack(PodEngine *self)
 static gboolean
 engine_in_handler(PodEngine *self)
 {
-    return (engine_on_dispatch_stack(self) || self->plain_depth > 0) &&
-           g_main_depth() <= self->main_depth;
+    PodDispatch *d = engine_dispatch_here(self);
+
+    if (d != NULL)
+        return g_main_depth() <= d->main_depth;
+    return self->plain_depth > 0 && g_main_depth() <= self->main_depth;
+}
+
+/* A dispatch that is parked, or is not: the oldest such, or NULL. */
+static PodDispatch *
+engine_find_dispatch(PodEngine *self,
+                     gboolean   parked)
+{
+    guint i;
+
+    for (i = 0; i < self->live->len; i++)
+    {
+        PodDispatch *d = g_ptr_array_index(self->live, i);
+
+        if ((d->parked_on != NULL) == parked)
+            return d;
+    }
+    return NULL;
 }
 
 /* Whether an event is being dispatched and cannot be waited out from here:
@@ -5019,13 +5136,24 @@ static gboolean
 engine_is_busy(PodEngine *self)
 {
     return self->plain_depth > 0 ||
-           (self->dispatch != NULL && self->dispatch->parked_on == NULL);
+           engine_find_dispatch(self, FALSE) != NULL;
 }
 
+/* Whether an event a source fires has to wait in the queue: behind another
+ * such until it has finished, and behind any that is being run. */
+static gboolean
+engine_events_wait(PodEngine *self)
+{
+    return self->dispatch != NULL || engine_is_busy(self);
+}
+
+/* Whether the dispatch the walker runs in is being unwound. */
 static gboolean
 engine_dispatch_aborting(PodEngine *self)
 {
-    return self->dispatch != NULL && self->dispatch->aborting;
+    PodDispatch *d = engine_dispatch_here(self);
+
+    return d != NULL && d->aborting;
 }
 
 /* A stack: a kept one, or a new mapping with its guard. NULL when the
@@ -5106,6 +5234,7 @@ dispatch_new(PodEngine      *engine,
         dispatch_live = g_ptr_array_new();
     g_ptr_array_add(dispatch_live, d);
     G_UNLOCK(dispatches);
+    g_ptr_array_add(engine->live, d);
     return d;
 }
 
@@ -5118,6 +5247,7 @@ dispatch_free(PodDispatch *d)
     G_LOCK(dispatches);
     g_ptr_array_remove_fast(dispatch_live, d);
     G_UNLOCK(dispatches);
+    g_ptr_array_remove(d->engine->live, d);
 
     dispatch_stack_free(d->mapping);
     g_clear_object(&d->source);
@@ -5158,19 +5288,48 @@ dispatch_switch_in(PodDispatch *d)
         g_private_set(&dispatch_starting, d);
         d->started = TRUE;
     }
-    d->engine->main_depth = g_main_depth();
+    d->main_depth = g_main_depth();
     dispatch_asan_enter(d, &save);
     swapcontext(&d->caller, &d->context);
     dispatch_asan_left(save);
 }
 
-/* On @d's own stack: back to whoever switched it in, until resumed. */
+/* Puts the chains of @frame and the events it is nested in back on the
+ * self module's stack, outermost first. */
+static void
+event_frame_push_chains(PodSelfModule *self_mod,
+                        PodEventFrame *frame)
+{
+    if (frame == NULL)
+        return;
+    event_frame_push_chains(self_mod, frame->outer);
+    pod_self_module_push_context(self_mod, frame->self_ctx);
+}
+
+/*
+ * On @d's own stack: back to whoever switched it in, until resumed.
+ *
+ * Its chains leave the self module's stack meanwhile. They are on top: what
+ * was switched in after @d has parked or finished before it gets here. Left
+ * there, they would be in the way of the chain beneath, and be taken off by
+ * the next dispatch to finish.
+ */
 static void
 dispatch_park(PodDispatch *d)
 {
+    PodSelfModule *self_mod = engine_self_module(d->engine);
+    PodEventFrame *frame;
+
+    for (frame = d->frame; self_mod != NULL && frame != NULL;
+         frame = frame->outer)
+        pod_self_module_pop_context(self_mod);
+
     dispatch_asan_leave(d, FALSE);
     swapcontext(&d->context, &d->caller);
     dispatch_asan_entered(d);
+
+    if (self_mod != NULL)
+        event_frame_push_chains(self_mod, d->frame);
 }
 
 /*
@@ -5210,7 +5369,7 @@ engine_dispatch_settled(PodEngine   *self,
 }
 
 /* Dispatches one event now: on a new stack when one can be had (it may
- * park), on this one otherwise. Only when no dispatch is alive. */
+ * park), on this one otherwise. Only when events need not wait. */
 static void
 engine_dispatch_now(PodEngine      *self,
                     PodEventSource *source,
@@ -5312,7 +5471,7 @@ engine_drain_cb(gpointer data)
     PodQueuedEvent *q;
     gboolean        more   = FALSE;
 
-    if (self->dispatch == NULL && self->plain_depth == 0)
+    if (!engine_events_wait(self))
     {
         if (self->reload_wanted)
         {
@@ -5326,7 +5485,7 @@ engine_drain_cb(gpointer data)
             queued_event_free(q);
         }
         /* One that parked is followed by engine_dispatch_settled(). */
-        more = self->dispatch == NULL &&
+        more = !engine_events_wait(self) &&
                (self->reload_wanted ||
                 !g_queue_is_empty(self->queued_events));
     }
@@ -5352,7 +5511,7 @@ engine_drain(PodEngine *self)
 {
     PodQueuedEvent *q;
 
-    if (self->dispatch != NULL || self->plain_depth > 0)
+    if (engine_events_wait(self))
         return;
 
     if (self->state == POD_ENGINE_STATE_STOPPED)
@@ -5395,7 +5554,7 @@ engine_drain_in_place(PodEngine *self)
     deadline = g_get_monotonic_time() +
         (gint64)self->config->graceful_shutdown_timeout * G_USEC_PER_SEC;
 
-    while (self->dispatch == NULL && self->plain_depth == 0 &&
+    while (!engine_events_wait(self) &&
            (q = engine_unqueue_event(self)) != NULL)
     {
         if (self->state != POD_ENGINE_STATE_STOPPED &&
@@ -5421,9 +5580,9 @@ engine_drain_in_place(PodEngine *self)
  *
  * Signal handler connected to each PodEventSource's "event-fired" signal.
  * Picks the stack the event is dispatched on (see "Dispatches that can
- * park" above): nested, on this one, when a handler of the live dispatch
- * raised it; queued when a dispatch is alive anyway, or others already
- * wait; on a new stack of its own otherwise.
+ * park" above): nested, on this one, when a handler of a live dispatch
+ * raised it; queued when it has to wait, or others already do; on a new
+ * stack of its own otherwise.
  */
 static void
 on_event_fired_cb(PodEventSource *source,
@@ -5439,8 +5598,7 @@ on_event_fired_cb(PodEventSource *source,
         return;
     }
 
-    if (self->dispatch != NULL || self->plain_depth > 0 ||
-        !g_queue_is_empty(self->queued_events))
+    if (engine_events_wait(self) || !g_queue_is_empty(self->queued_events))
     {
         engine_queue_event(self, source, event_name, event_data);
         return;
@@ -5686,37 +5844,59 @@ pod_pending_wait(PodPending  *self,
 }
 
 /*
- * Before the engine stops or reloads: no handler may park from here on, a
- * parked pipe is resumed at once with G_IO_ERROR_CANCELLED and unwound
- * (its remaining steps are skipped), and whatever queued up behind it is
- * dispatched now, in place. A dispatch an embedder has suspended, or whose
- * handler waits in the main loop this was called from, cannot be switched
- * in from here; it is marked, and unwinds the next time it runs.
+ * Ends a dispatch before its time: the answer it is parked on fails with
+ * @why, and the pipe unwinds, here and now -- its remaining steps are
+ * skipped. One an embedder has suspended, or whose handler waits in the
+ * main loop this was called from, cannot be switched in from here; it is
+ * marked, and unwinds the next time it runs.
+ */
+static void
+dispatch_abort(PodDispatch *d,
+               const gchar *why)
+{
+    PodPending *pending;
+
+    d->aborting = TRUE;
+    if (d->parked_on == NULL)
+        return;
+
+    pending = pod_pending_ref(d->parked_on);
+    pending_answer(pending, NULL,
+                   g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                       why));
+    pending_resume(pending);
+}
+
+/*
+ * Before the engine stops or reloads: no handler may park from here on,
+ * every parked pipe is resumed at once with G_IO_ERROR_CANCELLED and
+ * unwound, oldest first, and whatever queued up behind them is dispatched
+ * now, in place.
  */
 static void
 engine_settle(PodEngine *self)
 {
-    PodDispatch *d = self->dispatch;
+    PodDispatch *d;
+    guint        i;
 
     self->parking_blocked++;
     self->settling = TRUE;
 
-    if (d != NULL)
-        d->aborting = TRUE;
-    if (d != NULL && d->parked_on != NULL)
-    {
-        PodPending *pending = pod_pending_ref(d->parked_on);
+    /* All of them first: one that unwinds may run another in a loop. */
+    for (i = 0; i < self->live->len; i++)
+        ((PodDispatch *)g_ptr_array_index(self->live, i))->aborting = TRUE;
 
+    /* None parks again, so each turn leaves one parked pipe fewer. */
+    while ((d = engine_find_dispatch(self, TRUE)) != NULL)
+    {
         g_message("pod-engine: failing the pipe parked on '%s' (the engine "
                   "is stopping or reloading)", d->event_name);
-        pending_answer(pending, NULL,
-                       g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED,
-                                           "the engine stopped while this "
-                                           "handler was waiting"));
-        pending_resume(pending);
+        dispatch_abort(d, "the engine stopped while this handler was "
+                          "waiting");
     }
-    else if (d != NULL)
+    for (i = 0; i < self->live->len; i++)
     {
+        d = g_ptr_array_index(self->live, i);
         g_message("pod-engine: '%s' is still being dispatched; it unwinds "
                   "when it next runs", d->event_name);
     }
@@ -5753,7 +5933,7 @@ pod_engine_has_parked_pipe(PodEngine *self)
 {
     g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
 
-    return self->dispatch != NULL && self->dispatch->parked_on != NULL;
+    return engine_find_dispatch(self, TRUE) != NULL;
 }
 
 guint
@@ -5906,6 +6086,7 @@ pod_engine_dispose(GObject *object)
     /* No dispatch is alive here: each holds a reference to the engine.
      * What queued behind the last one was dispatched or dropped then. */
     g_clear_pointer(&self->drain_source, pod_engine_destroy_source);
+    g_clear_pointer(&self->live, g_ptr_array_unref);
     if (self->queued_events != NULL)
     {
         g_queue_free_full(self->queued_events,
@@ -6159,7 +6340,6 @@ pod_engine_init(PodEngine *self)
     self->pod_instances       = g_ptr_array_new_with_free_func(g_object_unref);
     self->programs            = g_ptr_array_new_with_free_func(
                                     engine_program_free);
-    self->program             = NULL;
     self->failure_bindings    = g_ptr_array_new_with_free_func(g_object_unref);
     self->persistent_scope    = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                        g_free,
@@ -6178,9 +6358,10 @@ pod_engine_init(PodEngine *self)
         (GDestroyNotify)pod_engine_destroy_source);
     self->tracer              = NULL;
     self->self_pod_states     = pod_self_pod_states_new();
-    self->self_ctx            = NULL;
     self->event_seq           = 0;
+    self->live                = g_ptr_array_new();
     self->dispatch            = NULL;
+    self->plain_frame         = NULL;
     self->queued_events       = g_queue_new();
     self->plain_depth         = 0;
     self->parking_blocked     = 0;
@@ -8463,20 +8644,20 @@ pod_engine_stop(PodEngine *self)
      * that still dispatch through the normal binding pipeline.
      */
     {
-        PodDispatch *d        = self->dispatch;
-        gboolean     aborting = d != NULL && d->aborting;
-        gint         depth    = self->main_depth;
+        PodDispatch *d        = engine_dispatch_here(self);
+        gint        *depth    = d != NULL ? &d->main_depth : &self->main_depth;
+        gint         before   = *depth;
 
         /* Called from a loop a handler waits in, as a signal is: the hooks'
          * events are ours, not strangers' to queue behind that handler,
          * and it is the handler's pipe that unwinds, not theirs. */
-        if (d != NULL && dispatch_runs_here(d))
+        if (d != NULL)
             d->aborting = FALSE;
-        self->main_depth = g_main_depth();
+        *depth = g_main_depth();
         pod_engine_call_lifecycle_hooks_stop(self);
-        self->main_depth = depth;
-        if (d != NULL && self->dispatch == d)
-            d->aborting = aborting;
+        *depth = before;
+        if (d != NULL)
+            d->aborting = TRUE;
     }
 
     /* Cancel recovery timers before stopping sources — prevents timer
@@ -8576,11 +8757,12 @@ pod_engine_reload_config(PodEngine  *self,
      */
     if (engine_is_busy(self))
     {
+        PodDispatch *d = engine_find_dispatch(self, FALSE);
+
         g_set_error(error, POD_ERROR, POD_ERROR_RELOAD_FAILED,
                     "Cannot reload: '%s' is still being dispatched; reload "
                     "again once it has finished",
-                    self->dispatch != NULL ? self->dispatch->event_name
-                                           : "an event");
+                    d != NULL ? d->event_name : "an event");
         return FALSE;
     }
 
