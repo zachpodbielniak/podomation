@@ -10,8 +10,8 @@
 #include <podomation.h>
 #include <glib/gstdio.h>
 #include <string.h>
-#include <time.h>
 
+#include "pod-test-cpu.h"
 #include "pod-test-quiet.h"
 
 /*
@@ -323,6 +323,7 @@ typedef struct
 	gchar            *path;      /* PATH as it was */
 	PodJournalModule *module;
 	GPtrArray        *got;       /* "message" or "message?" if undecided */
+	gboolean          whole;     /* whether not to cut them to 8 letters */
 } Journal;
 
 static void
@@ -340,7 +341,8 @@ on_entry(PodEventSource *source,
 	g_assert_cmpstr(name, ==, "on_entry");
 	g_assert_true(g_variant_lookup(data, "message", "&s", &message));
 	g_assert_true(g_variant_lookup(data, "undecided", "b", &undecided));
-	g_ptr_array_add(j->got, g_strdup_printf("%.8s%s", message,
+	g_ptr_array_add(j->got, g_strdup_printf("%.*s%s",
+	                                        j->whole ? -1 : 8, message,
 	                                        undecided ? "?" : ""));
 }
 
@@ -367,6 +369,7 @@ journal_init(Journal     *j,
 	path = g_strconcat(j->dir, ":", j->path, NULL);
 	g_setenv("PATH", path, TRUE);
 
+	j->whole = FALSE;
 	j->got = g_ptr_array_new_with_free_func(g_free);
 	j->module = pod_journal_module_new(NULL);
 	j->module->match_pattern = g_strdup(pattern);
@@ -501,15 +504,6 @@ test_journal_module_missing_text(void)
 	journal_clear(&j);
 }
 
-static gint64
-main_thread_us(void)
-{
-	struct timespec now;
-
-	g_assert_cmpint(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now), ==, 0);
-	return (gint64)now.tv_sec * G_USEC_PER_SEC + now.tv_nsec / 1000;
-}
-
 /*
  * Breaks if the pattern is tried on the main loop's thread, or if a flood of
  * entries that it is not decided on holds up those behind them for 50 ms
@@ -531,14 +525,14 @@ test_journal_module_flood(void)
 
 	pod_test_quiet_begin(&quiet);
 	journal_init(&j, UNSOUND, lines->str);
-	used = main_thread_us();
+	used = pod_test_cpu_ms();
 	journal_run(&j, "last!?");
-	used = main_thread_us() - used;
+	used = pod_test_cpu_ms() - used;
 	said = pod_test_quiet_end(&quiet);
 
-	g_test_message("main thread: %" G_GINT64_FORMAT " us", used);
+	g_test_message("main thread: %" G_GINT64_FORMAT " ms", used);
 	g_assert_cmpuint(j.got->len, ==, 301);
-	g_assert_cmpint(used, <, UNDECIDED_MAX * POD_REGEX_BUDGET_MS * 1000 / 2);
+	g_assert_cmpint(used, <, UNDECIDED_MAX * POD_REGEX_BUDGET_MS / 2);
 	g_assert_nonnull(strstr(said, "untried"));
 	journal_clear(&j);
 }
@@ -604,6 +598,83 @@ test_journal_module_stop_while_trying(void)
 	}
 }
 
+/* Breaks if the main loop reads an entry's JSON, or if an entry that is too
+ * long for it is held in memory, dropped, or taken for an ordinary one. */
+static void
+test_journal_module_long_lines(void)
+{
+	g_autoptr(GString) lines = g_string_new(NULL);
+	g_autoptr(GString) most = NULL;
+	Journal            j;
+	gint64             used;
+	guint              i;
+	guint              k;
+
+	/* Fields that whoever logged it made up, 14 MB of them. */
+	g_string_append(lines, "{\"MESSAGE\":\"first!\"");
+	for (i = 0; i < 1000; i++)
+	{
+		g_string_append_printf(lines, ",\"FIELD%u\":\"", i);
+		for (k = 0; k < 2400; k++)
+			g_string_append(lines, "\\u0001");
+		g_string_append_c(lines, '"');
+	}
+	g_string_append(lines, "}\n");
+
+	/* As long as is read, and together a second's work for json-glib. */
+	most = g_string_new("1");
+	while (most->len < 900 * 1024)
+		g_string_append(most, ",{}");
+	for (i = 0; i < 4; i++)
+		g_string_append_printf(lines,
+			"{\"MESSAGE\":\"%02u\",\"FIELD\":[%s]}\n", i, most->str);
+	g_string_append(lines, "{\"MESSAGE\":\"last!\"}\n");
+
+	journal_init(&j, NULL, lines->str);
+	used = pod_test_cpu_ms();
+	journal_run(&j, "last!");
+	used = pod_test_cpu_ms() - used;
+	g_test_message("main thread: %" G_GINT64_FORMAT " ms", used);
+
+	g_assert_cmpuint(j.got->len, ==, 6);
+	g_assert_cmpstr(g_ptr_array_index(j.got, 0), ==, "?");
+	for (i = 0; i < 4; i++)
+	{
+		g_autofree gchar *want = g_strdup_printf("%02u", i);
+
+		g_assert_cmpstr(g_ptr_array_index(j.got, i + 1), ==, want);
+	}
+	/* To read 18 MB from the pipe, and no more than that. */
+	g_assert_cmpint(used, <, POD_TEST_CPU_LIMIT(200));
+	journal_clear(&j);
+}
+
+/* Breaks if journalctl is not asked for the fields that are used, and for
+ * none but them. */
+static void
+test_journal_module_fields(void)
+{
+	static const gchar script[] =
+		"#!/bin/sh\nprintf '{\"MESSAGE\":\"%s\"}\\n' \"$*\"\n";
+	g_autofree gchar *path = NULL;
+	Journal           j;
+	const gchar      *said;
+
+	journal_init(&j, NULL, "");
+	path = g_build_filename(j.dir, "journalctl", NULL);
+	g_assert_true(g_file_set_contents(path, script, -1, NULL));
+	pod_event_source_stop(POD_EVENT_SOURCE(j.module));
+	pod_event_source_start(POD_EVENT_SOURCE(j.module), NULL, NULL);
+	j.whole = TRUE;
+	while (j.got->len == 0)
+		g_main_context_iteration(NULL, TRUE);
+	said = g_ptr_array_index(j.got, 0);
+	g_assert_nonnull(strstr(said, "--output=json"));
+	g_assert_nonnull(strstr(said, "--output-fields=MESSAGE,PRIORITY,"
+	                              "SYSLOG_IDENTIFIER,_PID,_SYSTEMD_UNIT"));
+	journal_clear(&j);
+}
+
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
@@ -659,6 +730,10 @@ main(int   argc,
 	                test_journal_module_flood);
 	g_test_add_func("/journal-module/pattern/stop-while-trying",
 	                test_journal_module_stop_while_trying);
+
+	g_test_add_func("/journal-module/long-lines",
+	                test_journal_module_long_lines);
+	g_test_add_func("/journal-module/fields", test_journal_module_fields);
 
 	return g_test_run();
 }
