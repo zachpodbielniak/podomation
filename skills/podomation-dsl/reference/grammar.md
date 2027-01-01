@@ -209,7 +209,9 @@ A failure is retried only if the handler *returned* it. An attempt whose handler
 `handler_timeout_seconds` is not retried: the timed-out handler is abandoned, not
 stopped, and may still be acting, so a retry would repeat its side effects. The block
 stops there, warns, and sets `{error}` with `type` `retry_skipped_abandoned` and a
-message saying the first call may still be acting.
+message saying the first call may still be acting. Nor is an attempt retried that failed
+because a regular expression could not be decided on the text; `type` is then
+`retry_skipped_undecided`.
 
 ```pod
 pod t = timer->new(1000);

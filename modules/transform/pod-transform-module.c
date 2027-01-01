@@ -240,6 +240,7 @@ regex_gave_up(const GError *error)
  * @handler_name: the handler that cannot answer
  * @pattern: its pattern
  * @error: (transfer full): why
+ * @event_data: what the handler was given
  * @result: (out) (optional): where the handler's result goes
  *
  * Fails a handler that could not find out whether @pattern matches. The
@@ -251,11 +252,15 @@ static gboolean
 regex_fail(const gchar  *handler_name,
            const gchar  *pattern,
            GError       *error,
+           GVariant     *event_data,
            GVariant    **result)
 {
     if (regex_gave_up(error))
+    {
         g_warning("Transform: %s is undecided: %s", handler_name,
                   error->message);
+        pod_dispatch_undecided(event_data);
+    }
     else
         g_warning("Transform: invalid regex '%s': %s", pattern,
                   error->message);
@@ -340,7 +345,7 @@ handle_regex_extract(GVariant  *event_data,
         g_match_info_free(match_info);
         g_clear_pointer(&regex, g_regex_unref);
         g_variant_unref(str_var);
-        return regex_fail("regex_extract", pattern, error, result);
+        return regex_fail("regex_extract", pattern, error, event_data, result);
     }
 
     if (result != NULL)
@@ -684,7 +689,7 @@ handle_filter(GVariant  *event_data,
         {
             g_free(actual);
             g_clear_pointer(&field_var, g_variant_unref);
-            return regex_fail("filter", expected, error, result);
+            return regex_fail("filter", expected, error, event_data, result);
         }
     }
     else

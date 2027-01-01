@@ -45,7 +45,7 @@ LIB_SOURCES := $(shell find $(SRCDIR) -name '*.c' -type f 2>/dev/null)
 LIB_OBJECTS = $(patsubst $(SRCDIR)/%.c,$(OBJDIR)/%.o,$(LIB_SOURCES))
 
 # Public headers (all .h files to install)
-PUBLIC_HEADERS := $(shell find $(SRCDIR) -name '*.h' -type f 2>/dev/null)
+PUBLIC_HEADERS := $(shell find $(SRCDIR) -name '*.h' ! -name '*-private.h' -type f 2>/dev/null)
 
 # Test files
 TEST_SOURCES = $(wildcard $(TESTDIR)/test-*.c)

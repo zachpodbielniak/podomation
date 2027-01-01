@@ -599,6 +599,32 @@ gboolean pod_engine_has_rules_for(PodEngine      *self,
 void pod_dispatch_end_pipe(GVariant *event_data);
 
 /**
+ * pod_dispatch_undecided:
+ * @event_data: (nullable): the event data the calling handler was given
+ *
+ * For a handler that cannot tell what it was asked, because of the text it
+ * was given: a regular expression that pod_regex_check() gives up on, say.
+ * The handler calls this and returns %FALSE. It has failed then, and so have
+ * its rule and the event, as for a condition that cannot be decided: the
+ * outcome is %POD_FILTER_FAILED unless a `try`, or the `on_failure` of a
+ * `retry`, catches it. But neither the pod's health nor a circuit breaker
+ * counts it, since whoever writes such texts could otherwise turn the rule
+ * off for everybody, and `retry` does not try again.
+ *
+ * It is without effect if the handler returns %TRUE or is given up at its
+ * timeout. Called together with pod_dispatch_end_pipe() it is what counts.
+ *
+ * It may be called from any thread, before the handler returns; the event is
+ * found as by pod_dispatch_end_pipe(), with the same limits. So a handler on
+ * a worker needs the very @event_data it was given, and once a handler of an
+ * event has been given up at its timeout, calls from another thread no
+ * longer reach that event: what fails then is counted.
+ *
+ * Since: 1.9.0
+ */
+void pod_dispatch_undecided(GVariant *event_data);
+
+/**
  * pod_engine_get_ended_pipe_count:
  * @self: a #PodEngine
  *

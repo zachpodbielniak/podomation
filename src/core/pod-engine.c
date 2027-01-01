@@ -32,12 +32,13 @@
 #include "interfaces/pod-lifecycle-hook.h"
 #include "dsl/pod-dsl-parser.h"
 #include "pod-interpolation.h"
+#include "pod-interpolation-private.h"
 #include "pod-circuit-breaker.h"
 #include "pod-tracer.h"
 #include "pod-self.h"
 #include "pod-util.h"
 #include "pod-pending.h"
-#include "pod-regex.h"
+#include "pod-regex-private.h"
 #include "pod-admin-server.h"
 #include "pod-metrics-server.h"
 
@@ -54,10 +55,29 @@ typedef struct _PodDispatch PodDispatch;
 /* What the walker keeps for the event it is working on; see below. */
 typedef struct _PodEventFrame PodEventFrame;
 
+/* Over what other threads may touch: see dispatch_live below. */
+G_LOCK_DEFINE_STATIC(dispatches);
+
 static PodEventFrame *engine_frame(PodEngine *self);
 static void event_frame_abandoned(PodEventFrame *frame, guint64 n);
 static gboolean engine_dispatch_aborting(PodEngine *self);
-static gboolean engine_call_uncounted(PodEngine *self);
+
+/*
+ * PodCallOutcome:
+ * @POD_CALL_COUNTED: a success or a failure, as the handler says
+ * @POD_CALL_ENDED: neither: it ended its pipe (pod_dispatch_end_pipe()), or
+ *   its event was cancelled
+ * @POD_CALL_UNDECIDED: it failed because it could not tell
+ *   (pod_dispatch_undecided()): its rule has failed, and neither the pod nor
+ *   a circuit breaker hears of it
+ */
+typedef enum {
+    POD_CALL_COUNTED = 0,
+    POD_CALL_ENDED,
+    POD_CALL_UNDECIDED
+} PodCallOutcome;
+
+static PodCallOutcome engine_call_outcome(PodEngine *self, gboolean ok);
 static gboolean engine_dispatch_cancelled(PodEngine *self);
 
 /**
@@ -134,6 +154,14 @@ struct _PodEventFrame
     gboolean        failed;      /* a rule failed and nothing caught it */
     gboolean        skipped;     /* a rule for it could not be run */
     gboolean        end_pipe;    /* pod_dispatch_end_pipe(); `dispatches` */
+    gboolean        undecided;   /* pod_dispatch_undecided(); `dispatches` */
+    gboolean        unwinding;   /* the POD_DISPATCH_ERROR on its way up is
+                                  * that of something undecided */
+
+    /* What is left for the engine's own regular expressions: the
+     * outermost event's, shared by those its handlers raise. */
+    gint64         *regex_left;
+    gint64          regex_own;
 
     /* What `include` statements have read for this event. It is kept until
      * the event is over, since its functions may be called that long, and
@@ -730,6 +758,57 @@ typedef enum {
     POD_VERDICT_YES = 1
 } PodVerdict;
 
+/**
+ * PodDispatchResult:
+ * @POD_DISPATCH_OK: statement executed successfully
+ * @POD_DISPATCH_ERROR: statement execution failed
+ * @POD_DISPATCH_BREAK: break signal from loop body
+ * @POD_DISPATCH_CONTINUE: continue signal from loop body
+ * @POD_DISPATCH_RETURN: return signal from function body
+ *
+ * Result codes for dispatch_statements() to propagate loop control
+ * and function return signals.
+ */
+typedef enum {
+    POD_DISPATCH_OK = 0,
+    POD_DISPATCH_ERROR,
+    POD_DISPATCH_BREAK,
+    POD_DISPATCH_CONTINUE,
+    POD_DISPATCH_RETURN
+} PodDispatchResult;
+
+/* Until pod_regex_budget_leave(), what is matched comes out of what the event
+ * being dispatched has for it. */
+static gint64 *
+engine_budget_enter(PodEngine *self)
+{
+    PodEventFrame *frame = engine_frame(self);
+
+    return pod_regex_budget_enter(frame != NULL ? frame->regex_left : NULL);
+}
+
+/*
+ * Something that the walker is at cannot be decided. Statements end for it
+ * as for any failure, and whoever catches that failure can tell.
+ */
+static PodDispatchResult
+engine_undecided(PodEngine *self)
+{
+    engine_frame(self)->unwinding = TRUE;
+    return POD_DISPATCH_ERROR;
+}
+
+/* Whoever catches a POD_DISPATCH_ERROR asks this, and once. */
+static gboolean
+engine_caught_undecided(PodEngine *self)
+{
+    PodEventFrame *frame = engine_frame(self);
+    gboolean       undecided = frame->unwinding;
+
+    frame->unwinding = FALSE;
+    return undecided;
+}
+
 /* How often a condition on this thread has found something missing and was
  * taken for "no"; engine_condition() asks. */
 static __thread guint conditions_unresolved;
@@ -771,7 +850,8 @@ evaluate_condition(PodDslCondition *cond,
      * pod whose bindings were (correctly) skipped because it isn't the
      * firing source.  This is expected, not an error — just evaluate
      * to FALSE so neither branch fires. */
-    variant = g_hash_table_lookup(result_scope, cond->result_name);
+    variant = pod_interpolation_lookup_result(result_scope, cond->result_name,
+                                              cond->property_name);
     if (variant == NULL)
     {
         g_debug("pod-engine: condition references result '%s' "
@@ -922,29 +1002,22 @@ do_compare:
     case POD_DSL_CMP_NMATCH:
         {
             GError          *regex_err = NULL;
-            GRegex          *regex;
             GMatchInfo      *match_info = NULL;
             gboolean         matched;
             GVariantBuilder  rb;
             GVariant        *rematch_dict;
 
             /* The text may have been written to keep the matcher busy. */
-            regex = pod_regex_check(cond->value, actual_str, FALSE,
-                                    &regex_err)
-                    ? g_regex_new(cond->value, 0, 0, &regex_err) : NULL;
-            matched = regex != NULL &&
-                      g_regex_match_full(regex, actual_str, -1, 0, 0,
-                                         &match_info, &regex_err);
+            matched = pod_regex_match_within(cond->value, actual_str,
+                                             &match_info, &regex_err);
             if (regex_err != NULL)
             {
                 g_warning("pod-engine: a condition on '%s' is undecided%s: %s",
                           cond->result_name,
-                          regex == NULL && !engine_regex_gave_up(regex_err)
-                              ? ", invalid regex" : "",
+                          engine_regex_gave_up(regex_err)
+                              ? "" : ", invalid regex",
                           regex_err->message);
                 g_error_free(regex_err);
-                g_match_info_free(match_info);
-                g_clear_pointer(&regex, g_regex_unref);
                 result = POD_VERDICT_UNDECIDED;
                 break;
             }
@@ -1046,7 +1119,6 @@ do_compare:
             result = (cond->op == POD_DSL_CMP_MATCH) ? matched : !matched;
 
             g_match_info_free(match_info);
-            g_regex_unref(regex);
         }
         break;
     }
@@ -1255,6 +1327,12 @@ on_handler_timeout_cb(gpointer user_data)
 
     ctx->engine->stats->handler_timeouts++;
     event_frame_abandoned(ctx->frame, 1);
+
+    /* It said that it could not decide, and then did not return: that is a
+     * timeout like any other. */
+    G_LOCK(dispatches);
+    ctx->frame->undecided = FALSE;
+    G_UNLOCK(dispatches);
 
     g_set_error(&ctx->error,
                 POD_ERROR,
@@ -1575,13 +1653,15 @@ event_name_matches(const gchar *pattern,
         gsize             len;
         g_autofree gchar *regex_str = NULL;
         g_autoptr(GError) why = NULL;
+        gboolean          matched;
 
         len = strlen(pattern);
         if (len <= 2)
             return POD_VERDICT_NO;   /* empty regex "//" never matches */
 
         regex_str = g_strndup(pattern + 1, len - 2);
-        if (!pod_regex_check(regex_str, event_name, FALSE, &why))
+        matched = pod_regex_match_within(regex_str, event_name, NULL, &why);
+        if (why != NULL)
         {
             /* The parser lets no invalid one through. */
             if (!engine_regex_gave_up(why))
@@ -1590,8 +1670,7 @@ event_name_matches(const gchar *pattern,
                       "%s", event_name, why->message);
             return POD_VERDICT_UNDECIDED;
         }
-        return g_regex_match_simple(regex_str, event_name, 0, 0)
-               ? POD_VERDICT_YES : POD_VERDICT_NO;
+        return matched ? POD_VERDICT_YES : POD_VERDICT_NO;
     }
 
     /* Glob match: contains '*' or '?' */
@@ -1609,8 +1688,10 @@ engine_event_matches(PodEngine   *self,
                      const gchar *pattern,
                      const gchar *event_name)
 {
-    PodVerdict verdict = event_name_matches(pattern, event_name);
+    gint64     *outer   = engine_budget_enter(self);
+    PodVerdict  verdict = event_name_matches(pattern, event_name);
 
+    pod_regex_budget_leave(outer);
     if (verdict == POD_VERDICT_UNDECIDED)
         engine_frame(self)->failed = TRUE;
     return verdict == POD_VERDICT_YES;
@@ -1891,13 +1972,16 @@ engine_interpolate(PodEngine   *self,
                    const gchar *text,
                    GHashTable  *scope)
 {
-    guint  unresolved;
-    guint  refused;
-    guint  now;
-    gchar *value;
+    guint   unresolved;
+    guint   refused;
+    guint   now;
+    gint64 *outer;
+    gchar  *value;
 
     pod_interpolation_get_problems(&unresolved, &refused);
+    outer = engine_budget_enter(self);
     value = pod_interpolate_string_with_config(self->config, text, scope);
+    pod_regex_budget_leave(outer);
     pod_interpolation_get_problems(&now, NULL);
     if (engine_regex_refused(refused) ||
         (self->config->interpolation_strict && now != unresolved))
@@ -1906,37 +1990,39 @@ engine_interpolate(PodEngine   *self,
 }
 
 /*
- * build_handler_params:
- *
- * The parameter tuple for one handler call, from the arguments as they
- * were written: named ones through the handler's own parameter list,
- * positional ones as they stand. Every call takes its parameters from
- * here -- a binding, a pipe stage, a direct call in a function -- so that
- * `name: "value"` means the same in all of them; the last two used to
- * read the positional list only, and called the handler with nothing.
- *
- * @params is set to a reference the caller owns, or %NULL when there are
- * no arguments.
- *
- * Returns: %FALSE, with the failure logged and counted, when the
- *   arguments cannot be built and the call must not be made
+ * PodBindingResult:
+ * @POD_BINDING_FAILED: its handler, or one further down its pipe, failed
+ * @POD_BINDING_DONE: it ran, or was not for this event, or was passed over
+ * @POD_BINDING_ENDED: its pipe was ended by a handler that had nothing to
+ *   act on, or by whoever cancelled the event; neither success nor failure
+ * @POD_BINDING_UNDECIDED: a regular expression in its where clause or its
+ *   arguments could not be matched in good time, or a handler says so of
+ *   itself. The rule has failed, but that is the text's doing, and who
+ *   writes texts must not be able to turn off a pod or open a breaker with
+ *   them.
  */
+typedef enum {
+    POD_BINDING_FAILED = 0,
+    POD_BINDING_DONE,
+    POD_BINDING_ENDED,
+    POD_BINDING_UNDECIDED
+} PodBindingResult;
+
+/* For build_handler_params(), which see. */
 static gboolean
-build_handler_params(PodEngine        *self,
-                     PodEventHandler  *handler,
-                     const gchar      *func_name,
-                     GPtrArray        *args,
-                     GHashTable       *kwargs,
-                     GHashTable       *result_scope,
-                     const gchar      *event_name,
-                     GVariant        **params)
+build_params(PodEngine        *self,
+             PodEventHandler  *handler,
+             const gchar      *func_name,
+             GPtrArray        *args,
+             GHashTable       *kwargs,
+             GHashTable       *result_scope,
+             const gchar      *event_name,
+             GVariant        **params)
 {
     GVariant **children;
     guint      k;
-    guint      refused;
 
     *params = NULL;
-    pod_interpolation_get_problems(NULL, &refused);
 
     if (kwargs != NULL && g_hash_table_size(kwargs) > 0)
     {
@@ -1994,15 +2080,59 @@ build_handler_params(PodEngine        *self,
         g_free(children);
     }
 
+    return TRUE;
+}
+
+/*
+ * build_handler_params:
+ *
+ * The parameter tuple for one handler call, from the arguments as they
+ * were written: named ones through the handler's own parameter list,
+ * positional ones as they stand. Every call takes its parameters from
+ * here -- a binding, a pipe stage, a direct call in a function -- so that
+ * `name: "value"` means the same in all of them; the last two used to
+ * read the positional list only, and called the handler with nothing.
+ *
+ * @params is set to a reference the caller owns, or %NULL when there are
+ * no arguments.
+ *
+ * Returns: %POD_BINDING_DONE; or, with the failure logged and counted, what
+ *   becomes of the binding when the arguments cannot be built and the call
+ *   must not be made: %POD_BINDING_UNDECIDED when it is a regular expression
+ *   that could not make one of them, and else %POD_BINDING_FAILED
+ */
+static PodBindingResult
+build_handler_params(PodEngine        *self,
+                     PodEventHandler  *handler,
+                     const gchar      *func_name,
+                     GPtrArray        *args,
+                     GHashTable       *kwargs,
+                     GHashTable       *result_scope,
+                     const gchar      *event_name,
+                     GVariant        **params)
+{
+    guint     refused;
+    gint64   *outer;
+    gboolean  built;
+
+    pod_interpolation_get_problems(NULL, &refused);
+    outer = engine_budget_enter(self);
+    built = build_params(self, handler, func_name, args, kwargs,
+                         result_scope, event_name, params);
+    pod_regex_budget_leave(outer);
+
     /* An argument a regular expression was to make, and did not. */
     if (engine_regex_refused(refused))
     {
-        g_clear_pointer(params, g_variant_unref);
-        self->stats->interpolation_errors++;
-        self->stats->handlers_failed++;
-        return FALSE;
+        if (built)
+        {
+            g_clear_pointer(params, g_variant_unref);
+            self->stats->interpolation_errors++;
+            self->stats->handlers_failed++;
+        }
+        return POD_BINDING_UNDECIDED;
     }
-    return TRUE;
+    return built ? POD_BINDING_DONE : POD_BINDING_FAILED;
 }
 
 /*
@@ -2114,9 +2244,11 @@ engine_condition(PodEngine      *self,
                  PodDslCondNode *node,
                  GHashTable     *result_scope)
 {
-    guint      before  = conditions_unresolved;
-    PodVerdict verdict = evaluate_cond_node(node, result_scope);
+    guint       before  = conditions_unresolved;
+    gint64     *outer   = engine_budget_enter(self);
+    PodVerdict  verdict = evaluate_cond_node(node, result_scope);
 
+    pod_regex_budget_leave(outer);
     if (conditions_unresolved != before)
         engine_unresolved(self);
     return verdict;
@@ -2215,24 +2347,6 @@ engine_block_allows(PodEngine      *self,
 
 /* --- Binding dispatch helper --- */
 
-/*
- * PodBindingResult:
- * @POD_BINDING_FAILED: its handler, or one further down its pipe, failed
- * @POD_BINDING_DONE: it ran, or was not for this event, or was passed over
- * @POD_BINDING_ENDED: its pipe was ended by a handler that had nothing to
- *   act on, or by whoever cancelled the event; neither success nor failure
- * @POD_BINDING_UNDECIDED: a regular expression in its where clause or its
- *   arguments could not be matched in good time. The rule has failed, but
- *   nothing was called: that is the text's doing, and who writes texts must
- *   not be able to turn off a pod or open a breaker with them.
- */
-typedef enum {
-    POD_BINDING_FAILED = 0,
-    POD_BINDING_DONE,
-    POD_BINDING_ENDED,
-    POD_BINDING_UNDECIDED
-} PodBindingResult;
-
 /**
  * dispatch_binding:
  * @self: the engine
@@ -2258,14 +2372,14 @@ dispatch_binding(PodEngine   *self,
                  GVariant    *event_data,
                  GHashTable  *result_scope)
 {
-    PodModule   *handler;
-    GVariant    *params;
-    const gchar *result_name;
-    gboolean     ok;
-    gboolean     ended;
-    gboolean     should_trace;
-    guint        refused;
-    PodVerdict   allowed;
+    PodModule        *handler;
+    GVariant         *params;
+    const gchar      *result_name;
+    gboolean          ok;
+    gboolean          should_trace;
+    PodBindingResult  built;
+    PodCallOutcome    called;
+    PodVerdict        allowed;
 
     /* Match on event name (supports exact, glob, and regex patterns) */
     if (!engine_event_matches(self, pod_binding_get_event_name(binding),
@@ -2357,14 +2471,13 @@ dispatch_binding(PodEngine   *self,
 
     self->stats->handlers_called++;
 
-    pod_interpolation_get_problems(NULL, &refused);
-    if (!build_handler_params(self, POD_EVENT_HANDLER(handler),
-                              pod_binding_get_handler_func_name(binding),
-                              pod_binding_get_handler_args(binding),
-                              pod_binding_get_handler_kwargs(binding),
-                              result_scope, event_name, &params))
-        return engine_regex_refused(refused) ? POD_BINDING_UNDECIDED
-                                             : POD_BINDING_FAILED;
+    built = build_handler_params(self, POD_EVENT_HANDLER(handler),
+                                 pod_binding_get_handler_func_name(binding),
+                                 pod_binding_get_handler_args(binding),
+                                 pod_binding_get_handler_kwargs(binding),
+                                 result_scope, event_name, &params);
+    if (built != POD_BINDING_DONE)
+        return built;
 
     result_name = pod_binding_get_result_name(binding);
 
@@ -2436,12 +2549,14 @@ dispatch_binding(PodEngine   *self,
         }
     }
 
-    /* Neither a success nor a failure: nothing below counts it. */
-    ended = engine_call_uncounted(self);
-    if (ended)
+    /* Neither a success nor a failure, or one that is no fault of the
+     * handler's: nothing below counts it. */
+    called = engine_call_outcome(self, ok);
+    if (called != POD_CALL_COUNTED)
     {
         g_clear_pointer(&params, g_variant_unref);
-        return POD_BINDING_ENDED;
+        return called == POD_CALL_ENDED ? POD_BINDING_ENDED
+                                        : POD_BINDING_UNDECIDED;
     }
 
     /* Record circuit breaker outcome */
@@ -2547,7 +2662,6 @@ dispatch_binding(PodEngine   *self,
                     }
 
                     self->stats->handlers_called++;
-                    pod_interpolation_get_problems(NULL, &refused);
 
                     /* Refresh `self` between stages: a stage that stored
                      * something must be visible to the next stage's
@@ -2555,18 +2669,19 @@ dispatch_binding(PodEngine   *self,
                     engine_self_sync(self, pod_name, result_scope);
 
                     /* Interpolate stage handler args (can use {pipe->x}) */
-                    if (!build_handler_params(
-                            self, POD_EVENT_HANDLER(stage_handler),
-                            pod_binding_get_handler_func_name(stage_binding),
-                            pod_binding_get_handler_args(stage_binding),
-                            pod_binding_get_handler_kwargs(stage_binding),
-                            result_scope, event_name, &stage_params))
+                    built = build_handler_params(
+                        self, POD_EVENT_HANDLER(stage_handler),
+                        pod_binding_get_handler_func_name(stage_binding),
+                        pod_binding_get_handler_args(stage_binding),
+                        pod_binding_get_handler_kwargs(stage_binding),
+                        result_scope, event_name, &stage_params);
+                    if (built == POD_BINDING_UNDECIDED)
                     {
-                        if (engine_regex_refused(refused))
-                        {
-                            g_clear_pointer(&params, g_variant_unref);
-                            return POD_BINDING_UNDECIDED;
-                        }
+                        g_clear_pointer(&params, g_variant_unref);
+                        return POD_BINDING_UNDECIDED;
+                    }
+                    if (built != POD_BINDING_DONE)
+                    {
                         ok = FALSE;
                         break;
                     }
@@ -2603,8 +2718,8 @@ dispatch_binding(PodEngine   *self,
                     if (stage_params != NULL)
                         g_variant_unref(stage_params);
 
-                    ended = engine_call_uncounted(self);
-                    if (ended)
+                    called = engine_call_outcome(self, stage_ok);
+                    if (called != POD_CALL_COUNTED)
                         break;
 
                     if (stage_ok)
@@ -2660,7 +2775,7 @@ dispatch_binding(PodEngine   *self,
                 /* Replace the original result_name entry with the
                  * final pipe output so that e.g. "res items := ...
                  * | json->parse()" makes items->count work. */
-                if (ok && !ended && result_name != NULL)
+                if (ok && called == POD_CALL_COUNTED && result_name != NULL)
                 {
                     GVariant *final_pipe;
 
@@ -2685,8 +2800,10 @@ dispatch_binding(PodEngine   *self,
     if (params != NULL)
         g_variant_unref(params);
 
-    if (ended)
-        return POD_BINDING_ENDED;
+    /* Of the last step that was called. */
+    if (called != POD_CALL_COUNTED)
+        return called == POD_CALL_ENDED ? POD_BINDING_ENDED
+                                        : POD_BINDING_UNDECIDED;
     return ok ? POD_BINDING_DONE : POD_BINDING_FAILED;
 }
 
@@ -2870,25 +2987,6 @@ engine_restore_own_vars(PodEngine     *self,
 
 /* --- Statement dispatch --- */
 
-/**
- * PodDispatchResult:
- * @POD_DISPATCH_OK: statement executed successfully
- * @POD_DISPATCH_ERROR: statement execution failed
- * @POD_DISPATCH_BREAK: break signal from loop body
- * @POD_DISPATCH_CONTINUE: continue signal from loop body
- * @POD_DISPATCH_RETURN: return signal from function body
- *
- * Result codes for dispatch_statements() to propagate loop control
- * and function return signals.
- */
-typedef enum {
-    POD_DISPATCH_OK = 0,
-    POD_DISPATCH_ERROR,
-    POD_DISPATCH_BREAK,
-    POD_DISPATCH_CONTINUE,
-    POD_DISPATCH_RETURN
-} PodDispatchResult;
-
 /* Forward declaration for mutual recursion */
 static PodDispatchResult
 dispatch_statements(PodEngine      *self,
@@ -2962,6 +3060,7 @@ dispatch_statements(PodEngine      *self,
                     PodEventHandler *ev_handler;
                     GVariant        *params = NULL;
                     GVariant        *result = NULL;
+                    PodBindingResult built;
                     gboolean         ok;
 
                     handler_mod = pod_module_manager_get_module(
@@ -2983,11 +3082,14 @@ dispatch_statements(PodEngine      *self,
                     }
                     ev_handler = POD_EVENT_HANDLER(handler_mod);
 
-                    if (!build_handler_params(self, ev_handler,
-                                              dsl_b->handler_name,
-                                              dsl_b->args, dsl_b->kwargs,
-                                              result_scope, event_name,
-                                              &params))
+                    built = build_handler_params(self, ev_handler,
+                                                 dsl_b->handler_name,
+                                                 dsl_b->args, dsl_b->kwargs,
+                                                 result_scope, event_name,
+                                                 &params);
+                    if (built == POD_BINDING_UNDECIDED)
+                        return engine_undecided(self);
+                    if (built != POD_BINDING_DONE)
                         return POD_DISPATCH_ERROR;
 
                     self->stats->handlers_called++;
@@ -3019,9 +3121,18 @@ dispatch_statements(PodEngine      *self,
                                             g_strdup(dsl_b->result_name),
                                             g_variant_take_ref(result));
                     }
+                    else
+                        g_clear_pointer(&result, g_variant_unref);
 
-                    if (engine_call_uncounted(self))
+                    switch (engine_call_outcome(self, ok))
+                    {
+                    case POD_CALL_COUNTED:
                         break;
+                    case POD_CALL_ENDED:
+                        continue;
+                    case POD_CALL_UNDECIDED:
+                        return engine_undecided(self);
+                    }
                     if (!ok)
                     {
                         self->stats->handlers_failed++;
@@ -3099,7 +3210,7 @@ dispatch_statements(PodEngine      *self,
                         case POD_VERDICT_NO:
                             continue;
                         case POD_VERDICT_UNDECIDED:
-                            return POD_DISPATCH_ERROR;
+                            return engine_undecided(self);
                         }
                     }
 
@@ -3116,6 +3227,7 @@ dispatch_statements(PodEngine      *self,
                         PodEventHandler *crispy_handler;
                         GVariant        *result = NULL;
                         gboolean         ok;
+                        PodCallOutcome   called;
                         gint64           start_us;
                         gint64           duration_us;
 
@@ -3142,12 +3254,13 @@ dispatch_statements(PodEngine      *self,
                             dsl_b->result_name != NULL ? &result : NULL);
                         duration_us = g_get_monotonic_time() - start_us;
 
-                        if (engine_call_uncounted(self))
-                        {
-                            if (result != NULL)
-                                g_variant_unref(result);
+                        called = engine_call_outcome(self, ok);
+                        if (called != POD_CALL_COUNTED || !ok)
+                            g_clear_pointer(&result, g_variant_unref);
+                        if (called == POD_CALL_ENDED)
                             break;
-                        }
+                        if (called == POD_CALL_UNDECIDED)
+                            return engine_undecided(self);
 
                         if (ok)
                         {
@@ -3200,6 +3313,7 @@ dispatch_statements(PodEngine      *self,
                         PodEventHandler *bash_handler;
                         GVariant        *result = NULL;
                         gboolean         ok;
+                        PodCallOutcome   called;
                         gint64           start_us;
                         gint64           duration_us;
 
@@ -3224,12 +3338,13 @@ dispatch_statements(PodEngine      *self,
                             dsl_b->result_name != NULL ? &result : NULL);
                         duration_us = g_get_monotonic_time() - start_us;
 
-                        if (engine_call_uncounted(self))
-                        {
-                            if (result != NULL)
-                                g_variant_unref(result);
+                        called = engine_call_outcome(self, ok);
+                        if (called != POD_CALL_COUNTED || !ok)
+                            g_clear_pointer(&result, g_variant_unref);
+                        if (called == POD_CALL_ENDED)
                             break;
-                        }
+                        if (called == POD_CALL_UNDECIDED)
+                            return engine_undecided(self);
 
                         if (ok)
                         {
@@ -3282,6 +3397,7 @@ dispatch_statements(PodEngine      *self,
                         PodEventHandler *bacon_handler;
                         GVariant        *result = NULL;
                         gboolean         ok;
+                        PodCallOutcome   called;
                         gint64           start_us;
                         gint64           duration_us;
 
@@ -3306,12 +3422,13 @@ dispatch_statements(PodEngine      *self,
                             dsl_b->result_name != NULL ? &result : NULL);
                         duration_us = g_get_monotonic_time() - start_us;
 
-                        if (engine_call_uncounted(self))
-                        {
-                            if (result != NULL)
-                                g_variant_unref(result);
+                        called = engine_call_outcome(self, ok);
+                        if (called != POD_CALL_COUNTED || !ok)
+                            g_clear_pointer(&result, g_variant_unref);
+                        if (called == POD_CALL_ENDED)
                             break;
-                        }
+                        if (called == POD_CALL_UNDECIDED)
+                            return engine_undecided(self);
 
                         if (ok)
                         {
@@ -3396,8 +3513,9 @@ dispatch_statements(PodEngine      *self,
                         self->stats->handler_duration_total_us +=
                             duration_us;
 
-                        if (ran == POD_BINDING_FAILED ||
-                            ran == POD_BINDING_UNDECIDED)
+                        if (ran == POD_BINDING_UNDECIDED)
+                            return engine_undecided(self);
+                        if (ran == POD_BINDING_FAILED)
                             return POD_DISPATCH_ERROR;
                     }
                 }
@@ -3415,7 +3533,7 @@ dispatch_statements(PodEngine      *self,
                 verdict = engine_condition(self, cond_block->condition,
                                            result_scope);
                 if (verdict == POD_VERDICT_UNDECIDED)
-                    return POD_DISPATCH_ERROR;
+                    return engine_undecided(self);
                 if (verdict == POD_VERDICT_YES)
                 {
                     sub = dispatch_statements(self, cond_block->then_stmts,
@@ -3442,7 +3560,7 @@ dispatch_statements(PodEngine      *self,
                         verdict = engine_condition(self, elif_br->condition,
                                                    result_scope);
                         if (verdict == POD_VERDICT_UNDECIDED)
-                            return POD_DISPATCH_ERROR;
+                            return engine_undecided(self);
                         if (verdict == POD_VERDICT_YES)
                         {
                             sub = dispatch_statements(
@@ -3504,6 +3622,7 @@ dispatch_statements(PodEngine      *self,
                 guint              attempt;
                 guint              max_attempts;
                 gboolean           abandoned = FALSE;
+                gboolean           undecided = FALSE;
 
                 max_attempts = policy->max_retries + 1;
 
@@ -3544,6 +3663,7 @@ dispatch_statements(PodEngine      *self,
                         body_result = dispatch_statements(
                             self, retry->body_stmts, event_name, event_data,
                             firing_source, result_scope);
+                        undecided = engine_caught_undecided(self);
 
                         /*
                          * A handler that timed out was abandoned, not
@@ -3564,7 +3684,9 @@ dispatch_statements(PodEngine      *self,
                             break;
                         }
                     }
-                    if (body_result == POD_DISPATCH_OK)
+                    /* What could not be decided on this text cannot be the
+                     * next time either, and every time takes as long. */
+                    if (body_result == POD_DISPATCH_OK || undecided)
                         break;
 
                     /* Propagate return signal immediately */
@@ -3577,7 +3699,7 @@ dispatch_statements(PodEngine      *self,
                     GVariantBuilder eb;
                     gboolean        caught = FALSE;
 
-                    if (!abandoned)
+                    if (!abandoned && !undecided)
                         self->stats->retry_blocks_exhausted++;
 
                     /* Inject structured {error} into scope for on_failure */
@@ -3587,10 +3709,15 @@ dispatch_statements(PodEngine      *self,
                             ? "retry skipped: a handler timed out and was "
                               "abandoned, and the first call may still be "
                               "acting"
+                            : undecided
+                            ? "retry skipped: a regular expression could not "
+                              "be decided on the text, and would not be the "
+                              "next time"
                             : "retry exhausted"));
                     g_variant_builder_add(&eb, "{sv}", "type",
                         g_variant_new_string(abandoned
                             ? "retry_skipped_abandoned"
+                            : undecided ? "retry_skipped_undecided"
                             : "retry_exhausted"));
                     g_variant_builder_add(&eb, "{sv}", "timestamp",
                         g_variant_new_int64(g_get_real_time()));
@@ -3651,8 +3778,8 @@ dispatch_statements(PodEngine      *self,
                 self->stats->conditionals_evaluated++;
 
                 /* Look up the source variable in scope */
-                source_var = g_hash_table_lookup(result_scope,
-                                                  fe->source_name);
+                source_var = pod_interpolation_lookup_result(
+                    result_scope, fe->source_name, fe->source_property);
                 if (source_var == NULL)
                 {
                     g_debug("pod-engine: foreach source '%s' not in scope",
@@ -3843,8 +3970,9 @@ dispatch_statements(PodEngine      *self,
                 self->stats->conditionals_evaluated++;
 
                 /* Look up the source variable */
-                source_var = g_hash_table_lookup(result_scope,
-                    sw->condition->result_name);
+                source_var = pod_interpolation_lookup_result(
+                    result_scope, sw->condition->result_name,
+                    sw->condition->property_name);
                 if (source_var == NULL)
                 {
                     g_debug("pod-engine: switch source '%s' not in scope",
@@ -4026,6 +4154,8 @@ dispatch_statements(PodEngine      *self,
                     PodDispatchResult err_r;
                     GVariantBuilder   eb;
 
+                    (void)engine_caught_undecided(self);
+
                     /* Inject structured {error} for the error handler */
                     g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
                     g_variant_builder_add(&eb, "{sv}", "message",
@@ -4064,6 +4194,7 @@ dispatch_statements(PodEngine      *self,
                 PodEventHandler     *crispy_handler;
                 GVariant            *result = NULL;
                 gboolean             ok;
+                PodCallOutcome       called;
 
                 crispy_mod = pod_module_manager_get_module(
                     self->module_manager, "crispy");
@@ -4081,7 +4212,12 @@ dispatch_statements(PodEngine      *self,
                 crispy_handler = POD_EVENT_HANDLER(crispy_mod);
                 ok = engine_call_with_text(crispy_handler, "run_file",
                                            inc->file_path, event_data, &result);
-                if (engine_call_uncounted(self))
+                called = engine_call_outcome(self, ok);
+                if (called != POD_CALL_COUNTED || !ok)
+                    g_clear_pointer(&result, g_variant_unref);
+                if (called == POD_CALL_UNDECIDED)
+                    return engine_undecided(self);
+                if (called == POD_CALL_ENDED)
                     ok = TRUE;   /* there is no pipe here to end */
 
                 if (ok && result != NULL)
@@ -4115,6 +4251,7 @@ dispatch_statements(PodEngine      *self,
                 PodEventHandler   *bash_handler;
                 GVariant          *result = NULL;
                 gboolean           ok;
+                PodCallOutcome       called;
 
                 bash_mod = pod_module_manager_get_module(
                     self->module_manager, "bash");
@@ -4132,7 +4269,12 @@ dispatch_statements(PodEngine      *self,
                 bash_handler = POD_EVENT_HANDLER(bash_mod);
                 ok = engine_call_with_text(bash_handler, "run_file",
                                            inc->file_path, event_data, &result);
-                if (engine_call_uncounted(self))
+                called = engine_call_outcome(self, ok);
+                if (called != POD_CALL_COUNTED || !ok)
+                    g_clear_pointer(&result, g_variant_unref);
+                if (called == POD_CALL_UNDECIDED)
+                    return engine_undecided(self);
+                if (called == POD_CALL_ENDED)
                     ok = TRUE;   /* there is no pipe here to end */
 
                 if (ok && result != NULL)
@@ -4165,6 +4307,7 @@ dispatch_statements(PodEngine      *self,
                 PodEventHandler    *bacon_handler;
                 GVariant           *result = NULL;
                 gboolean            ok;
+                PodCallOutcome       called;
 
                 bacon_mod = pod_module_manager_get_module(
                     self->module_manager, "bacon");
@@ -4182,7 +4325,12 @@ dispatch_statements(PodEngine      *self,
                 bacon_handler = POD_EVENT_HANDLER(bacon_mod);
                 ok = engine_call_with_text(bacon_handler, "run_file",
                                            inc->file_path, event_data, &result);
-                if (engine_call_uncounted(self))
+                called = engine_call_outcome(self, ok);
+                if (called != POD_CALL_COUNTED || !ok)
+                    g_clear_pointer(&result, g_variant_unref);
+                if (called == POD_CALL_UNDECIDED)
+                    return engine_undecided(self);
+                if (called == POD_CALL_ENDED)
                     ok = TRUE;   /* there is no pipe here to end */
 
                 if (ok && result != NULL)
@@ -4237,7 +4385,7 @@ dispatch_statements(PodEngine      *self,
                                               event_name, firing_source,
                                               result_scope);
                 if (allowed == POD_VERDICT_UNDECIDED)
-                    return POD_DISPATCH_ERROR;
+                    return engine_undecided(self);
                 if (allowed == POD_VERDICT_NO)
                     break;
 
@@ -4311,7 +4459,10 @@ dispatch_statements(PodEngine      *self,
                                                 event_name, event_data,
                                                 firing_source, branch_scope)
                                 == POD_DISPATCH_ERROR)
+                        {
+                            (void)engine_caught_undecided(self);
                             engine_frame(self)->failed = TRUE;
+                        }
 
                         /* Merge branch scope back (last-write-wins) */
                         g_hash_table_iter_init(&scope_iter, branch_scope);
@@ -4342,7 +4493,7 @@ dispatch_statements(PodEngine      *self,
                                               event_name, firing_source,
                                               result_scope);
                 if (allowed == POD_VERDICT_UNDECIDED)
-                    return POD_DISPATCH_ERROR;
+                    return engine_undecided(self);
                 if (allowed == POD_VERDICT_NO)
                     break;
 
@@ -4749,6 +4900,8 @@ evaluate_var_tier(PodEngine  *self,
         if ((decl->is_global ? TRUE : FALSE) != global)
             continue;
 
+        /* Not out of the event's regular expression budget: it is the first
+         * event that gets here, and the value is kept for all of them. */
         evaluated = pod_interpolate_string_with_config(
             self->config, decl->value, scope);
         g_hash_table_insert(scope,
@@ -5153,10 +5306,13 @@ engine_dispatch_event(PodEventSource *source,
         /* Skip pods in FAILED state (error recovery) */
         if (pod_pod_get_health(pod) == POD_POD_HEALTH_FAILED)
         {
+            gint64 *outer = engine_budget_enter(self);
+
             g_debug("pod-engine: skipping pod '%s' (FAILED state)",
                     pod_name);
             if (pod_has_plain_rule(pod, event_name))
                 frame.skipped = TRUE;
+            pod_regex_budget_leave(outer);
             continue;
         }
 
@@ -5339,7 +5495,10 @@ engine_dispatch_event(PodEventSource *source,
         if (dispatch_statements(self, program->dsl->statements, event_name,
                                 event_data, source, result_scope)
                 == POD_DISPATCH_ERROR)
+        {
+            (void)engine_caught_undecided(self);
             frame.failed = TRUE;
+        }
         frame.program = NULL;
 
         g_hash_table_unref(result_scope);
@@ -5439,9 +5598,8 @@ struct _PodPending
  * Live dispatches of every engine, for pod_pending_begin(), which is
  * handed no engine and finds its dispatch by the stack it is called on.
  * The events being dispatched, which pod_dispatch_end_pipe() may be told
- * of from any thread, and the stack pool share the lock.
+ * of from any thread, and the stack pool share the lock `dispatches`.
  */
-G_LOCK_DEFINE_STATIC(dispatches);
 static GPtrArray *dispatch_live;
 static GPtrArray *frame_live;    /* PodEventFrame*: pod_dispatch_end_pipe() */
 static guchar    *dispatch_pool[POD_DISPATCH_POOL_MAX];
@@ -5581,6 +5739,10 @@ event_frame_open(PodEventFrame  *frame,
     frame->outer = *inner;
     *inner       = frame;
 
+    frame->regex_own  = POD_REGEX_EVENT_BUDGET_NS;
+    frame->regex_left = frame->outer != NULL ? frame->outer->regex_left
+                                             : &frame->regex_own;
+
     G_LOCK(dispatches);
     if (frame_live == NULL)
         frame_live = g_ptr_array_new();
@@ -5707,28 +5869,45 @@ engine_dispatch_cancelled(PodEngine *self)
 }
 
 /*
- * Asked after every handler call: whether its outcome counts for nothing,
- * because it ended its pipe (pod_dispatch_end_pipe()) or was cancelled.
- * The request is used up, so it cannot end the next pipe.
+ * Asked after every handler call, with what the handler returned: what the
+ * call comes to. Both requests are used up, so neither can reach the next
+ * call.
+ *
+ * One that could not decide has failed, whatever else it said: a pipe that
+ * is ended lets the event pass. But it must have failed: a handler that
+ * succeeds has found an answer after all.
  */
-static gboolean
-engine_call_uncounted(PodEngine *self)
+static PodCallOutcome
+engine_call_outcome(PodEngine *self,
+                    gboolean   ok)
 {
     PodEventFrame *frame = engine_frame(self);
     gboolean       ended;
+    gboolean       undecided;
 
     G_LOCK(dispatches);
     ended = frame->end_pipe;
+    undecided = frame->undecided;
     frame->end_pipe = FALSE;
+    frame->undecided = FALSE;
     G_UNLOCK(dispatches);
 
+    if (undecided && !ok)
+    {
+        self->stats->handlers_failed++;
+        return POD_CALL_UNDECIDED;
+    }
     if (ended)
         self->ended_pipes++;
-    return ended || engine_dispatch_cancelled(self);
+    return ended || engine_dispatch_cancelled(self) ? POD_CALL_ENDED
+                                                    : POD_CALL_COUNTED;
 }
 
-void
-pod_dispatch_end_pipe(GVariant *event_data)
+/* A handler called with @event_data has something to say of its call:
+ * that it ends its pipe, or that it cannot decide. */
+static void
+dispatch_tell(GVariant *event_data,
+              gboolean  undecided)
 {
     guint i;
 
@@ -5744,7 +5923,10 @@ pod_dispatch_end_pipe(GVariant *event_data)
             d->frame->event_data == event_data &&
             g_main_depth() <= d->main_depth)
         {
-            d->frame->end_pipe = TRUE;
+            if (undecided)
+                d->frame->undecided = TRUE;
+            else
+                d->frame->end_pipe = TRUE;
             G_UNLOCK(dispatches);
             return;
         }
@@ -5756,11 +5938,27 @@ pod_dispatch_end_pipe(GVariant *event_data)
         PodEventFrame *frame = g_ptr_array_index(frame_live, i);
 
         /* Nobody can tell a handler that was abandoned from the one that
-         * runs by now, and the pipe of that one must not end for it. */
-        if (frame->event_data == event_data && frame->abandoned == 0)
+         * runs by now, and what it says must not be taken for that one's. */
+        if (frame->event_data != event_data || frame->abandoned != 0)
+            continue;
+        if (undecided)
+            frame->undecided = TRUE;
+        else
             frame->end_pipe = TRUE;
     }
     G_UNLOCK(dispatches);
+}
+
+void
+pod_dispatch_end_pipe(GVariant *event_data)
+{
+    dispatch_tell(event_data, FALSE);
+}
+
+void
+pod_dispatch_undecided(GVariant *event_data)
+{
+    dispatch_tell(event_data, TRUE);
 }
 
 /* A stack: a kept one, or a new mapping with its guard. NULL when the
@@ -6906,17 +7104,13 @@ statements_have_rules(PodEngine      *self,
     return FALSE;
 }
 
-gboolean
-pod_engine_has_rules_for(PodEngine      *self,
-                         PodEventSource *source,
-                         const gchar    *event_name)
+static gboolean
+engine_has_rules_for(PodEngine      *self,
+                     PodEventSource *source,
+                     const gchar    *event_name)
 {
     g_autoptr(GHashTable) seen = NULL;
     guint                 i;
-
-    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
-    g_return_val_if_fail(POD_IS_EVENT_SOURCE(source), FALSE);
-    g_return_val_if_fail(event_name != NULL, FALSE);
 
     for (i = 0; i < self->pods->len; i++)
     {
@@ -6937,6 +7131,27 @@ pod_engine_has_rules_for(PodEngine      *self,
             return TRUE;
     }
     return FALSE;
+}
+
+gboolean
+pod_engine_has_rules_for(PodEngine      *self,
+                         PodEventSource *source,
+                         const gchar    *event_name)
+{
+    gint64    left = POD_REGEX_EVENT_BUDGET_NS;
+    gint64   *outer;
+    gboolean  any;
+
+    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
+    g_return_val_if_fail(POD_IS_EVENT_SOURCE(source), FALSE);
+    g_return_val_if_fail(event_name != NULL, FALSE);
+
+    /* There is no event, so each call has what one has. A pattern it cannot
+     * decide, or has no time left for, may match. */
+    outer = pod_regex_budget_enter(&left);
+    any = engine_has_rules_for(self, source, event_name);
+    pod_regex_budget_leave(outer);
+    return any;
 }
 
 guint64
@@ -8399,7 +8614,7 @@ engine_parse_program(PodEngine   *self,
                 {
                     GPtrArray   *args;
                     PodPod      *pod;
-                    gchar       *pod_name;
+                    g_autofree gchar *pod_name = NULL;
 
                     args = g_ptr_array_new_with_free_func(g_free);
                     g_ptr_array_add(args,
@@ -8444,7 +8659,7 @@ engine_parse_program(PodEngine   *self,
 
                     g_ptr_array_add(self->pods, pod);
                     g_hash_table_insert(self->pods_by_name,
-                                        pod_name,
+                                        (gchar *)pod_pod_get_name(pod),
                                         pod);
 
                     g_signal_connect(pod, "health-changed",
@@ -8514,7 +8729,7 @@ engine_parse_program(PodEngine   *self,
                 {
                     GPtrArray   *args;
                     PodPod      *pod;
-                    gchar       *pod_name;
+                    g_autofree gchar *pod_name = NULL;
 
                     args = g_ptr_array_new_with_free_func(g_free);
                     g_ptr_array_add(args,
@@ -8558,7 +8773,7 @@ engine_parse_program(PodEngine   *self,
 
                     g_ptr_array_add(self->pods, pod);
                     g_hash_table_insert(self->pods_by_name,
-                                        pod_name,
+                                        (gchar *)pod_pod_get_name(pod),
                                         pod);
 
                     g_signal_connect(pod, "health-changed",
@@ -8628,7 +8843,7 @@ engine_parse_program(PodEngine   *self,
                 {
                     GPtrArray   *args;
                     PodPod      *pod;
-                    gchar       *pod_name;
+                    g_autofree gchar *pod_name = NULL;
 
                     args = g_ptr_array_new_with_free_func(g_free);
                     g_ptr_array_add(args,
@@ -8672,7 +8887,7 @@ engine_parse_program(PodEngine   *self,
 
                     g_ptr_array_add(self->pods, pod);
                     g_hash_table_insert(self->pods_by_name,
-                                        pod_name,
+                                        (gchar *)pod_pod_get_name(pod),
                                         pod);
 
                     g_signal_connect(pod, "health-changed",

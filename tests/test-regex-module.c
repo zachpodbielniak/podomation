@@ -9,6 +9,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include <time.h>
 #include "pod-test-variant.h"
 #include "pod-test-filter.h"
 
@@ -1423,22 +1424,113 @@ test_regex_undecided(void)
 	pod_test_filter_undecided(POD_TYPE_REGEX_MODULE, cases, G_N_ELEMENTS(cases));
 }
 
+/*
+ * Breaks if who sends texts that cannot be decided can turn a pod off, or
+ * open a breaker, for everybody else's. Three and five of them did.
+ */
+static void
+test_regex_undecided_not_counted(void)
+{
+	static const gchar *const breaker[] = {
+		"", " circuit_breaker(threshold: 3, reset: \"1h\")"
+	};
+	g_autofree gchar *evil = POD_TEST_EVIL;
+	guint             timeout;
+	guint             i;
+	guint             k;
+
+	for (timeout = 0; timeout <= 30; timeout += 30)
+		for (i = 0; i < G_N_ELEMENTS(breaker); i++)
+		{
+			g_autoptr(PodEngine)  engine = pod_engine_new();
+			g_autoptr(GError)     error = NULL;
+			g_autofree gchar     *dsl = NULL;
+			PodModuleManager     *manager;
+			PodEventSource       *source;
+
+			pod_config_set_handler_timeout_seconds(
+				pod_engine_get_config(engine), timeout);
+			manager = pod_engine_get_module_manager(engine);
+			pod_module_manager_register(manager,
+				POD_MODULE(pod_mock_event_source_new()));
+			pod_module_manager_register(manager,
+				g_object_new(POD_TYPE_REGEX_MODULE, NULL));
+			dsl = g_strdup_printf("pod m = mock_source->New();\n"
+				"m->on_x => regex->match(\"" POD_TEST_UNSOUND
+				"\")%s;\n", breaker[i]);
+			pod_engine_parse_dsl(engine, dsl, &error);
+			g_assert_no_error(error);
+			pod_engine_start_embedded(engine, &error);
+			g_assert_no_error(error);
+			source = POD_EVENT_SOURCE(pod_pod_get_source(
+				pod_engine_get_pod(engine, "m")));
+
+			for (k = 0; k <= 20; k++)
+			{
+				PodTestQuiet      quiet;
+				g_autofree gchar *said = NULL;
+				PodFilterOutcome  outcome;
+				gboolean          finished;
+
+				pod_test_quiet_begin(&quiet);
+				finished = pod_engine_dispatch_filter(
+					engine, source, "on_x",
+					g_variant_new_parsed("{'body': <%s>}",
+						k < 20 ? evil : "hello!"),
+					NULL, &outcome, NULL, NULL);
+				said = pod_test_quiet_end(&quiet);
+				g_assert_true(finished);
+				g_assert_cmpint(outcome, ==,
+				                k < 20 ? POD_FILTER_FAILED
+				                       : POD_FILTER_RAN);
+			}
+			pod_engine_stop(engine);
+		}
+}
+
 /* Breaks if finding a great many matches takes time by the square of them,
- * which no check of the pattern can see. */
+ * which no check of the pattern can see: this took half a second and more. */
 static void
 test_regex_many_matches(void)
 {
-	static const PodTestFilterCase cases[] = {
-		{ "regex->replace(\"1\", \"x\")", "count", "81920" },
-		{ "regex->split(\"1\")", "count", "81921" },
-		{ "regex->find_all(\"1\")", "count", "81920" }
+	static const struct
+	{
+		const gchar *handler;
+		gint         count;
+	} cases[] = {
+		{ "replace", 40960 }, { "split", 40961 }, { "find_all", 40960 }
 	};
-	g_autofree gchar *text = pod_test_text("1 ", 160 * 1024, "");
-	guint             i;
+	g_autofree gchar         *text = pod_test_text("1 ", 80 * 1024, "");
+	g_autoptr(PodRegexModule) module = g_object_new(POD_TYPE_REGEX_MODULE,
+	                                                NULL);
+	g_autoptr(GVariant)       data = NULL;
+	g_autoptr(GVariant)       params = NULL;
+	guint                     i;
 
+	data = g_variant_ref_sink(g_variant_new_parsed("{'body': <%s>}", text));
+	params = g_variant_ref_sink(g_variant_new("(ss)", "1", "x"));
 	for (i = 0; i < G_N_ELEMENTS(cases); i++)
-		pod_test_filter(POD_TYPE_REGEX_MODULE, &cases[i], text,
-		                POD_FILTER_RAN, NULL);
+	{
+		g_autoptr(GVariant) result = NULL;
+		struct timespec     from;
+		struct timespec     to;
+		gint64              used;
+		gint                count = 0;
+
+		/* Of this thread: the machine may be busy with others. */
+		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &from);
+		g_assert_true(pod_event_handler_handle_event(
+			POD_EVENT_HANDLER(module), cases[i].handler, data, params,
+			&result));
+		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &to);
+		g_variant_take_ref(result);
+		used = ((gint64)to.tv_sec - from.tv_sec) * 1000 +
+		       (to.tv_nsec - from.tv_nsec) / 1000000;
+		g_test_message("%s: %d ms", cases[i].handler, (gint)used);
+		g_assert_true(g_variant_lookup(result, "count", "i", &count));
+		g_assert_cmpint(count, ==, cases[i].count);
+		g_assert_cmpint(used, <, 200);
+	}
 }
 
 /*
@@ -1582,6 +1674,8 @@ main(int   argc,
 	                test_extract_named_no_match);
 
 	g_test_add_func("/regex-module/undecided/outcome", test_regex_undecided);
+	g_test_add_func("/regex-module/undecided/not-counted",
+	                test_regex_undecided_not_counted);
 	g_test_add_func("/regex-module/many-matches", test_regex_many_matches);
 	g_test_add_func("/regex-module/undecided/result",
 	                test_regex_undecided_result);

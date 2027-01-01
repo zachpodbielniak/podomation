@@ -107,6 +107,7 @@ regex_gave_up(const GError *error)
 /*
  * parse_fail:
  * @error: (transfer full): why it is not known whether the pattern matches
+ * @event_data: what the handler was given
  * @result: (out) (optional): where the handler's result goes
  *
  * Fails the handler. The result holds "error" and no "matched", which
@@ -116,9 +117,11 @@ regex_gave_up(const GError *error)
  */
 static gboolean
 parse_fail(GError    *error,
+           GVariant  *event_data,
            GVariant **result)
 {
     g_warning("Log: parse is undecided: %s", error->message);
+    pod_dispatch_undecided(event_data);
 
     if (result != NULL)
     {
@@ -189,7 +192,7 @@ handle_parse(GVariant  *event_data,
         if (regex_gave_up(error))
         {
             g_variant_unref(str_var);
-            return parse_fail(error, result);
+            return parse_fail(error, event_data, result);
         }
 
         if (result != NULL)
@@ -214,7 +217,7 @@ handle_parse(GVariant  *event_data,
         g_match_info_free(match_info);
         g_regex_unref(regex);
         g_variant_unref(str_var);
-        return parse_fail(error, result);
+        return parse_fail(error, event_data, result);
     }
 
     if (result != NULL)

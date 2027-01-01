@@ -61,10 +61,13 @@ A valid one is given up after 50 ms on a text it cannot be decided on, and the
 rule has then failed. Nested quantifiers (`([a-z]+ ?)+!`) and several `.*` in
 one pattern are what gets there.
 
-The same limit holds for `regex->*`, `log->parse`, `transform->regex_extract` and
-`transform->filter` with `matches`: the handler fails, it does not say "no match".
-Such a failure counts for the pod's health and a circuit breaker, which an undecided
-condition does not, so match text that others write in a `where`.
+All conditions, event patterns and `regex()` filters of one event have 250 ms
+together. When they are used up the rules that are left fail as well.
+
+`regex->*`, `log->parse`, `transform->regex_extract` and `transform->filter` with
+`matches` have 50 ms for each match too: the handler fails, it does not say "no
+match". In none of these cases does the failure count for the pod's health or a
+circuit breaker, and `retry` does not try again.
 
 `journal` passes an entry on that its `match_pattern` is not decided on, with
 `event->undecided` set to `"true"`.

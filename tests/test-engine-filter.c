@@ -25,6 +25,7 @@
 #include <podomation.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "mock-event-source.h"
 #include "pod-test-quiet.h"
@@ -51,6 +52,13 @@ G_DECLARE_FINAL_TYPE(TestPend, test_pend, TEST, PEND, PodModule)
  * nap(), nap_fail()  run while it does, and succeed or fail
  * slow()          on a worker, waits until the test releases it
  * call()          calls the test
+ * unsure()        fails, because it could not decide
+ * unsure_ok()     says so, and succeeds all the same
+ * unsure_end()    could not decide, and ends its pipe as well
+ * unsure_later()  parks, and says so from a worker thread
+ * unsure_slow()   says so, and is then given up at its timeout
+ * late_unsure()   is given up at its timeout, and then says so
+ * act(what)       "fail", "unsure", or succeeds
  */
 struct _TestPend
 {
@@ -94,7 +102,10 @@ end_later_thread(GTask        *task,
 	(void)source;
 	(void)cancellable;
 
-	pod_dispatch_end_pipe(event_data);
+	if (g_task_get_source_tag(task) != NULL)
+		pod_dispatch_undecided(event_data);
+	else
+		pod_dispatch_end_pipe(event_data);
 	g_task_return_boolean(task, TRUE);
 }
 
@@ -106,7 +117,10 @@ end_later_done(GObject      *source,
 	(void)source;
 
 	g_task_propagate_boolean(G_TASK(result), NULL);
-	pod_pending_complete(data, NULL, NULL);
+	pod_pending_complete(data, NULL,
+		g_task_get_source_tag(G_TASK(result)) != NULL
+		? g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "unsure")
+		: NULL);
 }
 
 static gboolean
@@ -154,13 +168,39 @@ pend_handle_event(PodEventHandler  *handler,
 		self->called(self->called_data);
 		return TRUE;
 	}
-	if (g_strcmp0(name, "late_end") == 0)
+	if (g_strcmp0(name, "act") == 0)
+	{
+		if (g_strcmp0(arg, "unsure") == 0)
+			pod_dispatch_undecided(event_data);
+		return g_strcmp0(arg, "unsure") != 0 &&
+		       g_strcmp0(arg, "fail") != 0;
+	}
+	if (g_strcmp0(name, "unsure") == 0 ||
+	    g_strcmp0(name, "unsure_ok") == 0 ||
+	    g_strcmp0(name, "unsure_end") == 0)
+	{
+		if (g_strcmp0(name, "unsure_end") == 0)
+			pod_dispatch_end_pipe(event_data);
+		pod_dispatch_undecided(event_data);
+		return g_strcmp0(name, "unsure_ok") == 0;
+	}
+	if (g_strcmp0(name, "unsure_slow") == 0)
+	{
+		pod_dispatch_undecided(event_data);
+		g_usleep(3000 * 1000);   /* a timeout of 1 s may take 2 */
+		return FALSE;
+	}
+	if (g_strcmp0(name, "late_end") == 0 ||
+	    g_strcmp0(name, "late_unsure") == 0)
 	{
 		/* Its timeout has passed once a later handler runs. */
 		g_mutex_lock(&self->lock);
 		while (!self->released)
 			g_cond_wait(&self->cond, &self->lock);
-		pod_dispatch_end_pipe(event_data);
+		if (g_strcmp0(name, "late_end") == 0)
+			pod_dispatch_end_pipe(event_data);
+		else
+			pod_dispatch_undecided(event_data);
 		self->late = TRUE;
 		g_cond_broadcast(&self->cond);
 		g_mutex_unlock(&self->lock);
@@ -193,13 +233,16 @@ pend_handle_event(PodEventHandler  *handler,
 		g_hash_table_remove(self->loops, arg);
 		return TRUE;
 	}
-	if (g_strcmp0(name, "end_later") == 0)
+	if (g_strcmp0(name, "end_later") == 0 ||
+	    g_strcmp0(name, "unsure_later") == 0)
 	{
 		PodPending       *pending = pod_pending_begin(0);
 		g_autoptr(GTask)  task = NULL;
 
 		g_assert_nonnull(pending);
 		task = g_task_new(NULL, NULL, end_later_done, pending);
+		g_task_set_source_tag(task, g_strcmp0(name, "end_later") == 0
+		                            ? NULL : end_later_thread);
 		g_task_set_task_data(task, g_variant_ref(event_data),
 		                     (GDestroyNotify)g_variant_unref);
 		g_task_run_in_thread(task, end_later_thread);
@@ -227,7 +270,8 @@ pend_supported(PodEventHandler *handler)
 	static const gchar *const names[] = {
 		"later", "record", "chain", "fail", "end", "end_failing",
 		"end_later", "late_end", "nap", "nap_fail", "loop", "slow",
-		"call", NULL
+		"call", "unsure", "unsure_ok", "unsure_end", "unsure_later",
+		"unsure_slow", "late_unsure", "act", NULL
 	};
 
 	(void)handler;
@@ -291,7 +335,7 @@ test_pend_init(TestPend *self)
 }
 
 /* ------------------------------------------------------------------ */
-/* A stand-in for the bash module, which scripts are given to          */
+/* A stand-in for the modules that scripts are given to                 */
 /* ------------------------------------------------------------------ */
 
 #define TEST_TYPE_SCRIPT (test_script_get_type())
@@ -300,7 +344,8 @@ G_DECLARE_FINAL_TYPE(TestScript, test_script, TEST, SCRIPT, PodModule)
 
 struct _TestScript
 {
-	PodModule parent_instance;
+	PodModule    parent_instance;
+	const gchar *name;    /* NULL for bash */
 };
 
 /* Where scripts are recorded: one bench at a time. */
@@ -314,7 +359,7 @@ G_DEFINE_FINAL_TYPE_WITH_CODE(TestScript, test_script, POD_TYPE_MODULE,
 	G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_SOURCE, test_script_source_init))
 
 /* Does what its name says: a script with "fail" in it fails, one with
- * "end" ends its pipe, and fails as well. */
+ * "end" ends its pipe, and fails as well; one with "unsure" cannot decide. */
 static gboolean
 script_handle_event(PodEventHandler  *handler,
                     const gchar      *name,
@@ -338,7 +383,9 @@ script_handle_event(PodEventHandler  *handler,
 		pod_dispatch_end_pipe(event_data);
 		return FALSE;
 	}
-	if (strstr(text, "fail") != NULL)
+	if (strstr(text, "unsure") != NULL)
+		pod_dispatch_undecided(event_data);
+	if (strstr(text, "unsure") != NULL || strstr(text, "fail") != NULL)
 		return FALSE;
 	pend_log(script_log, "script");
 	return TRUE;
@@ -387,8 +434,9 @@ test_script_source_init(PodEventSourceInterface *iface)
 static const gchar *
 script_get_name(PodModule *module)
 {
-	(void)module;
-	return "bash";
+	const gchar *name = TEST_SCRIPT(module)->name;
+
+	return name != NULL ? name : "bash";
 }
 
 static PodModule *
@@ -455,6 +503,7 @@ bench_init_with(Bench              *b,
                 const gchar        *config)
 {
 	PodModuleManager  *manager;
+	TestScript        *script;
 	g_autoptr(GError)  error = NULL;
 
 	memset(b, 0, sizeof *b);
@@ -471,6 +520,12 @@ bench_init_with(Bench              *b,
 	                            POD_MODULE(g_object_ref(b->pend)));
 	pod_module_manager_register(manager,
 		POD_MODULE(g_object_new(TEST_TYPE_SCRIPT, NULL)));
+	script = g_object_new(TEST_TYPE_SCRIPT, NULL);
+	script->name = "crispy";
+	pod_module_manager_register(manager, POD_MODULE(script));
+	script = g_object_new(TEST_TYPE_SCRIPT, NULL);
+	script->name = "bacon";
+	pod_module_manager_register(manager, POD_MODULE(script));
 	script_log = b->pend;
 	if (config != NULL)
 		g_assert_true(pod_config_load_from_file(
@@ -1903,8 +1958,18 @@ test_regex_slow(void)
 	bench_clear(&b);
 }
 
+/* What this thread has used of a processor: others may be busy. */
+static gint64
+thread_ms(void)
+{
+	struct timespec now;
+
+	g_assert_cmpint(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now), ==, 0);
+	return (gint64)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 /* Breaks if a filter that replaces a great many takes time by the square of
- * them: this text took each more than a second. */
+ * them: this text took each half a second. */
 static void
 test_regex_many_matches(void)
 {
@@ -1923,7 +1988,7 @@ test_regex_many_matches(void)
 			gint64            started;
 			Bench             b;
 
-			while (text->len < 160 * 1024)
+			while (text->len < 80 * 1024)
 				g_string_append(text, "1 ");
 			message = g_string_free(text, FALSE);
 			dsl = g_strdup_printf("pod m = mock_source->New();\n"
@@ -1932,12 +1997,11 @@ test_regex_many_matches(void)
 			bench_init1(&b, dsl);
 			pod_config_set_interpolation_strict(
 				pod_engine_get_config(b.engine), strict);
-			started = g_get_monotonic_time();
+			started = thread_ms();
 			g_assert_cmpstr(filter(&b, "m", "on_x", message), ==,
 			                "ran");
-			g_assert_cmpint(g_get_monotonic_time() - started, <,
-			                G_TIME_SPAN_SECOND);
-			g_assert_cmpuint(b.pend->log->len, ==, 80 * 1024 + 2);
+			g_assert_cmpint(thread_ms() - started, <, 200);
+			g_assert_cmpuint(b.pend->log->len, ==, 40 * 1024 + 2);
 			g_string_truncate(b.pend->log, 0);
 			bench_clear(&b);
 		}
@@ -2487,6 +2551,526 @@ test_end_pipe_late(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* pod_dispatch_undecided()                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Breaks if a handler that could not decide is taken for one that ended its
+ * pipe, succeeded or was passed over; if a pod or a breaker hears of it; if
+ * `try` cannot catch it; or if `retry` tries again. In every place a handler
+ * is called from.
+ */
+static void
+test_undecided(void)
+{
+	static const OutcomeCase cases[] = {
+		{ "m->on_x => pend->unsure();\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		{ "var v = \"1\";\nm->on_x => pend->unsure();\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		{ "m->on_x => pend->unsure() | pend->record(\"1\");\n",
+		  "failed", "" },
+		{ "m->on_x => pend->record(\"1\") | pend->unsure()"
+		  " | pend->record(\"2\");\n", "failed", "[1]" },
+		{ "m->on_x => parallel {\n    pend->unsure();\n"
+		  "    pend->record(\"1\");\n};\n", "failed", "[1]" },
+		{ "m->on_x => sync {\n    pend->unsure();\n"
+		  "    pend->record(\"1\");\n};\n", "failed", "" },
+		{ "fn f() { pend->unsure(); pend->record(\"1\"); }\nf();\n",
+		  "failed", "" },
+		{ "fn f() { try { pend->unsure(); } on_error {"
+		  " pend->record(\"1\"); }; }\nf();\n", "ran", "[1]" },
+		{ "m->on_x => bash { unsure };\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		{ "m->on_x => crispy { unsure };\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		{ "m->on_x => bacon { unsure };\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		{ "bash include \"unsure.sh\";\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		{ "crispy include \"unsure.c\";\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		{ "bacon include \"unsure.sh\";\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		/* it is what counts of the two */
+		{ "m->on_x => pend->unsure_end();\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		{ "m->on_x => pend->record(\"1\") | pend->unsure_end();\n",
+		  "failed", "[1]" },
+		/* one that succeeds has decided */
+		{ "m->on_x => pend->unsure_ok() | pend->record(\"1\");\n",
+		  "ran", "[1]" },
+		/* caught */
+		{ "try { m->on_x => pend->unsure(); } on_error {"
+		  " m->on_x => pend->record(\"1\"); };\n", "ran", "[1]" },
+		{ "try { m->on_x => bash { unsure }; } on_error {"
+		  " m->on_x => pend->record(\"1\"); };\n", "ran", "[1]" },
+		{ "try { m->on_x => sync { pend->unsure(); }; } on_error {"
+		  " m->on_x => pend->record(\"1\"); };\n", "ran", "[1]" },
+		/* not tried again, be it a handler, a condition or an argument */
+		{ "retry(3, delay: 60000) { m->on_x => pend->record(\"1\")"
+		  " | pend->unsure(); }"
+		  " on_failure => pend->record(\"{error->type}\");\n",
+		  "ran", "[1][retry_skipped_undecided]" },
+		{ "retry(3, delay: 60000) { m->on_x => pend->unsure(); };\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "[1]" },
+		{ "retry(3, delay: 60000) { m->on_x where event->n =~ \"" UNSOUND
+		  "\" => pend->record(\"1\"); }"
+		  " on_failure => pend->record(\"{error->type}\");\n",
+		  "ran", "[retry_skipped_undecided]" },
+		{ "retry(3, delay: 60000) { if event->n =~ \"" UNSOUND "\" {"
+		  " m->on_x => pend->record(\"1\"); } }"
+		  " on_failure => pend->record(\"{error->type}\");\n",
+		  "ran", "[retry_skipped_undecided]" },
+		{ "retry(3, delay: 60000) { m->on_x => pend->record(\"{event->n"
+		  "|regex(\\\"" UNSOUND "\\\")}\"); }"
+		  " on_failure => pend->record(\"{error->type}\");\n",
+		  "ran", "[retry_skipped_undecided]" },
+		{ "retry(3, delay: 60000) { m->on_x => pend->unsure(); }"
+		  " on_failure => pend->unsure();\n", "failed", "" },
+		/* but another failure is, whatever was caught before it */
+		{ "retry(1, delay: 1) { try { m->on_x => pend->unsure(); }"
+		  " on_error { m->on_x => pend->record(\"c\"); };"
+		  " m->on_x => pend->act(\"fail\"); }"
+		  " on_failure => pend->record(\"{error->type}\");\n",
+		  "ran", "[c][c][retry_exhausted]" },
+		{ "retry(1, delay: 1) { parallel { m->on_x => pend->unsure(); };"
+		  " m->on_x => pend->act(\"fail\"); }"
+		  " on_failure => pend->record(\"{error->type}\");\n",
+		  "failed", "[retry_exhausted]" }
+	};
+	guint timeout;
+	guint i;
+
+	for (timeout = 0; timeout <= 30; timeout += 30)
+		for (i = 0; i < G_N_ELEMENTS(cases); i++)
+		{
+			g_autofree gchar *dsl = NULL;
+			const gchar      *outcome = NULL;
+			gint64            started = g_get_monotonic_time();
+			guint             k;
+			Bench             b;
+
+			dsl = g_strconcat("pod m = mock_source->New();\n",
+			                  cases[i].rules, NULL);
+			g_test_message("timeout %u, case %u: %s", timeout, i,
+			               cases[i].rules);
+			bench_init1(&b, dsl);
+			pod_config_set_handler_timeout_seconds(
+				pod_engine_get_config(b.engine), timeout);
+			/* The last two do have a failure in them. */
+			pod_config_set_pod_failure_threshold(
+				pod_engine_get_config(b.engine),
+				i + 2 < G_N_ELEMENTS(cases) ? 1 : 100);
+			for (k = 0; k < 3; k++)
+			{
+				QUIETLY(outcome = filter(&b, "m", "on_x", EVIL));
+				g_assert_cmpstr(outcome, ==, cases[i].outcome);
+				assert_log(&b, cases[i].log);
+			}
+			if (i + 2 < G_N_ELEMENTS(cases))
+				g_assert_cmpuint(
+					pod_pod_get_consecutive_failures(
+						pod_engine_get_pod(b.engine,
+						                   "m")),
+					==, 0);
+			g_assert_cmpuint(
+				pod_engine_get_ended_pipe_count(b.engine), ==, 0);
+			/* A minute, if one was waited out. */
+			g_assert_cmpint(g_get_monotonic_time() - started, <,
+			                20 * G_TIME_SPAN_SECOND);
+			bench_clear(&b);
+		}
+}
+
+/* Breaks if what one call says is held against the next. */
+static void
+test_undecided_is_used_up(void)
+{
+	Bench   b;
+	PodPod *pod;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_x => pend->unsure_ok();\n"
+		"m->on_x => pend->fail();\n");
+	pod = pod_engine_get_pod(b.engine, "m");
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "failed"));
+	g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 1);
+	bench_clear(&b);
+}
+
+/*
+ * Breaks if an undecided call closes a breaker that is trying again, opens
+ * it, or leaves it where it lets nothing through.
+ */
+static void
+test_undecided_and_breaker(void)
+{
+	static const struct
+	{
+		const gchar *text;
+		const gchar *outcome;
+		gboolean     wait;    /* the reset interval, before it */
+	} steps[] = {
+		{ "unsure", "failed", FALSE }, { "unsure", "failed", FALSE },
+		{ "unsure", "failed", FALSE }, { "ok", "ran", FALSE },
+		{ "fail", "failed", FALSE }, { "unsure", "failed", FALSE },
+		{ "fail", "failed", FALSE }, { "ok", "skipped", FALSE },
+		/* half open: still so after these, and one failure opens it */
+		{ "unsure", "failed", TRUE }, { "unsure", "failed", FALSE },
+		{ "fail", "failed", FALSE }, { "ok", "skipped", FALSE },
+		/* and one success closes it */
+		{ "unsure", "failed", TRUE }, { "ok", "ran", FALSE },
+		{ "fail", "failed", FALSE }, { "ok", "ran", FALSE }
+	};
+	guint timeout;
+	guint i;
+
+	for (timeout = 0; timeout <= 30; timeout += 30)
+	{
+		Bench b;
+
+		bench_init1(&b,
+			"pod m = mock_source->New();\n"
+			"m->on_x => pend->act(\"{event->n}\")"
+			" circuit_breaker(threshold: 2, reset: \"300ms\");\n");
+		pod_config_set_handler_timeout_seconds(
+			pod_engine_get_config(b.engine), timeout);
+		for (i = 0; i < G_N_ELEMENTS(steps); i++)
+		{
+			const gchar *outcome = NULL;
+
+			if (steps[i].wait)
+				g_usleep(350 * 1000);
+			QUIETLY(outcome = filter(&b, "m", "on_x",
+			                         steps[i].text));
+			g_test_message("step %u: %s", i, outcome);
+			g_assert_cmpstr(outcome, ==, steps[i].outcome);
+		}
+		bench_clear(&b);
+	}
+}
+
+/* From a worker: while the handler is parked, with another event beside it
+ * that this is nothing to. */
+static void
+test_undecided_from_worker(void)
+{
+	Bench   b;
+	PodPod *pod;
+	gint64  end;
+
+	bench_init1(&b,
+		"pod p = mock_source->New();\n"
+		"pod m = mock_source->New();\n"
+		"p->on_test => pend->later(\"p\") | pend->record(\"p\");\n"
+		"m->on_x => pend->unsure_later() | pend->record(\"1\");\n");
+	pod = pod_engine_get_pod(b.engine, "m");
+	fire(&b, "p", "on_test", "p");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "parked");
+	end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+	QUIETLY(
+		while (b.done->len == 0 && g_get_monotonic_time() < end)
+			g_main_context_iteration(NULL, FALSE));
+	assert_done(&b, "1:failed ");
+	g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 0);
+	answer(&b, "p");
+	assert_log(&b, "[p]");
+	bench_clear(&b);
+
+	/* Nobody's event. */
+	pod_dispatch_undecided(NULL);
+}
+
+/* Breaks if a timeout is no longer counted because the handler had said
+ * before, or says too late, that it could not decide; or if what it says
+ * too late is taken for a later handler's. */
+static void
+test_undecided_and_timeout(void)
+{
+	static const struct
+	{
+		const gchar *rules;
+		guint        failures;
+	} cases[] = {
+		{ "m->on_x => pend->unsure_slow();\n", 1 },
+		{ "try { m->on_x => pend->late_unsure(); } on_error {"
+		  " var z = \"1\"; };\nm->on_x => pend->nap_fail();\n", 2 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *dsl = NULL;
+		const gchar      *outcome = NULL;
+		Bench             b;
+
+		dsl = g_strconcat("pod m = mock_source->New();\n",
+		                  cases[i].rules, NULL);
+		bench_init1(&b, dsl);
+		pod_config_set_handler_timeout_seconds(
+			pod_engine_get_config(b.engine), 1);
+		QUIETLY(outcome = filter(&b, "m", "on_x", "n");
+		        g_usleep(2500 * 1000); pump());
+		g_assert_cmpstr(outcome, ==, "failed");
+		g_assert_cmpuint(
+			pod_pod_get_consecutive_failures(
+				pod_engine_get_pod(b.engine, "m")), ==,
+			cases[i].failures);
+		bench_clear(&b);
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* One deadline for all that the engine matches for an event           */
+/* ------------------------------------------------------------------ */
+
+/* Breaks if every rule keeps the loop for as long as one may: these took a
+ * second. */
+static void
+test_budget_runaways(void)
+{
+	static const struct
+	{
+		const gchar *head;
+		const gchar *rule;
+		const gchar *tail;
+		const gchar *event;
+	} cases[] = {
+		{ "parallel {\n", "m->on_x where event->n =~ \"" UNSOUND
+		  "\" => pend->record(\"1\");\n", "};\n", "on_x" },
+		{ "parallel {\n", "m->on_x => pend->record(\"{event->n|regex("
+		  "\\\"" UNSOUND "\\\")}\");\n", "};\n", "on_x" },
+		{ "", "m->/" UNSOUND "/ => pend->record(\"1\");\n", "", EVIL },
+		{ "var v = \"1\";\n", "if event->n != \"\" {"
+		  " var q = \"{event->n|regex(\\\"" UNSOUND "\\\", \\\"x\\\")}\"; }\n",
+		  "", "on_x" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		GString          *dsl = g_string_new("pod m = mock_source->New();\n");
+		g_autofree gchar *text = NULL;
+		const gchar      *outcome = NULL;
+		gint64            used;
+		guint             k;
+		Bench             b;
+
+		g_string_append(dsl, cases[i].head);
+		for (k = 0; k < 20; k++)
+			g_string_append(dsl, cases[i].rule);
+		g_string_append(dsl, cases[i].tail);
+		text = g_string_free(dsl, FALSE);
+		bench_init1(&b, text);
+		used = thread_ms();
+		QUIETLY(outcome = filter(&b, "m", cases[i].event, EVIL));
+		used = thread_ms() - used;
+		g_test_message("case %u: %d ms", i, (gint)used);
+		g_assert_cmpstr(outcome, ==, "failed");
+		assert_log(&b, "");
+		g_assert_cmpint(used, <, 400);
+		/* The next event has all of it again. */
+		QUIETLY(outcome = filter(&b, "m", "on_y", "n"));
+		g_assert_cmpstr(outcome, ==, "ran");
+		bench_clear(&b);
+	}
+}
+
+/* Breaks if rules as people write them do not get through a long message in
+ * the time an event has. */
+static void
+test_budget_ordinary(void)
+{
+	static const gchar *const patterns[] = {
+		"(ignore|disregard).*(previous|prior).*instructions",
+		"(?i)\\\\b(viagra|casino|lottery)\\\\b", ".*(foo|bar)baz",
+		"[\\\\w.+-]+@[\\\\w-]+\\\\.[\\\\w.]+", "^The.*dog\\\\. $",
+		"(?m)^The end$", "https?://[^ ]+", "order (\\\\d+) by (?P<who>\\\\w+)",
+		"(?i)password\\\\s*[:=]", "\\\\b\\\\d{3}-\\\\d{2}-\\\\d{4}\\\\b",
+		"(?i)free money", "^!\\\\w+", "[A-Z]{12,}", "(.)\\\\1{9}",
+		"\\\\$\\\\d+(\\\\.\\\\d\\\\d)?", "(?i)click (here|this)", "fox.*cat",
+		"\\\\b(?:\\\\d{1,3}\\\\.){3}\\\\d{1,3}\\\\b", "(?i)unsubscribe$",
+		"[^\\\\x00-\\\\x7f]{20}"
+	};
+	GString          *dsl = g_string_new("pod m = mock_source->New();\n");
+	GString          *text = g_string_new(NULL);
+	g_autofree gchar *rules = NULL;
+	g_autofree gchar *message = NULL;
+	gint64            used;
+	guint             i;
+	Bench             b;
+
+	G_STATIC_ASSERT(G_N_ELEMENTS(patterns) == 20);
+	for (i = 0; i < G_N_ELEMENTS(patterns); i++)
+		g_string_append_printf(dsl, "m->on_x where event->n =~ \"%s\""
+		                       " => pend->record(\"%u\");\n",
+		                       patterns[i], i);
+	rules = g_string_free(dsl, FALSE);
+	while (text->len < 100 * 1024)
+		g_string_append(text, "The quick brown fox jumps over the lazy "
+		                "dog, as it does in every other message.\n");
+	message = g_string_free(text, FALSE);
+
+	bench_init1(&b, rules);
+	used = thread_ms();
+	g_assert_cmpstr(filter(&b, "m", "on_x", message), ==, "ran");
+	g_test_message("20 patterns on 100 KB: %d ms",
+	               (gint)(thread_ms() - used));
+	assert_log(&b, "");
+	bench_clear(&b);
+}
+
+static void
+fire_y(gpointer data)
+{
+	fire(data, "m", "on_y", "n");
+}
+
+/* Uses up what an event has, and goes on. */
+#define SPEND                                                         \
+	"parallel {\n"                                                \
+	"m->on_x where event->n =~ \"" UNSOUND "\" => pend->fail();\n" \
+	"m->on_x where event->n =~ \"" UNSOUND "\" => pend->fail();\n" \
+	"m->on_x where event->n =~ \"" UNSOUND "\" => pend->fail();\n" \
+	"m->on_x where event->n =~ \"" UNSOUND "\" => pend->fail();\n" \
+	"m->on_x where event->n =~ \"" UNSOUND "\" => pend->fail();\n" \
+	"m->on_x where event->n =~ \"" UNSOUND "\" => pend->fail();\n" \
+	"};\n"
+
+/*
+ * Breaks if an event that a handler raises has a budget of its own, which
+ * would make a way round the first one's; or if one that is parked shares
+ * its with those that run meanwhile.
+ */
+static void
+test_budget_is_the_events(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_y where event->n =~ \"n\" => pend->record(\"y\");\n"
+		SPEND
+		"m->on_x => pend->call();\n");
+	b.pend->called = fire_y;
+	b.pend->called_data = &b;
+	QUIETLY(fire(&b, "m", "on_x", "n"));
+	assert_log(&b, "[y]");
+	QUIETLY(fire(&b, "m", "on_x", EVIL));
+	assert_log(&b, "");
+	bench_clear(&b);
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		SPEND
+		"m->on_x => pend->later(\"a\");\n"
+		"m->on_x where event->n =~ \"a\" => pend->record(\"x\");\n"
+		"m->on_z where event->n =~ \"n\" => pend->record(\"z\");\n");
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", EVIL), ==, "parked"));
+	g_assert_cmpstr(filter(&b, "m", "on_z", "n"), ==, "ran");
+	assert_log(&b, "[z]");
+	QUIETLY(answer(&b, "a"));
+	assert_log(&b, "");
+	assert_done(&b, "1:failed ");
+	bench_clear(&b);
+}
+
+/*
+ * Breaks if asking whether there are rules takes as long as the patterns
+ * like. The name is as long as it takes for a pattern that does not match
+ * it, and is decided, to need some ten milliseconds; so the answer here was
+ * no, after half a second.
+ */
+static void
+test_budget_has_rules_for(void)
+{
+	static const gchar slow[] = "a*a*b$";
+	GString           *dsl = g_string_new("pod m = mock_source->New();\n");
+	GString           *name = g_string_new("aaaa");
+	g_autofree gchar  *rules = NULL;
+	g_autofree gchar  *event = NULL;
+	gint64             used = 0;
+	guint              i;
+	Bench              b;
+
+	g_string_append(name, "ba");
+	while (used < 10 && name->len < 1000 * 1000)
+	{
+		gchar *more = g_strndup("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		                        CLAMP(name->len / 8, 1, 32));
+
+		g_string_prepend(name, more);
+		g_free(more);
+		used = thread_ms();
+		if (!pod_regex_check(slow, name->str, FALSE, NULL))
+		{
+			g_string_erase(name, 0, 32);
+			break;
+		}
+		used = thread_ms() - used;
+	}
+	event = g_string_free(name, FALSE);
+	for (i = 0; i < 60; i++)
+		g_string_append_printf(dsl, "m->/%s/ => pend->fail();\n", slow);
+	rules = g_string_free(dsl, FALSE);
+
+	bench_init1(&b, rules);
+	g_assert_false(pod_engine_has_rules_for(
+		b.engine, bench_source(&b, "m"), "on_x"));
+	used = thread_ms();
+	QUIETLY(g_assert_true(pod_engine_has_rules_for(
+		b.engine, bench_source(&b, "m"), event)));
+	used = thread_ms() - used;
+	g_test_message("%u bytes: %d ms", (guint)strlen(event), (gint)used);
+	g_assert_cmpint(used, <, 400);
+	bench_clear(&b);
+}
+
+/* Breaks if a condition, `switch` or `foreach` does not find a group by the
+ * name it was given. */
+static void
+test_rematch_by_name(void)
+{
+	static const OutcomeCase cases[] = {
+		{ "m->on_x where event->n =~ \"by (?P<who>\\\\w+)\""
+		  " && rematch->who == \"ann\" => pend->record(\"1\");\n"
+		  "m->on_x where event->n =~ \"by (?P<who>\\\\w+)\""
+		  " && rematch->who == \"bob\" => pend->record(\"2\");\n",
+		  "ran", "[1]" },
+		{ "if event->n =~ \"by (?P<who>\\\\w+)\" {"
+		  " if rematch->who == \"ann\" {"
+		  " m->on_x => pend->record(\"1\"); } }\n", "ran", "[1]" },
+		{ "if event->n =~ \"by (?P<who>\\\\w+)\" {"
+		  " switch rematch->who {"
+		  " case \"ann\" { m->on_x => pend->record(\"1\"); }"
+		  " default { m->on_x => pend->record(\"2\"); } }; }\n",
+		  "ran", "[1]" },
+		{ "if event->n =~ \"(?P<list>\\\\d,\\\\d)\" {"
+		  " foreach x in rematch->list, separator: \",\" {"
+		  " m->on_x => pend->record(\"{x}\"); }; }\n",
+		  "ran", "[4][2]" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *dsl = NULL;
+		Bench             b;
+
+		dsl = g_strconcat("pod m = mock_source->New();\n",
+		                  cases[i].rules, NULL);
+		g_test_message("case %u: %s", i, cases[i].rules);
+		bench_init1(&b, dsl);
+		g_assert_cmpstr(filter(&b, "m", "on_x", "order 4,2 by ann"), ==,
+		                cases[i].outcome);
+		assert_log(&b, cases[i].log);
+		bench_clear(&b);
+	}
+}
+
+/* ------------------------------------------------------------------ */
 /* pod_engine_has_rules_for()                                          */
 /* ------------------------------------------------------------------ */
 
@@ -2707,6 +3291,17 @@ main(int   argc,
 	g_test_add_func("/filter/end-pipe/from-worker",
 	                test_end_pipe_from_worker);
 	g_test_add_func("/filter/end-pipe/late", test_end_pipe_late);
+	g_test_add_func("/filter/undecided/everywhere", test_undecided);
+	g_test_add_func("/filter/undecided/used-up", test_undecided_is_used_up);
+	g_test_add_func("/filter/undecided/breaker", test_undecided_and_breaker);
+	g_test_add_func("/filter/undecided/worker", test_undecided_from_worker);
+	g_test_add_func("/filter/undecided/timeout", test_undecided_and_timeout);
+	g_test_add_func("/filter/budget/runaways", test_budget_runaways);
+	g_test_add_func("/filter/budget/ordinary", test_budget_ordinary);
+	g_test_add_func("/filter/budget/the-events", test_budget_is_the_events);
+	g_test_add_func("/filter/budget/has-rules-for",
+	                test_budget_has_rules_for);
+	g_test_add_func("/filter/regex/named-groups", test_rematch_by_name);
 	g_test_add_func("/filter/has-rules-for/table", test_has_rules_for);
 	g_test_add_func("/filter/has-rules-for/programs",
 	                test_has_rules_for_programs);

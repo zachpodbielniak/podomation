@@ -28,6 +28,22 @@ G_BEGIN_DECLS
 #define POD_REGEX_BUDGET_MS (50)
 
 /**
+ * POD_REGEX_EVENT_BUDGET_MS:
+ *
+ * How long all the matches the engine itself makes for one event may take
+ * together, in the same measure: those of its conditions, event patterns
+ * and `regex()` filters. Each may take %POD_REGEX_BUDGET_MS of it. Once it
+ * is used up a match is undecided without being tried. An event that a
+ * handler raises shares it with the one the handler was called for.
+ *
+ * pod_regex_check() does not count towards it: a handler has
+ * %POD_REGEX_BUDGET_MS for each match, usually on a worker thread.
+ *
+ * Since: 1.9.0
+ */
+#define POD_REGEX_EVENT_BUDGET_MS (250)
+
+/**
  * pod_regex_check:
  * @pattern: a regular expression, as g_regex_new() takes it with no flags
  * @text: the text it is to be matched against, in UTF-8

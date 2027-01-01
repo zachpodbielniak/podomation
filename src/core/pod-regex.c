@@ -28,7 +28,7 @@
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 
-#include "pod-regex.h"
+#include "pod-regex-private.h"
 
 /* A callout does next to nothing, and the clock is asked every so many. */
 #define CALLOUTS_PER_LOOK (64u)
@@ -36,6 +36,8 @@
 /* The same for matches, in which a callout may never have been reached often
  * enough. Asking is a system call, and dearer than an easy match. */
 #define MATCHES_PER_LOOK (16u)
+
+#define MATCH_LIMIT_NS ((gint64)POD_REGEX_BUDGET_MS * 1000000)
 
 /*
  * The functions, out of the library GLib has loaded already. Not linked:
@@ -149,11 +151,13 @@ pcre_compile(const Pcre  *pcre,
     return code;
 }
 
-gboolean
-pod_regex_check(const gchar  *pattern,
-                const gchar  *text,
-                gboolean      all,
-                GError      **error)
+/* pod_regex_check(), with at most @limit_ns. */
+static gboolean
+regex_check(const gchar  *pattern,
+            const gchar  *text,
+            gboolean      all,
+            gint64        limit_ns,
+            GError      **error)
 {
     const Pcre          *pcre = pcre_get();
     Budget               budget;
@@ -164,9 +168,6 @@ pod_regex_check(const gchar  *pattern,
     gsize                at = 0;
     guint                matches = 0;
     int                  rc;
-
-    g_return_val_if_fail(pattern != NULL, FALSE);
-    g_return_val_if_fail(text != NULL, FALSE);
 
     if (pcre->found)
         code = pcre_compile(pcre, pattern);
@@ -185,8 +186,7 @@ pod_regex_check(const gchar  *pattern,
     }
 
     budget.callouts    = 0;
-    budget.deadline_ns = thread_time_ns() +
-                         (gint64)POD_REGEX_BUDGET_MS * 1000000;
+    budget.deadline_ns = thread_time_ns() + limit_ns;
     context = pcre->match_context_create(NULL);
     pcre->set_callout(context, callout_cb, &budget);
     data    = pcre->match_data_create(1, NULL);
@@ -221,11 +221,140 @@ pod_regex_check(const gchar  *pattern,
     if (rc == PCRE2_ERROR_CALLOUT)
         g_set_error(error, G_REGEX_ERROR, G_REGEX_ERROR_MATCH,
                     "'%s' was given up after %d ms on a text of %"
-                    G_GSIZE_FORMAT " bytes", pattern, POD_REGEX_BUDGET_MS,
-                    length);
+                    G_GSIZE_FORMAT " bytes%s", pattern,
+                    (gint)(limit_ns / 1000000), length,
+                    limit_ns < MATCH_LIMIT_NS
+                        ? ", all that its event had left" : "");
     else
         g_set_error(error, G_REGEX_ERROR, G_REGEX_ERROR_MATCH,
                     "'%s' hit a limit of the matcher (%d) on a text of %"
                     G_GSIZE_FORMAT " bytes", pattern, rc, length);
     return FALSE;
+}
+
+gboolean
+pod_regex_check(const gchar  *pattern,
+                const gchar  *text,
+                gboolean      all,
+                GError      **error)
+{
+    g_return_val_if_fail(pattern != NULL, FALSE);
+    g_return_val_if_fail(text != NULL, FALSE);
+
+    return regex_check(pattern, text, all, MATCH_LIMIT_NS, error);
+}
+
+/* --- What the engine matches for an event --- */
+
+/* What the event that is being worked for has left. */
+static __thread gint64 *event_left;
+
+gint64 *
+pod_regex_budget_enter(gint64 *left_ns)
+{
+    gint64 *outer = event_left;
+
+    event_left = left_ns;
+    return outer;
+}
+
+void
+pod_regex_budget_leave(gint64 *outer)
+{
+    event_left = outer;
+}
+
+/*
+ * regex_begin:
+ * @flags: for g_regex_new()
+ * @started: (out): for regex_end(), which is to be called whatever this
+ *   returns
+ *
+ * Returns: (transfer full) (nullable): @pattern, known to get through
+ *   @text; or %NULL with @error set
+ */
+static GRegex *
+regex_begin(const gchar         *pattern,
+            const gchar         *text,
+            gboolean             all,
+            GRegexCompileFlags   flags,
+            gint64              *started,
+            GError             **error)
+{
+    gint64 limit = MATCH_LIMIT_NS;
+
+    *started = thread_time_ns();
+    if (event_left != NULL)
+    {
+        if (*event_left <= 0)
+        {
+            g_set_error(error, G_REGEX_ERROR, G_REGEX_ERROR_MATCH,
+                        "'%s' was not tried: its event has used up the %d ms "
+                        "it has for all of them", pattern,
+                        POD_REGEX_EVENT_BUDGET_MS);
+            return NULL;
+        }
+        limit = MIN(limit, *event_left);
+    }
+
+    if (!regex_check(pattern, text, all, limit, error))
+        return NULL;
+    return g_regex_new(pattern, flags, 0, error);
+}
+
+/* The event pays for the check and for what GRegex did after it. */
+static void
+regex_end(gint64 started)
+{
+    if (event_left != NULL)
+        *event_left -= thread_time_ns() - started;
+}
+
+gboolean
+pod_regex_match_within(const gchar  *pattern,
+                       const gchar  *text,
+                       GMatchInfo  **match_info,
+                       GError      **error)
+{
+    g_autoptr(GRegex)  regex = NULL;
+    GError            *why = NULL;
+    gboolean           matched = FALSE;
+    gint64             started;
+
+    if (match_info != NULL)
+        *match_info = NULL;
+
+    regex = regex_begin(pattern, text, FALSE, 0, &started, &why);
+    if (regex != NULL)
+        matched = g_regex_match_full(regex, text, -1, 0, 0, match_info, &why);
+    regex_end(started);
+
+    if (why != NULL)
+    {
+        if (match_info != NULL)
+            g_clear_pointer(match_info, g_match_info_free);
+        g_propagate_error(error, why);
+        return FALSE;
+    }
+    return matched;
+}
+
+gchar *
+pod_regex_replace_within(const gchar  *pattern,
+                         const gchar  *text,
+                         const gchar  *replacement,
+                         GError      **error)
+{
+    g_autoptr(GRegex)  regex = NULL;
+    gchar             *result = NULL;
+    gint64             started;
+
+    /* Without G_REGEX_OPTIMIZE, GRegex looks through the rest of the text
+     * for bad UTF-8 before every match. */
+    regex = regex_begin(pattern, text, TRUE, G_REGEX_OPTIMIZE, &started,
+                        error);
+    if (regex != NULL)
+        result = g_regex_replace(regex, text, -1, 0, replacement, 0, error);
+    regex_end(started);
+    return result;
 }

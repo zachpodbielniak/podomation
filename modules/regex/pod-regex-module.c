@@ -217,6 +217,7 @@ regex_gave_up(const GError *error)
  * @handler_name: the handler that cannot answer
  * @pattern: its pattern
  * @error: (transfer full): why
+ * @event_data: what the handler was given
  * @result: (out) (optional): where the handler's result goes
  *
  * Fails a handler that could not find out whether @pattern matches. The
@@ -229,10 +230,14 @@ static gboolean
 regex_fail(const gchar  *handler_name,
            const gchar  *pattern,
            GError       *error,
+           GVariant     *event_data,
            GVariant    **result)
 {
     if (regex_gave_up(error))
+    {
         g_warning("Regex: %s is undecided: %s", handler_name, error->message);
+        pod_dispatch_undecided(event_data);
+    }
     else
         g_warning("Regex: invalid pattern '%s': %s", pattern, error->message);
 
@@ -303,7 +308,7 @@ handle_match(GVariant  *event_data,
         if (regex_gave_up(error))
         {
             g_variant_unref(str_var);
-            return regex_fail("match", pattern, error, result);
+            return regex_fail("match", pattern, error, event_data, result);
         }
 
         if (result != NULL)
@@ -329,7 +334,7 @@ handle_match(GVariant  *event_data,
         g_match_info_free(match_info);
         g_regex_unref(regex);
         g_variant_unref(str_var);
-        return regex_fail("match", pattern, error, result);
+        return regex_fail("match", pattern, error, event_data, result);
     }
 
     if (result != NULL)
@@ -458,7 +463,7 @@ handle_replace(GVariant  *event_data,
     if (regex == NULL)
     {
         g_variant_unref(str_var);
-        return regex_fail("replace", pattern, error, result);
+        return regex_fail("replace", pattern, error, event_data, result);
     }
 
     /* Count matches first */
@@ -483,7 +488,7 @@ handle_replace(GVariant  *event_data,
             g_free(output);
             g_regex_unref(regex);
             g_variant_unref(str_var);
-            return regex_fail("replace", pattern, error, result);
+            return regex_fail("replace", pattern, error, event_data, result);
         }
 
         if (result != NULL)
@@ -552,7 +557,7 @@ handle_split(GVariant  *event_data,
     if (regex == NULL)
     {
         g_variant_unref(str_var);
-        return regex_fail("split", pattern, error, result);
+        return regex_fail("split", pattern, error, event_data, result);
     }
 
     parts = g_regex_split_full(regex, input, -1, 0, 0, 0, &error);
@@ -561,7 +566,7 @@ handle_split(GVariant  *event_data,
         g_strfreev(parts);
         g_regex_unref(regex);
         g_variant_unref(str_var);
-        return regex_fail("split", pattern, error, result);
+        return regex_fail("split", pattern, error, event_data, result);
     }
 
     if (result != NULL)
@@ -640,7 +645,7 @@ handle_find_all(GVariant  *event_data,
     if (regex == NULL)
     {
         g_variant_unref(str_var);
-        return regex_fail("find_all", pattern, error, result);
+        return regex_fail("find_all", pattern, error, event_data, result);
     }
 
     matches = g_ptr_array_new_with_free_func(g_free);
@@ -660,7 +665,7 @@ handle_find_all(GVariant  *event_data,
         g_match_info_free(match_info);
         g_regex_unref(regex);
         g_variant_unref(str_var);
-        return regex_fail("find_all", pattern, error, result);
+        return regex_fail("find_all", pattern, error, event_data, result);
     }
 
     if (result != NULL)
@@ -733,7 +738,7 @@ handle_extract_named(GVariant  *event_data,
         if (regex_gave_up(error))
         {
             g_variant_unref(str_var);
-            return regex_fail("extract_named", pattern, error, result);
+            return regex_fail("extract_named", pattern, error, event_data, result);
         }
 
         if (result != NULL)
@@ -759,7 +764,7 @@ handle_extract_named(GVariant  *event_data,
         g_match_info_free(match_info);
         g_regex_unref(regex);
         g_variant_unref(str_var);
-        return regex_fail("extract_named", pattern, error, result);
+        return regex_fail("extract_named", pattern, error, event_data, result);
     }
 
     if (result != NULL)

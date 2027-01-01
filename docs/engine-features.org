@@ -482,7 +482,7 @@ The worst is reported: aborted, then failed, then skipped. What the rules did be
 These are failures:
 
 - a handler that fails or times out, unless =try= or a =retry= whose =on_failure= succeeded has caught it;
-- a handler of =regex=, =log= or =transform= whose pattern is not decided on the text in good time (see below);
+- a handler that says it cannot decide, such as one of =regex=, =log= or =transform= whose pattern is not decided on the text in good time (see below);
 - a regular expression that is not decided in good time, in =where=, =if=, =elif=, an event pattern or a =regex()= filter (see below);
 - an =include= that cannot be read or parsed when the event gets to it;
 - in strict mode (=interpolation_strict=), a property that is not there: in a handler's argument, which refuses the call, and in a condition, =foreach=, =switch=, a function's argument, what it returns or a =var= in a block, after which the program goes on.
@@ -502,11 +502,17 @@ What to do about an outcome other than =RAN= is the caller's decision. The engin
 :PROPERTIES:
 :CUSTOM_ID: filters-regex
 :END:
-A backtracking matcher can be kept busy for minutes by a few kilobytes that were written for it, and may then answer "no match" when it has only run into its own limit. So every match of a condition, an event pattern or a =regex()= filter has 50 ms of processor time (=POD_REGEX_BUDGET_MS=). That is some ten times what an ordinary pattern needs for 100 KB of ordinary text. Past it the match is given up, with a warning, and the rule has failed: a condition is then neither true nor false, and =!~= and =!= do not make it true. =try= catches it. It counts neither against the pod's health nor for a circuit breaker, which whoever wrote the text could otherwise turn off for everybody.
+A backtracking matcher can be kept busy for minutes by a few kilobytes that were written for it, and may then answer "no match" when it has only run into its own limit. So every match of a condition, an event pattern or a =regex()= filter has 50 ms of processor time (=POD_REGEX_BUDGET_MS=). That is some ten times what an ordinary pattern needs for 100 KB of ordinary text. Past it the match is given up, with a warning, and the rule has failed: a condition is then neither true nor false, and =!~= and =!= do not make it true. =try= catches it. It counts neither against the pod's health nor for a circuit breaker, which whoever wrote the text could otherwise turn off for everybody. =retry= does not try again: the same text gives the same answer and takes as long. Its =on_failure= runs, with ={error->type}= =retry_skipped_undecided=.
+
+All these matches together have 250 ms for one event (=POD_REGEX_EVENT_BUDGET_MS=), counted in the time they really took. A match gets the smaller of 50 ms and what its event has left, and once nothing is left it is undecided without being tried, so the rules behind it fail too. Twenty ordinary patterns on 100 KB of ordinary text take some 50 ms. An event that a handler raises takes from the one the handler was called for; one that is given to =pod_engine_dispatch_filter()= has its own, wherever that is called. A =var= at the top of a program is evaluated once, for all events, and does not take from that of the first.
 
 An invalid regular expression in a condition or an event pattern is refused when the program is parsed.
 
-The handlers that match the text of an event have the same 50 ms: all of =regex=, =log->parse()=, and =transform->regex_extract()= and =filter()= with =matches=. They fail when it is not enough, so the event is =FAILED= and not =RAN= with a rule passed over. Without a timeout (=handler_timeout_seconds: 0=) their result then holds =error= and nothing else, no =matched= and no =count=. Unlike a condition, a handler that fails counts for a circuit breaker and against the pod's health, whatever made it fail: where somebody else writes the text, prefer a condition or keep such a rule in a pod of its own. The =text= module's own patterns take time in proportion to the text and need no limit.
+The handlers that match the text of an event have 50 ms for each match as well: all of =regex=, =log->parse()=, and =transform->regex_extract()= and =filter()= with =matches=. When it is not enough they fail as a condition does: the event is =FAILED= and not =RAN= with a rule passed over, and neither the pod's health nor a circuit breaker counts it. Without a timeout (=handler_timeout_seconds: 0=) their result then holds =error= and nothing else, no =matched= and no =count=. An invalid pattern is the rule's fault and counts as any failure. The =text= module's own patterns take time in proportion to the text and need no limit.
+
+The 250 ms are not theirs: a handler with a timeout runs on a worker and keeps nobody waiting but its own event. With =handler_timeout_seconds: 0=, and when a function calls it, it runs on the engine's thread, and twenty such calls can take a second of it. Where somebody else writes the text, prefer conditions there.
+
+A handler of your own that cannot tell because of the text says so with =pod_dispatch_undecided(event_data)=, from any thread, and returns =FALSE=. It has no effect on a handler that returns =TRUE= or is given up at its timeout. Together with =pod_dispatch_end_pipe()= it is what counts: a pipe that is ended lets the event pass. After a script that an =include= statement runs (=bash include= and its like) the program stops, as after an undecided condition; any other failure of one only marks the event.
 
 Event sources that match what is logged are described with them: [[file:modules/journal.org][journal]] passes an entry on that =match_pattern= is not decided on, [[file:modules/auth.org][auth]] has no pattern that can be kept busy.
 
@@ -530,6 +536,7 @@ The callback is called exactly once for every event that =pod_engine_dispatch_fi
 - What is in a function counts, whether it is called or not: which body a name stands for can change while the program runs.
 - A =retry= with an =on_failure= counts, since a =break= in its body is enough to call that.
 - =include= and =bash include= (=crispy=, =bacon=) always count: what the file does is not known until it runs. =bash source= does not: it is made into a pod when the program is read and does nothing when an event is dispatched.
+- An event pattern that is not decided in time counts, and a call has the 250 ms of an event for all of them: when they are used up the answer is =TRUE=.
 - A failed pod and an open circuit breaker still count: there is a rule, and the outcome is =SKIPPED=.
 
 *** A handler with nothing to act on

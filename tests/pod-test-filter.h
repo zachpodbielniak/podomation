@@ -97,6 +97,7 @@ pod_test_filter(GType                    module_type,
 		PodFilterOutcome      at_once;
 		gint64                started;
 		gint64                took;
+		guint                 failures;
 
 		module = g_object_new(module_type, NULL);
 		g_string_printf(dsl, "pod m = mock_source->New();\n"
@@ -132,6 +133,8 @@ pod_test_filter(GType                    module_type,
 		while (outcome == -1)
 			g_main_context_iteration(NULL, TRUE);
 		took = g_get_monotonic_time() - started;
+		failures = pod_pod_get_consecutive_failures(
+			pod_engine_get_pod(engine, "m"));
 		pod_engine_stop(engine);
 		said = pod_test_quiet_end(&quiet);
 
@@ -140,6 +143,8 @@ pod_test_filter(GType                    module_type,
 		g_assert_cmpint(took, <, POD_TEST_SOON);
 		if (says != NULL)
 			g_assert_nonnull(strstr(said, says));
+		/* No fault of the handler's. */
+		g_assert_cmpuint(failures, ==, 0);
 	}
 }
 

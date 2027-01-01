@@ -11,7 +11,8 @@
 #include "pod-interpolation.h"
 #include "pod-util.h"
 #include "pod-error.h"
-#include "pod-regex.h"
+#include "pod-interpolation-private.h"
+#include "pod-regex-private.h"
 #include "pod-subprocess.h"
 #include "config/pod-config.h"
 
@@ -346,18 +347,66 @@ pod_interpolation_get_problems(guint *unresolved,
         *refused = problems_refused;
 }
 
-/* pod_regex_check(), counted. */
+/*
+ * filter_match:
+ *
+ * pod_regex_match_within(), with the patterns that are of no use counted.
+ */
 static gboolean
-filter_regex_check(const gchar  *pattern,
-                   const gchar  *text,
-                   gboolean      all,
-                   GError      **error)
+filter_match(const gchar  *pattern,
+             const gchar  *text,
+             GMatchInfo  **match_info,
+             GError      **error)
 {
-    if (pod_regex_check(pattern, text, all, error))
-        return TRUE;
+    GError   *why = NULL;
+    gboolean  matched;
 
-    problems_refused++;
-    return FALSE;
+    matched = pod_regex_match_within(pattern, text, match_info, &why);
+    if (why != NULL)
+    {
+        problems_refused++;
+        g_propagate_error(error, why);
+    }
+    return matched;
+}
+
+/*
+ * filter_regex:
+ * @replacement: (nullable): what every match is replaced with; %NULL to
+ *   extract the first
+ *
+ * What the filter regex() makes of @value.
+ *
+ * Returns: (transfer full) (nullable): the text, empty if nothing was to be
+ *   extracted; %NULL with @error set if @pattern cannot be used on it
+ */
+static gchar *
+filter_regex(const gchar  *value,
+             const gchar  *pattern,
+             const gchar  *replacement,
+             GError      **error)
+{
+    GMatchInfo *match_info = NULL;
+    GError     *why = NULL;
+    gchar      *result = NULL;
+
+    if (replacement != NULL)
+    {
+        result = pod_regex_replace_within(pattern, value, replacement, error);
+        if (result == NULL)
+            problems_refused++;
+        return result;
+    }
+
+    if (filter_match(pattern, value, &match_info, &why))
+        result = g_match_info_fetch(match_info, 0);
+    g_match_info_free(match_info);
+    if (why != NULL)
+    {
+        g_propagate_error(error, why);
+        return NULL;
+    }
+    return result != NULL ? result : g_strdup("");
 }
 
 /**
@@ -535,10 +584,8 @@ apply_pipe_filter(gchar       *value,
             return value;
         }
 
-        /* Compile the regex, once it is known to get through the value */
-        regex = filter_regex_check(pattern, value, replacement != NULL, &err)
-                ? g_regex_new(pattern, G_REGEX_OPTIMIZE, 0, &err) : NULL;
-        if (regex == NULL)
+        result = filter_regex(value, pattern, replacement, &err);
+        if (result == NULL)
         {
             WARN_UNRESOLVED("pod-interpolation: invalid regex '%s': %s",
                             pattern, err->message);
@@ -548,46 +595,7 @@ apply_pipe_filter(gchar       *value,
             g_free(func_name);
             return value;
         }
-
-        if (replacement != NULL)
-        {
-            /* Two args: search and replace */
-            result = g_regex_replace(regex, value, -1, 0,
-                                     replacement, 0, &err);
-            if (result == NULL)
-            {
-                WARN_UNRESOLVED("pod-interpolation: regex replace failed: %s",
-                          err->message);
-                g_error_free(err);
-                g_regex_unref(regex);
-                g_free(pattern);
-                g_free(replacement);
-                g_free(func_name);
-                return value;
-            }
-
-            g_free(value);
-        }
-        else
-        {
-            /* One arg: extract first match */
-            GMatchInfo *match_info;
-
-            if (g_regex_match(regex, value, 0, &match_info))
-            {
-                result = g_match_info_fetch(match_info, 0);
-                g_free(value);
-            }
-            else
-            {
-                result = g_strdup("");
-                g_free(value);
-            }
-
-            g_match_info_free(match_info);
-        }
-
-        g_regex_unref(regex);
+        g_free(value);
     }
     else
     {
@@ -787,10 +795,8 @@ apply_pipe_filter_strict(gchar    *value,
             return NULL;
         }
 
-        regex = filter_regex_check(pattern, value, replacement != NULL,
-                                   &regex_err)
-                ? g_regex_new(pattern, G_REGEX_OPTIMIZE, 0, &regex_err) : NULL;
-        if (regex == NULL)
+        result = filter_regex(value, pattern, replacement, &regex_err);
+        if (result == NULL)
         {
             g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
                         "invalid regex '%s': %s", pattern, regex_err->message);
@@ -801,45 +807,7 @@ apply_pipe_filter_strict(gchar    *value,
             g_free(value);
             return NULL;
         }
-
-        if (replacement != NULL)
-        {
-            result = g_regex_replace(regex, value, -1, 0,
-                                     replacement, 0, &regex_err);
-            if (result == NULL)
-            {
-                g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
-                            "regex replace failed: %s", regex_err->message);
-                g_error_free(regex_err);
-                g_regex_unref(regex);
-                g_free(pattern);
-                g_free(replacement);
-                g_free(func_name);
-                g_free(value);
-                return NULL;
-            }
-
-            g_free(value);
-        }
-        else
-        {
-            GMatchInfo *match_info;
-
-            if (g_regex_match(regex, value, 0, &match_info))
-            {
-                result = g_match_info_fetch(match_info, 0);
-                g_free(value);
-            }
-            else
-            {
-                result = g_strdup("");
-                g_free(value);
-            }
-
-            g_match_info_free(match_info);
-        }
-
-        g_regex_unref(regex);
+        g_free(value);
     }
     else
     {
@@ -1165,28 +1133,17 @@ extract_property(GVariant    *variant,
     return NULL;
 }
 
-/*
- * lookup_result:
- *
- * The result @prop is to be looked up in: the one called @name. The groups
- * that a =~ has names for are in scope one by one, as rematch__NAME, and
- * not in `rematch` itself, which has the numbered ones; for such a group it
- * is the group's text.
- *
- * Returns: (transfer none) (nullable): the result, or %NULL when there is
- *   none
- */
-static GVariant *
-lookup_result(GHashTable  *scope,
-              const gchar *name,
-              const gchar *prop)
+GVariant *
+pod_interpolation_lookup_result(GHashTable  *scope,
+                                const gchar *name,
+                                const gchar *prop)
 {
     GVariant           *result = g_hash_table_lookup(scope, name);
     GVariant           *group;
     g_autofree gchar   *key = NULL;
     g_autoptr(GVariant) member = NULL;
 
-    if (result == NULL || strcmp(name, "rematch") != 0 ||
+    if (result == NULL || prop == NULL || strcmp(name, "rematch") != 0 ||
         !g_variant_is_of_type(result, G_VARIANT_TYPE("a{sv}")))
         return result;
 
@@ -1657,7 +1614,7 @@ resolve_expression(const gchar *expr,
     }
 
     /* Look up the result in scope */
-    variant = lookup_result(result_scope, name, prop);
+    variant = pod_interpolation_lookup_result(result_scope, name, prop);
     if (variant == NULL)
     {
         WARN_UNRESOLVED("pod-interpolation: result '%s' not found in scope",
@@ -1966,17 +1923,23 @@ shell_check_arithmetic(ShellScan  *scan,
         "[^;|&<>\\n]*" SHELL_FIELD_PREFIX
         "|\\bprintf\\s+-v\\s*\\S*" SHELL_FIELD_PREFIX
         "|(?:\\[|\\btest)\\s[^;|&\\n]*-[vR]\\s+\\S*" SHELL_FIELD_PREFIX;
+    GError  *why = NULL;
     gboolean substitutes = FALSE;
     gboolean subscript;
+    gboolean evaluated = FALSE;
     guint    i;
 
     /* Values are in this text, and a match that is given up counts as
      * none: nothing runs on that. */
-    if (!filter_regex_check(subscripts, scan->out->str, FALSE, error) ||
-        !filter_regex_check(evaluates, scan->out->str, FALSE, error))
+    subscript = filter_match(subscripts, scan->out->str, NULL, &why);
+    if (why == NULL)
+        evaluated = filter_match(evaluates, scan->out->str, NULL, &why);
+    if (why != NULL)
+    {
+        g_propagate_error(error, why);
         return FALSE;
+    }
 
-    subscript = g_regex_match_simple(subscripts, scan->out->str, 0, 0);
     for (i = 0; i < scan->values->len; i++)
     {
         const gchar *value = g_ptr_array_index(scan->values, i);
@@ -1985,8 +1948,7 @@ shell_check_arithmetic(ShellScan  *scan,
         subscript = subscript || strchr(value, '[') != NULL;
     }
 
-    if (!substitutes || !subscript ||
-        !g_regex_match_simple(evaluates, scan->out->str, 0, 0))
+    if (!substitutes || !subscript || !evaluated)
         return TRUE;
 
     g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL,
@@ -2802,7 +2764,7 @@ resolve_reference_strict(gchar       *ref,
     }
 
     /* Look up the result in scope */
-    variant = lookup_result(result_scope, name, prop);
+    variant = pod_interpolation_lookup_result(result_scope, name, prop);
     if (variant == NULL)
     {
         g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_MISSING_RESULT,
