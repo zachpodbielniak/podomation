@@ -16,7 +16,8 @@
  *     told exactly once, and nothing of them runs afterwards;
  *   - the outcome says what became of the rules;
  *   - events that sources fire keep their queue and their order;
- *   - a handler that ends its pipe is counted as nothing.
+ *   - a handler that ends its pipe is counted as nothing;
+ *   - pod_engine_has_rules_for() agrees with what the walker does.
  *
  * Every wait is bounded, so that a regression fails instead of hanging.
  */
@@ -1525,6 +1526,8 @@ test_outcome_skipped(void)
 		QUIETLY(pod_pod_set_health(pod, POD_POD_HEALTH_FAILED));
 		g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "skipped");
 		g_assert_cmpstr(filter(&b, "m", "on_y", "n"), ==, "ran");
+		g_assert_true(pod_engine_has_rules_for(
+			b.engine, bench_source(&b, "m"), "on_x"));
 		assert_log(&b, "");
 		bench_clear(&b);
 
@@ -1748,6 +1751,169 @@ test_end_pipe_from_worker(void)
 	pod_dispatch_end_pipe(NULL);
 }
 
+/* ------------------------------------------------------------------ */
+/* pod_engine_has_rules_for()                                          */
+/* ------------------------------------------------------------------ */
+
+static void
+test_has_rules_for(void)
+{
+	/* Each is asked about on_x of m. An answer of no is then checked
+	 * against what the walker does. */
+	static const struct
+	{
+		const gchar *rules;
+		gboolean     has;
+	} cases[] = {
+		{ "", FALSE },
+		/* plain: exact, glob, regular expression; not another pod's */
+		{ "m->on_x => pend->record(\"1\");\n", TRUE },
+		{ "m->on_y => pend->record(\"1\");\n", FALSE },
+		{ "m->on_* => pend->record(\"1\");\n", TRUE },
+		{ "m->at_* => pend->record(\"1\");\n", FALSE },
+		{ "m->/on_(x|z)/ => pend->record(\"1\");\n", TRUE },
+		{ "m->/on_(y|z)/ => pend->record(\"1\");\n", FALSE },
+		{ "p->on_x => pend->record(\"1\");\n", FALSE },
+		/* a guard is not looked at */
+		{ "m->on_x where event->n == \"zz\" => pend->record(\"1\");\n",
+		  TRUE },
+		/* walked */
+		{ "var v = \"1\";\n", FALSE },
+		{ "var v = \"1\";\nm->on_y => pend->record(\"{v}\");\n", FALSE },
+		{ "m->on_x => pend->record(\"1\") | pend->record(\"2\");\n", TRUE },
+		{ "m->on_y => pend->record(\"1\") | pend->record(\"2\");\n", FALSE },
+		{ "if event->n == \"n\" { m->on_x => pend->record(\"1\"); }\n",
+		  TRUE },
+		{ "if event->n == \"n\" { m->on_y => pend->record(\"1\"); }"
+		  " else { p->on_x => pend->record(\"1\"); }\n", FALSE },
+		{ "if event->n == \"z\" { m->on_y => pend->record(\"1\"); }"
+		  " elif event->n == \"n\" { m->on_x => pend->record(\"1\"); }\n",
+		  TRUE },
+		{ "if event->n == \"z\" { m->on_y => pend->record(\"1\"); }"
+		  " else { m->on_x => pend->record(\"1\"); }\n", TRUE },
+		{ "retry(1) { m->on_x => pend->record(\"1\"); };\n", TRUE },
+		{ "retry(1) { m->on_y => pend->record(\"1\"); }"
+		  " on_failure => pend->record(\"2\");\n", FALSE },
+		{ "foreach i in event->n {"
+		  " m->on_x => pend->record(\"1\"); };\n", TRUE },
+		{ "switch event->n { case \"n\" {"
+		  " m->on_x => pend->record(\"1\"); } };\n", TRUE },
+		{ "switch event->n { case \"n\" {"
+		  " m->on_y => pend->record(\"1\"); } default {"
+		  " p->on_x => pend->record(\"1\"); } };\n", FALSE },
+		{ "try { m->on_x => pend->record(\"1\"); } on_error {"
+		  " m->on_y => pend->record(\"1\"); };\n", TRUE },
+		{ "try { m->on_y => pend->record(\"1\"); } on_error {"
+		  " m->on_y => pend->record(\"1\"); };\n", FALSE },
+		{ "{ m->on_x => pend->record(\"1\"); };\n", TRUE },
+		/* the block has the event, a direct call in it has none */
+		{ "m->on_x => parallel { pend->record(\"1\"); };\n", TRUE },
+		{ "m->on_y => parallel { pend->record(\"1\"); };\n", FALSE },
+		{ "p->on_x => parallel { pend->record(\"1\"); };\n", FALSE },
+		{ "m->on_x => sync { pend->record(\"1\"); };\n", TRUE },
+		{ "m->on_y => sync { pend->record(\"1\"); };\n", FALSE },
+		/* nor has a function called in it */
+		{ "fn f() { pend->record(\"1\"); }\n"
+		  "m->on_x => parallel { f(); };\n", TRUE },
+		{ "fn f() { pend->record(\"1\"); }\n"
+		  "m->on_y => parallel { f(); };\n", FALSE },
+		{ "fn f() { pend->record(\"1\"); }\n"
+		  "p->on_x => parallel { f(); };\n", FALSE },
+		{ "fn f() { pend->record(\"1\"); }\n"
+		  "m->on_y => sync { f(); };\n", FALSE },
+		{ "parallel { m->on_x => pend->record(\"1\"); };\n", TRUE },
+		{ "sync { m->on_y => pend->record(\"1\"); };\n", FALSE },
+		/* functions: where they are called */
+		{ "fn f() { pend->record(\"1\"); }\n", FALSE },
+		{ "fn f() { pend->record(\"1\"); }\nf();\n", TRUE },
+		{ "fn f() { m->on_y => pend->record(\"1\"); }\nf();\n", FALSE },
+		{ "fn f() { m->on_x => pend->record(\"1\"); }\n"
+		  "fn g() { f(); }\ng();\n", TRUE },
+		{ "fn f() { if event->n == \"z\" { f(); } }\nf();\n", FALSE },
+		/* what is in a file is not known */
+		{ "bash include \"x.sh\";\n", TRUE },
+		{ "if event->n == \"z\" { include \"/nonexistent/x.pod\"; }\n",
+		  TRUE },
+		/* a source is made a pod when the program is read; the walker
+		 * passes the statement over */
+		{ "bash source \"x.sh\" as s;\nvar v = \"1\";\n", FALSE },
+		{ "bash source \"x.sh\" as s;\n"
+		  "s->on_x => pend->record(\"1\");\n", FALSE },
+		/* inline bodies */
+		{ "m->on_x => bash { true };\n", TRUE },
+		{ "m->on_y => bash { true };\n", FALSE }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar  *dsl = NULL;
+		g_autoptr(GError)  error = NULL;
+		Bench              b;
+		gboolean           has;
+
+		dsl = g_strconcat("pod m = mock_source->New();\n"
+		                  "pod p = mock_source->New();\n",
+		                  cases[i].rules, NULL);
+		g_test_message("case %u: %s", i, cases[i].rules);
+		bench_init1(&b, dsl);
+		has = pod_engine_has_rules_for(b.engine, bench_source(&b, "m"),
+		                               "on_x");
+		g_assert_cmpint(has, ==, cases[i].has);
+		/* It has run nothing, and a no is borne out. */
+		assert_log(&b, "");
+		if (!has)
+		{
+			/* A binding in a function is not made, and warns. */
+			QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "n"),
+			                        ==, "ran"));
+			assert_log(&b, "");
+		}
+		bench_clear(&b);
+	}
+}
+
+/* Programs may be added while the engine runs, and a function belongs to
+ * the program that calls it first. */
+static void
+test_has_rules_for_programs(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_y => pend->record(\"1\");\n"
+		"fn f() { m->on_y => pend->record(\"1\"); }\n");
+	g_assert_false(pod_engine_has_rules_for(
+		b.engine, bench_source(&b, "m"), "on_x"));
+	bench_parse(&b,
+		"fn f() { m->on_y => pend->record(\"2\"); }\n"
+		"var v = \"1\";\nf();\n");
+	g_assert_false(pod_engine_has_rules_for(
+		b.engine, bench_source(&b, "m"), "on_x"));
+	bench_parse(&b,
+		"fn f() { pend->record(\"3\"); }\nf();\n");
+	g_assert_true(pod_engine_has_rules_for(
+		b.engine, bench_source(&b, "m"), "on_x"));
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "ran"));
+	assert_log(&b, "[3]");
+	bench_clear(&b);
+
+	/* What a function calls is looked for in its own program first. */
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"fn helper() { pend->record(\"lib\"); }\n"
+		"fn shared() { helper(); }\n");
+	bench_parse(&b,
+		"fn helper() { m->on_y => pend->record(\"mine\"); }\n"
+		"shared();\n");
+	g_assert_true(pod_engine_has_rules_for(
+		b.engine, bench_source(&b, "m"), "on_x"));
+	g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "ran");
+	assert_log(&b, "[lib]");
+	bench_clear(&b);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1787,6 +1953,9 @@ main(int   argc,
 	g_test_add_func("/filter/end-pipe/breaker", test_end_pipe_and_breaker);
 	g_test_add_func("/filter/end-pipe/from-worker",
 	                test_end_pipe_from_worker);
+	g_test_add_func("/filter/has-rules-for/table", test_has_rules_for);
+	g_test_add_func("/filter/has-rules-for/programs",
+	                test_has_rules_for_programs);
 
 	return g_test_run();
 }

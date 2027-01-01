@@ -439,6 +439,9 @@ on_filtered(PodEngine *engine, guint id, PodFilterOutcome outcome,
 PodFilterOutcome outcome;
 guint            id;
 
+if (!pod_engine_has_rules_for(engine, source, "on_message"))
+    return message_deliver(message);
+
 id = pod_engine_dispatch_filter(engine, source, "on_message", event_data,
                                 &outcome, on_filtered, message);
 if (id == 0)
@@ -485,6 +488,17 @@ What to do about an outcome other than =RAN= is the caller's decision. The engin
 The engine sets no deadline. =pod_engine_cancel_filter(engine, id)= ends one: the handler it is parked in gets =G_IO_ERROR_CANCELLED=, the remaining steps and rules are skipped, and the callback is told =POD_FILTER_ABORTED= before the call returns. A cancelled handler has not failed, so neither a circuit breaker nor the pod's health counts it. An answer that comes later is dropped. =pod_engine_stop()= and =pod_engine_reload_config()= end all of them the same way, except that those count as failures, as for any parked event.
 
 The callback is called exactly once for every id, so it may free what it was given. An id that is finished with is ignored by =pod_engine_cancel_filter()=.
+
+*** Is there a rule?
+:PROPERTIES:
+:CUSTOM_ID: filters-has-rules
+:END:
+=pod_engine_has_rules_for(engine, source, event_name)= says whether a handler /could/ be called for the event. It runs nothing and looks at no =where= or =if=, so =TRUE= is a maybe and =FALSE= is certain.
+
+- A binding counts when its pod has that source and its event name -- exact, glob or =/regex/= -- matches, wherever in the program it stands. A direct call inside an inline block counts when the block's event does.
+- A function counts where it is called. One that is only declared does not.
+- =include= and =bash include= (=crispy=, =bacon=) always count: what the file does is not known until it runs. =bash source= does not: it is made into a pod when the program is read and does nothing when an event is dispatched.
+- A failed pod and an open circuit breaker still count: there is a rule, and the outcome is =SKIPPED=.
 
 *** A handler with nothing to act on
 :PROPERTIES:

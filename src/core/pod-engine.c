@@ -6288,6 +6288,232 @@ pod_engine_cancel_filter(PodEngine *self,
     }
 }
 
+static gboolean
+statements_have_rules(PodEngine      *self,
+                      EngineProgram  *program,
+                      GPtrArray      *statements,
+                      PodEventSource *source,
+                      const gchar    *event_name,
+                      GHashTable     *seen);
+
+/* Whether what is written after @pod (or, unresolved, the pod called
+ * @pod_name) and @pattern would be reached by this event. */
+static gboolean
+engine_pod_event_matches(PodEngine      *self,
+                         PodPod         *pod,
+                         const gchar    *pod_name,
+                         const gchar    *pattern,
+                         PodEventSource *source,
+                         const gchar    *event_name)
+{
+    if (pod == NULL && pod_name != NULL)
+        pod = g_hash_table_lookup(self->pods_by_name, pod_name);
+
+    return pod != NULL && pod_pod_get_source(pod) == POD_MODULE(source) &&
+           event_name_matches(pattern, event_name);
+}
+
+/*
+ * statement_has_rules:
+ *
+ * What dispatch_statements() could do with @stmt for this event, without
+ * doing it: no guard or condition is looked at, so the answer is that a
+ * handler could be called. Follow any change to the walker here.
+ *
+ * @seen holds the functions looked into already, which may call each other.
+ */
+static gboolean
+statement_has_rules(PodEngine       *self,
+                    EngineProgram   *program,
+                    PodDslStatement *stmt,
+                    PodEventSource  *source,
+                    const gchar     *event_name,
+                    GHashTable      *seen)
+{
+    guint i;
+
+    switch (stmt->kind)
+    {
+    case POD_DSL_STMT_BINDING:
+        /* A direct call has no event of its own: it is called for any that
+         * gets to it. */
+        return stmt->binding->pod_name == NULL ||
+               engine_pod_event_matches(self, stmt->binding->rt_pod,
+                                        stmt->binding->pod_name,
+                                        stmt->binding->event_name,
+                                        source, event_name);
+
+    case POD_DSL_STMT_CONDITIONAL:
+        if (statements_have_rules(self, program,
+                                  stmt->conditional->then_stmts,
+                                  source, event_name, seen) ||
+            statements_have_rules(self, program,
+                                  stmt->conditional->else_stmts,
+                                  source, event_name, seen))
+            return TRUE;
+        for (i = 0; stmt->conditional->elif_branches != NULL &&
+                    i < stmt->conditional->elif_branches->len; i++)
+        {
+            PodDslElifBranch *branch =
+                g_ptr_array_index(stmt->conditional->elif_branches, i);
+
+            if (statements_have_rules(self, program, branch->stmts,
+                                      source, event_name, seen))
+                return TRUE;
+        }
+        return FALSE;
+
+    case POD_DSL_STMT_RETRY:
+        /* on_failure runs only after something in the body has. */
+        return statements_have_rules(self, program,
+                                     stmt->retry_block->body_stmts,
+                                     source, event_name, seen);
+
+    case POD_DSL_STMT_PARALLEL:
+        return (stmt->parallel_block->event_name == NULL ||
+                engine_pod_event_matches(self, stmt->parallel_block->rt_pod,
+                                         NULL,
+                                         stmt->parallel_block->event_name,
+                                         source, event_name)) &&
+               statements_have_rules(self, program,
+                                     stmt->parallel_block->body_stmts,
+                                     source, event_name, seen);
+
+    case POD_DSL_STMT_SYNC:
+        return (stmt->sync_block->event_name == NULL ||
+                engine_pod_event_matches(self, stmt->sync_block->rt_pod,
+                                         NULL,
+                                         stmt->sync_block->event_name,
+                                         source, event_name)) &&
+               statements_have_rules(self, program,
+                                     stmt->sync_block->body_stmts,
+                                     source, event_name, seen);
+
+    case POD_DSL_STMT_FOREACH:
+        return statements_have_rules(self, program,
+                                     stmt->foreach_block->body_stmts,
+                                     source, event_name, seen);
+
+    case POD_DSL_STMT_SWITCH:
+        for (i = 0; i < stmt->switch_block->cases->len; i++)
+        {
+            PodDslSwitchCase *one =
+                g_ptr_array_index(stmt->switch_block->cases, i);
+
+            if (statements_have_rules(self, program, one->body_stmts,
+                                      source, event_name, seen))
+                return TRUE;
+        }
+        return FALSE;
+
+    case POD_DSL_STMT_TRY:
+        return statements_have_rules(self, program,
+                                     stmt->try_block->body_stmts,
+                                     source, event_name, seen) ||
+               statements_have_rules(self, program,
+                                     stmt->try_block->error_stmts,
+                                     source, event_name, seen);
+
+    case POD_DSL_STMT_SEQUENTIAL:
+        return statements_have_rules(self, program,
+                                     stmt->sequential_block->body_stmts,
+                                     source, event_name, seen);
+
+    case POD_DSL_STMT_FUNC_CALL:
+        {
+            EngineProgram  *owner;
+            PodDslFuncDecl *func;
+
+            func = engine_find_function(self, program, stmt->func_call->name,
+                                        &owner);
+            /* One declared inside a block is known once that block has
+             * run: what it does cannot be told yet. */
+            if (func == NULL)
+                return TRUE;
+            return g_hash_table_add(seen, func) &&
+                   statements_have_rules(self, owner, func->body_stmts,
+                                         source, event_name, seen);
+        }
+
+    /* Run for every event; what is in the file is not known here. */
+    case POD_DSL_STMT_INCLUDE:
+    case POD_DSL_STMT_CRISPY_INCLUDE:
+    case POD_DSL_STMT_BASH_INCLUDE:
+    case POD_DSL_STMT_BACON_INCLUDE:
+        return TRUE;
+
+    /* Made into a pod when the program is parsed; the walker passes them
+     * over. The rules for that pod's events are bindings like any other. */
+    case POD_DSL_STMT_CRISPY_SOURCE:
+    case POD_DSL_STMT_BASH_SOURCE:
+    case POD_DSL_STMT_BACON_SOURCE:
+    case POD_DSL_STMT_CONFIG:
+    /* Call no handler: a value is interpolated, a function only declared. */
+    case POD_DSL_STMT_VAR_DECL:
+    case POD_DSL_STMT_FUNC_DECL:
+    case POD_DSL_STMT_WAIT:
+    case POD_DSL_STMT_BREAK:
+    case POD_DSL_STMT_CONTINUE:
+    case POD_DSL_STMT_RETURN:
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+static gboolean
+statements_have_rules(PodEngine      *self,
+                      EngineProgram  *program,
+                      GPtrArray      *statements,
+                      PodEventSource *source,
+                      const gchar    *event_name,
+                      GHashTable     *seen)
+{
+    guint i;
+
+    for (i = 0; statements != NULL && i < statements->len; i++)
+    {
+        if (statement_has_rules(self, program,
+                                g_ptr_array_index(statements, i),
+                                source, event_name, seen))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+gboolean
+pod_engine_has_rules_for(PodEngine      *self,
+                         PodEventSource *source,
+                         const gchar    *event_name)
+{
+    g_autoptr(GHashTable) seen = NULL;
+    guint                 i;
+
+    g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
+    g_return_val_if_fail(POD_IS_EVENT_SOURCE(source), FALSE);
+    g_return_val_if_fail(event_name != NULL, FALSE);
+
+    for (i = 0; i < self->pods->len; i++)
+    {
+        PodPod *pod = g_ptr_array_index(self->pods, i);
+
+        if (pod_pod_get_source(pod) == POD_MODULE(source) &&
+            pod_has_plain_rule(pod, event_name))
+            return TRUE;
+    }
+
+    seen = g_hash_table_new(NULL, NULL);
+    for (i = 0; i < self->programs->len; i++)
+    {
+        EngineProgram *program = g_ptr_array_index(self->programs, i);
+
+        if (statements_have_rules(self, program, program->dsl->statements,
+                                  source, event_name, seen))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 guint64
 pod_engine_get_ended_pipe_count(PodEngine *self)
 {

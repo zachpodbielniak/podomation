@@ -535,6 +535,29 @@ void pod_engine_cancel_filter(PodEngine *self,
                               guint      id);
 
 /**
+ * pod_engine_has_rules_for:
+ * @self: a #PodEngine
+ * @source: an event source
+ * @event_name: an event's name
+ *
+ * Whether some handler could be called for this event of @source. Nothing
+ * is run and no `where` or `if` is looked at, so %TRUE means "could", while
+ * %FALSE is certain.
+ *
+ * A pod that is failed or a circuit breaker that is open still counts:
+ * there is a rule, and the outcome is %POD_FILTER_SKIPPED. A function
+ * counts where it is called, not where it is declared. An `include` and a
+ * script run by one always count, since what they do is not known here.
+ *
+ * Returns: %TRUE when a rule could run
+ *
+ * Since: 1.8.0
+ */
+gboolean pod_engine_has_rules_for(PodEngine      *self,
+                                  PodEventSource *source,
+                                  const gchar    *event_name);
+
+/**
  * pod_dispatch_end_pipe:
  * @event_data: (nullable): the event data the calling handler was given
  *
