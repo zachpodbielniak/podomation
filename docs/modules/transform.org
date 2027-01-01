@@ -45,6 +45,8 @@ Match a regex pattern against a string found in the event data. Searches =body=,
 | =groups=  | string array | Captured groups                      |
 | =matched= | boolean      | Whether the pattern matched          |
 
+The handler fails if the pattern is not decided on the text within 50 ms of processor time, and if the pattern is invalid.
+
 *** =to_upper=
 :PROPERTIES:
 :CUSTOM_ID: to_upper
@@ -98,8 +100,10 @@ Conditionally pass or block an event based on a field comparison.
 | Arg        | Type   | Description                                                |
 |------------+--------+------------------------------------------------------------|
 | =field=    | string | Event data field name to test                              |
-| =operator= | string | One of: ====, =!==, =contains=, =starts_with=, =ends_with= |
+| =operator= | string | One of: ====, =!==, =contains=, =starts_with=, =ends_with=, =matches= |
 | =value=    | string | Expected value to compare against                          |
+
+=matches= takes a regular expression. The handler fails if it is not decided on the field within 50 ms of processor time; an invalid one matches nothing.
 
 *Result:* =a{sv}=
 

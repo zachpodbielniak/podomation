@@ -329,43 +329,46 @@ make_bool_result(gboolean flag)
  * @pattern:    GRegex pattern
  * @first_out:  (out) (transfer full): first match, or empty string
  * @count_out:  (out): number of matches found
+ * @error:      return location for a #GError
  *
  * Finds all non-overlapping matches of @pattern in @text, returning them
  * as a JSON array string like ["a","b",...].
  *
- * Returns: (transfer full): JSON array string. Free with g_free().
+ * @pattern is one of this module's own. They take time in proportion to
+ * the text, whatever is in it, and so need no pod_regex_check(); but they
+ * need G_REGEX_OPTIMIZE, without which GRegex looks through the rest of the
+ * text for bad UTF-8 before every match.
+ *
+ * Returns: (transfer full) (nullable): JSON array string, free with
+ *          g_free(); %NULL with @error set, and @first_out and @count_out
+ *          untouched, when the matcher could not finish
  */
 static gchar *
 extract_all_matches(const gchar *text,
                     const gchar *pattern,
                     gchar      **first_out,
-                    gint        *count_out)
+                    gint        *count_out,
+                    GError     **error)
 {
     GRegex     *regex;
     GMatchInfo *match_info;
-    GError     *error = NULL;
+    GError     *why = NULL;
     GString    *json;
     gint        count;
     gchar      *first;
     gboolean    is_first_match;
 
-    *first_out  = g_strdup("");
-    *count_out  = 0;
-
-    regex = g_regex_new(pattern, 0, 0, &error);
+    regex = g_regex_new(pattern, G_REGEX_OPTIMIZE, 0, error);
     if (regex == NULL)
-    {
-        g_clear_error(&error);
-        return g_strdup("[]");
-    }
+        return NULL;
 
     json    = g_string_new("[");
     count   = 0;
     first   = NULL;
     is_first_match = TRUE;
 
-    g_regex_match(regex, text, 0, &match_info);
-    while (g_match_info_matches(match_info))
+    g_regex_match_full(regex, text, -1, 0, 0, &match_info, &why);
+    while (why == NULL && g_match_info_matches(match_info))
     {
         gchar *match = g_match_info_fetch(match_info, 0);
 
@@ -390,18 +393,22 @@ extract_all_matches(const gchar *text,
             is_first_match = FALSE;
         }
 
-        g_match_info_next(match_info, NULL);
+        g_match_info_next(match_info, &why);
     }
 
-    g_string_append_c(json, ']');
     g_match_info_free(match_info);
     g_regex_unref(regex);
 
-    if (first != NULL)
+    if (why != NULL)
     {
-        g_free(*first_out);
-        *first_out = first;
+        g_propagate_error(error, why);
+        g_string_free(json, TRUE);
+        g_free(first);
+        return NULL;
     }
+
+    g_string_append_c(json, ']');
+    *first_out = first != NULL ? first : g_strdup("");
     *count_out = count;
 
     return g_string_free(json, FALSE);
@@ -581,35 +588,29 @@ csv_quote_field(const gchar *s)
  * html_strip_tags:
  * @html: input HTML string
  *
- * Removes all HTML tags from @html. Returns a newly allocated string.
+ * Removes all HTML tags from @html: from each '<' to the next '>'. A '<'
+ * that none follows is text. Returns a newly allocated string.
  */
 static gchar *
 html_strip_tags(const gchar *html)
 {
-    GRegex *regex;
-    gchar  *result;
-    GError *error = NULL;
+    GString     *out;
+    const gchar *open;
+    const gchar *close;
 
     if (html == NULL)
         return g_strdup("");
 
-    regex = g_regex_new("<[^>]*>", G_REGEX_DOTALL, 0, &error);
-    if (regex == NULL)
+    out = g_string_new(NULL);
+    while ((open = strchr(html, '<')) != NULL &&
+           (close = strchr(open, '>')) != NULL)
     {
-        g_clear_error(&error);
-        return g_strdup(html);
+        g_string_append_len(out, html, open - html);
+        html = close + 1;
     }
+    g_string_append(out, html);
 
-    result = g_regex_replace_literal(regex, html, -1, 0, "", 0, &error);
-    g_regex_unref(regex);
-
-    if (result == NULL)
-    {
-        g_clear_error(&error);
-        return g_strdup(html);
-    }
-
-    return result;
+    return g_string_free(out, FALSE);
 }
 
 /*
@@ -666,7 +667,14 @@ decode_html_entities(const gchar *text)
 /* Extraction handlers                                               */
 /* ================================================================== */
 
+/*
+ * These match whatever text an event brings, so none may backtrack over
+ * the same part of it again and again. An address is therefore looked for
+ * only where a run of its characters begins, or where the last match ended:
+ * from any later character the run would be gone through once more.
+ */
 #define EMAIL_PATTERN \
+    "(?:\\G|(?<![a-zA-Z0-9._%+\\-]))" \
     "[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}"
 
 #define URL_PATTERN \
@@ -691,6 +699,7 @@ handle_extract(const gchar *handler_name,
     gint             count;
     gchar           *matches_json;
     GVariantBuilder  rb;
+    GError          *error = NULL;
 
     text = get_text_input(params, event_data);
     if (text == NULL)
@@ -699,8 +708,14 @@ handle_extract(const gchar *handler_name,
         return FALSE;
     }
 
-    matches_json = extract_all_matches(text, pattern, &first, &count);
+    matches_json = extract_all_matches(text, pattern, &first, &count, &error);
     g_free(text);
+    if (matches_json == NULL)
+    {
+        g_warning("Text: %s: %s", handler_name, error->message);
+        g_error_free(error);
+        return FALSE;
+    }
 
     if (result != NULL)
     {
@@ -993,7 +1008,9 @@ static gboolean
 handle_is_email(GVariant *event_data, GVariant *params, GVariant **result)
 {
     gchar    *text;
-    gboolean  ok;
+    gboolean  ok = FALSE;
+    GRegex   *regex;
+    GError   *error = NULL;
 
     text = get_text_input(params, event_data);
     if (text == NULL)
@@ -1002,9 +1019,19 @@ handle_is_email(GVariant *event_data, GVariant *params, GVariant **result)
         return FALSE;
     }
 
-    ok = g_regex_match_simple(
-        "^" EMAIL_PATTERN "$", text, 0, 0);
+    regex = g_regex_new("^" EMAIL_PATTERN "$", 0, 0, &error);
+    if (regex != NULL)
+    {
+        ok = g_regex_match_full(regex, text, -1, 0, 0, NULL, &error);
+        g_regex_unref(regex);
+    }
     g_free(text);
+    if (error != NULL)
+    {
+        g_warning("Text: is_email: %s", error->message);
+        g_error_free(error);
+        return FALSE;
+    }
 
     if (result != NULL)
         *result = make_bool_result(ok);

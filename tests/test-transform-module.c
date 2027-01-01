@@ -10,6 +10,7 @@
 #include <podomation.h>
 #include <string.h>
 #include "pod-test-variant.h"
+#include "pod-test-filter.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -495,6 +496,23 @@ test_transform_filter_matches_case_insensitive(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Texts a pattern cannot be decided on                                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_transform_undecided(void)
+{
+	static const PodTestFilterCase cases[] = {
+		{ "transform->regex_extract(\"" POD_TEST_ORDER "\")",
+		  "matched", "true" },
+		{ "transform->filter(\"body\", \"matches\", \"" POD_TEST_ORDER "\")",
+		  "passed", "true" }
+	};
+
+	pod_test_filter_undecided(POD_TYPE_TRANSFORM_MODULE, cases, G_N_ELEMENTS(cases));
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -540,6 +558,8 @@ main(int   argc,
 	                test_transform_filter_matches_invalid_regex);
 	g_test_add_func("/transform/filter-matches-case-insensitive",
 	                test_transform_filter_matches_case_insensitive);
+
+	g_test_add_func("/transform/undecided", test_transform_undecided);
 
 	return g_test_run();
 }

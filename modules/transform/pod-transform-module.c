@@ -227,6 +227,53 @@ handle_json_extract(GVariant  *event_data,
     return TRUE;
 }
 
+/* Whether a pattern is sound and @error is about the text it was given. */
+static gboolean
+regex_gave_up(const GError *error)
+{
+    return g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_MATCH) ||
+           g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_INTERNAL);
+}
+
+/*
+ * regex_fail:
+ * @handler_name: the handler that cannot answer
+ * @pattern: its pattern
+ * @error: (transfer full): why
+ * @result: (out) (optional): where the handler's result goes
+ *
+ * Fails a handler that could not find out whether @pattern matches. The
+ * result holds "error" and nothing that would read as an answer.
+ *
+ * Returns: %FALSE, for the handler to return
+ */
+static gboolean
+regex_fail(const gchar  *handler_name,
+           const gchar  *pattern,
+           GError       *error,
+           GVariant    **result)
+{
+    if (regex_gave_up(error))
+        g_warning("Transform: %s is undecided: %s", handler_name,
+                  error->message);
+    else
+        g_warning("Transform: invalid regex '%s': %s", pattern,
+                  error->message);
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "error",
+                              pod_variant_new_string_lossy(error->message));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_error_free(error);
+    return FALSE;
+}
+
 /* ------------------------------------------------------------------ */
 /* Handler: regex_extract                                             */
 /* ------------------------------------------------------------------ */
@@ -282,16 +329,19 @@ handle_regex_extract(GVariant  *event_data,
 
     input = g_variant_get_string(str_var, NULL);
 
-    regex = g_regex_new(pattern, 0, 0, &error);
-    if (regex == NULL)
+    /* The text may have been written to keep the matcher busy. */
+    regex = pod_regex_check(pattern, input, FALSE, &error)
+            ? g_regex_new(pattern, 0, 0, &error) : NULL;
+    if (regex != NULL)
+        matched = g_regex_match_full(regex, input, -1, 0, 0, &match_info,
+                                     &error);
+    if (error != NULL)
     {
-        g_warning("Transform: invalid regex '%s': %s", pattern, error->message);
-        g_error_free(error);
+        g_match_info_free(match_info);
+        g_clear_pointer(&regex, g_regex_unref);
         g_variant_unref(str_var);
-        return FALSE;
+        return regex_fail("regex_extract", pattern, error, result);
     }
-
-    matched = g_regex_match(regex, input, 0, &match_info);
 
     if (result != NULL)
     {
@@ -618,7 +668,24 @@ handle_filter(GVariant  *event_data,
     }
     else if (g_strcmp0(operator, "matches") == 0)
     {
-        passed = g_regex_match_simple(expected, actual, 0, 0);
+        GError *error = NULL;
+        GRegex *regex;
+
+        regex = pod_regex_check(expected, actual, FALSE, &error)
+                ? g_regex_new(expected, 0, 0, &error) : NULL;
+        if (regex != NULL)
+        {
+            passed = g_regex_match_full(regex, actual, -1, 0, 0, NULL, &error);
+            g_regex_unref(regex);
+        }
+        if (error != NULL && !regex_gave_up(error))
+            g_clear_error(&error);   /* a pattern that is none matches nothing */
+        if (error != NULL)
+        {
+            g_free(actual);
+            g_clear_pointer(&field_var, g_variant_unref);
+            return regex_fail("filter", expected, error, result);
+        }
     }
     else
     {
@@ -862,7 +929,9 @@ pod_transform_module_get_help(PodModule *module)
         "    or the first string value found.\n"
         "  - template leaves {key} placeholders intact if the key is not found.\n"
         "  - filter compares field values as strings.\n"
-        "  - filter \"matches\" uses GLib regex (PCRE) for pattern matching.\n";
+        "  - filter \"matches\" uses GLib regex (PCRE) for pattern matching.\n"
+        "  - regex_extract and filter \"matches\" fail on a text the pattern is\n"
+        "    not decided on within 50 ms of processor time.\n";
 }
 
 static gboolean

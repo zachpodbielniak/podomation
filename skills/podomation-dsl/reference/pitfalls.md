@@ -61,6 +61,14 @@ A valid one is given up after 50 ms on a text it cannot be decided on, and the
 rule has then failed. Nested quantifiers (`([a-z]+ ?)+!`) and several `.*` in
 one pattern are what gets there.
 
+The same limit holds for `regex->*`, `log->parse`, `transform->regex_extract` and
+`transform->filter` with `matches`: the handler fails, it does not say "no match".
+Such a failure counts for the pod's health and a circuit breaker, which an undecided
+condition does not, so match text that others write in a `where`.
+
+`journal` passes an entry on that its `match_pattern` is not decided on, with
+`event->undecided` set to `"true"`.
+
 ---
 
 ## `retry` is a statement, not a handler

@@ -40,6 +40,16 @@ Write an error message.
 :END:
 Write a debug message (only visible when log level is =debug=).
 
+*** =parse=
+:PROPERTIES:
+:CUSTOM_ID: parse
+:END:
+Match a regular expression, its only parameter, against the text of the event. The result has =matched=, and for a match =match=, each named group under its name and each group under its number. An invalid pattern gives =matched= = =false= and =error=. If the pattern is not decided on the text within 50 ms of processor time, the handler fails.
+
+*** Writing
+:PROPERTIES:
+:CUSTOM_ID: writing
+:END:
 *Parameters:* =s= --- the message string
 
 *Result:* =a{sv}=

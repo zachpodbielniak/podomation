@@ -482,6 +482,7 @@ The worst is reported: aborted, then failed, then skipped. What the rules did be
 These are failures:
 
 - a handler that fails or times out, unless =try= or a =retry= whose =on_failure= succeeded has caught it;
+- a handler of =regex=, =log= or =transform= whose pattern is not decided on the text in good time (see below);
 - a regular expression that is not decided in good time, in =where=, =if=, =elif=, an event pattern or a =regex()= filter (see below);
 - an =include= that cannot be read or parsed when the event gets to it;
 - in strict mode (=interpolation_strict=), a property that is not there: in a handler's argument, which refuses the call, and in a condition, =foreach=, =switch=, a function's argument, what it returns or a =var= in a block, after which the program goes on.
@@ -503,7 +504,13 @@ What to do about an outcome other than =RAN= is the caller's decision. The engin
 :END:
 A backtracking matcher can be kept busy for minutes by a few kilobytes that were written for it, and may then answer "no match" when it has only run into its own limit. So every match of a condition, an event pattern or a =regex()= filter has 50 ms of processor time (=POD_REGEX_BUDGET_MS=). That is some ten times what an ordinary pattern needs for 100 KB of ordinary text. Past it the match is given up, with a warning, and the rule has failed: a condition is then neither true nor false, and =!~= and =!= do not make it true. =try= catches it. It counts neither against the pod's health nor for a circuit breaker, which whoever wrote the text could otherwise turn off for everybody.
 
-An invalid regular expression in a condition or an event pattern is refused when the program is parsed. C code that matches text from outside, in a handler say, does well to ask =pod_regex_check()= first; the handlers of the modules =regex=, =text=, =transform= and =log= do not do so yet.
+An invalid regular expression in a condition or an event pattern is refused when the program is parsed.
+
+The handlers that match the text of an event have the same 50 ms: all of =regex=, =log->parse()=, and =transform->regex_extract()= and =filter()= with =matches=. They fail when it is not enough, so the event is =FAILED= and not =RAN= with a rule passed over. Without a timeout (=handler_timeout_seconds: 0=) their result then holds =error= and nothing else, no =matched= and no =count=. Unlike a condition, a handler that fails counts for a circuit breaker and against the pod's health, whatever made it fail: where somebody else writes the text, prefer a condition or keep such a rule in a pod of its own. The =text= module's own patterns take time in proportion to the text and need no limit.
+
+Event sources that match what is logged are described with them: [[file:modules/journal.org][journal]] passes an entry on that =match_pattern= is not decided on, [[file:modules/auth.org][auth]] has no pattern that can be kept busy.
+
+C code that matches text from outside asks =pod_regex_check()= first. It then uses the =_full= variants with a =GError=, since GRegex can still run into a limit of its own, and =G_REGEX_OPTIMIZE= when it wants every match: without that, GRegex looks through the rest of the text for bad UTF-8 before each, which takes quadratic time that no check of the pattern sees.
 
 *** Giving up
 :PROPERTIES:

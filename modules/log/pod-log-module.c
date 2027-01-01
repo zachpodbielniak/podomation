@@ -96,6 +96,44 @@ find_string_in_data(GVariant *data)
 /* Handler: parse                                                     */
 /* ------------------------------------------------------------------ */
 
+/* Whether a pattern is sound and @error is about the text it was given. */
+static gboolean
+regex_gave_up(const GError *error)
+{
+    return g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_MATCH) ||
+           g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_INTERNAL);
+}
+
+/*
+ * parse_fail:
+ * @error: (transfer full): why it is not known whether the pattern matches
+ * @result: (out) (optional): where the handler's result goes
+ *
+ * Fails the handler. The result holds "error" and no "matched", which
+ * would read as an answer.
+ *
+ * Returns: %FALSE, for the handler to return
+ */
+static gboolean
+parse_fail(GError    *error,
+           GVariant **result)
+{
+    g_warning("Log: parse is undecided: %s", error->message);
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "error",
+                              pod_variant_new_string_lossy(error->message));
+        *result = g_variant_builder_end(&rb);
+    }
+
+    g_error_free(error);
+    return FALSE;
+}
+
 static gboolean
 handle_parse(GVariant  *event_data,
              GVariant  *params,
@@ -143,9 +181,17 @@ handle_parse(GVariant  *event_data,
 
     input = g_variant_get_string(str_var, NULL);
 
-    regex = g_regex_new(pattern, 0, 0, &error);
+    /* The text may have been written to keep the matcher busy. */
+    regex = pod_regex_check(pattern, input, FALSE, &error)
+            ? g_regex_new(pattern, 0, 0, &error) : NULL;
     if (regex == NULL)
     {
+        if (regex_gave_up(error))
+        {
+            g_variant_unref(str_var);
+            return parse_fail(error, result);
+        }
+
         if (result != NULL)
         {
             GVariantBuilder rb;
@@ -162,7 +208,14 @@ handle_parse(GVariant  *event_data,
         return TRUE;
     }
 
-    matched = g_regex_match(regex, input, 0, &match_info);
+    matched = g_regex_match_full(regex, input, -1, 0, 0, &match_info, &error);
+    if (error != NULL)
+    {
+        g_match_info_free(match_info);
+        g_regex_unref(regex);
+        g_variant_unref(str_var);
+        return parse_fail(error, result);
+    }
 
     if (result != NULL)
     {
@@ -461,7 +514,8 @@ pod_log_module_get_help(PodModule *module)
         "    Params: pattern (string, required, GLib regex with named/numbered groups)\n"
         "    Input: first string found in event_data (body, message, value, or first string)\n"
         "    Returns: {matched (bool), match (string), <named groups>, \"1\", \"2\", ...}\n"
-        "    On error: {matched (bool false), error (string)}\n"
+        "    Invalid pattern: {matched (bool false), error (string)}\n"
+        "    Fails if the pattern is not decided within 50 ms of processor time.\n"
         "\n"
         "EXAMPLES\n"
         "  # Log a message when a health check completes\n"

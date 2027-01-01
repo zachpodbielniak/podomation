@@ -10,6 +10,7 @@
 #include <podomation.h>
 #include <string.h>
 #include "pod-test-variant.h"
+#include "pod-test-filter.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -891,8 +892,10 @@ test_replace_invalid_regex(void)
 	ret = pod_event_handler_handle_event(handler, "replace",
 	                                     event_data, params, &result);
 	g_test_assert_expected_messages();
-	/* Invalid regex causes replace to fail */
+	/* Invalid regex causes replace to fail, and the result says why */
 	g_assert_false(ret);
+	g_assert_nonnull(result);
+	g_variant_unref(g_variant_ref_sink(result));
 
 	g_object_unref(m);
 }
@@ -1397,6 +1400,91 @@ test_extract_named_no_match(void)
 /* main                                                                */
 /* ================================================================== */
 
+/* ------------------------------------------------------------------ */
+/* Texts a pattern cannot be decided on                                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_regex_undecided(void)
+{
+	static const PodTestFilterCase cases[] = {
+		{ "regex->match(\"" POD_TEST_ORDER "\")",
+		  "who", "ann" },
+		{ "regex->replace(\"" POD_TEST_ORDER "\", \"x\")",
+		  "count", "1" },
+		{ "regex->split(\"" POD_TEST_ORDER "\")",
+		  "count", "4" },
+		{ "regex->find_all(\"" POD_TEST_ORDER "\")",
+		  "count", "1" },
+		{ "regex->extract_named(\"" POD_TEST_ORDER "\")",
+		  "who", "ann" }
+	};
+
+	pod_test_filter_undecided(POD_TYPE_REGEX_MODULE, cases, G_N_ELEMENTS(cases));
+}
+
+/* Breaks if finding a great many matches takes time by the square of them,
+ * which no check of the pattern can see. */
+static void
+test_regex_many_matches(void)
+{
+	static const PodTestFilterCase cases[] = {
+		{ "regex->replace(\"1\", \"x\")", "count", "81920" },
+		{ "regex->split(\"1\")", "count", "81921" },
+		{ "regex->find_all(\"1\")", "count", "81920" }
+	};
+	g_autofree gchar *text = pod_test_text("1 ", 160 * 1024, "");
+	guint             i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+		pod_test_filter(POD_TYPE_REGEX_MODULE, &cases[i], text,
+		                POD_FILTER_RAN, NULL);
+}
+
+/*
+ * Breaks if what a handler leaves behind when it cannot tell reads as an
+ * answer: with no timeout it is captured, and a try's on_error may ask it.
+ */
+static void
+test_regex_undecided_result(void)
+{
+	static const gchar *const handlers[] = {
+		"match", "replace", "split", "find_all", "extract_named"
+	};
+	g_autofree gchar         *evil = POD_TEST_EVIL;
+	g_autoptr(PodRegexModule) module = g_object_new(POD_TYPE_REGEX_MODULE,
+	                                                NULL);
+	guint                     i;
+
+	for (i = 0; i < G_N_ELEMENTS(handlers); i++)
+	{
+		g_autoptr(GVariant)  params = NULL;
+		g_autoptr(GVariant)  data = NULL;
+		g_autoptr(GVariant)  result = NULL;
+		g_autoptr(GVariant)  why = NULL;
+		g_autofree gchar    *said = NULL;
+		PodTestQuiet         quiet;
+		gboolean             ok;
+
+		params = g_variant_ref_sink(
+			g_variant_new("(ss)", POD_TEST_UNSOUND, "x"));
+		data = g_variant_ref_sink(
+			g_variant_new_parsed("{'body': <%s>}", evil));
+		pod_test_quiet_begin(&quiet);
+		ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(module),
+		                                    handlers[i], data, params,
+		                                    &result);
+		said = pod_test_quiet_end(&quiet);
+		g_assert_false(ok);
+		g_assert_nonnull(result);
+		g_variant_take_ref(result);
+		g_assert_cmpuint(g_variant_n_children(result), ==, 1);
+		why = g_variant_lookup_value(result, "error",
+		                             G_VARIANT_TYPE_STRING);
+		g_assert_nonnull(why);
+	}
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1492,6 +1580,11 @@ main(int   argc,
 	                test_extract_named_mixed_groups);
 	g_test_add_func("/regex-module/extract-named/no-match",
 	                test_extract_named_no_match);
+
+	g_test_add_func("/regex-module/undecided/outcome", test_regex_undecided);
+	g_test_add_func("/regex-module/many-matches", test_regex_many_matches);
+	g_test_add_func("/regex-module/undecided/result",
+	                test_regex_undecided_result);
 
 	return g_test_run();
 }

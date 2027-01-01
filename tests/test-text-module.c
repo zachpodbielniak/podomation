@@ -10,6 +10,7 @@
 #include <podomation.h>
 #include <string.h>
 #include <json-glib/json-glib.h>
+#include "pod-test-filter.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -1463,6 +1464,123 @@ test_unsupported_handler(void)
 }
 
 /* ================================================================== */
+/* Texts written to keep a matcher busy                               */
+/* ================================================================== */
+
+/* Breaks if a text that took seconds does so again, or is not answered. */
+static void
+test_linear(void)
+{
+    static const struct
+    {
+        PodTestFilterCase  rule;
+        const gchar       *unit;
+        const gchar       *tail;
+    } cases[] = {
+        { { "text->html_strip()", "value", "x" }, "<br>", "x" },
+        { { "text->html_strip()", NULL, NULL }, "<", "x" },
+        { { "text->extract_emails()", "count", "0" }, "aaaa", "." },
+        { { "text->extract_emails()", "first", "ann@example.org" },
+          "aaaa.", " ann@example.org" },
+        { { "text->extract_emails()", "count", "0" }, "a@", "." },
+        { { "text->extract_emails()", "count", "0" }, "aaaa", "@ ." },
+        { { "text->is_email()", "value", "false" }, "a@a.aa.", "!" },
+        { { "text->extract_urls()", "count", "1" }, "http://a/", "." },
+        { { "text->extract_ips()", "first", "1.1.11.1" }, "1.1.1", "x" },
+        { { "text->extract_numbers()", "count", "1" }, "1111", ".e+" },
+        { { "text->extract_numbers()", "count", "0" }, "-", "e" },
+        { { "text->extract_numbers()", "count", "102400" }, "1 ", "" }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autofree gchar *text = pod_test_text(cases[i].unit, 200 * 1024,
+                                               cases[i].tail);
+
+        pod_test_filter(POD_TYPE_TEXT_MODULE, &cases[i].rule, text,
+                        POD_FILTER_RAN, NULL);
+    }
+}
+
+/* Breaks if looking for an address is quick only thanks to the JIT compiler,
+ * which a hardened service does not get: these took seconds. */
+static void
+test_emails_without_jit(void)
+{
+    static const char *const tails[] = { ".", "@ ." };
+    g_autoptr(GRegex) regex = g_regex_new(EMAIL_PATTERN, 0, 0, NULL);
+    guint             i;
+
+    for (i = 0; i < G_N_ELEMENTS(tails); i++)
+    {
+        g_autofree gchar *text = pod_test_text("aaaa", 50 * 1024, tails[i]);
+        gint64            started = g_get_monotonic_time();
+
+        g_assert_false(g_regex_match(regex, text, 0, NULL));
+        g_assert_cmpint(g_get_monotonic_time() - started, <, POD_TEST_SOON);
+    }
+}
+
+/* Breaks if the quick way finds other addresses, or strips other tags, than
+ * the patterns these were. */
+static void
+test_same_as_before(void)
+{
+    static const gchar before[] =
+        "[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}";
+    static const gchar letters[] = "ab.@_-Z1 <>\n";
+    g_autoptr(GRegex) tags = g_regex_new("<[^>]*>", G_REGEX_DOTALL, 0, NULL);
+    guint             found = 0;
+    guint             i;
+
+    for (i = 0; i < 50000; i++)
+    {
+        gchar             text[40];
+        guint             length = (guint)g_test_rand_int_range(0, 39);
+        guint             k;
+        gint              count_old;
+        gint              count_new;
+        g_autofree gchar *first_old = NULL;
+        g_autofree gchar *first_new = NULL;
+        g_autofree gchar *all_old = NULL;
+        g_autofree gchar *all_new = NULL;
+        g_autofree gchar *bare_old = NULL;
+        g_autofree gchar *bare_new = NULL;
+
+        /* Often two that touch, which the letters alone hardly ever make. */
+        if (i % 2 == 0)
+        {
+            static const char touching[] = "b.a@b.ab_a@b.Z1 ";
+
+            length = (guint)strlen(touching);
+            memcpy(text, touching, length);
+            for (k = (guint)g_test_rand_int_range(0, 3); k > 0; k--)
+                text[g_test_rand_int_range(0, (gint)length)] =
+                    letters[g_test_rand_int_range(
+                        0, (gint)strlen(letters))];
+        }
+        else for (k = 0; k < length; k++)
+            text[k] = letters[g_test_rand_int_range(
+                0, (gint)strlen(letters))];
+        text[length] = '\0';
+
+        all_old = extract_all_matches(text, before, &first_old, &count_old,
+                                      NULL);
+        all_new = extract_all_matches(text, EMAIL_PATTERN, &first_new,
+                                      &count_new, NULL);
+        g_assert_cmpstr(all_new, ==, all_old);
+        g_assert_cmpstr(first_new, ==, first_old);
+        found += (guint)count_new;
+
+        bare_old = g_regex_replace_literal(tags, text, -1, 0, "", 0, NULL);
+        bare_new = html_strip_tags(text);
+        g_assert_cmpstr(bare_new, ==, bare_old);
+    }
+    g_assert_cmpuint(found, >, 100);
+}
+
+/* ================================================================== */
 /* main                                                              */
 /* ================================================================== */
 
@@ -1547,6 +1665,11 @@ main(int argc, char *argv[])
     g_test_add_func("/text/misc/event-data-message",  test_event_data_fallback_message);
     g_test_add_func("/text/misc/supported-handlers",  test_supported_handlers_list);
     g_test_add_func("/text/misc/unsupported-handler", test_unsupported_handler);
+
+    /* Texts written to keep a matcher busy */
+    g_test_add_func("/text/linear",         test_linear);
+    g_test_add_func("/text/emails-without-jit", test_emails_without_jit);
+    g_test_add_func("/text/same-as-before", test_same_as_before);
 
     return g_test_run();
 }

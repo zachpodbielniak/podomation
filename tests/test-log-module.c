@@ -9,6 +9,7 @@
 
 #include <podomation.h>
 #include <string.h>
+#include "pod-test-filter.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -435,6 +436,21 @@ test_log_module_handler_params_unknown(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Texts a pattern cannot be decided on                                */
+/* ------------------------------------------------------------------ */
+
+static void
+test_log_parse_undecided(void)
+{
+	static const PodTestFilterCase cases[] = {
+		{ "log->parse(\"" POD_TEST_ORDER "\")",
+		  "who", "ann" }
+	};
+
+	pod_test_filter_undecided(POD_TYPE_LOG_MODULE, cases, G_N_ELEMENTS(cases));
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                               */
 /* ------------------------------------------------------------------ */
 
@@ -484,6 +500,8 @@ main(int   argc,
 	                test_log_module_handler_params_parse);
 	g_test_add_func("/log-module/handler-params/unknown",
 	                test_log_module_handler_params_unknown);
+
+	g_test_add_func("/log-module/parse/undecided", test_log_parse_undecided);
 
 	return g_test_run();
 }

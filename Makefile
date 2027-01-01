@@ -98,6 +98,10 @@ $(OUTDIR)/tests/test-engine-filter: $(TESTDIR)/test-engine-filter.c $(TEST_MOCK_
 $(OUTDIR)/tests/test-engine-flood: $(TESTDIR)/test-engine-flood.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 
+# Handlers that are dispatched to by an engine with the mock source
+$(OUTDIR)/tests/test-regex-module $(OUTDIR)/tests/test-log-module $(OUTDIR)/tests/test-text-module $(OUTDIR)/tests/test-transform-module: $(OUTDIR)/tests/%: $(TESTDIR)/%.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+
 # Tests requiring extra libraries
 $(OUTDIR)/tests/test-udev-module: $(TESTDIR)/test-udev-module.c $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --cflags --libs libudev)
