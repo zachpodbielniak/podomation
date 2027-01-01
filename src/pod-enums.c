@@ -158,6 +158,32 @@ pod_pod_health_get_type(void)
 }
 
 /*
+ * GType registration for PodFilterOutcome.
+ * Registers the enumeration values with the GLib type system for introspection.
+ */
+GType
+pod_filter_outcome_get_type(void)
+{
+    static GType filter_outcome_type = 0;
+
+    if (g_once_init_enter(&filter_outcome_type))
+    {
+        static const GEnumValue values[] = {
+            { POD_FILTER_RAN, "POD_FILTER_RAN", "ran" },
+            { POD_FILTER_FAILED, "POD_FILTER_FAILED", "failed" },
+            { POD_FILTER_SKIPPED, "POD_FILTER_SKIPPED", "skipped" },
+            { POD_FILTER_ABORTED, "POD_FILTER_ABORTED", "aborted" },
+            { 0, NULL, NULL }
+        };
+
+        GType type = g_enum_register_static("PodFilterOutcome", values);
+        g_once_init_leave(&filter_outcome_type, type);
+    }
+
+    return filter_outcome_type;
+}
+
+/*
  * GType registration for PodLogLevel.
  * Registers the enumeration values with the GLib type system for introspection.
  */

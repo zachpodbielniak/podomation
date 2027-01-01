@@ -55,6 +55,8 @@ typedef struct _PodEventFrame PodEventFrame;
 
 static PodEventFrame *engine_frame(PodEngine *self);
 static gboolean engine_dispatch_aborting(PodEngine *self);
+static gboolean engine_call_uncounted(PodEngine *self);
+static gboolean engine_dispatch_cancelled(PodEngine *self);
 
 /**
  * SECTION:pod-engine
@@ -126,6 +128,9 @@ struct _PodEventFrame
     PodSelfContext *self_ctx;    /* the chain: what `self` names */
     EngineProgram  *program;     /* the one being walked (borrowed) */
     guint64         abandoned;   /* handlers left running at a timeout */
+    gboolean        failed;      /* a rule failed and nothing caught it */
+    gboolean        skipped;     /* a rule for it could not be run */
+    gboolean        end_pipe;    /* pod_dispatch_end_pipe(); `dispatches` */
 };
 
 struct _PodEngine
@@ -212,6 +217,12 @@ struct _PodEngine
     GPtrArray        *live;              /* PodDispatch* (borrowed), oldest first */
     PodDispatch      *dispatch;
     PodEventFrame    *plain_frame;
+
+    /* pod_engine_dispatch_filter(): those of @live that are its own */
+    guint             n_filters;
+    guint             last_filter_id;
+    gboolean          filters_full;      /* said so, until one fits again */
+    guint64           ended_pipes;       /* pod_dispatch_end_pipe() */
     GQueue           *queued_events;
     guint             plain_depth;
     guint             parking_blocked;
@@ -1346,7 +1357,7 @@ dispatch_binding_with_timeout(PodEngine       *self,
                                 g_variant_take_ref(result));
         }
 
-        if (!ok)
+        if (!ok && !engine_dispatch_cancelled(self))
             g_warning("pod-engine: handler '%s' failed for event '%s'",
                       func_name, event_name);
 
@@ -1988,6 +1999,19 @@ engine_block_allows(PodEngine      *self,
 
 /* --- Binding dispatch helper --- */
 
+/*
+ * PodBindingResult:
+ * @POD_BINDING_FAILED: its handler, or one further down its pipe, failed
+ * @POD_BINDING_DONE: it ran, or was not for this event, or was passed over
+ * @POD_BINDING_ENDED: its pipe was ended by a handler that had nothing to
+ *   act on, or by whoever cancelled the event; neither success nor failure
+ */
+typedef enum {
+    POD_BINDING_FAILED = 0,
+    POD_BINDING_DONE,
+    POD_BINDING_ENDED
+} PodBindingResult;
+
 /**
  * dispatch_binding:
  * @self: the engine
@@ -2000,11 +2024,12 @@ engine_block_allows(PodEngine      *self,
  * and captures results. Skips bindings that don't match the event name.
  * Uses timeout-aware dispatch when handler_timeout_seconds is configured.
  *
- * Returns: %TRUE on success (or if the binding was skipped due to event
- *   name mismatch), %FALSE if strict interpolation failed or handler
- *   timed out
+ * Returns: %POD_BINDING_DONE on success (or if the binding was skipped due
+ *   to event name mismatch), %POD_BINDING_FAILED if strict interpolation
+ *   failed or a handler failed or timed out, %POD_BINDING_ENDED if its pipe
+ *   was ended
  */
-static gboolean
+static PodBindingResult
 dispatch_binding(PodEngine   *self,
                  PodBinding  *binding,
                  const gchar *event_name,
@@ -2016,11 +2041,12 @@ dispatch_binding(PodEngine   *self,
     GVariant    *params;
     const gchar *result_name;
     gboolean     ok;
+    gboolean     ended;
     gboolean     should_trace;
 
     /* Match on event name (supports exact, glob, and regex patterns) */
     if (!event_name_matches(pod_binding_get_event_name(binding), event_name))
-        return TRUE;
+        return POD_BINDING_DONE;
 
     /* Refresh `self` before the guard, so a guard can read what an
      * earlier binding in this chain stored, and before argument
@@ -2057,7 +2083,7 @@ dispatch_binding(PodEngine   *self,
                 pod_binding_get_handler_func_name(binding),
                 "guard");
         }
-        return TRUE;  /* guard rejected — skip binding */
+        return POD_BINDING_DONE;  /* guard rejected — skip binding */
     }
 
     /* Check circuit breaker before dispatching */
@@ -2079,7 +2105,8 @@ dispatch_binding(PodEngine   *self,
                     pod_binding_get_handler_func_name(binding),
                     "circuit-breaker");
             }
-            return TRUE;
+            engine_frame(self)->skipped = TRUE;
+            return POD_BINDING_DONE;
         }
     }
 
@@ -2088,7 +2115,8 @@ dispatch_binding(PodEngine   *self,
     {
         g_warning("pod-engine: binding for event '%s' has no "
                   "resolved handler module", event_name);
-        return TRUE;
+        engine_frame(self)->skipped = TRUE;
+        return POD_BINDING_DONE;
     }
 
     if (!POD_IS_EVENT_HANDLER(handler))
@@ -2096,7 +2124,8 @@ dispatch_binding(PodEngine   *self,
         g_warning("pod-engine: handler module '%s' does not "
                   "implement PodEventHandler",
                   pod_module_get_name(handler));
-        return TRUE;
+        engine_frame(self)->skipped = TRUE;
+        return POD_BINDING_DONE;
     }
 
     self->stats->handlers_called++;
@@ -2106,7 +2135,7 @@ dispatch_binding(PodEngine   *self,
                               pod_binding_get_handler_args(binding),
                               pod_binding_get_handler_kwargs(binding),
                               result_scope, event_name, &params))
-        return FALSE;
+        return POD_BINDING_FAILED;
 
     result_name = pod_binding_get_result_name(binding);
 
@@ -2176,6 +2205,14 @@ dispatch_binding(PodEngine   *self,
                 exec_duration_us,
                 trace_result);
         }
+    }
+
+    /* Neither a success nor a failure: nothing below counts it. */
+    ended = engine_call_uncounted(self);
+    if (ended)
+    {
+        g_clear_pointer(&params, g_variant_unref);
+        return POD_BINDING_ENDED;
     }
 
     /* Record circuit breaker outcome */
@@ -2331,6 +2368,10 @@ dispatch_binding(PodEngine   *self,
                     if (stage_params != NULL)
                         g_variant_unref(stage_params);
 
+                    ended = engine_call_uncounted(self);
+                    if (ended)
+                        break;
+
                     if (stage_ok)
                     {
                         GVariant *stage_result = NULL;
@@ -2384,7 +2425,7 @@ dispatch_binding(PodEngine   *self,
                 /* Replace the original result_name entry with the
                  * final pipe output so that e.g. "res items := ...
                  * | json->parse()" makes items->count work. */
-                if (ok && result_name != NULL)
+                if (ok && !ended && result_name != NULL)
                 {
                     GVariant *final_pipe;
 
@@ -2409,7 +2450,9 @@ dispatch_binding(PodEngine   *self,
     if (params != NULL)
         g_variant_unref(params);
 
-    return ok;
+    if (ended)
+        return POD_BINDING_ENDED;
+    return ok ? POD_BINDING_DONE : POD_BINDING_FAILED;
 }
 
 /*
@@ -2582,6 +2625,7 @@ dispatch_statements(PodEngine      *self,
                     {
                         g_warning("pod-engine: direct call: module '%s' "
                                   "not found", dsl_b->module_name);
+                        engine_frame(self)->skipped = TRUE;
                         break;
                     }
                     if (!POD_IS_EVENT_HANDLER(handler_mod))
@@ -2589,6 +2633,7 @@ dispatch_statements(PodEngine      *self,
                         g_warning("pod-engine: direct call: module '%s' "
                                   "does not implement PodEventHandler",
                                   dsl_b->module_name);
+                        engine_frame(self)->skipped = TRUE;
                         break;
                     }
                     ev_handler = POD_EVENT_HANDLER(handler_mod);
@@ -2630,6 +2675,8 @@ dispatch_statements(PodEngine      *self,
                                             g_variant_take_ref(result));
                     }
 
+                    if (engine_call_uncounted(self))
+                        break;
                     if (!ok)
                     {
                         self->stats->handlers_failed++;
@@ -2663,20 +2710,22 @@ dispatch_statements(PodEngine      *self,
                     if (pod == NULL)
                         continue;
 
-                    /* Skip pods in FAILED state */
-                    if (pod_pod_get_health(pod) == POD_POD_HEALTH_FAILED)
-                    {
-                        g_debug("pod-engine: skipping pod '%s' "
-                                "(FAILED state)", dsl_b->pod_name);
-                        continue;
-                    }
-
                     /* Skip bindings for pods that don't own the
                      * firing source */
                     pod_source = pod_pod_get_source(pod);
                     if (pod_source == NULL ||
                         pod_source != POD_MODULE(firing_source))
                     {
+                        continue;
+                    }
+
+                    /* Skip pods in FAILED state */
+                    if (pod_pod_get_health(pod) == POD_POD_HEALTH_FAILED)
+                    {
+                        g_debug("pod-engine: skipping pod '%s' "
+                                "(FAILED state)", dsl_b->pod_name);
+                        if (event_name_matches(dsl_b->event_name, event_name))
+                            engine_frame(self)->skipped = TRUE;
                         continue;
                     }
 
@@ -2740,6 +2789,13 @@ dispatch_statements(PodEngine      *self,
                             dsl_b->handler_crispy_code, event_data,
                             dsl_b->result_name != NULL ? &result : NULL);
                         duration_us = g_get_monotonic_time() - start_us;
+
+                        if (engine_call_uncounted(self))
+                        {
+                            if (result != NULL)
+                                g_variant_unref(result);
+                            break;
+                        }
 
                         if (ok)
                         {
@@ -2816,6 +2872,13 @@ dispatch_statements(PodEngine      *self,
                             dsl_b->result_name != NULL ? &result : NULL);
                         duration_us = g_get_monotonic_time() - start_us;
 
+                        if (engine_call_uncounted(self))
+                        {
+                            if (result != NULL)
+                                g_variant_unref(result);
+                            break;
+                        }
+
                         if (ok)
                         {
                             g_signal_emit(self,
@@ -2891,6 +2954,13 @@ dispatch_statements(PodEngine      *self,
                             dsl_b->result_name != NULL ? &result : NULL);
                         duration_us = g_get_monotonic_time() - start_us;
 
+                        if (engine_call_uncounted(self))
+                        {
+                            if (result != NULL)
+                                g_variant_unref(result);
+                            break;
+                        }
+
                         if (ok)
                         {
                             g_signal_emit(self,
@@ -2934,22 +3004,24 @@ dispatch_statements(PodEngine      *self,
                         g_warning("pod-engine: binding for pod '%s' "
                                   "has no resolved runtime binding",
                                   dsl_b->pod_name);
+                        if (event_name_matches(dsl_b->event_name, event_name))
+                            engine_frame(self)->skipped = TRUE;
                         continue;
                     }
 
                     {
-                        gint64   start_us;
-                        gint64   duration_us;
-                        gboolean ok;
+                        gint64           start_us;
+                        gint64           duration_us;
+                        PodBindingResult ran;
 
                         start_us = g_get_monotonic_time();
-                        ok = dispatch_binding(
+                        ran = dispatch_binding(
                             self, POD_BINDING(dsl_b->rt_binding),
                             event_name, dsl_b->pod_name,
                             event_data, result_scope);
                         duration_us = g_get_monotonic_time() - start_us;
 
-                        if (ok)
+                        if (ran == POD_BINDING_DONE)
                         {
                             g_signal_emit(self,
                                 engine_signals[SIGNAL_HANDLER_COMPLETED],
@@ -2957,7 +3029,7 @@ dispatch_statements(PodEngine      *self,
                                 dsl_b->handler_name, duration_us);
                             pod_pod_record_success(pod);
                         }
-                        else
+                        else if (ran == POD_BINDING_FAILED)
                         {
                             g_signal_emit(self,
                                 engine_signals[SIGNAL_HANDLER_FAILED],
@@ -2971,7 +3043,7 @@ dispatch_statements(PodEngine      *self,
                         self->stats->handler_duration_total_us +=
                             duration_us;
 
-                        if (!ok)
+                        if (ran == POD_BINDING_FAILED)
                             return POD_DISPATCH_ERROR;
                     }
                 }
@@ -3144,6 +3216,7 @@ dispatch_statements(PodEngine      *self,
                 if (body_result != POD_DISPATCH_OK)
                 {
                     GVariantBuilder eb;
+                    gboolean        caught = FALSE;
 
                     if (!abandoned)
                         self->stats->retry_blocks_exhausted++;
@@ -3189,13 +3262,17 @@ dispatch_statements(PodEngine      *self,
                             }
                         }
 
-                        dispatch_binding(
+                        caught = dispatch_binding(
                             self,
                             POD_BINDING(retry->on_failure->rt_binding),
                             event_name,
                             fail_pod_name,
-                            event_data, result_scope);
+                            event_data, result_scope) != POD_BINDING_FAILED;
                     }
+
+                    /* The statements after the block go on either way. */
+                    if (!caught)
+                        engine_frame(self)->failed = TRUE;
                 }
             }
             break;
@@ -3544,6 +3621,7 @@ dispatch_statements(PodEngine      *self,
                 if (!g_file_get_contents(inc->path, &contents,
                                           &length, &inc_error))
                 {
+                    engine_frame(self)->failed = TRUE;
                     g_warning("pod-engine: include '%s' failed: %s",
                               inc->path, inc_error->message);
                     g_error_free(inc_error);
@@ -3563,6 +3641,7 @@ dispatch_statements(PodEngine      *self,
 
                     if (inc_prog == NULL)
                     {
+                        engine_frame(self)->failed = TRUE;
                         g_warning("pod-engine: include '%s' parse error: %s",
                                   inc->path, inc_error->message);
                         g_error_free(inc_error);
@@ -3657,6 +3736,7 @@ dispatch_statements(PodEngine      *self,
                     self->module_manager, "crispy");
                 if (crispy_mod == NULL)
                 {
+                    engine_frame(self)->skipped = TRUE;
                     g_warning("pod-engine: crispy include: "
                               "crispy module not loaded");
                     break;
@@ -3668,6 +3748,8 @@ dispatch_statements(PodEngine      *self,
                 crispy_handler = POD_EVENT_HANDLER(crispy_mod);
                 ok = engine_call_with_text(crispy_handler, "run_file",
                                            inc->file_path, event_data, &result);
+                if (engine_call_uncounted(self))
+                    ok = TRUE;   /* there is no pipe here to end */
 
                 if (ok && result != NULL)
                 {
@@ -3681,6 +3763,7 @@ dispatch_statements(PodEngine      *self,
                 }
                 else if (!ok)
                 {
+                    engine_frame(self)->failed = TRUE;
                     g_warning("pod-engine: crispy include '%s' failed",
                               inc->file_path);
                 }
@@ -3704,6 +3787,7 @@ dispatch_statements(PodEngine      *self,
                     self->module_manager, "bash");
                 if (bash_mod == NULL)
                 {
+                    engine_frame(self)->skipped = TRUE;
                     g_warning("pod-engine: bash include: "
                               "bash module not loaded");
                     break;
@@ -3715,6 +3799,8 @@ dispatch_statements(PodEngine      *self,
                 bash_handler = POD_EVENT_HANDLER(bash_mod);
                 ok = engine_call_with_text(bash_handler, "run_file",
                                            inc->file_path, event_data, &result);
+                if (engine_call_uncounted(self))
+                    ok = TRUE;   /* there is no pipe here to end */
 
                 if (ok && result != NULL)
                 {
@@ -3727,6 +3813,7 @@ dispatch_statements(PodEngine      *self,
                 }
                 else if (!ok)
                 {
+                    engine_frame(self)->failed = TRUE;
                     g_warning("pod-engine: bash include '%s' failed",
                               inc->file_path);
                 }
@@ -3750,6 +3837,7 @@ dispatch_statements(PodEngine      *self,
                     self->module_manager, "bacon");
                 if (bacon_mod == NULL)
                 {
+                    engine_frame(self)->skipped = TRUE;
                     g_warning("pod-engine: bacon include: "
                               "bacon module not loaded");
                     break;
@@ -3761,6 +3849,8 @@ dispatch_statements(PodEngine      *self,
                 bacon_handler = POD_EVENT_HANDLER(bacon_mod);
                 ok = engine_call_with_text(bacon_handler, "run_file",
                                            inc->file_path, event_data, &result);
+                if (engine_call_uncounted(self))
+                    ok = TRUE;   /* there is no pipe here to end */
 
                 if (ok && result != NULL)
                 {
@@ -3773,6 +3863,7 @@ dispatch_statements(PodEngine      *self,
                 }
                 else if (!ok)
                 {
+                    engine_frame(self)->failed = TRUE;
                     g_warning("pod-engine: bacon include '%s' failed",
                               inc->file_path);
                 }
@@ -3877,9 +3968,12 @@ dispatch_statements(PodEngine      *self,
                         single_stmt_arr = g_ptr_array_new();
                         g_ptr_array_add(single_stmt_arr, branch_stmt);
 
-                        dispatch_statements(self, single_stmt_arr,
-                                            event_name, event_data,
-                                            firing_source, branch_scope);
+                        /* One that fails does not stop the others. */
+                        if (dispatch_statements(self, single_stmt_arr,
+                                                event_name, event_data,
+                                                firing_source, branch_scope)
+                                == POD_DISPATCH_ERROR)
+                            engine_frame(self)->failed = TRUE;
 
                         /* Merge branch scope back (last-write-wins) */
                         g_hash_table_iter_init(&scope_iter, branch_scope);
@@ -3965,6 +4059,7 @@ dispatch_statements(PodEngine      *self,
                                              &owner);
                 if (fdecl == NULL)
                 {
+                    engine_frame(self)->skipped = TRUE;
                     g_warning("pod-engine: function '%s' not declared",
                               fcall->name);
                     break;
@@ -4583,6 +4678,26 @@ static void event_frame_open(PodEventFrame  *frame,
                              GVariant       *event_data);
 static void event_frame_close(PodEventFrame *frame);
 
+/* Whether a plain binding of @pod is for @event_name. */
+static gboolean
+pod_has_plain_rule(PodPod      *pod,
+                   const gchar *event_name)
+{
+    GPtrArray *bindings = pod_pod_get_bindings(pod);
+    guint      i;
+
+    for (i = 0; bindings != NULL && i < bindings->len; i++)
+    {
+        PodBinding *binding = g_ptr_array_index(bindings, i);
+
+        if (!binding_is_walked(binding) &&
+            event_name_matches(pod_binding_get_event_name(binding),
+                               event_name))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 /**
  * engine_dispatch_event:
  *
@@ -4600,10 +4715,10 @@ engine_dispatch_event(PodEventSource *source,
                       GVariant       *event_data,
                       gpointer        user_data)
 {
-    PodEngine     *self = POD_ENGINE(user_data);
-    PodEventFrame  frame;
-    guint          i;
-    guint          n_programs;
+    PodEngine            *self = POD_ENGINE(user_data);
+    PodEventFrame         frame;
+    guint                 i;
+    guint                 n_programs;
 
     self->stats->events_dispatched++;
 
@@ -4673,6 +4788,8 @@ engine_dispatch_event(PodEventSource *source,
         {
             g_debug("pod-engine: skipping pod '%s' (FAILED state)",
                     pod_name);
+            if (pod_has_plain_rule(pod, event_name))
+                frame.skipped = TRUE;
             continue;
         }
 
@@ -4724,26 +4841,33 @@ engine_dispatch_event(PodEventSource *source,
 
             for (j = 0; j < bindings->len; j++)
             {
-                PodBinding  *binding;
-                gint64       start_us;
-                gboolean     ok;
-                const gchar *handler_func;
+                PodBinding      *binding;
+                gint64           start_us;
+                PodBindingResult ran;
+                const gchar     *handler_func;
 
                 binding = g_ptr_array_index(bindings, j);
                 if (binding_is_walked(binding))
                     continue;
 
+                /* Nor further bindings: the one before may have had its
+                 * answer already when it was unwound. */
+                if (engine_dispatch_aborting(self))
+                    break;
+
                 handler_func = pod_binding_get_handler_func_name(binding);
                 start_us = g_get_monotonic_time();
 
-                ok = dispatch_binding(self, binding, event_name,
-                                      pod_name, event_data, result_scope);
+                ran = dispatch_binding(self, binding, event_name,
+                                       pod_name, event_data, result_scope);
 
                 /* Emit handler signals and track health */
-                if (event_name_matches(pod_binding_get_event_name(binding),
+                if (ran != POD_BINDING_ENDED &&
+                    event_name_matches(pod_binding_get_event_name(binding),
                                        event_name))
                 {
-                    gint64 duration_us;
+                    gint64   duration_us;
+                    gboolean ok = ran == POD_BINDING_DONE;
 
                     duration_us = g_get_monotonic_time() - start_us;
 
@@ -4780,8 +4904,11 @@ engine_dispatch_event(PodEventSource *source,
                     }
                 }
 
-                if (!ok)
+                if (ran == POD_BINDING_FAILED)
+                {
+                    frame.failed = TRUE;
                     break;
+                }
             }
         }
 
@@ -4839,8 +4966,10 @@ engine_dispatch_event(PodEventSource *source,
         engine_self_sync(self, NULL, result_scope);
 
         frame.program = program;
-        dispatch_statements(self, program->dsl->statements, event_name,
-                            event_data, source, result_scope);
+        if (dispatch_statements(self, program->dsl->statements, event_name,
+                                event_data, source, result_scope)
+                == POD_DISPATCH_ERROR)
+            frame.failed = TRUE;
         frame.program = NULL;
 
         g_hash_table_unref(result_scope);
@@ -4898,7 +5027,15 @@ struct _PodDispatch
     gint            main_depth;  /* in main loops, where it was switched in */
     gboolean        started;
     gboolean        done;
-    gboolean        aborting;    /* the engine is stopping: unwind */
+    gboolean        aborting;    /* stopping or cancelled: unwind */
+    gboolean        cancelled;   /* by pod_engine_cancel_filter() */
+    gboolean        failed;      /* of the event it was made for, once */
+    gboolean        skipped;     /* that has finished */
+
+    /* Set for one that pod_engine_dispatch_filter() made */
+    guint           filter_id;   /* 0 for any other */
+    PodFilterDone   filter_done; /* (nullable) */
+    gpointer        filter_data;
 #ifdef POD_DISPATCH_ASAN
     void           *fake_stack;
     const void     *caller_bottom;
@@ -4931,10 +5068,12 @@ struct _PodPending
 /*
  * Live dispatches of every engine, for pod_pending_begin(), which is
  * handed no engine and finds its dispatch by the stack it is called on.
- * The stack pool shares the lock.
+ * The events being dispatched, which pod_dispatch_end_pipe() may be told
+ * of from any thread, and the stack pool share the lock.
  */
 G_LOCK_DEFINE_STATIC(dispatches);
 static GPtrArray *dispatch_live;
+static GPtrArray *frame_live;    /* PodEventFrame*: pod_dispatch_end_pipe() */
 static guchar    *dispatch_pool[POD_DISPATCH_POOL_MAX];
 static guint      dispatch_pool_len;
 
@@ -5071,6 +5210,12 @@ event_frame_open(PodEventFrame  *frame,
 
     frame->outer = *inner;
     *inner       = frame;
+
+    G_LOCK(dispatches);
+    if (frame_live == NULL)
+        frame_live = g_ptr_array_new();
+    g_ptr_array_add(frame_live, frame);
+    G_UNLOCK(dispatches);
 }
 
 /* Closes the innermost event of this stack. */
@@ -5085,9 +5230,19 @@ event_frame_close(PodEventFrame *frame)
     g_assert(*inner == frame);
     *inner = frame->outer;
 
-    /* A `retry` round the handler that raised this event asks. */
+    G_LOCK(dispatches);
+    g_ptr_array_remove_fast(frame_live, frame);
+    G_UNLOCK(dispatches);
+
+    /* A `retry` round the handler that raised this event asks. What became
+     * of this one's rules is not the outer event's business. */
     if (frame->outer != NULL)
         frame->outer->abandoned += frame->abandoned;
+    else if (d != NULL)
+    {
+        d->failed  = frame->failed;
+        d->skipped = frame->skipped;
+    }
 
     self_mod = engine_self_module(self);
     if (self_mod != NULL)
@@ -5154,6 +5309,69 @@ engine_dispatch_aborting(PodEngine *self)
     PodDispatch *d = engine_dispatch_here(self);
 
     return d != NULL && d->aborting;
+}
+
+/* Whether it is because its caller wants it no more. Its handlers did not
+ * fail, then: a caller that gives up often must not trip a breaker. */
+static gboolean
+engine_dispatch_cancelled(PodEngine *self)
+{
+    PodDispatch *d = engine_dispatch_here(self);
+
+    return d != NULL && d->cancelled;
+}
+
+/*
+ * Asked after every handler call: whether its outcome counts for nothing,
+ * because it ended its pipe (pod_dispatch_end_pipe()) or was cancelled.
+ * The request is used up, so it cannot end the next pipe.
+ */
+static gboolean
+engine_call_uncounted(PodEngine *self)
+{
+    PodEventFrame *frame = engine_frame(self);
+    gboolean       ended;
+
+    G_LOCK(dispatches);
+    ended = frame->end_pipe;
+    frame->end_pipe = FALSE;
+    G_UNLOCK(dispatches);
+
+    if (ended)
+        self->ended_pipes++;
+    return ended || engine_dispatch_cancelled(self);
+}
+
+void
+pod_dispatch_end_pipe(GVariant *event_data)
+{
+    guint i;
+
+    G_LOCK(dispatches);
+
+    /* On the stack of the handler's own event there is no doubt which. */
+    for (i = 0; dispatch_live != NULL && i < dispatch_live->len; i++)
+    {
+        PodDispatch *d = g_ptr_array_index(dispatch_live, i);
+
+        if (dispatch_runs_here(d) && d->frame != NULL &&
+            d->frame->event_data == event_data)
+        {
+            d->frame->end_pipe = TRUE;
+            G_UNLOCK(dispatches);
+            return;
+        }
+    }
+
+    for (i = 0; event_data != NULL && frame_live != NULL &&
+                i < frame_live->len; i++)
+    {
+        PodEventFrame *frame = g_ptr_array_index(frame_live, i);
+
+        if (frame->event_data == event_data)
+            frame->end_pipe = TRUE;
+    }
+    G_UNLOCK(dispatches);
 }
 
 /* A stack: a kept one, or a new mapping with its guard. NULL when the
@@ -5365,6 +5583,40 @@ engine_dispatch_settled(PodEngine   *self,
 
     self->dispatch = NULL;
     dispatch_free(d);
+    engine_drain(self);
+}
+
+/* What became of a filter that has finished. */
+static PodFilterOutcome
+dispatch_filter_outcome(PodDispatch *d)
+{
+    if (d->aborting)
+        return POD_FILTER_ABORTED;
+    if (d->failed)
+        return POD_FILTER_FAILED;
+    return d->skipped ? POD_FILTER_SKIPPED : POD_FILTER_RAN;
+}
+
+/* The same for one that pod_engine_dispatch_filter() made and let go of:
+ * once finished, its caller is told. */
+static void
+engine_filter_settled(PodEngine   *self,
+                      PodDispatch *d)
+{
+    if (d->done)
+    {
+        PodFilterOutcome outcome = dispatch_filter_outcome(d);
+        PodFilterDone    done    = d->filter_done;
+        gpointer         data    = d->filter_data;
+        guint            id      = d->filter_id;
+
+        self->n_filters--;
+        dispatch_free(d);
+        if (done != NULL)
+            done(self, id, outcome, data);
+    }
+
+    /* Parked again, it is in nobody's way either. */
     engine_drain(self);
 }
 
@@ -5653,7 +5905,10 @@ pending_resume(gpointer data)
     {
         engine = g_object_ref(d->engine);
         dispatch_switch_in(d);
-        engine_dispatch_settled(engine, d);
+        if (d->filter_id != 0)
+            engine_filter_settled(engine, d);
+        else
+            engine_dispatch_settled(engine, d);
         g_object_unref(engine);
     }
     pod_pending_unref(pending);
@@ -5904,6 +6159,144 @@ engine_settle(PodEngine *self)
     engine_drain_in_place(self);
     self->settling = FALSE;
 }
+
+/* --- Filters --- */
+
+/* Each has a stack, and one that nobody answers keeps it. */
+#define POD_FILTER_MAX_LIVE (64u)
+
+/* An id no live filter has, never 0. */
+static guint
+engine_next_filter_id(PodEngine *self)
+{
+    guint i;
+
+    do
+    {
+        if (++self->last_filter_id == 0)
+            self->last_filter_id = 1;
+        for (i = 0; i < self->live->len; i++)
+        {
+            PodDispatch *d = g_ptr_array_index(self->live, i);
+
+            if (d->filter_id == self->last_filter_id)
+                break;
+        }
+    }
+    while (i < self->live->len);
+
+    return self->last_filter_id;
+}
+
+guint
+pod_engine_dispatch_filter(PodEngine        *self,
+                           PodEventSource   *source,
+                           const gchar      *event_name,
+                           GVariant         *event_data,
+                           PodFilterOutcome *outcome,
+                           PodFilterDone     done,
+                           gpointer          user_data)
+{
+    PodFilterOutcome  result = POD_FILTER_SKIPPED;
+    PodDispatch      *d      = NULL;
+    guint             id     = 0;
+
+    if (outcome != NULL)
+        *outcome = POD_FILTER_SKIPPED;
+    g_return_val_if_fail(POD_IS_ENGINE(self), 0);
+    g_return_val_if_fail(POD_IS_EVENT_SOURCE(source), 0);
+    g_return_val_if_fail(event_name != NULL, 0);
+
+    g_object_ref(self);
+    if (event_data != NULL)
+        g_variant_ref_sink(event_data);
+
+    if (self->state != POD_ENGINE_STATE_RUNNING || self->settling)
+    {
+        g_debug("pod-engine: '%s' is not filtered: the engine is not "
+                "running", event_name);
+    }
+    else if (self->n_filters >= POD_FILTER_MAX_LIVE)
+    {
+        if (!self->filters_full)
+            g_warning("pod-engine: '%s' is not filtered, nor are those after "
+                      "it: %u wait for their rules already", event_name,
+                      self->n_filters);
+        self->filters_full = TRUE;
+    }
+    else
+    {
+        self->filters_full = FALSE;
+        d = dispatch_new(self, source, event_name, event_data);
+        if (d == NULL)
+            g_warning("pod-engine: '%s' is not filtered: there is no stack "
+                      "to run its rules on", event_name);
+    }
+
+    if (d != NULL)
+    {
+        /*
+         * On top of whatever is being done here, including a main loop
+         * that a handler of another event waits in: nothing of that event
+         * is on this stack, and it goes on when this one parks.
+         */
+        d->filter_id = engine_next_filter_id(self);
+        self->n_filters++;
+        dispatch_switch_in(d);
+
+        if (d->done)
+        {
+            result = dispatch_filter_outcome(d);
+            self->n_filters--;
+            dispatch_free(d);
+        }
+        else
+        {
+            d->filter_done = done;
+            d->filter_data = user_data;
+            id = d->filter_id;
+        }
+        engine_drain(self);
+    }
+
+    if (outcome != NULL && id == 0)
+        *outcome = result;
+    g_clear_pointer(&event_data, g_variant_unref);
+    g_object_unref(self);
+    return id;
+}
+
+void
+pod_engine_cancel_filter(PodEngine *self,
+                         guint      id)
+{
+    guint i;
+
+    g_return_if_fail(POD_IS_ENGINE(self));
+
+    for (i = 0; id != 0 && i < self->live->len; i++)
+    {
+        PodDispatch *d = g_ptr_array_index(self->live, i);
+
+        if (d->filter_id == id)
+        {
+            d->cancelled = TRUE;
+            dispatch_abort(d, "the event was cancelled while this handler "
+                              "was waiting");
+            return;
+        }
+    }
+}
+
+guint64
+pod_engine_get_ended_pipe_count(PodEngine *self)
+{
+    g_return_val_if_fail(POD_IS_ENGINE(self), 0);
+
+    return self->ended_pipes;
+}
+
+/* --- Embedders and pending answers --- */
 
 void
 pod_engine_set_resume_func(PodEngine           *self,
@@ -8878,6 +9271,7 @@ pod_engine_reset_stats(PodEngine *self)
 {
     g_return_if_fail(POD_IS_ENGINE(self));
     pod_engine_stats_reset(self->stats);
+    self->ended_pipes = 0;
 }
 
 /* --- Context injection --- */

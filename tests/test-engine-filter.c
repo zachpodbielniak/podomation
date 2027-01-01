@@ -1,0 +1,1792 @@
+/*
+ * test-engine-filter.c - Events whose outcome somebody waits for
+ *
+ * Copyright (C) 2027
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ *
+ * pod_engine_dispatch_filter() runs an event's rules at once: beside
+ * events that are parked, ahead of queued ones and on top of one whose
+ * handler waits in a main loop. These tests hold that
+ *
+ *   - however many are parked, and in whatever order they are answered,
+ *     each goes on with its own chain, program and variables;
+ *   - a stop, a reload and a cancel end every one of them, each caller is
+ *     told exactly once, and nothing of them runs afterwards;
+ *   - the outcome says what became of the rules;
+ *   - events that sources fire keep their queue and their order;
+ *   - a handler that ends its pipe is counted as nothing.
+ *
+ * Every wait is bounded, so that a regression fails instead of hanging.
+ */
+
+#include <podomation.h>
+#include <glib/gstdio.h>
+#include <string.h>
+
+#include "mock-event-source.h"
+#include "pod-test-quiet.h"
+
+/* ------------------------------------------------------------------ */
+/* A handler module                                                    */
+/* ------------------------------------------------------------------ */
+
+#define TEST_TYPE_PEND (test_pend_get_type())
+
+G_DECLARE_FINAL_TYPE(TestPend, test_pend, TEST, PEND, PodModule)
+
+/*
+ * later(tag)      parks until the test answers @tag
+ * record(text)    keeps its text
+ * chain(text)     the same, with what the self module takes for the chain
+ * fail()          fails
+ * end()           ends its pipe; what it returns must not matter
+ * end_failing()   likewise
+ * end_later(tag)  parks, and ends its pipe from a worker thread
+ * loop(tag)       waits for @tag in a main loop of its own, as the nats
+ *                 module's request does
+ * slow()          on a worker, waits until the test releases it
+ * call()          calls the test
+ */
+struct _TestPend
+{
+	PodModule     parent_instance;
+
+	PodEngine    *engine;      /* (borrowed) */
+	GHashTable   *parked;      /* tag -> PodPending, the completer's */
+	GHashTable   *loops;       /* tag -> GMainLoop (borrowed) */
+	void        (*called)(gpointer data);
+	gpointer      called_data;
+
+	GMutex        lock;        /* everything below */
+	GCond         cond;
+	gboolean      released;
+	GString      *log;
+};
+
+static void test_pend_handler_init(PodEventHandlerInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestPend, test_pend, POD_TYPE_MODULE,
+	G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER, test_pend_handler_init))
+
+static void
+pend_log(TestPend    *self,
+         const gchar *text)
+{
+	g_mutex_lock(&self->lock);
+	g_string_append_printf(self->log, "[%s]", text);
+	g_mutex_unlock(&self->lock);
+}
+
+static void
+end_later_thread(GTask        *task,
+                 gpointer      source,
+                 gpointer      data,
+                 GCancellable *cancellable)
+{
+	GVariant *event_data = data;
+
+	(void)source;
+	(void)cancellable;
+
+	pod_dispatch_end_pipe(event_data);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+end_later_done(GObject      *source,
+               GAsyncResult *result,
+               gpointer      data)
+{
+	(void)source;
+
+	g_task_propagate_boolean(G_TASK(result), NULL);
+	pod_pending_complete(data, NULL, NULL);
+}
+
+static gboolean
+pend_handle_event(PodEventHandler  *handler,
+                  const gchar      *name,
+                  GVariant         *event_data,
+                  GVariant         *params,
+                  GVariant        **result)
+{
+	TestPend         *self = TEST_PEND(handler);
+	g_autofree gchar *arg = NULL;
+
+	if (params != NULL && g_variant_n_children(params) > 0)
+		g_variant_get_child(params, 0, "s", &arg);
+
+	if (g_strcmp0(name, "record") == 0)
+	{
+		pend_log(self, arg);
+		return TRUE;
+	}
+	if (g_strcmp0(name, "chain") == 0)
+	{
+		PodModule        *mod;
+		PodSelfContext   *ctx;
+		g_autofree gchar *text = NULL;
+
+		mod = pod_module_manager_get_module(
+			pod_engine_get_module_manager(self->engine), "self");
+		ctx = pod_self_module_get_context(POD_SELF_MODULE(mod));
+		text = g_strdup_printf("%s:%s", arg,
+			ctx != NULL ? pod_self_context_store_get(
+				ctx, POD_SELF_STORE_CHAIN, "who") : "none");
+		pend_log(self, text);
+		return TRUE;
+	}
+	if (g_strcmp0(name, "fail") == 0)
+		return FALSE;
+	if (g_strcmp0(name, "end") == 0 || g_strcmp0(name, "end_failing") == 0)
+	{
+		pod_dispatch_end_pipe(event_data);
+		return g_strcmp0(name, "end") == 0;
+	}
+	if (g_strcmp0(name, "call") == 0)
+	{
+		self->called(self->called_data);
+		return TRUE;
+	}
+	if (g_strcmp0(name, "slow") == 0)
+	{
+		g_mutex_lock(&self->lock);
+		while (!self->released)
+			g_cond_wait(&self->cond, &self->lock);
+		g_mutex_unlock(&self->lock);
+		return TRUE;
+	}
+	if (g_strcmp0(name, "loop") == 0)
+	{
+		g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+
+		g_hash_table_insert(self->loops, g_strdup(arg), loop);
+		g_main_loop_run(loop);
+		g_hash_table_remove(self->loops, arg);
+		return TRUE;
+	}
+	if (g_strcmp0(name, "end_later") == 0)
+	{
+		PodPending       *pending = pod_pending_begin(0);
+		g_autoptr(GTask)  task = NULL;
+
+		g_assert_nonnull(pending);
+		task = g_task_new(NULL, NULL, end_later_done, pending);
+		g_task_set_task_data(task, g_variant_ref(event_data),
+		                     (GDestroyNotify)g_variant_unref);
+		g_task_run_in_thread(task, end_later_thread);
+		return pod_pending_wait(pending, result, NULL);
+	}
+	if (g_strcmp0(name, "later") == 0)
+	{
+		PodPending *pending = pod_pending_begin(0);
+
+		if (pending == NULL)
+		{
+			pend_log(self, "cannot park");
+			return FALSE;
+		}
+		g_assert_false(g_hash_table_contains(self->parked, arg));
+		g_hash_table_insert(self->parked, g_strdup(arg), pending);
+		return pod_pending_wait(pending, result, NULL);
+	}
+	g_assert_not_reached();
+}
+
+static const gchar *const *
+pend_supported(PodEventHandler *handler)
+{
+	static const gchar *const names[] = {
+		"later", "record", "chain", "fail", "end", "end_failing",
+		"end_later", "loop", "slow", "call", NULL
+	};
+
+	(void)handler;
+	return names;
+}
+
+static void
+test_pend_handler_init(PodEventHandlerInterface *iface)
+{
+	iface->handle_event           = pend_handle_event;
+	iface->get_supported_handlers = pend_supported;
+}
+
+static const gchar *
+pend_get_name(PodModule *module)
+{
+	(void)module;
+	return "pend";
+}
+
+static gboolean
+pend_activate(PodModule *module)
+{
+	(void)module;
+	return TRUE;
+}
+
+static void
+test_pend_finalize(GObject *object)
+{
+	TestPend *self = TEST_PEND(object);
+
+	/* Every answer the test owes has been given. */
+	g_assert_cmpuint(g_hash_table_size(self->parked), ==, 0);
+	g_hash_table_unref(self->parked);
+	g_hash_table_unref(self->loops);
+	g_string_free(self->log, TRUE);
+	g_mutex_clear(&self->lock);
+	g_cond_clear(&self->cond);
+	G_OBJECT_CLASS(test_pend_parent_class)->finalize(object);
+}
+
+static void
+test_pend_class_init(TestPendClass *klass)
+{
+	G_OBJECT_CLASS(klass)->finalize = test_pend_finalize;
+	POD_MODULE_CLASS(klass)->get_name = pend_get_name;
+	POD_MODULE_CLASS(klass)->activate = pend_activate;
+}
+
+static void
+test_pend_init(TestPend *self)
+{
+	self->parked = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+	                                     NULL);
+	self->loops = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+	                                    NULL);
+	self->log = g_string_new(NULL);
+	g_mutex_init(&self->lock);
+	g_cond_init(&self->cond);
+}
+
+/* ------------------------------------------------------------------ */
+/* A stand-in for the bash module, which scripts are given to          */
+/* ------------------------------------------------------------------ */
+
+#define TEST_TYPE_SCRIPT (test_script_get_type())
+
+G_DECLARE_FINAL_TYPE(TestScript, test_script, TEST, SCRIPT, PodModule)
+
+struct _TestScript
+{
+	PodModule parent_instance;
+};
+
+/* Where scripts are recorded: one bench at a time. */
+static TestPend *script_log;
+
+static void test_script_handler_init(PodEventHandlerInterface *iface);
+static void test_script_source_init(PodEventSourceInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestScript, test_script, POD_TYPE_MODULE,
+	G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER, test_script_handler_init)
+	G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_SOURCE, test_script_source_init))
+
+/* Does what its name says: a script with "fail" in it fails, one with
+ * "end" ends its pipe, and fails as well. */
+static gboolean
+script_handle_event(PodEventHandler  *handler,
+                    const gchar      *name,
+                    GVariant         *event_data,
+                    GVariant         *params,
+                    GVariant        **result)
+{
+	g_autofree gchar *text = NULL;
+
+	(void)handler;
+	(void)name;
+	(void)result;
+
+	/* An include is also run once when the program is read. */
+	if (event_data == NULL)
+		return TRUE;
+
+	g_variant_get_child(params, 0, "s", &text);
+	if (strstr(text, "end") != NULL)
+	{
+		pod_dispatch_end_pipe(event_data);
+		return FALSE;
+	}
+	if (strstr(text, "fail") != NULL)
+		return FALSE;
+	pend_log(script_log, "script");
+	return TRUE;
+}
+
+static const gchar *const *
+script_supported(PodEventHandler *handler)
+{
+	static const gchar *const names[] = { "run_file", "run_inline", NULL };
+
+	(void)handler;
+	return names;
+}
+
+static gboolean
+script_start(PodEventSource  *source,
+             GMainContext    *context,
+             GError         **error)
+{
+	(void)source;
+	(void)context;
+	(void)error;
+	return TRUE;
+}
+
+static void
+script_stop(PodEventSource *source)
+{
+	(void)source;
+}
+
+static void
+test_script_handler_init(PodEventHandlerInterface *iface)
+{
+	iface->handle_event           = script_handle_event;
+	iface->get_supported_handlers = script_supported;
+}
+
+static void
+test_script_source_init(PodEventSourceInterface *iface)
+{
+	iface->start = script_start;
+	iface->stop  = script_stop;
+}
+
+static const gchar *
+script_get_name(PodModule *module)
+{
+	(void)module;
+	return "bash";
+}
+
+static PodModule *
+script_create_instance(PodModule   *module,
+                       const gchar *constructor_name,
+                       GPtrArray   *constructor_args)
+{
+	(void)module;
+	(void)constructor_name;
+	(void)constructor_args;
+	return g_object_new(TEST_TYPE_SCRIPT, NULL);
+}
+
+static void
+test_script_class_init(TestScriptClass *klass)
+{
+	POD_MODULE_CLASS(klass)->get_name = script_get_name;
+	POD_MODULE_CLASS(klass)->activate = pend_activate;
+	POD_MODULE_CLASS(klass)->create_instance = script_create_instance;
+}
+
+static void
+test_script_init(TestScript *self)
+{
+	(void)self;
+}
+
+/* ------------------------------------------------------------------ */
+/* Fixture                                                             */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+	PodEngine    *engine;
+	TestPend     *pend;
+	GString      *done;    /* "id:outcome " for every PodFilterDone */
+	guint         last;    /* id of the filter begun last */
+	GPtrArray    *quits;   /* tags for quit_cb() */
+} Bench;
+
+static const gchar *
+outcome_name(PodFilterOutcome outcome)
+{
+	g_autoptr(GEnumClass) klass = g_type_class_ref(POD_TYPE_FILTER_OUTCOME);
+
+	return g_enum_get_value(klass, (gint)outcome)->value_nick;
+}
+
+static void
+bench_parse(Bench       *b,
+            const gchar *dsl)
+{
+	g_autoptr(GError) error = NULL;
+
+	pod_engine_parse_dsl(b->engine, dsl, &error);
+	g_assert_no_error(error);
+}
+
+/* An engine whose handlers run on the engine's thread, with the given
+ * programs; the last argument is NULL. */
+static void
+bench_init(Bench              *b,
+           const gchar *const *dsl)
+{
+	PodModuleManager  *manager;
+	g_autoptr(GError)  error = NULL;
+
+	memset(b, 0, sizeof *b);
+	b->done = g_string_new(NULL);
+	b->engine = pod_engine_new();
+	pod_config_set_handler_timeout_seconds(pod_engine_get_config(b->engine),
+	                                       0);
+	manager = pod_engine_get_module_manager(b->engine);
+	b->pend = g_object_new(TEST_TYPE_PEND, NULL);
+	b->pend->engine = b->engine;
+	pod_module_manager_register(manager,
+	                            POD_MODULE(pod_mock_event_source_new()));
+	pod_module_manager_register(manager,
+	                            POD_MODULE(g_object_ref(b->pend)));
+	pod_module_manager_register(manager,
+		POD_MODULE(g_object_new(TEST_TYPE_SCRIPT, NULL)));
+	script_log = b->pend;
+	for (; *dsl != NULL; dsl++)
+		bench_parse(b, *dsl);
+	pod_engine_start_embedded(b->engine, &error);
+	g_assert_no_error(error);
+}
+
+static void
+bench_init1(Bench       *b,
+            const gchar *dsl)
+{
+	const gchar *programs[2];
+
+	programs[0] = dsl;
+	programs[1] = NULL;
+	bench_init(b, programs);
+}
+
+static void
+pump(void)
+{
+	guint i;
+
+	for (i = 0; i < 200; i++)
+		g_main_context_iteration(NULL, FALSE);
+}
+
+/* Stops the engine, and sees to it that nothing holds on to it. */
+static void
+bench_clear(Bench *b)
+{
+	PodEngine *engine = b->engine;
+
+	g_object_add_weak_pointer(G_OBJECT(engine), (gpointer *)&engine);
+	pod_engine_stop(b->engine);
+	pump();
+	g_assert_false(pod_engine_has_parked_pipe(b->engine));
+	g_object_unref(b->engine);
+	pump();
+	g_assert_null(engine);
+	g_object_unref(b->pend);
+	g_string_free(b->done, TRUE);
+}
+
+static PodEventSource *
+bench_source(Bench       *b,
+             const gchar *pod)
+{
+	return POD_EVENT_SOURCE(
+		pod_pod_get_source(pod_engine_get_pod(b->engine, pod)));
+}
+
+static GVariant *
+event_new(const gchar *n)
+{
+	return g_variant_new_parsed("{'n': <%s>}", n);
+}
+
+static void
+fire(Bench       *b,
+     const gchar *pod,
+     const gchar *event,
+     const gchar *n)
+{
+	g_autoptr(GVariant) data = g_variant_ref_sink(event_new(n));
+
+	pod_mock_event_source_fire(
+		POD_MOCK_EVENT_SOURCE(bench_source(b, pod)), event, data);
+}
+
+static void
+on_done(PodEngine        *engine,
+        guint             id,
+        PodFilterOutcome  outcome,
+        gpointer          data)
+{
+	Bench *b = data;
+
+	g_assert_true(engine == b->engine);
+	g_string_append_printf(b->done, "%u:%s ", id, outcome_name(outcome));
+}
+
+/* Returns "parked", or the outcome. */
+static const gchar *
+filter(Bench       *b,
+       const gchar *pod,
+       const gchar *event,
+       const gchar *n)
+{
+	PodFilterOutcome outcome = POD_FILTER_ABORTED;
+
+	b->last = pod_engine_dispatch_filter(b->engine, bench_source(b, pod),
+	                                     event, event_new(n), &outcome,
+	                                     on_done, b);
+	return b->last != 0 ? "parked" : outcome_name(outcome);
+}
+
+/* The answer to later(tag): its text, in the pipe. */
+static void
+answer_only(Bench       *b,
+            const gchar *tag)
+{
+	PodPending *pending = g_hash_table_lookup(b->pend->parked, tag);
+
+	g_assert_nonnull(pending);
+	g_hash_table_remove(b->pend->parked, tag);
+	pod_pending_complete(pending,
+	                     g_variant_new_parsed("{'text': <%s>}", tag), NULL);
+}
+
+static void
+answer(Bench       *b,
+       const gchar *tag)
+{
+	answer_only(b, tag);
+	pump();
+}
+
+static void
+refuse(Bench       *b,
+       const gchar *tag)
+{
+	PodPending *pending = g_hash_table_lookup(b->pend->parked, tag);
+
+	g_assert_nonnull(pending);
+	g_hash_table_remove(b->pend->parked, tag);
+	pod_pending_complete(pending, NULL,
+	                     g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+	                                         "no"));
+	pump();
+}
+
+/* What was recorded since the last time. */
+#define assert_log(b, want)                                          \
+	G_STMT_START {                                               \
+		g_assert_cmpstr((b)->pend->log->str, ==, want);      \
+		g_string_truncate((b)->pend->log, 0);                \
+	} G_STMT_END
+
+#define assert_done(b, want)                                         \
+	G_STMT_START {                                               \
+		g_assert_cmpstr((b)->done->str, ==, want);           \
+		g_string_truncate((b)->done, 0);                     \
+	} G_STMT_END
+
+/* For calls that are meant to warn. */
+#define QUIETLY(call)                                                \
+	G_STMT_START {                                               \
+		PodTestQuiet      quiet_;                            \
+		g_autofree gchar *said_ = NULL;                      \
+		pod_test_quiet_begin(&quiet_);                       \
+		call;                                                \
+		said_ = pod_test_quiet_end(&quiet_);                 \
+	} G_STMT_END
+
+/* ------------------------------------------------------------------ */
+/* Beside what is parked                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Two programs with a variable and a function of the same names, whose
+ * steps after the park read the chain, the event, the pipe, the variable
+ * and the function.
+ */
+static const gchar *const twins[] = {
+	"var v = \"P\";\n"
+	"fn tell(x) { pend->record(\"{v} {x} {self->chain[who]}\"); }\n"
+	"pod p = mock_source->New();\n"
+	"p->on_test => self->set(\"who\", \"{event->n}\")"
+	" | pend->later(\"{event->n}\")"
+	" | pend->chain(\"{pipe->text} {event->n} {self->chain[who]} {v}\");\n"
+	"if event->n =~ \"^p\" { tell(\"{event->n}\"); }\n",
+	"var v = \"M\";\n"
+	"fn tell(x) { pend->record(\"{v} {x} {self->chain[who]}\"); }\n"
+	"pod m = mock_source->New();\n"
+	"m->on_message => self->set(\"who\", \"{event->n}\")"
+	" | pend->later(\"{event->n}\")"
+	" | pend->chain(\"{pipe->text} {event->n} {self->chain[who]} {v}\");\n"
+	"if event->n =~ \"^m\" { tell(\"{event->n}\"); }\n",
+	NULL
+};
+
+#define P_LOG "[p p p P:p][P p p]"
+#define M1_LOG "[m1 m1 m1 M:m1][M m1 m1]"
+#define M2_LOG "[m2 m2 m2 M:m2][M m2 m2]"
+
+/* Breaks if a filter waits for a parked event, or if either goes on with
+ * the other's chain, program, variables or results. */
+static void
+test_beside_parked(void)
+{
+	static const gchar *const orders[][3] = {
+		{ "p", "m1", "m2" }, { "p", "m2", "m1" }, { "m1", "p", "m2" },
+		{ "m1", "m2", "p" }, { "m2", "p", "m1" }, { "m2", "m1", "p" }
+	};
+	guint i;
+	guint k;
+
+	for (i = 0; i < G_N_ELEMENTS(orders); i++)
+	{
+		Bench b;
+		guint ids[2];
+
+		bench_init(&b, twins);
+		fire(&b, "p", "on_test", "p");
+		g_assert_cmpstr(filter(&b, "m", "on_message", "m1"), ==,
+		                "parked");
+		ids[0] = b.last;
+		g_assert_cmpstr(filter(&b, "m", "on_message", "m2"), ==,
+		                "parked");
+		ids[1] = b.last;
+		g_assert_cmpuint(ids[0], !=, ids[1]);
+		assert_log(&b, "");
+		for (k = 0; k < 3; k++)
+		{
+			g_autofree gchar *done = NULL;
+
+			assert_done(&b, "");
+			answer(&b, orders[i][k]);
+			if (orders[i][k][0] == 'p')
+			{
+				assert_log(&b, P_LOG);
+				continue;
+			}
+			done = g_strdup_printf("%u:ran ",
+			                       ids[orders[i][k][1] - '1']);
+			assert_done(&b, done);
+			if (orders[i][k][1] == '1')
+				assert_log(&b, M1_LOG);
+			else
+				assert_log(&b, M2_LOG);
+		}
+		g_assert_false(pod_engine_has_parked_pipe(b.engine));
+		bench_clear(&b);
+	}
+}
+
+/* Breaks if an event that needs nobody's answer is finished with later
+ * than when the call returns, or if its caller is told as well. */
+static void
+test_synchronous(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_message => pend->record(\"{event->n}\");\n");
+	g_assert_cmpstr(filter(&b, "m", "on_message", "1"), ==, "ran");
+	assert_log(&b, "[1]");
+	g_assert_cmpstr(filter(&b, "m", "on_other", "2"), ==, "ran");
+	pump();
+	assert_log(&b, "");
+	assert_done(&b, "");
+	bench_clear(&b);
+}
+
+/*
+ * Breaks if a filter waits for the events queued before it -- behind one
+ * that is parked, or with none alive at all -- or changes their order.
+ */
+static void
+test_ahead_of_queue(void)
+{
+	Bench  b;
+	gint64 end;
+
+	bench_init1(&b,
+		"pod p = mock_source->New();\n"
+		"pod m = mock_source->New();\n"
+		"p->on_test => pend->later(\"{event->n}\")"
+		" | pend->record(\"{pipe->text}\");\n"
+		"p->on_plain => pend->record(\"{event->n}\");\n"
+		"m->on_message => pend->record(\"m{event->n}\");\n");
+	fire(&b, "p", "on_test", "a");
+	fire(&b, "p", "on_plain", "1");
+	fire(&b, "p", "on_plain", "2");
+	fire(&b, "p", "on_plain", "3");
+	g_assert_cmpstr(filter(&b, "m", "on_message", "1"), ==, "ran");
+	assert_log(&b, "[m1]");
+	g_assert_cmpuint(pod_engine_get_queued_event_count(b.engine), ==, 3);
+
+	/* Until it has finished, and not yet what comes after it. */
+	answer_only(&b, "a");
+	end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+	while (pod_engine_has_parked_pipe(b.engine) &&
+	       g_get_monotonic_time() < end)
+		g_main_context_iteration(NULL, FALSE);
+	assert_log(&b, "[a]");
+	g_assert_cmpuint(pod_engine_get_queued_event_count(b.engine), ==, 3);
+	g_assert_cmpstr(filter(&b, "m", "on_message", "2"), ==, "ran");
+	assert_log(&b, "[m2]");
+	g_assert_cmpuint(pod_engine_get_queued_event_count(b.engine), ==, 3);
+	/* One fired now waits its turn behind them all the same. */
+	fire(&b, "p", "on_plain", "4");
+	pump();
+	assert_log(&b, "[1][2][3][4]");
+	bench_clear(&b);
+}
+
+/* Breaks if an event a source fires waits for a filter that is parked. */
+static void
+test_parked_filter_holds_nobody(void)
+{
+	Bench b;
+
+	bench_init(&b, twins);
+	g_assert_cmpstr(filter(&b, "m", "on_message", "m1"), ==, "parked");
+	fire(&b, "p", "on_test", "p");
+	g_assert_cmpuint(pod_engine_get_queued_event_count(b.engine), ==, 0);
+	answer(&b, "p");
+	assert_log(&b, P_LOG);
+	answer(&b, "m1");
+	assert_log(&b, M1_LOG);
+	bench_clear(&b);
+}
+
+/* ------------------------------------------------------------------ */
+/* On top of a handler that waits in a main loop                       */
+/* ------------------------------------------------------------------ */
+
+static gboolean
+filter_m1_cb(gpointer data)
+{
+	Bench *b = data;
+
+	g_assert_cmpstr(filter(b, "m", "on_message", "m1"), ==, "parked");
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+answer_m1_cb(gpointer data)
+{
+	answer_only(data, "m1");
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+quit_p_cb(gpointer data)
+{
+	Bench *b = data;
+
+	g_main_loop_quit(g_hash_table_lookup(b->pend->loops, "p"));
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+note_cb(gpointer data)
+{
+	Bench *b = data;
+
+	pend_log(b->pend, pod_engine_has_parked_pipe(b->engine) ? "parked"
+	                                                        : "none");
+	return G_SOURCE_REMOVE;
+}
+
+/* p's handler waits in a loop; then the same steps as its twin. */
+static const gchar looping[] =
+	"var v = \"P\";\n"
+	"fn tell(x) { pend->record(\"{v} {x} {self->chain[who]}\"); }\n"
+	"pod p = mock_source->New();\n"
+	"p->on_test => self->set(\"who\", \"{event->n}\")"
+	" | pend->loop(\"{event->n}\")"
+	" | pend->chain(\"{event->n} {event->n} {self->chain[who]} {v}\");\n"
+	"if event->n =~ \"^p\" { tell(\"{event->n}\"); }\n";
+
+/*
+ * The one case the design could not vouch for. A filter is entered from a
+ * source that the loop inside another event's handler runs, and parks: the
+ * stack beneath it is that handler's. It is then answered
+ *
+ *   0: inside that same loop, so that it ends on top of the handler; or
+ *   1: once the handler, its loop and its stack are gone.
+ *
+ * Breaks if either event loses its place or its state, or if the loop is
+ * held up by the parked one.
+ */
+static void
+test_in_loop_parks(gconstpointer data)
+{
+	gboolean     after = GPOINTER_TO_INT(data);
+	const gchar *dsl[3];
+	Bench        b;
+
+	dsl[0] = looping;
+	dsl[1] = twins[1];
+	dsl[2] = NULL;
+	bench_init(&b, dsl);
+
+	/* One after another, all from the loop that p's handler runs. */
+	g_idle_add(filter_m1_cb, &b);
+	g_idle_add(note_cb, &b);
+	if (!after)
+	{
+		g_idle_add(answer_m1_cb, &b);
+		g_idle_add_full(G_PRIORITY_LOW, note_cb, &b, NULL);
+	}
+	g_idle_add_full(G_PRIORITY_LOW, quit_p_cb, &b, NULL);
+	fire(&b, "p", "on_test", "p");
+
+	if (!after)
+	{
+		assert_log(&b, "[parked]" M1_LOG "[none]" P_LOG);
+		assert_done(&b, "1:ran ");
+	}
+	else
+	{
+		assert_log(&b, "[parked]" P_LOG);
+		assert_done(&b, "");
+		answer(&b, "m1");
+		assert_log(&b, M1_LOG);
+		assert_done(&b, "1:ran ");
+	}
+	bench_clear(&b);
+}
+
+static gboolean
+fire_plain_cb(gpointer data)
+{
+	fire(data, "p", "on_plain", "x");
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+release_cb(gpointer data)
+{
+	Bench *b = data;
+
+	g_mutex_lock(&b->pend->lock);
+	b->pend->released = TRUE;
+	g_cond_broadcast(&b->pend->cond);
+	g_mutex_unlock(&b->pend->lock);
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+release_once_done_cb(gpointer data)
+{
+	Bench *b = data;
+
+	return b->done->len == 0 ? G_SOURCE_CONTINUE : release_cb(b);
+}
+
+/* Each step of the test once the one before is over: the loops that wait
+ * for the workers would run them in between otherwise. */
+static gboolean
+filter_sync_cb(gpointer data)
+{
+	Bench *b = data;
+
+	/* The engine waits for the worker in a loop of this event's own. */
+	g_assert_cmpstr(filter(b, "m", "on_quick", "q"), ==, "ran");
+	fire_plain_cb(b);
+	g_idle_add(answer_m1_cb, b);
+	g_idle_add_full(G_PRIORITY_LOW, release_once_done_cb, b, NULL);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * The same where handlers have a timeout, so that the engine itself waits
+ * in a loop for each call: cmacs's engine is such a one. A filter begun in
+ * that wait is finished with when the call returns, while the event beneath
+ * still waits; one parked earlier is answered and ends in there too; and an
+ * event that a source fires in there waits for both.
+ */
+static void
+test_in_handler_timeout_wait(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod p = mock_source->New();\n"
+		"pod m = mock_source->New();\n"
+		"p->on_test => self->set(\"who\", \"p\") | pend->slow()"
+		" | pend->record(\"p {self->chain[who]}\");\n"
+		"p->on_plain => pend->record(\"{event->n}\");\n"
+		"m->on_quick => self->set(\"who\", \"q\")"
+		" | pend->record(\"q {self->chain[who]}\");\n"
+		"m->on_message => self->set(\"who\", \"m\")"
+		" | pend->later(\"{event->n}\")"
+		" | pend->record(\"m {self->chain[who]}\");\n");
+	g_assert_cmpstr(filter(&b, "m", "on_message", "m1"), ==, "parked");
+	pod_config_set_handler_timeout_seconds(
+		pod_engine_get_config(b.engine), 30);
+	g_idle_add(filter_sync_cb, &b);
+	fire(&b, "p", "on_test", "p");
+	assert_log(&b, "[q q][m m][p p]");
+	assert_done(&b, "1:ran ");
+	pump();
+	/* It is waited for in the loop, and only runs on a worker. */
+	while (pod_engine_get_queued_event_count(b.engine) > 0)
+		g_main_context_iteration(NULL, TRUE);
+	assert_log(&b, "[x]");
+	bench_clear(&b);
+}
+
+static gboolean
+expect_queued_cb(gpointer data)
+{
+	Bench *b = data;
+
+	g_assert_cmpuint(pod_engine_get_queued_event_count(b->engine), ==, 1);
+	return G_SOURCE_REMOVE;
+}
+
+/* Breaks if an event a source fires is run on top of a filter whose
+ * handler waits in a loop, or is forgotten once the filter is done. */
+static void
+test_busy_filter_queues(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod p = mock_source->New();\n"
+		"p->on_plain => pend->record(\"{event->n}\");\n"
+		"p->on_test => pend->loop(\"p\") | pend->record(\"looped\");\n");
+	g_idle_add(fire_plain_cb, &b);
+	g_idle_add(expect_queued_cb, &b);
+	g_idle_add(quit_p_cb, &b);
+	g_assert_cmpstr(filter(&b, "p", "on_test", "p"), ==, "ran");
+	assert_log(&b, "[looped]");
+	pump();
+	assert_log(&b, "[x]");
+	bench_clear(&b);
+}
+
+static void
+call_filters(gpointer data)
+{
+	Bench          *b = data;
+	PodSelfContext *ctx;
+	PodSelfModule  *mod;
+
+	mod = POD_SELF_MODULE(pod_module_manager_get_module(
+		pod_engine_get_module_manager(b->engine), "self"));
+	ctx = pod_self_module_get_context(mod);
+	g_assert_nonnull(ctx);
+	g_assert_cmpstr(filter(b, "m", "on_message", "m1"), ==, "parked");
+	/* The handler is back in its own chain, for who asks the module. */
+	g_assert_true(pod_self_module_get_context(mod) == ctx);
+	g_assert_true(pod_engine_is_dispatching_here(b->engine));
+}
+
+/* A handler may begin one itself, and goes on when it parks. */
+static void
+test_from_handler(void)
+{
+	const gchar *dsl[3];
+	Bench        b;
+
+	dsl[0] = "pod p = mock_source->New();\n"
+	         "p->on_test => self->set(\"who\", \"p\") | pend->call()"
+	         " | pend->chain(\"p {self->chain[who]}\");\n";
+	dsl[1] = twins[1];
+	dsl[2] = NULL;
+	bench_init(&b, dsl);
+	b.pend->called = call_filters;
+	b.pend->called_data = &b;
+	fire(&b, "p", "on_test", "p");
+	assert_log(&b, "[p p:p]");
+	answer(&b, "m1");
+	assert_log(&b, M1_LOG);
+	bench_clear(&b);
+}
+
+static gboolean
+slow_timed_out_cb(gpointer data)
+{
+	Bench *b = data;
+
+	fire(b, "p", "on_test", "p");
+	return G_SOURCE_REMOVE;
+}
+
+/* Breaks if `retry` takes a handler that another event left running for
+ * one of its own, and gives up. */
+static void
+test_retry_counts_its_own(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod p = mock_source->New();\n"
+		"pod m = mock_source->New();\n"
+		"p->on_test => pend->slow();\n"
+		"retry(1, delay: 1) {\n"
+		"    m->on_message => pend->later(\"m\")"
+		" | pend->record(\"{pipe->text}\");\n"
+		"};\n");
+	g_assert_cmpstr(filter(&b, "m", "on_message", "m"), ==, "parked");
+	pod_config_set_handler_timeout_seconds(
+		pod_engine_get_config(b.engine), 1);
+	QUIETLY(slow_timed_out_cb(&b));
+	pod_config_set_handler_timeout_seconds(
+		pod_engine_get_config(b.engine), 0);
+	g_assert_cmpuint(
+		pod_engine_get_stats(b.engine)->handler_timeouts, ==, 1);
+	QUIETLY(refuse(&b, "m"));
+	answer(&b, "m");
+	assert_log(&b, "[m]");
+	assert_done(&b, "1:ran ");
+
+	/* The worker lets go of the handler. */
+	release_cb(&b);
+	QUIETLY(g_usleep(50000); pump());
+	bench_clear(&b);
+}
+
+/* ------------------------------------------------------------------ */
+/* Ending them early                                                   */
+/* ------------------------------------------------------------------ */
+
+static gchar *
+done_list(guint        first,
+          guint        n,
+          const gchar *outcome)
+{
+	GString *s = g_string_new(NULL);
+
+	while (n-- > 0)
+		g_string_append_printf(s, "%u:%s ", first++, outcome);
+	return g_string_free(s, FALSE);
+}
+
+/* Parks @n: a fired one first, when @fired, and filters after it. */
+static void
+park(Bench    *b,
+     gboolean  fired,
+     guint     n)
+{
+	guint i;
+
+	if (fired)
+		fire(b, "p", "on_test", "p");
+	for (i = fired ? 1 : 0; i < n; i++)
+	{
+		g_autofree gchar *tag = g_strdup_printf("m%u", i);
+
+		g_assert_cmpstr(filter(b, "m", "on_message", tag), ==,
+		                "parked");
+	}
+}
+
+/* The answers arrive after all, and change nothing. */
+static void
+answer_late(Bench *b)
+{
+	GHashTableIter iter;
+	gpointer       pending;
+
+	g_hash_table_iter_init(&iter, b->pend->parked);
+	while (g_hash_table_iter_next(&iter, NULL, &pending))
+	{
+		g_hash_table_iter_remove(&iter);
+		pod_pending_complete(pending, NULL, NULL);
+	}
+	pump();
+	assert_log(b, "");
+	assert_done(b, "");
+}
+
+/* Breaks if a stop leaves any of them parked, runs anything of them, or
+ * does not tell each caller exactly once before it returns. */
+static void
+test_stop(void)
+{
+	guint n;
+	guint fired;
+
+	for (n = 2; n <= 3; n++)
+	{
+		for (fired = 0; fired < 2; fired++)
+		{
+			Bench             b;
+			g_autofree gchar *want = NULL;
+
+			bench_init(&b, twins);
+			park(&b, fired != 0, n);
+			fire(&b, "p", "on_other", "x");
+			QUIETLY(pod_engine_stop(b.engine));
+			g_assert_false(pod_engine_has_parked_pipe(b.engine));
+			assert_log(&b, "");
+			want = done_list(1, n - fired, "aborted");
+			assert_done(&b, want);
+			answer_late(&b);
+
+			/* And none is begun on an engine that has stopped. */
+			g_assert_cmpstr(filter(&b, "m", "on_message", "z"),
+			                ==, "skipped");
+			bench_clear(&b);
+		}
+	}
+}
+
+static gboolean
+stop_cb(gpointer data)
+{
+	Bench *b = data;
+
+	pod_engine_stop(b->engine);
+	return G_SOURCE_REMOVE;
+}
+
+/* The same from the loop a handler waits in: that event cannot be ended
+ * from there, and skips the rest of its rule when its handler is done. */
+static void
+test_stop_in_loop(void)
+{
+	const gchar *dsl[3];
+	Bench        b;
+
+	dsl[0] = looping;
+	dsl[1] = twins[1];
+	dsl[2] = NULL;
+	bench_init(&b, dsl);
+	g_assert_cmpstr(filter(&b, "m", "on_message", "m2"), ==, "parked");
+	g_idle_add(filter_m1_cb, &b);
+	g_idle_add(stop_cb, &b);
+	g_idle_add(quit_p_cb, &b);
+	QUIETLY(fire(&b, "p", "on_test", "p"));
+	assert_log(&b, "");
+	assert_done(&b, "1:aborted 2:aborted ");
+	g_assert_false(pod_engine_is_running(b.engine));
+	answer_late(&b);
+	bench_clear(&b);
+}
+
+/* Breaks if a reload frees the program under one that is parked, or if the
+ * engine does not filter as before once it has reloaded. */
+static void
+test_reload(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("pod-filter-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "config.yaml", NULL);
+	g_autofree gchar *pods = g_build_filename(dir, "pods.pod", NULL);
+	guint             n;
+	guint             fired;
+
+	for (n = 2; n <= 3; n++)
+	{
+		for (fired = 0; fired < 2; fired++)
+		{
+			static const gchar *const none[] = { NULL };
+			Bench              b;
+			g_autofree gchar  *want = NULL;
+			g_autofree gchar  *text = NULL;
+			g_autoptr(GError)  error = NULL;
+			GString           *yaml = g_string_new(
+				"engine:\n  handler_timeout_seconds: 0\n"
+				"pods: |\n");
+			gchar            **lines;
+			guint              i;
+
+			/* Both programs as one: p's functions and variables go
+			 * by other names. */
+			lines = g_strsplit(
+				"pod p = mock_source->New();\n"
+				"p->on_test => pend->later(\"{event->n}\")"
+				" | pend->record(\"{pipe->text}\");\n"
+				"var v = \"M\";\n"
+				"pod m = mock_source->New();\n"
+				"m->on_message => pend->later(\"{event->n}\")"
+				" | pend->record(\"{pipe->text} {v}\");", "\n", -1);
+			for (i = 0; lines[i] != NULL; i++)
+				g_string_append_printf(yaml, "  %s\n", lines[i]);
+			g_strfreev(lines);
+			text = g_string_free(yaml, FALSE);
+			g_assert_true(g_file_set_contents(path, text, -1, NULL));
+
+			bench_init(&b, none);
+			g_assert_true(pod_config_load_from_file(
+				pod_engine_get_config(b.engine), path, NULL));
+			bench_parse(&b, pod_config_get_pods_dsl(
+				pod_engine_get_config(b.engine)));
+			park(&b, fired != 0, n);
+
+			QUIETLY(pod_engine_reload_config(b.engine, &error));
+			g_assert_no_error(error);
+			g_assert_false(pod_engine_has_parked_pipe(b.engine));
+			assert_log(&b, "");
+			want = done_list(1, n - fired, "aborted");
+			assert_done(&b, want);
+			answer_late(&b);
+
+			g_assert_cmpstr(filter(&b, "m", "on_message", "m9"),
+			                ==, "parked");
+			answer(&b, "m9");
+			assert_log(&b, "[m9 M]");
+			bench_clear(&b);
+		}
+	}
+	g_unlink(path);
+	g_unlink(pods);
+	g_rmdir(dir);
+}
+
+static gboolean
+reload_refused_cb(gpointer data)
+{
+	Bench             *b = data;
+	g_autoptr(GError)  error = NULL;
+
+	g_assert_false(pod_engine_reload_config(b->engine, &error));
+	g_assert_error(error, POD_ERROR, POD_ERROR_RELOAD_FAILED);
+	pend_log(b->pend, strstr(error->message, "'on_test' is still") != NULL
+	                  ? "refused" : error->message);
+	return G_SOURCE_REMOVE;
+}
+
+/* Breaks if a reload frees the program under a filter whose handler waits
+ * in the loop the reload is asked for in. */
+static void
+test_reload_refused(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("pod-filter-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "config.yaml", NULL);
+	Bench             b;
+
+	g_assert_true(g_file_set_contents(
+		path, "engine:\n  handler_timeout_seconds: 0\n", -1, NULL));
+	bench_init1(&b,
+		"pod p = mock_source->New();\n"
+		"p->on_test => pend->loop(\"p\") | pend->record(\"looped\");\n");
+	g_assert_true(pod_config_load_from_file(
+		pod_engine_get_config(b.engine), path, NULL));
+	g_idle_add(reload_refused_cb, &b);
+	g_idle_add(quit_p_cb, &b);
+	g_assert_cmpstr(filter(&b, "p", "on_test", "p"), ==, "ran");
+	assert_log(&b, "[refused][looped]");
+	bench_clear(&b);
+	g_unlink(path);
+	g_rmdir(dir);
+}
+
+/*
+ * Breaks if a cancel ends any but the one it names, runs anything of it,
+ * tells its caller late or twice, or is counted as its handler's failure;
+ * and if an answer that is late, or was on its way, still does something.
+ */
+static void
+test_cancel(void)
+{
+	PodPod *pod;
+	guint   i;
+
+	/* Each of three, and each of two beside a fired one. */
+	for (i = 0; i < 5; i++)
+	{
+		Bench             b;
+		gboolean          fired = i >= 3;
+		guint             n = 3;
+		guint             id = fired ? i - 2 : i + 1;
+		g_autofree gchar *want = NULL;
+		g_autofree gchar *tag = NULL;
+		const gchar      *others[] = { "p", "m0", "m1", "m2" };
+		guint             k;
+
+		bench_init(&b, twins);
+		park(&b, fired, n);
+		pod = pod_engine_get_pod(b.engine, "m");
+
+		pod_engine_cancel_filter(b.engine, 0);
+		pod_engine_cancel_filter(b.engine, 77);
+		assert_done(&b, "");
+
+		/* Nothing here warns: a handler that is cancelled is no
+		 * failure. */
+		pod_engine_cancel_filter(b.engine, id);
+		want = g_strdup_printf("%u:aborted ", id);
+		assert_done(&b, want);
+		pod_engine_cancel_filter(b.engine, id);
+		assert_done(&b, "");
+		assert_log(&b, "");
+		g_assert_cmpint(pod_pod_get_health(pod), ==,
+		                POD_POD_HEALTH_HEALTHY);
+		g_assert_cmpuint(
+			pod_engine_get_stats(b.engine)->handlers_failed, ==, 0);
+
+		tag = g_strdup_printf("m%u", fired ? id : id - 1);
+		answer(&b, tag);
+		assert_log(&b, "");
+		assert_done(&b, "");
+
+		for (k = 0; k < G_N_ELEMENTS(others); k++)
+		{
+			if (!g_hash_table_contains(b.pend->parked, others[k]))
+				continue;
+			answer(&b, others[k]);
+			g_assert_nonnull(strstr(b.pend->log->str, others[k]));
+			g_string_truncate(b.pend->log, 0);
+		}
+		g_assert_false(pod_engine_has_parked_pipe(b.engine));
+		g_string_truncate(b.done, 0);
+		bench_clear(&b);
+	}
+}
+
+/* Plain bindings have no pipe to stop at: the answer is in, the rule it was
+ * for is done, and the next one must not run all the same. */
+static void
+test_cancel_answered(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_message => pend->later(\"{event->n}\");\n"
+		"m->on_message => pend->record(\"next\");\n");
+	g_assert_cmpstr(filter(&b, "m", "on_message", "a"), ==, "parked");
+	answer_only(&b, "a");
+	pod_engine_cancel_filter(b.engine, b.last);
+	assert_done(&b, "1:aborted ");
+	pump();
+	assert_log(&b, "");
+	assert_done(&b, "");
+	bench_clear(&b);
+}
+
+static gboolean
+cancel_last_cb(gpointer data)
+{
+	Bench *b = data;
+
+	pod_engine_cancel_filter(b->engine, b->last);
+	pend_log(b->pend, b->done->len == 0 ? "not yet" : b->done->str);
+	return G_SOURCE_REMOVE;
+}
+
+/* Cancelled while its handler waits in a loop: when that is over. */
+static void
+test_cancel_busy(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod p = mock_source->New();\n"
+		"p->on_test => pend->later(\"a\") | pend->loop(\"p\")"
+		" | pend->record(\"after\");\n");
+	g_assert_cmpstr(filter(&b, "p", "on_test", "p"), ==, "parked");
+	g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, cancel_last_cb, &b, NULL);
+	g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, quit_p_cb, &b, NULL);
+	answer(&b, "a");
+	assert_log(&b, "[not yet]");
+	assert_done(&b, "1:aborted ");
+	bench_clear(&b);
+}
+
+/* ------------------------------------------------------------------ */
+/* What became of it                                                   */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+	const gchar *rules;    /* after "pod m = ..." */
+	const gchar *outcome;
+	const gchar *log;
+} OutcomeCase;
+
+static void
+test_outcomes(void)
+{
+	static const OutcomeCase cases[] = {
+		{ "m->on_x => pend->record(\"1\");\n", "ran", "[1]" },
+		{ "m->on_y => pend->fail();\n", "ran", "" },
+		/* plain bindings, which are not walked */
+		{ "m->on_x => pend->fail();\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		/* walked programs */
+		{ "var v = \"1\";\nm->on_x => pend->fail();\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		{ "m->on_x => pend->record(\"1\") | pend->fail()"
+		  " | pend->record(\"2\");\n", "failed", "[1]" },
+		{ "m->on_x => parallel {\n    pend->fail();\n"
+		  "    pend->record(\"1\");\n};\n", "failed", "[1]" },
+		/* one that the program sees to itself has not failed */
+		{ "try { m->on_x => pend->fail(); } on_error {"
+		  " m->on_x => pend->record(\"1\"); };\n", "ran", "[1]" },
+		{ "try { m->on_x => pend->fail(); } on_error {"
+		  " m->on_x => pend->fail(); };\n", "failed", "" },
+		{ "retry(1, delay: 1) { m->on_x => pend->fail(); };\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "[1]" },
+		{ "retry(1, delay: 1) { m->on_x => pend->fail(); }"
+		  " on_failure => pend->record(\"1\");\n", "ran", "[1]" },
+		{ "retry(1, delay: 1) { m->on_x => pend->fail(); }"
+		  " on_failure => pend->fail();\n", "failed", "" },
+		/* rules that could not be run at all */
+		{ "if event->n == \"n\" { nowhere(); }\n", "skipped", "" },
+		{ "fn f() { m->on_x => pend->record(\"1\"); }\nf();\n",
+		  "skipped", "" },
+		{ "fn f() { m->on_y => pend->record(\"1\"); }\nf();\n",
+		  "ran", "" },
+		/* scripts, and files */
+		{ "m->on_x => bash { true };\n", "ran", "[script]" },
+		{ "m->on_x => bash { fail };\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
+		{ "bash include \"good.sh\";\n", "ran", "[script]" },
+		{ "bash include \"fail.sh\";\n"
+		  "m->on_x => pend->record(\"1\");\n", "failed", "[1]" },
+		{ "if event->n == \"n\" { include \"/nonexistent/x.pod\"; }\n",
+		  "failed", "" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *dsl = NULL;
+		const gchar      *outcome = NULL;
+		Bench             b;
+
+		dsl = g_strconcat("pod m = mock_source->New();\n",
+		                  cases[i].rules, NULL);
+		bench_init1(&b, dsl);
+		QUIETLY(outcome = filter(&b, "m", "on_x", "n"));
+		if (g_strcmp0(outcome, cases[i].outcome) != 0)
+			g_test_message("case %u: %s", i, cases[i].rules);
+		g_assert_cmpstr(outcome, ==, cases[i].outcome);
+		assert_log(&b, cases[i].log);
+		bench_clear(&b);
+	}
+}
+
+/* A nested event's failure is its own; the later answer's is not. */
+static void
+call_failing_event(gpointer data)
+{
+	fire(data, "p", "on_bad", "x");
+}
+
+static void
+test_outcome_is_its_own(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod p = mock_source->New();\n"
+		"pod m = mock_source->New();\n"
+		"p->on_bad => pend->fail();\n"
+		"m->on_x => pend->call() | pend->record(\"1\");\n"
+		"m->on_later => pend->later(\"a\") | pend->record(\"2\");\n");
+	b.pend->called = call_failing_event;
+	b.pend->called_data = &b;
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "ran"));
+	assert_log(&b, "[1]");
+
+	g_assert_cmpstr(filter(&b, "m", "on_later", "n"), ==, "parked");
+	QUIETLY(fire(&b, "p", "on_bad", "x"));
+	QUIETLY(refuse(&b, "a"));
+	assert_log(&b, "");
+	assert_done(&b, "2:failed ");
+	bench_clear(&b);
+}
+
+/* Breaks if a rule that was passed over is reported as one that ran, or if
+ * a failed pod is held against an event it has no rule for. */
+static void
+test_outcome_skipped(void)
+{
+	static const gchar *const rules[] = {
+		"m->on_x => pend->record(\"1\");\n",
+		"var v = \"1\";\nm->on_x => pend->record(\"{v}\");\n"
+	};
+	static const gchar *const broken[] = {
+		"m->on_x => pend->fail()"
+		" circuit_breaker(threshold: 2, reset: \"1h\");\n",
+		"var v = \"1\";\nm->on_x => pend->fail()"
+		" circuit_breaker(threshold: 2, reset: \"1h\");\n"
+	};
+	guint i;
+
+	for (i = 0; i < 2; i++)
+	{
+		g_autofree gchar *dsl = NULL;
+		g_autofree gchar *dsl2 = NULL;
+		Bench             b;
+		PodPod           *pod;
+
+		dsl = g_strconcat("pod m = mock_source->New();\n", rules[i],
+		                  NULL);
+		bench_init1(&b, dsl);
+		pod = pod_engine_get_pod(b.engine, "m");
+		QUIETLY(pod_pod_set_health(pod, POD_POD_HEALTH_FAILED));
+		g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "skipped");
+		g_assert_cmpstr(filter(&b, "m", "on_y", "n"), ==, "ran");
+		assert_log(&b, "");
+		bench_clear(&b);
+
+		dsl2 = g_strconcat("pod m = mock_source->New();\n", broken[i],
+		                   NULL);
+		bench_init1(&b, dsl2);
+		QUIETLY(
+			g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==,
+			                "failed");
+			g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==,
+			                "failed"));
+		g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "skipped");
+		bench_clear(&b);
+	}
+}
+
+/* Breaks if more than 64 get a stack, if the one too many is not said to
+ * be skipped, or if there is no room again once one has finished. */
+static void
+test_outcome_over_cap(void)
+{
+	Bench             b;
+	PodTestQuiet      quiet;
+	g_autofree gchar *said = NULL;
+	const gchar      *first;
+	guint             i;
+
+	bench_init(&b, twins);
+	fire(&b, "p", "on_test", "p");
+	for (i = 0; i < 64; i++)
+	{
+		g_autofree gchar *tag = g_strdup_printf("m%u", i);
+
+		g_assert_cmpstr(filter(&b, "m", "on_message", tag), ==,
+		                "parked");
+	}
+	pod_test_quiet_begin(&quiet);
+	g_assert_cmpstr(filter(&b, "m", "on_message", "x"), ==, "skipped");
+	g_assert_cmpstr(filter(&b, "m", "on_message", "y"), ==, "skipped");
+	said = pod_test_quiet_end(&quiet);
+	first = strstr(said, "is not filtered");
+	g_assert_nonnull(first);
+	g_assert_null(strstr(first + 1, "is not filtered"));
+
+	answer(&b, "m40");
+	g_assert_cmpstr(filter(&b, "m", "on_message", "x"), ==, "parked");
+	QUIETLY(pod_engine_stop(b.engine));
+	g_string_truncate(b.pend->log, 0);
+	g_string_truncate(b.done, 0);
+	answer_late(&b);
+	bench_clear(&b);
+}
+
+/* ------------------------------------------------------------------ */
+/* pod_dispatch_end_pipe()                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Breaks if a pipe goes on after it was ended, if that is taken for the
+ * handler's success or failure by anything that counts either, or if it
+ * ends more than its pipe. In every place a handler is called from, and
+ * whatever the handler returns.
+ */
+static void
+test_end_pipe(void)
+{
+	static const OutcomeCase cases[] = {
+		{ "m->on_x => pend->end();\n"
+		  "m->on_x => pend->record(\"next\");\n", "1", "[next]" },
+		{ "m->on_x => pend->end_failing();\n"
+		  "m->on_x => pend->record(\"next\");\n", "1", "[next]" },
+		{ "m->on_x => pend->end() | pend->record(\"1\");\n"
+		  "m->on_x => pend->record(\"next\");\n", "1", "[next]" },
+		{ "m->on_x => pend->end_failing() | pend->record(\"1\");\n"
+		  "m->on_x => pend->record(\"next\");\n", "1", "[next]" },
+		{ "m->on_x => pend->record(\"1\") | pend->end()"
+		  " | pend->record(\"2\");\n"
+		  "m->on_x => pend->record(\"next\") | pend->record(\"3\");\n",
+		  "1", "[1][next][3]" },
+		{ "m->on_x => parallel {\n    pend->end_failing();\n"
+		  "    pend->record(\"1\");\n};\n", "1", "[1]" },
+		{ "retry(3, delay: 1) { m->on_x => pend->end_failing()"
+		  " | pend->record(\"1\"); } on_failure => pend->record(\"2\");\n",
+		  "1", "" },
+		{ "try { m->on_x => pend->end_failing(); } on_error {"
+		  " m->on_x => pend->record(\"1\"); };\n", "1", "" },
+		{ "m->on_x => bash { end };\n"
+		  "m->on_x => pend->record(\"next\");\n", "1", "[next]" },
+		/* no pipe to end: the next one must not be ended for it */
+		{ "bash include \"end.sh\";\n"
+		  "m->on_x => pend->record(\"1\") | pend->record(\"2\");\n",
+		  "1", "[1][2]" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *dsl = NULL;
+		const gchar      *outcome = NULL;
+		Bench             b;
+
+		dsl = g_strconcat("pod m = mock_source->New();\n",
+		                  cases[i].rules, NULL);
+		bench_init1(&b, dsl);
+		QUIETLY(outcome = filter(&b, "m", "on_x", "n"));
+		g_test_message("case %u: %s", i, cases[i].rules);
+		g_assert_cmpstr(outcome, ==, "ran");
+		assert_log(&b, cases[i].log);
+		g_assert_cmpuint(pod_engine_get_ended_pipe_count(b.engine), ==,
+		                 1);
+		g_assert_cmpuint(
+			pod_engine_get_stats(b.engine)->handlers_failed, ==, 0);
+		pod_engine_reset_stats(b.engine);
+		g_assert_cmpuint(pod_engine_get_ended_pipe_count(b.engine), ==,
+		                 0);
+		bench_clear(&b);
+	}
+}
+
+/* Neither resets what failures have added up to, nor adds to it. */
+static void
+test_end_pipe_is_not_counted(void)
+{
+	static const gchar *const vars[] = { "", "var v = \"1\";\n" };
+	guint i;
+
+	for (i = 0; i < 2; i++)
+	{
+		g_autofree gchar *dsl = NULL;
+		Bench             b;
+		PodPod           *pod;
+		guint64           succeeded;
+
+		dsl = g_strconcat(vars[i], "pod m = mock_source->New();\n"
+			"m->on_fail => pend->fail();\n"
+			"m->on_end => pend->end();\n"
+			"m->on_end_failing => pend->end_failing();\n", NULL);
+		bench_init1(&b, dsl);
+		pod = pod_engine_get_pod(b.engine, "m");
+		/* Of the rules, only this one is called for the event; the
+		 * walker counts a rule for another event as a success. */
+		QUIETLY(fire(&b, "m", "on_fail", "n"));
+		g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 1);
+		succeeded = pod_engine_get_stats(b.engine)->handlers_succeeded;
+		if (i == 0)
+		{
+			fire(&b, "m", "on_end", "n");
+			g_assert_cmpuint(
+				pod_pod_get_consecutive_failures(pod), ==, 1);
+		}
+		QUIETLY(fire(&b, "m", "on_end_failing", "n"));
+		if (i == 0)
+			g_assert_cmpuint(
+				pod_pod_get_consecutive_failures(pod), ==, 1);
+		g_assert_cmpuint(
+			pod_engine_get_stats(b.engine)->handlers_succeeded, ==,
+			succeeded);
+		g_assert_cmpuint(
+			pod_engine_get_stats(b.engine)->handlers_failed, ==, 1);
+		bench_clear(&b);
+	}
+}
+
+/* Breaks if the breaker of the binding hears of it. */
+static void
+test_end_pipe_and_breaker(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_x => pend->end_failing()"
+		" circuit_breaker(threshold: 2, reset: \"1h\");\n");
+	QUIETLY(
+		g_assert_cmpstr(filter(&b, "m", "on_x", "1"), ==, "ran");
+		g_assert_cmpstr(filter(&b, "m", "on_x", "2"), ==, "ran");
+		g_assert_cmpstr(filter(&b, "m", "on_x", "3"), ==, "ran"));
+	g_assert_cmpuint(pod_engine_get_ended_pipe_count(b.engine), ==, 3);
+	bench_clear(&b);
+}
+
+/*
+ * From a GTask worker: while its handler is parked, with another event
+ * beside it that must not be ended for it; and while the engine waits for
+ * the worker itself, which is how a handler with a timeout runs.
+ */
+static void
+test_end_pipe_from_worker(void)
+{
+	static const gchar dsl[] =
+		"pod p = mock_source->New();\n"
+		"pod m = mock_source->New();\n"
+		"p->on_test => pend->later(\"p\") | pend->record(\"p\");\n"
+		"m->on_x => pend->end_later() | pend->record(\"1\");\n"
+		"m->on_x => pend->record(\"next\");\n"
+		"m->on_y => pend->end() | pend->record(\"1\");\n"
+		"m->on_y => pend->record(\"next\");\n";
+	Bench  b;
+	gint64 end;
+
+	bench_init1(&b, dsl);
+	fire(&b, "p", "on_test", "p");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "parked");
+	end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+	while (b.done->len == 0 && g_get_monotonic_time() < end)
+		g_main_context_iteration(NULL, FALSE);
+	assert_done(&b, "1:ran ");
+	assert_log(&b, "[next]");
+	answer(&b, "p");
+	assert_log(&b, "[p]");
+	g_assert_cmpuint(pod_engine_get_ended_pipe_count(b.engine), ==, 1);
+
+	pod_config_set_handler_timeout_seconds(
+		pod_engine_get_config(b.engine), 30);
+	g_assert_cmpstr(filter(&b, "m", "on_y", "n"), ==, "ran");
+	assert_log(&b, "[next]");
+	g_assert_cmpuint(pod_engine_get_ended_pipe_count(b.engine), ==, 2);
+	bench_clear(&b);
+
+	/* Nobody's event. */
+	pod_dispatch_end_pipe(NULL);
+}
+
+int
+main(int   argc,
+     char *argv[])
+{
+	g_test_init(&argc, &argv, NULL);
+
+	g_test_add_func("/filter/beside-parked", test_beside_parked);
+	g_test_add_func("/filter/synchronous", test_synchronous);
+	g_test_add_func("/filter/ahead-of-queue", test_ahead_of_queue);
+	g_test_add_func("/filter/parked-holds-nobody",
+	                test_parked_filter_holds_nobody);
+	g_test_add_data_func("/filter/in-loop/answered-there",
+	                     GINT_TO_POINTER(FALSE), test_in_loop_parks);
+	g_test_add_data_func("/filter/in-loop/answered-after",
+	                     GINT_TO_POINTER(TRUE), test_in_loop_parks);
+	g_test_add_func("/filter/in-loop/handler-timeout",
+	                test_in_handler_timeout_wait);
+	g_test_add_func("/filter/in-loop/busy-filter-queues",
+	                test_busy_filter_queues);
+	g_test_add_func("/filter/from-handler", test_from_handler);
+	g_test_add_func("/filter/retry-counts-its-own",
+	                test_retry_counts_its_own);
+	g_test_add_func("/filter/stop", test_stop);
+	g_test_add_func("/filter/stop-in-loop", test_stop_in_loop);
+	g_test_add_func("/filter/reload", test_reload);
+	g_test_add_func("/filter/reload-refused", test_reload_refused);
+	g_test_add_func("/filter/cancel", test_cancel);
+	g_test_add_func("/filter/cancel-answered", test_cancel_answered);
+	g_test_add_func("/filter/cancel-busy", test_cancel_busy);
+	g_test_add_func("/filter/outcome/table", test_outcomes);
+	g_test_add_func("/filter/outcome/its-own", test_outcome_is_its_own);
+	g_test_add_func("/filter/outcome/skipped", test_outcome_skipped);
+	g_test_add_func("/filter/outcome/over-cap", test_outcome_over_cap);
+	g_test_add_func("/filter/end-pipe/everywhere", test_end_pipe);
+	g_test_add_func("/filter/end-pipe/not-counted",
+	                test_end_pipe_is_not_counted);
+	g_test_add_func("/filter/end-pipe/breaker", test_end_pipe_and_breaker);
+	g_test_add_func("/filter/end-pipe/from-worker",
+	                test_end_pipe_from_worker);
+
+	return g_test_run();
+}

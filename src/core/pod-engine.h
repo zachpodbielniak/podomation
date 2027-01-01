@@ -437,9 +437,133 @@ gboolean pod_engine_is_dispatching_here(PodEngine *self);
  * pod_engine_has_parked_pipe:
  * @self: a #PodEngine
  *
- * Returns: %TRUE while a pipe is parked on a pending answer
+ * Returns: %TRUE while a pipe is parked on a pending answer, a filter's
+ *   included
  */
 gboolean pod_engine_has_parked_pipe(PodEngine *self);
+
+/* --- Filters: events whose outcome somebody waits for --- */
+
+/**
+ * PodFilterDone:
+ * @engine: the engine
+ * @id: what pod_engine_dispatch_filter() returned
+ * @outcome: what became of the event
+ * @user_data: what pod_engine_dispatch_filter() was given
+ *
+ * Told once that an event whose rules did not finish at once is finished
+ * with. It runs on the engine's thread: from a source on the engine's main
+ * context, or from inside pod_engine_stop(), pod_engine_reload_config() or
+ * pod_engine_cancel_filter().
+ *
+ * Since: 1.8.0
+ */
+typedef void (*PodFilterDone)(PodEngine        *engine,
+                              guint             id,
+                              PodFilterOutcome  outcome,
+                              gpointer          user_data);
+
+/**
+ * pod_engine_dispatch_filter:
+ * @self: a running #PodEngine
+ * @source: the source the event is one of
+ * @event_name: the event's name
+ * @event_data: (nullable): what the rules see as `event`; a floating
+ *   reference is sunk
+ * @outcome: (out) (optional): what became of the event, when it is
+ *   finished with already; %POD_FILTER_SKIPPED until it is
+ * @done: (nullable) (scope async) (closure user_data): told when it is
+ *   finished with later
+ * @user_data: (nullable): for @done
+ *
+ * Runs the rules for an event whose outcome the caller waits for, such as a
+ * message that a rule may hold back, and says what became of them. The
+ * rules are those that would run had @source fired the event, but the
+ * "event-fired" signal is not emitted.
+ *
+ * It runs at once: beside events that are parked, ahead of those that are
+ * queued, and on top of one whose handler waits in a main loop that this is
+ * called from. So its rules see the engine as it is now, not as it will be
+ * once the events that came before have been dispatched. Events a source
+ * fires keep their queue and their order, and do not wait for a filter that
+ * is parked.
+ *
+ * When no rule parks (see #PodPending) the event is finished with before
+ * this is: the answer is 0 and @done is never called. Otherwise it is an id
+ * for pod_engine_cancel_filter(), and @done is called exactly once, also
+ * when the filter is cancelled and when the engine stops or reloads.
+ *
+ * At most 64 events may be on their way at a time. One more is not
+ * dispatched, and neither is any while the engine is not running or is
+ * reloading: that is %POD_FILTER_SKIPPED.
+ *
+ * Call it on the engine's thread. @event_data reaches the handlers as the
+ * very #GVariant passed here.
+ *
+ * Returns: 0 when the event is finished with and @outcome is set, or the id
+ *   of a filter that is still on its way
+ *
+ * Since: 1.8.0
+ */
+guint pod_engine_dispatch_filter(PodEngine        *self,
+                                 PodEventSource   *source,
+                                 const gchar      *event_name,
+                                 GVariant         *event_data,
+                                 PodFilterOutcome *outcome,
+                                 PodFilterDone     done,
+                                 gpointer          user_data);
+
+/**
+ * pod_engine_cancel_filter:
+ * @self: a #PodEngine
+ * @id: what pod_engine_dispatch_filter() returned
+ *
+ * Gives up an event that is still on its way. The handler it is parked in
+ * is answered with %G_IO_ERROR_CANCELLED, the steps and rules after it are
+ * skipped, and the #PodFilterDone is called with %POD_FILTER_ABORTED,
+ * before this returns. A handler that was cancelled has not failed: no
+ * circuit breaker and no pod's health counts it.
+ *
+ * Should one of its handlers be waiting in a main loop just then, the
+ * filter is finished with when that handler is, as %POD_FILTER_ABORTED.
+ *
+ * An @id that is finished with already, and 0, are ignored.
+ *
+ * Since: 1.8.0
+ */
+void pod_engine_cancel_filter(PodEngine *self,
+                              guint      id);
+
+/**
+ * pod_dispatch_end_pipe:
+ * @event_data: (nullable): the event data the calling handler was given
+ *
+ * For a handler that finds it has nothing to act on, such as one that holds
+ * back a message which has been sent meanwhile: ends the pipe it was called
+ * in. The pipe's later steps do not run, and the call counts neither as a
+ * success nor as a failure -- not in the statistics, a circuit breaker, a
+ * `retry` or `try`, the pod's health or a #PodFilterOutcome. Rules after
+ * this one run as they would have. The handler goes on and returns %TRUE.
+ *
+ * It may be called from any thread. On another than the engine's -- a
+ * handler with a timeout runs on a worker -- the pipe is found by
+ * @event_data alone, so every event being dispatched with this very
+ * #GVariant is meant, and %NULL finds none.
+ *
+ * Since: 1.8.0
+ */
+void pod_dispatch_end_pipe(GVariant *event_data);
+
+/**
+ * pod_engine_get_ended_pipe_count:
+ * @self: a #PodEngine
+ *
+ * Returns: how many pipes pod_dispatch_end_pipe() has ended since the
+ *   engine was made or pod_engine_reset_stats() was called
+ *
+ * Since: 1.8.0
+ */
+guint64 pod_engine_get_ended_pipe_count(PodEngine *self);
 
 /**
  * pod_engine_get_queued_event_count:

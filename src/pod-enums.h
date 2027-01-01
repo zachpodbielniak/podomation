@@ -166,6 +166,34 @@ GType pod_pod_health_get_type(void);
 #define POD_TYPE_POD_HEALTH (pod_pod_health_get_type())
 
 /**
+ * PodFilterOutcome:
+ * @POD_FILTER_RAN: every rule for the event ran to its end, or there was
+ *   none
+ * @POD_FILTER_FAILED: a rule failed and the program did not catch it, so
+ *   the rules after it did not run
+ * @POD_FILTER_SKIPPED: no rule failed, but one was passed over: its pod is
+ *   failed, its circuit breaker is open, or the event could not be
+ *   dispatched at all
+ * @POD_FILTER_ABORTED: the engine stopped or reloaded, or the filter was
+ *   cancelled, before its rules had finished
+ *
+ * What became of an event given to pod_engine_dispatch_filter(). The worst
+ * of what happened is reported: aborted, then failed, then skipped.
+ *
+ * Since: 1.8.0
+ */
+typedef enum
+{
+    POD_FILTER_RAN = 0,
+    POD_FILTER_FAILED,
+    POD_FILTER_SKIPPED,
+    POD_FILTER_ABORTED
+} PodFilterOutcome;
+
+GType pod_filter_outcome_get_type(void);
+#define POD_TYPE_FILTER_OUTCOME (pod_filter_outcome_get_type())
+
+/**
  * PodLogLevel:
  * @POD_LOG_LEVEL_DEBUG: verbose debug output
  * @POD_LOG_LEVEL_INFO: informational messages

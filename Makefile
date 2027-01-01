@@ -92,6 +92,9 @@ $(OUTDIR)/tests/test-utf8-lossy: $(TESTDIR)/test-utf8-lossy.c $(TEST_MOCK_OBJS) 
 $(OUTDIR)/tests/test-pending: $(TESTDIR)/test-pending.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 
+$(OUTDIR)/tests/test-engine-filter: $(TESTDIR)/test-engine-filter.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+
 $(OUTDIR)/tests/test-engine-flood: $(TESTDIR)/test-engine-flood.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 

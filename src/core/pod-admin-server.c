@@ -279,7 +279,8 @@ handle_engine_stats(PodAdminServer *self, const gchar *id_raw)
         "\"includes_resolved\":%" G_GUINT64_FORMAT ","
         "\"config_reloads\":%" G_GUINT64_FORMAT ","
         "\"handler_duration_total_us\":%" G_GUINT64_FORMAT ","
-        "\"events_dropped\":%" G_GUINT64_FORMAT
+        "\"events_dropped\":%" G_GUINT64_FORMAT ","
+        "\"pipes_ended\":%" G_GUINT64_FORMAT
         "}",
         (gdouble)uptime_us / 1000000.0,
         stats->events_dispatched,
@@ -299,7 +300,8 @@ handle_engine_stats(PodAdminServer *self, const gchar *id_raw)
         stats->includes_resolved,
         stats->config_reloads,
         stats->handler_duration_total_us,
-        stats->events_dropped);
+        stats->events_dropped,
+        pod_engine_get_ended_pipe_count(self->engine));
 
     {
         g_autofree gchar *result_str = g_string_free(result, FALSE);
