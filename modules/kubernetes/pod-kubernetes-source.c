@@ -184,7 +184,7 @@ emit_image_pull_error(PodKubernetesModule *self,
     const gchar     *pod_name;
     const gchar     *ns;
     const gchar     *message;
-    const gchar     *image = "";
+    g_autofree gchar *image = NULL;
     GRegex          *re;
     GMatchInfo      *match;
     GError          *err = NULL;
@@ -199,13 +199,7 @@ emit_image_pull_error(PodKubernetesModule *self,
     {
         if (g_regex_match(re, message, 0, &match))
         {
-            gchar *extracted;
-
-            extracted = g_match_info_fetch(match, 1);
-            if (extracted != NULL && extracted[0] != '\0')
-                image = extracted;
-            else
-                g_free(extracted);
+            image = g_match_info_fetch(match, 1);
         }
         g_match_info_free(match);
         g_regex_unref(re);
@@ -225,7 +219,7 @@ emit_image_pull_error(PodKubernetesModule *self,
     g_variant_builder_add(&builder, "{sv}", "namespace",
                           pod_variant_new_string_lossy(ns));
     g_variant_builder_add(&builder, "{sv}", "image",
-                          pod_variant_new_string_lossy(image));
+                          pod_variant_new_string_lossy(image != NULL ? image : ""));
     g_variant_builder_add(&builder, "{sv}", "message",
                           pod_variant_new_string_lossy(message));
 

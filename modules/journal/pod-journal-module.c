@@ -89,6 +89,27 @@ static void pod_journal_module_read_line_async(PodJournalModule *self);
 /* --- JSON line parser --- */
 
 /*
+ * journal_field:
+ *
+ * Returns: (nullable): the text of a field, empty if the entry has none;
+ *   %NULL if it is not text. Whoever logs can make it a list of bytes, or,
+ *   by logging it twice, a list of texts.
+ */
+static const gchar *
+journal_field(JsonObject  *obj,
+              const gchar *name)
+{
+    JsonNode *node = json_object_get_member(obj, name);
+
+    if (node == NULL)
+        return "";
+    if (!JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_STRING)
+        return NULL;
+    return json_node_get_string(node);
+}
+
+/*
  * journal_parse_line:
  * @line: a line of journalctl's JSON
  * @has_text: (out): whether the message is there as text. journalctl has
@@ -106,11 +127,11 @@ journal_parse_line(const gchar *line,
     JsonObject *obj;
     GVariantBuilder builder;
     GVariant *event_data;
-    const gchar *message     = "";
-    const gchar *unit        = "";
-    const gchar *identifier  = "";
-    const gchar *priority    = "";
-    const gchar *pid         = "";
+    const gchar *message;
+    const gchar *unit;
+    const gchar *identifier;
+    const gchar *priority;
+    const gchar *pid;
 
     if (line == NULL || line[0] == '\0')
         return NULL;
@@ -131,16 +152,11 @@ journal_parse_line(const gchar *line,
 
     obj = json_node_get_object(root);
 
-    if (json_object_has_member(obj, "MESSAGE"))
-        message = json_object_get_string_member(obj, "MESSAGE");
-    if (json_object_has_member(obj, "_SYSTEMD_UNIT"))
-        unit = json_object_get_string_member(obj, "_SYSTEMD_UNIT");
-    if (json_object_has_member(obj, "SYSLOG_IDENTIFIER"))
-        identifier = json_object_get_string_member(obj, "SYSLOG_IDENTIFIER");
-    if (json_object_has_member(obj, "PRIORITY"))
-        priority = json_object_get_string_member(obj, "PRIORITY");
-    if (json_object_has_member(obj, "_PID"))
-        pid = json_object_get_string_member(obj, "_PID");
+    message    = journal_field(obj, "MESSAGE");
+    unit       = journal_field(obj, "_SYSTEMD_UNIT");
+    identifier = journal_field(obj, "SYSLOG_IDENTIFIER");
+    priority   = journal_field(obj, "PRIORITY");
+    pid        = journal_field(obj, "_PID");
 
     *has_text = message != NULL;
 

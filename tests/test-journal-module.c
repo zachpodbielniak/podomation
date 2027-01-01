@@ -521,6 +521,31 @@ test_journal_module_flood(void)
 	journal_clear(&j);
 }
 
+/* Breaks if whoever logs something that is not text, or a field twice, puts
+ * a critical into the log for it, or hides it. */
+static void
+test_journal_module_not_text(void)
+{
+	static const gchar lines[] =
+		"{\"MESSAGE\":[104,105,255],\"PRIORITY\":\"3\"}\n"
+		"{\"MESSAGE\":\"abc!\",\"_PID\":[\"1\",\"2\"],\"PRIORITY\":3,"
+		"\"_SYSTEMD_UNIT\":{},\"SYSLOG_IDENTIFIER\":null}\n"
+		"{\"MESSAGE\":{\"a\":1}}\n"
+		"{\"MESSAGE\":7}\n"
+		"{\"MESSAGE\":\"last!\"}\n";
+	static const gchar *const want[] = { "?", "abc!", "?", "?", "last!" };
+	Journal j;
+	guint   i;
+
+	/* Not quietly: a critical ends the test. */
+	journal_init(&j, UNSOUND, lines);
+	journal_run(&j, "last!");
+	g_assert_cmpuint(j.got->len, ==, G_N_ELEMENTS(want));
+	for (i = 0; i < G_N_ELEMENTS(want); i++)
+		g_assert_cmpstr(g_ptr_array_index(j.got, i), ==, want[i]);
+	journal_clear(&j);
+}
+
 /* Breaks if an entry that a worker has is fired after the source was
  * stopped, or if the two then share something that one has freed. */
 static void
@@ -604,6 +629,8 @@ main(int   argc,
 
 	g_test_add_func("/journal-module/pattern/undecided",
 	                test_journal_module_undecided);
+	g_test_add_func("/journal-module/pattern/not-text",
+	                test_journal_module_not_text);
 	g_test_add_func("/journal-module/pattern/flood",
 	                test_journal_module_flood);
 	g_test_add_func("/journal-module/pattern/stop-while-trying",
