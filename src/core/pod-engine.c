@@ -132,7 +132,21 @@ struct _PodEventFrame
     gboolean        failed;      /* a rule failed and nothing caught it */
     gboolean        skipped;     /* a rule for it could not be run */
     gboolean        end_pipe;    /* pod_dispatch_end_pipe(); `dispatches` */
+
+    /* What `include` statements have read for this event. It is kept until
+     * the event is over, since its functions may be called that long, and
+     * it belongs to no program: another event may be in the same one. */
+    GHashTable     *includes;    /* path -> PodDslProgram* (nullable) */
+    GArray         *functions;   /* IncludedFunction, of those (nullable) */
+    gboolean        in_include;  /* the walker is in such a file */
+    guint           include_depth;
 };
+
+/* A function declared by an included file, in the program including it. */
+typedef struct {
+    EngineProgram  *program;
+    PodDslFuncDecl *decl;        /* (borrowed), from PodEventFrame.includes */
+} IncludedFunction;
 
 struct _PodEngine
 {
@@ -2644,6 +2658,99 @@ engine_call_with_text(PodEventHandler  *handler,
 }
 
 /*
+ * engine_include:
+ *
+ * The program an `include` statement stands for, which is read and parsed
+ * the first time the event gets to it.
+ */
+static PodDslProgram *
+engine_include(PodEventFrame *frame,
+               const gchar   *path)
+{
+    g_autoptr(PodDslParser) parser = NULL;
+    g_autofree gchar       *contents = NULL;
+    g_autoptr(GError)       error = NULL;
+    PodDslProgram          *program;
+
+    if (frame->include_depth >= POD_INCLUDE_MAX_DEPTH)
+    {
+        g_warning("pod-engine: include '%s' is %d deep, and not followed",
+                  path, POD_INCLUDE_MAX_DEPTH);
+        return NULL;
+    }
+
+    if (frame->includes == NULL)
+    {
+        frame->includes  = g_hash_table_new_full(
+            g_str_hash, g_str_equal, g_free,
+            (GDestroyNotify)pod_dsl_program_free);
+        frame->functions = g_array_new(FALSE, FALSE,
+                                       sizeof(IncludedFunction));
+    }
+
+    program = g_hash_table_lookup(frame->includes, path);
+    if (program != NULL)
+        return program;
+
+    if (!g_file_get_contents(path, &contents, NULL, &error))
+    {
+        g_warning("pod-engine: include '%s' failed: %s", path,
+                  error->message);
+        return NULL;
+    }
+
+    parser  = pod_dsl_parser_new();
+    program = pod_dsl_parser_parse(parser, contents, &error);
+    if (program == NULL)
+        g_warning("pod-engine: include '%s' parse error: %s", path,
+                  error->message);
+    else
+        g_hash_table_insert(frame->includes, g_strdup(path), program);
+    return program;
+}
+
+/* @decl, from an included file, is now what its name stands for. */
+static void
+engine_include_function(PodEventFrame  *frame,
+                        PodDslFuncDecl *decl)
+{
+    IncludedFunction one;
+    guint            i;
+
+    one.program = frame->program;
+    one.decl    = decl;
+    for (i = 0; i < frame->functions->len; i++)
+    {
+        IncludedFunction *had = &g_array_index(frame->functions,
+                                               IncludedFunction, i);
+
+        if (had->program == one.program &&
+            g_strcmp0(had->decl->name, decl->name) == 0)
+        {
+            *had = one;
+            return;
+        }
+    }
+    g_array_append_val(frame->functions, one);
+}
+
+/* Whether @decl is from an included file, and so are the functions that
+ * its body declares. */
+static gboolean
+engine_is_included(PodEventFrame  *frame,
+                   PodDslFuncDecl *decl)
+{
+    guint i;
+
+    for (i = 0; frame->functions != NULL && i < frame->functions->len; i++)
+    {
+        if (g_array_index(frame->functions, IncludedFunction, i).decl == decl)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*
  * engine_find_function:
  *
  * The function a call names: the calling program's own, and failing that
@@ -2651,17 +2758,34 @@ engine_call_with_text(PodEventHandler  *handler,
  * is there for the next line, and two automation files may each have a
  * notify() of their own.
  *
- * @program is the calling one. @owner is set to the program that declared
+ * @program is the calling one. Of the files included for the event of
+ * @frame (%NULL where there is none) the last to declare the function goes
+ * before all, as it has when it was declared in the program. @owner is set to the program that declared
  * the function, which is the one its body belongs to.
  */
 static PodDslFuncDecl *
 engine_find_function(PodEngine      *self,
+                     PodEventFrame  *frame,
                      EngineProgram  *program,
                      const gchar    *name,
                      EngineProgram **owner)
 {
     PodDslFuncDecl *found = NULL;
     guint           i;
+
+    for (i = frame != NULL && frame->functions != NULL
+                 ? frame->functions->len : 0; i > 0; i--)
+    {
+        IncludedFunction *one = &g_array_index(frame->functions,
+                                               IncludedFunction, i - 1);
+
+        if (one->program == program &&
+            g_strcmp0(one->decl->name, name) == 0)
+        {
+            *owner = program;
+            return one->decl;
+        }
+    }
 
     *owner = program;
     if (program->dsl->func_decls != NULL)
@@ -3792,61 +3916,27 @@ dispatch_statements(PodEngine      *self,
 
         case POD_DSL_STMT_INCLUDE:
             {
-                PodDslIncludeStmt *inc = stmt->include_stmt;
-                gchar             *contents = NULL;
-                gsize              length = 0;
-                GError            *inc_error = NULL;
+                PodEventFrame     *frame = engine_frame(self);
+                PodDslProgram     *inc_prog;
+                gboolean           in_include = frame->in_include;
+                PodDispatchResult  inc_r;
 
-                if (!g_file_get_contents(inc->path, &contents,
-                                          &length, &inc_error))
+                inc_prog = engine_include(frame, stmt->include_stmt->path);
+                if (inc_prog == NULL)
                 {
-                    engine_frame(self)->failed = TRUE;
-                    g_warning("pod-engine: include '%s' failed: %s",
-                              inc->path, inc_error->message);
-                    g_error_free(inc_error);
+                    frame->failed = TRUE;
                     break;
                 }
 
-                /* Parse the included file */
-                {
-                    PodDslParser  *inc_parser;
-                    PodDslProgram *inc_prog;
-
-                    inc_parser = pod_dsl_parser_new();
-                    inc_prog = pod_dsl_parser_parse(inc_parser, contents,
-                                                     &inc_error);
-                    g_object_unref(inc_parser);
-                    g_free(contents);
-
-                    if (inc_prog == NULL)
-                    {
-                        engine_frame(self)->failed = TRUE;
-                        g_warning("pod-engine: include '%s' parse error: %s",
-                                  inc->path, inc_error->message);
-                        g_error_free(inc_error);
-                        break;
-                    }
-
-                    /* Execute the included program's statements */
-                    if (inc_prog->statements != NULL &&
-                        inc_prog->statements->len > 0)
-                    {
-                        PodDispatchResult inc_r;
-
-                        inc_r = dispatch_statements(self,
-                                                    inc_prog->statements,
-                                                    event_name, event_data,
-                                                    firing_source,
-                                                    result_scope);
-                        pod_dsl_program_free(inc_prog);
-                        if (inc_r != POD_DISPATCH_OK)
-                            return inc_r;
-                    }
-                    else
-                    {
-                        pod_dsl_program_free(inc_prog);
-                    }
-                }
+                frame->in_include = TRUE;
+                frame->include_depth++;
+                inc_r = dispatch_statements(self, inc_prog->statements,
+                                            event_name, event_data,
+                                            firing_source, result_scope);
+                frame->include_depth--;
+                frame->in_include = in_include;
+                if (inc_r != POD_DISPATCH_OK)
+                    return inc_r;
             }
             break;
 
@@ -4214,7 +4304,14 @@ dispatch_statements(PodEngine      *self,
         case POD_DSL_STMT_FUNC_DECL:
             {
                 PodDslFuncDecl *fdecl = stmt->func_decl;
-                PodDslProgram  *own = engine_frame(self)->program->dsl;
+                PodEventFrame  *frame = engine_frame(self);
+                PodDslProgram  *own = frame->program->dsl;
+
+                if (frame->in_include)
+                {
+                    engine_include_function(frame, fdecl);
+                    break;
+                }
 
                 /* Register the function with its program. This allows
                  * runtime-defined functions (inside conditionals etc.)
@@ -4237,6 +4334,7 @@ dispatch_statements(PodEngine      *self,
                 EngineProgram  *owner;
                 EngineProgram  *caller = frame->program;
                 GHashTable     *child_scope;
+                gboolean        in_include = frame->in_include;
                 GHashTableIter  sc_iter;
                 gpointer        sk;
                 gpointer        sv;
@@ -4244,7 +4342,7 @@ dispatch_statements(PodEngine      *self,
                 guint           pi;
 
                 /* Look up the function declaration */
-                fdecl = engine_find_function(self, caller, fcall->name,
+                fdecl = engine_find_function(self, frame, caller, fcall->name,
                                              &owner);
                 if (fdecl == NULL)
                 {
@@ -4316,11 +4414,13 @@ dispatch_statements(PodEngine      *self,
 
                 /* Execute the function body, as part of its own program:
                  * what it calls in turn is looked for there first. */
-                frame->program = owner;
+                frame->program    = owner;
+                frame->in_include = engine_is_included(frame, fdecl);
                 call_r = dispatch_statements(self, fdecl->body_stmts,
                                              event_name, event_data,
                                              firing_source, child_scope);
-                frame->program = caller;
+                frame->program    = caller;
+                frame->in_include = in_include;
 
                 /* Extract return value if the function returned one */
                 if (call_r == POD_DISPATCH_RETURN)
@@ -5449,6 +5549,9 @@ event_frame_close(PodEventFrame *frame)
         d->failed  = frame->failed;
         d->skipped = frame->skipped;
     }
+
+    g_clear_pointer(&frame->functions, g_array_unref);
+    g_clear_pointer(&frame->includes, g_hash_table_unref);
 
     self_mod = engine_self_module(self);
     if (self_mod != NULL)
@@ -6632,8 +6735,8 @@ statement_has_rules(PodEngine       *self,
             EngineProgram  *owner;
             PodDslFuncDecl *func;
 
-            func = engine_find_function(self, program, stmt->func_call->name,
-                                        &owner);
+            func = engine_find_function(self, NULL, program,
+                                        stmt->func_call->name, &owner);
             /* One declared inside a block is known once that block has
              * run: what it does cannot be told yet. */
             if (func == NULL)

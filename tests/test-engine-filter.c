@@ -1652,6 +1652,97 @@ test_regex_invalid(void)
 	}
 }
 
+/* Writes @text to a file of that name in a directory for the test. */
+static gchar *
+write_pod(const gchar *dir,
+          const gchar *name,
+          const gchar *text)
+{
+	gchar *path = g_build_filename(dir, name, NULL);
+
+	g_assert_true(g_file_set_contents(path, text, -1, NULL));
+	return path;
+}
+
+/*
+ * What an include that is read for an event declares lasts as long as the
+ * event, and is nobody else's: not the next event's, not another's that is
+ * parked in the same program, not another program's. Breaks under ASan.
+ */
+static void
+test_include_functions(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("pod-filter-XXXXXX", NULL);
+	g_autofree gchar *fns = NULL;
+	g_autofree gchar *self = NULL;
+	g_autofree gchar *dsl = NULL;
+	g_autofree gchar *again = NULL;
+	Bench             b;
+	guint             i;
+
+	fns = write_pod(dir, "fns.pod",
+		"fn helper() { pend->record(\"inc {event->n}\"); deeper(); }\n"
+		"fn deeper() { fn deepest() { pend->record(\"deepest\"); } }\n"
+		"helper();\n"
+		"parallel { m->on_x => sync { pend->record(\"b\"); }; };\n");
+	dsl = g_strdup_printf(
+		"pod m = mock_source->New();\n"
+		"fn helper() { pend->record(\"own {event->n}\"); }\n"
+		"helper();\n"
+		"if event->n =~ \"^p\" { include \"%s\";"
+		" m->on_later => pend->later(\"{event->n}\"); helper();"
+		" deepest(); }\n", fns);
+	bench_init1(&b, dsl);
+	QUIETLY(bench_parse(&b,
+		"pod k = mock_source->New();\n"
+		"if event->n == \"k\" { helper(); }\n"));
+
+	/* Two in flight, answered in both orders. */
+	for (i = 0; i < 2; i++)
+	{
+		g_assert_cmpstr(filter(&b, "m", "on_later", "p1"), ==,
+		                "parked");
+		assert_log(&b, "[own p1][inc p1]");
+		g_assert_cmpstr(filter(&b, "m", "on_later", "p2"), ==,
+		                "parked");
+		assert_log(&b, "[own p2][inc p2]");
+		answer(&b, i == 0 ? "p1" : "p2");
+		answer(&b, i == 0 ? "p2" : "p1");
+		if (i == 0)
+			assert_log(&b, "[inc p1][deepest][inc p2][deepest]");
+		else
+			assert_log(&b, "[inc p2][deepest][inc p1][deepest]");
+	}
+	g_string_truncate(b.done, 0);
+
+	/* A rule in it for a pod is not made, and is reported. */
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "p3"), ==, "skipped"));
+	assert_log(&b, "[own p3][inc p3][inc p3][deepest]");
+
+	/* The program's own again, for it and for the other program. */
+	g_assert_cmpstr(filter(&b, "m", "on_y", "q"), ==, "ran");
+	assert_log(&b, "[own q]");
+	g_assert_cmpstr(filter(&b, "k", "on_y", "k"), ==, "ran");
+	assert_log(&b, "[own k][own k]");
+	pod_engine_has_rules_for(b.engine, bench_source(&b, "k"), "on_y");
+	bench_clear(&b);
+
+	/* One that includes itself ends, and has failed. */
+	self = g_build_filename(dir, "self.pod", NULL);
+	again = g_strdup_printf("if event->n == \"p\" { include \"%s\"; }\n",
+	                        self);
+	g_assert_true(g_file_set_contents(self, again, -1, NULL));
+	g_clear_pointer(&dsl, g_free);
+	dsl = g_strdup_printf("pod m = mock_source->New();\n%s", again);
+	bench_init1(&b, dsl);
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "p"), ==, "failed"));
+	bench_clear(&b);
+
+	g_unlink(fns);
+	g_unlink(self);
+	g_rmdir(dir);
+}
+
 /* A nested event's failure is its own; the later answer's is not. */
 static void
 call_failing_event(gpointer data)
@@ -2140,6 +2231,7 @@ main(int   argc,
 	g_test_add_func("/filter/remove-pod-parked", test_remove_pod_parked);
 	g_test_add_func("/filter/outcome/table", test_outcomes);
 	g_test_add_func("/filter/outcome/undecided", test_outcome_undecided);
+	g_test_add_func("/filter/include-functions", test_include_functions);
 	g_test_add_func("/filter/regex/groups", test_regex_groups);
 	g_test_add_func("/filter/regex/invalid", test_regex_invalid);
 	g_test_add_func("/filter/outcome/its-own", test_outcome_is_its_own);
