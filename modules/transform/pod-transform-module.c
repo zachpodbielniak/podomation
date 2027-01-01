@@ -499,84 +499,125 @@ handle_to_lower(GVariant  *event_data,
 /* Handler: template                                                  */
 /* ------------------------------------------------------------------ */
 
+static gint
+compare_names(gconstpointer a,
+              gconstpointer b,
+              gpointer      data)
+{
+    (void)data;
+
+    return strcmp(a, b);
+}
+
+/*
+ * template_values:
+ * @event_data: (nullable): an event's data
+ *
+ * Returns: (transfer full): the text of every value in it, by name. Sorted,
+ *   because names and placeholders may both be somebody else's.
+ */
+static GTree *
+template_values(GVariant *event_data)
+{
+    GTree        *values;
+    GVariantIter  iter;
+    const gchar  *name;
+    GVariant     *value;
+
+    values = g_tree_new_full(compare_names, NULL, g_free,
+                             (GDestroyNotify)g_variant_unref);
+    if (event_data == NULL ||
+        !g_variant_is_of_type(event_data, G_VARIANT_TYPE("a{sv}")))
+        return values;
+
+    /* Of a name that is there twice the first counts. */
+    g_variant_iter_init(&iter, event_data);
+    while (g_variant_iter_next(&iter, "{&sv}", &name, &value))
+    {
+        if (g_tree_lookup(values, name) == NULL)
+            g_tree_insert(values, g_strdup(name), value);
+        else
+            g_variant_unref(value);
+    }
+    return values;
+}
+
 static gboolean
 handle_template(GVariant  *event_data,
                 GVariant  *params,
                 GVariant **result)
 {
-    const gchar *template_str = NULL;
-    GString     *output;
+    g_autoptr(GVariant) template_var = NULL;
+    g_autoptr(GTree)    values = NULL;
+    g_autoptr(GString)  output = NULL;
+    const gchar        *p;
+    const gchar        *open;
+    const gchar        *close;
 
     /* Extract template string from params */
     if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
         g_variant_n_children(params) > 0)
-    {
-        GVariant *v0 = g_variant_get_child_value(params, 0);
-        if (g_variant_is_of_type(v0, G_VARIANT_TYPE_STRING))
-            template_str = g_variant_get_string(v0, NULL);
-        g_variant_unref(v0);
-    }
+        template_var = g_variant_get_child_value(params, 0);
 
-    if (template_str == NULL)
+    if (template_var == NULL ||
+        !g_variant_is_of_type(template_var, G_VARIANT_TYPE_STRING))
     {
         g_warning("Transform: template requires a template_string parameter");
         return FALSE;
     }
 
-    /* Replace {key} placeholders from event_data dict values */
+    /*
+     * Replace {key} placeholders from event_data dict values. The template
+     * may have come with the event: it is gone through once, and what is
+     * made of it is no more than POD_OUTPUT_MAX. After a '{' that no '}'
+     * follows there is no placeholder.
+     */
     output = g_string_new(NULL);
-
+    p      = g_variant_get_string(template_var, NULL);
+    while ((open = strchr(p, '{')) != NULL &&
+           (close = strchr(open, '}')) != NULL &&
+           output->len <= POD_OUTPUT_MAX)
     {
-        const gchar *p = template_str;
+        g_autofree gchar *key = g_strndup(open + 1, (gsize)(close - open - 1));
+        GVariant         *val;
 
-        while (*p != '\0')
+        if (values == NULL)
+            values = template_values(event_data);
+        val = g_tree_lookup(values, key);
+
+        g_string_append_len(output, p, open - p);
+        if (val == NULL)
         {
-            if (*p == '{')
-            {
-                const gchar *start = p + 1;
-                const gchar *end   = strchr(start, '}');
-
-                if (end != NULL)
-                {
-                    gchar    *key = g_strndup(start, (gsize)(end - start));
-                    GVariant *val = NULL;
-
-                    if (event_data != NULL &&
-                        g_variant_is_of_type(event_data, G_VARIANT_TYPE("a{sv}")))
-                    {
-                        val = g_variant_lookup_value(event_data, key, NULL);
-                    }
-
-                    if (val != NULL)
-                    {
-                        gchar *val_str = variant_to_string(val);
-                        g_string_append(output, val_str);
-                        g_free(val_str);
-                        g_variant_unref(val);
-                    }
-                    else
-                    {
-                        /* Leave placeholder as-is if key not found */
-                        g_string_append_c(output, '{');
-                        g_string_append(output, key);
-                        g_string_append_c(output, '}');
-                    }
-
-                    g_free(key);
-                    p = end + 1;
-                }
-                else
-                {
-                    g_string_append_c(output, *p);
-                    p++;
-                }
-            }
-            else
-            {
-                g_string_append_c(output, *p);
-                p++;
-            }
+            /* Leave placeholder as-is if key not found */
+            g_string_append_len(output, open, close + 1 - open);
         }
+        else if (g_variant_is_of_type(val, G_VARIANT_TYPE_STRING))
+        {
+            g_string_append(output, g_variant_get_string(val, NULL));
+        }
+        else
+        {
+            g_variant_print_string(val, output, FALSE);
+        }
+        p = close + 1;
+    }
+    g_string_append(output, p);
+
+    if (output->len > POD_OUTPUT_MAX)
+    {
+        g_warning("Transform: template gives up, %d MiB would not hold what "
+                  "it makes of the event", POD_OUTPUT_MAX / (1024 * 1024));
+        pod_dispatch_undecided(event_data);
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "error",
+                                  g_variant_new_string("output too long"));
+            *result = g_variant_builder_end(&rb);
+        }
+        return FALSE;
     }
 
     if (result != NULL)
@@ -589,7 +630,6 @@ handle_template(GVariant  *event_data,
         *result = g_variant_builder_end(&rb);
     }
 
-    g_string_free(output, TRUE);
     return TRUE;
 }
 
@@ -936,7 +976,8 @@ pod_transform_module_get_help(PodModule *module)
         "  - filter compares field values as strings.\n"
         "  - filter \"matches\" uses GLib regex (PCRE) for pattern matching.\n"
         "  - regex_extract and filter \"matches\" fail on a text the pattern is\n"
-        "    not decided on within 50 ms of processor time.\n";
+        "    not decided on within 50 ms of processor time.\n"
+        "  - template fails rather than make more than 16 MiB of an event.\n";
 }
 
 static gboolean

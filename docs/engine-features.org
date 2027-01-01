@@ -520,6 +520,14 @@ C code that matches text from outside asks =pod_regex_check()= first. It then us
 
 For more than the first match it takes =pod_regex_find_all()=, =pod_regex_split()= or =pod_regex_replace()= instead, which do what GRegex does and need no check before them. Going from match to match with GRegex itself takes time by the square of the text where patterns are not compiled to machine code, because it then looks through the rest of the text for bad UTF-8 before each one. That is so without =G_REGEX_OPTIMIZE=, and with it wherever the system refuses memory that is both written and run, as it does a service with ~MemoryDenyWriteExecute=yes~: nothing says so.
 
+*** Texts of which too much is made
+:PROPERTIES:
+:CUSTOM_ID: output-limit
+:END:
+What a handler makes of a text can be far longer than the text: every row of a CSV has all the headers again in JSON, for one. Such a handler stops at 16 MiB (=POD_OUTPUT_MAX=), while it builds what it returns. It then fails and calls =pod_dispatch_undecided()=.
+
+In the same way =pod_json_check()= is asked before json-glib gets a text from outside. It refuses an object in which thousands of names repeat or were chosen to collide in json-glib's hash table. An object may have any number of ordinary names.
+
 *** Giving up
 :PROPERTIES:
 :CUSTOM_ID: filters-cancel

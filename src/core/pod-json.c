@@ -1,0 +1,305 @@
+/*
+ * pod-json.c - JSON that somebody else wrote
+ *
+ * Copyright (C) 2027
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of libpodomation.
+ *
+ * json-glib takes more than JSON: comments, strings in single quotes, more
+ * than one value, escapes of its own. What is read here is only as much as
+ * it takes to know where a string begins and ends, in the way of
+ * json-scanner.c, and everything else is left to json-glib.
+ */
+
+#include <json-glib/json-glib.h>
+#include <string.h>
+
+#include "pod-json.h"
+#include "pod-key-cost-private.h"
+
+/* Where json_walk() is, and what it makes of the text on its way. */
+typedef struct
+{
+    const gchar *p;
+    const gchar *end;
+    GString     *bare;   /* (nullable): the text with its strings cut short */
+    PodKeyCost  *cost;   /* (nullable) */
+    PodKey       key;    /* the last string, if it may be a name */
+    gboolean     named;  /* whether it was the last token */
+} JsonWalk;
+
+/*
+ * json_read_unit:
+ * @p: behind a "\u"
+ *
+ * Returns: the number of four hexadecimal digits, or -1 if they are not
+ *   there
+ */
+static gint
+json_read_unit(const gchar *p,
+               const gchar *end)
+{
+    gint unit = 0;
+    gint i;
+
+    if (end - p < 4)
+        return -1;
+    for (i = 0; i < 4; i++)
+    {
+        if (!g_ascii_isxdigit(p[i]))
+            return -1;
+        unit = unit * 16 + g_ascii_xdigit_value(p[i]);
+    }
+    return unit;
+}
+
+/*
+ * json_read_escape:
+ * @p: behind a backslash
+ * @bytes: (out): what it stands for, in up to six bytes
+ * @n_bytes: (out): how many those are
+ * @common: (out): whether every reader of JSON has this one
+ *
+ * Returns: how long it is, or 0 if it is none
+ */
+static gsize
+json_read_escape(const gchar *p,
+                 const gchar *end,
+                 gchar       *bytes,
+                 gint        *n_bytes,
+                 gboolean    *common)
+{
+    static const gchar  letters[] = "\"\\/ntrbf";
+    static const gchar  meaning[] = "\"\\/\n\t\r\b\f";
+    const gchar        *letter;
+    gunichar            c;
+    gint                unit;
+    gsize               length;
+
+    if (p >= end)
+        return 0;
+    *n_bytes = 1;
+    *common  = TRUE;
+
+    letter = strchr(letters, *p);
+    if (letter != NULL)
+    {
+        bytes[0] = meaning[letter - letters];
+        return 1;
+    }
+
+    if (*p == 'u')
+    {
+        unit   = json_read_unit(p + 1, end);
+        length = 5;
+        if (unit < 0)
+            return 0;
+        c = (gunichar)unit;
+        if (c >= 0xd800 && c <= 0xdfff)
+        {
+            if (c > 0xdbff || end - p < 11 || p[5] != '\\' || p[6] != 'u')
+                return 0;
+            unit = json_read_unit(p + 7, end);
+            if (unit < 0xdc00 || unit > 0xdfff)
+                return 0;
+            c = 0x10000 + ((c & 0x3ff) << 10) + ((gunichar)unit & 0x3ff);
+            length = 11;
+        }
+        *n_bytes = g_unichar_to_utf8(c, bytes);
+        *common  = c != 0;
+        return length;
+    }
+
+    *common = FALSE;
+    if (*p >= '0' && *p <= '7')
+    {
+        c = 0;
+        for (length = 0; length < 3 && p + length < end &&
+                         p[length] >= '0' && p[length] <= '7'; length++)
+            c = c * 8 + (gunichar)(p[length] - '0');
+        *n_bytes = g_unichar_to_utf8(c, bytes);
+        return length;
+    }
+
+    /* A whole character, unless the text is not UTF-8 and ends in it. */
+    length   = MIN((gsize)(g_utf8_next_char(p) - p), (gsize)(end - p));
+    *n_bytes = (gint)length;
+    memcpy(bytes, p, length);
+    return length;
+}
+
+/*
+ * json_walk_string:
+ *
+ * Goes past a string, with @walk->p at its first quote. In the bare text
+ * one letter stands for whatever is in it, and with that the first thing
+ * that another json-glib might refuse. One that this one refuses is left
+ * as it is, with all that is behind it, as the last it will look at.
+ *
+ * Returns: whether json-glib goes on behind it
+ */
+static gboolean
+json_walk_string(JsonWalk *walk)
+{
+    const gchar *start = walk->p;
+    const gchar *p = start + 1;
+    const gchar *odd = NULL;
+    gsize        odd_length = 0;
+    gboolean     in_key = TRUE;   /* whether there was no NUL yet */
+    gchar        quote = *start;
+
+    pod_key_begin(&walk->key);
+    while (p < walk->end && *p != quote)
+    {
+        gchar    bytes[6];
+        gint     n_bytes = 1;
+        gint     i;
+        gsize    length = 1;
+        gboolean common = TRUE;
+
+        bytes[0] = *p;
+        if (quote == '"' && *p == '\\')
+        {
+            length = 1 + json_read_escape(p + 1, walk->end, bytes, &n_bytes,
+                                          &common);
+            if (length == 1)
+                return FALSE;
+        }
+        else if (quote == '"' && strchr("\n\t\r\f\b", *p) != NULL)
+            return FALSE;
+        else
+            common = (guchar)*p >= 0x20;
+
+        if (!common && odd == NULL)
+        {
+            odd        = p;
+            odd_length = length;
+        }
+        for (i = 0; i < n_bytes && walk->cost != NULL && in_key; i++)
+        {
+            in_key = bytes[i] != '\0';
+            if (in_key)
+                pod_key_feed(walk->cost, &walk->key, bytes[i]);
+        }
+        p += length;
+    }
+    if (p >= walk->end)
+        return FALSE;
+
+    if (walk->bare != NULL)
+    {
+        g_string_append_c(walk->bare, quote);
+        if (odd != NULL)
+            g_string_append_len(walk->bare, odd, (gssize)odd_length);
+        else if (p > start + 1)
+            g_string_append_c(walk->bare, 'k');
+        g_string_append_c(walk->bare, quote);
+    }
+    walk->p = p + 1;
+    return TRUE;
+}
+
+/*
+ * json_comment_end:
+ * @p: a slash that is not in a string
+ *
+ * A comment that no star begins ends at the next slash, and not with its
+ * line: that is what json-glib does.
+ *
+ * Returns: where it ends
+ */
+static const gchar *
+json_comment_end(const gchar *p,
+                 const gchar *end)
+{
+    const gchar *close;
+
+    if (p + 1 < end && p[1] == '*')
+    {
+        close = strstr(p + 2, "*/");
+        return close != NULL ? close + 2 : end;
+    }
+    close = strchr(p + 1, '/');
+    return close != NULL ? close + 1 : end;
+}
+
+/* Goes through the text as json-glib does, for what @walk asks. */
+static void
+json_walk(JsonWalk *walk)
+{
+    while (walk->p < walk->end)
+    {
+        const gchar *from = walk->p;
+        gchar        c = *from;
+
+        if (c == '"' || c == '\'')
+        {
+            if (!json_walk_string(walk))
+                break;
+            walk->named = TRUE;
+            continue;
+        }
+
+        walk->p = c == '/' ? json_comment_end(from, walk->end) : from + 1;
+        if (walk->bare != NULL)
+            g_string_append_len(walk->bare, from, walk->p - from);
+        if (walk->cost == NULL || c == '/' || strchr(" \t\r\n", c) != NULL)
+            continue;
+
+        if (c == '{' || c == '[')
+            pod_key_cost_open(walk->cost, c == '{');
+        else if (c == '}' || c == ']')
+            pod_key_cost_close(walk->cost);
+        else if (c == ':' && walk->named && pod_key_cost_in_object(walk->cost))
+            pod_key_cost_add(walk->cost, &walk->key);
+        walk->named = FALSE;
+    }
+
+    if (walk->bare != NULL)
+        g_string_append_len(walk->bare, walk->p, walk->end - walk->p);
+}
+
+gboolean
+pod_json_check(const gchar  *text,
+               GError      **error)
+{
+    g_autoptr(PodKeyCost) cost = NULL;
+    JsonWalk              walk = { 0 };
+    gsize                 length;
+
+    g_return_val_if_fail(text != NULL, FALSE);
+
+    length    = strlen(text);
+    cost      = pod_key_cost_new(length);
+    walk.p    = text;
+    walk.end  = text + length;
+    walk.cost = cost;
+    json_walk(&walk);
+
+    return pod_key_cost_check(cost, error);
+}
+
+gboolean
+pod_json_is_valid(const gchar *text)
+{
+    g_autoptr(JsonParser) parser = NULL;
+    g_autoptr(GString)    bare = NULL;
+    JsonWalk              walk = { 0 };
+
+    g_return_val_if_fail(text != NULL, FALSE);
+
+    if (!g_utf8_validate(text, -1, NULL))
+        return FALSE;
+
+    /* Every name is the same then, and takes the place of the last. */
+    bare      = g_string_new(NULL);
+    walk.p    = text;
+    walk.end  = text + strlen(text);
+    walk.bare = bare;
+    json_walk(&walk);
+
+    parser = json_parser_new();
+    return json_parser_load_from_data(parser, bare->str, (gssize)bare->len,
+                                      NULL);
+}

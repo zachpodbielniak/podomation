@@ -69,6 +69,12 @@ together. When they are used up the rules that are left fail as well.
 match". In none of these cases does the failure count for the pod's health or a
 circuit breaker, and `retry` does not try again.
 
+`text->csv_to_json`, `json_to_csv`, `json_to_yaml`, `yaml_to_json`, `indent` and
+`repeat`, and `transform->template`, fail in the same way rather than make more than
+16 MiB of a text. So do those that read JSON or YAML (`json->*`, and `parse_json`,
+`write_csv` and `to_json` of `fileio`, but not `text->is_json`) on an object in which
+thousands of names repeat or collide.
+
 `journal` sets `event->undecided` to `"true"`, and `message` to nothing, for an entry
 whose message is too long for `journalctl` or not text. It also passes an entry on that its `match_pattern` is not decided on, with
 `event->undecided` set to `"true"`.

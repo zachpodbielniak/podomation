@@ -24,8 +24,10 @@
 #include <string.h>
 #include <stdlib.h>
 #include <json-glib/json-glib.h>
+#include <yaml.h>
 #include <yaml-glib.h>
 
+#include "core/pod-key-cost-private.h"
 #include "pod-text-module.h"
 
 /* ------------------------------------------------------------------ */
@@ -324,112 +326,82 @@ make_bool_result(gboolean flag)
 }
 
 /*
- * text_undecided:
- * @error: what the matcher says
+ * text_fail:
+ * @handler_name: the handler that gives up on its text
+ * @why: what is wrong with that
  * @event_data: what the handler was given
+ * @result: (out) (optional): where the handler's result goes
  *
- * Tells the engine that a handler fails because of its text. A pattern that
- * is none is a fault of this module's, and is left to be counted.
+ * Fails a handler because of its text. The result holds "error" and nothing
+ * else, which would read as an answer.
+ *
+ * Returns: %FALSE, for the handler to return
  */
-static void
-text_undecided(const GError *error,
-               GVariant     *event_data)
+static gboolean
+text_fail(const gchar  *handler_name,
+          const gchar  *why,
+          GVariant     *event_data,
+          GVariant    **result)
 {
-    if (g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_MATCH) ||
-        g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_INTERNAL))
-        pod_dispatch_undecided(event_data);
+    g_warning("Text: %s: %s", handler_name, why);
+    pod_dispatch_undecided(event_data);
+
+    if (result != NULL)
+    {
+        GVariantBuilder rb;
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "error",
+                              pod_variant_new_string_lossy(why));
+        *result = g_variant_builder_end(&rb);
+    }
+    return FALSE;
+}
+
+/* text_fail() for a text of which more than POD_OUTPUT_MAX would be made. */
+static gboolean
+text_too_much(const gchar  *handler_name,
+              GVariant     *event_data,
+              GVariant    **result)
+{
+    g_autofree gchar *why = g_strdup_printf(
+        "gives up, %d MiB would not hold what it makes of the text",
+        POD_OUTPUT_MAX / (1024 * 1024));
+
+    return text_fail(handler_name, why, event_data, result);
+}
+
+/* Whether @error is about the text, and the pattern is sound. */
+static gboolean
+regex_gave_up(const GError *error)
+{
+    return g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_MATCH) ||
+           g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_INTERNAL);
 }
 
 /*
- * extract_all_matches:
- * @text:       input string to search
- * @pattern:    GRegex pattern
- * @first_out:  (out) (transfer full): first match, or empty string
- * @count_out:  (out): number of matches found
- * @error:      return location for a #GError
+ * matches_to_json:
+ * @matches: (array zero-terminated=1): what was found
  *
- * Finds all non-overlapping matches of @pattern in @text, returning them
- * as a JSON array string like ["a","b",...].
- *
- * @pattern is one of this module's own. They take time in proportion to
- * the text, whatever is in it, and so need no pod_regex_check(). A text of
- * some megabytes can still run into a limit of the matcher, which is an
- * error here and for the caller to pass on with text_undecided(). They
- * need G_REGEX_OPTIMIZE, without which GRegex looks through the rest of the
- * text for bad UTF-8 before every match.
- *
- * Returns: (transfer full) (nullable): JSON array string, free with
- *          g_free(); %NULL with @error set, and @first_out and @count_out
- *          untouched, when the matcher could not finish
+ * Returns: (transfer full): a JSON array of them, like ["a","b",...]
  */
 static gchar *
-extract_all_matches(const gchar *text,
-                    const gchar *pattern,
-                    gchar      **first_out,
-                    gint        *count_out,
-                    GError     **error)
+matches_to_json(const gchar *const *matches)
 {
-    GRegex     *regex;
-    GMatchInfo *match_info;
-    GError     *why = NULL;
-    GString    *json;
-    gint        count;
-    gchar      *first;
-    gboolean    is_first_match;
+    GString *json = g_string_new("[");
+    guint    i;
 
-    regex = g_regex_new(pattern, G_REGEX_OPTIMIZE, 0, error);
-    if (regex == NULL)
-        return NULL;
-
-    json    = g_string_new("[");
-    count   = 0;
-    first   = NULL;
-    is_first_match = TRUE;
-
-    g_regex_match_full(regex, text, -1, 0, 0, &match_info, &why);
-    while (why == NULL && g_match_info_matches(match_info))
+    for (i = 0; matches[i] != NULL; i++)
     {
-        gchar *match = g_match_info_fetch(match_info, 0);
+        g_autofree gchar *escaped = g_strescape(matches[i], NULL);
 
-        if (match != NULL)
-        {
-            gchar *escaped;
-
-            if (!is_first_match)
-                g_string_append_c(json, ',');
-
-            escaped = g_strescape(match, NULL);
-            g_string_append_c(json, '"');
-            g_string_append(json, escaped);
-            g_string_append_c(json, '"');
-            g_free(escaped);
-
-            if (first == NULL)
-                first = g_strdup(match);
-
-            g_free(match);
-            count++;
-            is_first_match = FALSE;
-        }
-
-        g_match_info_next(match_info, &why);
+        if (i > 0)
+            g_string_append_c(json, ',');
+        g_string_append_c(json, '"');
+        g_string_append(json, escaped);
+        g_string_append_c(json, '"');
     }
-
-    g_match_info_free(match_info);
-    g_regex_unref(regex);
-
-    if (why != NULL)
-    {
-        g_propagate_error(error, why);
-        g_string_free(json, TRUE);
-        g_free(first);
-        return NULL;
-    }
-
     g_string_append_c(json, ']');
-    *first_out = first != NULL ? first : g_strdup("");
-    *count_out = count;
-
     return g_string_free(json, FALSE);
 }
 
@@ -641,6 +613,18 @@ html_strip_tags(const gchar *html)
 static gchar *
 decode_html_entities(const gchar *text)
 {
+    static const struct
+    {
+        const gchar *entity;
+        gchar        character;
+    } entities[] = {
+        { "&amp;",  '&' },
+        { "&lt;",   '<' },
+        { "&gt;",   '>' },
+        { "&quot;", '"' },
+        { "&apos;", '\'' },
+        { "&nbsp;", ' ' }
+    };
     GString     *out;
     const gchar *p;
 
@@ -648,36 +632,30 @@ decode_html_entities(const gchar *text)
         return g_strdup("");
 
     out = g_string_new(NULL);
-    p   = text;
-
-    while (*p != '\0')
+    while ((p = strchr(text, '&')) != NULL)
     {
-        if (*p == '&')
+        guint i;
+
+        g_string_append_len(out, text, p - text);
+        /* Not g_str_has_prefix(), which measures all that is left. */
+        for (i = 0; i < G_N_ELEMENTS(entities); i++)
         {
-            if (g_str_has_prefix(p, "&amp;"))
-            { g_string_append_c(out, '&');  p += 5; }
-            else if (g_str_has_prefix(p, "&lt;"))
-            { g_string_append_c(out, '<');  p += 4; }
-            else if (g_str_has_prefix(p, "&gt;"))
-            { g_string_append_c(out, '>');  p += 4; }
-            else if (g_str_has_prefix(p, "&quot;"))
-            { g_string_append_c(out, '"');  p += 6; }
-            else if (g_str_has_prefix(p, "&apos;"))
-            { g_string_append_c(out, '\''); p += 6; }
-            else if (g_str_has_prefix(p, "&nbsp;"))
-            { g_string_append_c(out, ' ');  p += 6; }
-            else
-            {
-                g_string_append_c(out, *p);
-                p++;
-            }
+            if (strncmp(p, entities[i].entity,
+                        strlen(entities[i].entity)) == 0)
+                break;
+        }
+        if (i < G_N_ELEMENTS(entities))
+        {
+            g_string_append_c(out, entities[i].character);
+            text = p + strlen(entities[i].entity);
         }
         else
         {
-            g_string_append_c(out, *p);
-            p++;
+            g_string_append_c(out, '&');
+            text = p + 1;
         }
     }
+    g_string_append(out, text);
 
     return g_string_free(out, FALSE);
 }
@@ -713,12 +691,9 @@ handle_extract(const gchar *handler_name,
                GVariant    *params,
                GVariant   **result)
 {
-    gchar           *text;
-    gchar           *first;
-    gint             count;
-    gchar           *matches_json;
-    GVariantBuilder  rb;
-    GError          *error = NULL;
+    gchar            *text;
+    g_auto(GStrv)     matches = NULL;
+    g_autoptr(GError) error = NULL;
 
     text = get_text_input(params, event_data);
     if (text == NULL)
@@ -727,32 +702,36 @@ handle_extract(const gchar *handler_name,
         return FALSE;
     }
 
-    matches_json = extract_all_matches(text, pattern, &first, &count, &error);
+    /* The patterns are known to take time in proportion to the text. One of
+     * some megabytes can still run into a limit of the matcher. */
+    matches = pod_regex_find_all(pattern, text, FALSE, &error);
     g_free(text);
-    if (matches_json == NULL)
+    if (matches == NULL)
     {
+        if (regex_gave_up(error))
+            return text_fail(handler_name, error->message, event_data, result);
         g_warning("Text: %s: %s", handler_name, error->message);
-        text_undecided(error, event_data);
-        g_error_free(error);
         return FALSE;
     }
 
     if (result != NULL)
     {
+        g_autofree gchar *json = matches_to_json((const gchar *const *)matches);
+        gint              count = (gint)g_strv_length(matches);
+        GVariantBuilder   rb;
+
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "value",
-                              pod_variant_new_string_lossy(matches_json));
+                              pod_variant_new_string_lossy(json));
         g_variant_builder_add(&rb, "{sv}", "first",
-                              pod_variant_new_string_lossy(first));
+                              pod_variant_new_string_lossy(count > 0
+                                                           ? matches[0] : ""));
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_int32(count));
         g_variant_builder_add(&rb, "{sv}", "found",
                               g_variant_new_boolean(count > 0));
         *result = g_variant_builder_end(&rb);
     }
-
-    g_free(matches_json);
-    g_free(first);
     return TRUE;
 }
 
@@ -791,9 +770,10 @@ handle_extract_numbers(GVariant *event_data, GVariant *params, GVariant **result
 static gboolean
 handle_word_count(GVariant *event_data, GVariant *params, GVariant **result)
 {
-    gchar  *text;
-    gchar **words;
-    gint    count;
+    gchar       *text;
+    const gchar *p;
+    gint         count;
+    gboolean     in_word;
 
     text = get_text_input(params, event_data);
     if (text == NULL)
@@ -802,13 +782,18 @@ handle_word_count(GVariant *event_data, GVariant *params, GVariant **result)
         return FALSE;
     }
 
-    words = g_str_tokenize_and_fold(text, NULL, NULL);
-    count = 0;
-    if (words != NULL)
+    /* What g_str_tokenize_and_fold() takes for words. It makes each one
+     * comparable, which takes a minute for a long one that is not ASCII. */
+    count   = 0;
+    in_word = FALSE;
+    for (p = text; *p != '\0'; p = g_utf8_next_char(p))
     {
-        while (words[count] != NULL)
+        gunichar c = g_utf8_get_char(p);
+        gboolean is_word = g_unichar_isalnum(c) || g_unichar_ismark(c);
+
+        if (is_word && !in_word)
             count++;
-        g_strfreev(words);
+        in_word = is_word;
     }
 
     g_free(text);
@@ -1000,10 +985,8 @@ handle_ends_with(GVariant *event_data, GVariant *params, GVariant **result)
 static gboolean
 handle_is_json(GVariant *event_data, GVariant *params, GVariant **result)
 {
-    gchar      *text;
-    JsonParser *parser;
-    GError     *error = NULL;
-    gboolean    ok;
+    gchar    *text;
+    gboolean  ok;
 
     text = get_text_input(params, event_data);
     if (text == NULL)
@@ -1012,10 +995,7 @@ handle_is_json(GVariant *event_data, GVariant *params, GVariant **result)
         return FALSE;
     }
 
-    parser = json_parser_new();
-    ok = json_parser_load_from_data(parser, text, -1, &error);
-    g_clear_error(&error);
-    g_object_unref(parser);
+    ok = pod_json_is_valid(text);
     g_free(text);
 
     if (result != NULL)
@@ -1048,8 +1028,10 @@ handle_is_email(GVariant *event_data, GVariant *params, GVariant **result)
     g_free(text);
     if (error != NULL)
     {
-        g_warning("Text: is_email: %s", error->message);
-        text_undecided(error, event_data);
+        if (regex_gave_up(error))
+            text_fail("is_email", error->message, event_data, result);
+        else
+            g_warning("Text: is_email: %s", error->message);
         g_error_free(error);
         return FALSE;
     }
@@ -1317,15 +1299,35 @@ handle_sort_lines(GVariant *event_data, GVariant *params, GVariant **result)
     return TRUE;
 }
 
+/* A line, and which it is. */
+typedef struct
+{
+    const gchar *text;
+    guint        at;
+} TextLine;
+
+static gint
+compare_lines(gconstpointer a, gconstpointer b)
+{
+    const TextLine *one   = a;
+    const TextLine *two   = b;
+    gint            order = strcmp(one->text, two->text);
+
+    if (order != 0)
+        return order;
+    return one->at < two->at ? -1 : one->at > two->at;
+}
+
 static gboolean
 handle_unique_lines(GVariant *event_data, GVariant *params, GVariant **result)
 {
-    gchar    *text;
-    gchar   **lines;
-    GHashTable *seen;
-    GString  *out;
-    gint      i;
-    gboolean  first;
+    gchar               *text;
+    gchar              **lines;
+    g_autofree TextLine *sorted = NULL;
+    GString             *out;
+    guint                count;
+    guint                i;
+    gboolean             first;
 
     text = get_text_input(params, event_data);
     if (text == NULL)
@@ -1334,25 +1336,39 @@ handle_unique_lines(GVariant *event_data, GVariant *params, GVariant **result)
         return FALSE;
     }
 
-    lines = g_strsplit(text, "\n", -1);
-    seen  = g_hash_table_new(g_str_hash, g_str_equal);
-    out   = g_string_new(NULL);
-    first = TRUE;
-
-    for (i = 0; lines[i] != NULL; i++)
+    /* Sorted, equal lines are next to each other. With a hash table it would
+     * be up to whoever wrote them how long this takes. */
+    lines  = g_strsplit(text, "\n", -1);
+    count  = g_strv_length(lines);
+    sorted = g_new(TextLine, count + 1);
+    for (i = 0; i < count; i++)
     {
-        if (!g_hash_table_contains(seen, lines[i]))
-        {
-            g_hash_table_add(seen, lines[i]);
-            if (!first)
-                g_string_append_c(out, '\n');
-            g_string_append(out, lines[i]);
-            first = FALSE;
-        }
+        sorted[i].text = lines[i];
+        sorted[i].at   = i;
+    }
+    qsort(sorted, count, sizeof(TextLine), compare_lines);
+
+    /* From the end, as each is compared with the one before it. */
+    for (i = count; i-- > 1;)
+    {
+        if (strcmp(sorted[i].text, sorted[i - 1].text) == 0)
+            g_clear_pointer(&lines[sorted[i].at], g_free);
     }
 
-    g_hash_table_destroy(seen);
-    g_strfreev(lines);
+    out   = g_string_new(NULL);
+    first = TRUE;
+    for (i = 0; i < count; i++)
+    {
+        if (lines[i] == NULL)
+            continue;
+        if (!first)
+            g_string_append_c(out, '\n');
+        g_string_append(out, lines[i]);
+        g_free(lines[i]);
+        first = FALSE;
+    }
+
+    g_free(lines);
     g_free(text);
 
     if (result != NULL)
@@ -1365,14 +1381,11 @@ handle_unique_lines(GVariant *event_data, GVariant *params, GVariant **result)
 static gboolean
 handle_indent(GVariant *event_data, GVariant *params, GVariant **result)
 {
-    gchar    *text;
-    gint      spaces;
-    gchar    *pad;
-    gchar   **lines;
-    gchar   **indented;
-    gint      count;
-    gint      i;
-    gchar    *out;
+    gchar       *text;
+    const gchar *p;
+    gint         spaces;
+    gchar       *pad;
+    GString     *out;
 
     text   = get_text_input(params, event_data);
     spaces = get_int_param(params, 1, 4);
@@ -1388,29 +1401,32 @@ handle_indent(GVariant *event_data, GVariant *params, GVariant **result)
     if (spaces > 256)
         spaces = 256;
 
-    pad      = g_strnfill((gsize)spaces, ' ');
-    lines    = g_strsplit(text, "\n", -1);
-    count    = 0;
-    while (lines[count] != NULL)
-        count++;
+    pad = g_strnfill((gsize)spaces, ' ');
+    out = g_string_new(*text != '\0' ? pad : NULL);
+    for (p = text; *p != '\0' && out->len <= POD_OUTPUT_MAX;)
+    {
+        gsize length = strcspn(p, "\n");
 
-    indented = g_new0(gchar *, (gsize)(count + 1));
-    for (i = 0; i < count; i++)
-        indented[i] = g_strconcat(pad, lines[i], NULL);
-
-    out = g_strjoinv("\n", indented);
-
-    for (i = 0; i < count; i++)
-        g_free(indented[i]);
-    g_free(indented);
-    g_strfreev(lines);
+        if (p[length] == '\n')
+            length++;
+        g_string_append_len(out, p, (gssize)length);
+        if (p[length - 1] == '\n')
+            g_string_append_len(out, pad, spaces);
+        p += length;
+    }
     g_free(pad);
     g_free(text);
 
-    if (result != NULL)
-        *result = make_value_result(out);
+    if (out->len > POD_OUTPUT_MAX)
+    {
+        g_string_free(out, TRUE);
+        return text_too_much("indent", event_data, result);
+    }
 
-    g_free(out);
+    if (result != NULL)
+        *result = make_value_result(out->str);
+
+    g_string_free(out, TRUE);
     return TRUE;
 }
 
@@ -1433,6 +1449,12 @@ handle_repeat(GVariant *event_data, GVariant *params, GVariant **result)
 
     if (count < 0)   count = 0;
     if (count > 1000) count = 1000;
+
+    if (count > 0 && strlen(text) > POD_OUTPUT_MAX / (gsize)count)
+    {
+        g_free(text);
+        return text_too_much("repeat", event_data, result);
+    }
 
     out = g_string_new(NULL);
     for (i = 0; i < count; i++)
@@ -1641,6 +1663,49 @@ handle_hash_sha1(GVariant *event_data, GVariant *params, GVariant **result)
 /* Format conversion handlers                                        */
 /* ================================================================== */
 
+/*
+ * yaml_size:
+ * @node: what is to be written
+ * @indent: how far the lines of its elements are indented
+ * @in_mapping: whether it is the value of a member. Then the elements of a
+ *   sequence are written below the name, and no further in.
+ *
+ * How much YAML is made of it at least, indentation above all: every
+ * element has a line, and brackets cost one byte each.
+ *
+ * Returns: that many bytes, or some more than %POD_OUTPUT_MAX
+ */
+static gsize
+yaml_size(JsonNode *node,
+          gsize     indent,
+          gboolean  in_mapping)
+{
+    gsize size = 2;
+
+    if (JSON_NODE_HOLDS_ARRAY(node))
+    {
+        JsonArray *array = json_node_get_array(node);
+        guint      n = json_array_get_length(array);
+        gsize      inner = indent + (in_mapping ? 0 : 2);
+        guint      i;
+
+        for (i = 0; i < n && size <= POD_OUTPUT_MAX; i++)
+            size += (i > 0 ? inner : 0) +
+                    yaml_size(json_array_get_element(array, i), inner, FALSE);
+    }
+    else if (JSON_NODE_HOLDS_OBJECT(node))
+    {
+        JsonObjectIter  iter;
+        JsonNode       *member;
+
+        json_object_iter_init_ordered(&iter, json_node_get_object(node));
+        while (size <= POD_OUTPUT_MAX &&
+               json_object_iter_next_ordered(&iter, NULL, &member))
+            size += indent + yaml_size(member, indent + 2, TRUE);
+    }
+    return size;
+}
+
 static gboolean
 handle_json_to_yaml(GVariant *event_data, GVariant *params, GVariant **result)
 {
@@ -1658,11 +1723,28 @@ handle_json_to_yaml(GVariant *event_data, GVariant *params, GVariant **result)
         return FALSE;
     }
 
+    if (!pod_json_check(text, &error))
+    {
+        g_free(text);
+        text_fail("json_to_yaml", error->message, event_data, result);
+        g_error_free(error);
+        return FALSE;
+    }
+
     json_parser = json_parser_new();
     ok          = json_parser_load_from_data(json_parser, text, -1, &error);
     yaml_str    = NULL;
     g_free(text);
     g_clear_error(&error);
+
+    /* Nothing at all is taken for JSON, too, and has no root. */
+    ok = ok && json_parser_get_root(json_parser) != NULL;
+    if (ok && yaml_size(json_parser_get_root(json_parser), 0, FALSE) >
+                  POD_OUTPUT_MAX)
+    {
+        g_object_unref(json_parser);
+        return text_too_much("json_to_yaml", event_data, result);
+    }
 
     if (ok)
     {
@@ -1693,6 +1775,252 @@ handle_json_to_yaml(GVariant *event_data, GVariant *params, GVariant **result)
     return TRUE;
 }
 
+/*
+ * yaml_anchor:
+ *
+ * The name that @event gives to what it begins. libyaml compares it with all
+ * those before, and looks for what an alias means among them as well.
+ */
+static const guchar *
+yaml_anchor(const yaml_event_t *event)
+{
+    switch (event->type)
+    {
+    case YAML_SCALAR_EVENT:
+        return event->data.scalar.anchor;
+    case YAML_SEQUENCE_START_EVENT:
+        return event->data.sequence_start.anchor;
+    case YAML_MAPPING_START_EVENT:
+        return event->data.mapping_start.anchor;
+    default:
+        return NULL;
+    }
+}
+
+/*
+ * yaml_check:
+ * @text: what is to be given to yaml-glib
+ * @error: return location for a #GError
+ *
+ * pod_json_check() for YAML: yaml-glib has the names in a mapping in such a
+ * table as well. Says nothing about whether @text is YAML.
+ *
+ * Returns: whether it is read in good time
+ */
+static gboolean
+yaml_check(const gchar  *text,
+           GError      **error)
+{
+    enum { SEQUENCE, WANTS_KEY, WANTS_VALUE };
+    g_autoptr(PodKeyCost) cost = NULL;
+    g_autoptr(GByteArray) open = NULL;
+    yaml_parser_t         parser;
+    const gchar          *p;
+    guint64               prefixes = 0;
+    guint64               tags = 0;
+    guint                 anchors = 0;
+    gboolean              more = TRUE;
+
+    /* A %TAG line is compared with every other, and so is each tag. libyaml
+     * reads them all at once, so this is found out without it. */
+    for (p = text; (p = strstr(p, "%TAG")) != NULL; p++)
+        prefixes++;
+    for (p = text; (p = strchr(p, '!')) != NULL; p++)
+        tags++;
+
+    cost = pod_key_cost_new(strlen(text));
+    pod_key_cost_look(cost, prefixes * (prefixes + tags));
+    if (!pod_key_cost_check(cost, error))
+        return FALSE;
+    open = g_byte_array_new();
+    if (!yaml_parser_initialize(&parser))
+        return TRUE;
+    yaml_parser_set_input_string(&parser, (const guchar *)text, strlen(text));
+
+    /* yaml-glib refuses what is nested deeper, before libyaml reads it. */
+    while (more && open->len <= YAML_NODE_MAX_DEPTH)
+    {
+        yaml_event_t event;
+        guint8      *top = open->len > 0 ? &open->data[open->len - 1] : NULL;
+        guint8       kind;
+
+        if (!yaml_parser_parse(&parser, &event))
+            break;
+        if (event.type == YAML_ALIAS_EVENT || yaml_anchor(&event) != NULL)
+            pod_key_cost_look(cost, anchors);
+        if (yaml_anchor(&event) != NULL)
+            anchors++;
+
+        switch (event.type)
+        {
+        case YAML_SCALAR_EVENT:
+        case YAML_ALIAS_EVENT:
+        case YAML_SEQUENCE_START_EVENT:
+        case YAML_MAPPING_START_EVENT:
+            if (top != NULL && *top == WANTS_KEY)
+            {
+                /* What an alias stands for is not looked up: those that are
+                 * names are all taken to collide. */
+                gboolean      alias = event.type == YAML_ALIAS_EVENT;
+                const guchar *name = alias ? event.data.alias.anchor
+                    : event.type == YAML_SCALAR_EVENT
+                    ? event.data.scalar.value : NULL;
+
+                if (name != NULL)
+                {
+                    PodKey key;
+
+                    pod_key_begin(&key);
+                    while (*name != '\0')
+                        pod_key_feed(cost, &key, (gchar)*name++);
+                    if (alias)
+                        key.hash = 0;
+                    pod_key_cost_add(cost, &key);
+                }
+                *top = WANTS_VALUE;
+            }
+            else if (top != NULL && *top == WANTS_VALUE)
+                *top = WANTS_KEY;
+
+            if (event.type == YAML_SEQUENCE_START_EVENT ||
+                event.type == YAML_MAPPING_START_EVENT)
+            {
+                kind = event.type == YAML_MAPPING_START_EVENT ? WANTS_KEY
+                                                              : SEQUENCE;
+                g_byte_array_append(open, &kind, 1);
+                pod_key_cost_open(cost, kind == WANTS_KEY);
+            }
+            break;
+
+        case YAML_SEQUENCE_END_EVENT:
+        case YAML_MAPPING_END_EVENT:
+            g_byte_array_set_size(open, open->len - 1);
+            pod_key_cost_close(cost);
+            break;
+
+        case YAML_STREAM_END_EVENT:
+            more = FALSE;
+            break;
+
+        default:
+            break;
+        }
+        yaml_event_delete(&event);
+    }
+
+    yaml_parser_delete(&parser);
+    return pod_key_cost_check(cost, error);
+}
+
+/* Appends @value as json-glib writes it. */
+static void
+yaml_append_string(GString     *out,
+                   const gchar *value)
+{
+    g_autoptr(JsonNode) node = NULL;
+    g_autofree gchar   *written = NULL;
+    const gchar        *p;
+
+    for (p = value; (guchar)*p >= 0x20 && *p != '"' && *p != '\\' &&
+                    *p != 0x7f; p++)
+        ;
+    if (*p == '\0')
+    {
+        g_string_append_c(out, '"');
+        g_string_append_len(out, value, p - value);
+        g_string_append_c(out, '"');
+        return;
+    }
+
+    node    = json_node_init_string(json_node_alloc(), value);
+    written = json_to_string(node, FALSE);
+    g_string_append(out, written);
+}
+
+/* Appends a scalar, as yaml_node_to_json_node() has it. */
+static void
+yaml_append_scalar(GString  *out,
+                   YamlNode *scalar)
+{
+    g_autoptr(JsonNode) node = yaml_node_to_json_node(scalar);
+    g_autofree gchar   *written = NULL;
+
+    if (node == NULL || json_node_is_null(node))
+        g_string_append(out, "null");
+    else if (json_node_get_value_type(node) == G_TYPE_STRING)
+        yaml_append_string(out, json_node_get_string(node));
+    else
+    {
+        written = json_to_string(node, FALSE);
+        g_string_append(out, written);
+    }
+}
+
+/*
+ * yaml_append_json:
+ * @level: how many collections it is in
+ *
+ * Appends @node as JSON. That has no aliases, so a node that is used in many
+ * places is written in each, and it goes on no further than POD_OUTPUT_MAX.
+ *
+ * Returns: whether all of it is there
+ */
+static gboolean
+yaml_append_json(GString  *out,
+                 YamlNode *node,
+                 guint     level)
+{
+    guint n;
+    guint i;
+
+    if (out->len > POD_OUTPUT_MAX || level > YAML_NODE_MAX_DEPTH)
+        return FALSE;
+
+    if (node == NULL || yaml_node_get_node_type(node) == YAML_NODE_NULL)
+    {
+        g_string_append(out, "null");
+    }
+    else if (yaml_node_get_node_type(node) == YAML_NODE_MAPPING)
+    {
+        YamlMapping *mapping = yaml_node_get_mapping(node);
+
+        g_string_append_c(out, '{');
+        n = yaml_mapping_get_size(mapping);
+        for (i = 0; i < n; i++)
+        {
+            if (i > 0)
+                g_string_append_c(out, ',');
+            yaml_append_string(out, yaml_mapping_get_key(mapping, i));
+            g_string_append_c(out, ':');
+            if (!yaml_append_json(out, yaml_mapping_get_value(mapping, i),
+                                  level + 1))
+                return FALSE;
+        }
+        g_string_append_c(out, '}');
+    }
+    else if (yaml_node_get_node_type(node) == YAML_NODE_SEQUENCE)
+    {
+        YamlSequence *sequence = yaml_node_get_sequence(node);
+
+        g_string_append_c(out, '[');
+        n = yaml_sequence_get_length(sequence);
+        for (i = 0; i < n; i++)
+        {
+            if (i > 0)
+                g_string_append_c(out, ',');
+            if (!yaml_append_json(out, yaml_sequence_get_element(sequence, i),
+                                  level + 1))
+                return FALSE;
+        }
+        g_string_append_c(out, ']');
+    }
+    else
+    {
+        yaml_append_scalar(out, node);
+    }
+    return out->len <= POD_OUTPUT_MAX;
+}
+
 static gboolean
 handle_yaml_to_json(GVariant *event_data, GVariant *params, GVariant **result)
 {
@@ -1710,6 +2038,14 @@ handle_yaml_to_json(GVariant *event_data, GVariant *params, GVariant **result)
         return FALSE;
     }
 
+    if (!yaml_check(text, &error))
+    {
+        g_free(text);
+        text_fail("yaml_to_json", error->message, event_data, result);
+        g_error_free(error);
+        return FALSE;
+    }
+
     yaml_parser = yaml_parser_new();
     ok          = yaml_parser_load_from_data(yaml_parser, text, -1, &error);
     json_str    = NULL;
@@ -1722,9 +2058,15 @@ handle_yaml_to_json(GVariant *event_data, GVariant *params, GVariant **result)
 
         if (yaml_root != NULL)
         {
-            JsonNode *json_root = yaml_node_to_json_node(yaml_root);
-            json_str = json_to_string(json_root, FALSE);
-            json_node_unref(json_root);
+            GString *json = g_string_new(NULL);
+
+            if (!yaml_append_json(json, yaml_root, 0))
+            {
+                g_string_free(json, TRUE);
+                g_object_unref(yaml_parser);
+                return text_too_much("yaml_to_json", event_data, result);
+            }
+            json_str = g_string_free(json, FALSE);
         }
         else
         {
@@ -1776,7 +2118,7 @@ handle_csv_to_json(GVariant *event_data, GVariant *params, GVariant **result)
         ok        = TRUE;
         first_row = TRUE;
 
-        while (*p != '\0')
+        while (*p != '\0' && json->len <= POD_OUTPUT_MAX)
         {
             GPtrArray *row = csv_parse_row(&p);
             guint      i;
@@ -1788,7 +2130,8 @@ handle_csv_to_json(GVariant *event_data, GVariant *params, GVariant **result)
                 g_string_append_c(json, ',');
 
             g_string_append_c(json, '{');
-            for (i = 0; i < headers->len; i++)
+            /* Every row has all the headers in it. */
+            for (i = 0; i < headers->len && json->len <= POD_OUTPUT_MAX; i++)
             {
                 const gchar *header = (const gchar *)g_ptr_array_index(headers, i);
                 const gchar *value  = (i < row->len)
@@ -1815,6 +2158,12 @@ handle_csv_to_json(GVariant *event_data, GVariant *params, GVariant **result)
         g_ptr_array_unref(headers);
 
     g_free(text);
+
+    if (json->len > POD_OUTPUT_MAX)
+    {
+        g_string_free(json, TRUE);
+        return text_too_much("csv_to_json", event_data, result);
+    }
 
     if (result != NULL)
     {
@@ -1844,6 +2193,14 @@ handle_json_to_csv(GVariant *event_data, GVariant *params, GVariant **result)
     if (text == NULL)
     {
         g_warning("Text: json_to_csv requires a text input");
+        return FALSE;
+    }
+
+    if (!pod_json_check(text, &error))
+    {
+        g_free(text);
+        text_fail("json_to_csv", error->message, event_data, result);
+        g_error_free(error);
         return FALSE;
     }
 
@@ -1897,7 +2254,7 @@ handle_json_to_csv(GVariant *event_data, GVariant *params, GVariant **result)
                 g_string_append_c(csv, '\n');
 
             /* Emit data rows */
-            for (i = 0; i < arr_len; i++)
+            for (i = 0; i < arr_len && csv->len <= POD_OUTPUT_MAX; i++)
             {
                 JsonNode *elem = json_array_get_element(arr, i);
 
@@ -1907,7 +2264,9 @@ handle_json_to_csv(GVariant *event_data, GVariant *params, GVariant **result)
                 {
                     JsonObject *obj = json_node_get_object(elem);
 
-                    for (j = 0; j < headers->len; j++)
+                    /* Every row has all the columns. */
+                    for (j = 0; j < headers->len &&
+                                csv->len <= POD_OUTPUT_MAX; j++)
                     {
                         const gchar *key   = (const gchar *)g_ptr_array_index(headers, j);
                         JsonNode    *val   = json_object_get_member(obj, key);
@@ -1917,7 +2276,9 @@ handle_json_to_csv(GVariant *event_data, GVariant *params, GVariant **result)
                         if (j > 0)
                             g_string_append_c(csv, ',');
 
-                        if (val != NULL)
+                        if (val == NULL)
+                            continue;
+
                         {
                             if (json_node_get_node_type(val) == JSON_NODE_VALUE &&
                                 json_node_get_value_type(val) == G_TYPE_STRING)
@@ -1954,6 +2315,12 @@ handle_json_to_csv(GVariant *event_data, GVariant *params, GVariant **result)
 
     g_object_unref(parser);
     g_free(text);
+
+    if (csv->len > POD_OUTPUT_MAX)
+    {
+        g_string_free(csv, TRUE);
+        return text_too_much("json_to_csv", event_data, result);
+    }
 
     if (result != NULL)
     {
@@ -2431,7 +2798,11 @@ pod_text_module_get_help(PodModule *module)
         "  - extract_* handlers return a JSON array string in 'value', the first match\n"
         "    in 'first', a count in 'count', and a boolean 'found'.\n"
         "  - json_to_yaml emits standard block-style YAML.\n"
-        "  - csv_to_json expects the first row to be column headers.\n";
+        "  - csv_to_json expects the first row to be column headers.\n"
+        "  - A text of which a handler would make more than 16 MiB, such as a CSV\n"
+        "    with thousands of columns and of rows, makes it fail; so does JSON or\n"
+        "    YAML with names that repeat or collide thousands of times in one\n"
+        "    object, where it is converted. Neither counts against the pod.\n";
 }
 
 static gboolean

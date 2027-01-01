@@ -10,6 +10,9 @@
 #include <podomation.h>
 #include <string.h>
 
+#include "pod-test-cpu.h"
+#include "pod-test-quiet.h"
+
 /*
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
@@ -485,6 +488,63 @@ test_json_module_numbers(void)
 	g_object_unref(m);
 }
 
+/* Breaks if names that were made to collide, or to repeat, keep a handler
+ * busy, or if it fails for them as if it were the pod's fault. */
+static void
+test_json_module_names(void)
+{
+	static const gchar *const handlers[] = {
+		"parse", "extract", "keys", "length"
+	};
+	g_autoptr(PodJsonModule) module = g_object_new(POD_TYPE_JSON_MODULE,
+	                                               NULL);
+	g_autofree gchar        *first = NULL;
+	gchar                   *texts[3];
+	guint                    i;
+	guint                    k;
+
+	first    = pod_test_names("{", "\"", "\":1", ",", ",", 20000, FALSE);
+	texts[0] = pod_test_names("{", "\"", "\":1", ",", "}", 20000, FALSE);
+	texts[1] = pod_test_names("{", "\"", "\":1", ",", "}", 20000, TRUE);
+	texts[2] = pod_test_names(first, "\"", "\":1", ",", "}", 20000, FALSE);
+
+	for (i = 0; i < G_N_ELEMENTS(handlers); i++)
+		for (k = 0; k < G_N_ELEMENTS(texts); k++)
+		{
+			g_autoptr(GVariant) params = NULL;
+			g_autoptr(GVariant) result = NULL;
+			g_autofree gchar   *said = NULL;
+			PodTestQuiet        quiet;
+			gboolean            ok;
+			gint64              took;
+
+			params = g_variant_ref_sink(
+				g_variant_new("(ss)", texts[k], "name7"));
+			pod_test_quiet_begin(&quiet);
+			took = pod_test_cpu_ms();
+			ok   = pod_event_handler_handle_event(
+				POD_EVENT_HANDLER(module), handlers[i], NULL,
+				params, &result);
+			took = pod_test_cpu_ms() - took;
+			said = pod_test_quiet_end(&quiet);
+			if (result != NULL)
+				g_variant_take_ref(result);
+
+			g_test_message("%s %u: %d ms", handlers[i], k,
+			               (gint)took);
+			g_assert_cmpint(ok, ==, k == 0);
+			g_assert_cmpint(took, <, POD_TEST_CPU_LIMIT(400));
+			g_assert_nonnull(result);
+			g_assert_cmpint(g_variant_lookup(result, "error", "s",
+			                                 NULL), ==, k > 0);
+			g_assert_cmpint(strstr(said, "undecided") != NULL, ==,
+			                k > 0);
+		}
+	for (k = 0; k < G_N_ELEMENTS(texts); k++)
+		g_free(texts[k]);
+}
+
+
 int
 main(int   argc,
      char *argv[])
@@ -533,6 +593,7 @@ main(int   argc,
 	                test_json_module_handler_params_unknown);
 
 	g_test_add_func("/json-module/numbers", test_json_module_numbers);
+	g_test_add_func("/json-module/names", test_json_module_names);
 
 	return g_test_run();
 }

@@ -11,6 +11,7 @@
 #include <string.h>
 #include "pod-test-variant.h"
 #include "pod-test-filter.h"
+#include "pod-test-cpu.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -512,6 +513,167 @@ test_transform_undecided(void)
 	pod_test_filter_undecided(POD_TYPE_TRANSFORM_MODULE, cases, G_N_ELEMENTS(cases));
 }
 
+/* template() with the text as the template and as "body" of the event. */
+static GVariant *
+run_template(GVariant    *event,
+             const gchar *text,
+             gboolean    *ok,
+             gint64      *took)
+{
+	g_autoptr(PodTransformModule) module = NULL;
+	g_autoptr(GVariant)           params = NULL;
+	GVariant                     *result = NULL;
+
+	module = g_object_new(POD_TYPE_TRANSFORM_MODULE, NULL);
+	params = g_variant_ref_sink(g_variant_new("(s)", text));
+	*took  = pod_test_cpu_ms();
+	*ok    = pod_event_handler_handle_event(POD_EVENT_HANDLER(module),
+	                                        "template", event, params,
+	                                        &result);
+	*took  = pod_test_cpu_ms() - *took;
+	return result != NULL ? g_variant_take_ref(result) : NULL;
+}
+
+/* Breaks if a template that came with the event makes more of it than there
+ * is room for, or takes time by the square of its length. */
+static void
+test_transform_template_bounded(void)
+{
+	g_autofree gchar   *bodies = pod_test_text("{body}", 96 * 1024, "");
+	g_autofree gchar   *open = pod_test_text("{", 1000 * 1000, "");
+	g_autofree gchar   *names = pod_test_text("{name}", 96 * 1024, "");
+	g_autofree gchar   *said = NULL;
+	g_autoptr(GVariant) event = NULL;
+	g_autoptr(GVariant) many = NULL;
+	GVariantBuilder     builder;
+	PodTestQuiet        quiet;
+	guint               i;
+
+	/* 16,000 times 96 KB. */
+	event = g_variant_ref_sink(g_variant_new_parsed("{'body': <%s>}",
+	                                                bodies));
+	{
+		g_autoptr(GVariant) result = NULL;
+		gboolean            ok;
+		gint64              took;
+
+		pod_test_quiet_begin(&quiet);
+		result = run_template(event, bodies, &ok, &took);
+		said   = pod_test_quiet_end(&quiet);
+		g_assert_false(ok);
+		g_assert_cmpint(took, <, POD_TEST_CPU_LIMIT(500));
+		g_assert_nonnull(strstr(said, "16 MiB"));
+		g_assert_cmpuint(g_variant_n_children(result), ==, 1);
+		g_assert_true(g_variant_lookup(result, "error", "s", NULL));
+	}
+
+	/* A brace that none closes, a million times. */
+	{
+		g_autoptr(GVariant) result = NULL;
+		const gchar        *value = NULL;
+		gboolean            ok;
+		gint64              took;
+
+		result = run_template(event, open, &ok, &took);
+		g_assert_true(ok);
+		g_assert_cmpint(took, <, POD_TEST_CPU_LIMIT(200));
+		g_assert_true(g_variant_lookup(result, "value", "&s", &value));
+		g_assert_cmpstr(value, ==, open);
+	}
+
+	/* A great many placeholders in an event with a great many fields. */
+	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+	for (i = 0; i < 10000; i++)
+	{
+		g_autofree gchar *name = g_strdup_printf("field%u", i);
+
+		g_variant_builder_add(&builder, "{sv}", name,
+		                      g_variant_new_int32((gint32)i));
+	}
+	g_variant_builder_add(&builder, "{sv}", "name",
+	                      g_variant_new_string("x"));
+	many = g_variant_ref_sink(g_variant_builder_end(&builder));
+	{
+		g_autoptr(GVariant) result = NULL;
+		const gchar        *value = NULL;
+		gboolean            ok;
+		gint64              took;
+
+		result = run_template(many, names, &ok, &took);
+		g_assert_true(ok);
+		g_assert_cmpint(took, <, POD_TEST_CPU_LIMIT(500));
+		g_assert_true(g_variant_lookup(result, "value", "&s", &value));
+		g_assert_cmpuint(strlen(value), ==, strlen(names) / 6);
+	}
+}
+
+/* What the handler was. */
+static gchar *
+template_was(GVariant    *event,
+             const gchar *p)
+{
+	GString *output = g_string_new(NULL);
+
+	while (*p != '\0')
+	{
+		const gchar         *end = *p == '{' ? strchr(p, '}') : NULL;
+		g_autofree gchar    *key = NULL;
+		g_autoptr(GVariant)  value = NULL;
+
+		if (end == NULL)
+		{
+			g_string_append_c(output, *p++);
+			continue;
+		}
+		key   = g_strndup(p + 1, (gsize)(end - p - 1));
+		value = g_variant_lookup_value(event, key, NULL);
+		if (value != NULL)
+		{
+			g_autofree gchar *text = variant_to_string(value);
+
+			g_string_append(output, text);
+		}
+		else
+			g_string_append_printf(output, "{%s}", key);
+		p = end + 1;
+	}
+	return g_string_free(output, FALSE);
+}
+
+/* Breaks if an ordinary template is filled in another way than it was. */
+static void
+test_transform_template_same_as_before(void)
+{
+	static const gchar *const pieces[] = {
+		"{", "}", "{a}", "{b}", "{n}", "{d}", "{x}", "{}", "a", " ",
+		"\303\251", "{{a}}", "{a b}"
+	};
+	g_autoptr(GVariant) event = g_variant_ref_sink(g_variant_new_parsed(
+		"{'a': <'one'>, 'b': <'{a}'>, 'a': <'two'>, 'n': <7>, "
+		"'d': <{'k': <[1, 2]>}>, '': <'empty'>, 'a b': <true>}"));
+	guint               i;
+
+	for (i = 0; i < 20000; i++)
+	{
+		g_autoptr(GString)  text = g_string_new(NULL);
+		g_autoptr(GVariant) result = NULL;
+		g_autofree gchar   *want = NULL;
+		const gchar        *got = NULL;
+		gint                n = g_test_rand_int_range(0, 12);
+		gboolean            ok;
+		gint64              took;
+
+		while (n-- > 0)
+			g_string_append(text, pieces[g_test_rand_int_range(
+				0, (gint)G_N_ELEMENTS(pieces))]);
+		want   = template_was(event, text->str);
+		result = run_template(event, text->str, &ok, &took);
+		g_assert_true(ok);
+		g_assert_true(g_variant_lookup(result, "value", "&s", &got));
+		g_assert_cmpstr(got, ==, want);
+	}
+}
+
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
@@ -560,6 +722,10 @@ main(int   argc,
 	                test_transform_filter_matches_case_insensitive);
 
 	g_test_add_func("/transform/undecided", test_transform_undecided);
+	g_test_add_func("/transform/template-bounded",
+	                test_transform_template_bounded);
+	g_test_add_func("/transform/template-same-as-before",
+	                test_transform_template_same_as_before);
 
 	return g_test_run();
 }

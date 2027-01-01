@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "core/pod-key-cost-private.h"
 #include "pod-fileio-module.h"
 
 /* ------------------------------------------------------------------ */
@@ -1893,10 +1894,7 @@ handler_parse_xml (PodFileioModule *self,
         /* Also try open tag with attributes: <tag ...> */
         content_end = strstr (content_start, close_tag);
         if (content_end == NULL)
-        {
-            p = content_start;
-            continue;
-        }
+            break;      /* none closes what comes behind it, either */
 
         if (first_value == NULL)
             first_value = g_strndup (content_start,
@@ -1920,18 +1918,12 @@ handler_parse_xml (PodFileioModule *self,
 
             gt = strchr (p + open_attr_len, '>');
             if (gt == NULL)
-            {
-                p += open_attr_len;
-                continue;
-            }
+                break;
 
             content_start = gt + 1;
             content_end   = strstr (content_start, close_tag);
             if (content_end == NULL)
-            {
-                p = content_start;
-                continue;
-            }
+                break;
 
             if (first_value == NULL)
                 first_value = g_strndup (content_start,
@@ -2190,6 +2182,87 @@ handler_checksum (PodFileioModule *self,
 /* PodEventHandler interface                                           */
 /* ------------------------------------------------------------------ */
 
+/*
+ * pairs_check:
+ * @data: what to_json is given
+ * @error: return location for a #GError
+ *
+ * pod_json_check() for the names that to_json makes an object of.
+ *
+ * Returns: whether that is done in good time
+ */
+static gboolean
+pairs_check (const gchar  *data,
+             GError      **error)
+{
+    g_autoptr(PodKeyCost) cost = pod_key_cost_new (strlen (data));
+
+    pod_key_cost_open (cost, TRUE);
+    while (*data != '\0')
+    {
+        gsize length = strcspn (data, ",\n\r");
+        gsize name = strcspn (data, "=,\n\r");
+
+        if (name < length)
+        {
+            const gchar *from = data;
+            const gchar *to = data + name;
+            PodKey       key;
+
+            while (from < to && g_ascii_isspace (*from))
+                from++;
+            while (to > from && g_ascii_isspace (to[-1]))
+                to--;
+            pod_key_begin (&key);
+            while (from < to)
+                pod_key_feed (cost, &key, *from++);
+            pod_key_cost_add (cost, &key);
+        }
+        data += length + (data[length] != '\0' ? 1 : 0);
+    }
+    return pod_key_cost_check (cost, error);
+}
+
+/*
+ * names_check:
+ * @event_name: the handler that is called
+ * @event_data: (nullable): what it is given besides @params
+ *
+ * Whether the handler gets through the names in its text in good time, if it
+ * is one that puts them into an object. They may be somebody else's.
+ *
+ * Returns: %FALSE if the handler is to fail, after saying so
+ */
+static gboolean
+names_check (const gchar *event_name,
+             GVariant    *event_data,
+             GVariant    *params)
+{
+    g_autoptr(GError)  error = NULL;
+    const gchar       *text = NULL;
+
+    if (g_strcmp0 (event_name, "to_json") == 0)
+    {
+        text = param_string (params, 0);
+        if (text == NULL || pairs_check (text, &error))
+            return TRUE;
+    }
+    else
+    {
+        if (g_strcmp0 (event_name, "parse_json") == 0)
+            text = param_string (params, 0);
+        else if (g_strcmp0 (event_name, "write_csv") == 0)
+            text = param_string (params, 1);
+        if (text == NULL || pod_json_check (text, &error))
+            return TRUE;
+    }
+
+    g_warning ("FileioModule: %s is undecided: %s", event_name,
+               error->message);
+    pod_dispatch_undecided (event_data);
+    return FALSE;
+}
+
 static gboolean
 pod_fileio_module_handle_event (PodEventHandler  *handler,
                                 const gchar      *event_name,
@@ -2199,9 +2272,13 @@ pod_fileio_module_handle_event (PodEventHandler  *handler,
 {
     PodFileioModule *self = POD_FILEIO_MODULE (handler);
 
-    (void) event_data;
-
     g_return_val_if_fail (event_name != NULL, FALSE);
+
+    if (!names_check (event_name, event_data, params))
+    {
+        if (result) *result = NULL;
+        return FALSE;
+    }
 
     if (g_strcmp0 (event_name, "read_file") == 0)
         return handler_read_file (self, params, result);
@@ -2593,6 +2670,9 @@ pod_fileio_module_get_help (PodModule *module)
         "    and CRLF line endings are handled correctly.\n"
         "  - parse_json supports dot-notation for nested access including\n"
         "    numeric indices for arrays (e.g. \"items.0.name\").\n"
+        "  - parse_json, write_csv and to_json fail on a text in which thousands\n"
+        "    of names of one object repeat or collide. That does not count\n"
+        "    against the pod.\n"
         "  - The XML parser is intentionally simple (tag-based extraction only).\n"
         "    For complex XML processing, pipe through shell->exec with xmlstarlet.\n"
         "  - File operations use GLib/GIO for portability across Linux/macOS.\n";

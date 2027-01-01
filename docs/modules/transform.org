@@ -89,6 +89,8 @@ Render a template string by replacing ={key}= placeholders with values from the 
 |---------+--------+--------------------------|
 | =value= | string | Rendered template output |
 
+The template may come from outside, and may then ask for a long field many times. The handler fails rather than make more than 16 MiB of it, and =result= has =error= and nothing else. That does not count for the pod's health or a circuit breaker.
+
 *** =filter=
 :PROPERTIES:
 :CUSTOM_ID: filter

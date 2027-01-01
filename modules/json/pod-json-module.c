@@ -113,6 +113,50 @@ get_string_param_at(GVariant *params, gsize index)
     return s;
 }
 
+/*
+ * load_text:
+ * @handler_name: the handler that is given @json_str
+ * @event_data: what it was given besides
+ * @result: (out) (optional): where its result goes
+ *
+ * Parses @json_str, unless it was made to take a long time: then the handler
+ * fails because of its text, and the result holds "error".
+ *
+ * Returns: whether @parser has it
+ */
+static gboolean
+load_text(JsonParser   *parser,
+          const gchar  *handler_name,
+          const gchar  *json_str,
+          GVariant     *event_data,
+          GVariant    **result)
+{
+    g_autoptr(GError) error = NULL;
+
+    if (!pod_json_check(json_str, &error))
+    {
+        g_warning("json: %s is undecided: %s", handler_name, error->message);
+        pod_dispatch_undecided(event_data);
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "error",
+                                  pod_variant_new_string_lossy(error->message));
+            *result = g_variant_builder_end(&rb);
+        }
+        return FALSE;
+    }
+
+    if (!json_parser_load_from_data(parser, json_str, -1, &error))
+    {
+        g_warning("json: %s failed: %s", handler_name, error->message);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* Forward declaration */
 static GVariant *json_node_to_gvariant(JsonNode *node);
 
@@ -271,9 +315,6 @@ handle_parse(GVariant  *params,
     g_autoptr(JsonParser) parser = NULL;
     g_autofree gchar     *json_str = NULL;
     JsonNode             *root;
-    GError               *error = NULL;
-
-    (void)event_data;
 
     json_str = get_first_string_param(params);
     if (json_str == NULL || *json_str == '\0')
@@ -283,12 +324,8 @@ handle_parse(GVariant  *params,
     }
 
     parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, json_str, -1, &error))
-    {
-        g_warning("json: parse failed: %s", error->message);
-        g_error_free(error);
+    if (!load_text(parser, "parse", json_str, event_data, result))
         return FALSE;
-    }
 
     root = json_parser_get_root(parser);
     if (root == NULL)
@@ -361,7 +398,6 @@ handle_extract(GVariant  *params,
     g_autofree gchar     *path_str = NULL;
     JsonNode             *root;
     JsonNode             *current;
-    GError               *error = NULL;
     gchar               **path_parts;
     guint                 i;
 
@@ -377,12 +413,8 @@ handle_extract(GVariant  *params,
     }
 
     parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, json_str, -1, &error))
-    {
-        g_warning("json: extract parse failed: %s", error->message);
-        g_error_free(error);
+    if (!load_text(parser, "extract", json_str, event_data, result))
         return FALSE;
-    }
 
     root = json_parser_get_root(parser);
     if (root == NULL)
@@ -510,7 +542,6 @@ handle_keys(GVariant  *params,
     g_autoptr(JsonParser) parser = NULL;
     g_autofree gchar     *json_str = NULL;
     JsonNode             *root;
-    GError               *error = NULL;
 
     (void)event_data;
 
@@ -522,12 +553,8 @@ handle_keys(GVariant  *params,
     }
 
     parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, json_str, -1, &error))
-    {
-        g_warning("json: keys parse failed: %s", error->message);
-        g_error_free(error);
+    if (!load_text(parser, "keys", json_str, event_data, result))
         return FALSE;
-    }
 
     root = json_parser_get_root(parser);
     if (root == NULL ||
@@ -587,7 +614,6 @@ handle_length(GVariant  *params,
     g_autoptr(JsonParser) parser = NULL;
     g_autofree gchar     *json_str = NULL;
     JsonNode             *root;
-    GError               *error = NULL;
     guint                 len = 0;
 
     (void)event_data;
@@ -600,12 +626,8 @@ handle_length(GVariant  *params,
     }
 
     parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, json_str, -1, &error))
-    {
-        g_warning("json: length parse failed: %s", error->message);
-        g_error_free(error);
+    if (!load_text(parser, "length", json_str, event_data, result))
         return FALSE;
-    }
 
     root = json_parser_get_root(parser);
     if (root != NULL)
@@ -814,7 +836,9 @@ pod_json_module_get_help(PodModule *module)
         "    for DSL string-comparison compatibility.\n"
         "  - Nested objects become nested a{sv} dicts (->property works).\n"
         "  - Arrays become av variants (iterable with foreach).\n"
-        "  - null values become empty strings.\n";
+        "  - null values become empty strings.\n"
+        "  - An object in which thousands of names repeat or collide is not\n"
+        "    parsed: the handler fails, which does not count against the pod.\n";
 }
 
 static gboolean

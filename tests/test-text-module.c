@@ -11,6 +11,7 @@
 #include <string.h>
 #include <json-glib/json-glib.h>
 #include "pod-test-filter.h"
+#include "pod-test-cpu.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -1560,12 +1561,8 @@ test_same_as_before(void)
         gchar             text[40];
         guint             length = (guint)g_test_rand_int_range(0, 39);
         guint             k;
-        gint              count_old;
-        gint              count_new;
-        g_autofree gchar *first_old = NULL;
-        g_autofree gchar *first_new = NULL;
-        g_autofree gchar *all_old = NULL;
-        g_autofree gchar *all_new = NULL;
+        g_auto(GStrv)     all_old = NULL;
+        g_auto(GStrv)     all_new = NULL;
         g_autofree gchar *bare_old = NULL;
         g_autofree gchar *bare_new = NULL;
 
@@ -1586,19 +1583,408 @@ test_same_as_before(void)
                 0, (gint)strlen(letters))];
         text[length] = '\0';
 
-        all_old = extract_all_matches(text, before, &first_old, &count_old,
-                                      NULL);
-        all_new = extract_all_matches(text, EMAIL_PATTERN, &first_new,
-                                      &count_new, NULL);
-        g_assert_cmpstr(all_new, ==, all_old);
-        g_assert_cmpstr(first_new, ==, first_old);
-        found += (guint)count_new;
+        all_old = pod_regex_find_all(before, text, FALSE, NULL);
+        all_new = pod_regex_find_all(EMAIL_PATTERN, text, FALSE, NULL);
+        g_assert_cmpstrv(all_new, all_old);
+        found += g_strv_length(all_new);
 
         bare_old = g_regex_replace_literal(tags, text, -1, 0, "", 0, NULL);
         bare_new = html_strip_tags(text);
         g_assert_cmpstr(bare_new, ==, bare_old);
     }
     g_assert_cmpuint(found, >, 100);
+}
+
+/* ================================================================== */
+/* Texts of which too much would be made, or for too long             */
+/* ================================================================== */
+
+/* What a handler makes of @text, and in how much time of this thread. */
+static GVariant *
+run_handler(const gchar *handler,
+            const gchar *text,
+            const gchar *second,
+            gboolean    *ok,
+            gint64      *took)
+{
+    g_autoptr(PodTextModule) module = g_object_new(POD_TYPE_TEXT_MODULE, NULL);
+    g_autoptr(GVariant)      params = NULL;
+    GVariant                *result = NULL;
+
+    params = g_variant_ref_sink(g_variant_new("(ss)", text, second));
+    *took  = pod_test_cpu_ms();
+    *ok    = pod_event_handler_handle_event(POD_EVENT_HANDLER(module), handler,
+                                            NULL, params, &result);
+    *took  = pod_test_cpu_ms() - *took;
+    return result != NULL ? g_variant_take_ref(result) : NULL;
+}
+
+/* @unit @n times, between @head and @tail. */
+static gchar *
+around(const gchar *head,
+       const gchar *unit,
+       guint        n,
+       const gchar *tail)
+{
+    GString *text = g_string_new(head);
+
+    while (n-- > 0)
+        g_string_append(text, unit);
+    g_string_append(text, tail);
+    return g_string_free(text, FALSE);
+}
+
+/* Breaks if what a handler makes of a text is not bounded while it is made:
+ * these would be a gigabyte and more. Or if it gives up on one without saying
+ * that it is the text's doing. */
+static void
+test_output_bounded(void)
+{
+    g_autofree gchar *commas = around("", ",", 40000, "");
+    g_autofree gchar *columns = pod_test_names("[{", "\"", "\":1", ",", "}",
+                                               5000, FALSE);
+    g_autofree gchar *wide = pod_test_text("a", 100 * 1024, "");
+    g_autofree gchar *nested = around("", "[", 200, "");
+    g_autofree gchar *anchor = g_strconcat("- &a ", wide, "\n", NULL);
+    struct
+    {
+        const gchar *handler;
+        const gchar *second;
+        gchar       *text;
+    } cases[] = {
+        { "csv_to_json", "", around(commas, "\n", 40000, "") },
+        { "csv_to_json", "", around(wide, "\na", 20000, "") },
+        { "json_to_csv", "", around(columns, ",{}", 200000, "]") },
+        { "json_to_yaml", "", around(nested, "1,", 400000, "1") },
+        { "yaml_to_json", "", around(anchor, "- *a\n", 20000, "") },
+        { "indent", "256", around("", "\n", 4000000, "") },
+        { "repeat", "1000", g_strdup(wide) }
+    };
+    guint i;
+    guint k;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autoptr(GVariant)  result = NULL;
+        g_autofree gchar    *said = NULL;
+        g_autofree gchar    *text = cases[i].text;
+        PodTestFilterCase    rule = { NULL, NULL, NULL };
+        g_autofree gchar    *call = NULL;
+        PodTestQuiet         quiet;
+        gboolean             ok;
+        gint64               took;
+
+        /* Its brackets are to be closed. */
+        if (g_strcmp0(cases[i].handler, "json_to_yaml") == 0)
+        {
+            GString *closed = g_string_new(text);
+
+            for (k = 0; k < 200; k++)
+                g_string_append_c(closed, ']');
+            g_free(text);
+            text = g_string_free(closed, FALSE);
+        }
+
+        pod_test_quiet_begin(&quiet);
+        result = run_handler(cases[i].handler, text, cases[i].second, &ok,
+                             &took);
+        said = pod_test_quiet_end(&quiet);
+        g_test_message("%s: %d ms, %" G_GSIZE_FORMAT " bytes of result",
+                       cases[i].handler, (gint)took,
+                       result != NULL ? g_variant_get_size(result) : 0);
+        g_assert_false(ok);
+        g_assert_cmpint(took, <, POD_TEST_CPU_LIMIT(1500));
+        g_assert_nonnull(strstr(said, "16 MiB"));
+        g_assert_nonnull(result);
+        g_assert_cmpuint(g_variant_n_children(result), ==, 1);
+        g_assert_true(g_variant_lookup(result, "error", "s", NULL));
+
+        /* And in a rule, where it must not count against the pod. */
+        if (*cases[i].second != '\0')
+            continue;
+        call = g_strdup_printf("text->%s()", cases[i].handler);
+        rule.call     = call;
+        pod_test_soon = 10 * G_TIME_SPAN_SECOND;
+        pod_test_filter(POD_TYPE_TEXT_MODULE, &rule, text, POD_FILTER_FAILED,
+                        "16 MiB");
+        pod_test_soon = POD_TEST_SOON;
+    }
+}
+
+/* Breaks if what somebody else calls things, or how long a word is, decides
+ * how long a handler takes over as many bytes. */
+static void
+test_time_bounded(void)
+{
+    g_autofree gchar *first = pod_test_names("{", "\"", "\":1", ",", ",",
+                                             20000, FALSE);
+    g_autofree gchar *flow = pod_test_names("{", "", ": 1", ", ", ", ",
+                                            20000, FALSE);
+    struct
+    {
+        const gchar *handler;
+        gboolean     ok;
+        gchar       *text;
+    } cases[] = {
+        { "html_strip", TRUE, around("", "&", 1000000, "") },
+        { "unique_lines", TRUE,
+          pod_test_names("", "", "", "\n", "", 50000, TRUE) },
+        { "word_count", TRUE, around("", "\303\251", 200000, "") },
+        { "is_json", TRUE,
+          pod_test_names("{", "\"", "\":1", ",", "}", 30000, TRUE) },
+        { "is_json", TRUE,
+          pod_test_names(first, "\"", "\":1", ",", "}", 20000, FALSE) },
+        { "json_to_yaml", FALSE,
+          pod_test_names("{", "\"", "\":1", ",", "}", 20000, TRUE) },
+        { "json_to_csv", FALSE,
+          pod_test_names("[{", "\"", "\":1", ",", "}]", 20000, TRUE) },
+        { "json_to_csv", FALSE,
+          pod_test_names(first, "\"", "\":1", ",", "}", 20000, FALSE) },
+        { "yaml_to_json", FALSE,
+          pod_test_names("", "", ": 1", "\n", "\n", 20000, TRUE) },
+        { "yaml_to_json", FALSE,
+          pod_test_names("[{", "", ": [*x, {}]", ", ", "}]", 20000, TRUE) },
+        { "yaml_to_json", FALSE,
+          pod_test_names(flow, "", ": 1", ", ", "}", 20000, FALSE) },
+        { "yaml_to_json", FALSE,
+          pod_test_names("", "- &", " 1", "\n", "\n", 20000, FALSE) },
+        { "yaml_to_json", FALSE,
+          pod_test_names("", "%TAG !", "! x", "\n", "\n--- a\n", 20000,
+                         FALSE) },
+        { "yaml_to_json", FALSE,
+          pod_test_names("", "*", " : 1", "\n", "\n", 20000, FALSE) },
+        /* Many names are no reason to give up. */
+        { "yaml_to_json", TRUE,
+          pod_test_names("", "", ": 1", "\n", "\n", 60000, FALSE) },
+        { "json_to_yaml", TRUE,
+          pod_test_names("{", "\"", "\":1", ",", "}", 60000, FALSE) }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autoptr(GVariant)  result = NULL;
+        g_autofree gchar    *said = NULL;
+        g_autofree gchar    *text = cases[i].text;
+        PodTestQuiet         quiet;
+        gboolean             ok;
+        gint64               took;
+
+        pod_test_quiet_begin(&quiet);
+        result = run_handler(cases[i].handler, text, "", &ok, &took);
+        said = pod_test_quiet_end(&quiet);
+        g_test_message("%u %s: %d ms", i, cases[i].handler, (gint)took);
+        g_assert_cmpint(ok, ==, cases[i].ok);
+        g_assert_cmpint(took, <, POD_TEST_CPU_LIMIT(1000));
+        g_assert_nonnull(result);
+        if (ok)
+        {
+            g_assert_cmpstr(said, ==, "");
+            g_assert_false(g_variant_lookup(result, "error", "s", NULL));
+        }
+        else
+        {
+            g_assert_nonnull(strstr(said, "repeat or collide"));
+            g_assert_cmpuint(g_variant_n_children(result), ==, 1);
+            g_assert_true(g_variant_lookup(result, "error", "s", NULL));
+        }
+    }
+}
+
+/* The patterns of this module, where they are not compiled to machine code:
+ * 200 KB took seconds. */
+static void
+test_extract_without_jit(void)
+{
+    g_autoptr(GVariant) result = NULL;
+    g_autofree gchar   *text = NULL;
+    gboolean            ok;
+    gint64              took;
+    gint                count = 0;
+
+    if (!POD_TEST_WITHOUT_JIT(60))
+        return;
+    text   = pod_test_text("1 ", 200 * 1024, "");
+    result = run_handler("extract_numbers", text, "", &ok, &took);
+    g_assert_true(ok);
+    g_assert_true(g_variant_lookup(result, "count", "i", &count));
+    g_assert_cmpint(count, ==, 100 * 1024);
+    g_assert_cmpint(took, <, POD_TEST_CPU_LIMIT(500));
+}
+
+/* These are what the handlers were. */
+
+static gchar *
+unique_lines_was(const gchar *text)
+{
+    g_auto(GStrv)         lines = g_strsplit(text, "\n", -1);
+    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
+    GString              *out = g_string_new(NULL);
+    guint                 i;
+
+    for (i = 0; lines[i] != NULL; i++)
+    {
+        if (!g_hash_table_add(seen, lines[i]))
+            continue;
+        if (i > 0)
+            g_string_append_c(out, '\n');
+        g_string_append(out, lines[i]);
+    }
+    return g_string_free(out, FALSE);
+}
+
+static gchar *
+indent_was(const gchar *text)
+{
+    g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+    guint         i;
+
+    for (i = 0; lines[i] != NULL; i++)
+    {
+        gchar *line = lines[i];
+
+        lines[i] = g_strconcat("   ", line, NULL);
+        g_free(line);
+    }
+    return g_strjoinv("\n", lines);
+}
+
+static gchar *
+word_count_was(const gchar *text)
+{
+    g_auto(GStrv) words = g_str_tokenize_and_fold(text, NULL, NULL);
+
+    return g_strdup_printf("%u", g_strv_length(words));
+}
+
+static gchar *
+html_strip_was(const gchar *text)
+{
+    static const gchar *const entities[][2] = {
+        { "&amp;", "&" }, { "&lt;", "<" }, { "&gt;", ">" },
+        { "&quot;", "\"" }, { "&apos;", "'" }, { "&nbsp;", " " }
+    };
+    g_autofree gchar *bare = html_strip_tags(text);
+    GString          *out = g_string_new(NULL);
+    const gchar      *p = bare;
+    guint             i;
+
+    while (*p != '\0')
+    {
+        for (i = 0; i < G_N_ELEMENTS(entities); i++)
+        {
+            if (g_str_has_prefix(p, entities[i][0]))
+                break;
+        }
+        if (i < G_N_ELEMENTS(entities))
+        {
+            g_string_append(out, entities[i][1]);
+            p += strlen(entities[i][0]);
+        }
+        else
+            g_string_append_c(out, *p++);
+    }
+    return g_string_free(out, FALSE);
+}
+
+static gchar *
+yaml_to_json_was(const gchar *text)
+{
+    g_autoptr(YamlParser) parser = yaml_parser_new();
+    g_autoptr(JsonNode)   root = NULL;
+
+    if (!yaml_parser_load_from_data(parser, text, -1, NULL) ||
+        yaml_parser_get_root(parser) == NULL)
+        return g_strdup("");
+    root = yaml_node_to_json_node(yaml_parser_get_root(parser));
+    return json_to_string(root, FALSE);
+}
+
+/* Breaks if one of the handlers that were written anew makes something else
+ * of an ordinary text. */
+static void
+test_handlers_same_as_before(void)
+{
+    static const struct
+    {
+        const gchar  *handler;
+        gchar      *(*was)(const gchar *text);
+    } handlers[] = {
+        { "unique_lines", unique_lines_was },
+        { "indent", indent_was },
+        { "word_count", word_count_was },
+        { "html_strip", html_strip_was },
+        { "yaml_to_json", yaml_to_json_was }
+    };
+    static const gchar *const pieces[] = {
+        "a", "b", "aa", "\n", "\n", " ", "  ", "&amp;", "&lt;", "&quot;",
+        "&nbsp;", "&apos;", "&gt;", "&", "&am", "<b>", "<", ">", "\303\251",
+        "\314\201", "1", "- ", "- ", "a: ", "b: ", "[", "]", "{", "}", ", ",
+        "&x ", "*x", "\"", "'", "1.5", "true", "~", "0x10", "\"\\n\\x01\\\"\"",
+        "? ", "#", "1e3", ".inf", "\t", "|\n "
+    };
+    guint made = 0;
+    guint i;
+    guint k;
+
+    for (i = 0; i < 40000; i++)
+    {
+        g_autoptr(GString) text = g_string_new(NULL);
+        gint               n = g_test_rand_int_range(0, 16);
+
+        while (n-- > 0)
+            g_string_append(text, pieces[g_test_rand_int_range(
+                0, (gint)G_N_ELEMENTS(pieces))]);
+
+        for (k = 0; k < G_N_ELEMENTS(handlers); k++)
+        {
+            g_autofree gchar   *want = handlers[k].was(text->str);
+            g_autoptr(GVariant) result = NULL;
+            const gchar        *got = NULL;
+            gboolean            ok;
+            gint64              took;
+
+            result = run_handler(handlers[k].handler, text->str, "3", &ok,
+                                 &took);
+            g_assert_true(ok);
+            g_assert_true(g_variant_lookup(result, "value", "&s", &got));
+            g_assert_cmpstr(got, ==, want);
+            if (k == G_N_ELEMENTS(handlers) - 1 && strlen(got) > 6)
+                made++;
+        }
+    }
+    g_test_message("%u YAML texts", made);
+    g_assert_cmpuint(made, >, 500);
+}
+
+/* Breaks if yaml_size() counts more than there is, and a text is refused
+ * that would have fit, or so much less that it bounds nothing. */
+static void
+test_yaml_size(void)
+{
+    static const gchar *const texts[] = {
+        "[[[[1,2,3],4],[5,6]],{\"a\":[1,2,{\"b\":[3,[4,5]],\"c\":{}}]}]",
+        "{\"a\":{\"b\":{\"c\":{\"d\":1,\"e\":2},\"f\":[{\"g\":1,\"h\":2}]}}}",
+        "{}", "[]", "1", "null", "[[],[],{}]", "[[[[[[[[1,1,1,1,1,1,1,1]]]]]]]]",
+        "{\"a\":[[1,2],[3,[4,[5,6,7,8]]]],\"b\":{\"c\":[1,2,3]}}"
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(texts); i++)
+    {
+        g_autoptr(JsonNode) node = json_from_string(texts[i], NULL);
+        g_autoptr(GVariant) result = NULL;
+        const gchar        *yaml = NULL;
+        gboolean            ok;
+        gint64              took;
+
+        result = run_handler("json_to_yaml", texts[i], "", &ok, &took);
+        g_assert_true(g_variant_lookup(result, "value", "&s", &yaml));
+        g_test_message("%s\n%s%u counted, %u there", texts[i], yaml,
+                       (guint)yaml_size(node, 0, FALSE), (guint)strlen(yaml));
+        g_assert_cmpuint(yaml_size(node, 0, FALSE), <=, strlen(yaml));
+        g_assert_cmpuint(yaml_size(node, 0, FALSE) * 4, >=, strlen(yaml));
+    }
 }
 
 /* ================================================================== */
@@ -1692,6 +2078,12 @@ main(int argc, char *argv[])
     g_test_add_func("/text/matcher-limit", test_matcher_limit);
     g_test_add_func("/text/emails-without-jit", test_emails_without_jit);
     g_test_add_func("/text/same-as-before", test_same_as_before);
+    g_test_add_func("/text/output-bounded", test_output_bounded);
+    g_test_add_func("/text/time-bounded", test_time_bounded);
+    g_test_add_func("/text/extract-without-jit", test_extract_without_jit);
+    g_test_add_func("/text/handlers-same-as-before",
+                    test_handlers_same_as_before);
+    g_test_add_func("/text/yaml-size", test_yaml_size);
 
     return g_test_run();
 }

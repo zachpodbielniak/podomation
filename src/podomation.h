@@ -49,6 +49,7 @@
 #include "core/pod-engine.h"
 #include "core/pod-pending.h"
 #include "core/pod-regex.h"
+#include "core/pod-json.h"
 #include "core/pod-pod.h"
 #include "core/pod-binding.h"
 #include "core/pod-interpolation.h"

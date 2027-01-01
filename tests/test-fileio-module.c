@@ -19,6 +19,8 @@
 #include <unistd.h>
 #include <sys/resource.h>
 #include "pod-test-variant.h"
+#include "pod-test-cpu.h"
+#include "pod-test-quiet.h"
 
 #include "../modules/fileio/pod-fileio-module.c"
 
@@ -1114,6 +1116,80 @@ test_parse_xml_with_attributes (void)
 }
 
 /* ------------------------------------------------------------------ */
+/* 27a. What is in a text decides how long it takes                    */
+/* ------------------------------------------------------------------ */
+
+/* Breaks if names that collide or repeat, or tags that none closes, take a
+ * handler longer than as many bytes of something else. */
+static void
+test_time_bounded (void)
+{
+    g_autofree gchar *half = pod_test_names ("{", "\"", "\":1", ",", ",",
+                                             20000, FALSE);
+    struct
+    {
+        const gchar *handler;
+        gboolean     refused;       /* or else answered */
+        gchar       *first;
+        gchar       *second;
+    } cases[] = {
+        { "parse_json", TRUE,
+          pod_test_names ("{", "\"", "\":1", ",", "}", 20000, TRUE), NULL },
+        { "parse_json", TRUE,
+          pod_test_names (half, "\"", "\":1", ",", "}", 20000, FALSE), NULL },
+        { "write_csv", TRUE, g_strdup ("x.csv"),
+          pod_test_names ("[[{", "\"", "\":1", ",", "}]]", 20000, TRUE) },
+        { "to_json", TRUE, pod_test_names ("", " ", " = 1", ",", "", 20000,
+                                           TRUE), NULL },
+        { "to_json", FALSE, pod_test_names ("", "", "=1", "\r\n", "", 20000,
+                                            FALSE), NULL },
+        { "parse_xml", FALSE, pod_test_names ("", "<a>", "", "", "", 50000,
+                                              FALSE), g_strdup ("a") },
+        { "parse_xml", FALSE, pod_test_names ("", "<a ", ">", "", "", 50000,
+                                              FALSE), g_strdup ("a") },
+        { "parse_xml", FALSE, pod_test_names ("", "<a ", "", "", "", 200000,
+                                              FALSE), g_strdup ("a") }
+    };
+    g_autoptr(PodFileioModule) m = pod_fileio_module_new ();
+    guint                      i;
+
+    for (i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+        g_autofree gchar *first = cases[i].first;
+        g_autofree gchar *second = cases[i].second;
+        g_autofree gchar *said = NULL;
+        g_autoptr(GVariant) params = NULL;
+        GVariant         *result = NULL;
+        PodTestQuiet      quiet;
+        gint64            took;
+        gboolean          ok;
+
+        params = g_variant_ref_sink (make_params (first, second, NULL));
+        pod_test_quiet_begin (&quiet);
+        took = pod_test_cpu_ms ();
+        ok   = pod_event_handler_handle_event (POD_EVENT_HANDLER (m),
+                                               cases[i].handler, NULL, params,
+                                               &result);
+        took = pod_test_cpu_ms () - took;
+        said = pod_test_quiet_end (&quiet);
+        g_test_message ("%u %s: %d ms", i, cases[i].handler, (gint) took);
+        g_assert_cmpint (took, <, POD_TEST_CPU_LIMIT(300));
+        g_assert_cmpint (strstr (said, "undecided") != NULL, ==,
+                         cases[i].refused);
+        if (cases[i].refused)
+        {
+            g_assert_false (ok);
+            g_assert_null (result);
+        }
+        else
+        {
+            g_assert_nonnull (result);
+            g_variant_unref (g_variant_ref_sink (result));
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* 28. base64 encode/decode roundtrip — string                         */
 /* ------------------------------------------------------------------ */
 
@@ -1998,6 +2074,7 @@ main (int   argc,
                      test_parse_xml);
     g_test_add_func ("/fileio/xml/parse-attributes",
                      test_parse_xml_with_attributes);
+    g_test_add_func ("/fileio-module/time-bounded", test_time_bounded);
 
     /* Base64 */
     g_test_add_func ("/fileio/base64/roundtrip-string",
