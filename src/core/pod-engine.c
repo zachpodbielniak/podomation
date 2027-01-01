@@ -4717,6 +4717,7 @@ engine_dispatch_event(PodEventSource *source,
 {
     PodEngine            *self = POD_ENGINE(user_data);
     PodEventFrame         frame;
+    g_autoptr(GPtrArray)  pods = NULL;
     guint                 i;
     guint                 n_programs;
 
@@ -4756,15 +4757,28 @@ engine_dispatch_event(PodEventSource *source,
 
     event_frame_open(&frame, self, source, event_name, event_data);
 
-    /* Plain bindings, pod by pod */
+    /*
+     * The pods of this source, kept: while the event is parked anybody may
+     * remove one, the one whose rule is parked too.
+     */
+    pods = g_ptr_array_new_with_free_func(g_object_unref);
     for (i = 0; i < self->pods->len; i++)
+    {
+        PodPod *pod = g_ptr_array_index(self->pods, i);
+
+        if (pod_pod_get_source(pod) == POD_MODULE(source))
+            g_ptr_array_add(pods, g_object_ref(pod));
+    }
+
+    /* Plain bindings, pod by pod */
+    for (i = 0; i < pods->len; i++)
     {
         PodPod     *pod;
         PodModule  *pod_source;
         GHashTable *result_scope;
         const gchar *pod_name;
 
-        pod = g_ptr_array_index(self->pods, i);
+        pod = g_ptr_array_index(pods, i);
         pod_source = pod_pod_get_source(pod);
 
         /* Unwinding a parked pipe (engine_settle()): no further pods. */
@@ -8936,6 +8950,8 @@ pod_engine_remove_pod(PodEngine   *self,
     /* Both are kept by address, which something made later may be given. */
     engine_forget_pod_breakers(self, pod, 0);
     g_hash_table_remove(self->recovery_timers, pod);
+    g_signal_handlers_disconnect_by_func(
+        pod, G_CALLBACK(on_pod_health_changed), self);
 
     source = pod_pod_get_source(pod);
 

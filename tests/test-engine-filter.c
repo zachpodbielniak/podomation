@@ -1390,6 +1390,31 @@ test_cancel_busy(void)
 	bench_clear(&b);
 }
 
+/* Breaks if a pod cannot go while its rule is parked. */
+static void
+test_remove_pod_parked(void)
+{
+	Bench             b;
+	PodTestQuiet      quiet;
+	g_autofree gchar *said = NULL;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_message => pend->later(\"{event->n}\");\n"
+		"m->on_message => pend->fail();\n");
+	g_assert_cmpstr(filter(&b, "m", "on_message", "a"), ==, "parked");
+	pod_config_set_pod_failure_threshold(pod_engine_get_config(b.engine), 1);
+	g_assert_true(pod_engine_remove_pod(b.engine, "m"));
+	pod_test_quiet_begin(&quiet);
+	answer(&b, "a");
+	said = pod_test_quiet_end(&quiet);
+	assert_done(&b, "1:failed ");
+	/* It was the last reference: no timer may hold on to the pod. */
+	g_assert_nonnull(strstr(said, "'fail' failed"));
+	g_assert_null(strstr(said, "recovery in"));
+	bench_clear(&b);
+}
+
 /* ------------------------------------------------------------------ */
 /* What became of it                                                   */
 /* ------------------------------------------------------------------ */
@@ -1943,6 +1968,7 @@ main(int   argc,
 	g_test_add_func("/filter/cancel", test_cancel);
 	g_test_add_func("/filter/cancel-answered", test_cancel_answered);
 	g_test_add_func("/filter/cancel-busy", test_cancel_busy);
+	g_test_add_func("/filter/remove-pod-parked", test_remove_pod_parked);
 	g_test_add_func("/filter/outcome/table", test_outcomes);
 	g_test_add_func("/filter/outcome/its-own", test_outcome_is_its_own);
 	g_test_add_func("/filter/outcome/skipped", test_outcome_skipped);

@@ -146,6 +146,8 @@ GPtrArray *pod_engine_get_pods(PodEngine *self);
  * is removed from the pods array, name lookup table, and the engine's
  * instance array.
  *
+ * An event of the pod that is parked at that moment goes on to its end.
+ *
  * Returns: %TRUE if the pod was found and removed, %FALSE if not found
  */
 gboolean pod_engine_remove_pod(PodEngine   *self,
