@@ -8161,6 +8161,12 @@ pod_engine_remove_pod(PodEngine   *self,
         }
     }
 
+    /*
+     * The key is the pod's own string, and @name may be too, so the
+     * entry goes before the array gives up the pod.
+     */
+    g_hash_table_remove(self->pods_by_name, name);
+
     /* Remove from pods array */
     for (i = 0; i < self->pods->len; i++)
     {
@@ -8170,9 +8176,6 @@ pod_engine_remove_pod(PodEngine   *self,
             break;
         }
     }
-
-    /* Remove from name lookup (this unrefs the pod if hash table owns it) */
-    g_hash_table_remove(self->pods_by_name, name);
 
     return TRUE;
 }

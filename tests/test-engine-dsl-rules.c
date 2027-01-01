@@ -641,6 +641,41 @@ test_programs_shared_and_removed_pod(void)
 }
 
 /*
+ * The name table borrows its keys from the pods, so the entry of a pod
+ * goes before the pod does. It went after, which compared the name with
+ * freed memory (VENTURE #1143). Only a build with ASAN=1 sees that; the
+ * rest holds in any build. The pod's own string is as good a name to
+ * remove it by as any.
+ */
+static void
+test_programs_removed_pod_is_not_found(void)
+{
+    static const gchar *const dsl[] = {
+        "pod first_source = src->new();\n"
+        "pod second_source = src->new();\n",
+        NULL
+    };
+    Bench   b;
+    PodPod *second;
+
+    bench_init(&b, dsl);
+
+    g_assert_true(pod_engine_remove_pod(b.engine, "first_source"));
+    g_assert_null(pod_engine_get_pod(b.engine, "first_source"));
+    g_assert_false(pod_engine_remove_pod(b.engine, "first_source"));
+
+    /* The other pod is left alone. */
+    second = pod_engine_get_pod(b.engine, "second_source");
+    g_assert_nonnull(second);
+    g_assert_cmpuint(pod_engine_get_pods(b.engine)->len, ==, 1);
+
+    g_assert_true(pod_engine_remove_pod(b.engine, pod_pod_get_name(second)));
+    g_assert_null(pod_engine_get_pod(b.engine, "second_source"));
+    g_assert_cmpuint(pod_engine_get_pods(b.engine)->len, ==, 0);
+    bench_clear(&b);
+}
+
+/*
  * A function runs as part of the program that declared it, whoever calls
  * it: the helper and the variable it names are its own program's, also
  * when the caller has some of the same name.
@@ -1159,6 +1194,8 @@ main(int   argc,
                     test_programs_keep_their_names);
     g_test_add_func("/engine-dsl/programs/shared-and-removed-pod",
                     test_programs_shared_and_removed_pod);
+    g_test_add_func("/engine-dsl/programs/removed-pod-is-not-found",
+                    test_programs_removed_pod_is_not_found);
     g_test_add_func("/engine-dsl/programs/function-keeps-its-program",
                     test_programs_function_keeps_its_program);
     g_test_add_func("/engine-dsl/programs/refused-leaves-nothing",
