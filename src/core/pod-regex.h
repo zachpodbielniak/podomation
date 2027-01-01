@@ -60,7 +60,12 @@ G_BEGIN_DECLS
  *
  * Errors are in the #G_REGEX_ERROR domain: %G_REGEX_ERROR_MATCH when it does
  * not end in time or cannot be decided, or what g_regex_new() says of an
- * invalid pattern.
+ * invalid pattern. A @text or @pattern that is not UTF-8 is an error of the
+ * first kind, whether the pattern could be found in it or not.
+ *
+ * For every match take pod_regex_find_all(), pod_regex_split() or
+ * pod_regex_replace(), which do not need this. Going from one match to the
+ * next with #GRegex can take time in proportion to the text for each.
  *
  * Returns: %TRUE when it does, whether there is a match or not; %FALSE with
  *   @error set otherwise
@@ -71,5 +76,67 @@ gboolean pod_regex_check(const gchar  *pattern,
                          const gchar  *text,
                          gboolean      all,
                          GError      **error);
+
+/**
+ * pod_regex_find_all:
+ * @pattern: a regular expression, as g_regex_new() takes it with no flags
+ * @text: the text it is to be matched against, in UTF-8
+ * @limited: whether to do it under the deadline of pod_regex_check(). %FALSE
+ *   is for a pattern that is known to take time in proportion to the text,
+ *   whatever is in that.
+ * @error: return location for a #GError, or %NULL
+ *
+ * Finds every match that g_match_info_next() goes through.
+ *
+ * Returns: (transfer full) (array zero-terminated=1) (nullable): the text of
+ *   each, or %NULL with @error set as by pod_regex_check()
+ *
+ * Since: 1.10.0
+ */
+gchar  **pod_regex_find_all(const gchar  *pattern,
+                            const gchar  *text,
+                            gboolean      limited,
+                            GError      **error);
+
+/**
+ * pod_regex_split:
+ * @pattern: a regular expression, as g_regex_new() takes it with no flags
+ * @text: the text to split, in UTF-8
+ * @error: return location for a #GError, or %NULL
+ *
+ * Does what g_regex_split() does, under the deadline of pod_regex_check().
+ *
+ * Returns: (transfer full) (array zero-terminated=1) (nullable): the parts,
+ *   or %NULL with @error set as by pod_regex_check()
+ *
+ * Since: 1.10.0
+ */
+gchar  **pod_regex_split(const gchar  *pattern,
+                         const gchar  *text,
+                         GError      **error);
+
+/**
+ * pod_regex_replace:
+ * @pattern: a regular expression, as g_regex_new() takes it with no flags
+ * @text: the text to replace in, in UTF-8
+ * @replacement: what to put in the place of each match, as g_regex_replace()
+ *   takes it
+ * @count: (out) (optional): how many matches there are
+ * @error: return location for a #GError, or %NULL
+ *
+ * Does what g_regex_replace() does, under the deadline of
+ * pod_regex_check(). A text that would grow by more than %POD_OUTPUT_MAX
+ * is an error too, %G_REGEX_ERROR_MATCH.
+ *
+ * Returns: (transfer full) (nullable): the text with every match replaced,
+ *   or %NULL with @error set, otherwise as by pod_regex_check()
+ *
+ * Since: 1.10.0
+ */
+gchar   *pod_regex_replace(const gchar  *pattern,
+                           const gchar  *text,
+                           const gchar  *replacement,
+                           guint        *count,
+                           GError      **error);
 
 G_END_DECLS

@@ -28,6 +28,7 @@
 #include <time.h>
 
 #include "mock-event-source.h"
+#include "pod-test-cpu.h"
 #include "pod-test-quiet.h"
 
 /* ------------------------------------------------------------------ */
@@ -2007,7 +2008,8 @@ test_regex_many_matches(void)
 			started = thread_ms();
 			g_assert_cmpstr(filter(&b, "m", "on_x", message), ==,
 			                "ran");
-			g_assert_cmpint(thread_ms() - started, <, 200);
+			g_assert_cmpint(thread_ms() - started, <,
+			                POD_TEST_CPU_LIMIT(200));
 			g_assert_cmpuint(b.pend->log->len, ==, 40 * 1024 + 2);
 			g_string_truncate(b.pend->log, 0);
 			bench_clear(&b);

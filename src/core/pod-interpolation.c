@@ -409,6 +409,49 @@ filter_regex(const gchar  *value,
     return result != NULL ? result : g_strdup("");
 }
 
+/*
+ * filter_replace:
+ *
+ * What the filter replace() makes of @value: @found is replaced wherever it
+ * is, and an empty one is before every character and at the end. Text that
+ * is not UTF-8 is left as it is.
+ *
+ * Returns: (transfer full): the text
+ */
+static gchar *
+filter_replace(const gchar *value,
+               const gchar *found,
+               const gchar *replacement)
+{
+    GString     *out;
+    const gchar *p;
+    gsize        length = strlen(found);
+
+    if (!g_utf8_validate(value, -1, NULL) || !g_utf8_validate(found, -1, NULL))
+        return g_strdup(value);
+
+    out = g_string_new(NULL);
+    if (length == 0)
+    {
+        for (p = value; *p != '\0'; p = g_utf8_next_char(p))
+        {
+            g_string_append(out, replacement);
+            g_string_append_len(out, p, g_utf8_next_char(p) - p);
+        }
+        g_string_append(out, replacement);
+        return g_string_free(out, FALSE);
+    }
+
+    while ((p = strstr(value, found)) != NULL)
+    {
+        g_string_append_len(out, value, p - value);
+        g_string_append(out, replacement);
+        value = p + length;
+    }
+    g_string_append(out, value);
+    return g_string_free(out, FALSE);
+}
+
 /**
  * apply_pipe_filter:
  * @value: (transfer full): the resolved value to filter
@@ -433,7 +476,6 @@ apply_pipe_filter(gchar       *value,
     gchar       *pattern = NULL;
     gchar       *replacement = NULL;
     gchar       *result;
-    GRegex      *regex;
     GError      *err = NULL;
 
     p = filter_str;
@@ -551,22 +593,8 @@ apply_pipe_filter(gchar       *value,
         }
         else
         {
-            gchar *escaped = g_regex_escape_string(pattern, -1);
-            regex = g_regex_new(escaped, G_REGEX_OPTIMIZE, 0, NULL);
-            g_free(escaped);
-            if (regex != NULL)
-            {
-                result = g_regex_replace_literal(regex, value, -1, 0,
-                                                 replacement, 0, NULL);
-                g_regex_unref(regex);
-                if (result == NULL)
-                    result = g_strdup(value);
-                g_free(value);
-            }
-            else
-            {
-                result = value;
-            }
+            result = filter_replace(value, pattern, replacement);
+            g_free(value);
         }
     }
     else if (g_strcmp0(func_name, "substring") == 0)
@@ -638,7 +666,6 @@ apply_pipe_filter_strict(gchar    *value,
     gchar       *pattern = NULL;
     gchar       *replacement = NULL;
     gchar       *result;
-    GRegex      *regex;
     GError      *regex_err = NULL;
 
     p = filter_str;
@@ -761,22 +788,8 @@ apply_pipe_filter_strict(gchar    *value,
         }
         else
         {
-            gchar *escaped = g_regex_escape_string(pattern, -1);
-            regex = g_regex_new(escaped, G_REGEX_OPTIMIZE, 0, NULL);
-            g_free(escaped);
-            if (regex != NULL)
-            {
-                result = g_regex_replace_literal(regex, value, -1, 0,
-                                                 replacement, 0, NULL);
-                g_regex_unref(regex);
-                if (result == NULL)
-                    result = g_strdup(value);
-                g_free(value);
-            }
-            else
-            {
-                result = value;
-            }
+            result = filter_replace(value, pattern, replacement);
+            g_free(value);
         }
     }
     else if (g_strcmp0(func_name, "substring") == 0)

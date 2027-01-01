@@ -27,6 +27,17 @@
 G_BEGIN_DECLS
 
 /**
+ * POD_OUTPUT_MAX:
+ *
+ * How many bytes a handler makes of the text of an event at most, where
+ * that can be far more than the text has. It looks while it builds them,
+ * and past this it fails and calls pod_dispatch_undecided().
+ *
+ * Since: 1.10.0
+ */
+#define POD_OUTPUT_MAX (16 * 1024 * 1024)
+
+/**
  * pod_double_to_string:
  * @value: a number
  *

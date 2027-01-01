@@ -516,7 +516,9 @@ A handler of your own that cannot tell because of the text says so with =pod_dis
 
 Event sources that match what is logged are described with them: [[file:modules/journal.org][journal]] passes an entry on that =match_pattern= is not decided on, [[file:modules/auth.org][auth]] has no pattern that can be kept busy.
 
-C code that matches text from outside asks =pod_regex_check()= first. It then uses the =_full= variants with a =GError=, since GRegex can still run into a limit of its own, and =G_REGEX_OPTIMIZE= when it wants every match: without that, GRegex looks through the rest of the text for bad UTF-8 before each, which takes quadratic time that no check of the pattern sees.
+C code that matches text from outside asks =pod_regex_check()= first. It then uses the =_full= variants with a =GError=, since GRegex can still run into a limit of its own. A text that is not UTF-8 is an error of =pod_regex_check()= too, and so undecided: it is never "no match".
+
+For more than the first match it takes =pod_regex_find_all()=, =pod_regex_split()= or =pod_regex_replace()= instead, which do what GRegex does and need no check before them. Going from match to match with GRegex itself takes time by the square of the text where patterns are not compiled to machine code, because it then looks through the rest of the text for bad UTF-8 before each one. That is so without =G_REGEX_OPTIMIZE=, and with it wherever the system refuses memory that is both written and run, as it does a service with ~MemoryDenyWriteExecute=yes~: nothing says so.
 
 *** Giving up
 :PROPERTIES:

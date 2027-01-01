@@ -48,7 +48,8 @@ void    pod_regex_budget_leave(gint64 *outer);
  * Matches @pattern against @text under the deadline of one match and that
  * of the event. An error means that it is not known whether it matches:
  * %G_REGEX_ERROR_MATCH or %G_REGEX_ERROR_INTERNAL if that is the text's
- * doing, and otherwise the pattern is invalid.
+ * doing, and otherwise the pattern is invalid. Either not being UTF-8 is
+ * %G_REGEX_ERROR_MATCH.
  *
  * Returns: whether it does; %FALSE if @error is set
  */

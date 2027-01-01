@@ -9,9 +9,9 @@
 
 #include <podomation.h>
 #include <string.h>
-#include <time.h>
 #include "pod-test-variant.h"
 #include "pod-test-filter.h"
+#include "pod-test-cpu.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -1512,25 +1512,28 @@ test_regex_many_matches(void)
 	for (i = 0; i < G_N_ELEMENTS(cases); i++)
 	{
 		g_autoptr(GVariant) result = NULL;
-		struct timespec     from;
-		struct timespec     to;
 		gint64              used;
 		gint                count = 0;
 
-		/* Of this thread: the machine may be busy with others. */
-		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &from);
+		used = pod_test_cpu_ms();
 		g_assert_true(pod_event_handler_handle_event(
 			POD_EVENT_HANDLER(module), cases[i].handler, data, params,
 			&result));
-		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &to);
+		used = pod_test_cpu_ms() - used;
 		g_variant_take_ref(result);
-		used = ((gint64)to.tv_sec - from.tv_sec) * 1000 +
-		       (to.tv_nsec - from.tv_nsec) / 1000000;
 		g_test_message("%s: %d ms", cases[i].handler, (gint)used);
 		g_assert_true(g_variant_lookup(result, "count", "i", &count));
 		g_assert_cmpint(count, ==, cases[i].count);
-		g_assert_cmpint(used, <, 200);
+		g_assert_cmpint(used, <, POD_TEST_CPU_LIMIT(200));
 	}
+}
+
+/* The same where patterns cannot be compiled to machine code. */
+static void
+test_regex_many_matches_without_jit(void)
+{
+	if (POD_TEST_WITHOUT_JIT(60))
+		test_regex_many_matches();
 }
 
 /*
@@ -1677,6 +1680,8 @@ main(int   argc,
 	g_test_add_func("/regex-module/undecided/not-counted",
 	                test_regex_undecided_not_counted);
 	g_test_add_func("/regex-module/many-matches", test_regex_many_matches);
+	g_test_add_func("/regex-module/many-matches-without-jit",
+	                test_regex_many_matches_without_jit);
 	g_test_add_func("/regex-module/undecided/result",
 	                test_regex_undecided_result);
 

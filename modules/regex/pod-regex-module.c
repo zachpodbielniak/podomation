@@ -174,16 +174,11 @@ extract_pattern_param(GVariant *params,
 /*
  * regex_for_text:
  * @pattern: a regex pattern string
- * @text: what it is to be matched against
- * @all: whether every match in @text is wanted
+ * @text: what it is to be matched against, for the first match in it
  * @error: return location for a #GError
  *
  * Compiles @pattern once it is known to get through @text in good time.
  * The text is often written by whoever sent the event.
- *
- * With G_REGEX_OPTIMIZE, because GRegex otherwise looks through the rest of
- * the text for bad UTF-8 before every match, and a text in which much is
- * found takes quadratic time: a minute for a megabyte of "1 1 1 ".
  *
  * Returns: (transfer full) (nullable): the #GRegex, or %NULL with @error
  *          set
@@ -191,17 +186,16 @@ extract_pattern_param(GVariant *params,
 static GRegex *
 regex_for_text(const gchar  *pattern,
                const gchar  *text,
-               gboolean      all,
                GError      **error)
 {
-    if (!pod_regex_check(pattern, text, all, error))
+    if (!pod_regex_check(pattern, text, FALSE, error))
         return NULL;
-    return g_regex_new(pattern, all ? G_REGEX_OPTIMIZE : 0, 0, error);
+    return g_regex_new(pattern, 0, 0, error);
 }
 
 /*
  * regex_gave_up:
- * @error: what regex_for_text() says
+ * @error: what matching ended with
  *
  * Returns: whether the pattern is sound and @error is about the text
  */
@@ -302,7 +296,7 @@ handle_match(GVariant  *event_data,
 
     input = g_variant_get_string(str_var, NULL);
 
-    regex = regex_for_text(pattern, input, FALSE, &error);
+    regex = regex_for_text(pattern, input, &error);
     if (regex == NULL)
     {
         if (regex_gave_up(error))
@@ -427,7 +421,7 @@ handle_replace(GVariant  *event_data,
     const gchar *replacement = NULL;
     GVariant    *str_var;
     const gchar *input;
-    GRegex      *regex;
+    guint        count  = 0;
     GError      *error  = NULL;
     gchar       *output = NULL;
 
@@ -459,53 +453,26 @@ handle_replace(GVariant  *event_data,
 
     input = g_variant_get_string(str_var, NULL);
 
-    regex = regex_for_text(pattern, input, TRUE, &error);
-    if (regex == NULL)
+    output = pod_regex_replace(pattern, input, replacement, &count, &error);
+    if (output == NULL)
     {
         g_variant_unref(str_var);
         return regex_fail("replace", pattern, error, event_data, result);
     }
 
-    /* Count matches first */
+    if (result != NULL)
     {
-        GMatchInfo *count_info = NULL;
-        gint        count      = 0;
+        GVariantBuilder rb;
 
-        g_regex_match_full(regex, input, -1, 0, 0, &count_info, &error);
-        while (error == NULL && g_match_info_matches(count_info))
-        {
-            count++;
-            g_match_info_next(count_info, &error);
-        }
-        g_match_info_free(count_info);
-
-        /* Perform replacement (supports backreferences natively) */
-        if (error == NULL)
-            output = g_regex_replace(regex, input, -1, 0, replacement, 0,
-                                     &error);
-        if (error != NULL)
-        {
-            g_free(output);
-            g_regex_unref(regex);
-            g_variant_unref(str_var);
-            return regex_fail("replace", pattern, error, event_data, result);
-        }
-
-        if (result != NULL)
-        {
-            GVariantBuilder rb;
-
-            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&rb, "{sv}", "value",
-                                  pod_variant_new_string_lossy(output));
-            g_variant_builder_add(&rb, "{sv}", "count",
-                                  g_variant_new_int32(count));
-            *result = g_variant_builder_end(&rb);
-        }
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "value",
+                              pod_variant_new_string_lossy(output));
+        g_variant_builder_add(&rb, "{sv}", "count",
+                              g_variant_new_int32((gint32)count));
+        *result = g_variant_builder_end(&rb);
     }
 
     g_free(output);
-    g_regex_unref(regex);
     g_variant_unref(str_var);
 
     return TRUE;
@@ -523,9 +490,8 @@ handle_split(GVariant  *event_data,
     const gchar  *pattern = NULL;
     GVariant     *str_var;
     const gchar  *input;
-    GRegex       *regex;
     GError       *error = NULL;
-    gchar       **parts = NULL;
+    gchar       **parts;
 
     pattern = extract_pattern_param(params, 0);
     if (pattern == NULL)
@@ -553,18 +519,9 @@ handle_split(GVariant  *event_data,
 
     input = g_variant_get_string(str_var, NULL);
 
-    regex = regex_for_text(pattern, input, TRUE, &error);
-    if (regex == NULL)
+    parts = pod_regex_split(pattern, input, &error);
+    if (parts == NULL)
     {
-        g_variant_unref(str_var);
-        return regex_fail("split", pattern, error, event_data, result);
-    }
-
-    parts = g_regex_split_full(regex, input, -1, 0, 0, 0, &error);
-    if (error != NULL)
-    {
-        g_strfreev(parts);
-        g_regex_unref(regex);
         g_variant_unref(str_var);
         return regex_fail("split", pattern, error, event_data, result);
     }
@@ -572,14 +529,7 @@ handle_split(GVariant  *event_data,
     if (result != NULL)
     {
         GVariantBuilder rb;
-        gint            count = 0;
-
-        if (parts != NULL)
-        {
-            gchar **p;
-            for (p = parts; *p != NULL; p++)
-                count++;
-        }
+        gint            count = (gint)g_strv_length(parts);
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "parts",
@@ -591,7 +541,6 @@ handle_split(GVariant  *event_data,
     }
 
     g_strfreev(parts);
-    g_regex_unref(regex);
     g_variant_unref(str_var);
 
     return TRUE;
@@ -609,11 +558,8 @@ handle_find_all(GVariant  *event_data,
     const gchar *pattern = NULL;
     GVariant    *str_var;
     const gchar *input;
-    GRegex      *regex;
-    GMatchInfo  *match_info = NULL;
-    GError      *error      = NULL;
-    GPtrArray   *matches;
-    gint         count = 0;
+    GError      *error = NULL;
+    gchar      **matches;
 
     pattern = extract_pattern_param(params, 0);
     if (pattern == NULL)
@@ -641,29 +587,9 @@ handle_find_all(GVariant  *event_data,
 
     input = g_variant_get_string(str_var, NULL);
 
-    regex = regex_for_text(pattern, input, TRUE, &error);
-    if (regex == NULL)
+    matches = pod_regex_find_all(pattern, input, TRUE, &error);
+    if (matches == NULL)
     {
-        g_variant_unref(str_var);
-        return regex_fail("find_all", pattern, error, event_data, result);
-    }
-
-    matches = g_ptr_array_new_with_free_func(g_free);
-
-    g_regex_match_full(regex, input, -1, 0, 0, &match_info, &error);
-    while (error == NULL && g_match_info_matches(match_info))
-    {
-        gchar *full = g_match_info_fetch(match_info, 0);
-        g_ptr_array_add(matches, full != NULL ? full : g_strdup(""));
-        count++;
-        g_match_info_next(match_info, &error);
-    }
-
-    if (error != NULL)
-    {
-        g_ptr_array_unref(matches);
-        g_match_info_free(match_info);
-        g_regex_unref(regex);
         g_variant_unref(str_var);
         return regex_fail("find_all", pattern, error, event_data, result);
     }
@@ -671,21 +597,18 @@ handle_find_all(GVariant  *event_data,
     if (result != NULL)
     {
         GVariantBuilder rb;
-
-        g_ptr_array_add(matches, NULL);
+        gint            count = (gint)g_strv_length(matches);
 
         g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&rb, "{sv}", "matches",
-                              g_variant_new_strv((const gchar *const *)matches->pdata,
-                                                 matches->len - 1));
+                              g_variant_new_strv((const gchar *const *)matches,
+                                                 count));
         g_variant_builder_add(&rb, "{sv}", "count",
                               g_variant_new_int32(count));
         *result = g_variant_builder_end(&rb);
     }
 
-    g_ptr_array_unref(matches);
-    g_match_info_free(match_info);
-    g_regex_unref(regex);
+    g_strfreev(matches);
     g_variant_unref(str_var);
 
     return TRUE;
@@ -732,7 +655,7 @@ handle_extract_named(GVariant  *event_data,
 
     input = g_variant_get_string(str_var, NULL);
 
-    regex = regex_for_text(pattern, input, FALSE, &error);
+    regex = regex_for_text(pattern, input, &error);
     if (regex == NULL)
     {
         if (regex_gave_up(error))
