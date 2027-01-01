@@ -8,6 +8,11 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "pod-test-quiet.h"
 
 /*
  * Include the module source directly so the test compiles as a single
@@ -306,6 +311,253 @@ test_journal_module_empty_match(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* match_pattern, with a journalctl of the test's own                   */
+/* ------------------------------------------------------------------ */
+
+#define UNSOUND "([a-z]+ ?)+!"
+
+/* A module that reads @lines, each a MESSAGE as JSON, and what it fires. */
+typedef struct
+{
+	gchar            *dir;
+	gchar            *path;      /* PATH as it was */
+	PodJournalModule *module;
+	GPtrArray        *got;       /* "message" or "message?" if undecided */
+} Journal;
+
+static void
+on_entry(PodEventSource *source,
+         const gchar    *name,
+         GVariant       *data,
+         gpointer        user_data)
+{
+	Journal     *j = user_data;
+	const gchar *message = NULL;
+	gboolean     undecided = FALSE;
+
+	(void)source;
+
+	g_assert_cmpstr(name, ==, "on_entry");
+	g_assert_true(g_variant_lookup(data, "message", "&s", &message));
+	g_assert_true(g_variant_lookup(data, "undecided", "b", &undecided));
+	g_ptr_array_add(j->got, g_strdup_printf("%.8s%s", message,
+	                                        undecided ? "?" : ""));
+}
+
+static void
+journal_init(Journal     *j,
+             const gchar *pattern,
+             const gchar *lines)
+{
+	g_autoptr(GError)  error = NULL;
+	g_autofree gchar  *script = NULL;
+	g_autofree gchar  *entries = NULL;
+	g_autofree gchar  *text = NULL;
+	g_autofree gchar  *path = NULL;
+
+	j->dir = g_dir_make_tmp("pod-journal-XXXXXX", &error);
+	g_assert_no_error(error);
+	script = g_build_filename(j->dir, "journalctl", NULL);
+	entries = g_build_filename(j->dir, "entries", NULL);
+	text = g_strdup_printf("#!/bin/sh\nexec cat '%s'\n", entries);
+	g_assert_true(g_file_set_contents(entries, lines, -1, NULL));
+	g_assert_true(g_file_set_contents(script, text, -1, NULL));
+	g_assert_cmpint(g_chmod(script, 0700), ==, 0);
+	j->path = g_strdup(g_getenv("PATH"));
+	path = g_strconcat(j->dir, ":", j->path, NULL);
+	g_setenv("PATH", path, TRUE);
+
+	j->got = g_ptr_array_new_with_free_func(g_free);
+	j->module = pod_journal_module_new(NULL);
+	j->module->match_pattern = g_strdup(pattern);
+	g_signal_connect(j->module, "event-fired", G_CALLBACK(on_entry), j);
+	pod_event_source_start(POD_EVENT_SOURCE(j->module), NULL, &error);
+	g_assert_no_error(error);
+}
+
+static void
+journal_clear(Journal *j)
+{
+	g_autofree gchar *script = g_build_filename(j->dir, "journalctl", NULL);
+	g_autofree gchar *entries = g_build_filename(j->dir, "entries", NULL);
+
+	pod_event_source_stop(POD_EVENT_SOURCE(j->module));
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	g_object_unref(j->module);
+	g_ptr_array_unref(j->got);
+	g_setenv("PATH", j->path, TRUE);
+	g_unlink(script);
+	g_unlink(entries);
+	g_rmdir(j->dir);
+	g_free(j->path);
+	g_free(j->dir);
+}
+
+static gboolean
+on_late(gpointer data)
+{
+	*(gboolean *)data = TRUE;
+	return G_SOURCE_REMOVE;
+}
+
+/* Runs the main loop until the entry @last has come, for 5 s at most. */
+static void
+journal_run(Journal     *j,
+            const gchar *last)
+{
+	gboolean late = FALSE;
+	guint    timeout = g_timeout_add(5000, on_late, &late);
+
+	while (!late && (j->got->len == 0 ||
+	                 strcmp(g_ptr_array_index(j->got, j->got->len - 1),
+	                        last) != 0))
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_false(late);
+	g_source_remove(timeout);
+}
+
+static void
+append_entry(GString     *lines,
+             const gchar *message)
+{
+	g_string_append_printf(lines, "{\"MESSAGE\":\"%s\",\"_PID\":\"1\"}\n",
+	                       message);
+}
+
+/* A text UNSOUND is not decided on, beginning with the number @i. */
+static void
+append_evil(GString *lines,
+            guint    i)
+{
+	g_autoptr(GString) text = g_string_new(NULL);
+
+	g_string_append_printf(text, "%03u ", i);
+	while (text->len < 1024)
+		g_string_append(text, "aaaa");
+	g_string_append(text, "? a!");
+	append_entry(lines, text->str);
+}
+
+/*
+ * Breaks if an entry that match_pattern cannot be decided on is dropped, or
+ * does not say what it is; if one that is known not to match gets through;
+ * or if they no longer come in the order they were logged in.
+ */
+static void
+test_journal_module_undecided(void)
+{
+	static const gchar *const want[] = {
+		"yes!", "000 aaaa?", "001 aaaa?", "?", "last!"
+	};
+	g_autoptr(GString)  lines = g_string_new(NULL);
+	g_autofree gchar   *said = NULL;
+	PodTestQuiet        quiet;
+	Journal             j;
+	guint               i;
+
+	append_entry(lines, "yes!");
+	append_entry(lines, "no");
+	append_evil(lines, 0);
+	append_evil(lines, 1);
+	append_entry(lines, "NO!");
+	/* What journalctl has for a message that is too long for it. */
+	g_string_append(lines, "{\"MESSAGE\":null}\n");
+	g_string_append(lines, "no entry\n");
+	append_entry(lines, "last!");
+
+	pod_test_quiet_begin(&quiet);
+	journal_init(&j, UNSOUND, lines->str);
+	journal_run(&j, "last!");
+	said = pod_test_quiet_end(&quiet);
+
+	g_assert_cmpuint(j.got->len, ==, G_N_ELEMENTS(want));
+	for (i = 0; i < G_N_ELEMENTS(want); i++)
+		g_assert_cmpstr(g_ptr_array_index(j.got, i), ==, want[i]);
+	g_assert_nonnull(strstr(said, "match_pattern is undecided"));
+	g_assert_nonnull(strstr(said, "was given up after 50 ms"));
+	journal_clear(&j);
+}
+
+static gint64
+main_thread_us(void)
+{
+	struct timespec now;
+
+	g_assert_cmpint(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now), ==, 0);
+	return (gint64)now.tv_sec * G_USEC_PER_SEC + now.tv_nsec / 1000;
+}
+
+/*
+ * Breaks if the pattern is tried on the main loop's thread, or if a flood of
+ * entries that it is not decided on holds up those behind them for 50 ms
+ * each: journal_run() would give up at a hundred.
+ */
+static void
+test_journal_module_flood(void)
+{
+	g_autoptr(GString)  lines = g_string_new(NULL);
+	g_autofree gchar   *said = NULL;
+	PodTestQuiet        quiet;
+	Journal             j;
+	gint64              used;
+	guint               i;
+
+	for (i = 0; i < 300; i++)
+		append_evil(lines, i);
+	g_string_append(lines, "{\"MESSAGE\":\"last!\"}\n");
+
+	pod_test_quiet_begin(&quiet);
+	journal_init(&j, UNSOUND, lines->str);
+	used = main_thread_us();
+	journal_run(&j, "last!?");
+	used = main_thread_us() - used;
+	said = pod_test_quiet_end(&quiet);
+
+	g_test_message("main thread: %" G_GINT64_FORMAT " us", used);
+	g_assert_cmpuint(j.got->len, ==, 301);
+	g_assert_cmpint(used, <, UNDECIDED_MAX * POD_REGEX_BUDGET_MS * 1000 / 2);
+	g_assert_nonnull(strstr(said, "untried"));
+	journal_clear(&j);
+}
+
+/* Breaks if an entry that a worker has is fired after the source was
+ * stopped, or if the two then share something that one has freed. */
+static void
+test_journal_module_stop_while_trying(void)
+{
+	g_autoptr(GString)  lines = g_string_new(NULL);
+	guint               i;
+
+	for (i = 0; i < 3; i++)
+		append_evil(lines, i);
+
+	for (i = 0; i < 20; i++)
+	{
+		g_autofree gchar *said = NULL;
+		PodTestQuiet      quiet;
+		gboolean          late = FALSE;
+		Journal           j;
+		guint             got;
+
+		pod_test_quiet_begin(&quiet);
+		journal_init(&j, UNSOUND, lines->str);
+		g_timeout_add(5 * i, on_late, &late);
+		while (!late)
+			g_main_context_iteration(NULL, TRUE);
+		got = j.got->len;
+		pod_event_source_stop(POD_EVENT_SOURCE(j.module));
+		late = FALSE;
+		g_timeout_add(70, on_late, &late);
+		while (!late)
+			g_main_context_iteration(NULL, TRUE);
+		said = pod_test_quiet_end(&quiet);
+		g_assert_cmpuint(j.got->len, ==, got);
+		journal_clear(&j);
+	}
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -349,6 +601,13 @@ main(int   argc,
 	                test_journal_module_parent_type);
 	g_test_add_func("/journal-module/empty-match",
 	                test_journal_module_empty_match);
+
+	g_test_add_func("/journal-module/pattern/undecided",
+	                test_journal_module_undecided);
+	g_test_add_func("/journal-module/pattern/flood",
+	                test_journal_module_flood);
+	g_test_add_func("/journal-module/pattern/stop-while-trying",
+	                test_journal_module_stop_while_trying);
 
 	return g_test_run();
 }

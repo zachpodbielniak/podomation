@@ -44,6 +44,7 @@ Fires for each journal entry that passes the configured filters.
 | =priority=   | string | The =PRIORITY= field (0-7)                 |
 | =identifier= | string | The =SYSLOG_IDENTIFIER= field              |
 | =pid=        | string | The =_PID= field                           |
+| =undecided=  | boolean | =true= if the entry was passed on without knowing whether =match_pattern= matches it |
 
 --------------
 
@@ -62,6 +63,20 @@ modules:
 |-----------------+--------+---------+------------------------------------------------|
 | =match_unit=    | string | =null=  | Systemd unit to filter with =--unit=           |
 | =match_pattern= | string | =null=  | Regex pattern to match against =MESSAGE= field |
+
+*** Entries the pattern is not decided on
+:PROPERTIES:
+:CUSTOM_ID: undecided
+:END:
+Anybody who can log can write the text =match_pattern= is tried on, and a text can be written that keeps a pattern busy for minutes. So it is tried on a worker thread and given up after 50 ms of processor time. Such an entry is *passed on* with =undecided= set to =true=, and a warning is logged. To drop it would be a way to hide an entry from the rules; to pass it on gives nobody more than logging a text that matches. The same goes for a message =journalctl= gives no text for, because it is too long or not text.
+
+Entries are tried one after the other and stay in order, so each that takes 50 ms holds up those behind it. After 10 of them in 10 seconds, the rest of those seconds is passed on untried, =undecided= as well: a flood delays entries by half a second, not without end, and takes a twentieth of a processor. The price is that in such a flood entries are passed on that the pattern would have kept out.
+
+A rule that must not act on such an entry asks for it:
+
+#+begin_example
+j->on_entry where event->undecided == "false" => shell->exec("...");
+#+end_example
 
 --------------
 

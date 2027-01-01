@@ -24,7 +24,22 @@
  * `journalctl --follow --output=json` and parsing each JSON line.
  * When a matching entry is found, it fires an "on_entry" event
  * with the journal fields as event data.
+ *
+ * Whoever can log can write the text that match_pattern is tried on. So it
+ * is tried under a deadline, on a worker thread, and an entry it is not
+ * decided on is passed on and says so: dropped, it would be a way to keep
+ * an entry from being seen, while one that is let through is no more than
+ * anybody had who simply logs a text that matches.
  */
+
+/*
+ * How many entries may be given up on in a window before the rest of the
+ * window is passed on without being tried. Entries are read one after the
+ * other, so each costs the ones behind it POD_REGEX_BUDGET_MS: this many
+ * hold them up for half a second in ten.
+ */
+#define UNDECIDED_MAX    (10)
+#define UNDECIDED_WINDOW (10 * G_TIME_SPAN_SECOND)
 
 struct _PodJournalModule
 {
@@ -38,7 +53,18 @@ struct _PodJournalModule
     GDataInputStream *data_stream;
     GRegex           *regex;
     GCancellable     *cancellable;
+
+    gint64            undecided_since;  /* monotonic: the window's begin */
+    guint             undecided;        /* entries given up on in it */
 };
+
+/* An entry that a worker tries the pattern on. */
+typedef struct
+{
+    gchar    *pattern;
+    GRegex   *regex;
+    GVariant *entry;
+} JournalMatch;
 
 static void pod_journal_module_event_source_init(PodEventSourceInterface *iface);
 
@@ -62,9 +88,18 @@ static void pod_journal_module_read_line_async(PodJournalModule *self);
 
 /* --- JSON line parser --- */
 
-static void
-pod_journal_module_process_line(PodJournalModule *self,
-                                const gchar      *line)
+/*
+ * journal_parse_line:
+ * @line: a line of journalctl's JSON
+ * @has_text: (out): whether the message is there as text. journalctl has
+ *   null for a long one and a list of bytes for one that is not text.
+ *
+ * Returns: (transfer full) (nullable): the event data, or %NULL for a line
+ *   that is no entry
+ */
+static GVariant *
+journal_parse_line(const gchar *line,
+                   gboolean    *has_text)
 {
     JsonParser *parser;
     JsonNode *root;
@@ -78,20 +113,20 @@ pod_journal_module_process_line(PodJournalModule *self,
     const gchar *pid         = "";
 
     if (line == NULL || line[0] == '\0')
-        return;
+        return NULL;
 
     parser = json_parser_new();
     if (!json_parser_load_from_data(parser, line, -1, NULL))
     {
         g_object_unref(parser);
-        return;
+        return NULL;
     }
 
     root = json_parser_get_root(parser);
     if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
     {
         g_object_unref(parser);
-        return;
+        return NULL;
     }
 
     obj = json_node_get_object(root);
@@ -107,15 +142,7 @@ pod_journal_module_process_line(PodJournalModule *self,
     if (json_object_has_member(obj, "_PID"))
         pid = json_object_get_string_member(obj, "_PID");
 
-    /* Apply regex filter if configured */
-    if (self->regex != NULL && message != NULL)
-    {
-        if (!g_regex_match(self->regex, message, 0, NULL))
-        {
-            g_object_unref(parser);
-            return;
-        }
-    }
+    *has_text = message != NULL;
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "message",
@@ -131,10 +158,158 @@ pod_journal_module_process_line(PodJournalModule *self,
 
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
-    g_signal_emit_by_name(self, "event-fired", "on_entry", event_data);
-
-    g_variant_unref(event_data);
     g_object_unref(parser);
+    return event_data;
+}
+
+/* --- Pattern --- */
+
+/*
+ * journal_emit:
+ * @entry: (transfer full): the event data
+ * @undecided: whether it is not known if match_pattern matches it
+ */
+static void
+journal_emit(PodJournalModule *self,
+             GVariant         *entry,
+             gboolean          undecided)
+{
+    GVariantDict  dict;
+    GVariant     *event_data;
+
+    g_variant_dict_init(&dict, entry);
+    g_variant_dict_insert(&dict, "undecided", "b", undecided);
+    event_data = g_variant_ref_sink(g_variant_dict_end(&dict));
+    g_variant_unref(entry);
+
+    g_signal_emit_by_name(self, "event-fired", "on_entry", event_data);
+    g_variant_unref(event_data);
+}
+
+static void
+journal_match_free(gpointer data)
+{
+    JournalMatch *match = data;
+
+    g_free(match->pattern);
+    g_regex_unref(match->regex);
+    g_variant_unref(match->entry);
+    g_free(match);
+}
+
+/* On a worker: whether the pattern matches, or the error that kept it from
+ * being known. */
+static void
+journal_match_thread(GTask        *task,
+                     gpointer      source,
+                     gpointer      data,
+                     GCancellable *cancellable)
+{
+    JournalMatch *match   = data;
+    const gchar  *message = "";
+    gboolean      matched = FALSE;
+    GError       *error   = NULL;
+
+    (void)source;
+    (void)cancellable;
+
+    g_variant_lookup(match->entry, "message", "&s", &message);
+    if (pod_regex_check(match->pattern, message, FALSE, &error))
+        matched = g_regex_match_full(match->regex, message, -1, 0, 0, NULL,
+                                     &error);
+
+    if (error != NULL)
+        g_task_return_error(task, error);
+    else
+        g_task_return_boolean(task, matched);
+}
+
+static void
+journal_match_done(GObject      *source,
+                   GAsyncResult *result,
+                   gpointer      user_data)
+{
+    PodJournalModule *self  = POD_JOURNAL_MODULE(source);
+    JournalMatch     *match = g_task_get_task_data(G_TASK(result));
+    gboolean          matched;
+    GError           *error = NULL;
+
+    (void)user_data;
+
+    matched = g_task_propagate_boolean(G_TASK(result), &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    {
+        /* Stopped meanwhile: nobody waits for this entry or the next. */
+        g_error_free(error);
+        return;
+    }
+
+    if (error != NULL)
+    {
+        self->undecided++;
+        g_warning("JournalModule: an entry is passed on though match_pattern "
+                  "is undecided: %s%s", error->message,
+                  self->undecided == UNDECIDED_MAX
+                      ? "; so are those of the next seconds, untried" : "");
+        g_error_free(error);
+        journal_emit(self, g_variant_ref(match->entry), TRUE);
+    }
+    else if (matched)
+    {
+        journal_emit(self, g_variant_ref(match->entry), FALSE);
+    }
+
+    pod_journal_module_read_line_async(self);
+}
+
+/*
+ * journal_filter:
+ * @entry: (transfer full): the event data
+ * @has_text: as journal_parse_line() says
+ *
+ * Passes @entry on if it is known to be wanted, or cannot be known to be.
+ *
+ * Returns: whether the next line may be read; otherwise a worker has the
+ *   entry, and journal_match_done() goes on
+ */
+static gboolean
+journal_filter(PodJournalModule *self,
+               GVariant         *entry,
+               gboolean          has_text)
+{
+    JournalMatch *match;
+    GTask        *task;
+    gint64        now;
+
+    if (self->regex == NULL)
+    {
+        journal_emit(self, entry, FALSE);
+        return TRUE;
+    }
+
+    now = g_get_monotonic_time();
+    if (now - self->undecided_since >= UNDECIDED_WINDOW)
+    {
+        self->undecided_since = now;
+        self->undecided       = 0;
+    }
+
+    if (!has_text || self->undecided >= UNDECIDED_MAX)
+    {
+        journal_emit(self, entry, TRUE);
+        return TRUE;
+    }
+
+    match          = g_new0(JournalMatch, 1);
+    match->pattern = g_strdup(self->match_pattern);
+    match->regex   = g_regex_ref(self->regex);
+    match->entry   = entry;
+
+    task = g_task_new(self, self->cancellable, journal_match_done, NULL);
+    g_task_set_task_data(task, match, journal_match_free);
+    g_task_run_in_thread(task, journal_match_thread);
+    g_object_unref(task);
+    return FALSE;
 }
 
 /* --- Async line reader callback --- */
@@ -146,6 +321,8 @@ pod_journal_module_line_ready(GObject      *source,
 {
     PodJournalModule *self = POD_JOURNAL_MODULE(user_data);
     GError *error = NULL;
+    GVariant *entry;
+    gboolean has_text = FALSE;
     gchar *line;
     gsize length;
 
@@ -165,8 +342,13 @@ pod_journal_module_line_ready(GObject      *source,
         return;
     }
 
-    pod_journal_module_process_line(self, line);
+    entry = journal_parse_line(line, &has_text);
     g_free(line);
+
+    /* One at a time, so that they stay in order and a flood waits in the
+     * pipe and not in here. */
+    if (entry != NULL && !journal_filter(self, entry, has_text))
+        return;
 
     /* Read next line */
     pod_journal_module_read_line_async(self);
@@ -350,7 +532,8 @@ pod_journal_module_get_help(PodModule *module)
         "EVENTS (source)\n"
         "  on_entry           New journal entry matching filters\n"
         "    Data: message (string), unit (string), priority (string),\n"
-        "          identifier (string), pid (string)\n"
+        "          identifier (string), pid (string),\n"
+        "          undecided (boolean): match_pattern could not be tried on it\n"
         "\n"
         "EXAMPLES\n"
         "  # Watch sshd for authentication events\n"
@@ -366,6 +549,9 @@ pod_journal_module_get_help(PodModule *module)
         "  - Constructor arg sets match-filter (passed to journalctl --unit).\n"
         "  - match_pattern (config) is a GRegex applied to the MESSAGE field;\n"
         "    entries that don't match are silently dropped.\n"
+        "  - An entry match_pattern is not decided on within 50 ms is passed on\n"
+        "    with undecided = true, and a warning is logged. After 10 of them\n"
+        "    in 10 seconds the rest of those seconds is passed on untried.\n"
         "  - Both match_unit and match_pattern can be used together for\n"
         "    precise filtering.\n"
         "  - The subprocess is force-killed on stop/deactivate.\n";

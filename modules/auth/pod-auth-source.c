@@ -27,14 +27,80 @@ static const gchar *const supported_events[] = {
 /* ------------------------------------------------------------------ */
 
 /*
+ * auth_find_sudo:
+ * @line:    a line with "COMMAND=" in it
+ * @user:    (out): who ran it, caller frees
+ * @command: (out): what was run, caller frees
+ *
+ * Finds "user : ... COMMAND=command": the first word with a colon behind
+ * it, and what follows the last "COMMAND=". One pass over the line: the
+ * regular expression this was took minutes over a line of a few kilobytes
+ * that anybody can write with logger(1), and dropped it afterwards.
+ *
+ * Returns: whether both are there
+ */
+static gboolean
+auth_find_sudo(const gchar  *line,
+               gchar       **user,
+               gchar       **command)
+{
+    const gchar *last  = NULL;
+    const gchar *start = NULL;   /* of the word being read */
+    const gchar *end   = NULL;   /* of that word, in the space behind it */
+    const gchar *p;
+
+    for (p = strstr(line, "COMMAND="); p != NULL; p = strstr(p + 1, "COMMAND="))
+    {
+        if (p[strlen("COMMAND=")] != '\0')
+            last = p;
+    }
+
+    for (p = line; last != NULL && p < last; p = g_utf8_next_char(p))
+    {
+        gunichar c = g_utf8_get_char(p);
+
+        if (c == ':' && start != NULL)
+        {
+            *user    = g_strndup(start, (gsize)((end != NULL ? end : p) - start));
+            *command = g_strdup(last + strlen("COMMAND="));
+            return TRUE;
+        }
+
+        if (g_unichar_isalnum(c) || c == '_' || c == '.' || c == '-')
+        {
+            if (end != NULL)
+                start = end = NULL;
+            /* It begins with a letter; what is before that is not in it. */
+            if (start == NULL && (c == '_' || (c < 0x80 && g_ascii_isalpha(c))))
+                start = p;
+        }
+        else if (g_unichar_isspace(c))
+        {
+            if (start != NULL && end == NULL)
+                end = p;
+        }
+        else
+        {
+            start = end = NULL;
+        }
+    }
+
+    return FALSE;
+}
+
+/*
  * pod_auth_classify_line:
- * @line:       a raw journal/syslog line
+ * @line:       a raw journal/syslog line, in UTF-8
  * @event_name: (out): event name, caller frees; NULL on no match
  * @user:       (out): matched user, caller frees; NULL if unused
  * @ip:         (out): matched IP, caller frees; NULL if unused
  * @command:    (out): matched command, caller frees; NULL if unused
  *
- * Pure classifier: no side effects, no GObject access.
+ * Pure classifier: no side effects, no GObject access. It runs on the main
+ * loop for every line of the journal, and anybody can write one: whatever
+ * is in @line, it must take time in proportion to its length. The patterns
+ * here do. Each begins with fixed words, and what repeats in it cannot run
+ * over them.
  * Returns TRUE when a match is found.
  */
 gboolean
@@ -103,25 +169,11 @@ pod_auth_classify_line(const gchar  *line,
     }
 
     /* ----- sudo: COMMAND= ----- */
-    if (strstr(line, "COMMAND=") != NULL)
+    if (strstr(line, "COMMAND=") != NULL &&
+        auth_find_sudo(line, user, command))
     {
-        re = g_regex_new(
-            "(?P<user>[A-Za-z_][\\w.-]*)\\s*:\\s*.*COMMAND=(?P<command>.+)$",
-            0, 0, NULL);
-        if (re != NULL)
-        {
-            matched = g_regex_match(re, line, 0, &mi);
-            if (matched)
-            {
-                *event_name = g_strdup("on_sudo");
-                *user       = g_match_info_fetch_named(mi, "user");
-                *command    = g_match_info_fetch_named(mi, "command");
-            }
-            g_match_info_free(mi);
-            g_regex_unref(re);
-            if (matched)
-                return TRUE;
-        }
+        *event_name = g_strdup("on_sudo");
+        return TRUE;
     }
 
     /* ----- pam: session opened ----- */
@@ -176,12 +228,13 @@ pod_auth_classify_line(const gchar  *line,
 /*
  * pod_auth_handle_line:
  *
- * Classifies @line; on a match builds an a{sv} payload and emits
+ * Classifies the line @logged; on a match builds an a{sv} payload and emits
  * "event-fired" on @self.
  */
 static void
-pod_auth_handle_line(PodAuthModule *self, const gchar *line)
+pod_auth_handle_line(PodAuthModule *self, const gchar *logged)
 {
+    g_autofree gchar *line = NULL;
     gchar           *event_name = NULL;
     gchar           *user       = NULL;
     gchar           *ip         = NULL;
@@ -189,6 +242,10 @@ pod_auth_handle_line(PodAuthModule *self, const gchar *line)
     GVariantBuilder  b;
     GVariant        *data;
     const gchar     *service;
+
+    /* journalctl -o cat passes on whatever bytes were logged, and no pattern
+     * matches in a line with a bad one. */
+    line = g_utf8_make_valid(logged, -1);
 
     if (!pod_auth_classify_line(line, &event_name, &user, &ip, &command))
         return;

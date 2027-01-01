@@ -306,6 +306,30 @@ test_handle_line_emits_failed_login(void)
     g_object_unref(m);
 }
 
+/* Breaks if a byte that is not UTF-8 keeps a login from being seen. */
+static void
+test_handle_line_bad_utf8(void)
+{
+    PodAuthModule *m = g_object_new(POD_TYPE_AUTH_MODULE, NULL);
+    EventLog       log;
+    gulong         id;
+
+    log.names = g_ptr_array_new_with_free_func(g_free);
+    log.users = g_ptr_array_new_with_free_func(g_free);
+    id = g_signal_connect(m, "event-fired", G_CALLBACK(on_event_log), &log);
+
+    pod_auth_handle_line(m,
+        "Failed password for ivan from 9.9.9.9 port 22 ssh2 \377");
+
+    g_assert_cmpuint(log.names->len, ==, 1);
+    g_assert_cmpstr(g_ptr_array_index(log.users, 0), ==, "ivan");
+
+    g_signal_handler_disconnect(m, id);
+    g_ptr_array_unref(log.names);
+    g_ptr_array_unref(log.users);
+    g_object_unref(m);
+}
+
 static void
 test_handle_line_no_emit_on_no_match(void)
 {
@@ -325,6 +349,117 @@ test_handle_line_no_emit_on_no_match(void)
     g_ptr_array_unref(log.names);
     g_ptr_array_unref(log.users);
     g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Lines that anybody can write                                        */
+/* ------------------------------------------------------------------ */
+
+static gchar *
+line_of(const gchar *head,
+        const gchar *unit,
+        guint        times,
+        const gchar *tail)
+{
+    GString *line = g_string_new(head);
+
+    while (times-- > 0)
+        g_string_append(line, unit);
+    g_string_append(line, tail);
+    return g_string_free(line, FALSE);
+}
+
+/* Breaks if a line keeps the main loop busy, or is lost for being long. */
+static void
+test_classify_linear(void)
+{
+    static const struct
+    {
+        const gchar *head;
+        const gchar *unit;
+        const gchar *tail;
+        const gchar *event;
+    } cases[] = {
+        { "COMMAND=", "a", "", NULL },
+        { "COMMAND=", "a: ", "", NULL },
+        { "COMMAND=", " a", ":                                ", NULL },
+        { "", "a :  ", "COMMAND=", NULL },
+        { "", "a", "COMMAND=x", NULL },
+        { "", "COMMAND=", "", NULL },
+        { "bob : TTY=x ; COMMAND=", "COMMAND= a : ", "", "on_sudo" },
+        { "", "Accepted password for ", "", NULL },
+        { "", "Failed password for a from", " from ", "on_failed_login" },
+        { "Failed password for invalid user ", "a", " from 1.2.3.4",
+          "on_failed_login" },
+        { "pam ", "session opened for user ", "", "on_session_open" }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autofree gchar *line = line_of(cases[i].head, cases[i].unit, 10000,
+                                         cases[i].tail);
+        g_autofree gchar *event = NULL;
+        g_autofree gchar *user = NULL;
+        g_autofree gchar *ip = NULL;
+        g_autofree gchar *command = NULL;
+        gint64            started = g_get_monotonic_time();
+
+        pod_auth_classify_line(line, &event, &user, &ip, &command);
+        g_test_message("case %u: %" G_GINT64_FORMAT " us", i,
+                       g_get_monotonic_time() - started);
+        g_assert_cmpint(g_get_monotonic_time() - started, <,
+                        G_TIME_SPAN_SECOND / 2);
+        g_assert_cmpstr(event, ==, cases[i].event);
+    }
+}
+
+/* Breaks if reading a sudo line finds another user or command than the
+ * pattern it was. */
+static void
+test_sudo_same_as_before(void)
+{
+    static const gchar *const pieces[] = {
+        "a", "Z", "1", ".", "-", "_", " ", "  ", ":", ": ", " : ", "=",
+        "COMMAND=", "COMMAND", "\303\251", "\342\200\224", "/", ";"
+    };
+    g_autoptr(GRegex) before = g_regex_new(
+        "(?P<user>[A-Za-z_][\\w.-]*)\\s*:\\s*.*COMMAND=(?P<command>.+)$",
+        0, 0, NULL);
+    guint             found = 0;
+    guint             i;
+
+    for (i = 0; i < 50000; i++)
+    {
+        g_autoptr(GString)    line = g_string_new(NULL);
+        g_autoptr(GMatchInfo) match = NULL;
+        g_autofree gchar     *user = NULL;
+        g_autofree gchar     *command = NULL;
+        gint                  n = g_test_rand_int_range(0, 14);
+        gboolean              matched;
+
+        while (n-- > 0)
+            g_string_append(line, pieces[g_test_rand_int_range(
+                0, (gint)G_N_ELEMENTS(pieces))]);
+        g_string_append(line, g_test_rand_bit() ? "COMMAND=" : "");
+        g_string_append(line, g_test_rand_bit() ? "x y" : "");
+
+        matched = g_regex_match(before, line->str, 0, &match);
+        g_assert_cmpint(auth_find_sudo(line->str, &user, &command), ==,
+                        matched);
+        if (matched)
+        {
+            g_autofree gchar *want_user =
+                g_match_info_fetch_named(match, "user");
+            g_autofree gchar *want_command =
+                g_match_info_fetch_named(match, "command");
+
+            g_assert_cmpstr(user, ==, want_user);
+            g_assert_cmpstr(command, ==, want_command);
+            found++;
+        }
+    }
+    g_assert_cmpuint(found, >, 100);
 }
 
 /* ------------------------------------------------------------------ */
@@ -351,8 +486,13 @@ main(int argc, char *argv[])
     g_test_add_func("/auth/classify/no-match",       test_classify_no_match);
 
     g_test_add_func("/auth/handle/emits-login",      test_handle_line_emits_login);
+    g_test_add_func("/auth/handle/bad-utf8",         test_handle_line_bad_utf8);
     g_test_add_func("/auth/handle/emits-failed",     test_handle_line_emits_failed_login);
     g_test_add_func("/auth/handle/no-emit-no-match", test_handle_line_no_emit_on_no_match);
+
+    g_test_add_func("/auth/classify/linear",         test_classify_linear);
+    g_test_add_func("/auth/classify/sudo-same-as-before",
+                    test_sudo_same_as_before);
 
     return g_test_run();
 }
