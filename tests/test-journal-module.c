@@ -479,6 +479,28 @@ test_journal_module_undecided(void)
 	journal_clear(&j);
 }
 
+/* Breaks if, without a match_pattern, an entry whose text is missing looks
+ * like one with an empty message. */
+static void
+test_journal_module_missing_text(void)
+{
+	static const gchar lines[] =
+		"{\"MESSAGE\":[104,105,255]}\n"
+		"{\"MESSAGE\":null}\n"
+		"{\"MESSAGE\":\"\"}\n"
+		"{\"MESSAGE\":\"last!\"}\n";
+	static const gchar *const want[] = { "?", "?", "", "last!" };
+	Journal j;
+	guint   i;
+
+	journal_init(&j, NULL, lines);
+	journal_run(&j, "last!");
+	g_assert_cmpuint(j.got->len, ==, G_N_ELEMENTS(want));
+	for (i = 0; i < G_N_ELEMENTS(want); i++)
+		g_assert_cmpstr(g_ptr_array_index(j.got, i), ==, want[i]);
+	journal_clear(&j);
+}
+
 static gint64
 main_thread_us(void)
 {
@@ -629,6 +651,8 @@ main(int   argc,
 
 	g_test_add_func("/journal-module/pattern/undecided",
 	                test_journal_module_undecided);
+	g_test_add_func("/journal-module/missing-text",
+	                test_journal_module_missing_text);
 	g_test_add_func("/journal-module/pattern/not-text",
 	                test_journal_module_not_text);
 	g_test_add_func("/journal-module/pattern/flood",

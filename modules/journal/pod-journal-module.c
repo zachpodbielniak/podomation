@@ -183,7 +183,8 @@ journal_parse_line(const gchar *line,
 /*
  * journal_emit:
  * @entry: (transfer full): the event data
- * @undecided: whether it is not known if match_pattern matches it
+ * @undecided: whether it is not known if match_pattern matches it, or its
+ *   message is missing
  */
 static void
 journal_emit(PodJournalModule *self,
@@ -299,7 +300,7 @@ journal_filter(PodJournalModule *self,
 
     if (self->regex == NULL)
     {
-        journal_emit(self, entry, FALSE);
+        journal_emit(self, entry, !has_text);
         return TRUE;
     }
 
@@ -549,7 +550,8 @@ pod_journal_module_get_help(PodModule *module)
         "  on_entry           New journal entry matching filters\n"
         "    Data: message (string), unit (string), priority (string),\n"
         "          identifier (string), pid (string),\n"
-        "          undecided (boolean): match_pattern could not be tried on it\n"
+        "          undecided (boolean): its message is missing, being too long\n"
+        "          or not text, or match_pattern is not decided on it\n"
         "\n"
         "EXAMPLES\n"
         "  # Watch sshd for authentication events\n"

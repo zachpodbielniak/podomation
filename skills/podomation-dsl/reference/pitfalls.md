@@ -69,7 +69,8 @@ together. When they are used up the rules that are left fail as well.
 match". In none of these cases does the failure count for the pod's health or a
 circuit breaker, and `retry` does not try again.
 
-`journal` passes an entry on that its `match_pattern` is not decided on, with
+`journal` sets `event->undecided` to `"true"`, and `message` to nothing, for an entry
+whose message is too long for `journalctl` or not text. It also passes an entry on that its `match_pattern` is not decided on, with
 `event->undecided` set to `"true"`.
 
 ---
