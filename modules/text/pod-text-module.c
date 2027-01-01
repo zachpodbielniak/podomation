@@ -324,6 +324,23 @@ make_bool_result(gboolean flag)
 }
 
 /*
+ * text_undecided:
+ * @error: what the matcher says
+ * @event_data: what the handler was given
+ *
+ * Tells the engine that a handler fails because of its text. A pattern that
+ * is none is a fault of this module's, and is left to be counted.
+ */
+static void
+text_undecided(const GError *error,
+               GVariant     *event_data)
+{
+    if (g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_MATCH) ||
+        g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_INTERNAL))
+        pod_dispatch_undecided(event_data);
+}
+
+/*
  * extract_all_matches:
  * @text:       input string to search
  * @pattern:    GRegex pattern
@@ -335,7 +352,9 @@ make_bool_result(gboolean flag)
  * as a JSON array string like ["a","b",...].
  *
  * @pattern is one of this module's own. They take time in proportion to
- * the text, whatever is in it, and so need no pod_regex_check(); but they
+ * the text, whatever is in it, and so need no pod_regex_check(). A text of
+ * some megabytes can still run into a limit of the matcher, which is an
+ * error here and for the caller to pass on with text_undecided(). They
  * need G_REGEX_OPTIMIZE, without which GRegex looks through the rest of the
  * text for bad UTF-8 before every match.
  *
@@ -713,6 +732,7 @@ handle_extract(const gchar *handler_name,
     if (matches_json == NULL)
     {
         g_warning("Text: %s: %s", handler_name, error->message);
+        text_undecided(error, event_data);
         g_error_free(error);
         return FALSE;
     }
@@ -1029,6 +1049,7 @@ handle_is_email(GVariant *event_data, GVariant *params, GVariant **result)
     if (error != NULL)
     {
         g_warning("Text: is_email: %s", error->message);
+        text_undecided(error, event_data);
         g_error_free(error);
         return FALSE;
     }

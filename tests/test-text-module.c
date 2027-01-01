@@ -1503,6 +1503,27 @@ test_linear(void)
     }
 }
 
+/* Breaks if a text that runs into a limit of the matcher is held against the
+ * pod, which whoever sends five of them could then turn off. */
+static void
+test_matcher_limit(void)
+{
+    static const PodTestFilterCase cases[] = {
+        { "text->extract_emails()", NULL, NULL },
+        { "text->is_email()", NULL, NULL }
+    };
+    g_autofree gchar *dots = g_strnfill(5 * 1000 * 1000, '.');
+    g_autofree gchar *text = g_strconcat("a@", dots, NULL);
+    guint             i;
+
+    /* A third of a second on an idle machine; how long is not the point. */
+    pod_test_soon = 30 * G_TIME_SPAN_SECOND;
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+        pod_test_filter(POD_TYPE_TEXT_MODULE, &cases[i], text,
+                        POD_FILTER_FAILED, "limit");
+    pod_test_soon = POD_TEST_SOON;
+}
+
 /* Breaks if looking for an address is quick only thanks to the JIT compiler,
  * which a hardened service does not get: these took seconds. */
 static void
@@ -1668,6 +1689,7 @@ main(int argc, char *argv[])
 
     /* Texts written to keep a matcher busy */
     g_test_add_func("/text/linear",         test_linear);
+    g_test_add_func("/text/matcher-limit", test_matcher_limit);
     g_test_add_func("/text/emails-without-jit", test_emails_without_jit);
     g_test_add_func("/text/same-as-before", test_same_as_before);
 

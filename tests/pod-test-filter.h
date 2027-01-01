@@ -31,6 +31,9 @@
  * than what these tests are about took. */
 #define POD_TEST_SOON (G_TIME_SPAN_SECOND)
 
+/* The same for pod_test_filter(), for a test that needs it to be more. */
+static gint64 pod_test_soon = POD_TEST_SOON;
+
 typedef struct
 {
 	const gchar *call;      /* the handler's, as in the DSL */
@@ -140,7 +143,7 @@ pod_test_filter(GType                    module_type,
 
 		g_test_message("%" G_GINT64_FORMAT " us, %s", took, said);
 		g_assert_cmpint(outcome, ==, (gint)want);
-		g_assert_cmpint(took, <, POD_TEST_SOON);
+		g_assert_cmpint(took, <, pod_test_soon);
 		if (says != NULL)
 			g_assert_nonnull(strstr(said, says));
 		/* No fault of the handler's. */
