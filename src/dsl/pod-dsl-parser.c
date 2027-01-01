@@ -167,6 +167,23 @@ parser_error(GError     **error,
     g_free(msg);
 }
 
+/* A regular expression that is none is a mistake in the program, and is
+ * said where it stands. At @tok. */
+static gboolean
+check_regex(PodToken     *tok,
+            const gchar  *pattern,
+            GError      **error)
+{
+    g_autoptr(GRegex) regex = NULL;
+    g_autoptr(GError) why = NULL;
+
+    regex = g_regex_new(pattern, 0, 0, &why);
+    if (regex == NULL)
+        parser_error(error, tok, "invalid regular expression: %s",
+                     why->message);
+    return regex != NULL;
+}
+
 /* --- Expect helpers --- */
 
 /*
@@ -285,18 +302,29 @@ parse_event_name(PodDslParser  *self,
     /* --- Regex pattern: /pattern/ --- */
     if (peek && peek->type == POD_TOKEN_SLASH)
     {
-        gchar   *body;
-        gchar   *result;
+        gchar    *body;
+        gchar    *result;
+        PodToken *slash;
+        gboolean  valid;
 
         /* Consume opening '/' */
-        pod_token_free(pod_dsl_lexer_next_token(self->lexer));
+        slash = pod_dsl_lexer_next_token(self->lexer);
 
         /* Read raw regex body until closing '/' */
         body = pod_dsl_lexer_read_regex(self->lexer);
         if (body == NULL)
         {
+            pod_token_free(slash);
             g_set_error_literal(error, POD_ERROR, POD_ERROR_DSL_SYNTAX,
                                 "unterminated regex pattern");
+            return NULL;
+        }
+
+        valid = check_regex(slash, body, error);
+        pod_token_free(slash);
+        if (!valid)
+        {
+            g_free(body);
             return NULL;
         }
 
@@ -1753,6 +1781,13 @@ parse_condition(PodDslParser  *self,
         {
             tok = pod_dsl_lexer_next_token(self->lexer);
             cond->value = g_strdup(tok->value);
+            if ((cond->op == POD_DSL_CMP_MATCH ||
+                 cond->op == POD_DSL_CMP_NMATCH) &&
+                !check_regex(tok, cond->value, error))
+            {
+                pod_token_free(tok);
+                goto fail;
+            }
             pod_token_free(tok);
         }
         else

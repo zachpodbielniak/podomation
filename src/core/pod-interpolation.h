@@ -123,4 +123,22 @@ gchar *pod_interpolate_string_strict_with_config(PodConfig    *config,
                                                  GHashTable   *result_scope,
                                                  GError      **error);
 
+/**
+ * pod_interpolation_get_problems:
+ * @unresolved: (out) (optional): how often something that was asked for was
+ *   not there, or a filter could not be applied, and a warning was all that
+ *   came of it
+ * @refused: (out) (optional): how often a regular expression was invalid or
+ *   could not be matched in good time (see pod_regex_check()), also where
+ *   that was reported as an error
+ *
+ * What interpolation on the calling thread has met so far. The functions
+ * that are not strict always return a string; whoever must know whether it
+ * is the one that was meant compares these before and after the call.
+ *
+ * Since: 1.8.0
+ */
+void pod_interpolation_get_problems(guint *unresolved,
+                                    guint *refused);
+
 G_END_DECLS

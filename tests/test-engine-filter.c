@@ -1489,6 +1489,149 @@ test_outcomes(void)
 	}
 }
 
+/* Forty letters are enough to keep "([a-z]+ ?)+!" busy for good. */
+#define EVIL    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa? a!"
+#define UNSOUND "([a-z]+ ?)+!"
+
+/*
+ * Breaks if a condition that cannot be decided in good time is taken for
+ * "no" -- or, turned round, for "yes" -- wherever one may stand, or if it
+ * is held against the pod, which others need.
+ */
+static void
+test_outcome_undecided(void)
+{
+	static const OutcomeCase cases[] = {
+		{ "m->on_x where event->n =~ \"" UNSOUND "\" =>"
+		  " pend->record(\"1\");\nm->on_x => pend->record(\"2\");\n",
+		  "failed", "" },
+		{ "m->on_x where event->n !~ \"" UNSOUND "\" =>"
+		  " pend->record(\"1\");\n", "failed", "" },
+		{ "m->on_x where !(event->n =~ \"" UNSOUND "\") =>"
+		  " pend->record(\"1\");\n", "failed", "" },
+		{ "m->on_x where event->n =~ \"" UNSOUND "\" || event->n != \"\""
+		  " => pend->record(\"1\");\n", "failed", "" },
+		/* decided before it is asked */
+		{ "m->on_x where event->n == \"\" && event->n =~ \"" UNSOUND
+		  "\" => pend->record(\"1\");\n", "ran", "" },
+		{ "var v = \"1\";\n"
+		  "m->on_x where event->n =~ \"" UNSOUND "\" =>"
+		  " pend->record(\"1\");\nm->on_x => pend->record(\"2\");\n",
+		  "failed", "" },
+		{ "if event->n =~ \"" UNSOUND "\" { m->on_x => pend->record(\"1\");"
+		  " } else { m->on_x => pend->record(\"2\"); }\n", "failed", "" },
+		{ "if event->n == \"\" { m->on_x => pend->record(\"1\"); }"
+		  " elif event->n !~ \"" UNSOUND "\" {"
+		  " m->on_x => pend->record(\"2\"); }\n", "failed", "" },
+		{ "m->on_x where event->n =~ \"" UNSOUND "\" =>"
+		  " sync { pend->record(\"1\"); };\n", "failed", "" },
+		{ "m->on_x where event->n =~ \"" UNSOUND "\" =>"
+		  " parallel { pend->record(\"1\"); };\n", "failed", "" },
+		{ "m->on_x where event->n =~ \"" UNSOUND "\" => bash { true };\n",
+		  "failed", "" },
+		/* a program may see to it, as to any failure */
+		{ "try { m->on_x where event->n =~ \"" UNSOUND "\" =>"
+		  " pend->record(\"1\"); } on_error {"
+		  " m->on_x => pend->record(\"2\"); };\n", "ran", "[2]" },
+		/* filters: an argument, a pipe's, a variable, a function's */
+		{ "m->on_x => pend->record(\"{event->n|regex(\\\"" UNSOUND
+		  "\\\")}\");\n", "failed", "" },
+		{ "m->on_x => pend->record(\"1\") | pend->record("
+		  "\"{event->n|regex(\\\"" UNSOUND "\\\")}\");\n",
+		  "failed", "[1]" },
+		{ "if event->n != \"\" { var q = \"{event->n|regex(\\\"" UNSOUND
+		  "\\\", \\\"x\\\")}\"; m->on_x => pend->record(\"1\"); }\n",
+		  "failed", "[1]" },
+		{ "fn f(a) { pend->record(\"1\"); }\n"
+		  "f(\"{event->n|regex(\\\"" UNSOUND "\\\")}\");\n",
+		  "failed", "[1]" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *dsl = NULL;
+		const gchar      *outcome = NULL;
+		gint64            started;
+		guint             k;
+		Bench             b;
+
+		dsl = g_strconcat("pod m = mock_source->New();\n",
+		                  cases[i].rules, NULL);
+		g_test_message("case %u: %s", i, cases[i].rules);
+		bench_init1(&b, dsl);
+		pod_config_set_pod_failure_threshold(
+			pod_engine_get_config(b.engine), 2);
+		for (k = 0; k < 3; k++)
+		{
+			started = g_get_monotonic_time();
+			QUIETLY(outcome = filter(&b, "m", "on_x", EVIL));
+			g_assert_cmpint(g_get_monotonic_time() - started, <,
+			                2 * G_TIME_SPAN_SECOND);
+			g_assert_cmpstr(outcome, ==, cases[i].outcome);
+			assert_log(&b, cases[i].log);
+		}
+		g_assert_cmpint(
+			pod_pod_get_health(pod_engine_get_pod(b.engine, "m")), !=,
+			POD_POD_HEALTH_FAILED);
+		bench_clear(&b);
+	}
+}
+
+/* Breaks if groups are not what they were, or a long ordinary message does
+ * not get through. */
+static void
+test_regex_groups(void)
+{
+	GString          *text = g_string_new(NULL);
+	g_autofree gchar *message = NULL;
+	Bench             b;
+
+	while (text->len < 100 * 1024)
+		g_string_append(text, "An ordinary line of text, one of many.\n");
+	g_string_append(text, "order 42 by ann");
+	message = g_string_free(text, FALSE);
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_x where event->n =~ \"order (\\\\d+) by (?P<who>\\\\w+)\" =>"
+		" pend->record(\"{rematch->0}|{rematch->1}|"
+		"{rematch[-1]->value}\");\n");
+	g_assert_cmpstr(filter(&b, "m", "on_x", message), ==, "ran");
+	assert_log(&b, "[order 42 by ann|42|ann]");
+	bench_clear(&b);
+}
+
+/* Breaks if a regular expression that is none gets past the parser, or is
+ * not said where it stands. */
+static void
+test_regex_invalid(void)
+{
+	static const gchar *const rules[] = {
+		"m->on_x where event->n =~ \"(x\" => pend->record(\"1\");\n",
+		"if event->n !~ \"(x\" { m->on_x => pend->record(\"1\"); }\n",
+		"m->/on_(x/ => pend->record(\"1\");\n"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rules); i++)
+	{
+		static const gchar *const none[] = { NULL };
+		g_autofree gchar         *dsl = NULL;
+		g_autoptr(GError)         error = NULL;
+		Bench                     b;
+
+		dsl = g_strconcat("pod m = mock_source->New();\n\n", rules[i],
+		                  NULL);
+		bench_init(&b, none);
+		g_assert_false(pod_engine_parse_dsl(b.engine, dsl, &error));
+		g_assert_error(error, POD_ERROR, POD_ERROR_DSL_SYNTAX);
+		g_assert_nonnull(strstr(error->message, "line 3"));
+		g_assert_nonnull(strstr(error->message, "regular expression"));
+		bench_clear(&b);
+	}
+}
+
 /* A nested event's failure is its own; the later answer's is not. */
 static void
 call_failing_event(gpointer data)
@@ -1970,6 +2113,9 @@ main(int   argc,
 	g_test_add_func("/filter/cancel-busy", test_cancel_busy);
 	g_test_add_func("/filter/remove-pod-parked", test_remove_pod_parked);
 	g_test_add_func("/filter/outcome/table", test_outcomes);
+	g_test_add_func("/filter/outcome/undecided", test_outcome_undecided);
+	g_test_add_func("/filter/regex/groups", test_regex_groups);
+	g_test_add_func("/filter/regex/invalid", test_regex_invalid);
 	g_test_add_func("/filter/outcome/its-own", test_outcome_is_its_own);
 	g_test_add_func("/filter/outcome/skipped", test_outcome_skipped);
 	g_test_add_func("/filter/outcome/over-cap", test_outcome_over_cap);

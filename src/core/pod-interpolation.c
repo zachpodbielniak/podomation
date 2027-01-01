@@ -11,6 +11,7 @@
 #include "pod-interpolation.h"
 #include "pod-util.h"
 #include "pod-error.h"
+#include "pod-regex.h"
 #include "pod-subprocess.h"
 #include "config/pod-config.h"
 
@@ -322,6 +323,43 @@ filter_substring(const gchar *value,
     return g_utf8_substring(text, first, first + count);
 }
 
+/* What pod_interpolation_get_problems() tells; each thread has its own. */
+static __thread guint problems_unresolved;
+static __thread guint problems_refused;
+
+/* A warning where the strict functions have an error. */
+#define WARN_UNRESOLVED(...)          \
+    G_STMT_START                      \
+    {                                 \
+        problems_unresolved++;        \
+        g_warning(__VA_ARGS__);       \
+    }                                 \
+    G_STMT_END
+
+void
+pod_interpolation_get_problems(guint *unresolved,
+                               guint *refused)
+{
+    if (unresolved != NULL)
+        *unresolved = problems_unresolved;
+    if (refused != NULL)
+        *refused = problems_refused;
+}
+
+/* pod_regex_check(), counted. */
+static gboolean
+filter_regex_check(const gchar  *pattern,
+                   const gchar  *text,
+                   gboolean      all,
+                   GError      **error)
+{
+    if (pod_regex_check(pattern, text, all, error))
+        return TRUE;
+
+    problems_refused++;
+    return FALSE;
+}
+
 /**
  * apply_pipe_filter:
  * @value: (transfer full): the resolved value to filter
@@ -359,7 +397,7 @@ apply_pipe_filter(gchar       *value,
     paren = strchr(p, '(');
     if (paren == NULL)
     {
-        g_warning("pod-interpolation: pipe filter has no '(': %s",
+        WARN_UNRESOLVED("pod-interpolation: pipe filter has no '(': %s",
                   filter_str);
         return value;
     }
@@ -378,7 +416,7 @@ apply_pipe_filter(gchar       *value,
         pattern = parse_filter_arg(&p);
         if (pattern == NULL)
         {
-            g_warning("pod-interpolation: failed to parse filter argument: %s",
+            WARN_UNRESOLVED("pod-interpolation: failed to parse filter argument: %s",
                       filter_str);
             g_free(func_name);
             return value;
@@ -396,7 +434,7 @@ apply_pipe_filter(gchar       *value,
             replacement = parse_filter_arg(&p);
             if (replacement == NULL)
             {
-                g_warning("pod-interpolation: failed to parse second filter "
+                WARN_UNRESOLVED("pod-interpolation: failed to parse second filter "
                           "argument: %s", filter_str);
                 g_free(func_name);
                 g_free(pattern);
@@ -411,7 +449,7 @@ apply_pipe_filter(gchar       *value,
 
     if (*p != ')')
     {
-        g_warning("pod-interpolation: filter missing closing ')': %s",
+        WARN_UNRESOLVED("pod-interpolation: filter missing closing ')': %s",
                   filter_str);
         g_free(func_name);
         g_free(pattern);
@@ -459,7 +497,7 @@ apply_pipe_filter(gchar       *value,
     {
         if (replacement == NULL)
         {
-            g_warning("pod-interpolation: replace() requires two arguments");
+            WARN_UNRESOLVED("pod-interpolation: replace() requires two arguments");
             result = value;
         }
         else
@@ -491,18 +529,19 @@ apply_pipe_filter(gchar       *value,
     {
         if (pattern == NULL)
         {
-            g_warning("pod-interpolation: regex() requires at least one "
+            WARN_UNRESOLVED("pod-interpolation: regex() requires at least one "
                       "argument");
             g_free(func_name);
             return value;
         }
 
-        /* Compile the regex */
-        regex = g_regex_new(pattern, 0, 0, &err);
+        /* Compile the regex, once it is known to get through the value */
+        regex = filter_regex_check(pattern, value, replacement != NULL, &err)
+                ? g_regex_new(pattern, 0, 0, &err) : NULL;
         if (regex == NULL)
         {
-            g_warning("pod-interpolation: invalid regex '%s': %s",
-                      pattern, err->message);
+            WARN_UNRESOLVED("pod-interpolation: invalid regex '%s': %s",
+                            pattern, err->message);
             g_error_free(err);
             g_free(pattern);
             g_free(replacement);
@@ -517,7 +556,7 @@ apply_pipe_filter(gchar       *value,
                                      replacement, 0, &err);
             if (result == NULL)
             {
-                g_warning("pod-interpolation: regex replace failed: %s",
+                WARN_UNRESOLVED("pod-interpolation: regex replace failed: %s",
                           err->message);
                 g_error_free(err);
                 g_regex_unref(regex);
@@ -552,7 +591,7 @@ apply_pipe_filter(gchar       *value,
     }
     else
     {
-        g_warning("pod-interpolation: unknown filter function '%s'",
+        WARN_UNRESOLVED("pod-interpolation: unknown filter function '%s'",
                   func_name);
         g_free(func_name);
         g_free(pattern);
@@ -748,7 +787,9 @@ apply_pipe_filter_strict(gchar    *value,
             return NULL;
         }
 
-        regex = g_regex_new(pattern, 0, 0, &regex_err);
+        regex = filter_regex_check(pattern, value, replacement != NULL,
+                                   &regex_err)
+                ? g_regex_new(pattern, 0, 0, &regex_err) : NULL;
         if (regex == NULL)
         {
             g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_FILTER,
@@ -1060,14 +1101,14 @@ extract_property(GVariant    *variant,
     /* a{sv} dict — look up prop_name */
     if (!g_variant_is_of_type(variant, G_VARIANT_TYPE("a{sv}")))
     {
-        g_warning("pod-interpolation: result is not a string or a{sv} dict "
+        WARN_UNRESOLVED("pod-interpolation: result is not a string or a{sv} dict "
                   "(type: %s)", g_variant_get_type_string(variant));
         return NULL;
     }
 
     if (!g_variant_lookup(variant, prop_name, "*", &prop_val))
     {
-        g_warning("pod-interpolation: property '%s' not found in result",
+        WARN_UNRESOLVED("pod-interpolation: property '%s' not found in result",
                   prop_name);
         return NULL;
     }
@@ -1092,7 +1133,7 @@ extract_property(GVariant    *variant,
             return str;
         }
 
-        g_warning("pod-interpolation: key '%s' not found in dict "
+        WARN_UNRESOLVED("pod-interpolation: key '%s' not found in dict "
                   "property '%s'", dict_key, prop_name);
         g_variant_unref(prop_val);
         return NULL;
@@ -1111,13 +1152,13 @@ extract_property(GVariant    *variant,
             return str;
         }
 
-        g_warning("pod-interpolation: key '%s' not found in dict "
+        WARN_UNRESOLVED("pod-interpolation: key '%s' not found in dict "
                   "property '%s'", dict_key, prop_name);
         g_variant_unref(prop_val);
         return NULL;
     }
 
-    g_warning("pod-interpolation: property '%s' is not a dict type "
+    WARN_UNRESOLVED("pod-interpolation: property '%s' is not a dict type "
               "(type: %s), cannot index with key '%s'",
               prop_name, g_variant_get_type_string(prop_val), dict_key);
     g_variant_unref(prop_val);
@@ -1331,7 +1372,7 @@ resolve_branch(const gchar  *token,
         return NULL;
     }
 
-    g_warning("pod-interpolation: %s", missing->message);
+    WARN_UNRESOLVED("pod-interpolation: %s", missing->message);
     return g_strdup("");
 }
 
@@ -1468,7 +1509,7 @@ resolve_expression(const gchar *expr,
             return resolved;
         }
 
-        g_warning("pod-interpolation: variable '{%s}' not found in scope",
+        WARN_UNRESOLVED("pod-interpolation: variable '{%s}' not found in scope",
                   expr_copy);
         g_free(filter_str);
         g_free(expr_copy);
@@ -1526,7 +1567,7 @@ resolve_expression(const gchar *expr,
 
                     if (count_var == NULL)
                     {
-                        g_warning("pod-interpolation: negative index '%s[%s]'"
+                        WARN_UNRESOLVED("pod-interpolation: negative index '%s[%s]'"
                                   " used but no pipe count in scope",
                                   name, idx_str);
                         g_free(filter_str);
@@ -1540,7 +1581,7 @@ resolve_expression(const gchar *expr,
 
                     if (abs_idx < 0)
                     {
-                        g_warning("pod-interpolation: negative index '%s[%s]'"
+                        WARN_UNRESOLVED("pod-interpolation: negative index '%s[%s]'"
                                   " resolves to %d (out of range, count=%u)",
                                   name, idx_str, abs_idx, count);
                         g_free(filter_str);
@@ -1561,7 +1602,7 @@ resolve_expression(const gchar *expr,
 
                 if (variant == NULL)
                 {
-                    g_warning("pod-interpolation: indexed result '%s[%s]' "
+                    WARN_UNRESOLVED("pod-interpolation: indexed result '%s[%s]' "
                               "not found in scope",
                               name, idx_str);
                     g_free(filter_str);
@@ -1585,7 +1626,7 @@ resolve_expression(const gchar *expr,
     variant = g_hash_table_lookup(result_scope, name);
     if (variant == NULL)
     {
-        g_warning("pod-interpolation: result '%s' not found in scope",
+        WARN_UNRESOLVED("pod-interpolation: result '%s' not found in scope",
                   name);
         g_free(filter_str);
         g_free(expr_copy);
@@ -1879,8 +1920,9 @@ static gboolean
 shell_check_arithmetic(ShellScan  *scan,
                        GError    **error)
 {
+    static const gchar subscripts[] = "\\w\\[[^]\\n]*\\$";
     static const gchar evaluates[] =
-        "\\(\\(|\\$\\[|\\\\\\$\\{"
+        "(?s)\\(\\(|\\$\\[|\\\\\\$\\{"
         "|\\[\\[.*\\s-(?:eq|ne|lt|le|gt|ge)\\s"
         "|\\b(?:let|integer)\\s|\\b(?:RANDOM|OPTIND)="
         "|\\b(?:declare|typeset|local)\\s(?:[^;|&\\n]*\\s)?"
@@ -1894,8 +1936,13 @@ shell_check_arithmetic(ShellScan  *scan,
     gboolean subscript;
     guint    i;
 
-    subscript = g_regex_match_simple("\\w\\[[^]\\n]*\\$", scan->out->str,
-                                     0, 0);
+    /* Values are in this text, and a match that is given up counts as
+     * none: nothing runs on that. */
+    if (!filter_regex_check(subscripts, scan->out->str, FALSE, error) ||
+        !filter_regex_check(evaluates, scan->out->str, FALSE, error))
+        return FALSE;
+
+    subscript = g_regex_match_simple(subscripts, scan->out->str, 0, 0);
     for (i = 0; i < scan->values->len; i++)
     {
         const gchar *value = g_ptr_array_index(scan->values, i);
@@ -1905,7 +1952,7 @@ shell_check_arithmetic(ShellScan  *scan,
     }
 
     if (!substitutes || !subscript ||
-        !g_regex_match_simple(evaluates, scan->out->str, G_REGEX_DOTALL, 0))
+        !g_regex_match_simple(evaluates, scan->out->str, 0, 0))
         return TRUE;
 
     g_set_error(error, POD_ERROR, POD_ERROR_INTERPOLATION_SHELL,
@@ -2431,7 +2478,7 @@ pod_interpolate_string(const gchar *input,
                 }
                 else
                 {
-                    g_warning("pod-interpolation: environment variable '%s' "
+                    WARN_UNRESOLVED("pod-interpolation: environment variable '%s' "
                               "not set", var_name);
                 }
 

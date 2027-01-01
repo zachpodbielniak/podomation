@@ -467,7 +467,7 @@ test_rematch_invalid_regex(void)
 {
 	GHashTable      *scope;
 	PodDslCondition *cond;
-	gboolean         result;
+	PodVerdict       result;
 
 	scope = make_scope_with_value("r", "body", "test");
 	cond  = make_condition("r", "body", POD_DSL_CMP_MATCH, "[invalid");
@@ -477,7 +477,8 @@ test_rematch_invalid_regex(void)
 	result = evaluate_condition(cond, scope);
 	g_test_assert_expected_messages();
 
-	g_assert_false(result);
+	/* Not "no": that would pass over the rule it guards. */
+	g_assert_cmpint(result, ==, POD_VERDICT_UNDECIDED);
 
 	pod_dsl_condition_free(cond);
 	g_hash_table_unref(scope);

@@ -37,6 +37,7 @@
 #include "pod-self.h"
 #include "pod-util.h"
 #include "pod-pending.h"
+#include "pod-regex.h"
 #include "pod-admin-server.h"
 #include "pod-metrics-server.h"
 
@@ -680,6 +681,28 @@ engine_self_record(PodEngine   *self,
         result);
 }
 
+/*
+ * PodVerdict:
+ *
+ * What a condition comes to. One whose regular expression cannot be matched
+ * in good time is undecided, and so is all that depends on it: taken for
+ * "no" it would pass over the rule it guards, and "not" would make a "yes"
+ * of it. Negative, zero and positive, in this order.
+ */
+typedef enum {
+    POD_VERDICT_UNDECIDED = -1,
+    POD_VERDICT_NO = 0,
+    POD_VERDICT_YES = 1
+} PodVerdict;
+
+/* Whether a pattern is sound and @error is about the text it was given. */
+static gboolean
+engine_regex_gave_up(const GError *error)
+{
+    return g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_MATCH) ||
+           g_error_matches(error, G_REGEX_ERROR, G_REGEX_ERROR_INTERNAL);
+}
+
 /**
  * evaluate_condition:
  * @cond: the DSL condition to evaluate
@@ -690,19 +713,19 @@ engine_self_record(PodEngine   *self,
  * String comparison is used for == and !=; numeric comparison is attempted
  * for <, >, <=, >= (falling back to string comparison if not numeric).
  *
- * Returns: %TRUE if the condition is satisfied, %FALSE otherwise
+ * Returns: whether the condition is satisfied, or that it cannot be told
  */
-static gboolean
+static PodVerdict
 evaluate_condition(PodDslCondition *cond,
                    GHashTable      *result_scope)
 {
     GVariant    *variant;
     GVariant    *prop_val;
     gchar       *actual_str = NULL;
-    gboolean     result = FALSE;
+    PodVerdict   result = POD_VERDICT_NO;
 
-    g_return_val_if_fail(cond != NULL, FALSE);
-    g_return_val_if_fail(result_scope != NULL, FALSE);
+    g_return_val_if_fail(cond != NULL, POD_VERDICT_NO);
+    g_return_val_if_fail(result_scope != NULL, POD_VERDICT_NO);
 
     /* Look up result variable.  When multiple pods share a statement
      * list, a condition may reference a result captured by a different
@@ -715,7 +738,7 @@ evaluate_condition(PodDslCondition *cond,
         g_debug("pod-engine: condition references result '%s' "
                 "not in scope (likely belongs to another pod)",
                 cond->result_name);
-        return FALSE;
+        return POD_VERDICT_NO;
     }
 
     /* Bare variable condition (property_name == NULL): use the variant
@@ -750,7 +773,7 @@ evaluate_condition(PodDslCondition *cond,
         {
             g_warning("pod-engine: property '%s' not found in result '%s'",
                       cond->property_name, cond->result_name);
-            return FALSE;
+            return POD_VERDICT_NO;
         }
 
         if (g_variant_is_of_type(prop_val, G_VARIANT_TYPE_STRING))
@@ -779,7 +802,7 @@ evaluate_condition(PodDslCondition *cond,
     {
         g_warning("pod-engine: condition result '%s' is not a string or a{sv}",
                   cond->result_name);
-        return FALSE;
+        return POD_VERDICT_NO;
     }
 
 do_compare:
@@ -864,17 +887,26 @@ do_compare:
             GVariantBuilder  rb;
             GVariant        *rematch_dict;
 
-            regex = g_regex_new(cond->value, 0, 0, &regex_err);
-            if (regex == NULL)
+            /* The text may have been written to keep the matcher busy. */
+            regex = pod_regex_check(cond->value, actual_str, FALSE,
+                                    &regex_err)
+                    ? g_regex_new(cond->value, 0, 0, &regex_err) : NULL;
+            matched = regex != NULL &&
+                      g_regex_match_full(regex, actual_str, -1, 0, 0,
+                                         &match_info, &regex_err);
+            if (regex_err != NULL)
             {
-                g_warning("evaluate_condition: invalid regex '%s': %s",
-                          cond->value, regex_err->message);
+                g_warning("pod-engine: a condition on '%s' is undecided%s: %s",
+                          cond->result_name,
+                          regex == NULL && !engine_regex_gave_up(regex_err)
+                              ? ", invalid regex" : "",
+                          regex_err->message);
                 g_error_free(regex_err);
-                result = FALSE;
+                g_match_info_free(match_info);
+                g_clear_pointer(&regex, g_regex_unref);
+                result = POD_VERDICT_UNDECIDED;
                 break;
             }
-
-            matched = g_regex_match(regex, actual_str, 0, &match_info);
 
             if (matched)
             {
@@ -991,13 +1023,15 @@ do_compare:
  * delegate to evaluate_condition(); AND/OR nodes short-circuit;
  * NOT nodes negate their child.
  *
- * Returns: %TRUE if the condition tree evaluates to true
+ * Returns: whether the condition tree holds, or that it cannot be told
  */
-static gboolean
+static PodVerdict
 evaluate_cond_node(PodDslCondNode *node,
                    GHashTable     *result_scope)
 {
-    g_return_val_if_fail(node != NULL, FALSE);
+    PodVerdict verdict;
+
+    g_return_val_if_fail(node != NULL, POD_VERDICT_NO);
 
     switch (node->kind)
     {
@@ -1005,19 +1039,26 @@ evaluate_cond_node(PodDslCondNode *node,
         return evaluate_condition(node->leaf, result_scope);
 
     case POD_DSL_COND_AND:
-        return evaluate_cond_node(node->binary.left, result_scope) &&
-               evaluate_cond_node(node->binary.right, result_scope);
+        verdict = evaluate_cond_node(node->binary.left, result_scope);
+        return verdict == POD_VERDICT_YES
+               ? evaluate_cond_node(node->binary.right, result_scope)
+               : verdict;
 
     case POD_DSL_COND_OR:
-        return evaluate_cond_node(node->binary.left, result_scope) ||
-               evaluate_cond_node(node->binary.right, result_scope);
+        verdict = evaluate_cond_node(node->binary.left, result_scope);
+        return verdict == POD_VERDICT_NO
+               ? evaluate_cond_node(node->binary.right, result_scope)
+               : verdict;
 
     case POD_DSL_COND_NOT:
-        return !evaluate_cond_node(node->child, result_scope);
+        verdict = evaluate_cond_node(node->child, result_scope);
+        if (verdict == POD_VERDICT_UNDECIDED)
+            return verdict;
+        return verdict == POD_VERDICT_YES ? POD_VERDICT_NO : POD_VERDICT_YES;
 
     default:
         g_warning("evaluate_cond_node: unknown node kind %d", node->kind);
-        return FALSE;
+        return POD_VERDICT_NO;
     }
 }
 
@@ -1474,38 +1515,64 @@ dispatch_binding_with_timeout(PodEngine       *self,
  * 3. **Glob match**: pattern containing '*' or '?', matched with
  *    g_pattern_match_simple(), e.g. "on_*"
  *
- * Returns: %TRUE if @event_name matches @pattern
+ * Returns: whether @event_name matches @pattern, or that it cannot be told
  */
-static gboolean
+static PodVerdict
 event_name_matches(const gchar *pattern,
                    const gchar *event_name)
 {
     if (pattern == NULL || event_name == NULL)
-        return FALSE;
+        return POD_VERDICT_NO;
 
     /* Exact match (fast path) */
     if (g_strcmp0(pattern, event_name) == 0)
-        return TRUE;
+        return POD_VERDICT_YES;
 
     /* Regex match: /pattern/ */
     if (pattern[0] == '/' && g_str_has_suffix(pattern, "/"))
     {
-        gsize        len;
+        gsize             len;
         g_autofree gchar *regex_str = NULL;
+        g_autoptr(GError) why = NULL;
 
         len = strlen(pattern);
         if (len <= 2)
-            return FALSE;   /* empty regex "//" never matches */
+            return POD_VERDICT_NO;   /* empty regex "//" never matches */
 
         regex_str = g_strndup(pattern + 1, len - 2);
-        return g_regex_match_simple(regex_str, event_name, 0, 0);
+        if (!pod_regex_check(regex_str, event_name, FALSE, &why))
+        {
+            /* The parser lets no invalid one through. */
+            if (!engine_regex_gave_up(why))
+                return POD_VERDICT_NO;
+            g_warning("pod-engine: whether event '%s' is meant is undecided: "
+                      "%s", event_name, why->message);
+            return POD_VERDICT_UNDECIDED;
+        }
+        return g_regex_match_simple(regex_str, event_name, 0, 0)
+               ? POD_VERDICT_YES : POD_VERDICT_NO;
     }
 
     /* Glob match: contains '*' or '?' */
     if (strchr(pattern, '*') != NULL || strchr(pattern, '?') != NULL)
-        return g_pattern_match_simple(pattern, event_name);
+        return g_pattern_match_simple(pattern, event_name)
+               ? POD_VERDICT_YES : POD_VERDICT_NO;
 
-    return FALSE;
+    return POD_VERDICT_NO;
+}
+
+/* The same where a program is dispatched: a rule nobody can tell the event
+ * of is not run, and the event has not got past it either. */
+static gboolean
+engine_event_matches(PodEngine   *self,
+                     const gchar *pattern,
+                     const gchar *event_name)
+{
+    PodVerdict verdict = event_name_matches(pattern, event_name);
+
+    if (verdict == POD_VERDICT_UNDECIDED)
+        engine_frame(self)->failed = TRUE;
+    return verdict == POD_VERDICT_YES;
 }
 
 /*
@@ -1758,6 +1825,40 @@ build_params_from_kwargs(PodEngine       *self,
     }
 }
 
+/* Whether interpolation has met a regular expression that it could not use
+ * since pod_interpolation_get_problems() said @before. */
+static gboolean
+engine_regex_refused(guint before)
+{
+    guint now;
+
+    pod_interpolation_get_problems(NULL, &now);
+    return now != before;
+}
+
+/*
+ * engine_interpolate:
+ *
+ * Interpolates what is not a handler's argument: a variable's value, a
+ * function's argument, what it returns. There is no call to refuse when
+ * that goes wrong, and the statements go on with what came of it, so the
+ * event is marked: a rule has worked with a value nobody meant.
+ */
+static gchar *
+engine_interpolate(PodEngine   *self,
+                   const gchar *text,
+                   GHashTable  *scope)
+{
+    guint  refused;
+    gchar *value;
+
+    pod_interpolation_get_problems(NULL, &refused);
+    value = pod_interpolate_string_with_config(self->config, text, scope);
+    if (engine_regex_refused(refused))
+        engine_frame(self)->failed = TRUE;
+    return value;
+}
+
 /*
  * build_handler_params:
  *
@@ -1786,8 +1887,10 @@ build_handler_params(PodEngine        *self,
 {
     GVariant **children;
     guint      k;
+    guint      refused;
 
     *params = NULL;
+    pod_interpolation_get_problems(NULL, &refused);
 
     if (kwargs != NULL && g_hash_table_size(kwargs) > 0)
     {
@@ -1799,53 +1902,60 @@ build_handler_params(PodEngine        *self,
             return FALSE;
 
         *params = g_variant_ref_sink(built);
-        return TRUE;
     }
-
-    if (args == NULL || args->len == 0)
-        return TRUE;
-
-    children = g_new(GVariant *, args->len);
-    for (k = 0; k < args->len; k++)
+    else if (args != NULL && args->len > 0)
     {
-        const gchar *raw = g_ptr_array_index(args, k);
-        gchar       *interpolated;
-
-        if (self->config->interpolation_strict)
+        children = g_new(GVariant *, args->len);
+        for (k = 0; k < args->len; k++)
         {
-            GError *interp_error = NULL;
+            const gchar *raw = g_ptr_array_index(args, k);
+            gchar       *interpolated;
 
-            interpolated = pod_interpolate_string_strict_with_config(
-                self->config, raw, result_scope, &interp_error);
-            if (interpolated == NULL)
+            if (self->config->interpolation_strict)
             {
-                guint m;
+                GError *interp_error = NULL;
 
-                self->stats->interpolation_errors++;
-                self->stats->handlers_failed++;
-                g_warning("pod-engine: strict interpolation failed for "
-                          "'%s' on event '%s': %s", func_name, event_name,
-                          interp_error->message);
-                g_error_free(interp_error);
-                for (m = 0; m < k; m++)
-                    g_variant_unref(children[m]);
-                g_free(children);
-                return FALSE;
+                interpolated = pod_interpolate_string_strict_with_config(
+                    self->config, raw, result_scope, &interp_error);
+                if (interpolated == NULL)
+                {
+                    guint m;
+
+                    self->stats->interpolation_errors++;
+                    self->stats->handlers_failed++;
+                    g_warning("pod-engine: strict interpolation failed for "
+                              "'%s' on event '%s': %s", func_name, event_name,
+                              interp_error->message);
+                    g_error_free(interp_error);
+                    for (m = 0; m < k; m++)
+                        g_variant_unref(children[m]);
+                    g_free(children);
+                    return FALSE;
+                }
             }
-        }
-        else
-        {
-            interpolated = pod_interpolate_string_with_config(
-                self->config, raw, result_scope);
-        }
-        self->stats->interpolations_performed++;
+            else
+            {
+                interpolated = pod_interpolate_string_with_config(
+                    self->config, raw, result_scope);
+            }
+            self->stats->interpolations_performed++;
 
-        children[k] = pod_variant_new_string_lossy(interpolated);
-        g_free(interpolated);
+            children[k] = pod_variant_new_string_lossy(interpolated);
+            g_free(interpolated);
+        }
+
+        *params = g_variant_ref_sink(g_variant_new_tuple(children, args->len));
+        g_free(children);
     }
 
-    *params = g_variant_ref_sink(g_variant_new_tuple(children, args->len));
-    g_free(children);
+    /* An argument a regular expression was to make, and did not. */
+    if (engine_regex_refused(refused))
+    {
+        g_clear_pointer(params, g_variant_unref);
+        self->stats->interpolation_errors++;
+        self->stats->handlers_failed++;
+        return FALSE;
+    }
     return TRUE;
 }
 
@@ -1947,22 +2057,23 @@ engine_activate_binding_handlers(PodEngine *self)
  * block -- because a guard one of them does not ask about is a rule that
  * acts on everything.
  *
- * Returns: %TRUE when there is no guard or it holds
+ * Returns: yes when there is no guard or it holds
  */
-static gboolean
+static PodVerdict
 engine_guard_allows(PodEngine      *self,
                     PodDslCondNode *guard,
                     GHashTable     *result_scope)
 {
+    PodVerdict verdict;
+
     if (guard == NULL)
-        return TRUE;
+        return POD_VERDICT_YES;
 
     self->stats->guards_evaluated++;
-    if (evaluate_cond_node(guard, result_scope))
-        return TRUE;
-
-    self->stats->guards_filtered++;
-    return FALSE;
+    verdict = evaluate_cond_node(guard, result_scope);
+    if (verdict == POD_VERDICT_NO)
+        self->stats->guards_filtered++;
+    return verdict;
 }
 
 /*
@@ -1973,7 +2084,7 @@ engine_guard_allows(PodEngine      *self,
  * hold. A standalone one (@block_event is %NULL) always runs; each
  * binding in it matches the pod and the event for itself.
  */
-static gboolean
+static PodVerdict
 engine_block_allows(PodEngine      *self,
                     PodPod         *pod,
                     const gchar    *block_event,
@@ -1983,15 +2094,15 @@ engine_block_allows(PodEngine      *self,
                     GHashTable     *result_scope)
 {
     if (block_event == NULL)
-        return TRUE;
+        return POD_VERDICT_YES;
 
     if (pod == NULL ||
         pod_pod_get_source(pod) != POD_MODULE(firing_source) ||
-        !event_name_matches(block_event, event_name))
-        return FALSE;
+        !engine_event_matches(self, block_event, event_name))
+        return POD_VERDICT_NO;
 
     if (guard == NULL)
-        return TRUE;
+        return POD_VERDICT_YES;
 
     engine_self_sync(self, pod_pod_get_name(pod), result_scope);
     return engine_guard_allows(self, guard, result_scope);
@@ -2005,11 +2116,16 @@ engine_block_allows(PodEngine      *self,
  * @POD_BINDING_DONE: it ran, or was not for this event, or was passed over
  * @POD_BINDING_ENDED: its pipe was ended by a handler that had nothing to
  *   act on, or by whoever cancelled the event; neither success nor failure
+ * @POD_BINDING_UNDECIDED: a regular expression in its where clause or its
+ *   arguments could not be matched in good time. The rule has failed, but
+ *   nothing was called: that is the text's doing, and who writes texts must
+ *   not be able to turn off a pod or open a breaker with them.
  */
 typedef enum {
     POD_BINDING_FAILED = 0,
     POD_BINDING_DONE,
-    POD_BINDING_ENDED
+    POD_BINDING_ENDED,
+    POD_BINDING_UNDECIDED
 } PodBindingResult;
 
 /**
@@ -2043,9 +2159,12 @@ dispatch_binding(PodEngine   *self,
     gboolean     ok;
     gboolean     ended;
     gboolean     should_trace;
+    guint        refused;
+    PodVerdict   allowed;
 
     /* Match on event name (supports exact, glob, and regex patterns) */
-    if (!event_name_matches(pod_binding_get_event_name(binding), event_name))
+    if (!engine_event_matches(self, pod_binding_get_event_name(binding),
+                              event_name))
         return POD_BINDING_DONE;
 
     /* Refresh `self` before the guard, so a guard can read what an
@@ -2071,8 +2190,9 @@ dispatch_binding(PodEngine   *self,
     }
 
     /* The where clause, if there is one */
-    if (!engine_guard_allows(self, pod_binding_get_guard_expr(binding),
-                             result_scope))
+    allowed = engine_guard_allows(self, pod_binding_get_guard_expr(binding),
+                                  result_scope);
+    if (allowed != POD_VERDICT_YES)
     {
         if (should_trace)
         {
@@ -2083,7 +2203,9 @@ dispatch_binding(PodEngine   *self,
                 pod_binding_get_handler_func_name(binding),
                 "guard");
         }
-        return POD_BINDING_DONE;  /* guard rejected — skip binding */
+        /* skip binding, or fail the rule when nobody can tell */
+        return allowed == POD_VERDICT_NO ? POD_BINDING_DONE
+                                         : POD_BINDING_UNDECIDED;
     }
 
     /* Check circuit breaker before dispatching */
@@ -2130,12 +2252,14 @@ dispatch_binding(PodEngine   *self,
 
     self->stats->handlers_called++;
 
+    pod_interpolation_get_problems(NULL, &refused);
     if (!build_handler_params(self, POD_EVENT_HANDLER(handler),
                               pod_binding_get_handler_func_name(binding),
                               pod_binding_get_handler_args(binding),
                               pod_binding_get_handler_kwargs(binding),
                               result_scope, event_name, &params))
-        return POD_BINDING_FAILED;
+        return engine_regex_refused(refused) ? POD_BINDING_UNDECIDED
+                                             : POD_BINDING_FAILED;
 
     result_name = pod_binding_get_result_name(binding);
 
@@ -2318,6 +2442,7 @@ dispatch_binding(PodEngine   *self,
                     }
 
                     self->stats->handlers_called++;
+                    pod_interpolation_get_problems(NULL, &refused);
 
                     /* Refresh `self` between stages: a stage that stored
                      * something must be visible to the next stage's
@@ -2332,6 +2457,11 @@ dispatch_binding(PodEngine   *self,
                             pod_binding_get_handler_kwargs(stage_binding),
                             result_scope, event_name, &stage_params))
                     {
+                        if (engine_regex_refused(refused))
+                        {
+                            g_clear_pointer(&params, g_variant_unref);
+                            return POD_BINDING_UNDECIDED;
+                        }
                         ok = FALSE;
                         break;
                     }
@@ -2724,7 +2854,8 @@ dispatch_statements(PodEngine      *self,
                     {
                         g_debug("pod-engine: skipping pod '%s' "
                                 "(FAILED state)", dsl_b->pod_name);
-                        if (event_name_matches(dsl_b->event_name, event_name))
+                        if (engine_event_matches(self, dsl_b->event_name,
+                                                 event_name))
                             engine_frame(self)->skipped = TRUE;
                         continue;
                     }
@@ -2740,15 +2871,22 @@ dispatch_statements(PodEngine      *self,
                         dsl_b->handler_bash_code != NULL ||
                         dsl_b->handler_bacon_code != NULL)
                     {
-                        if (!event_name_matches(dsl_b->event_name,
-                                                event_name))
+                        if (!engine_event_matches(self, dsl_b->event_name,
+                                                  event_name))
                             continue;
 
                         engine_self_sync(self, dsl_b->pod_name,
                                          result_scope);
-                        if (!engine_guard_allows(self, dsl_b->guard,
-                                                 result_scope))
+                        switch (engine_guard_allows(self, dsl_b->guard,
+                                                    result_scope))
+                        {
+                        case POD_VERDICT_YES:
+                            break;
+                        case POD_VERDICT_NO:
                             continue;
+                        case POD_VERDICT_UNDECIDED:
+                            return POD_DISPATCH_ERROR;
+                        }
                     }
 
                     /* -----------------------------------------------
@@ -3004,7 +3142,8 @@ dispatch_statements(PodEngine      *self,
                         g_warning("pod-engine: binding for pod '%s' "
                                   "has no resolved runtime binding",
                                   dsl_b->pod_name);
-                        if (event_name_matches(dsl_b->event_name, event_name))
+                        if (engine_event_matches(self, dsl_b->event_name,
+                                                 event_name))
                             engine_frame(self)->skipped = TRUE;
                         continue;
                     }
@@ -3043,7 +3182,8 @@ dispatch_statements(PodEngine      *self,
                         self->stats->handler_duration_total_us +=
                             duration_us;
 
-                        if (ran == POD_BINDING_FAILED)
+                        if (ran == POD_BINDING_FAILED ||
+                            ran == POD_BINDING_UNDECIDED)
                             return POD_DISPATCH_ERROR;
                     }
                 }
@@ -3053,14 +3193,16 @@ dispatch_statements(PodEngine      *self,
         case POD_DSL_STMT_CONDITIONAL:
             {
                 PodDslConditional *cond_block = stmt->conditional;
-                gboolean           cond_result;
+                PodVerdict         verdict;
                 gboolean           handled = FALSE;
                 PodDispatchResult  sub;
 
                 self->stats->conditionals_evaluated++;
-                cond_result = evaluate_cond_node(cond_block->condition,
-                                                 result_scope);
-                if (cond_result)
+                verdict = evaluate_cond_node(cond_block->condition,
+                                             result_scope);
+                if (verdict == POD_VERDICT_UNDECIDED)
+                    return POD_DISPATCH_ERROR;
+                if (verdict == POD_VERDICT_YES)
                 {
                     sub = dispatch_statements(self, cond_block->then_stmts,
                                               event_name, event_data,
@@ -3083,8 +3225,11 @@ dispatch_statements(PodEngine      *self,
                             cond_block->elif_branches, ei);
                         self->stats->conditionals_evaluated++;
 
-                        if (evaluate_cond_node(elif_br->condition,
-                                               result_scope))
+                        verdict = evaluate_cond_node(elif_br->condition,
+                                                     result_scope);
+                        if (verdict == POD_VERDICT_UNDECIDED)
+                            return POD_DISPATCH_ERROR;
+                        if (verdict == POD_VERDICT_YES)
                         {
                             sub = dispatch_statements(
                                     self, elif_br->stmts,
@@ -3127,8 +3272,8 @@ dispatch_statements(PodEngine      *self,
                                      decl, NULL))
                     break;
 
-                evaluated = pod_interpolate_string_with_config(
-                    self->config, decl->value, result_scope);
+                evaluated = engine_interpolate(self, decl->value,
+                                               result_scope);
                 g_hash_table_insert(result_scope,
                                     g_strdup(decl->name),
                                     g_variant_ref_sink(
@@ -3245,8 +3390,9 @@ dispatch_statements(PodEngine      *self,
                         retry->on_failure->rt_binding != NULL &&
                         !engine_dispatch_aborting(self))
                     {
-                        const gchar *fail_pod_name = NULL;
-                        guint        pi;
+                        const gchar      *fail_pod_name = NULL;
+                        guint             pi;
+                        PodBindingResult  ran;
 
                         /* It runs for the pod whose event this was. */
                         for (pi = 0; pi < self->pods->len; pi++)
@@ -3262,12 +3408,14 @@ dispatch_statements(PodEngine      *self,
                             }
                         }
 
-                        caught = dispatch_binding(
+                        ran = dispatch_binding(
                             self,
                             POD_BINDING(retry->on_failure->rt_binding),
                             event_name,
                             fail_pod_name,
-                            event_data, result_scope) != POD_BINDING_FAILED;
+                            event_data, result_scope);
+                        caught = ran == POD_BINDING_DONE ||
+                                 ran == POD_BINDING_ENDED;
                     }
 
                     /* The statements after the block go on either way. */
@@ -3895,12 +4043,16 @@ dispatch_statements(PodEngine      *self,
         case POD_DSL_STMT_PARALLEL:
             {
                 PodDslParallelBlock *par = stmt->parallel_block;
+                PodVerdict           allowed;
                 guint                b;
 
-                if (!engine_block_allows(self, par->rt_pod,
-                                         par->event_name, par->guard,
-                                         event_name, firing_source,
-                                         result_scope))
+                allowed = engine_block_allows(self, par->rt_pod,
+                                              par->event_name, par->guard,
+                                              event_name, firing_source,
+                                              result_scope);
+                if (allowed == POD_VERDICT_UNDECIDED)
+                    return POD_DISPATCH_ERROR;
+                if (allowed == POD_VERDICT_NO)
                     break;
 
                 self->stats->parallel_blocks_executed++;
@@ -3996,11 +4148,15 @@ dispatch_statements(PodEngine      *self,
         case POD_DSL_STMT_SYNC:
             {
                 PodDslSyncBlock *sync = stmt->sync_block;
+                PodVerdict       allowed;
 
-                if (!engine_block_allows(self, sync->rt_pod,
-                                         sync->event_name, sync->guard,
-                                         event_name, firing_source,
-                                         result_scope))
+                allowed = engine_block_allows(self, sync->rt_pod,
+                                              sync->event_name, sync->guard,
+                                              event_name, firing_source,
+                                              result_scope);
+                if (allowed == POD_VERDICT_UNDECIDED)
+                    return POD_DISPATCH_ERROR;
+                if (allowed == POD_VERDICT_NO)
                     break;
 
                 if (sync->body_stmts != NULL && sync->body_stmts->len > 0)
@@ -4092,8 +4248,8 @@ dispatch_statements(PodEngine      *self,
 
                     param_name = g_ptr_array_index(fdecl->params, pi);
                     arg_raw = g_ptr_array_index(fcall->args, pi);
-                    arg_val = pod_interpolate_string_with_config(
-                        self->config, arg_raw, result_scope);
+                    arg_val = engine_interpolate(self, arg_raw,
+                                               result_scope);
                     g_hash_table_insert(child_scope,
                                         g_strdup(param_name),
                                         g_variant_ref_sink(
@@ -4114,8 +4270,8 @@ dispatch_statements(PodEngine      *self,
                     {
                         gchar *kw_interp;
 
-                        kw_interp = pod_interpolate_string_with_config(
-                            self->config, (const gchar *)kw_val, result_scope);
+                        kw_interp = engine_interpolate(self, (const gchar *)kw_val,
+                                               result_scope);
                         g_hash_table_insert(
                             child_scope,
                             g_strdup((const gchar *)kw_key),
@@ -4169,8 +4325,8 @@ dispatch_statements(PodEngine      *self,
                 {
                     gchar *evaluated;
 
-                    evaluated = pod_interpolate_string_with_config(
-                        self->config, ret->value, result_scope);
+                    evaluated = engine_interpolate(self, ret->value,
+                                               result_scope);
                     g_hash_table_insert(
                         result_scope,
                         g_strdup("__return_value"),
@@ -4692,7 +4848,7 @@ pod_has_plain_rule(PodPod      *pod,
 
         if (!binding_is_walked(binding) &&
             event_name_matches(pod_binding_get_event_name(binding),
-                               event_name))
+                               event_name) != POD_VERDICT_NO)
             return TRUE;
     }
     return FALSE;
@@ -4877,8 +5033,10 @@ engine_dispatch_event(PodEventSource *source,
 
                 /* Emit handler signals and track health */
                 if (ran != POD_BINDING_ENDED &&
-                    event_name_matches(pod_binding_get_event_name(binding),
-                                       event_name))
+                    ran != POD_BINDING_UNDECIDED &&
+                    engine_event_matches(
+                        self, pod_binding_get_event_name(binding),
+                        event_name))
                 {
                     gint64   duration_us;
                     gboolean ok = ran == POD_BINDING_DONE;
@@ -4918,7 +5076,8 @@ engine_dispatch_event(PodEventSource *source,
                     }
                 }
 
-                if (ran == POD_BINDING_FAILED)
+                if (ran == POD_BINDING_FAILED ||
+                    ran == POD_BINDING_UNDECIDED)
                 {
                     frame.failed = TRUE;
                     break;
@@ -6324,7 +6483,7 @@ engine_pod_event_matches(PodEngine      *self,
         pod = g_hash_table_lookup(self->pods_by_name, pod_name);
 
     return pod != NULL && pod_pod_get_source(pod) == POD_MODULE(source) &&
-           event_name_matches(pattern, event_name);
+           event_name_matches(pattern, event_name) != POD_VERDICT_NO;
 }
 
 /*
