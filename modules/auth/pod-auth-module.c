@@ -61,8 +61,9 @@ pod_auth_module_get_help(PodModule *module)
         "\n"
         "BACKEND\n"
         "  Spawns `journalctl -f -o cat -n 0` as a subprocess and reads lines\n"
-        "  asynchronously. Each line is classified with GRegex patterns and\n"
-        "  matched lines become events. Requires read access to the systemd\n"
+        "  asynchronously. Each line is classified on a worker thread by how\n"
+        "  it begins, and matched lines become events. Of a line past 64 KiB\n"
+        "  only the beginning is read. Requires read access to the systemd\n"
         "  journal (the invoking user must be in the `systemd-journal` group\n"
         "  or be root on some distributions).\n"
         "  If journalctl cannot be spawned the source degrades gracefully\n"
@@ -103,8 +104,13 @@ pod_auth_module_get_help(PodModule *module)
         "\n"
         "NOTES\n"
         "  - Patterns are PCRE via GRegex; use =~ guards for IP filtering.\n"
+        "  - Anybody who may log can write a line that looks like one of these\n"
+        "    programs' own, with logger(1) for instance.\n"
         "  - The `message` field always carries the raw journal line.\n"
         "  - Unused data fields (e.g. ip on on_sudo) are set to empty string.\n"
+        "  - ip on on_failed_login is empty when the name that was tried is\n"
+        "    unknown and more than one address in the line could be the real\n"
+        "    one. Leave out the empty one before blocking an address.\n"
         "  - Journal read access: add user to the `systemd-journal` group.\n";
 }
 
@@ -173,7 +179,7 @@ pod_auth_module_init(PodAuthModule *self)
     self->context    = NULL;
     self->proc       = NULL;
     self->cancel     = NULL;
-    self->stream     = NULL;
+    self->reader     = NULL;
 }
 
 /*

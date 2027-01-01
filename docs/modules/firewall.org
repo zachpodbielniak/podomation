@@ -63,8 +63,10 @@ The constructor takes no arguments.
 pod fw   = firewall->new();
 pod auth = auth->new();
 
-/* Ban IPs that fail SSH authentication */
-auth->on_failed_login => firewall->ban("{event->ip}");
+/* Ban IPs that fail SSH authentication, where it is certain which */
+auth->on_failed_login
+    where event->ip != ""
+    => firewall->ban("{event->ip}");
 
 /* Block an unwanted port */
 pod night = cron->new("0 0 * * *");

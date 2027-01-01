@@ -39,6 +39,28 @@ No constructor arguments.
 Unused fields for a given event are set to empty string (e.g. =ip= on
 =on_sudo=, =command= on =on_login=).
 
+*** What a line is recognised by
+:PROPERTIES:
+:CUSTOM_ID: recognition
+:END:
+Lines are classified on a worker thread, in the order they were logged, by how they begin:
+
+| Event                                | The line is                                                            |
+|--------------------------------------+------------------------------------------------------------------------|
+| =on_sudo=                            | ~USER : ... USER=TARGET ; ... COMMAND=COMMAND~                         |
+| =on_login=                           | =Accepted METHOD for USER from ADDRESS ...=                            |
+| =on_failed_login=                    | =Failed METHOD for [invalid user] USER from ADDRESS port PORT ...=     |
+| =on_session_open=, =on_session_close= | =pam_MODULE(SERVICE): session opened (closed) for user USER ...=       |
+
+What one program logs for somebody is therefore not taken for a line of another: =sudo echo "Accepted password for ..."= is =on_sudo=. The same text at the beginning of a line of its own is.
+
+- =command= is everything behind the first ~COMMAND=~ that follows ~USER=~. Whoever runs sudo chooses the directory, which is logged before it, so =command= can begin with a piece of that; nothing that was run is missing from it.
+- *=ip= of a failed login is empty when it cannot be told which address is the real one.* For an account that exists it is always there: the word after the name. A name that =sshd= does not know is logged as it was sent, and may contain =from ADDRESS port PORT ssh2= itself. Then =ip= is the address at the end of the line, if a password was tried and the line ends like that. Otherwise, as when the details of a key follow, or of a line that was cut, it is the only address there is, or empty if there is more than one. =on_failed_login= fires all the same, and =message= has the line.
+- A rule that blocks an address must leave out the empty one: ~where event->ip != ""~.
+- Of a line longer than 64 KiB only the beginning is read, and =message= has no more than that. None of these programs writes one.
+
+*Anybody who may log can write such a line* with =logger=. =message= is all there is to go by: this source does not look at which program logged it. Do not let an event of it alone do something that an ordinary user of the machine must not be able to cause.
+
 --------------
 
 ** Requirements

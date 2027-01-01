@@ -19,11 +19,15 @@ pods: |
   pod fw   = firewall->new();
   pod auth = auth->new();
 
-  # Ban source IP on every failed SSH login
-  auth->on_failed_login => firewall->ban("{event->ip}");
+  # Ban source IP on every failed SSH login; it is empty when it is not
+  # certain which address is the real one
+  auth->on_failed_login
+      where event->ip != ""
+      => firewall->ban("{event->ip}");
 
   # Log each ban
   auth->on_failed_login
+      where event->ip != ""
       => log->write_warning("banned {event->ip} after failed login");
 
 modules:

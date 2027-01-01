@@ -19,11 +19,12 @@ struct _PodAuthModule
     GMainContext     *context;   /* not owned */
     GSubprocess      *proc;      /* journalctl -f */
     GCancellable     *cancel;
-    GDataInputStream *stream;
+    struct _PodLineReader *reader;
 };
 
 /* ---- Parsing helper (pod-auth-source.c) ---- */
 gboolean pod_auth_classify_line(const gchar  *line,
+                                gboolean      cut,
                                 gchar       **event_name,
                                 gchar       **user,
                                 gchar       **ip,

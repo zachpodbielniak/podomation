@@ -5,12 +5,13 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Spawns `journalctl -f -o cat -n 0`, reads lines asynchronously, classifies
- * each line with GRegex, and emits authentication events.
+ * each line on a worker thread, and emits authentication events.
  */
 
 #include <podomation.h>
 #include <string.h>
 
+#include "core/pod-line-reader-private.h"
 #include "pod-auth-private.h"
 
 static const gchar *const supported_events[] = {
@@ -22,97 +23,240 @@ static const gchar *const supported_events[] = {
     NULL
 };
 
+/*
+ * How much of a line is read. What sshd and PAM log is far shorter, and sudo
+ * breaks a command up after about a kilobyte; whatever is longer is somebody
+ * else's. Of that the beginning is classified, which is where a line of
+ * theirs says what it is.
+ */
+#define AUTH_LINE_MAX (64 * 1024)
+
 /* ------------------------------------------------------------------ */
 /* Line classifier                                                    */
 /* ------------------------------------------------------------------ */
 
 /*
+ * auth_message:
+ *
+ * `journalctl -o cat` writes what was logged and nothing else. Lines of a
+ * syslog file have the time, the host and the program before it.
+ *
+ * Returns: where the message begins in @line
+ */
+static const gchar *
+auth_message(const gchar *line)
+{
+    g_autoptr(GRegex)     head = NULL;
+    g_autoptr(GMatchInfo) match = NULL;
+    gint                  end = 0;
+
+    head = g_regex_new("^[A-Z][a-z]{2} [ \\d]\\d \\d\\d:\\d\\d:\\d\\d \\S+ "
+                       "[^\\s:\\[]+(?:\\[\\d+\\])?: ", 0, 0, NULL);
+    if (g_regex_match(head, line, 0, &match))
+        g_match_info_fetch_pos(match, 0, NULL, &end);
+    return line + end;
+}
+
+/* Whether @c can be in a user's name, as far as it is reported. */
+static gboolean
+auth_is_name(gunichar c)
+{
+    return g_unichar_isalnum(c) || c == '_' || c == '.' || c == '-';
+}
+
+/*
  * auth_find_sudo:
- * @line:    a line with "COMMAND=" in it
+ * @message: what was logged
  * @user:    (out): who ran it, caller frees
  * @command: (out): what was run, caller frees
  *
- * Finds "user : ... COMMAND=command": the first word with a colon behind
- * it, and what follows the last "COMMAND=". One pass over the line: the
- * regular expression this was took minutes over a line of a few kilobytes
- * that anybody can write with logger(1), and dropped it afterwards.
+ * Takes apart what sudo writes:
  *
- * Returns: whether both are there
+ *   "user : TTY=tty ; PWD=directory ; USER=target ; COMMAND=command"
+ *
+ * with a reason before TTY= if it refuses. Who runs sudo chooses the
+ * directory and the command, and can have all of this in either. So the
+ * command is everything behind the first COMMAND= that follows a USER=: it
+ * may then begin with a piece of the directory, but nothing that was run is
+ * ever left out of it.
+ *
+ * Returns: whether @message is that
  */
 static gboolean
-auth_find_sudo(const gchar  *line,
+auth_find_sudo(const gchar  *message,
                gchar       **user,
                gchar       **command)
 {
-    const gchar *last  = NULL;
-    const gchar *start = NULL;   /* of the word being read */
-    const gchar *end   = NULL;   /* of that word, in the space behind it */
+    const gchar *start;
+    const gchar *end;
+    const gchar *name;
     const gchar *p;
 
-    for (p = strstr(line, "COMMAND="); p != NULL; p = strstr(p + 1, "COMMAND="))
+    /* One word, which sudo pads to eight columns, and a colon. */
+    while (*message == ' ')
+        message++;
+    start = message;
+    while (*message != '\0' && *message != ':' && !g_ascii_isspace(*message))
+        message++;
+    end = message;
+    while (g_ascii_isspace(*message))
+        message++;
+    if (end == start || *message != ':')
+        return FALSE;
+
+    p = strstr(message, "USER=");
+    if (p != NULL)
+        p = strstr(p, "COMMAND=");
+    if (p == NULL || p[strlen("COMMAND=")] == '\0')
+        return FALSE;
+    *command = g_strdup(p + strlen("COMMAND="));
+
+    /* "DOMAIN\user" and the like are reported without what is before. */
+    name = end;
+    while (name > start)
     {
-        if (p[strlen("COMMAND=")] != '\0')
-            last = p;
+        p = g_utf8_prev_char(name);
+        if (!auth_is_name(g_utf8_get_char(p)))
+            break;
+        name = p;
     }
+    while (name < end && !g_ascii_isalpha(*name) && *name != '_')
+        name = g_utf8_next_char(name);
+    if (name == end)
+        name = start;
+    *user = g_strndup(name, (gsize)(end - name));
+    return TRUE;
+}
 
-    for (p = line; last != NULL && p < last; p = g_utf8_next_char(p))
+#define UNKNOWN_PASSWORD "Failed password for invalid user "
+#define UNKNOWN_KEY      "Failed publickey for invalid user "
+
+/*
+ * auth_find_unknown:
+ * @message: what was logged
+ * @cut:     whether that is only the beginning of it
+ * @user:    (out): the name that was tried, caller frees
+ * @ip:      (out): the address it came from, caller frees; %NULL if that
+ *   cannot be told
+ *
+ * Takes apart what sshd writes of a login with a name that it does not know:
+ *
+ *   "Failed method for invalid user name from address port number ssh2"
+ *
+ * The name is there as it was sent, and may have all of this in it. The
+ * address is then the last one, if the line ends with it: nothing comes
+ * behind it when a password was tried. With a key its details can, and a
+ * certificate's are free text too, which sshd itself cuts off at about a
+ * kilobyte: then even the end of the line may be somebody's choice.
+ *
+ * Whatever does not end like that has an address only if there is no other
+ * that could be it. Somebody else's is worse than none.
+ *
+ * Returns: whether @message is that
+ */
+static gboolean
+auth_find_unknown(const gchar  *message,
+                  gboolean      cut,
+                  gchar       **user,
+                  gchar       **ip)
+{
+    const gchar *name;
+    const gchar *from = NULL;
+    const gchar *p;
+    guint        addresses = 0;
+
+    if (g_str_has_prefix(message, UNKNOWN_PASSWORD))
     {
-        gunichar c = g_utf8_get_char(p);
+        g_autoptr(GRegex)     re = NULL;
+        g_autoptr(GMatchInfo) match = NULL;
 
-        if (c == ':' && start != NULL)
+        name = message + strlen(UNKNOWN_PASSWORD);
+        re = g_regex_new("(?s)\\A(.*) from (\\S+) port \\d+ ssh2\\z",
+                         0, 0, NULL);
+        if (!cut && g_regex_match(re, name, 0, &match))
         {
-            *user    = g_strndup(start, (gsize)((end != NULL ? end : p) - start));
-            *command = g_strdup(last + strlen("COMMAND="));
+            *user = g_match_info_fetch(match, 1);
+            *ip   = g_match_info_fetch(match, 2);
             return TRUE;
         }
-
-        if (g_unichar_isalnum(c) || c == '_' || c == '.' || c == '-')
-        {
-            if (end != NULL)
-                start = end = NULL;
-            /* It begins with a letter; what is before that is not in it. */
-            if (start == NULL && (c == '_' || (c < 0x80 && g_ascii_isalpha(c))))
-                start = p;
-        }
-        else if (g_unichar_isspace(c))
-        {
-            if (start != NULL && end == NULL)
-                end = p;
-        }
-        else
-        {
-            start = end = NULL;
-        }
     }
+    else if (g_str_has_prefix(message, UNKNOWN_KEY))
+        name = message + strlen(UNKNOWN_KEY);
+    else
+        return FALSE;
 
-    return FALSE;
+    /* One may begin with the space that another ends with. */
+    for (p = name; addresses < 2 && (p = strstr(p, " from ")) != NULL; p++)
+    {
+        const gchar *address = p + strlen(" from ");
+
+        if (*address == '\0' || g_ascii_isspace(*address))
+            continue;
+        if (addresses++ == 0)
+            from = p;
+    }
+    if (from == NULL)
+        return FALSE;
+
+    /* The name is at least what is before the first. */
+    *user = g_strndup(name, (gsize)(from - name));
+    from += strlen(" from ");
+    if (addresses == 1)
+        *ip = g_strndup(from, strcspn(from, " \t\v\f\r\n"));
+    return TRUE;
 }
+
+/*
+ * What the others write, from its beginning: behind that there is text that
+ * somebody else chose. They are matched against every line of the journal,
+ * and take time in proportion to it whatever is in it.
+ *
+ * Here sshd names an account that there is, which is one word, and the
+ * address is what follows it: behind the port there can be the ID of a
+ * certificate, in which there may be anything.
+ */
+static const struct
+{
+    const gchar *event_name;
+    const gchar *pattern;
+} auth_patterns[] = {
+    { "on_login",
+      "^Accepted (?:password|publickey|keyboard-interactive/pam)"
+      " for (?P<user>\\S+) from (?P<ip>\\S+)" },
+    { "on_failed_login",
+      "^Failed (?:password|publickey) for (?P<user>\\S+) from (?P<ip>\\S+)" },
+    { "on_session_open",
+      "^pam_\\w+\\([^)]*\\): session opened for user (?P<user>\\S+)" },
+    { "on_session_close",
+      "^pam_\\w+\\([^)]*\\): session closed for user (?P<user>\\S+)" }
+};
 
 /*
  * pod_auth_classify_line:
  * @line:       a raw journal/syslog line, in UTF-8
+ * @cut:        whether @line is only the beginning of it
  * @event_name: (out): event name, caller frees; NULL on no match
  * @user:       (out): matched user, caller frees; NULL if unused
- * @ip:         (out): matched IP, caller frees; NULL if unused
+ * @ip:         (out): matched IP, caller frees; NULL if unused, or if it
+ *   cannot be told which it is
  * @command:    (out): matched command, caller frees; NULL if unused
  *
- * Pure classifier: no side effects, no GObject access. It runs on the main
- * loop for every line of the journal, and anybody can write one: whatever
- * is in @line, it must take time in proportion to its length. The patterns
- * here do. Each begins with fixed words, and what repeats in it cannot run
- * over them.
+ * Pure classifier: no side effects, no GObject access. Anybody can write a
+ * line: whatever is in @line, this must take time in proportion to its
+ * length, and must not take the line of one program for that of another
+ * because of what somebody had it log.
  * Returns TRUE when a match is found.
  */
 gboolean
 pod_auth_classify_line(const gchar  *line,
+                       gboolean      cut,
                        gchar       **event_name,
                        gchar       **user,
                        gchar       **ip,
                        gchar       **command)
 {
-    GRegex      *re;
-    GMatchInfo  *mi;
-    gboolean     matched;
+    const gchar *message;
+    guint        i;
 
     if (line == NULL)
         return FALSE;
@@ -122,207 +266,177 @@ pod_auth_classify_line(const gchar  *line,
     *ip         = NULL;
     *command    = NULL;
 
-    /* ----- sshd: Accepted (password|publickey|keyboard-interactive/pam) ----- */
-    if (strstr(line, "Accepted ") != NULL)
-    {
-        re = g_regex_new(
-            "Accepted (?:password|publickey|keyboard-interactive/pam)"
-            " for (?P<user>\\S+) from (?P<ip>\\S+)",
-            0, 0, NULL);
-        if (re != NULL)
-        {
-            matched = g_regex_match(re, line, 0, &mi);
-            if (matched)
-            {
-                *event_name = g_strdup("on_login");
-                *user       = g_match_info_fetch_named(mi, "user");
-                *ip         = g_match_info_fetch_named(mi, "ip");
-            }
-            g_match_info_free(mi);
-            g_regex_unref(re);
-            if (matched)
-                return TRUE;
-        }
-    }
-
-    /* ----- sshd: Failed (password|publickey) ----- */
-    if (strstr(line, "Failed ") != NULL && strstr(line, " from ") != NULL)
-    {
-        re = g_regex_new(
-            "Failed (?:password|publickey) for (?:invalid user )?"
-            "(?P<user>\\S+) from (?P<ip>\\S+)",
-            0, 0, NULL);
-        if (re != NULL)
-        {
-            matched = g_regex_match(re, line, 0, &mi);
-            if (matched)
-            {
-                *event_name = g_strdup("on_failed_login");
-                *user       = g_match_info_fetch_named(mi, "user");
-                *ip         = g_match_info_fetch_named(mi, "ip");
-            }
-            g_match_info_free(mi);
-            g_regex_unref(re);
-            if (matched)
-                return TRUE;
-        }
-    }
-
-    /* ----- sudo: COMMAND= ----- */
-    if (strstr(line, "COMMAND=") != NULL &&
-        auth_find_sudo(line, user, command))
+    message = auth_message(line);
+    if (auth_find_sudo(message, user, command))
     {
         *event_name = g_strdup("on_sudo");
         return TRUE;
     }
-
-    /* ----- pam: session opened ----- */
-    if (strstr(line, "pam") != NULL && strstr(line, "session opened") != NULL)
+    if (auth_find_unknown(message, cut, user, ip))
     {
-        re = g_regex_new(
-            "session opened for user (?P<user>\\S+)",
-            0, 0, NULL);
-        if (re != NULL)
-        {
-            matched = g_regex_match(re, line, 0, &mi);
-            if (matched)
-            {
-                *event_name = g_strdup("on_session_open");
-                *user       = g_match_info_fetch_named(mi, "user");
-            }
-            g_match_info_free(mi);
-            g_regex_unref(re);
-            if (matched)
-                return TRUE;
-        }
+        *event_name = g_strdup("on_failed_login");
+        return TRUE;
     }
 
-    /* ----- pam: session closed ----- */
-    if (strstr(line, "pam") != NULL && strstr(line, "session closed") != NULL)
+    for (i = 0; i < G_N_ELEMENTS(auth_patterns); i++)
     {
-        re = g_regex_new(
-            "session closed for user (?P<user>\\S+)",
-            0, 0, NULL);
-        if (re != NULL)
-        {
-            matched = g_regex_match(re, line, 0, &mi);
-            if (matched)
-            {
-                *event_name = g_strdup("on_session_close");
-                *user       = g_match_info_fetch_named(mi, "user");
-            }
-            g_match_info_free(mi);
-            g_regex_unref(re);
-            if (matched)
-                return TRUE;
-        }
+        g_autoptr(GRegex)     re = NULL;
+        g_autoptr(GMatchInfo) match = NULL;
+
+        /* Most lines are none of these. */
+        if (strncmp(message, auth_patterns[i].pattern + 1, 4) != 0)
+            continue;
+        re = g_regex_new(auth_patterns[i].pattern, 0, 0, NULL);
+        if (re == NULL || !g_regex_match(re, message, 0, &match))
+            continue;
+
+        *event_name = g_strdup(auth_patterns[i].event_name);
+        *user       = g_match_info_fetch_named(match, "user");
+        *ip         = g_match_info_fetch_named(match, "ip");
+        return TRUE;
     }
 
     return FALSE;
 }
 
 /* ------------------------------------------------------------------ */
-/* Event emission                                                     */
+/* A line, from the pipe to the event                                 */
 /* ------------------------------------------------------------------ */
 
-/*
- * pod_auth_handle_line:
- *
- * Classifies the line @logged; on a match builds an a{sv} payload and emits
- * "event-fired" on @self.
- */
-static void
-pod_auth_handle_line(PodAuthModule *self, const gchar *logged)
+/* A line that a worker classifies. */
+typedef struct
 {
-    g_autofree gchar *line = NULL;
-    gchar           *event_name = NULL;
-    gchar           *user       = NULL;
-    gchar           *ip         = NULL;
-    gchar           *command    = NULL;
-    GVariantBuilder  b;
-    GVariant        *data;
-    const gchar     *service;
+    gchar    *logged;
+    gboolean  cut;          /* whether there was more of it */
+    gchar    *event_name;   /* (out): or NULL if it is none of ours */
+    GVariant *data;         /* (out): likewise */
+} AuthLine;
+
+static void
+auth_line_free(gpointer data)
+{
+    AuthLine *line = data;
+
+    g_free(line->logged);
+    g_free(line->event_name);
+    g_clear_pointer(&line->data, g_variant_unref);
+    g_free(line);
+}
+
+/* Classifies @line and makes the event's data of it. */
+static void
+auth_line_read(AuthLine *line)
+{
+    g_autofree gchar *text    = NULL;
+    g_autofree gchar *user    = NULL;
+    g_autofree gchar *ip      = NULL;
+    g_autofree gchar *command = NULL;
+    const gchar      *service;
+    GVariantBuilder   b;
 
     /* journalctl -o cat passes on whatever bytes were logged, and no pattern
      * matches in a line with a bad one. */
-    line = g_utf8_make_valid(logged, -1);
+    text = g_utf8_make_valid(line->logged, -1);
 
-    if (!pod_auth_classify_line(line, &event_name, &user, &ip, &command))
+    if (!pod_auth_classify_line(text, line->cut, &line->event_name, &user, &ip,
+                                &command))
         return;
 
     /* Determine the service label from the classified event (journalctl -o
      * cat strips the syslog identifier, so infer it from the event). */
-    if (g_strcmp0(event_name, "on_sudo") == 0)
+    if (g_strcmp0(line->event_name, "on_sudo") == 0)
         service = "sudo";
-    else if (g_strcmp0(event_name, "on_login") == 0 ||
-             g_strcmp0(event_name, "on_failed_login") == 0)
+    else if (g_strcmp0(line->event_name, "on_login") == 0 ||
+             g_strcmp0(line->event_name, "on_failed_login") == 0)
         service = "sshd";
-    else if (g_strcmp0(event_name, "on_session_open") == 0 ||
-             g_strcmp0(event_name, "on_session_close") == 0)
-        service = "pam";
     else
-        service = "";
+        service = "pam";
 
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&b, "{sv}", "user",
-                          pod_variant_new_string_lossy(user    != NULL ? user    : ""));
+                          pod_variant_new_string_lossy(user));
     g_variant_builder_add(&b, "{sv}", "ip",
-                          pod_variant_new_string_lossy(ip      != NULL ? ip      : ""));
+                          pod_variant_new_string_lossy(ip));
     g_variant_builder_add(&b, "{sv}", "command",
-                          pod_variant_new_string_lossy(command != NULL ? command : ""));
+                          pod_variant_new_string_lossy(command));
     g_variant_builder_add(&b, "{sv}", "service",
                           pod_variant_new_string_lossy(service));
     g_variant_builder_add(&b, "{sv}", "message",
-                          pod_variant_new_string_lossy(line));
-    data = g_variant_ref_sink(g_variant_builder_end(&b));
-
-    g_signal_emit_by_name(self, "event-fired", event_name, data);
-
-    g_variant_unref(data);
-    g_free(event_name);
-    g_free(user);
-    g_free(ip);
-    g_free(command);
+                          pod_variant_new_string_lossy(text));
+    line->data = g_variant_ref_sink(g_variant_builder_end(&b));
 }
 
-/* ------------------------------------------------------------------ */
-/* Subprocess line reader                                             */
-/* ------------------------------------------------------------------ */
-
 static void auth_read_line(PodAuthModule *self);
+
+/* On a worker. */
+static void
+auth_line_thread(GTask        *task,
+                 gpointer      source,
+                 gpointer      data,
+                 GCancellable *cancellable)
+{
+    (void)source;
+    (void)cancellable;
+
+    auth_line_read(data);
+    g_task_return_boolean(task, TRUE);
+}
+
+static void
+auth_line_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    PodAuthModule *self = POD_AUTH_MODULE(source);
+    AuthLine      *line = g_task_get_task_data(G_TASK(result));
+
+    (void)user_data;
+
+    /* Stopped meanwhile: nobody waits for this line or the next. */
+    if (!g_task_propagate_boolean(G_TASK(result), NULL))
+        return;
+
+    if (line->event_name != NULL)
+        g_signal_emit_by_name(self, "event-fired", line->event_name,
+                              line->data);
+    auth_read_line(self);
+}
 
 static void
 auth_line_ready(GObject *source, GAsyncResult *result, gpointer user_data)
 {
-    PodAuthModule *self  = POD_AUTH_MODULE(user_data);
-    GError        *error = NULL;
-    gchar         *line;
+    PodAuthModule    *self  = POD_AUTH_MODULE(source);
+    g_autoptr(GError) error = NULL;
+    AuthLine         *line;
+    GTask            *task;
+    gchar            *logged;
+    gboolean          cut;
 
-    line = g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(source),
-                                                result, NULL, &error);
+    (void)user_data;
+
+    logged = pod_line_reader_read_finish(result, &cut, &error);
     if (error != NULL)
+        return;
+    if (logged == NULL)
     {
-        g_clear_error(&error);
+        g_message("Auth: journalctl has ended");
         return;
     }
-    if (line == NULL)
-        return;   /* EOF: journalctl exited */
 
-    if (self->monitoring)
-        pod_auth_handle_line(self, line);
-    g_free(line);
-
-    if (self->monitoring)
-        auth_read_line(self);
+    /* One at a time, so that events come in the order of the lines. */
+    line         = g_new0(AuthLine, 1);
+    line->logged = logged;
+    line->cut    = cut;
+    task = g_task_new(self, self->cancel, auth_line_done, NULL);
+    g_task_set_task_data(task, line, auth_line_free);
+    g_task_run_in_thread(task, auth_line_thread);
+    g_object_unref(task);
 }
 
 static void
 auth_read_line(PodAuthModule *self)
 {
-    if (self->stream == NULL)
-        return;
-    g_data_input_stream_read_line_async(self->stream, G_PRIORITY_DEFAULT,
-                                        self->cancel, auth_line_ready, self);
+    if (self->reader != NULL)
+        pod_line_reader_read_async(self->reader, self, self->cancel,
+                                   auth_line_ready, NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -360,7 +474,7 @@ pod_auth_module_start(PodEventSource  *source,
 
     stdout_stream    = g_subprocess_get_stdout_pipe(self->proc);
     self->cancel     = g_cancellable_new();
-    self->stream     = g_data_input_stream_new(stdout_stream);
+    self->reader     = pod_line_reader_new(stdout_stream, AUTH_LINE_MAX);
     self->monitoring = TRUE;
     auth_read_line(self);
 
@@ -383,7 +497,7 @@ pod_auth_module_stop(PodEventSource *source)
         g_cancellable_cancel(self->cancel);
         g_clear_object(&self->cancel);
     }
-    g_clear_object(&self->stream);
+    g_clear_pointer(&self->reader, pod_line_reader_unref);
     if (self->proc != NULL)
     {
         g_subprocess_force_exit(self->proc);
@@ -413,7 +527,7 @@ pod_auth_module_get_event_data_fields(PodEventSource *source,
 {
     static const PodEventDataFieldInfo fields[] = {
         { "user",    "string", "Authenticated or acting user name" },
-        { "ip",      "string", "Remote IP address (empty for local events)" },
+        { "ip",      "string", "Remote IP address (empty for local events, or if unclear)" },
         { "command", "string", "Command executed via sudo (empty otherwise)" },
         { "service", "string", "Source service: sshd, sudo, or pam" },
         { "message", "string", "Full raw journal line" }
