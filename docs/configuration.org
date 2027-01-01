@@ -38,7 +38,10 @@ engine:
   graceful_shutdown_timeout: 5
 
   # Strict interpolation: abort the binding chain on missing {result->prop}
-  # Default: false (missing refs silently resolve to empty string)
+  # A missing property in a where, if, foreach, switch, function argument or
+  # block var does not stop the program, but the event counts as failed for
+  # whoever waits for its outcome (engine-features.org#filters-outcomes).
+  # Default: false (missing refs resolve to an empty string, with a warning)
   interpolation_strict: false
 
   # Per-handler timeout in seconds. 0 = disabled (no timeout).

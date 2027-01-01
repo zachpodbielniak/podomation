@@ -290,20 +290,18 @@ gboolean pod_engine_reload_config(PodEngine *self, GError **error);
 :END:
 #+begin_example
 1. Validate engine is RUNNING
-2. Reload YAML config from disk; a file that cannot be read or parsed is an
-   error and leaves the running settings as they were
-3. Reconfigure all modules with updated config
-4. Hot-reload DSL definitions:
-   a. Cancel all recovery timers
-   b. Disconnect health-changed and event-fired signal handlers
-   c. Stop all event sources
-   d. Clear pods, bindings, statements, circuit breakers
-   e. Re-parse DSL from config
-   f. Configure and activate new pod instances
-   g. Start new event sources
-   h. Reconnect signal handlers
-5. Forget the values of top-level variables, so they are evaluated again
-6. Log "hot-reload complete — N pods active"
+2. Read the YAML config from disk and parse its DSL; a file that cannot be
+   read or parsed is an error and leaves everything as it was
+3. Fail the pipes that are parked, and dispatch what is queued
+4. Reconfigure all modules with the new config
+5. Make the new pods, bindings and programs beside the old ones. If that is
+   refused (an unknown pod or module, say) go back to the old config: the old
+   rules have been running all along
+6. Stop the old event sources, cancel the recovery timers, and let go of the
+   old pods, bindings, programs and circuit breakers
+7. Activate the new pod instances, start their event sources and connect them
+8. Forget the values of top-level variables, so they are evaluated again
+9. Log "hot-reload complete — N pods active"
 #+end_example
 
 *** Triggering
@@ -313,14 +311,14 @@ gboolean pod_engine_reload_config(PodEngine *self, GError **error);
 Hot reload can be triggered by:
 
 - *SIGHUP signal*: The engine installs a handler if config file monitoring is disabled
-- *File monitoring*: When =GFileMonitor= detects changes to the config file
+- *File monitoring*: When the config file has been written and closed, or another has been put in its place. A writer that pauses for more than two seconds with the file open is not waited for, and a file cut off between two statements is a valid one: write a new file and rename it over the old
 - *Direct API call*: =pod_engine_reload_config(engine, &error)=
 
 *** Edge Cases
 :PROPERTIES:
 :CUSTOM_ID: edge-cases-1
 :END:
-- *DSL parse failure*: Engine continues running with no pods (logged as warning)
+- *Any mistake in the file*: =pod_engine_reload_config()= returns =FALSE= with the error, and the rules and settings there are go on. After a signal or a changed file the error is logged as a warning. What the refused program had set with =module->config()= is set back from the old program where that came from the config file; a module that was configured by a program given to =pod_engine_parse_dsl()= only gets the YAML settings back
 - *Module resolution failure*: Individual pods may fail to activate; others continue
 - *In-flight events*: Events dispatched before reload are not affected; events after reload use new definitions
 - *State*: =persistent_scope= is *not* cleared during reload --- state survives across reloads
@@ -437,17 +435,16 @@ on_filtered(PodEngine *engine, guint id, PodFilterOutcome outcome,
 }
 
 PodFilterOutcome outcome;
-guint            id;
 
 if (!pod_engine_has_rules_for(engine, source, "on_message"))
     return message_deliver(message);
 
-id = pod_engine_dispatch_filter(engine, source, "on_message", event_data,
-                                &outcome, on_filtered, message);
-if (id == 0)
+/* message->filter is set before the first rule runs */
+if (pod_engine_dispatch_filter(engine, source, "on_message", event_data,
+                               &message->filter, &outcome,
+                               on_filtered, message))
     message_filtered(message, outcome);   /* finished already */
-else
-    message->filter = id;                 /* on_filtered() is called once */
+/* otherwise on_filtered() is called, once */
 #+end_src
 
 Call these on the engine's thread. The handlers are given the very =GVariant= that was passed, so it can serve as a key to what the event stands for. The ="event-fired"= signal is not emitted.
@@ -464,22 +461,49 @@ At once, always:
 
 Its rules therefore see the engine as it is now, not as it will be once the events that came before have been dispatched. Events that sources fire keep their queue and their order among themselves. They do not wait for a filter that is parked, but they do for one whose handler waits in a main loop, as they do for any event.
 
-If no handler parks, the event is finished with when the call returns; a rule that parks costs its own event the wait and nobody else's. In an engine with =handler_timeout_seconds= above zero a call may wait in a main loop, as firing an event there does.
+If no handler parks, the event is finished with when the call returns; a rule that parks costs its own event the wait and nobody else's. 
+In an engine with =handler_timeout_seconds= above zero the call waits for each handler in a main loop, as firing an event there does. What that loop runs knows the id by then and may cancel the event, which is finished with, as =ABORTED=, when that handler is. It may also bring in more messages. One that is filtered from there runs on top of the one that waits, which cannot go on before it has ended; a steady stream of them nests up to the limit of 64. So queue messages that arrive while a call has not returned.
+
+At most 64 filters may be on their way, whoever they are for. 64 messages from one room whose rule is slow keep every other room's from being filtered, so the caller has to limit how many one sender may have under way. That there is no room is said in the log, once a minute at most.
 
 *** Outcomes
 :PROPERTIES:
 :CUSTOM_ID: filters-outcomes
 :END:
-| =PodFilterOutcome=    | Meaning                                                                                                                      |
-|-----------------------+------------------------------------------------------------------------------------------------------------------------------|
-| =POD_FILTER_RAN=      | Every rule for the event ran to its end, or there was none                                                                   |
-| =POD_FILTER_FAILED=   | A rule failed, and the program did not catch it with =try= or a =retry= whose =on_failure= succeeded: rules after it did not run |
-| =POD_FILTER_SKIPPED=  | A rule was passed over -- its pod is failed, its circuit breaker is open, its handler or function is missing -- or the event could not be dispatched: the engine is not running or is reloading, 64 filters are on their way, no stack could be had |
-| =POD_FILTER_ABORTED=  | The engine stopped or reloaded, or the filter was cancelled, before the rules had finished                                   |
+| =PodFilterOutcome=   | Meaning                                                                                  |
+|----------------------+------------------------------------------------------------------------------------------|
+| =POD_FILTER_RAN=     | The program went to its end for the event, or there was nothing in it for the event      |
+| =POD_FILTER_FAILED=  | A rule failed and the program did not catch it: the rules after it in its program did not run |
+| =POD_FILTER_SKIPPED= | A rule could not be run, or the event could not be dispatched at all                     |
+| =POD_FILTER_ABORTED= | The engine stopped or reloaded, or the filter was cancelled, before the rules had finished |
 
 The worst is reported: aborted, then failed, then skipped. What the rules did before that stands. Only the event's own rules count, not those of an event one of its handlers raised.
 
+These are failures:
+
+- a handler that fails or times out, unless =try= or a =retry= whose =on_failure= succeeded has caught it;
+- a regular expression that is not decided in good time, in =where=, =if=, =elif=, an event pattern or a =regex()= filter (see below);
+- an =include= that cannot be read or parsed when the event gets to it;
+- in strict mode (=interpolation_strict=), a property that is not there: in a handler's argument, which refuses the call, and in a condition, =foreach=, =switch=, a function's argument, what it returns or a =var= in a block, after which the program goes on.
+
+These are skipped: a rule whose pod is failed, whose circuit breaker is open or whose pod, handler or function does not exist, and a binding in a file that an =include= reads only when the event gets to it. Bindings are made when a program is parsed, so such a file can call handlers directly and in functions, but not with =pod->event =>=.
+
+These are neither, and the outcome is =RAN=:
+
+- a =break=, =continue= or =return= at the top of a program, which ends the program for the event: rules below it do not run;
+- without strict mode, a property that is not there: a condition on it is false, a =foreach= over it does nothing, and it is an empty string anywhere else, with a warning;
+- a condition on a result that is not there at all, which is how a program for several pods tells them apart;
+- a pipe that a handler has ended (see below). The steps behind a handler that may do that do not run, so a rule that blocks must not be such a step: give it a binding of its own.
+
 What to do about an outcome other than =RAN= is the caller's decision. The engine's failure threshold and circuit breakers work as for any event, so a pod whose rules fail five times is off for the recovery interval, and its rules are reported as skipped for that long.
+
+*** Regular expressions on other people's text
+:PROPERTIES:
+:CUSTOM_ID: filters-regex
+:END:
+A backtracking matcher can be kept busy for minutes by a few kilobytes that were written for it, and may then answer "no match" when it has only run into its own limit. So every match of a condition, an event pattern or a =regex()= filter has 50 ms of processor time (=POD_REGEX_BUDGET_MS=). That is some ten times what an ordinary pattern needs for 100 KB of ordinary text. Past it the match is given up, with a warning, and the rule has failed: a condition is then neither true nor false, and =!~= and =!= do not make it true. =try= catches it. It counts neither against the pod's health nor for a circuit breaker, which whoever wrote the text could otherwise turn off for everybody.
+
+An invalid regular expression in a condition or an event pattern is refused when the program is parsed. C code that matches text from outside, in a handler say, does well to ask =pod_regex_check()= first; the handlers of the modules =regex=, =text=, =transform= and =log= do not do so yet.
 
 *** Giving up
 :PROPERTIES:
@@ -487,7 +511,7 @@ What to do about an outcome other than =RAN= is the caller's decision. The engin
 :END:
 The engine sets no deadline. =pod_engine_cancel_filter(engine, id)= ends one: the handler it is parked in gets =G_IO_ERROR_CANCELLED=, the remaining steps and rules are skipped, and the callback is told =POD_FILTER_ABORTED= before the call returns. A cancelled handler has not failed, so neither a circuit breaker nor the pod's health counts it. An answer that comes later is dropped. =pod_engine_stop()= and =pod_engine_reload_config()= end all of them the same way, except that those count as failures, as for any parked event.
 
-The callback is called exactly once for every id, so it may free what it was given. An id that is finished with is ignored by =pod_engine_cancel_filter()=.
+The callback is called exactly once for every event that =pod_engine_dispatch_filter()= has returned =FALSE= for, so it may free what it was given. An id that is finished with is ignored by =pod_engine_cancel_filter()=.
 
 *** Is there a rule?
 :PROPERTIES:
@@ -495,8 +519,9 @@ The callback is called exactly once for every id, so it may free what it was giv
 :END:
 =pod_engine_has_rules_for(engine, source, event_name)= says whether a handler /could/ be called for the event. It runs nothing and looks at no =where= or =if=, so =TRUE= is a maybe and =FALSE= is certain.
 
-- A binding counts when its pod has that source and its event name -- exact, glob or =/regex/= -- matches, wherever in the program it stands. A direct call inside an inline block counts when the block's event does.
-- A function counts where it is called. One that is only declared does not.
+- A binding counts when its pod has that source, or is not there, and its event name -- exact, glob or =/regex/= -- matches, wherever in the program it stands. A direct call inside an inline block counts when the block's event does.
+- What is in a function counts, whether it is called or not: which body a name stands for can change while the program runs.
+- A =retry= with an =on_failure= counts, since a =break= in its body is enough to call that.
 - =include= and =bash include= (=crispy=, =bacon=) always count: what the file does is not known until it runs. =bash source= does not: it is made into a pod when the program is read and does nothing when an event is dispatched.
 - A failed pod and an open circuit breaker still count: there is a rule, and the outcome is =SKIPPED=.
 
@@ -510,7 +535,9 @@ A handler that blocks a message may find the message gone, and the rest of its p
 - nothing counts the call as a success or a failure: not =handlers_succeeded= and =handlers_failed=, the circuit breaker, =retry= and =try=, the pod's health, or the outcome;
 - =pod_engine_get_ended_pipe_count()= counts it, as does =pipes_ended= in the admin socket's =stats=.
 
-It works from any thread. Away from the engine's stack, as on the worker of a handler with a timeout, the pipe is found by the address of the event data alone. So every event in progress that was given the same =GVariant= is meant; give each its own where that matters. A handler that was abandoned at its timeout should not call it any more: what runs for the event by then is a later rule.
+It works from any thread. Away from the engine's stack, as on the worker of a handler with a timeout, the pipe is found by the address of the event data alone. So every event in progress that was given the same =GVariant= is meant; give each its own where that matters.
+
+Once a handler of an event has been given up at its timeout, calls from other threads no longer end a pipe of that event. Nobody can tell whether the call is that handler's, and the pipe may be a later rule's. The cost is that the steps after a later handler run although it had nothing to act on.
 
 *** What parked events share
 :PROPERTIES:

@@ -730,6 +730,10 @@ typedef enum {
     POD_VERDICT_YES = 1
 } PodVerdict;
 
+/* How often a condition on this thread has found something missing and was
+ * taken for "no"; engine_condition() asks. */
+static __thread guint conditions_unresolved;
+
 /* Whether a pattern is sound and @error is about the text it was given. */
 static gboolean
 engine_regex_gave_up(const GError *error)
@@ -806,6 +810,7 @@ evaluate_condition(PodDslCondition *cond,
     {
         if (!g_variant_lookup(variant, cond->property_name, "*", &prop_val))
         {
+            conditions_unresolved++;
             g_warning("pod-engine: property '%s' not found in result '%s'",
                       cond->property_name, cond->result_name);
             return POD_VERDICT_NO;
@@ -835,6 +840,7 @@ evaluate_condition(PodDslCondition *cond,
     }
     else
     {
+        conditions_unresolved++;
         g_warning("pod-engine: condition result '%s' is not a string or a{sv}",
                   cond->result_name);
         return POD_VERDICT_NO;
@@ -1877,19 +1883,24 @@ engine_regex_refused(guint before)
  * Interpolates what is not a handler's argument: a variable's value, a
  * function's argument, what it returns. There is no call to refuse when
  * that goes wrong, and the statements go on with what came of it, so the
- * event is marked: a rule has worked with a value nobody meant.
+ * event is marked: a rule has worked with a value nobody meant. What is
+ * merely missing counts in strict mode only.
  */
 static gchar *
 engine_interpolate(PodEngine   *self,
                    const gchar *text,
                    GHashTable  *scope)
 {
+    guint  unresolved;
     guint  refused;
+    guint  now;
     gchar *value;
 
-    pod_interpolation_get_problems(NULL, &refused);
+    pod_interpolation_get_problems(&unresolved, &refused);
     value = pod_interpolate_string_with_config(self->config, text, scope);
-    if (engine_regex_refused(refused))
+    pod_interpolation_get_problems(&now, NULL);
+    if (engine_regex_refused(refused) ||
+        (self->config->interpolation_strict && now != unresolved))
         engine_frame(self)->failed = TRUE;
     return value;
 }
@@ -2084,6 +2095,34 @@ engine_activate_binding_handlers(PodEngine *self)
 }
 
 /*
+ * engine_unresolved:
+ *
+ * Something a rule asked for was not there, and the program goes on. In
+ * strict mode that is a failure: the event has not been past the rule as it
+ * was meant.
+ */
+static void
+engine_unresolved(PodEngine *self)
+{
+    if (self->config->interpolation_strict)
+        engine_frame(self)->failed = TRUE;
+}
+
+/* evaluate_cond_node() for the event being dispatched. */
+static PodVerdict
+engine_condition(PodEngine      *self,
+                 PodDslCondNode *node,
+                 GHashTable     *result_scope)
+{
+    guint      before  = conditions_unresolved;
+    PodVerdict verdict = evaluate_cond_node(node, result_scope);
+
+    if (conditions_unresolved != before)
+        engine_unresolved(self);
+    return verdict;
+}
+
+/*
  * engine_guard_allows:
  *
  * Evaluates a where clause and counts it. Every place that runs
@@ -2105,7 +2144,7 @@ engine_guard_allows(PodEngine      *self,
         return POD_VERDICT_YES;
 
     self->stats->guards_evaluated++;
-    verdict = evaluate_cond_node(guard, result_scope);
+    verdict = engine_condition(self, guard, result_scope);
     if (verdict == POD_VERDICT_NO)
         self->stats->guards_filtered++;
     return verdict;
@@ -3373,8 +3412,8 @@ dispatch_statements(PodEngine      *self,
                 PodDispatchResult  sub;
 
                 self->stats->conditionals_evaluated++;
-                verdict = evaluate_cond_node(cond_block->condition,
-                                             result_scope);
+                verdict = engine_condition(self, cond_block->condition,
+                                           result_scope);
                 if (verdict == POD_VERDICT_UNDECIDED)
                     return POD_DISPATCH_ERROR;
                 if (verdict == POD_VERDICT_YES)
@@ -3400,8 +3439,8 @@ dispatch_statements(PodEngine      *self,
                             cond_block->elif_branches, ei);
                         self->stats->conditionals_evaluated++;
 
-                        verdict = evaluate_cond_node(elif_br->condition,
-                                                     result_scope);
+                        verdict = engine_condition(self, elif_br->condition,
+                                                   result_scope);
                         if (verdict == POD_VERDICT_UNDECIDED)
                             return POD_DISPATCH_ERROR;
                         if (verdict == POD_VERDICT_YES)
@@ -3738,6 +3777,8 @@ dispatch_statements(PodEngine      *self,
                     list_str = g_variant_get_string(source_var, NULL);
                 }
 
+                if (list_str == NULL)
+                    engine_unresolved(self);
                 if (list_str == NULL || *list_str == '\0')
                 {
                     g_clear_pointer(&list_prop, g_variant_unref);
@@ -3832,7 +3873,10 @@ dispatch_statements(PodEngine      *self,
                 }
 
                 if (actual_str == NULL)
+                {
+                    engine_unresolved(self);
                     break;
+                }
 
                 /* Find matching case */
                 for (ci = 0; ci < sw->cases->len; ci++)

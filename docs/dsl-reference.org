@@ -647,7 +647,7 @@ if !result->active == "true" { ... }
 | ==~=     | Regex match           |
 | =!~=     | Negated regex match   |
 
-For ordered comparisons (=<=, =>=, =<==, =>==), both sides are parsed as floating-point numbers. For equality (====, =!==), comparison is string-based first; if both sides parse as numbers, numeric comparison is used as a fallback. For regex operators (==~=, =!~=), the right-hand side is a PCRE pattern matched against the left-hand side.
+For ordered comparisons (=<=, =>=, =<==, =>==), both sides are parsed as floating-point numbers. For equality (====, =!==), comparison is string-based first; if both sides parse as numbers, numeric comparison is used as a fallback. For regex operators (==~=, =!~=), the right-hand side is a PCRE pattern matched against the left-hand side. An invalid pattern is refused when the program is parsed. A match that is not decided within 50 ms fails the rule ([[file:engine-features.org::#filters-regex][Regular expressions on other people's text]]).
 
 *** Logical Operators
 :PROPERTIES:

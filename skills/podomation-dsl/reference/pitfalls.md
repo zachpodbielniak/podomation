@@ -45,6 +45,24 @@ res session := persist t->on_tick => print->string_line("x");
 
 ---
 
+## A regular expression is checked when the program is parsed
+
+```pod-bad
+pod t = timer->new(1000);
+t->on_tick where event->name =~ "(x" => print->string_line("x");
+```
+
+```
+Error: line 2, column 33: invalid regular expression: Error while compiling
+regular expression '(x' at char 2: missing closing parenthesis
+```
+
+A valid one is given up after 50 ms on a text it cannot be decided on, and the
+rule has then failed. Nested quantifiers (`([a-z]+ ?)+!`) and several `.*` in
+one pattern are what gets there.
+
+---
+
 ## `retry` is a statement, not a handler
 
 ```pod-bad

@@ -2018,6 +2018,69 @@ test_include_functions(void)
 	g_rmdir(dir);
 }
 
+/*
+ * What is asked for and is not there is a failure in strict mode, wherever
+ * that is, and the program goes on as it did. Without it nothing is said
+ * but a warning.
+ */
+static void
+test_outcome_strict(void)
+{
+	static const OutcomeCase cases[] = {
+		{ "m->on_x where event->nope == \"x\" => pend->record(\"1\");\n"
+		  "m->on_x => pend->record(\"2\");\n", "failed", "[2]" },
+		{ "if event->nope == \"x\" { m->on_x => pend->record(\"1\"); }"
+		  " elif event->n == \"n\" { m->on_x => pend->record(\"2\"); }\n",
+		  "failed", "[2]" },
+		{ "foreach w in event->nope { m->on_x => pend->record(\"1\"); };\n"
+		  "m->on_x => pend->record(\"2\");\n", "failed", "[2]" },
+		{ "switch event->nope { case \"a\" {"
+		  " m->on_x => pend->record(\"1\"); } default {"
+		  " m->on_x => pend->record(\"2\"); } };\n", "failed", "" },
+		{ "fn f(a) { pend->record(\"1\"); }\nf(\"{event->nope}\");\n",
+		  "failed", "[1]" },
+		{ "if event->n == \"n\" { var q = \"{event->nope}\";"
+		  " m->on_x => pend->record(\"1\"); }\n", "failed", "[1]" },
+		/* there, and nothing in it; and another pod's result, which is
+		 * not this event's to have */
+		{ "foreach w in event->empty { m->on_x => pend->record(\"1\"); };\n",
+		  "ran", "" },
+		{ "if other->thing == \"x\" { m->on_x => pend->record(\"1\"); }\n",
+		  "ran", "" },
+		{ "switch event->n { case \"a\" {"
+		  " m->on_x => pend->record(\"1\"); } };\n", "ran", "" }
+	};
+	guint i;
+	guint strict;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		for (strict = 0; strict < 2; strict++)
+		{
+			g_autofree gchar *dsl = NULL;
+			PodFilterOutcome  outcome = POD_FILTER_ABORTED;
+			Bench             b;
+
+			dsl = g_strconcat("pod m = mock_source->New();\n",
+			                  cases[i].rules, NULL);
+			g_test_message("case %u, strict %u: %s", i, strict,
+			               cases[i].rules);
+			bench_init1(&b, dsl);
+			pod_config_set_interpolation_strict(
+				pod_engine_get_config(b.engine), strict != 0);
+			QUIETLY(pod_engine_dispatch_filter(
+				b.engine, bench_source(&b, "m"), "on_x",
+				g_variant_new_parsed(
+					"{'n': <'n'>, 'empty': <''>}"),
+				NULL, &outcome, NULL, NULL));
+			g_assert_cmpstr(outcome_name(outcome), ==,
+			                strict != 0 ? cases[i].outcome : "ran");
+			assert_log(&b, cases[i].log);
+			bench_clear(&b);
+		}
+	}
+}
+
 /* A nested event's failure is its own; the later answer's is not. */
 static void
 call_failing_event(gpointer data)
@@ -2556,6 +2619,7 @@ main(int   argc,
 	g_test_add_func("/filter/include-functions", test_include_functions);
 	g_test_add_func("/filter/regex/groups", test_regex_groups);
 	g_test_add_func("/filter/regex/invalid", test_regex_invalid);
+	g_test_add_func("/filter/outcome/strict", test_outcome_strict);
 	g_test_add_func("/filter/outcome/its-own", test_outcome_is_its_own);
 	g_test_add_func("/filter/outcome/skipped", test_outcome_skipped);
 	g_test_add_func("/filter/outcome/over-cap", test_outcome_over_cap);
