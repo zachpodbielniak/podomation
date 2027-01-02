@@ -1971,8 +1971,30 @@ fn <name>(<param1>, <param2>, ...) {
 - =<name>= is a unique identifier for the function
 - Parameters are comma-separated identifiers (zero or more)
 - The function body can contain any valid statements: bindings, conditionals, loops, nested function calls, etc.
-- Functions must be declared before they are called
+- Functions must be declared before they are called; in a block, by the same event (see below)
 - A trailing =;= is required after the closing =}=
+
+*** Declared in a block
+:PROPERTIES:
+:CUSTOM_ID: declaration-in-a-block
+:END:
+A function that is declared outside of all blocks is there for every event. One that is declared in a block (=if=, =switch=, =foreach=, =try=, =parallel= and so on) or in the body of another function is there from the moment an event has got to the declaration until that event is over. It takes the place of one of the same name that is declared outside, for that event only.
+
+#+begin_example
+if event->sender == "stranger" {
+    fn verdict() { m->on_message => network->http_get("https://strict.example.com/"); };
+} else {
+    fn verdict() { m->on_message => network->http_get("https://lenient.example.com/"); };
+}
+verdict();
+#+end_example
+
+- Two events that are on their way at the same time each call the one that they have declared themselves.
+- Within its event it is there in other programs of the engine as well, as functions are. One from a file that an =include= in a block reads is not: that is for the including program alone.
+- An event that a handler raises is an event of its own. It does not see what the other has declared, nor the other what it declares.
+- A call that finds no function is a warning, and the event counts as not having got past all its rules (=SKIPPED= for a [[file:engine-features.org::#filters][filter]]). The warning says so when a block declares one of that name.
+
+Until 1.11.0 a function stayed for all later events once a block had declared it. A program that declares one in a block that runs once, for =on_startup= for instance, and calls it in later events has to declare it outside of the block. One whose block replaces a function that is also declared outside gets no warning: later events call the outer one again.
 
 *** Calling
 :PROPERTIES:

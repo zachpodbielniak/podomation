@@ -2163,7 +2163,8 @@ test_include_functions(void)
 	bench_init1(&b, dsl);
 	QUIETLY(bench_parse(&b,
 		"pod k = mock_source->New();\n"
-		"if event->n == \"k\" { helper(); }\n"));
+		"if event->n =~ \"k\" { helper(); }\n"
+		"if event->n == \"p4\" { deepest(); }\n"));
 
 	/* Two in flight, answered in both orders. */
 	for (i = 0; i < 2; i++)
@@ -2195,6 +2196,12 @@ test_include_functions(void)
 	g_assert_cmpstr(filter(&b, "k", "on_y", "k"), ==, "ran");
 	assert_log(&b, "[own k][own k]");
 	pod_engine_has_rules_for(b.engine, bench_source(&b, "k"), "on_y");
+
+	/* Nor the other program's within the same event. */
+	g_assert_cmpstr(filter(&b, "m", "on_y", "pk"), ==, "ran");
+	assert_log(&b, "[own pk][inc pk][inc pk][deepest][own pk]");
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_y", "p4"), ==, "skipped"));
+	assert_log(&b, "[own p4][inc p4][inc p4][deepest]");
 	bench_clear(&b);
 
 	/* One that includes itself ends, and has failed. */
@@ -2211,6 +2218,257 @@ test_include_functions(void)
 	g_unlink(fns);
 	g_unlink(self);
 	g_rmdir(dir);
+}
+
+/* ------------------------------------------------------------------ */
+/* Functions that a block declares                                     */
+/* ------------------------------------------------------------------ */
+
+/* Ways for an event whose n begins with e, and any other, to declare each
+ * its own verdict() before both wait and then call it. */
+static const gchar *const verdicts[] = {
+	"if event->n =~ \"^e\" { fn verdict(x) { pend->record(\"E {x}\"); } }"
+	" else { fn verdict(x) { pend->record(\"O {x}\"); } }\n",
+	/* in place of the one that stands at the top */
+	"fn verdict(x) { pend->record(\"O {x}\"); }\n"
+	"if event->n =~ \"^e\" { fn verdict(x) { pend->record(\"E {x}\"); } }\n",
+	/* in functions, and in one that another calls */
+	"fn even() { fn verdict(x) { pend->record(\"E {x}\"); } }\n"
+	"fn odd() { fn verdict(x) { pend->record(\"O {x}\"); } }\n"
+	"fn either() { if event->n =~ \"^e\" { even(); } else { odd(); } }\n"
+	"either();\n",
+	/* in every other kind of block */
+	"if event->n =~ \"^e\" { parallel {"
+	"  fn verdict(x) { pend->record(\"E {x}\"); } }; }"
+	" else { foreach i in event->n {"
+	"  fn verdict(x) { pend->record(\"O {x}\"); } }; }\n",
+	"if event->n =~ \"^e\" { m->on_x => sync {"
+	"  fn verdict(x) { pend->record(\"E {x}\"); } }; }"
+	" else { retry(1) {"
+	"  fn verdict(x) { pend->record(\"O {x}\"); } }; }\n",
+	"switch event->n { case \"e\" {"
+	"  fn verdict(x) { pend->record(\"E {x}\"); } } default {"
+	"  try { m->on_x => pend->fail(); } on_error {"
+	"   fn verdict(x) { pend->record(\"O {x}\"); } }; } };\n"
+};
+
+/* Breaks if an event calls what another has declared while it waited. */
+static void
+test_functions_two_events(void)
+{
+	guint i;
+	guint k;
+
+	for (i = 0; i < 2 * G_N_ELEMENTS(verdicts); i++)
+	{
+		const gchar      *first = i % 2 == 0 ? "e" : "o";
+		const gchar      *second = i % 2 == 0 ? "o" : "e";
+		g_autofree gchar *dsl = NULL;
+		Bench             b;
+
+		g_test_message("way %u, %s first", i / 2, first);
+		dsl = g_strconcat(
+			"pod m = mock_source->New();\n", verdicts[i / 2],
+			"m->on_x => pend->later(\"{event->n}\");\n"
+			"verdict(\"{event->n}\");\n", NULL);
+		bench_init1(&b, dsl);
+
+		/* Twice: nothing may be left of the first two. */
+		for (k = 0; k < 2; k++)
+		{
+			/* One of them has a handler fail. */
+			QUIETLY(g_assert_cmpstr(
+				filter(&b, "m", "on_x", first), ==, "parked");
+				g_assert_cmpstr(
+				filter(&b, "m", "on_x", second), ==, "parked"));
+			assert_log(&b, "");
+			answer(&b, k == 0 ? "e" : "o");
+			assert_log(&b, k == 0 ? "[E e]" : "[O o]");
+			answer(&b, k == 0 ? "o" : "e");
+			assert_log(&b, k == 0 ? "[O o]" : "[E e]");
+		}
+		g_assert_null(strstr(b.done->str, "skipped"));
+		g_assert_null(strstr(b.done->str, "failed"));
+		bench_clear(&b);
+	}
+}
+
+/* Breaks if the second declaration of a name at the top of a program, which
+ * an event has come to, is there for another that has not. */
+static void
+test_functions_declared_twice(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"fn f() { pend->record(\"1 {event->n}\"); }\n"
+		"m->on_x => pend->later(\"{event->n}\");\n"
+		"f();\n"
+		"fn f() { pend->record(\"2 {event->n}\"); }\n"
+		"f();\n");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "a"), ==, "parked");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "b"), ==, "parked");
+	answer(&b, "a");
+	assert_log(&b, "[1 a][2 a]");
+	answer(&b, "b");
+	assert_log(&b, "[1 b][2 b]");
+	bench_clear(&b);
+}
+
+/* Breaks if, within one event, a program's function calls what another
+ * program has declared under the name of one of its own. */
+static void
+test_functions_two_programs(void)
+{
+	static const gchar *const dsl[] = {
+		"pod m = mock_source->New();\n"
+		"if event->n == \"d\" {"
+		" fn f() { pend->record(\"first\"); }"
+		" fn first() { f(); } }\n",
+		"if event->n == \"d\" {"
+		" fn f() { pend->record(\"second\"); } }\n"
+		"first();\nf();\n",
+		NULL
+	};
+	Bench b;
+
+	bench_init(&b, dsl);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "d"), ==, "ran");
+	assert_log(&b, "[first][second]");
+	bench_clear(&b);
+}
+
+/*
+ * What a block declares is there until the event is over, for every program,
+ * and for no later event; the one at the top of the program is then back.
+ * Breaks if the call that finds nothing does not say why.
+ */
+static void
+test_functions_end_with_event(void)
+{
+	static const gchar *const dsl[] = {
+		"pod m = mock_source->New();\n"
+		"fn top() { pend->record(\"top\"); }\n"
+		"if event->n == \"d\" {"
+		" fn inner() { pend->record(\"inner\"); }"
+		" fn top() { pend->record(\"block\"); } }\n"
+		"top();\n"
+		"if event->n != \"u\" { inner(); } else { nowhere(); }\n",
+		"if event->n != \"u\" { inner(); top(); }\n",
+		NULL
+	};
+	PodTestQuiet      quiet;
+	g_autofree gchar *said = NULL;
+	Bench             b;
+	guint             i;
+
+	bench_init(&b, dsl);
+	for (i = 0; i < 2; i++)
+	{
+		g_assert_cmpstr(filter(&b, "m", "on_x", "d"), ==, "ran");
+		assert_log(&b, "[block][inner][inner][block]");
+		g_clear_pointer(&said, g_free);
+		pod_test_quiet_begin(&quiet);
+		g_assert_cmpstr(filter(&b, "m", "on_x", "l"), ==, "skipped");
+		said = pod_test_quiet_end(&quiet);
+		assert_log(&b, "[top][top]");
+		g_assert_nonnull(strstr(said, "'inner'"));
+		g_assert_nonnull(strstr(said, "a block declares it"));
+	}
+
+	g_clear_pointer(&said, g_free);
+	pod_test_quiet_begin(&quiet);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "u"), ==, "skipped");
+	said = pod_test_quiet_end(&quiet);
+	assert_log(&b, "[top]");
+	g_assert_nonnull(strstr(said, "'nowhere' not declared"));
+	g_assert_null(strstr(said, "a block declares it"));
+	bench_clear(&b);
+}
+
+/* Breaks if a declaration in any kind of block, or in a function's body,
+ * is not known to the message about a call that finds nothing. */
+static void
+test_functions_missing_says_why(void)
+{
+	static const gchar *const blocks[] = {
+		"if event->n == \"z\" { @ }\n",
+		"if event->n == \"z\" { } else { if event->n == \"z\" { @ } }\n",
+		"if event->n == \"z\" { } elif event->n == \"y\" { @ }\n",
+		"if event->n == \"z\" { retry(1) { @ }; }\n",
+		"m->on_y => parallel { @ };\n",
+		"m->on_y => sync { @ };\n",
+		"if event->n == \"z\" { { @ }; }\n",
+		"foreach i in event->none { @ };\n",
+		"switch event->n { case \"z\" { @ } };\n",
+		"switch event->n { case \"n\" { } default { @ } };\n",
+		"if event->n == \"z\" { try { @ } on_error { }; }\n",
+		"try { } on_error { @ };\n",
+		"fn g() { @ }\n"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(blocks); i++)
+	{
+		g_auto(GStrv)     halves = g_strsplit(blocks[i], "@", 2);
+		g_autofree gchar *dsl = NULL;
+		g_autofree gchar *said = NULL;
+		PodTestQuiet      quiet;
+		Bench             b;
+
+		g_test_message("%s", blocks[i]);
+		dsl = g_strconcat("pod m = mock_source->New();\n", halves[0],
+		                  "fn f() { pend->record(\"1\"); }", halves[1],
+		                  "f();\n", NULL);
+		bench_init1(&b, dsl);
+		pod_test_quiet_begin(&quiet);
+		g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "skipped");
+		said = pod_test_quiet_end(&quiet);
+		assert_log(&b, "");
+		g_assert_nonnull(strstr(said, "a block declares it"));
+		bench_clear(&b);
+	}
+}
+
+static void
+filter_nested_cb(gpointer data)
+{
+	Bench *b = data;
+
+	pend_log(b->pend, filter(b, "m", "on_x", "o"));
+	pend_log(b->pend, filter(b, "m", "on_x", "none"));
+}
+
+static void
+fire_nested_cb(gpointer data)
+{
+	fire(data, "m", "on_x", "o");
+	fire(data, "m", "on_x", "none");
+}
+
+/* An event that a handler raises is one of its own. Breaks if either sees
+ * what the other has declared. */
+static void
+test_functions_nested_event(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"if event->n == \"e\" { fn f() { pend->record(\"E\"); } }\n"
+		"if event->n == \"o\" { fn f() { pend->record(\"O\"); } }\n"
+		"m->on_x where event->n == \"e\" => pend->call();\n"
+		"f();\n");
+	b.pend->called_data = &b;
+	b.pend->called = filter_nested_cb;
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "e"), ==, "ran"));
+	assert_log(&b, "[O][ran][skipped][E]");
+	/* dispatched on the stack of the handler */
+	b.pend->called = fire_nested_cb;
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "e"), ==, "ran"));
+	assert_log(&b, "[O][E]");
+	bench_clear(&b);
 }
 
 /*
@@ -3760,6 +4018,18 @@ main(int   argc,
 	g_test_add_func("/filter/outcome/table", test_outcomes);
 	g_test_add_func("/filter/outcome/undecided", test_outcome_undecided);
 	g_test_add_func("/filter/include-functions", test_include_functions);
+	g_test_add_func("/filter/functions/two-events",
+	                test_functions_two_events);
+	g_test_add_func("/filter/functions/declared-twice",
+	                test_functions_declared_twice);
+	g_test_add_func("/filter/functions/two-programs",
+	                test_functions_two_programs);
+	g_test_add_func("/filter/functions/end-with-event",
+	                test_functions_end_with_event);
+	g_test_add_func("/filter/functions/missing-says-why",
+	                test_functions_missing_says_why);
+	g_test_add_func("/filter/functions/nested-event",
+	                test_functions_nested_event);
 	g_test_add_func("/filter/regex/slow", test_regex_slow);
 	g_test_add_func("/filter/regex/many-matches", test_regex_many_matches);
 	g_test_add_func("/filter/regex/groups", test_regex_groups);

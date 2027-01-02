@@ -128,6 +128,8 @@ typedef struct {
     PodDslProgram *dsl;
     GHashTable    *var_cache;  /* pod name ("" for none) -> VarCacheEntry*:
                                 * the program's var values, evaluated once */
+    GHashTable    *functions;  /* set of the names of all that it declares,
+                                * also in blocks (borrowed from @dsl) */
 } EngineProgram;
 
 /*
@@ -171,16 +173,23 @@ struct _PodEventFrame
      * the event is over, since its functions may be called that long, and
      * it belongs to no program: another event may be in the same one. */
     GHashTable     *includes;    /* path -> PodDslProgram* (nullable) */
-    GArray         *functions;   /* IncludedFunction, of those (nullable) */
+
+    /* The functions that were declared while this event's rules ran, in a
+     * block or an included file. For the same reason they are not put into
+     * the program's table: two events may declare one name differently. */
+    GHashTable     *functions;   /* set of EventFunction* (nullable) */
     gboolean        in_include;  /* the walker is in such a file */
     guint           include_depth;
 };
 
-/* A function declared by an included file, in the program including it. */
+/* What a name stands for in a program for the rest of an event. */
 typedef struct {
     EngineProgram  *program;
-    PodDslFuncDecl *decl;        /* (borrowed), from PodEventFrame.includes */
-} IncludedFunction;
+    const gchar    *name;        /* with @program, what it is found by */
+    PodDslFuncDecl *decl;        /* (borrowed), from the program or from
+                                  * PodEventFrame.includes */
+    gboolean        included;    /* by a file: for @program alone */
+} EventFunction;
 
 /*
  * EngineRules:
@@ -2902,13 +2911,9 @@ engine_include(PodEventFrame *frame,
     }
 
     if (frame->includes == NULL)
-    {
-        frame->includes  = g_hash_table_new_full(
+        frame->includes = g_hash_table_new_full(
             g_str_hash, g_str_equal, g_free,
             (GDestroyNotify)pod_dsl_program_free);
-        frame->functions = g_array_new(FALSE, FALSE,
-                                       sizeof(IncludedFunction));
-    }
 
     program = g_hash_table_lookup(frame->includes, path);
     if (program != NULL)
@@ -2931,45 +2936,71 @@ engine_include(PodEventFrame *frame,
     return program;
 }
 
-/* @decl, from an included file, is now what its name stands for. */
-static void
-engine_include_function(PodEventFrame  *frame,
-                        PodDslFuncDecl *decl)
+static guint
+event_function_hash(gconstpointer key)
 {
-    IncludedFunction one;
-    guint            i;
+    const EventFunction *one = key;
 
-    one.program = frame->program;
-    one.decl    = decl;
-    for (i = 0; i < frame->functions->len; i++)
-    {
-        IncludedFunction *had = &g_array_index(frame->functions,
-                                               IncludedFunction, i);
-
-        if (had->program == one.program &&
-            g_strcmp0(had->decl->name, decl->name) == 0)
-        {
-            *had = one;
-            return;
-        }
-    }
-    g_array_append_val(frame->functions, one);
+    return g_str_hash(one->name) ^ g_direct_hash(one->program);
 }
 
-/* Whether @decl is from an included file, and so are the functions that
- * its body declares. */
 static gboolean
-engine_is_included(PodEventFrame  *frame,
-                   PodDslFuncDecl *decl)
+event_function_equal(gconstpointer a,
+                     gconstpointer b)
 {
-    guint i;
+    const EventFunction *one   = a;
+    const EventFunction *other = b;
 
-    for (i = 0; frame->functions != NULL && i < frame->functions->len; i++)
-    {
-        if (g_array_index(frame->functions, IncludedFunction, i).decl == decl)
-            return TRUE;
-    }
-    return FALSE;
+    return one->program == other->program &&
+           g_str_equal(one->name, other->name);
+}
+
+/* What @name has been declared as for the event of @frame, in @program. */
+static EventFunction *
+event_frame_function(PodEventFrame *frame,
+                     EngineProgram *program,
+                     const gchar   *name)
+{
+    EventFunction key = { program, name, NULL, FALSE };
+
+    if (frame == NULL || frame->functions == NULL)
+        return NULL;
+    return g_hash_table_lookup(frame->functions, &key);
+}
+
+/*
+ * event_frame_declare:
+ *
+ * The walker has come to @decl: for the rest of this event it is what its
+ * name stands for. Nobody else's event may see that. Another one of the same
+ * program can be under way, and have taken the branch in which the name is
+ * declared as something else.
+ */
+static void
+event_frame_declare(PodEventFrame  *frame,
+                    PodDslFuncDecl *decl)
+{
+    EngineProgram *program  = frame->program;
+    GHashTable    *declared = program->dsl->func_decls;
+    EventFunction *one      = event_frame_function(frame, program,
+                                                   decl->name);
+
+    /* One at the top of the program stands for its name already, unless
+     * that is declared twice: nothing to keep for nearly every event. */
+    if (one == NULL && declared != NULL &&
+        g_hash_table_lookup(declared, decl->name) == decl)
+        return;
+
+    if (frame->functions == NULL)
+        frame->functions = g_hash_table_new_full(
+            event_function_hash, event_function_equal, g_free, NULL);
+
+    one = g_new(EventFunction, 1);
+    one->program  = program;
+    one->name     = decl->name;
+    one->decl     = decl;
+    one->included = frame->in_include;
+    g_hash_table_add(frame->functions, one);
 }
 
 /*
@@ -2980,36 +3011,31 @@ engine_is_included(PodEventFrame  *frame,
  * is there for the next line, and two automation files may each have a
  * notify() of their own.
  *
- * @program is the calling one. Of the files included for the event of
- * @frame (%NULL where there is none) the last to declare the function goes
- * before all, as it has when it was declared in the program. @owner is set to the program that declared
- * the function, which is the one its body belongs to.
+ * @program is the calling one. In each program, what has been declared
+ * while the event of @frame (%NULL where there is none) was dispatched goes
+ * before what the parser found at the top of it; from an included file it is
+ * there for the program that includes it only. @owner is set to the program
+ * that declared the function, which is the one its body belongs to, and
+ * @included (nullable) to whether it came from such a file.
  */
 static PodDslFuncDecl *
 engine_find_function(PodEngine      *self,
                      PodEventFrame  *frame,
                      EngineProgram  *program,
                      const gchar    *name,
-                     EngineProgram **owner)
+                     EngineProgram **owner,
+                     gboolean       *included)
 {
+    EventFunction  *one   = event_frame_function(frame, program, name);
     PodDslFuncDecl *found = NULL;
     guint           i;
 
-    for (i = frame != NULL && frame->functions != NULL
-                 ? frame->functions->len : 0; i > 0; i--)
-    {
-        IncludedFunction *one = &g_array_index(frame->functions,
-                                               IncludedFunction, i - 1);
-
-        if (one->program == program &&
-            g_strcmp0(one->decl->name, name) == 0)
-        {
-            *owner = program;
-            return one->decl;
-        }
-    }
+    if (included != NULL)
+        *included = one != NULL && one->included;
 
     *owner = program;
+    if (one != NULL)
+        return one->decl;
     if (program->dsl->func_decls != NULL)
         found = g_hash_table_lookup(program->dsl->func_decls, name);
 
@@ -3017,12 +3043,45 @@ engine_find_function(PodEngine      *self,
     {
         EngineProgram *other = g_ptr_array_index(self->programs, i - 1);
 
-        if (other->dsl->func_decls != NULL)
+        one = event_frame_function(frame, other, name);
+        if (one != NULL && !one->included)
+            found = one->decl;
+        else if (other->dsl->func_decls != NULL)
             found = g_hash_table_lookup(other->dsl->func_decls, name);
         *owner = other;
     }
 
     return found;
+}
+
+/*
+ * engine_function_missing:
+ *
+ * Says that a call has found no function. Until 1.11.0 one that a block
+ * declared stayed for all later events, and programs may have relied on it:
+ * they are told what has become of theirs.
+ */
+static void
+engine_function_missing(PodEngine   *self,
+                        const gchar *name)
+{
+    guint i;
+
+    for (i = 0; i < self->programs->len; i++)
+    {
+        EngineProgram *program = g_ptr_array_index(self->programs, i);
+
+        if (g_hash_table_contains(program->functions, name))
+        {
+            g_warning("pod-engine: function '%s' not declared for this "
+                      "event: a block declares it, and that lasts until the "
+                      "end of the event in which the block runs; declare it "
+                      "outside of all blocks to have it in every event",
+                      name);
+            return;
+        }
+    }
+    g_warning("pod-engine: function '%s' not declared", name);
 }
 
 static void
@@ -4547,28 +4606,7 @@ dispatch_statements(PodEngine      *self,
             return POD_DISPATCH_CONTINUE;
 
         case POD_DSL_STMT_FUNC_DECL:
-            {
-                PodDslFuncDecl *fdecl = stmt->func_decl;
-                PodEventFrame  *frame = engine_frame(self);
-                PodDslProgram  *own = frame->program->dsl;
-
-                if (frame->in_include)
-                {
-                    engine_include_function(frame, fdecl);
-                    break;
-                }
-
-                /* Register the function with its program. This allows
-                 * runtime-defined functions (inside conditionals etc.)
-                 * to be available for later calls. */
-                if (own->func_decls == NULL)
-                {
-                    own->func_decls = g_hash_table_new_full(
-                        g_str_hash, g_str_equal, g_free, NULL);
-                }
-                g_hash_table_insert(own->func_decls,
-                                    g_strdup(fdecl->name), fdecl);
-            }
+            event_frame_declare(engine_frame(self), stmt->func_decl);
             break;
 
         case POD_DSL_STMT_FUNC_CALL:
@@ -4580,6 +4618,7 @@ dispatch_statements(PodEngine      *self,
                 EngineProgram  *caller = frame->program;
                 GHashTable     *child_scope;
                 gboolean        in_include = frame->in_include;
+                gboolean        included;
                 GHashTableIter  sc_iter;
                 gpointer        sk;
                 gpointer        sv;
@@ -4588,12 +4627,11 @@ dispatch_statements(PodEngine      *self,
 
                 /* Look up the function declaration */
                 fdecl = engine_find_function(self, frame, caller, fcall->name,
-                                             &owner);
+                                             &owner, &included);
                 if (fdecl == NULL)
                 {
                     engine_frame(self)->skipped = TRUE;
-                    g_warning("pod-engine: function '%s' not declared",
-                              fcall->name);
+                    engine_function_missing(self, fcall->name);
                     break;
                 }
 
@@ -4658,9 +4696,10 @@ dispatch_statements(PodEngine      *self,
                 }
 
                 /* Execute the function body, as part of its own program:
-                 * what it calls in turn is looked for there first. */
+                 * what it calls in turn is looked for there first. What a
+                 * function from an included file declares is included too. */
                 frame->program    = owner;
-                frame->in_include = engine_is_included(frame, fdecl);
+                frame->in_include = included;
                 call_r = dispatch_statements(self, fdecl->body_stmts,
                                              event_name, event_data,
                                              firing_source, child_scope);
@@ -4768,8 +4807,96 @@ engine_program_free(gpointer data)
     EngineProgram *program = data;
 
     g_hash_table_unref(program->var_cache);
+    g_hash_table_unref(program->functions);
     pod_dsl_program_free(program->dsl);
     g_free(program);
+}
+
+/*
+ * program_note_functions:
+ *
+ * Notes the functions that @program declares, in its blocks and the bodies of
+ * its functions too. A call finds those at the top in any case, so one that
+ * finds nothing and is noted here is in a block.
+ */
+static void
+program_note_functions(EngineProgram *program,
+                       GPtrArray     *statements)
+{
+    guint i;
+    guint k;
+
+    for (i = 0; statements != NULL && i < statements->len; i++)
+    {
+        PodDslStatement *stmt = g_ptr_array_index(statements, i);
+
+        switch (stmt->kind)
+        {
+        case POD_DSL_STMT_FUNC_DECL:
+            g_hash_table_add(program->functions, stmt->func_decl->name);
+            program_note_functions(program, stmt->func_decl->body_stmts);
+            break;
+        case POD_DSL_STMT_CONDITIONAL:
+            program_note_functions(program, stmt->conditional->then_stmts);
+            program_note_functions(program, stmt->conditional->else_stmts);
+            for (k = 0; stmt->conditional->elif_branches != NULL &&
+                        k < stmt->conditional->elif_branches->len; k++)
+            {
+                PodDslElifBranch *branch =
+                    g_ptr_array_index(stmt->conditional->elif_branches, k);
+
+                program_note_functions(program, branch->stmts);
+            }
+            break;
+        case POD_DSL_STMT_SWITCH:
+            for (k = 0; k < stmt->switch_block->cases->len; k++)
+            {
+                PodDslSwitchCase *one =
+                    g_ptr_array_index(stmt->switch_block->cases, k);
+
+                program_note_functions(program, one->body_stmts);
+            }
+            break;
+        case POD_DSL_STMT_TRY:
+            program_note_functions(program, stmt->try_block->body_stmts);
+            program_note_functions(program, stmt->try_block->error_stmts);
+            break;
+        case POD_DSL_STMT_RETRY:
+            program_note_functions(program, stmt->retry_block->body_stmts);
+            break;
+        case POD_DSL_STMT_PARALLEL:
+            program_note_functions(program, stmt->parallel_block->body_stmts);
+            break;
+        case POD_DSL_STMT_SYNC:
+            program_note_functions(program, stmt->sync_block->body_stmts);
+            break;
+        case POD_DSL_STMT_SEQUENTIAL:
+            program_note_functions(program,
+                                   stmt->sequential_block->body_stmts);
+            break;
+        case POD_DSL_STMT_FOREACH:
+            program_note_functions(program, stmt->foreach_block->body_stmts);
+            break;
+
+        /* No statements in them. */
+        case POD_DSL_STMT_BINDING:
+        case POD_DSL_STMT_VAR_DECL:
+        case POD_DSL_STMT_WAIT:
+        case POD_DSL_STMT_INCLUDE:
+        case POD_DSL_STMT_BREAK:
+        case POD_DSL_STMT_CONTINUE:
+        case POD_DSL_STMT_RETURN:
+        case POD_DSL_STMT_FUNC_CALL:
+        case POD_DSL_STMT_CONFIG:
+        case POD_DSL_STMT_CRISPY_INCLUDE:
+        case POD_DSL_STMT_CRISPY_SOURCE:
+        case POD_DSL_STMT_BASH_INCLUDE:
+        case POD_DSL_STMT_BASH_SOURCE:
+        case POD_DSL_STMT_BACON_INCLUDE:
+        case POD_DSL_STMT_BACON_SOURCE:
+            break;
+        }
+    }
 }
 
 /* Takes ownership of @dsl. */
@@ -4781,6 +4908,8 @@ engine_program_new(PodDslProgram *dsl)
     program->dsl       = dsl;
     program->var_cache = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                g_free, var_cache_entry_free);
+    program->functions = g_hash_table_new(g_str_hash, g_str_equal);
+    program_note_functions(program, dsl->statements);
     return program;
 }
 
@@ -5820,7 +5949,7 @@ event_frame_close(PodEventFrame *frame)
         d->skipped = frame->skipped;
     }
 
-    g_clear_pointer(&frame->functions, g_array_unref);
+    g_clear_pointer(&frame->functions, g_hash_table_unref);
     g_clear_pointer(&frame->includes, g_hash_table_unref);
 
     self_mod = engine_self_module(self);
@@ -7156,9 +7285,10 @@ statement_has_rules(PodEngine       *self,
             PodDslFuncDecl *func;
 
             func = engine_find_function(self, NULL, program,
-                                        stmt->func_call->name, &owner);
+                                        stmt->func_call->name, &owner,
+                                        NULL);
             /* One declared inside a block is known once that block has
-             * run: what it does cannot be told yet. */
+             * run for the event: what it does cannot be told here. */
             if (func == NULL)
                 return TRUE;
             return g_hash_table_add(seen, func) &&
@@ -7170,7 +7300,7 @@ statement_has_rules(PodEngine       *self,
         /*
          * Called or not. Which body a name stands for changes as the
          * walker gets to another declaration of it, here or in a block,
-         * and that lasts from one event to the next.
+         * until the event is over.
          */
         return g_hash_table_add(seen, stmt->func_decl) &&
                statements_have_rules(self, program,

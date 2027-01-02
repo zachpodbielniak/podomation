@@ -348,6 +348,10 @@ fn notify(subject, body) {
 notify("deploy", "finished");
 ```
 
+Declare functions outside of all blocks. One declared inside a block (`if`, `switch`, the
+body of another function) is there only until the event in which the block has run is over;
+a later event that calls it gets the warning `function 'NAME' not declared for this event`.
+
 ## include
 
 ```
