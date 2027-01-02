@@ -482,7 +482,7 @@ The worst is reported: aborted, then failed, then skipped. What the rules did be
 
 These are failures:
 
-- a handler that fails or times out, unless =try= or a =retry= whose =on_failure= succeeded has caught it;
+- a handler that fails or times out, unless =try= or a =retry= whose =on_failure= succeeded has caught it. So do not put =try= round a rule that is to block, unless its =on_error= blocks: whoever writes the text may be able to make the handler too slow;
 - a handler that says it cannot decide, such as one of =regex=, =log= or =transform= whose pattern is not decided on the text in good time (see below), whether or not it is caught;
 - a regular expression that is not decided in good time, in =where=, =if=, =elif=, an event pattern or a =regex()= filter (see below), whether or not it is caught;
 - an =include= that cannot be read or parsed when the event gets to it;
@@ -495,14 +495,16 @@ These are neither, and the outcome is =RAN=:
 - a =break=, =continue= or =return= at the top of a program, which ends the program for the event: rules below it do not run. In a function it ends the function;
 - without strict mode, a property that is not there: a condition on it is false, a =foreach= over it does nothing, and it is an empty string anywhere else, with a warning;
 - a condition on a result that is not there at all, which is how a program for several pods tells them apart;
-- a failure that =try= or the =on_failure= of a =retry= has caught, unless it is that something could not be decided on the text;
+- a failure that =try= or the =on_failure= of a =retry= has caught, unless it is that something could not be decided on the text. A handler with a timeout has to say so before the event is over: what it says after it was given up and the rules have ended reaches nobody;
 - a pipe that a handler has ended (see below). The steps behind a handler that may do that do not run, so a rule that blocks must not be such a step: give it a binding of its own.
 
 What to do about an outcome other than =RAN= is the caller's decision.
 
-A rule that fails for a filter does not count against its pod's health, and neither does one for an event that a handler of the filter raised. The text is somebody's, who may want it to fail, and five such messages would turn the pod off for everybody's. A rule that succeeds counts as for any event. A pod that is off because of ordinary events, or because the application has set its health, is passed over, and its rules are reported as skipped.
+A rule that fails for a filter does not count against its pod's health, and without a timeout (=handler_timeout_seconds: 0=) neither does one for an event that a handler of the filter raised. The text is somebody's, who may want it to fail, and five such messages would turn the pod off for everybody's. A rule that succeeds counts as for any event. A pod that is off because of ordinary events, or because the application has set its health, is passed over, and its rules are reported as skipped.
 
-So nothing in the engine keeps a rule from being tried whose handler cannot work at the time, because its endpoint is down for one: it is called for every message, and each message waits for it to fail. =circuit_breaker= on the binding is for that. It counts what fails for a filter like any other failure and, once it is open, the rule is skipped for everybody until its reset interval has passed. So give it to a handler that fails because of its endpoint, and not to one that whoever writes the text can make fail.
+With a timeout a handler runs on a worker, and an event it raises there is queued as an ordinary one. Its failures count against the pod's health, and it runs when the filter may have its answer already. So a rule that blocks belongs on the filter's own event and not on a raised one, and it is best given a pod of its own, which has no ordinary events that somebody's text could make fail.
+
+So nothing in the engine keeps a rule from being tried whose handler cannot work at the time, because its endpoint is down for one: it is called for every message, and each message waits for it to fail. =circuit_breaker= on the binding is for that. It counts what fails for a filter like any other failure and, once it is open, the rule is skipped for everybody until its reset interval has passed. So give it to a handler that fails because of its endpoint, and not to one that whoever writes the text can make fail, or can keep busy until it times out. It counts the *first* handler of the binding only: a step behind =|= that fails does not open it. So a handler that depends on an endpoint has to come first.
 
 *** Regular expressions on other people's text
 :PROPERTIES:

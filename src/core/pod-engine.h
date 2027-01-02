@@ -627,7 +627,8 @@ void pod_dispatch_end_pipe(GVariant *event_data);
  *
  * It is without effect if the handler returns %TRUE. If the handler is given
  * up at its timeout, that is counted as a failure, and the outcome is
- * %POD_FILTER_FAILED even if the timeout is caught. Called together with
+ * %POD_FILTER_FAILED even if the timeout is caught, provided that the handler
+ * called this before the event's rules were over. Called together with
  * pod_dispatch_end_pipe() it is what counts.
  *
  * It may be called from any thread, before the handler returns; the event is

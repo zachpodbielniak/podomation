@@ -1030,6 +1030,7 @@ The =circuit_breaker= modifier protects a binding from cascading failures using 
 - =reset=: duration string (e.g. ="30s"=, ="5m"=, ="100ms"=) before OPEN transitions to HALF_OPEN
 - When OPEN, handler dispatch is skipped entirely
 - In HALF_OPEN, one request is allowed through -- success closes the circuit, failure re-opens it
+- Only the first handler of the binding is counted, not the steps behind =|=
 
 *** Example
 :PROPERTIES:

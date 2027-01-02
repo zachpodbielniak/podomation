@@ -2375,9 +2375,10 @@ engine_block_allows(PodEngine      *self,
  * engine_pod_failed:
  *
  * A rule of @pod has failed. That counts against the pod's health, unless it
- * was for an event of pod_engine_dispatch_filter(), or for one raised by a
- * handler of that: its text is somebody's who may want it to fail, and a few
- * of them would turn the pod off for everybody else's.
+ * was for an event of pod_engine_dispatch_filter(), or for one raised on the
+ * engine's thread by a handler of that: its text is somebody's who may want
+ * it to fail, and a few of them would turn the pod off for everybody else's.
+ * An event raised on a worker is queued as an ordinary one, and counts.
  */
 static void
 engine_pod_failed(PodEngine *self,
