@@ -1030,7 +1030,8 @@ The =circuit_breaker= modifier protects a binding from cascading failures using 
 - =reset=: duration string (e.g. ="30s"=, ="5m"=, ="100ms"=) before OPEN transitions to HALF_OPEN
 - When OPEN, handler dispatch is skipped entirely
 - In HALF_OPEN, one request is allowed through -- success closes the circuit, failure re-opens it
-- Only the first handler of the binding is counted, not the steps behind =|=
+- The whole pipe is counted, once for each event: as a success when its last step has succeeded, as a failure when the handler or a step behind =|= fails, or a step's arguments cannot be resolved (=interpolation_strict=). Up to 1.11.0 only the first handler was
+- Not counted is a pipe that a handler ends, that is given up by a stop, a reload or a cancelled filter, or that fails because something could not be decided on the text
 
 *** Example
 :PROPERTIES:
@@ -1122,7 +1123,7 @@ api->on_post("/hook") where event->source == "github"
     | webhook->post("https://ci.example.com/trigger");
 #+end_example
 
-*Pipe with circuit breaker on primary handler:*
+*Pipe with a circuit breaker*, which is written after the first handler and is for the whole pipe:
 
 #+begin_example
 pod fetcher = timer->new(5000);

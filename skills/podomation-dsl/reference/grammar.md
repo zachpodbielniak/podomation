@@ -108,6 +108,9 @@ res r := persist t->on_tick
      | log->write_info("{pipe->status_code}");
 ```
 
+`circuit_breaker` stands after the first handler and is for the whole pipe: a step
+behind `|` that fails counts like the handler itself.
+
 `persist` appears in two distinct places and means two things: after `:=` it marks the
 **captured result** persistent; after the handler args it marks the **binding**
 persistent. Both are optional.

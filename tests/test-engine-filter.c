@@ -62,7 +62,7 @@ G_DECLARE_FINAL_TYPE(TestPend, test_pend, TEST, PEND, PodModule)
  * unsure_later()  parks, and says so from a worker thread
  * unsure_slow()   says so, and is then given up at its timeout
  * late_unsure()   is given up at its timeout, and then says so
- * act(what)       "fail", "unsure", or succeeds
+ * act(what)       "fail", "unsure", "end", or succeeds
  */
 struct _TestPend
 {
@@ -176,6 +176,8 @@ pend_handle_event(PodEventHandler  *handler,
 	{
 		if (g_strcmp0(arg, "unsure") == 0)
 			pod_dispatch_undecided(event_data);
+		if (g_strcmp0(arg, "end") == 0)
+			pod_dispatch_end_pipe(event_data);
 		return g_strcmp0(arg, "unsure") != 0 &&
 		       g_strcmp0(arg, "fail") != 0;
 	}
@@ -3097,19 +3099,32 @@ test_undecided_and_breaker(void)
 		{ "fail", "failed", FALSE }, { "ok", "skipped", FALSE },
 		/* and one success closes it */
 		{ "unsure", "failed", TRUE }, { "ok", "ran", FALSE },
-		{ "fail", "failed", FALSE }, { "ok", "ran", FALSE }
+		{ "fail", "failed", FALSE }, { "ok", "ran", FALSE },
+		/* nor does a pipe that is ended count, open or half open */
+		{ "fail", "failed", FALSE }, { "end", "ran", FALSE },
+		{ "fail", "failed", FALSE }, { "end", "skipped", FALSE },
+		{ "end", "ran", TRUE }, { "fail", "failed", FALSE },
+		{ "ok", "skipped", FALSE }
 	};
-	guint timeout;
+	/* Whoever says so: the first handler, or one behind it. */
+	static const gchar *const rules[] = {
+		"m->on_x => pend->act(\"{event->n}\")"
+		" circuit_breaker(threshold: 2, reset: \"300ms\");\n",
+		"m->on_x => pend->record(\"\")"
+		" circuit_breaker(threshold: 2, reset: \"300ms\")"
+		" | pend->act(\"{event->n}\") | pend->record(\"\");\n"
+	};
+	guint run;
 	guint i;
 
-	for (timeout = 0; timeout <= 30; timeout += 30)
+	for (run = 0; run < 4; run++)
 	{
-		Bench b;
+		g_autofree gchar *dsl = g_strconcat(
+			"pod m = mock_source->New();\n", rules[run / 2], NULL);
+		const guint       timeout = run % 2 == 0 ? 0 : 30;
+		Bench             b;
 
-		bench_init1(&b,
-			"pod m = mock_source->New();\n"
-			"m->on_x => pend->act(\"{event->n}\")"
-			" circuit_breaker(threshold: 2, reset: \"300ms\");\n");
+		bench_init1(&b, dsl);
 		pod_config_set_handler_timeout_seconds(
 			pod_engine_get_config(b.engine), timeout);
 		for (i = 0; i < G_N_ELEMENTS(steps); i++)
@@ -3445,6 +3460,172 @@ test_undecided_in_raised_event(void)
 	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "failed"));
 	assert_log(&b, "[2]");
 	bench_clear(&b);
+}
+
+/* ------------------------------------------------------------------ */
+/* Circuit breakers of pipes                                           */
+/* ------------------------------------------------------------------ */
+
+/* A step that fails is a failure of the binding, whichever it is, and one for
+ * each event. So the endpoint of a later step is left alone as well. */
+static void
+test_breaker_any_step(void)
+{
+	static const gchar *const steps[] = {
+		"| pend->fail()",
+		"| pend->record(\"\") | pend->fail() | pend->record(\"no\")",
+		/* Its argument is not there: nothing is called, and the pipe has
+		 * failed. */
+		"| pend->record(\"{pipe->nothing->there}\")"
+	};
+	guint run;
+	guint i;
+
+	for (run = 0; run < 2 * G_N_ELEMENTS(steps); run++)
+	{
+		g_autofree gchar *dsl = g_strdup_printf(
+			"pod m = mock_source->New();\n"
+			"m->on_x => pend->record(\"1\")"
+			" circuit_breaker(threshold: 2, reset: \"1h\") %s;\n",
+			steps[run / 2]);
+		Bench b;
+		guint called = 0;
+		gchar *at;
+
+		g_test_message("run %u: %s", run, dsl);
+		bench_init1(&b, dsl);
+		pod_config_set_handler_timeout_seconds(
+			pod_engine_get_config(b.engine), run % 2 == 0 ? 0 : 30);
+		pod_engine_get_config(b.engine)->interpolation_strict = TRUE;
+		for (i = 0; i < 6; i++)
+		{
+			const gchar *outcome = NULL;
+
+			QUIETLY(outcome = filter(&b, "m", "on_x", ""));
+			g_assert_cmpstr(outcome, ==,
+			                i < 2 ? "failed" : "skipped");
+		}
+		for (at = strstr(b.pend->log->str, "[1]"); at != NULL;
+		     at = strstr(at + 1, "[1]"))
+			called++;
+		g_assert_cmpuint(called, ==, 2);
+		g_assert_null(strstr(b.pend->log->str, "no"));
+		bench_clear(&b);
+	}
+}
+
+static const gchar breaker_parked[] =
+	"pod m = mock_source->New();\n"
+	"m->on_x => pend->record(\"{event->n}\")"
+	" circuit_breaker(threshold: 2, reset: \"300ms\")"
+	" | pend->later(\"{event->n}\") | pend->record(\"done\");\n";
+
+/* Each of several that are parked in it counts when its own pipe is through,
+ * and not before. */
+static void
+test_breaker_parked(void)
+{
+	Bench b;
+
+	bench_init1(&b, breaker_parked);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "a"), ==, "parked");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "b"), ==, "parked");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "c"), ==, "parked");
+
+	/* a failure, a success, a failure: that is one in a row */
+	QUIETLY(refuse(&b, "a"));
+	answer(&b, "c");
+	QUIETLY(refuse(&b, "b"));
+	g_assert_cmpstr(filter(&b, "m", "on_x", "d"), ==, "parked");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "e"), ==, "parked");
+
+	/* and d the second. What e has to say does not close it again. */
+	QUIETLY(refuse(&b, "d"));
+	g_assert_cmpstr(filter(&b, "m", "on_x", "f"), ==, "skipped");
+	answer(&b, "e");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "f"), ==, "skipped");
+
+	/* The one that tries it again: its first handler proves nothing. */
+	g_usleep(350 * 1000);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "g"), ==, "parked");
+	QUIETLY(refuse(&b, "g"));
+	g_assert_cmpstr(filter(&b, "m", "on_x", "h"), ==, "skipped");
+
+	/* Given up, it has proved nothing either, and the next one tries. */
+	g_usleep(350 * 1000);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "i"), ==, "parked");
+	pod_engine_cancel_filter(b.engine, b.last);
+	answer(&b, "i");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "j"), ==, "parked");
+	answer(&b, "j");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "k"), ==, "parked");
+	/* j has closed it, so one failure more does not open it. */
+	QUIETLY(refuse(&b, "k"));
+	g_assert_cmpstr(filter(&b, "m", "on_x", "l"), ==, "parked");
+	answer(&b, "l");
+	bench_clear(&b);
+}
+
+/* Its pod goes while the pipe is parked, and another with a breaker comes. */
+static void
+test_breaker_pod_removed(void)
+{
+	guint i;
+
+	for (i = 0; i < 50; i++)
+	{
+		Bench b;
+
+		bench_init1(&b, breaker_parked);
+		g_assert_cmpstr(filter(&b, "m", "on_x", "a"), ==, "parked");
+		g_assert_cmpstr(filter(&b, "m", "on_x", "b"), ==, "parked");
+		g_assert_true(pod_engine_remove_pod(b.engine, "m"));
+		bench_parse(&b, breaker_parked);
+		QUIETLY(refuse(&b, "a"));
+		QUIETLY(refuse(&b, "b"));
+		g_assert_cmpstr(filter(&b, "m", "on_x", "c"), ==, "parked");
+		answer(&b, "c");
+		bench_clear(&b);
+	}
+}
+
+/* A reload gives the pipe up between two of its steps, and is then refused:
+ * the rules go on, with the breakers they had. */
+static void
+test_breaker_unwound(void)
+{
+	static const gchar *const none[] = { NULL };
+	g_autofree gchar *dir = g_dir_make_tmp("pod-filter-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "config.yaml", NULL);
+	Bench             b;
+	guint             i;
+
+	g_assert_true(g_file_set_contents(path,
+		"engine:\n  handler_timeout_seconds: 0\n", -1, NULL));
+	bench_init_with(&b, none, path);
+	bench_parse(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_x => pend->later(\"{event->n}\")"
+		" circuit_breaker(threshold: 1, reset: \"1h\")"
+		" | pend->record(\"no\");\n");
+	g_assert_true(g_file_set_contents(path,
+		"engine:\n  handler_timeout_seconds: 0\n"
+		"pods: |\n  pod z = nowhere->New();\n", -1, NULL));
+	for (i = 0; i < 3; i++)
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_cmpstr(filter(&b, "m", "on_x", "a"), ==, "parked");
+		answer_only(&b, "a");
+		QUIETLY(g_assert_false(
+			pod_engine_reload_config(b.engine, &error)));
+		g_assert_nonnull(error);
+		pump();
+		assert_log(&b, "");
+	}
+	bench_clear(&b);
+	g_unlink(path);
+	g_rmdir(dir);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4055,6 +4236,11 @@ main(int   argc,
 	g_test_add_func("/filter/undecided/include", test_undecided_in_include);
 	g_test_add_func("/filter/undecided/raised-event",
 	                test_undecided_in_raised_event);
+	g_test_add_func("/filter/breaker/any-step", test_breaker_any_step);
+	g_test_add_func("/filter/breaker/parked", test_breaker_parked);
+	g_test_add_func("/filter/breaker/pod-removed",
+	                test_breaker_pod_removed);
+	g_test_add_func("/filter/breaker/unwound", test_breaker_unwound);
 	g_test_add_func("/filter/health/not-counted", test_health_not_counted);
 	g_test_add_func("/filter/health/parked-and-raised",
 	                test_health_parked_and_raised);

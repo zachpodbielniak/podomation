@@ -2406,6 +2406,31 @@ engine_pod_failed(PodEngine *self,
         pod_pod_record_failure(pod, self->config->pod_failure_threshold);
 }
 
+/*
+ * engine_count_for_breaker:
+ *
+ * @binding has come to an end, its pipe included: one success or one failure
+ * for its circuit breaker. That is looked up anew. While the pipe was parked
+ * its pod may have been removed, and the breaker with it
+ * (engine_forget_pod_breakers()). The event keeps the pod, and so @binding,
+ * until it is over: no other binding has its address yet, and none is found.
+ */
+static void
+engine_count_for_breaker(PodEngine  *self,
+                         PodBinding *binding,
+                         gboolean    ok)
+{
+    PodCircuitBreakerCtx *cb_ctx;
+
+    cb_ctx = g_hash_table_lookup(self->circuit_breakers, binding);
+    if (cb_ctx == NULL)
+        return;
+    if (ok)
+        pod_circuit_breaker_record_success(cb_ctx);
+    else
+        pod_circuit_breaker_record_failure(cb_ctx);
+}
+
 /* --- Binding dispatch helper --- */
 
 /**
@@ -2442,6 +2467,7 @@ dispatch_binding(PodEngine   *self,
     PodBindingResult  built;
     PodCallOutcome    called;
     PodVerdict        allowed;
+    gboolean          unwound = FALSE;
 
     /* Match on event name (supports exact, glob, and regex patterns) */
     if (!engine_event_matches(self, pod_binding_get_event_name(binding),
@@ -2621,20 +2647,6 @@ dispatch_binding(PodEngine   *self,
                                         : POD_BINDING_UNDECIDED;
     }
 
-    /* Record circuit breaker outcome */
-    {
-        PodCircuitBreakerCtx *cb_ctx;
-
-        cb_ctx = g_hash_table_lookup(self->circuit_breakers, binding);
-        if (cb_ctx != NULL)
-        {
-            if (ok)
-                pod_circuit_breaker_record_success(cb_ctx);
-            else
-                pod_circuit_breaker_record_failure(cb_ctx);
-        }
-    }
-
     if (ok)
     {
         self->stats->handlers_succeeded++;
@@ -2707,6 +2719,7 @@ dispatch_binding(PodEngine   *self,
                     if (engine_dispatch_aborting(self))
                     {
                         ok = FALSE;
+                        unwound = TRUE;
                         break;
                     }
 
@@ -2867,6 +2880,11 @@ dispatch_binding(PodEngine   *self,
     if (called != POD_CALL_COUNTED)
         return called == POD_CALL_ENDED ? POD_BINDING_ENDED
                                         : POD_BINDING_UNDECIDED;
+
+    /* The whole pipe, and not its first handler: what depends on an endpoint
+     * that is down may stand anywhere in it. */
+    if (!unwound)
+        engine_count_for_breaker(self, binding, ok);
     return ok ? POD_BINDING_DONE : POD_BINDING_FAILED;
 }
 
