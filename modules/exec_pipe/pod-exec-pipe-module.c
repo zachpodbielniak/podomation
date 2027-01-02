@@ -47,6 +47,7 @@ struct _PodExecPipeModule
     guint32        line_count;
     gboolean       stopped;      /* stop won the race with a read */
     gboolean       cut_logged;   /* one warning, not one per line */
+    guint          run;          /* start() bumps this; old callbacks do not */
 };
 
 static void pod_exec_pipe_module_event_source_init(PodEventSourceInterface *iface);
@@ -113,19 +114,29 @@ pod_exec_pipe_module_fire_exit(PodExecPipeModule *self)
  * Completion for the post-EOF reap. g_subprocess_wait_async() only
  * collects the exit status; a failure there still leaves the child's
  * status unset, and fire_exit() reports exit_code -1 in that case.
+ *
+ * start() sets stopped back to FALSE, so the run captured when this
+ * wait was queued is what says the child is still the current one.
  */
+typedef struct
+{
+    PodExecPipeModule *self;
+    guint              run;
+} ExecPipeWait;
+
 static void
 pod_exec_pipe_module_wait_done(GObject      *source,
                                GAsyncResult *result,
                                gpointer      user_data)
 {
-    PodExecPipeModule *self = POD_EXEC_PIPE_MODULE(user_data);
+    ExecPipeWait      *wait = user_data;
+    PodExecPipeModule *self = wait->self;
 
     g_subprocess_wait_finish(G_SUBPROCESS(source), result, NULL);
-    /* stop() may have won; the ref taken for this wait is released either way. */
-    if (!self->stopped)
+    if (wait->run == self->run && !self->stopped)
         pod_exec_pipe_module_fire_exit(self);
     g_object_unref(self);
+    g_free(wait);
 }
 
 static void
@@ -140,11 +151,12 @@ pod_exec_pipe_module_line_ready(GObject      *source,
     GVariantBuilder builder;
     GVariant *event_data;
 
-    (void)user_data;
-
     line = pod_line_reader_read_finish(result, &cut, &error);
-    /* Stopped while this read was pending: no event, no further read. */
-    if (self->stopped)
+    /*
+     * Stopped, or this read belongs to a run that start() has replaced.
+     * No event, no further read.
+     */
+    if (GPOINTER_TO_UINT(user_data) != self->run || self->stopped)
     {
         g_clear_error(&error);
         g_free(line);
@@ -172,9 +184,14 @@ pod_exec_pipe_module_line_ready(GObject      *source,
          */
         if (self->subprocess != NULL)
         {
+            ExecPipeWait *wait;
+
+            wait = g_new(ExecPipeWait, 1);
+            wait->self = g_object_ref(self);
+            wait->run = self->run;
             g_subprocess_wait_async(self->subprocess, NULL,
                                     pod_exec_pipe_module_wait_done,
-                                    g_object_ref(self));
+                                    wait);
         }
         else
         {
@@ -224,7 +241,8 @@ pod_exec_pipe_module_read_line_async(PodExecPipeModule *self)
         return;
 
     pod_line_reader_read_async(self->reader, self, self->cancellable,
-                               pod_exec_pipe_module_line_ready, NULL);
+                               pod_exec_pipe_module_line_ready,
+                               GUINT_TO_POINTER(self->run));
 }
 
 /* --- PodEventSource interface --- */
@@ -244,6 +262,9 @@ pod_exec_pipe_module_start(PodEventSource  *source,
 
     if (self->subprocess != NULL)
         return TRUE;
+
+    /* Before any callback from the previous child can run again. */
+    self->run++;
 
     if (self->command == NULL || self->command[0] == '\0')
     {
@@ -589,6 +610,7 @@ pod_exec_pipe_module_init(PodExecPipeModule *self)
     self->line_count      = 0;
     self->stopped         = FALSE;
     self->cut_logged      = FALSE;
+    self->run             = 0;
 }
 
 /* --- Public API --- */

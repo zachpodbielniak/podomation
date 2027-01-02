@@ -446,6 +446,15 @@ exec_child_install(const gchar *mode,
 		"        dd if=\"$POD_LINE_TAIL\" bs=4096 status=none\n"
 		"        exec sleep 60\n"
 		"        ;;\n"
+		"    hold)\n"
+		"        printf 'OLD-LINE\\n'\n"
+		"        exec 1>&-\n"
+		"        exec sleep 30\n"
+		"        ;;\n"
+		"    anew)\n"
+		"        printf 'NEW-LINE\\n'\n"
+		"        exit 0\n"
+		"        ;;\n"
 		"esac\n"
 		"exit 0\n");
 	g_assert_true(g_file_set_contents(script_path, script, -1, NULL));
@@ -606,6 +615,264 @@ test_exec_pipe_line_stop_pending(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* max_line_length, which exec_pipe_keep() turns into the reader max   */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+	gchar   *line[4];
+	guint32  number[4];
+	guint    n_lines;
+	guint    n_exit;
+	gint32   exit_code;
+	guint32  total_lines;
+	guint    criticals;
+} ExecKeepLog;
+
+static void
+exec_keep_event(PodEventSource *source,
+                const gchar    *name,
+                GVariant       *data,
+                gpointer        user_data)
+{
+	ExecKeepLog *log = user_data;
+	const gchar *line = NULL;
+	guint32      number = 0;
+
+	(void)source;
+	if (g_strcmp0(name, "on_exit") == 0)
+	{
+		log->n_exit++;
+		g_variant_lookup(data, "exit_code", "i", &log->exit_code);
+		g_variant_lookup(data, "total_lines", "u", &log->total_lines);
+		return;
+	}
+	if (g_strcmp0(name, "on_line") != 0)
+		return;
+	if (log->n_lines >= G_N_ELEMENTS(log->line))
+		return;
+	g_variant_lookup(data, "line", "&s", &line);
+	g_variant_lookup(data, "line_number", "u", &number);
+	log->line[log->n_lines] = g_strdup(line);
+	log->number[log->n_lines] = number;
+	log->n_lines++;
+}
+
+static void
+exec_keep_critical(const gchar    *domain,
+                   GLogLevelFlags  level,
+                   const gchar    *message,
+                   gpointer        user_data)
+{
+	ExecKeepLog *log = user_data;
+
+	(void)domain;
+	(void)message;
+	if ((level & G_LOG_LEVEL_CRITICAL) != 0)
+		log->criticals++;
+	g_log_default_handler(domain, level, message, NULL);
+}
+
+static void
+exec_keep_free(ExecKeepLog *log)
+{
+	guint i;
+
+	for (i = 0; i < log->n_lines; i++)
+		g_free(log->line[i]);
+}
+
+static gboolean
+exec_keep_until(ExecKeepLog *log,
+                guint        lines,
+                guint        exits,
+                gint64       budget_ms)
+{
+	gint64 end = g_get_monotonic_time() + budget_ms * G_TIME_SPAN_MILLISECOND;
+
+	while ((log->n_lines < lines || log->n_exit < exits) &&
+	       g_get_monotonic_time() < end)
+		g_main_context_iteration(NULL, TRUE);
+	return log->n_lines >= lines && log->n_exit >= exits;
+}
+
+/*
+ * @tail is the child's whole stdout. max_line_length is what configure
+ * writes, and exec_pipe_keep() is what the reader is given.
+ */
+static void
+exec_keep_run(guint         max_line,
+              const gchar  *tail,
+              gsize         tail_len,
+              ExecKeepLog  *log)
+{
+	g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+	gchar            *dir;
+	PodExecPipeModule *m;
+	GLogLevelFlags    fatal_was;
+	guint             handler = 0;
+	GError           *error = NULL;
+
+	memset(log, 0, sizeof(*log));
+	dir = exec_child_install("last", tail, tail_len);
+	m = pod_exec_pipe_module_new("pod-line-child");
+	m->max_line_length = max_line;
+	g_signal_connect(m, "event-fired", G_CALLBACK(exec_keep_event), log);
+	handler = g_log_set_handler("GLib", G_LOG_LEVEL_CRITICAL,
+	                            exec_keep_critical, log);
+	/* A cut is a warning. Criticals stay fatal. */
+	fatal_was = g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(exec_keep_until(log, 2, 1, 10000));
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	exec_drain();
+	g_object_unref(m);
+	exec_drain();
+	g_log_set_always_fatal(fatal_was);
+	g_log_remove_handler("GLib", handler);
+	exec_child_remove(dir, path_was);
+}
+
+/* 20 bytes, keep 8: the prefix, then the next line whole. */
+static void
+test_exec_pipe_keep_8(void)
+{
+	ExecKeepLog   log;
+	const gchar   tail[] = "xxxxxxxxxxxxxxxxxxxx\nNEXT\n";
+
+	exec_keep_run(8, tail, sizeof(tail) - 1, &log);
+	g_assert_cmpuint(log.n_lines, ==, 2);
+	g_assert_cmpstr(log.line[0], ==, "xxxxxxxx");
+	g_assert_cmpuint(log.number[0], ==, 1);
+	g_assert_cmpstr(log.line[1], ==, "NEXT");
+	g_assert_cmpuint(log.number[1], ==, 2);
+	g_assert_cmpuint(log.criticals, ==, 0);
+	exec_keep_free(&log);
+}
+
+/*
+ * A 3-byte character starts at byte 7, so byte 8 is its middle.
+ * The event string is still valid UTF-8, and nothing is critical.
+ */
+static void
+test_exec_pipe_keep_utf8(void)
+{
+	ExecKeepLog log;
+	gchar       tail[20 + 1 + 10];
+	gsize       n;
+
+	memset(tail, 'a', 7);
+	tail[7] = (gchar)0xE2;
+	tail[8] = (gchar)0x82;
+	tail[9] = (gchar)0xAC;
+	memset(tail + 10, 'b', 10);
+	memcpy(tail + 20, "\nNEXT\n", 6);
+	n = 20 + 6;
+
+	exec_keep_run(8, tail, n, &log);
+	g_assert_cmpuint(log.n_lines, ==, 2);
+	g_assert_true(g_utf8_validate(log.line[0], -1, NULL));
+	g_assert_true(g_str_has_prefix(log.line[0], "aaaaaaa"));
+	g_assert_cmpuint(strlen(log.line[0]), <, 20);
+	g_assert_cmpuint(log.number[0], ==, 1);
+	g_assert_cmpstr(log.line[1], ==, "NEXT");
+	g_assert_cmpuint(log.number[1], ==, 2);
+	g_assert_cmpuint(log.criticals, ==, 0);
+	exec_keep_free(&log);
+}
+
+/* 1 MiB + 100 bytes. 0 and a max above 1 MiB both cut at 1 MiB. */
+static void
+exec_keep_ceiling(guint max_line)
+{
+	ExecKeepLog     log;
+	const gsize     mib = (gsize)1024 * 1024;
+	gchar          *tail;
+	gsize           n;
+
+	tail = g_malloc(mib + 100 + 8);
+	memset(tail, 'x', mib);
+	memset(tail + mib, 'y', 100);
+	memcpy(tail + mib + 100, "\nSECOND\n", 8);
+	n = mib + 100 + 8;
+
+	exec_keep_run(max_line, tail, n, &log);
+	g_free(tail);
+	g_assert_cmpuint(log.n_lines, ==, 2);
+	g_assert_cmpuint(strlen(log.line[0]), ==, mib);
+	g_assert_cmpint(log.line[0][0], ==, 'x');
+	g_assert_cmpint(log.line[0][mib - 1], ==, 'x');
+	g_assert_cmpuint(log.number[0], ==, 1);
+	g_assert_cmpstr(log.line[1], ==, "SECOND");
+	g_assert_cmpuint(log.number[1], ==, 2);
+	exec_keep_free(&log);
+}
+
+static void
+test_exec_pipe_keep_above(void)
+{
+	exec_keep_ceiling((guint)EXEC_PIPE_LINE_MAX + 100);
+}
+
+static void
+test_exec_pipe_keep_zero(void)
+{
+	exec_keep_ceiling(0);
+}
+
+/*
+ * Stop, then start at once, while the old child's stdout read has
+ * reached EOF and its wait is still pending (it sleeps after closing
+ * stdout). Nothing from that child may show up in the new run.
+ */
+static void
+test_exec_pipe_restart_pending(void)
+{
+	g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+	gchar            *dir;
+	PodExecPipeModule *m;
+	ExecKeepLog       log;
+	gboolean          armed = FALSE;
+	GError           *error = NULL;
+
+	memset(&log, 0, sizeof(log));
+	dir = exec_child_install("hold", "", 0);
+	m = pod_exec_pipe_module_new("pod-line-child");
+	g_signal_connect(m, "event-fired", G_CALLBACK(exec_keep_event), &log);
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(exec_keep_until(&log, 1, 0, 5000));
+	g_assert_cmpstr(log.line[0], ==, "OLD-LINE");
+
+	/* EOF queues the wait. The child is still asleep, so on_exit is not yet. */
+	g_timeout_add(200, exec_arm, &armed);
+	while (!armed)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpuint(log.n_exit, ==, 0);
+
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	g_setenv("POD_LINE_MODE", "anew", TRUE);
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(exec_keep_until(&log, 2, 1, 5000));
+
+	g_assert_cmpuint(log.n_lines, ==, 2);
+	g_assert_cmpstr(log.line[1], ==, "NEW-LINE");
+	g_assert_cmpuint(log.number[1], ==, 1);
+	g_assert_cmpuint(log.n_exit, ==, 1);
+	g_assert_cmpint(log.exit_code, ==, 0);
+	g_assert_cmpuint(log.total_lines, ==, 1);
+
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	exec_drain();
+	g_object_unref(m);
+	exec_drain();
+	exec_child_remove(dir, path_was);
+	exec_keep_free(&log);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -657,6 +924,16 @@ main(int   argc,
 	                test_exec_pipe_line_last);
 	g_test_add_func("/exec-pipe-module/lines/stop-pending",
 	                test_exec_pipe_line_stop_pending);
+	g_test_add_func("/exec-pipe-module/lines/keep-8",
+	                test_exec_pipe_keep_8);
+	g_test_add_func("/exec-pipe-module/lines/keep-utf8",
+	                test_exec_pipe_keep_utf8);
+	g_test_add_func("/exec-pipe-module/lines/keep-above",
+	                test_exec_pipe_keep_above);
+	g_test_add_func("/exec-pipe-module/lines/keep-zero",
+	                test_exec_pipe_keep_zero);
+	g_test_add_func("/exec-pipe-module/lines/restart-pending",
+	                test_exec_pipe_restart_pending);
 
 	return g_test_run();
 }
