@@ -54,6 +54,7 @@
  *
  *   /echo                200, and notes what was asked
  *   /r/STATUS/KIND       STATUS to /echo, with a body: small, big or gzip
+ *   /away/PORT           302 to /echo of the server on PORT
  *   /loop                302 to itself
  *   /hops/N              302 to /hops/N-1, then as /echo
  *   /to/N                302 to one of the addresses that are not for us
@@ -303,6 +304,13 @@ peer_thread(gpointer data)
     else if (strcmp(part[0], "r") == 0)
         put_hostile(server, out, (guint)atoi(part[1]),
                     "Location: /echo\r\n", part[2]);
+    else if (strcmp(part[0], "away") == 0)
+    {
+        g_autofree gchar *to = g_strdup_printf(
+            "Location: http://127.0.0.1:%d/echo\r\n", atoi(part[1]));
+
+        put_answer(out, 302, to, "");
+    }
     else if (strcmp(part[0], "loop") == 0)
         put_answer(out, 302, "Location: /loop\r\n", "");
     else if (strcmp(part[0], "hops") == 0)
@@ -869,6 +877,160 @@ test_redirect_credential(void)
     }
     server_stop(server);
     g_object_unref(m);
+}
+
+/*
+ * A URL that libsoup takes and a stricter reading refuses still has a
+ * password: it goes to the server it names, and no request goes on.
+ */
+static void
+test_redirect_unreadable(void)
+{
+    static const gchar *const odd[] = {
+        "/%FF", "/a%00b", "?q=%FF", "?q=%00", "#%FF", "#%00"
+    };
+    PodNetworkModule *m = network_new();
+    Server           *server = server_start();
+    Server           *other = server_start();
+    guint             i;
+
+    for (i = 0; i < G_N_ELEMENTS(odd); i++)
+    {
+        g_autofree gchar *path = g_strdup_printf("/away/%u%s", other->port,
+                                                 odd[i]);
+        g_autofree gchar *there = NULL;
+        g_autofree gchar *here = NULL;
+
+        call(m, "http_get", params_for(server, "u:p@", path, NULL),
+             "*never sends a credential across a redirect*");
+        call(m, "http_post",
+             params_for(server, "u:p@", path, "body", "secret", NULL),
+             "*never sends a credential across a redirect*");
+        there = server_asked(other);
+        g_assert_cmpstr(there, ==, "");
+        /* It did go out, with the password, to where it was meant to. */
+        here = server_asked(server);
+        g_assert_nonnull(strstr(here, "auth=Basic dTpw"));
+    }
+    server_stop(server);
+    server_stop(other);
+    g_object_unref(m);
+}
+
+/* Each of the things that make a message one with a credential. */
+static void
+test_message_credentials(void)
+{
+    static const gchar *const names[] = {
+        "Authorization", "proxy-authorization", "COOKIE"
+    };
+    static const gchar *const urls[] = {
+        "http://u:p@h/a?q=%FF", "http://u@h/", "http://:p@h/"
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(urls); i++)
+    {
+        g_autoptr(SoupMessage) msg = soup_message_new("GET", urls[i]);
+
+        g_assert_nonnull(msg);
+        g_assert_true(message_carries_credentials(msg));
+    }
+    for (i = 0; i < G_N_ELEMENTS(names); i++)
+    {
+        g_autoptr(SoupMessage) msg = soup_message_new("GET", "http://h/");
+
+        g_assert_false(message_carries_credentials(msg));
+        soup_message_headers_replace(
+            soup_message_get_request_headers(msg), names[i], "x");
+        g_assert_true(message_carries_credentials(msg));
+    }
+
+    /* The reading of the URL itself errs on the safe side too. */
+    {
+        g_autoptr(GVariant) params = g_variant_ref_sink(
+            g_variant_new_parsed("@a{sv} {}"));
+
+        g_assert_true(request_carries_credentials("http://u:p@h/?q=%FF",
+                                                  params));
+        g_assert_true(request_carries_credentials("http://[", params));
+        g_assert_false(request_carries_credentials("http://h/?q=%FF",
+                                                   params));
+    }
+}
+
+/*
+ * The message alone decides: these have what no parameter and no URL of the
+ * job says, and follow nothing.
+ */
+static void
+test_redirect_by_message(void)
+{
+    static const gchar *const names[] = {
+        "Authorization", "Proxy-Authorization", "Cookie"
+    };
+    PodNetworkModule *m = network_new();
+    Server           *server = server_start();
+    Server           *other = server_start();
+    guint             i;
+
+    for (i = 0; i < G_N_ELEMENTS(names); i++)
+    {
+        g_autofree gchar       *url = NULL;
+        g_autofree gchar       *there = NULL;
+        g_autoptr(GInputStream) stream = NULL;
+        g_autoptr(SoupMessage)  msg = NULL;
+        g_autoptr(GError)       error = NULL;
+        g_autoptr(GVariant)     params = g_variant_ref_sink(
+            g_variant_new_parsed("@a{sv} {}"));
+        NetworkJob              job = { 0 };
+
+        url = g_strdup_printf("http://127.0.0.1:%u/away/%u", server->port,
+                              other->port);
+        job.session = network_session_for(m, 0);
+        job.params = params;
+        job.max_redirects = 5;
+        msg = soup_message_new("GET", url);
+        soup_message_headers_replace(
+            soup_message_get_request_headers(msg), names[i], "x");
+
+        stream = network_job_open(&job, &msg, NULL, &error);
+        g_assert_null(stream);
+        g_assert_error(error, POD_ERROR, POD_ERROR_HTTP_REDIRECT_REFUSED);
+        there = server_asked(other);
+        g_assert_cmpstr(there, ==, "");
+        g_object_unref(job.session);
+    }
+    server_stop(server);
+    server_stop(other);
+    g_object_unref(m);
+}
+
+/* A message that follows a redirect never has them, whoever decided. */
+static void
+test_redirect_headers(void)
+{
+    g_autoptr(SoupMessage) msg = soup_message_new("GET", "http://a.test/");
+    g_autoptr(SoupMessage) next = NULL;
+    g_autoptr(GError)      error = NULL;
+    SoupMessageHeaders    *headers = soup_message_get_request_headers(msg);
+    NetworkJob             job = { 0 };
+
+    soup_message_headers_replace(headers, "Authorization", "a");
+    soup_message_headers_replace(headers, "proxy-authorization", "b");
+    soup_message_headers_replace(headers, "Cookie", "c");
+    soup_message_headers_replace(headers, "Accept", "text/x");
+
+    next = network_redirect_message(&job, msg, "GET", "http://b.test/", TRUE,
+                                    &error);
+    g_assert_no_error(error);
+    headers = soup_message_get_request_headers(next);
+    g_assert_null(soup_message_headers_get_one(headers, "Authorization"));
+    g_assert_null(soup_message_headers_get_one(headers,
+                                               "Proxy-Authorization"));
+    g_assert_null(soup_message_headers_get_one(headers, "Cookie"));
+    g_assert_cmpstr(soup_message_headers_get_one(headers, "Accept"), ==,
+                    "text/x");
 }
 
 /* ================================================================== */
@@ -1518,6 +1680,10 @@ main(int   argc,
     g_test_add_func("/hostile/redirect/elsewhere", test_redirect_elsewhere);
     g_test_add_func("/hostile/redirect/credential",
                     test_redirect_credential);
+    g_test_add_func("/hostile/redirect/unreadable", test_redirect_unreadable);
+    g_test_add_func("/hostile/redirect/by-message", test_redirect_by_message);
+    g_test_add_func("/hostile/redirect/headers", test_redirect_headers);
+    g_test_add_func("/hostile/auth/message", test_message_credentials);
     g_test_add_func("/hostile/auth/userinfo", test_userinfo);
     g_test_add_func("/hostile/auth/proxy", test_proxy_password);
     g_test_add_func("/hostile/limit/range", test_option_range);

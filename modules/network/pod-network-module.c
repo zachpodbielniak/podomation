@@ -380,10 +380,17 @@ request_carries_credentials(const gchar *url,
     if (auth_type != NULL && auth_value != NULL)
         return TRUE;
 
+    /*
+     * With libsoup's flags, so that what it takes this takes too, and a
+     * URL that cannot be read counts. A request that is about to be sent is
+     * asked once more, as it then is: message_carries_credentials().
+     */
     if (url != NULL)
-        uri = g_uri_parse(url, G_URI_FLAGS_NONE, NULL);
-    if (uri != NULL && g_uri_get_userinfo(uri) != NULL)
-        return TRUE;
+    {
+        uri = g_uri_parse(url, SOUP_HTTP_URI_FLAGS, NULL);
+        if (uri == NULL || g_uri_get_userinfo(uri) != NULL)
+            return TRUE;
+    }
 
     if (headers_json != NULL && headers_json[0] != '\0')
     {
@@ -411,6 +418,48 @@ request_carries_credentials(const gchar *url,
         return found;
     }
 
+    return FALSE;
+}
+
+/* The headers that never go from one message to the next. */
+static const gchar *const credential_headers[] = {
+    "Authorization", "Proxy-Authorization", "Cookie", NULL
+};
+
+static gboolean
+is_credential_header(const gchar *name)
+{
+    guint i;
+
+    for (i = 0; credential_headers[i] != NULL; i++)
+    {
+        if (g_ascii_strcasecmp(name, credential_headers[i]) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*
+ * Whether @msg, as it is about to be sent, has a credential: a user in its
+ * URI as libsoup read it, or one of the headers above, however it got
+ * there. Ask before network_set_url_credentials(), which takes the user
+ * out of the URI.
+ */
+static gboolean
+message_carries_credentials(SoupMessage *msg)
+{
+    GUri               *uri     = soup_message_get_uri(msg);
+    SoupMessageHeaders *headers = soup_message_get_request_headers(msg);
+    guint               i;
+
+    if (g_uri_get_user(uri) != NULL)
+        return TRUE;
+    for (i = 0; credential_headers[i] != NULL; i++)
+    {
+        if (soup_message_headers_get_one(headers,
+                                         credential_headers[i]) != NULL)
+            return TRUE;
+    }
     return FALSE;
 }
 
@@ -939,7 +988,7 @@ network_redirect_method(guint        status,
 
 /*
  * The message that follows @msg's redirect to @location: @method, the same
- * headers, and the body again unless @drop_body.
+ * headers but those of a credential, and the body again unless @drop_body.
  */
 static SoupMessage *
 network_redirect_message(NetworkJob   *job,
@@ -1009,6 +1058,9 @@ network_redirect_message(NetworkJob   *job,
             g_ascii_strcasecmp(name, "Expect") == 0 ||
             g_ascii_strcasecmp(name, "Connection") == 0)
             continue;
+        /* Never, whatever was decided about following. */
+        if (is_credential_header(name))
+            continue;
         soup_message_headers_replace(headers, name, value);
     }
 
@@ -1039,7 +1091,8 @@ network_job_open(NetworkJob    *job,
      * follow any asks for the 3xx itself. */
     follow       = get_bool_param(job->params, "follow_redirects", TRUE);
     credentialed = (soup_message_get_flags(*message) &
-                    SOUP_MESSAGE_NO_REDIRECT) != 0;
+                    SOUP_MESSAGE_NO_REDIRECT) != 0 ||
+                   message_carries_credentials(*message);
     soup_message_add_flags(*message, SOUP_MESSAGE_NO_REDIRECT);
 
     for (hops = 0;; hops++)
