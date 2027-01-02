@@ -21,6 +21,7 @@ pods: |
   a->on_login
       => log->write_info("login {event->user} from {event->ip}");
 
+  # A record of what was written, not proof of what was run
   a->on_sudo
       => log->write_info("sudo {event->user}: {event->command}");
 

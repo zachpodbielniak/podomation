@@ -65,7 +65,7 @@ pod auth = auth->new();
 
 /* Ban IPs that fail SSH authentication, where it is certain which */
 auth->on_failed_login
-    where event->ip != ""
+    where event->ip != "" && event->verified == "true"
     => firewall->ban("{event->ip}");
 
 /* Block an unwanted port */

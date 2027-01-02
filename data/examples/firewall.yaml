@@ -22,12 +22,12 @@ pods: |
   # Ban source IP on every failed SSH login; it is empty when it is not
   # certain which address is the real one
   auth->on_failed_login
-      where event->ip != ""
+      where event->ip != "" && event->verified == "true"
       => firewall->ban("{event->ip}");
 
   # Log each ban
   auth->on_failed_login
-      where event->ip != ""
+      where event->ip != "" && event->verified == "true"
       => log->write_warning("banned {event->ip} after failed login");
 
 modules:

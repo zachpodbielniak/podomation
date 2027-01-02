@@ -325,7 +325,8 @@ test_classify_disguised(void)
         { "COMMAND=/bin/true", NULL, NULL, NULL },
         { "bob : COMMAND=/bin/true", NULL, NULL, NULL },
         { "two words : TTY=pts/0 ; USER=root ; COMMAND=/bin/id", NULL, NULL, NULL },
-        { "bob : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=", NULL, NULL, NULL },
+        { "bob : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=", "on_sudo", "bob",
+          "" },
         /* A name that sshd does not know is logged as it was sent. */
         { "Failed password for invalid user a from 9.9.9.9 port 1 ssh2"
           " from 1.2.3.4 port 22 ssh2", "on_failed_login",
@@ -467,14 +468,19 @@ test_classify_address(void)
 /* A line to its event, via EventLog                                  */
 /* ------------------------------------------------------------------ */
 
+/* The fields that a real entry of sshd's has besides. */
+#define SYSLOG "\"_TRANSPORT\":\"syslog\",\"SYSLOG_IDENTIFIER\":\"sshd\""
+
 /*
  * A line of journalctl's JSON. @message is put in as it is, quotes and all,
- * so that it can be a list or null; @uid and @exe may be %NULL.
+ * so that it can be a list or null; all but @message may be %NULL.
  */
 static gchar *
-entry_raw(const gchar *message,
-          const gchar *uid,
-          const gchar *exe)
+entry_full(const gchar *message,
+           const gchar *uid,
+           const gchar *exe,
+           const gchar *transport,
+           const gchar *identifier)
 {
     GString *entry = g_string_new("{\"__CURSOR\":\"s=1\",\"MESSAGE\":");
 
@@ -483,14 +489,29 @@ entry_raw(const gchar *message,
         g_string_append_printf(entry, ",\"_UID\":\"%s\"", uid);
     if (exe != NULL)
         g_string_append_printf(entry, ",\"_EXE\":\"%s\"", exe);
-    g_string_append(entry, ",\"SYSLOG_IDENTIFIER\":\"x\"}");
+    if (transport != NULL)
+        g_string_append_printf(entry, ",\"_TRANSPORT\":\"%s\"", transport);
+    if (identifier != NULL)
+        g_string_append_printf(entry, ",\"SYSLOG_IDENTIFIER\":\"%s\"",
+                               identifier);
+    g_string_append_c(entry, '}');
     return g_string_free(entry, FALSE);
 }
 
 static gchar *
-entry_of(const gchar *message,
-         const gchar *uid,
-         const gchar *exe)
+entry_raw(const gchar *message,
+          const gchar *uid,
+          const gchar *exe)
+{
+    return entry_full(message, uid, exe, "syslog", "sshd");
+}
+
+static gchar *
+entry_logged(const gchar *message,
+             const gchar *uid,
+             const gchar *exe,
+             const gchar *transport,
+             const gchar *identifier)
 {
     g_autoptr(GString) quoted = g_string_new("\"");
     const gchar       *p;
@@ -507,7 +528,15 @@ entry_of(const gchar *message,
         }
     }
     g_string_append_c(quoted, '"');
-    return entry_raw(quoted->str, uid, exe);
+    return entry_full(quoted->str, uid, exe, transport, identifier);
+}
+
+static gchar *
+entry_of(const gchar *message,
+         const gchar *uid,
+         const gchar *exe)
+{
+    return entry_logged(message, uid, exe, "syslog", "sshd");
 }
 
 /* What the source does with a line, without the worker. Returns the data of
@@ -727,6 +756,155 @@ test_entry_newline(void)
     g_assert_cmpstr(message, ==, "/bin/id\n" LOGIN);
 }
 
+/* Breaks if what did not come by syslog is believed: the entries that were
+ * made up against a real journal, and one of each kind of event. */
+static void
+test_entry_transport(void)
+{
+    static const struct
+    {
+        const gchar *message;
+        const gchar *uid;
+        const gchar *exe;
+        const gchar *transport;
+        const gchar *identifier;
+    } cases[] = {
+        /* A line that a client sent, printed by a root service. */
+        { "Failed password for root from 7.7.7.7 port 22 ssh2", "0", NULL,
+          "stdout", "webapp" },
+        /* The native protocol, as conmon writes a container's output. */
+        { "Failed password for root from 9.9.9.9 port 22 ssh2", "0", NULL,
+          "journal", "mycontainer" },
+        /* sudo journalctl with a stream of the journal's as its stdout. */
+        { "Failed password for root from 6.6.6.6 port 22 ssh2", "0",
+          "/usr/bin/journalctl", "stdout", "sshd" },
+        { OPEN("sshd"), "0", "/usr/bin/journalctl", "stdout", "sshd" },
+        /* Right in all but the transport. */
+        { LOGIN, "0", SSHD, "stdout", "sshd" },
+        { LOGIN, "0", SSHD, "journal", "sshd" },
+        { LOGIN, "0", SSHD, "kernel", "sshd" },
+        { LOGIN, "0", SSHD, NULL, "sshd" },
+        { COMMAND, "1000", SUDO, "stdout", "sudo" },
+        { COMMAND, "1000", SUDO, "journal", "sudo" },
+        { OPEN("sudo"), "1000", SUDO, "journal", "sudo" },
+        { CLOSE("sshd"), "0", NULL, NULL, "sshd" }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autofree gchar    *entry = entry_logged(cases[i].message,
+                                                  cases[i].uid, cases[i].exe,
+                                                  cases[i].transport,
+                                                  cases[i].identifier);
+        g_autofree gchar    *control = entry_of(cases[i].message, cases[i].uid,
+                                                strstr(cases[i].uid, "1000")
+                                                ? SUDO : NULL);
+        g_autofree gchar    *event = NULL;
+        g_autofree gchar    *event_control = NULL;
+        g_autoptr(GVariant)  data = handle_entry(control, &event_control);
+
+        /* The message is one that syslog is believed about. */
+        g_assert_nonnull(data);
+        g_test_message("%s", entry);
+        g_assert_null(handle_entry(entry, &event));
+    }
+}
+
+/* Breaks if a login is believed of another than sshd, or not of it. */
+static void
+test_entry_sshd_name(void)
+{
+    static const struct
+    {
+        const gchar *identifier;
+        const gchar *exe;
+        gboolean     believed;
+    } cases[] = {
+        { "sshd", "/usr/sbin/sshd", TRUE },
+        { "sshd-session", SSHD, TRUE },
+        { "sshd-auth", "/usr/libexec/openssh/sshd-auth", TRUE },
+        { "sshd-session", NULL, TRUE },
+        { "logger", NULL, FALSE },
+        { "logger", SSHD, FALSE },
+        { "webapp", NULL, FALSE },
+        { NULL, SSHD, FALSE },
+        { NULL, NULL, FALSE },
+        { "sshd-sessionx", SSHD, FALSE },
+        { "sshd", "/usr/bin/logger", FALSE },
+        { "sshd", "/usr/sbin/sshd/x", FALSE },
+        { "sshd", "/tmp/notsshd", FALSE }
+    };
+    static const gchar *const messages[] = {
+        LOGIN, "Failed password for root from 7.7.7.7 port 22 ssh2"
+    };
+    guint i;
+    guint j;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+        for (j = 0; j < G_N_ELEMENTS(messages); j++)
+        {
+            g_autofree gchar    *real = entry_logged(messages[j], "0",
+                                                     cases[i].exe, "syslog",
+                                                     cases[i].identifier);
+            g_autofree gchar    *event = NULL;
+            g_autoptr(GVariant)  data = handle_entry(real, &event);
+
+            g_test_message("%s", real);
+            g_assert_cmpint(data != NULL, ==, cases[i].believed);
+        }
+}
+
+/* Breaks if a part of what sudo cut makes an event that it should not, or
+ * the first part none. The texts are as sudo 1.9.17 wrote them, the long
+ * runs shortened. */
+static void
+test_entry_sudo_cut(void)
+{
+    static const struct
+    {
+        const gchar *message;
+        const gchar *command;       /* NULL: no event */
+    } cases[] = {
+        { "    bob : PWD=/tmp/ddd ; USER=root ; COMMAND=/usr/sbin/true",
+          "/usr/sbin/true" },
+        { "    bob : PWD=/tmp/ddd ; USER=root ;", "" },
+        { "    bob : TTY=pts/0 ; PWD=/tmp/ddd ; USER=root ;", "" },
+        { "    bob : TTY=pts/0 ; PWD=/tmp/ddd ;", "" },
+        { "    bob : PWD=/tmp/ddd/ddd", "" },
+        { "    bob : TTY=pts/0 ;", "" },
+        { "    bob : PWD=/tmp/ USER= COMMAND=", "" },
+        { "    bob : (command continued) evil900", NULL },
+        { "    bob : (command continued) COMMAND=/usr/sbin/true evil910",
+          NULL },
+        { "    bob : (command continued) USER=root ; COMMAND=/usr/sbin/true",
+          NULL },
+        { "    bob : (command continued) PWD=/tmp/ddd/ddd", NULL },
+        { "    bob : (command continued) dd ; USER=root ;"
+          " COMMAND=/usr/sbin/true evil940", NULL },
+        { "    bob : (command continued) aaa /bin/hidden", NULL },
+        { "    bob : (command continued) aaa 'USER=x"
+          " COMMAND=/bin/second-event'", NULL }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autofree gchar    *entry = entry_of(cases[i].message, "1000", SUDO);
+        g_autofree gchar    *event = NULL;
+        g_autoptr(GVariant)  data = handle_entry(entry, &event);
+        const gchar         *command = NULL;
+
+        g_test_message("%s", cases[i].message);
+        g_assert_cmpstr(event, ==,
+                        cases[i].command != NULL ? "on_sudo" : NULL);
+        if (data == NULL)
+            continue;
+        g_assert_true(g_variant_lookup(data, "command", "&s", &command));
+        g_assert_cmpstr(command, ==, cases[i].command);
+    }
+}
+
 /* A message as journalctl has it when it is not printable. */
 static gchar *
 byte_list(const gchar *bytes,
@@ -801,13 +979,13 @@ static void
 test_entry_malformed(void)
 {
     static const gchar *const none[] = {
-        "{\"MESSAGE\":\"" LOGIN "\",\"_UID\":[\"0\",\"0\"]}",
-        "{\"MESSAGE\":\"" LOGIN "\",\"_UID\":0}",
-        "{\"MESSAGE\":\"" LOGIN "\",\"_UID\":null}",
-        "{\"MESSAGE\":\"" COMMAND "\",\"_UID\":\"1000\","
+        "{" SYSLOG ",\"MESSAGE\":\"" LOGIN "\",\"_UID\":[\"0\",\"0\"]}",
+        "{" SYSLOG ",\"MESSAGE\":\"" LOGIN "\",\"_UID\":0}",
+        "{" SYSLOG ",\"MESSAGE\":\"" LOGIN "\",\"_UID\":null}",
+        "{" SYSLOG ",\"MESSAGE\":\"" COMMAND "\",\"_UID\":\"1000\","
             "\"_EXE\":[\"" SUDO "\",\"" SUDO "\"]}",
-        "{\"_UID\":\"0\"}",
-        "{\"MESSAGE\":\"" LOGIN "\",\"_UID\":\"0\"",
+        "{" SYSLOG ",\"_UID\":\"0\"}",
+        "{" SYSLOG ",\"MESSAGE\":\"" LOGIN "\",\"_UID\":\"0\"",
         "[\"" LOGIN "\"]",
         "\"" LOGIN "\"",
         "-- No entries --",
@@ -841,7 +1019,7 @@ test_entry_malformed(void)
     {
         g_autofree gchar    *name = NULL;
         g_autoptr(GVariant)  data = handle_entry(
-            "{\"MESSAGE\":\"" LOGIN "\",\"_UID\":\"0\",\"_EXE\":[\"a\",\"b\"]}",
+            "{" SYSLOG ",\"MESSAGE\":\"" LOGIN "\",\"_UID\":\"0\",\"_EXE\":[\"a\",\"b\"]}",
             &name);
 
         g_assert_cmpstr(name, ==, "on_login");
@@ -852,7 +1030,7 @@ test_entry_malformed(void)
 static void
 test_entry_costly_json(void)
 {
-    g_autoptr(GString)  entry = g_string_new("{\"MESSAGE\":\"" LOGIN
+    g_autoptr(GString)  entry = g_string_new("{" SYSLOG ",\"MESSAGE\":\"" LOGIN
                                              "\",\"_UID\":\"0\"");
     g_autofree gchar   *name = NULL;
     guint               i;
@@ -1114,8 +1292,8 @@ test_source_journalctl(void)
     g_assert_true(g_file_get_contents(args, &asked, NULL, NULL));
     g_assert_cmpstr(asked, ==,
         "-f\n-n\n0\n-o\njson\n"
-        "--output-fields=MESSAGE,_UID,_EXE,SYSLOG_IDENTIFIER\n"
-        "_UID=0\n+\n"
+        "--output-fields=MESSAGE,_UID,_EXE,SYSLOG_IDENTIFIER,_TRANSPORT\n"
+        "_TRANSPORT=syslog\n_UID=0\n+\n_TRANSPORT=syslog\n"
         "_EXE=/usr/bin/sudo\n_EXE=/usr/sbin/sudo\n_EXE=/bin/sudo\n"
         "_EXE=/usr/local/bin/sudo\n_EXE=/usr/bin/sudo.ws\n"
         "_EXE=/usr/lib/cargo/bin/sudo\n_EXE=/usr/bin/su\n_EXE=/bin/su\n"
@@ -1260,6 +1438,9 @@ main(int argc, char *argv[])
     g_test_add_func("/auth/entry/verified",          test_entry_verified);
     g_test_add_func("/auth/entry/uid",               test_entry_uid);
     g_test_add_func("/auth/entry/newline",           test_entry_newline);
+    g_test_add_func("/auth/entry/transport",         test_entry_transport);
+    g_test_add_func("/auth/entry/sshd-name",         test_entry_sshd_name);
+    g_test_add_func("/auth/entry/sudo-cut",          test_entry_sudo_cut);
     g_test_add_func("/auth/entry/message-forms",     test_entry_message_forms);
     g_test_add_func("/auth/entry/malformed",         test_entry_malformed);
     g_test_add_func("/auth/entry/costly-json",       test_entry_costly_json);

@@ -96,7 +96,7 @@ pod_firewall_module_get_help(PodModule *module)
         "\n"
         "  /* Ban an IP when SSH login fails */\n"
         "  auth->on_failed_login\n"
-        "      where event->ip != \"\"\n"
+        "      where event->ip != \"\" && event->verified == \"true\"\n"
         "      => firewall->ban(\"{event->ip}\");\n"
         "\n"
         "  /* Block an outbound attempt every midnight */\n"

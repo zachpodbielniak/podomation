@@ -31,7 +31,7 @@ No constructor arguments.
 |--------------------+---------------------------------------------------|
 | =on_login=         | Successful SSH login (password/publickey/pam)     |
 | =on_failed_login=  | Failed SSH authentication attempt                 |
-| =on_sudo=          | A user executed a command via sudo                |
+| =on_sudo=          | A user ran, or tried to run, a command via sudo   |
 | =on_session_open=  | A PAM session was opened for a user               |
 | =on_session_close= | A PAM session was closed for a user               |
 
@@ -43,7 +43,7 @@ Unused string fields for a given event are set to empty string (e.g. =ip= on
 :PROPERTIES:
 :CUSTOM_ID: recognition
 :END:
-Entries are read on a worker thread, in the order they were logged. The whole =MESSAGE= is classified by how it begins; text after a newline is never a message of its own.
+Entries are read on a worker thread, in the order they were logged. The whole =MESSAGE= is classified by how it begins; text after a newline in a syslog entry is never a message of its own. Entries that came by a service's stdout or by the native protocol, where each line or any text can be an entry, are not read.
 
 | Event                                 | The message is                                                     |
 |---------------------------------------+--------------------------------------------------------------------|
@@ -52,15 +52,20 @@ Entries are read on a worker thread, in the order they were logged. The whole =M
 | =on_failed_login=                     | =Failed METHOD for [invalid user] USER from ADDRESS port PORT ...= |
 | =on_session_open=, =on_session_close= | =pam_MODULE(SERVICE:...): session opened (closed) for user USER ...= |
 
+The first part of an entry that =sudo= cut may have no ~COMMAND=~. It is an =on_sudo= too, with an empty =command=, if it has =TTY== or =PWD== (with a terminal and a long directory it can end behind =TTY=pts/0 ;=). A part that begins =USER : (command continued)= never makes an event.
+
 =Failed= methods are =password=, =publickey= and =keyboard-interactive/pam=. =sshd= logs the last for a wrong password where PAM asks for it.
 
 *** Which entries are believed
 :PROPERTIES:
 :CUSTOM_ID: belief
 :END:
+Only entries with =_TRANSPORT=syslog=, which is where =sshd=, PAM and =sudo= log. The cost: an =sshd= run with =-e= (or =-D -e=) in a unit logs to stderr and is no longer seen.
+
 | Entry                                                   | Believed when                                                       |
 |---------------------------------------------------------+---------------------------------------------------------------------|
-| =sshd= logins, failed logins and its sessions           | =_UID= is 0                                                         |
+| =sshd= logins and failed logins                         | =_UID= is 0, =SYSLOG_IDENTIFIER= is =sshd=, =sshd-session= or =sshd-auth=, and so is the name of =_EXE= if there is one |
+| =sshd= sessions                                         | =_UID= is 0                                                         |
 | =sudo= commands                                         | =_EXE= is a =sudo= binary, at any =_UID=                            |
 | sessions of =sudo=, =sudo-i=                            | =_UID= is 0, or =_EXE= is a =sudo= binary                           |
 | sessions of =su=, =su-l=                                | =_UID= is 0, or =_EXE= is =su=                                      |
@@ -69,7 +74,7 @@ Entries are read on a worker thread, in the order they were logged. The whole =M
 
 An entry with no =_UID= is not believed. =_EXE= is not required of root's entries: it is missing when the process was gone before journald looked. The same makes a short-lived =sudo=, =su= or =pkexec= entry of a non-root caller without =_EXE= go unreported.
 
-The binaries are =/usr/bin/sudo=, =/usr/sbin/sudo=, =/bin/sudo=, =/usr/local/bin/sudo=, =/usr/bin/sudo.ws=, =/usr/lib/cargo/bin/sudo=, =/usr/bin/su=, =/bin/su= and =/usr/bin/pkexec=. =journalctl= is asked only for the entries with =_UID=0= or one of these as =_EXE=.
+The binaries are =/usr/bin/sudo=, =/usr/sbin/sudo=, =/bin/sudo=, =/usr/local/bin/sudo=, =/usr/bin/sudo.ws=, =/usr/lib/cargo/bin/sudo=, =/usr/bin/su=, =/bin/su= and =/usr/bin/pkexec=. =journalctl= is asked only for the syslog entries with =_UID=0= or one of these as =_EXE=.
 
 What has been seen in a real journal (one Fedora workstation, 60 days, systemd 262): =sshd= accepted logins and sessions at =_UID= 0, and =sudo= at the caller's =_UID= with =_EXE=/usr/bin/sudo=. It had no failed password, keyboard-interactive, =su=, =pkexec= or =login= entry, so what is said of those rests on how the programs work. =sudo-rs= was not tried.
 
@@ -77,7 +82,8 @@ What has been seen in a real journal (one Fedora workstation, 60 days, systemd 2
 :PROPERTIES:
 :CUSTOM_ID: proof
 :END:
-- =verified= true (=uid= 0): a process running as root wrote the message. It does not show that the process was =sshd=, PAM or =sudo=: a root program that logs text of somebody's choosing at the beginning of a message is believed too. =on_login= and =on_failed_login= are always of this kind.
+- =verified= true (=uid= 0): a process running as root logged the message through syslog, and for =on_login= and =on_failed_login= did so under =sshd='s name. It does not show that the process was =sshd=, PAM or =sudo=. =on_login= and =on_failed_login= are always of this kind.
+- What can still be made up: a root script that hands foreign text to =logger= (a login needs =logger -t sshd= or the like), and a syslog relay that runs as root and logs what it receives. If your machine has either, =verified= does not rule it out.
 - =verified= false (=on_sudo= and sessions of =sudo=, =su= and =pkexec= with another =uid=): a process of that =uid= wrote it, and nothing in it has to be true. Not that =sudo= ran, nor the =user=, nor the =command=. It is good for a log or a note, not for a ban, a command or an alarm that somebody is paged for.
 - =event->uid= does not help to tell a real one, because a user can make his own program appear at the path of =sudo=, and what it writes looks like the real entry.
 - These events are kept because without them every real =sudo= command of a user would be lost.
@@ -92,6 +98,18 @@ a->on_session_open
     => ntfy->publish("session opened for {event->user}");
 #+end_example
 
+*** What can be missed
+:PROPERTIES:
+:CUSTOM_ID: missed
+:END:
+- journald limits how fast each service may log, and drops the rest.
+- What is logged while the source is stopped or being reloaded.
+- Everything after =journalctl= ends: the source is then silent until a restart.
+- =sudo= at a path that is not in the list above, such as =/run/wrappers/bin= on NixOS.
+- =su= started under another name.
+- Failed logins of an existing account whose name has a space.
+- =sshd -e=, which logs to stderr.
+
 *** Changes for existing rules
 :PROPERTIES:
 :CUSTOM_ID: changes
@@ -100,8 +118,12 @@ a->on_session_open
 - An event from a non-root process is gone, except those of =sudo=, =su= and =pkexec= in the table. Among what is gone: the =session closed= of =systemd-user=, which is logged as the session's user.
 - Lines with a syslog head (time, host, program) are no longer recognised. The journal does not keep it in =MESSAGE=.
 - =message= is the entry's =MESSAGE=; =uid= and =verified= are new.
+- Only syslog entries are read, and logins only under =sshd='s name.
+- =on_session_open= and =on_session_close= carry both kinds of event, verified or not, under one name. A rule like ~where event->user == "root" => page~ can be set off by any local user: add ~event->verified == "true"~.
 
-- =command= is everything behind the first ~COMMAND=~ that follows ~USER=~. Whoever runs sudo chooses the directory, which is logged before it, so =command= can begin with a piece of that; nothing that was run is missing from it.
+- =command= is everything behind the first ~COMMAND=~ that follows ~USER=~. Whoever runs sudo chooses the directory, which is logged before it, so =command= can begin with a piece of that.
+- *=command= ends where =sudo= cuts its entry,* at about 960 bytes. The rest is logged as =(command continued)= entries, which make no event and are not joined. =command= is empty when nothing of it was in the first part, and =message= has what was logged in that part. With a directory that is long enough to be cut in, =command= may be only a piece of the directory.
+- =on_sudo= fires when =sudo= refuses too; =message= has the reason.
 - *=ip= of a failed login is empty when it cannot be told which address is the real one.* For an account that exists it is always there: the word after the name. A name that =sshd= does not know is logged as it was sent, and may contain =from ADDRESS port PORT ssh2= itself. Then =ip= is the address at the end of the message, if a password was tried (=password= or =keyboard-interactive/pam=) and the message ends like that. Otherwise, as when the details of a key follow, it is the only address there is, or empty if there is more than one. =on_failed_login= fires all the same, and =message= has the text.
 - A rule that blocks an address must leave out the empty one: ~where event->ip != ""~.
 - =journalctl= has no text for a =MESSAGE= of 4 KiB or more, and an entry past 64 KiB (fields logged many times over) is ignored. None of these programs writes one. A =MESSAGE= that is not printable UTF-8 is read from its bytes; an entry with two =MESSAGE= fields is ignored.

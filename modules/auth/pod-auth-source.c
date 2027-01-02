@@ -98,9 +98,15 @@ auth_is_name(gunichar c)
  *
  * with a reason before TTY= if it refuses. Who runs sudo chooses the
  * directory and the command, and can have all of this in either. So the
- * command is everything behind the first COMMAND= that follows a USER=: it
- * may then begin with a piece of the directory, but nothing that was run is
- * ever left out of it.
+ * command is everything behind the first COMMAND= that follows a USER=, and
+ * may begin with a piece of the directory.
+ *
+ * sudo cuts what it logs at about 960 bytes and writes the rest as
+ * "user : (command continued) rest", each part an entry of its own. A later
+ * part never makes an event, and the parts are not joined: the command ends
+ * where sudo cut it. A first part of which the command is not there at all
+ * still makes one, with an empty command. It is known by its TTY= or PWD=:
+ * with a terminal and a long directory it can end behind "TTY=pts/0 ;".
  *
  * Returns: whether @message is that
  */
@@ -125,13 +131,22 @@ auth_find_sudo(const gchar  *message,
         message++;
     if (end == start || *message != ':')
         return FALSE;
+    p = message + 1;
+    while (*p == ' ')
+        p++;
+    if (g_str_has_prefix(p, "(command continued)"))
+        return FALSE;
 
     p = strstr(message, "USER=");
     if (p != NULL)
         p = strstr(p, "COMMAND=");
-    if (p == NULL || p[strlen("COMMAND=")] == '\0')
+    if (p != NULL && p[strlen("COMMAND=")] != '\0')
+        *command = g_strdup(p + strlen("COMMAND="));
+    else if (strstr(message, "PWD=") != NULL ||
+             strstr(message, "TTY=") != NULL)
+        *command = g_strdup("");
+    else
         return FALSE;
-    *command = g_strdup(p + strlen("COMMAND="));
 
     /* "DOMAIN\user" and the like are reported without what is before. */
     name = end;
@@ -419,15 +434,27 @@ auth_entry_message(JsonObject *entry)
     return g_utf8_make_valid(bytes->str, (gssize)bytes->len);
 }
 
+/* What sshd logs as, and is called. */
+static const gchar *const auth_sshd_names[] = {
+    "sshd", "sshd-session", "sshd-auth", NULL
+};
+
 /*
  * auth_is_believed:
  * @event_name: what the message claims
+ * @transport:  (nullable): how the entry got to the journal
+ * @identifier: (nullable): the name it was logged under
  * @uid:        who wrote it
  * @exe:        (nullable): with which program, if the journal could tell
  * @pam:        (nullable): the PAM service of a session line
  *
- * Root's own programs are believed by _UID alone: _EXE is missing when the
- * process was gone before journald looked. A program that logs as its caller
+ * Only syslog is believed, which is where sshd, PAM and sudo log: what comes
+ * by stdout or the native protocol can be any text that a root program
+ * passes on. journalctl is asked for no other, and it is checked here again.
+ *
+ * Root's own programs are believed by _UID: _EXE is missing when the
+ * process was gone before journald looked. A login also needs sshd's name,
+ * and an _EXE that says sshd if there is one. A program that logs as its caller
  * is known by _EXE, and only for what it writes itself. _EXE does not prove
  * which program that was (see auth_callers): it keeps out what is logged by
  * accident or without that effort, and no more. Only _UID 0 is verified.
@@ -436,12 +463,30 @@ auth_entry_message(JsonObject *entry)
  */
 static gboolean
 auth_is_believed(const gchar *event_name,
+                 const gchar *transport,
+                 const gchar *identifier,
                  guint32      uid,
                  const gchar *exe,
                  const gchar *pam)
 {
     const gchar *program = NULL;
     guint        i;
+
+    if (g_strcmp0(transport, "syslog") != 0)
+        return FALSE;
+
+    if (g_strcmp0(event_name, "on_login") == 0 ||
+        g_strcmp0(event_name, "on_failed_login") == 0)
+    {
+        const gchar *base = exe != NULL ? strrchr(exe, '/') : NULL;
+
+        if (identifier == NULL ||
+            !g_strv_contains(auth_sshd_names, identifier))
+            return FALSE;
+        if (exe != NULL &&
+            !g_strv_contains(auth_sshd_names, base != NULL ? base + 1 : exe))
+            return FALSE;
+    }
 
     for (i = 0; i < G_N_ELEMENTS(auth_callers); i++)
         if (g_strcmp0(exe, auth_callers[i].exe) == 0)
@@ -506,7 +551,10 @@ auth_line_read(AuthLine *line)
     text = auth_entry_message(entry);
     if (text == NULL ||
         !pod_auth_classify_line(text, &name, &user, &ip, &command, &pam) ||
-        !auth_is_believed(name, (guint32)uid,
+        !auth_is_believed(name,
+                          auth_entry_string(entry, "_TRANSPORT"),
+                          auth_entry_string(entry, "SYSLOG_IDENTIFIER"),
+                          (guint32)uid,
                           auth_entry_string(entry, "_EXE"), pam))
         return;
     line->event_name = g_steal_pointer(&name);
@@ -625,10 +673,10 @@ pod_auth_module_start(PodEventSource  *source,
     g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func(g_free);
     static const gchar *const fixed[] = {
         "journalctl", "-f", "-n", "0", "-o", "json",
-        "--output-fields=MESSAGE,_UID,_EXE,SYSLOG_IDENTIFIER",
-        /* Root's entries, or those of the programs that log as a caller:
+        "--output-fields=MESSAGE,_UID,_EXE,SYSLOG_IDENTIFIER,_TRANSPORT",
+        /* Syslog entries of root, or of the programs that log as a caller:
          * nothing else is believed, so nothing else needs to be read. */
-        "_UID=0", "+"
+        "_TRANSPORT=syslog", "_UID=0", "+", "_TRANSPORT=syslog"
     };
     GInputStream *stdout_stream;
     guint         i;
@@ -713,12 +761,13 @@ pod_auth_module_get_event_data_fields(PodEventSource *source,
     static const PodEventDataFieldInfo fields[] = {
         { "user",    "string", "Authenticated or acting user name" },
         { "ip",      "string", "Remote IP address (empty for local events, or if unclear)" },
-        { "command", "string", "Command executed via sudo (empty otherwise)" },
+        { "command", "string",
+          "sudo's command, up to where sudo cuts it (may be empty)" },
         { "service", "string", "Source service: sshd, sudo, or pam" },
         { "message", "string", "The entry's whole MESSAGE" },
         { "uid",     "integer", "The journal's _UID: who wrote the entry" },
         { "verified", "boolean",
-          "Written by root; if false, nothing in the event has to be true" }
+          "Logged by root through syslog; if false, nothing has to be true" }
     };
     (void)source;
     (void)event_name;
