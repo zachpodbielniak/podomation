@@ -72,6 +72,17 @@ If no key is available, the handler logs a warning and returns =FALSE=
 
 --------------
 
+** While the model thinks
+:PROPERTIES:
+:CUSTOM_ID: while-the-model-thinks
+:END:
+The rule waits for the answer and nothing else does: the model is asked on a thread of its own, and the engine and the application it is part of go on. Other ordinary events queue behind the rule, filters do not. See [[file:../engine-features.org::#pending-answers][Pending answers]], also for the few cases in which the application does have to wait.
+
+- A model that says nothing is given up at ai-glib's =timeout=, 120 s unless =~/.config/ai-glib/config.yaml= has another. One that is never silent and never finishes is given up after 10 minutes, or at that timeout if it is longer.
+- A filter that is cancelled, a stop and a reload close the connection at once, and no circuit breaker counts that.
+
+--------------
+
 ** DSL Example
 :PROPERTIES:
 :CUSTOM_ID: dsl-example

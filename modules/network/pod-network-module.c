@@ -70,27 +70,66 @@ static const gchar *const supported_handlers[] = {
 /* Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
-static void
-pod_network_module_ensure_session(PodNetworkModule *self)
+/*
+ * As many as can wait at once: 64 filters, and an ordinary event. libsoup's
+ * own limits are 2 for a host and 10 for all, and one request more than that
+ * would wait behind the others, for as long as a dead server keeps those.
+ */
+#define NETWORK_MAX_CONNECTIONS (65)
+
+static SoupSession *
+network_session_new(PodNetworkModule *self,
+                    guint             timeout_seconds)
 {
+    SoupSession *session;
+
+    session = g_object_new(SOUP_TYPE_SESSION,
+                           "max-conns", NETWORK_MAX_CONNECTIONS,
+                           "max-conns-per-host", NETWORK_MAX_CONNECTIONS,
+                           NULL);
+    if (timeout_seconds > 0)
+        g_object_set(session, "timeout", timeout_seconds, NULL);
+    if (self->default_user_agent != NULL)
+        g_object_set(session, "user-agent", self->default_user_agent, NULL);
+    return session;
+}
+
+/*
+ * The session to send a request with, which is @self's own unless the
+ * request asks for another timeout (0 if not). libsoup knows one timeout
+ * for all of a session, and there can be other requests on their way.
+ */
+static SoupSession *
+network_session_for(PodNetworkModule *self,
+                    guint             timeout_seconds)
+{
+    if (timeout_seconds > 0 && timeout_seconds != self->timeout_seconds)
+        return network_session_new(self, timeout_seconds);
+
     if (self->session == NULL)
+        self->session = network_session_new(self, self->timeout_seconds);
+    return g_object_ref(self->session);
+}
+
+/*
+ * JSON from outside: @text goes to json-glib only if that will get through
+ * it in good time. NULL if it does not, or if it is no JSON.
+ */
+static JsonParser *
+network_json_parse(const gchar *text)
+{
+    g_autoptr(JsonParser) parser = NULL;
+    g_autoptr(GError)     error  = NULL;
+
+    if (!pod_json_check(text, &error))
     {
-        self->session = g_object_new(SOUP_TYPE_SESSION,
-                                     "max-conns-per-host", (int)self->max_redirects,
-                                     NULL);
-        if (self->timeout_seconds > 0)
-        {
-            g_object_set(self->session,
-                         "timeout", self->timeout_seconds,
-                         NULL);
-        }
-        if (self->default_user_agent != NULL)
-        {
-            g_object_set(self->session,
-                         "user-agent", self->default_user_agent,
-                         NULL);
-        }
+        g_warning("Network: %s", error->message);
+        return NULL;
     }
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, text, -1, NULL))
+        return NULL;
+    return (JsonParser *)g_steal_pointer(&parser);
 }
 
 /*
@@ -243,12 +282,9 @@ apply_custom_headers(SoupMessage *msg, const gchar *headers_json)
     if (headers_json == NULL || headers_json[0] == '\0')
         return;
 
-    parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, headers_json, -1, NULL))
-    {
-        g_object_unref(parser);
+    parser = network_json_parse(headers_json);
+    if (parser == NULL)
         return;
-    }
 
     root = json_parser_get_root(parser);
     if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
@@ -335,7 +371,7 @@ request_carries_credentials(const gchar *url,
 
     if (headers_json != NULL && headers_json[0] != '\0')
     {
-        g_autoptr(JsonParser) parser = json_parser_new();
+        g_autoptr(JsonParser) parser = network_json_parse(headers_json);
         JsonNode   *root;
         JsonObject *obj;
         GList      *members;
@@ -343,7 +379,7 @@ request_carries_credentials(const gchar *url,
         gboolean    found = FALSE;
 
         /* Unparseable headers are not applied, so they carry nothing. */
-        if (!json_parser_load_from_data(parser, headers_json, -1, NULL))
+        if (parser == NULL)
             return FALSE;
 
         root = json_parser_get_root(parser);
@@ -473,10 +509,197 @@ create_http_message(const gchar *method,
     return msg;
 }
 
+/* ------------------------------------------------------------------ */
+/* Requests                                                           */
+/* ------------------------------------------------------------------ */
+
 /*
- * Execute a synchronous HTTP request and return the result a{sv}.
- * This is the core of all simple HTTP method handlers.
+ * How long a parked handler waits at the very most, in seconds. The
+ * module's timeout_seconds and a call's timeout are for a server that says
+ * nothing; one that goes on sending a byte now and then is never silent.
+ * Where such a timeout is longer than this, it counts instead.
  */
+#ifndef NETWORK_REQUEST_LIMIT   /* a test cannot wait that long */
+#define NETWORK_REQUEST_LIMIT  (600)
+#endif
+#define NETWORK_TRANSFER_LIMIT (3600)   /* download, upload, paginate */
+
+typedef struct _NetworkJob NetworkJob;
+
+/*
+ * One handler's work, which blocks. It is done on a worker thread while the
+ * pipe is parked, and may still be going on when the module has gone, so it
+ * has all that it needs in the job. @cancellable is NULL where the pipe
+ * could not park.
+ */
+typedef GVariant *(*NetworkWork)(NetworkJob    *job,
+                                 GCancellable  *cancellable,
+                                 GError       **error);
+
+struct _NetworkJob
+{
+    NetworkWork  work;
+    SoupSession *session;
+    gchar       *method;
+    gchar       *url;
+    GVariant    *params;
+};
+
+static void
+network_job_free(gpointer data)
+{
+    NetworkJob *job = data;
+
+    g_object_unref(job->session);
+    g_free(job->method);
+    g_free(job->url);
+    g_variant_unref(job->params);
+    g_free(job);
+}
+
+static GVariant *
+network_job_work(gpointer       data,
+                 GCancellable  *cancellable,
+                 GError       **error)
+{
+    NetworkJob *job = data;
+
+    return job->work(job, cancellable, error);
+}
+
+/*
+ * Has @work done for a handler, and says in the log why it failed. @params
+ * is an a{sv}. Returns the handler's answer (transfer full), or NULL if it
+ * failed.
+ */
+static GVariant *
+network_run(PodNetworkModule *self,
+            NetworkWork       work,
+            const gchar      *method,
+            const gchar      *url,
+            GVariant         *params,
+            guint             limit_seconds)
+{
+    g_autoptr(GError)  error  = NULL;
+    GVariant          *answer = NULL;
+    NetworkJob        *job;
+    guint              timeout;
+
+    timeout = get_uint_param(params, "timeout", 0);
+
+    job = g_new0(NetworkJob, 1);
+    job->work    = work;
+    job->session = network_session_for(self, timeout);
+    job->method  = g_strdup(method);
+    job->url     = g_strdup(url);
+    job->params  = g_variant_ref(params);
+
+    limit_seconds = MAX(limit_seconds, MAX(timeout, self->timeout_seconds));
+    limit_seconds = MIN(limit_seconds, G_MAXUINT / 1000);
+
+    if (pod_pending_run(limit_seconds * 1000, network_job_work, job,
+                        network_job_free, &answer, &error))
+        return answer;
+
+    /* Given up by the engine: nothing is wrong with the server. */
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        g_debug("Network: %s %s given up", method, url);
+    else
+        g_warning("Network: %s %s failed - %s", method, url, error->message);
+    return NULL;
+}
+
+/* A request with @job's parameters; an error if @url is none. */
+static SoupMessage *
+network_job_message(NetworkJob   *job,
+                    const gchar  *method,
+                    const gchar  *url,
+                    GError      **error)
+{
+    SoupMessage *msg = create_http_message(method, url, job->params);
+
+    if (msg == NULL)
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "invalid URL '%s'", url);
+    return msg;
+}
+
+/*
+ * Sends @msg and reads the whole answer. libsoup takes one that ends before
+ * its Content-Length for finished, and half an answer is none: a rule would
+ * decide on it. What has been decompressed on the way has another length.
+ */
+static GBytes *
+network_job_send(NetworkJob    *job,
+                 SoupMessage   *msg,
+                 GCancellable  *cancellable,
+                 GError       **error)
+{
+    g_autoptr(GBytes)   body = NULL;
+    SoupMessageHeaders *headers;
+
+    /* A credentialed request refuses a redirect there; one that is not to
+     * follow any asks for the 3xx itself. */
+    if (get_bool_param(job->params, "follow_redirects", TRUE))
+        body = pod_http_send_and_read(job->session, msg, cancellable, error);
+    else
+    {
+        soup_message_add_flags(msg, SOUP_MESSAGE_NO_REDIRECT);
+        body = soup_session_send_and_read(job->session, msg, cancellable,
+                                          error);
+    }
+    if (body == NULL)
+        return NULL;
+
+    headers = soup_message_get_response_headers(msg);
+    if (soup_message_headers_get_encoding(headers) ==
+            SOUP_ENCODING_CONTENT_LENGTH &&
+        soup_message_headers_get_one(headers, "Content-Encoding") == NULL &&
+        soup_message_get_method(msg) != SOUP_METHOD_HEAD &&
+        soup_message_get_status(msg) != SOUP_STATUS_NOT_MODIFIED &&
+        (goffset)g_bytes_get_size(body) <
+            soup_message_headers_get_content_length(headers))
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT,
+                    "the connection was closed after %" G_GSIZE_FORMAT
+                    " of %" G_GOFFSET_FORMAT " bytes",
+                    g_bytes_get_size(body),
+                    soup_message_headers_get_content_length(headers));
+        return NULL;
+    }
+    return (GBytes *)g_steal_pointer(&body);
+}
+
+/* The simple HTTP method handlers. */
+static GVariant *
+http_request_work(NetworkJob    *job,
+                  GCancellable  *cancellable,
+                  GError       **error)
+{
+    g_autoptr(SoupMessage) msg  = NULL;
+    g_autoptr(GBytes)      body = NULL;
+
+    msg = network_job_message(job, job->method, job->url, error);
+    if (msg == NULL)
+        return NULL;
+
+    /*
+     * follow_redirects: false asks for the 3xx itself -- status_code and
+     * Location come back in the result, and nothing is followed, so
+     * there is nothing to refuse.  Otherwise a credentialed request
+     * (create_http_message() decided) has NO_REDIRECT already, and a
+     * redirect it is answered with becomes an error naming where it
+     * pointed.
+     */
+    body = network_job_send(job, msg, cancellable, error);
+    if (body == NULL)
+        return NULL;
+
+    g_debug("Network: %s %s -> %u", job->method, job->url,
+            soup_message_get_status(msg));
+    return build_http_response(msg, body);
+}
+
 static gboolean
 execute_http_request(PodNetworkModule  *self,
                      const gchar       *method,
@@ -484,170 +707,96 @@ execute_http_request(PodNetworkModule  *self,
                      GVariant          *params,
                      GVariant         **result)
 {
-    SoupMessage *msg;
-    GBytes      *response_body = NULL;
-    GError      *error = NULL;
-    guint        per_request_timeout;
+    g_autoptr(GVariant) answer = NULL;
 
-    pod_network_module_ensure_session(self);
-
-    msg = create_http_message(method, url, params);
-    if (msg == NULL)
-    {
-        g_warning("Network: invalid URL '%s'", url);
-        if (result != NULL)
-            *result = NULL;
-        return FALSE;
-    }
-
-    /* Per-request timeout override */
-    per_request_timeout = get_uint_param(params, "timeout", 0);
-    if (per_request_timeout > 0)
-    {
-        g_object_set(self->session,
-                     "timeout", per_request_timeout,
-                     NULL);
-    }
-
-    /*
-     * follow_redirects: false asks for the 3xx itself -- status_code and
-     * Location come back in the result, and nothing is followed, so
-     * there is nothing to refuse.  Otherwise a credentialed request
-     * (create_http_message() decided) has NO_REDIRECT already, and
-     * pod_http_send_and_read() turns a redirect it was answered with
-     * into an error naming where it pointed.
-     */
-    if (!get_bool_param(params, "follow_redirects", TRUE))
-    {
-        soup_message_add_flags(msg, SOUP_MESSAGE_NO_REDIRECT);
-        response_body = soup_session_send_and_read(self->session, msg,
-                                                   NULL, &error);
-    }
-    else
-    {
-        response_body = pod_http_send_and_read(self->session, msg,
-                                               NULL, &error);
-    }
-
-    /* Restore default timeout if we changed it */
-    if (per_request_timeout > 0 && self->timeout_seconds > 0)
-    {
-        g_object_set(self->session,
-                     "timeout", self->timeout_seconds,
-                     NULL);
-    }
-
-    if (error != NULL)
-    {
-        g_warning("Network: %s %s failed - %s", method, url, error->message);
-        g_error_free(error);
-        g_object_unref(msg);
-        if (result != NULL)
-            *result = NULL;
-        return FALSE;
-    }
-
-    g_debug("Network: %s %s -> %u",
-            method, url, soup_message_get_status(msg));
-
+    answer = network_run(self, http_request_work, method, url, params,
+                         NETWORK_REQUEST_LIMIT);
     if (result != NULL)
-        *result = build_http_response(msg, response_body);
-
-    if (response_body != NULL)
-        g_bytes_unref(response_body);
-    g_object_unref(msg);
-
-    return TRUE;
+        *result = answer != NULL ? g_variant_ref(answer) : NULL;
+    return answer != NULL;
 }
 
 /* ------------------------------------------------------------------ */
 /* Handler: download                                                  */
 /* ------------------------------------------------------------------ */
 
+static GVariant *
+download_work(NetworkJob    *job,
+              GCancellable  *cancellable,
+              GError       **error)
+{
+    const gchar           *output_path;
+    g_autoptr(SoupMessage) msg     = NULL;
+    g_autoptr(GBytes)      body    = NULL;
+    g_autoptr(GError)      refused = NULL;
+    const gchar           *data;
+    const gchar           *type;
+    gsize                  length  = 0;
+    gboolean               success = FALSE;
+    GVariantBuilder        builder;
+
+    output_path = get_string_param(job->params, "output_path");
+    msg = network_job_message(job, SOUP_METHOD_GET, job->url, error);
+    if (msg == NULL)
+        return NULL;
+
+    body = network_job_send(job, msg, cancellable, error);
+    if (body == NULL)
+        return NULL;
+
+    /* Nobody wants the file any more. */
+    if (g_cancellable_set_error_if_cancelled(cancellable, error))
+        return NULL;
+
+    data = g_bytes_get_data(body, &length);
+    if (data != NULL && length > 0)
+    {
+        success = g_file_set_contents(output_path, data, (gssize)length,
+                                      &refused);
+        if (!success)
+            g_warning("Network: failed to write to '%s' - %s", output_path,
+                      refused->message);
+    }
+
+    type = soup_message_headers_get_content_type(
+        soup_message_get_response_headers(msg), NULL);
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "success",
+                          g_variant_new_boolean(success));
+    g_variant_builder_add(&builder, "{sv}", "bytes_written",
+                          g_variant_new_uint64(success ? length : 0));
+    g_variant_builder_add(&builder, "{sv}", "content_type",
+                          pod_variant_new_string_lossy(type != NULL ? type
+                                                                    : ""));
+    return g_variant_builder_end(&builder);
+}
+
 static gboolean
 handle_download(PodNetworkModule  *self,
                 GVariant          *params,
                 GVariant         **result)
 {
-    const gchar *url         = get_string_param(params, "url");
-    const gchar *output_path = get_string_param(params, "output_path");
-    SoupMessage *msg;
-    GBytes      *response_body = NULL;
-    GError      *error = NULL;
-    gboolean     success = FALSE;
-    GVariantBuilder builder;
-
-    if (url == NULL || output_path == NULL)
-    {
-        g_warning("Network: download requires 'url' and 'output_path' params");
-        if (result != NULL) *result = NULL;
-        return FALSE;
-    }
-
-    pod_network_module_ensure_session(self);
-
-    msg = create_http_message(SOUP_METHOD_GET, url, params);
-    if (msg == NULL)
-    {
-        g_warning("Network: invalid URL '%s'", url);
-        if (result != NULL) *result = NULL;
-        return FALSE;
-    }
-
-    response_body = pod_http_send_and_read(self->session, msg, NULL, &error);
-
-    if (error != NULL)
-    {
-        g_warning("Network: download %s failed - %s", url, error->message);
-        g_error_free(error);
-        g_object_unref(msg);
-        if (result != NULL) *result = NULL;
-        return FALSE;
-    }
+    const gchar         *url     = get_string_param(params, "url");
+    g_autoptr(GVariant)  answer  = NULL;
+    gboolean             success = FALSE;
 
     if (result != NULL)
+        *result = NULL;
+    if (url == NULL || get_string_param(params, "output_path") == NULL)
     {
-        gsize body_len = 0;
-        const gchar *body_data = NULL;
-        const gchar *ct = NULL;
-        SoupMessageHeaders *resp_hdrs;
-
-        if (response_body != NULL)
-            body_data = g_bytes_get_data(response_body, &body_len);
-
-        /* Write to file */
-        if (body_data != NULL && body_len > 0)
-        {
-            success = g_file_set_contents(output_path, body_data,
-                                          (gssize)body_len, &error);
-            if (!success)
-            {
-                g_warning("Network: failed to write to '%s' - %s",
-                          output_path, error->message);
-                g_error_free(error);
-            }
-        }
-
-        resp_hdrs = soup_message_get_response_headers(msg);
-        ct = soup_message_headers_get_content_type(resp_hdrs, NULL);
-
-        g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&builder, "{sv}",
-                              "success",
-                              g_variant_new_boolean(success));
-        g_variant_builder_add(&builder, "{sv}",
-                              "bytes_written",
-                              g_variant_new_uint64(success ? body_len : 0));
-        g_variant_builder_add(&builder, "{sv}",
-                              "content_type",
-                              pod_variant_new_string_lossy(ct != NULL ? ct : ""));
-        *result = g_variant_builder_end(&builder);
+        g_warning("Network: download requires 'url' and 'output_path' params");
+        return FALSE;
     }
 
-    if (response_body != NULL)
-        g_bytes_unref(response_body);
-    g_object_unref(msg);
+    answer = network_run(self, download_work, "download", url, params,
+                         NETWORK_TRANSFER_LIMIT);
+    if (answer == NULL)
+        return FALSE;
 
+    g_variant_lookup(answer, "success", "b", &success);
+    if (result != NULL)
+        *result = (GVariant *)g_steal_pointer(&answer);
     return success;
 }
 
@@ -655,93 +804,80 @@ handle_download(PodNetworkModule  *self,
 /* Handler: upload                                                    */
 /* ------------------------------------------------------------------ */
 
+static GVariant *
+upload_work(NetworkJob    *job,
+            GCancellable  *cancellable,
+            GError       **error)
+{
+    const gchar              *file_path;
+    const gchar              *field_name;
+    g_autoptr(SoupMultipart)  multipart = NULL;
+    g_autoptr(SoupMessage)    msg       = NULL;
+    g_autoptr(GBytes)         file      = NULL;
+    g_autoptr(GBytes)         body      = NULL;
+    g_autofree gchar         *basename  = NULL;
+    gchar                    *data      = NULL;
+    gsize                     length    = 0;
+
+    file_path  = get_string_param(job->params, "file_path");
+    field_name = get_string_param(job->params, "field_name");
+    if (field_name == NULL || field_name[0] == '\0')
+        field_name = "file";
+
+    if (!g_file_get_contents(file_path, &data, &length, error))
+        return NULL;
+    file = g_bytes_new_take(data, length);
+
+    /* Build multipart/form-data */
+    multipart = soup_multipart_new("multipart/form-data");
+    basename  = g_path_get_basename(file_path);
+    soup_multipart_append_form_file(multipart, field_name, basename,
+                                    "application/octet-stream", file);
+
+    msg = pod_http_message_new_from_multipart(
+        job->url, multipart,
+        request_carries_credentials(job->url, job->params)
+            ? POD_HTTP_CARRIES_CREDENTIALS
+            : POD_HTTP_NO_CREDENTIALS);
+    if (msg == NULL)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "invalid URL '%s'", job->url);
+        return NULL;
+    }
+    apply_auth_headers(msg, job->params);
+
+    body = network_job_send(job, msg, cancellable, error);
+    if (body == NULL)
+        return NULL;
+
+    g_debug("Network: UPLOAD %s -> %u", job->url,
+            soup_message_get_status(msg));
+    return build_http_response(msg, body);
+}
+
 static gboolean
 handle_upload(PodNetworkModule  *self,
               GVariant          *params,
               GVariant         **result)
 {
-    const gchar *url        = get_string_param(params, "url");
-    const gchar *file_path  = get_string_param(params, "file_path");
-    const gchar *field_name = get_string_param(params, "field_name");
-    SoupMultipart *multipart;
-    SoupMessage   *msg;
-    GBytes        *file_bytes = NULL;
-    GBytes        *response_body = NULL;
-    GError        *error = NULL;
-    gchar         *file_data = NULL;
-    gsize          file_len = 0;
-    gchar         *basename;
-
-    if (url == NULL || file_path == NULL)
-    {
-        g_warning("Network: upload requires 'url' and 'file_path' params");
-        if (result != NULL) *result = NULL;
-        return FALSE;
-    }
-
-    if (field_name == NULL || field_name[0] == '\0')
-        field_name = "file";
-
-    /* Read the file */
-    if (!g_file_get_contents(file_path, &file_data, &file_len, &error))
-    {
-        g_warning("Network: upload failed to read '%s' - %s",
-                  file_path, error->message);
-        g_error_free(error);
-        if (result != NULL) *result = NULL;
-        return FALSE;
-    }
-
-    pod_network_module_ensure_session(self);
-
-    /* Build multipart/form-data */
-    multipart = soup_multipart_new("multipart/form-data");
-    file_bytes = g_bytes_new_take(file_data, file_len);
-    basename = g_path_get_basename(file_path);
-
-    soup_multipart_append_form_file(multipart, field_name,
-                                    basename, "application/octet-stream",
-                                    file_bytes);
-    g_free(basename);
-    g_bytes_unref(file_bytes);
-
-    msg = pod_http_message_new_from_multipart(
-        url, multipart,
-        request_carries_credentials(url, params)
-            ? POD_HTTP_CARRIES_CREDENTIALS
-            : POD_HTTP_NO_CREDENTIALS);
-    soup_multipart_free(multipart);
-
-    if (msg == NULL)
-    {
-        g_warning("Network: invalid URL '%s'", url);
-        if (result != NULL) *result = NULL;
-        return FALSE;
-    }
-
-    /* Apply auth headers */
-    apply_auth_headers(msg, params);
-
-    response_body = pod_http_send_and_read(self->session, msg, NULL, &error);
-
-    if (error != NULL)
-    {
-        g_warning("Network: upload to %s failed - %s", url, error->message);
-        g_error_free(error);
-        g_object_unref(msg);
-        if (result != NULL) *result = NULL;
-        return FALSE;
-    }
-
-    g_debug("Network: UPLOAD %s -> %u", url, soup_message_get_status(msg));
+    const gchar         *url    = get_string_param(params, "url");
+    g_autoptr(GVariant)  answer = NULL;
 
     if (result != NULL)
-        *result = build_http_response(msg, response_body);
+        *result = NULL;
+    if (url == NULL || get_string_param(params, "file_path") == NULL)
+    {
+        g_warning("Network: upload requires 'url' and 'file_path' params");
+        return FALSE;
+    }
 
-    if (response_body != NULL)
-        g_bytes_unref(response_body);
-    g_object_unref(msg);
-
+    answer = network_run(self, upload_work, "upload to", url, params,
+                         NETWORK_TRANSFER_LIMIT);
+    if (answer == NULL)
+        return FALSE;
+    if (result != NULL)
+        *result = (GVariant *)g_steal_pointer(&answer);
     return TRUE;
 }
 
@@ -749,41 +885,29 @@ handle_upload(PodNetworkModule  *self,
 /* Handler: oauth2_refresh                                            */
 /* ------------------------------------------------------------------ */
 
-static gboolean
-handle_oauth2_refresh(PodNetworkModule  *self,
-                      GVariant          *params,
-                      GVariant         **result)
+static GVariant *
+oauth2_refresh_work(NetworkJob    *job,
+                    GCancellable  *cancellable,
+                    GError       **error)
 {
-    const gchar *token_url     = get_string_param(params, "token_url");
-    const gchar *client_id     = get_string_param(params, "client_id");
-    const gchar *client_secret = get_string_param(params, "client_secret");
-    const gchar *refresh_token = get_string_param(params, "refresh_token");
-    const gchar *scope         = get_string_param(params, "scope");
-    SoupMessage *msg;
-    GBytes      *request_body;
-    GBytes      *response_body = NULL;
-    GError      *error = NULL;
-    GString     *body;
-
-    if (token_url == NULL || client_id == NULL ||
-        client_secret == NULL || refresh_token == NULL)
-    {
-        g_warning("Network: oauth2_refresh requires token_url, client_id, "
-                  "client_secret, and refresh_token");
-        if (result != NULL) *result = NULL;
-        return FALSE;
-    }
-
-    pod_network_module_ensure_session(self);
+    const gchar            *scope = get_string_param(job->params, "scope");
+    g_autoptr(SoupMessage)  msg     = NULL;
+    g_autoptr(GBytes)       request = NULL;
+    g_autoptr(GBytes)       answer  = NULL;
+    g_autoptr(JsonParser)   parser  = NULL;
+    g_autofree gchar       *text    = NULL;
+    GString                *body;
+    JsonNode               *root    = NULL;
+    GVariantBuilder         builder;
 
     /* client_secret and refresh_token ride in the body: never redirected. */
-    msg = pod_http_message_new(SOUP_METHOD_POST, token_url,
+    msg = pod_http_message_new(SOUP_METHOD_POST, job->url,
                                POD_HTTP_CARRIES_CREDENTIALS);
     if (msg == NULL)
     {
-        g_warning("Network: invalid token_url '%s'", token_url);
-        if (result != NULL) *result = NULL;
-        return FALSE;
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "invalid token_url '%s'", job->url);
+        return NULL;
     }
 
     /* Build form-encoded body */
@@ -792,85 +916,79 @@ handle_oauth2_refresh(PodNetworkModule  *self,
                            "&client_id=%s"
                            "&client_secret=%s"
                            "&refresh_token=%s",
-                           client_id, client_secret, refresh_token);
+                           get_string_param(job->params, "client_id"),
+                           get_string_param(job->params, "client_secret"),
+                           get_string_param(job->params, "refresh_token"));
     if (scope != NULL && scope[0] != '\0')
         g_string_append_printf(body, "&scope=%s", scope);
+    request = g_string_free_to_bytes(body);
+    soup_message_set_request_body_from_bytes(
+        msg, "application/x-www-form-urlencoded", request);
 
-    request_body = g_bytes_new(body->str, body->len);
-    soup_message_set_request_body_from_bytes(msg,
-        "application/x-www-form-urlencoded", request_body);
-    g_bytes_unref(request_body);
-    g_string_free(body, TRUE);
+    answer = network_job_send(job, msg, cancellable, error);
+    if (answer == NULL)
+        return NULL;
 
-    response_body = pod_http_send_and_read(self->session, msg, NULL, &error);
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "status_code",
+                          g_variant_new_uint32(soup_message_get_status(msg)));
 
-    if (error != NULL)
+    /* Parse JSON response for access_token, expires_in, token_type */
+    if (g_bytes_get_size(answer) > 0)
     {
-        g_warning("Network: oauth2_refresh failed - %s", error->message);
-        g_error_free(error);
-        g_object_unref(msg);
-        if (result != NULL) *result = NULL;
+        text   = g_strndup(g_bytes_get_data(answer, NULL),
+                           g_bytes_get_size(answer));
+        parser = network_json_parse(text);
+    }
+    if (parser != NULL)
+        root = json_parser_get_root(parser);
+    if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
+    {
+        JsonObject *obj = json_node_get_object(root);
+
+        if (json_object_has_member(obj, "access_token"))
+            g_variant_builder_add(&builder, "{sv}", "access_token",
+                pod_variant_new_string_lossy(
+                    json_object_get_string_member(obj, "access_token")));
+        if (json_object_has_member(obj, "expires_in"))
+            g_variant_builder_add(&builder, "{sv}", "expires_in",
+                g_variant_new_int64(
+                    json_object_get_int_member(obj, "expires_in")));
+        if (json_object_has_member(obj, "token_type"))
+            g_variant_builder_add(&builder, "{sv}", "token_type",
+                pod_variant_new_string_lossy(
+                    json_object_get_string_member(obj, "token_type")));
+    }
+
+    return g_variant_builder_end(&builder);
+}
+
+static gboolean
+handle_oauth2_refresh(PodNetworkModule  *self,
+                      GVariant          *params,
+                      GVariant         **result)
+{
+    const gchar         *token_url = get_string_param(params, "token_url");
+    g_autoptr(GVariant)  answer    = NULL;
+
+    if (result != NULL)
+        *result = NULL;
+    if (token_url == NULL ||
+        get_string_param(params, "client_id") == NULL ||
+        get_string_param(params, "client_secret") == NULL ||
+        get_string_param(params, "refresh_token") == NULL)
+    {
+        g_warning("Network: oauth2_refresh requires token_url, client_id, "
+                  "client_secret, and refresh_token");
         return FALSE;
     }
 
-    /* Parse JSON response for access_token, expires_in, token_type */
+    answer = network_run(self, oauth2_refresh_work, "oauth2_refresh",
+                         token_url, params, NETWORK_REQUEST_LIMIT);
+    if (answer == NULL)
+        return FALSE;
     if (result != NULL)
-    {
-        gsize resp_len = 0;
-        const gchar *resp_data = NULL;
-        GVariantBuilder builder;
-
-        if (response_body != NULL)
-            resp_data = g_bytes_get_data(response_body, &resp_len);
-
-        g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&builder, "{sv}",
-                              "status_code",
-                              g_variant_new_uint32(soup_message_get_status(msg)));
-
-        if (resp_data != NULL && resp_len > 0)
-        {
-            JsonParser *parser = json_parser_new();
-            if (json_parser_load_from_data(parser, resp_data,
-                                           (gssize)resp_len, NULL))
-            {
-                JsonNode *root = json_parser_get_root(parser);
-                if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
-                {
-                    JsonObject *obj = json_node_get_object(root);
-
-                    if (json_object_has_member(obj, "access_token"))
-                        g_variant_builder_add(&builder, "{sv}",
-                            "access_token",
-                            pod_variant_new_string_lossy(
-                                json_object_get_string_member(
-                                    obj, "access_token")));
-
-                    if (json_object_has_member(obj, "expires_in"))
-                        g_variant_builder_add(&builder, "{sv}",
-                            "expires_in",
-                            g_variant_new_int64(
-                                json_object_get_int_member(
-                                    obj, "expires_in")));
-
-                    if (json_object_has_member(obj, "token_type"))
-                        g_variant_builder_add(&builder, "{sv}",
-                            "token_type",
-                            pod_variant_new_string_lossy(
-                                json_object_get_string_member(
-                                    obj, "token_type")));
-                }
-            }
-            g_object_unref(parser);
-        }
-
-        *result = g_variant_builder_end(&builder);
-    }
-
-    if (response_body != NULL)
-        g_bytes_unref(response_body);
-    g_object_unref(msg);
-
+        *result = (GVariant *)g_steal_pointer(&answer);
     return TRUE;
 }
 
@@ -895,12 +1013,9 @@ extract_json_cursor(const gchar *body, const gchar *cursor_path)
     if (body == NULL || cursor_path == NULL)
         return NULL;
 
-    parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, body, -1, NULL))
-    {
-        g_object_unref(parser);
+    parser = network_json_parse(body);
+    if (parser == NULL)
         return NULL;
-    }
 
     root = json_parser_get_root(parser);
     if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
@@ -992,152 +1107,148 @@ extract_link_header_next(SoupMessage *msg)
     return next_url;
 }
 
+/* @url with one more parameter in its query. */
+static gchar *
+url_with_param(const gchar *url,
+               const gchar *name,
+               const gchar *value)
+{
+    return g_strdup_printf("%s%s%s=%s", url,
+                           strchr(url, '?') != NULL ? "&" : "?", name, value);
+}
+
+/* How many items there are in @body, if that is a JSON array. */
+static guint
+count_json_items(const gchar *body)
+{
+    g_autoptr(JsonParser) parser = network_json_parse(body);
+    JsonNode             *root;
+
+    if (parser == NULL)
+        return 0;
+    root = json_parser_get_root(parser);
+    return root != NULL && JSON_NODE_HOLDS_ARRAY(root)
+           ? json_array_get_length(json_node_get_array(root)) : 0;
+}
+
+/* Where the page after the one that @msg was answered with is, if there is
+ * one. @offset is that of this page, and is then the next one's. */
+static gchar *
+paginate_next_url(NetworkJob  *job,
+                  SoupMessage *msg,
+                  const gchar *body,
+                  guint       *offset)
+{
+    const gchar *strategy = get_string_param(job->params, "strategy");
+    const gchar *name     = get_string_param(job->params, "cursor_param");
+
+    if (g_strcmp0(strategy, "link_header") == 0)
+        return extract_link_header_next(msg);
+
+    if (g_strcmp0(strategy, "cursor") == 0)
+    {
+        g_autofree gchar *cursor = NULL;
+
+        cursor = extract_json_cursor(
+            body, get_string_param(job->params, "cursor_path"));
+        if (cursor != NULL && cursor[0] != '\0')
+            return url_with_param(job->url, name != NULL ? name : "cursor",
+                                  cursor);
+    }
+    else if (g_strcmp0(strategy, "offset") == 0)
+    {
+        /* Simple offset-based: increment by response item count */
+        guint             items = count_json_items(body);
+        g_autofree gchar *value = NULL;
+
+        if (items > 0)
+        {
+            *offset += items;
+            value = g_strdup_printf("%u", *offset);
+            return url_with_param(job->url, name != NULL ? name : "offset",
+                                  value);
+        }
+    }
+    return NULL;
+}
+
+/* A page that cannot be had ends it; the ones before it are the answer. */
+static GVariant *
+paginate_work(NetworkJob    *job,
+              GCancellable  *cancellable,
+              GError       **error)
+{
+    guint             max_pages = get_uint_param(job->params, "max_pages",
+                                                 10);
+    g_autofree gchar *current_url = g_strdup(job->url);
+    guint             offset = 0;
+    guint             page;
+    GVariantBuilder   pages;
+    GVariantBuilder   builder;
+
+    g_variant_builder_init(&pages, G_VARIANT_TYPE("as"));
+
+    for (page = 0; page < max_pages && current_url != NULL; page++)
+    {
+        g_autoptr(SoupMessage) msg    = NULL;
+        g_autoptr(GBytes)      answer = NULL;
+        g_autoptr(GError)      failed = NULL;
+        g_autofree gchar      *body   = NULL;
+
+        msg = network_job_message(job, SOUP_METHOD_GET, current_url, &failed);
+        if (msg != NULL)
+            answer = network_job_send(job, msg, cancellable, &failed);
+        if (g_cancellable_set_error_if_cancelled(cancellable, error))
+        {
+            g_variant_builder_clear(&pages);
+            return NULL;
+        }
+        if (answer == NULL)
+        {
+            g_warning("Network: paginate page %u failed - %s", page,
+                      failed->message);
+            break;
+        }
+
+        body = g_bytes_get_size(answer) > 0
+               ? g_strndup(g_bytes_get_data(answer, NULL),
+                           g_bytes_get_size(answer))
+               : g_strdup("");
+        g_variant_builder_add(&pages, "@s",
+                              pod_variant_new_string_lossy(body));
+
+        g_free(current_url);
+        current_url = paginate_next_url(job, msg, body, &offset);
+    }
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "pages",
+                          g_variant_builder_end(&pages));
+    return g_variant_builder_end(&builder);
+}
+
 static gboolean
 handle_paginate(PodNetworkModule  *self,
                 GVariant          *params,
                 GVariant         **result)
 {
-    const gchar *url          = get_string_param(params, "url");
-    const gchar *strategy     = get_string_param(params, "strategy");
-    guint        max_pages    = get_uint_param(params, "max_pages", 10);
-    const gchar *cursor_param = get_string_param(params, "cursor_param");
-    const gchar *cursor_path  = get_string_param(params, "cursor_path");
-    GVariantBuilder pages_builder;
-    guint page;
-    gchar *current_url;
-    guint current_offset = 0;
+    const gchar         *url    = get_string_param(params, "url");
+    g_autoptr(GVariant)  answer = NULL;
 
-    if (url == NULL || strategy == NULL)
+    if (result != NULL)
+        *result = NULL;
+    if (url == NULL || get_string_param(params, "strategy") == NULL)
     {
         g_warning("Network: paginate requires 'url' and 'strategy' params");
-        if (result != NULL) *result = NULL;
         return FALSE;
     }
 
-    pod_network_module_ensure_session(self);
-
-    g_variant_builder_init(&pages_builder, G_VARIANT_TYPE("as"));
-    current_url = g_strdup(url);
-
-    for (page = 0; page < max_pages; page++)
-    {
-        SoupMessage *msg;
-        GBytes      *response_body = NULL;
-        GError      *error = NULL;
-        gsize        body_len = 0;
-        const gchar *body_data = NULL;
-        gchar       *body_copy = NULL;
-
-        msg = create_http_message(SOUP_METHOD_GET, current_url, params);
-        if (msg == NULL)
-        {
-            g_free(current_url);
-            break;
-        }
-
-        response_body = pod_http_send_and_read(self->session,
-                                                   msg, NULL, &error);
-        if (error != NULL)
-        {
-            g_warning("Network: paginate page %u failed - %s",
-                      page, error->message);
-            g_error_free(error);
-            g_object_unref(msg);
-            g_free(current_url);
-            current_url = NULL;
-            break;
-        }
-
-        if (response_body != NULL)
-            body_data = g_bytes_get_data(response_body, &body_len);
-
-        body_copy = (body_data != NULL && body_len > 0)
-            ? g_strndup(body_data, body_len)
-            : g_strdup("");
-
-        g_variant_builder_add(&pages_builder, "@s", pod_variant_new_string_lossy(body_copy));
-
-        /* Determine next page URL */
-        g_free(current_url);
-        current_url = NULL;
-
-        if (g_strcmp0(strategy, "link_header") == 0)
-        {
-            current_url = extract_link_header_next(msg);
-        }
-        else if (g_strcmp0(strategy, "cursor") == 0)
-        {
-            gchar *cursor = extract_json_cursor(body_copy, cursor_path);
-            if (cursor != NULL && cursor[0] != '\0')
-            {
-                const gchar *cp = (cursor_param != NULL)
-                    ? cursor_param : "cursor";
-                /* Build URL with cursor parameter */
-                if (strchr(url, '?') != NULL)
-                    current_url = g_strdup_printf("%s&%s=%s",
-                                                  url, cp, cursor);
-                else
-                    current_url = g_strdup_printf("%s?%s=%s",
-                                                  url, cp, cursor);
-            }
-            g_free(cursor);
-        }
-        else if (g_strcmp0(strategy, "offset") == 0)
-        {
-            /* Simple offset-based: increment by response item count */
-            const gchar *cp = (cursor_param != NULL)
-                ? cursor_param : "offset";
-            /* Count items in JSON array if possible */
-            JsonParser *jp = json_parser_new();
-            guint item_count = 0;
-
-            if (json_parser_load_from_data(jp, body_copy, -1, NULL))
-            {
-                JsonNode *jroot = json_parser_get_root(jp);
-                if (jroot != NULL && JSON_NODE_HOLDS_ARRAY(jroot))
-                    item_count = json_array_get_length(
-                        json_node_get_array(jroot));
-            }
-            g_object_unref(jp);
-
-            if (item_count > 0)
-            {
-                current_offset += item_count;
-                if (strchr(url, '?') != NULL)
-                    current_url = g_strdup_printf("%s&%s=%u",
-                                                  url, cp, current_offset);
-                else
-                    current_url = g_strdup_printf("%s?%s=%u",
-                                                  url, cp, current_offset);
-            }
-        }
-
-        g_free(body_copy);
-        if (response_body != NULL)
-            g_bytes_unref(response_body);
-        g_object_unref(msg);
-
-        /* No more pages */
-        if (current_url == NULL)
-            break;
-    }
-
-    g_free(current_url);
-
+    answer = network_run(self, paginate_work, "paginate", url, params,
+                         NETWORK_TRANSFER_LIMIT);
+    if (answer == NULL)
+        return FALSE;
     if (result != NULL)
-    {
-        GVariantBuilder builder;
-        g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&builder, "{sv}",
-                              "pages",
-                              g_variant_builder_end(&pages_builder));
-        *result = g_variant_builder_end(&builder);
-    }
-    else
-    {
-        g_variant_builder_clear(&pages_builder);
-    }
-
+        *result = (GVariant *)g_steal_pointer(&answer);
     return TRUE;
 }
 
@@ -1254,7 +1365,7 @@ pod_network_module_handle_event(PodEventHandler  *handler,
     g_return_val_if_fail(event_name != NULL, FALSE);
 
     /* Normalize params to a{sv} */
-    norm_params = normalize_params(event_name, params);
+    norm_params = g_variant_take_ref(normalize_params(event_name, params));
 
     /* Special handlers */
     if (g_strcmp0(event_name, "download") == 0)
@@ -1574,7 +1685,12 @@ pod_network_module_get_help(PodModule *module)
         "    strategy: \"link_header\", max_pages: 5);\n"
         "\n"
         "NOTES\n"
-        "  - Uses libsoup-3.0 for HTTP; requests are synchronous.\n"
+        "  - Uses libsoup-3.0 for HTTP. While a request is on its way the\n"
+        "    engine goes on with other things (see \"Pending answers\" in\n"
+        "    docs/engine-features.org).\n"
+        "  - timeout_seconds and timeout are for a server that is silent. One\n"
+        "    that is not, and never finishes, is given up after 10 minutes, or\n"
+        "    an hour for download, upload and paginate.\n"
         "  - POST body defaults to application/x-www-form-urlencoded.\n"
         "  - PUT/PATCH/DELETE body defaults to application/json.\n"
         "  - The session is lazily created and reused across requests.\n"

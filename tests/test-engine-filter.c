@@ -669,6 +669,18 @@ filter_through(Bench       *b,
 	return outcome;
 }
 
+/* fire() for the same. */
+static void
+fire_through(Bench       *b,
+             const gchar *pod,
+             const gchar *event,
+             const gchar *n)
+{
+	fire(b, pod, event, n);
+	while (pod_engine_has_parked_pipe(b->engine))
+		g_main_context_iteration(NULL, TRUE);
+}
+
 /* The answer to later(tag): its text, in the pipe. */
 static void
 answer_only(Bench       *b,
@@ -1169,6 +1181,9 @@ test_retry_counts_its_own(void)
 	g_assert_cmpuint(
 		pod_engine_get_stats(b.engine)->handler_timeouts, ==, 1);
 	QUIETLY(refuse(&b, "m"));
+	/* It is parked for the delay, too, and then tries again. */
+	while (!g_hash_table_contains(b.pend->parked, "m"))
+		g_main_context_iteration(NULL, TRUE);
 	answer(&b, "m");
 	assert_log(&b, "[m]");
 	assert_done(&b, "1:ran ");
@@ -1866,7 +1881,7 @@ test_outcomes(void)
 		                  cases[i].rules, NULL);
 		/* A program that names no such pod in a function is told so. */
 		QUIETLY(bench_init1(&b, dsl));
-		QUIETLY(outcome = filter(&b, "m", "on_x", "n"));
+		QUIETLY(outcome = filter_through(&b, "m", "on_x", "n"));
 		if (g_strcmp0(outcome, cases[i].outcome) != 0)
 			g_test_message("case %u: %s", i, cases[i].rules);
 		g_assert_cmpstr(outcome, ==, cases[i].outcome);
@@ -2763,11 +2778,11 @@ test_undecided(void)
 				i + 2 < G_N_ELEMENTS(cases) ? 1 : 100);
 			for (k = 0; k < 3; k++)
 			{
-				QUIETLY(outcome = filter(&b, "m", "on_x", EVIL));
+				QUIETLY(outcome = filter_through(&b, "m", "on_x", EVIL));
 				g_assert_cmpstr(outcome, ==, cases[i].outcome);
 				assert_log(&b, cases[i].log);
 				/* of an ordinary event all failures count */
-				QUIETLY(fire(&b, "m", "on_x", EVIL));
+				QUIETLY(fire_through(&b, "m", "on_x", EVIL));
 				assert_log(&b, cases[i].log);
 			}
 			if (i + 2 < G_N_ELEMENTS(cases))

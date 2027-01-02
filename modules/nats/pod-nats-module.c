@@ -1265,12 +1265,12 @@ handle_unsubscribe(PodNatsModule *self,
 typedef struct
 {
     PodNatsModule *self;
-    GMainLoop     *loop;
+    GMainLoop     *loop;      /* NULL while the pipe is parked */
+    PodPending    *pending;   /* what it is parked on, until the reply */
     gchar         *response;
     gchar         *response_subject;
     gulong         handler_id;
     gchar         *inbox;
-    guint          timeout_id;
     gboolean       timed_out;
 } RequestContext;
 
@@ -1301,7 +1301,10 @@ request_on_event(GObject     *source,
         ctx->response = g_strdup(data ? data : "");
         ctx->response_subject = g_strdup(subject);
 
-        if (g_main_loop_is_running(ctx->loop))
+        if (ctx->pending != NULL)
+            pod_pending_complete((PodPending *)g_steal_pointer(&ctx->pending),
+                                 NULL, NULL);
+        else if (ctx->loop != NULL && g_main_loop_is_running(ctx->loop))
             g_main_loop_quit(ctx->loop);
     }
 }
@@ -1312,12 +1315,54 @@ request_timeout_cb(gpointer user_data)
     RequestContext *ctx = (RequestContext *)user_data;
 
     ctx->timed_out = TRUE;
-    ctx->timeout_id = 0;
 
     if (g_main_loop_is_running(ctx->loop))
         g_main_loop_quit(ctx->loop);
 
     return G_SOURCE_REMOVE;
+}
+
+/*
+ * Waits for the reply that @ctx is for, for @timeout_ms. The pipe is parked
+ * meanwhile, where it can be; the module goes on reading on its context,
+ * and request_on_event() hands the reply over. Otherwise (pod-pending.h) a
+ * nested main loop does the reading.
+ *
+ * Returns: %FALSE if the engine has given up the pipe
+ */
+static gboolean
+request_wait(RequestContext *ctx,
+             guint           timeout_ms)
+{
+    PodNatsModule *self    = ctx->self;
+    PodPending    *pending = pod_pending_begin(timeout_ms);
+    GSource       *timeout_source;
+
+    if (pending != NULL)
+    {
+        g_autoptr(GError) error = NULL;
+
+        ctx->pending = pending;
+        (void)pod_pending_wait(pending, NULL, &error);
+        g_clear_pointer(&ctx->pending, pod_pending_unref);
+
+        ctx->timed_out = g_error_matches(error, G_IO_ERROR,
+                                         G_IO_ERROR_TIMED_OUT);
+        return error == NULL || ctx->timed_out;
+    }
+
+    ctx->loop = g_main_loop_new(self->main_context, FALSE);
+
+    timeout_source = g_timeout_source_new(timeout_ms);
+    g_source_set_callback(timeout_source, request_timeout_cb, ctx, NULL);
+    g_source_attach(timeout_source, self->main_context);
+
+    g_main_loop_run(ctx->loop);
+
+    g_source_destroy(timeout_source);
+    g_source_unref(timeout_source);
+    g_clear_pointer(&ctx->loop, g_main_loop_unref);
+    return TRUE;
 }
 
 static gboolean
@@ -1336,7 +1381,7 @@ handle_request(PodNatsModule *self,
     gchar          *sid_str;
     GError         *error = NULL;
     RequestContext  ctx;
-    GSource        *timeout_source;
+    gboolean        waited;
 
     if (params != NULL)
     {
@@ -1412,36 +1457,35 @@ handle_request(PodNatsModule *self,
     g_free(pub_cmd);
     self->msgs_sent++;
 
-    /* Wait for reply using a nested main loop */
     memset(&ctx, 0, sizeof(ctx));
     ctx.self  = self;
     ctx.inbox = inbox;
-    ctx.loop  = g_main_loop_new(self->main_context, FALSE);
 
+    /* While the pipe is parked its pod may be removed. */
+    g_object_ref(self);
     ctx.handler_id = g_signal_connect(self, "event-fired",
                                       G_CALLBACK(request_on_event), &ctx);
-
-    timeout_source = g_timeout_source_new((guint)timeout_ms);
-    g_source_set_callback(timeout_source, request_timeout_cb, &ctx, NULL);
-    ctx.timeout_id = g_source_attach(timeout_source, self->main_context);
-    g_source_unref(timeout_source);
-
-    g_main_loop_run(ctx.loop);
-
+    waited = request_wait(&ctx, (guint)MIN(timeout_ms, (gint64)G_MAXUINT));
     g_signal_handler_disconnect(self, ctx.handler_id);
 
-    if (ctx.timeout_id != 0)
-    {
-        GSource *s = g_main_context_find_source_by_id(self->main_context,
-                                                       ctx.timeout_id);
-        if (s != NULL)
-            g_source_destroy(s);
-    }
-
-    g_main_loop_unref(ctx.loop);
-
-    /* Clean up inbox subscription */
+    /* Clean up inbox subscription, which the server drops by itself only
+     * after the one reply */
     g_hash_table_remove(self->subscriptions, sid_str);
+    if ((ctx.timed_out || !waited) && self->connected)
+    {
+        unsub_cmd = nats_build_unsub_cmd(sid, 0);
+        nats_send(self, unsub_cmd, strlen(unsub_cmd), NULL);
+        g_free(unsub_cmd);
+    }
+    g_object_unref(self);
+
+    if (!waited)
+    {
+        g_free(inbox);
+        g_free(ctx.response);
+        g_free(ctx.response_subject);
+        return FALSE;
+    }
 
     if (ctx.timed_out)
     {

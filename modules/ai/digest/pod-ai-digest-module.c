@@ -22,8 +22,7 @@
 #include <string.h>
 
 #include <podomation.h>
-#include <ai-glib.h>
-#include "../base/pod-ai-provider.h"
+#include "../base/pod-ai-ask.h"
 
 #include "pod-ai-digest-module.h"
 
@@ -54,107 +53,6 @@ G_DEFINE_FINAL_TYPE_WITH_CODE(
     PodAiDigestModule, pod_ai_digest_module, POD_TYPE_MODULE,
     G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER,
                           pod_ai_digest_module_event_handler_init))
-
-/* ------------------------------------------------------------------ */
-/* Provider factory                                                     */
-/* ------------------------------------------------------------------ */
-
-static AiProvider *
-digest_create_provider(const gchar *provider_name,
-                       const gchar *api_key)
-{
-    g_autoptr(GError) error = NULL;
-    AiProvider *provider;
-
-    provider = pod_ai_provider_new(provider_name, api_key, NULL, TRUE, &error);
-    if (provider == NULL)
-        g_warning("AI handler: %s", error->message);
-    return provider;
-}
-
-/* ------------------------------------------------------------------ */
-/* Sync ask helper                                                      */
-/* ------------------------------------------------------------------ */
-
-typedef struct
-{
-    GMainLoop  *loop;
-    gchar      *response_text;
-} DigestAskData;
-
-static void
-on_digest_complete(GObject      *source,
-                   GAsyncResult *result,
-                   gpointer      user_data)
-{
-    DigestAskData *data     = (DigestAskData *)user_data;
-    AiResponse    *response = NULL;
-    GError        *error    = NULL;
-
-    response = ai_provider_chat_finish(AI_PROVIDER(source), result, &error);
-    if (response != NULL)
-    {
-        data->response_text = ai_response_get_text(response);
-        g_object_unref(response);
-    }
-    else
-    {
-        if (error != NULL)
-        {
-            g_warning("ai_digest: LLM request failed: %s", error->message);
-            g_error_free(error);
-        }
-        data->response_text = NULL;
-    }
-
-    g_main_loop_quit(data->loop);
-}
-
-static gchar *
-digest_ask_sync(AiProvider  *provider,
-                const gchar *system_prompt,
-                const gchar *user_prompt,
-                gint         max_tokens)
-{
-    GMainContext  *ctx;
-    GMainLoop     *loop;
-    DigestAskData  data;
-    AiMessage     *msg;
-    GList         *messages;
-
-    ctx  = g_main_context_new();
-    loop = g_main_loop_new(ctx, FALSE);
-
-    data.loop          = loop;
-    data.response_text = NULL;
-
-    msg      = ai_message_new_user(user_prompt);
-    messages = g_list_append(NULL, msg);
-
-    g_main_context_push_thread_default(ctx);
-
-    ai_provider_chat_async(
-        provider,
-        messages,
-        system_prompt,
-        max_tokens,
-        NULL,
-        NULL,
-        on_digest_complete,
-        &data
-    );
-
-    g_main_loop_run(loop);
-
-    g_main_context_pop_thread_default(ctx);
-
-    g_list_free(messages);
-    g_object_unref(msg);
-    g_main_loop_unref(loop);
-    g_main_context_unref(ctx);
-
-    return data.response_text; /* transfer full; may be NULL */
-}
 
 /* ------------------------------------------------------------------ */
 /* PodEventHandler interface                                           */
@@ -220,9 +118,8 @@ digest_handle_event(PodEventHandler  *handler,
     PodAiDigestModule *self = POD_AI_DIGEST_MODULE(handler);
     const gchar       *text  = NULL;
     const gchar       *style = NULL;
-    AiProvider        *provider;
     gchar             *system_prompt;
-    gchar             *summary;
+    g_autoptr(GVariant) summary = NULL;
     GVariantBuilder    builder;
 
     (void)event_data;
@@ -258,34 +155,15 @@ digest_handle_event(PodEventHandler  *handler,
         return FALSE;
     }
 
-    /* Build the provider */
-    provider = digest_create_provider(
-        self->provider_name != NULL ? self->provider_name : "claude",
-        self->api_key);
-
-    if (provider == NULL)
-    {
-        g_warning("ai_digest: failed to create provider '%s'",
-                  self->provider_name != NULL ? self->provider_name : "claude");
-        if (result != NULL) *result = NULL;
-        return FALSE;
-    }
-
-    if (self->model != NULL && self->model[0] != '\0' && AI_IS_CLIENT(provider))
-        ai_client_set_model(AI_CLIENT(provider), self->model);
-
-    /* Build the system prompt, optionally including the style hint */
+    /* The system prompt, optionally including the style hint */
     if (style != NULL && style[0] != '\0')
         system_prompt = g_strdup_printf(
             "Summarize the following concisely in a %s style.", style);
     else
         system_prompt = g_strdup("Summarize the following concisely.");
 
-    summary = digest_ask_sync(provider, system_prompt, text, 1024);
-
-    g_free(system_prompt);
-    g_object_unref(provider);
-
+    summary = pod_ai_ask("ai_digest", self->provider_name, self->model,
+                         self->api_key, system_prompt, text, 1024, FALSE);
     if (summary == NULL)
     {
         if (result != NULL) *result = NULL;
@@ -294,9 +172,7 @@ digest_handle_event(PodEventHandler  *handler,
 
     /* Build result GVariant */
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&builder, "{sv}", "summary",
-                          pod_variant_new_string_lossy(summary));
-    g_free(summary);
+    g_variant_builder_add(&builder, "{sv}", "summary", summary);
 
     if (result != NULL)
         *result = g_variant_ref_sink(g_variant_builder_end(&builder));
@@ -391,9 +267,12 @@ pod_ai_digest_module_get_help(PodModule *module)
         "             XAI_API_KEY / GROK_API_KEY (grok)\n"
         "\n"
         "BACKEND\n"
-        "  Uses ai-glib's async chat API driven via a private GMainContext\n"
-        "  to produce a blocking result. Supports all ai-glib HTTP providers:\n"
-        "  claude, openai, gemini, grok, ollama, openai-compatible.\n"
+        "  ai-glib, on a thread of its own: while the model thinks, the engine\n"
+        "  goes on with other things (see \"Pending answers\" in\n"
+        "  docs/engine-features.org). One that is silent is given up at\n"
+        "  ai-glib's timeout (120 s), one that never finishes after 10 minutes.\n"
+        "  All ai-glib HTTP providers: claude, openai, gemini, grok, ollama,\n"
+        "  openai-compatible.\n"
         "\n"
         "HANDLERS\n"
         "  summarize(text, [style])\n"

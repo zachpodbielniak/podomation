@@ -1162,7 +1162,7 @@ retry(<max_retries> [, backoff: "<strategy>"] [, delay: <milliseconds>]) {
 
 - =max_retries=: maximum number of retry attempts
 - =backoff=: optional -- ="none"= (default), ="linear"=, or ="exponential"=
-- =delay=: optional -- the delay the strategy starts from, in milliseconds (default 1000)
+- =delay=: optional -- the delay the strategy starts from, in milliseconds (default 1000). Only this rule waits, as with =wait=; a stop or a reload of the engine gives the block up
 - =on_failure=: optional handler invoked when the block gives up (retries exhausted, or skipped as below); ={error}= says why. It is resolved like any other handler call, so =on_failure => log->write_error(...)= reaches the log module. Before VENTURE #855 it was made only when some pod was *named* after the handler's module, and otherwise dropped in silence.
 - After the block gives up, the chain carries on with the next statement.
 
@@ -1340,6 +1340,10 @@ Duration strings support the following suffixes:
 | =m=    | Minutes                | ="2m"=    |
 | =h=    | Hours                  | ="1h"=    |
 | (none) | Milliseconds (default) | ="1000"=  |
+
+- Only the rule waits. Timers, filters and the application that the engine is part of go on; other ordinary events queue behind it, in order (see [[file:engine-features.org::#pending-answers][Pending answers]]).
+- At the top level of a program it is a statement like any other, and every event that gets to it waits there. Put it in an =if= or a block to have it for some.
+- A stop or a reload of the engine ends the wait, and the rest of the rule does not run. In a rule for =engine_event->on_shutdown= it holds the engine for its whole duration.
 
 *** Examples
 :PROPERTIES:

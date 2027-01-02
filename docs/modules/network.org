@@ -47,6 +47,20 @@ Perform an HTTP POST request.
 
 --------------
 
+** While a request is on its way
+:PROPERTIES:
+:CUSTOM_ID: while-on-its-way
+:END:
+The rule waits for the answer and nothing else does: the request is made on a thread of its own, and the engine and the application it is part of go on. Other ordinary events queue behind the rule, filters do not. See [[file:../engine-features.org::#pending-answers][Pending answers]], also for the few cases in which the application does have to wait.
+
+- =timeout_seconds= is for a server that says nothing: the request fails when nothing has been sent or received for that long. A call's =timeout= is the same for that call alone.
+- A server that is never silent and never finishes is given up after 10 minutes, or an hour for =download=, =upload= and =paginate=; later if the timeout is longer than that. This does not apply with a handler timeout, which has its own limit.
+- A filter that is cancelled, a stop and a reload close the connection at once. That is no failure of the server's: no circuit breaker counts it. A =download= that is given up before the whole answer is there writes no file.
+- As many requests can be on their way as there can be rules that wait, to one server, too: 65.
+- An answer that ends before its =Content-Length= is a failure, not a short answer.
+
+--------------
+
 ** Redirects and credentials
 :PROPERTIES:
 :CUSTOM_ID: redirects-and-credentials
@@ -64,7 +78,7 @@ Such a request answered with =301=, =302=, =303=, =307= or =308= fails with an e
 #+begin_src yaml
 modules:
   network:
-    timeout_seconds: 30   # Request timeout (default: 30)
+    timeout_seconds: 30   # Silence of the server, in seconds (default: 30)
 #+end_src
 
 --------------

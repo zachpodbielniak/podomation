@@ -901,7 +901,7 @@ That is not a local problem. Event sources poll from a =GMainLoop= timeout callb
 Use the bounded wrappers in =core/pod-subprocess.h= instead.
 
 *** Handler paths: bounded and synchronous
-Handlers already run inside a dispatch, so a blocking call is acceptable as long as it is bounded -- for a standalone engine. An engine embedded in something whose main loop serves other work (a server) holds all of it for that long; there a handler whose work takes time answers later instead, parking its pipe (=pod_pending_begin()=, see [[file:engine-features.org::#pending-answers][Pending answers]]):
+Handlers already run inside a dispatch, so a blocking call is acceptable as long as it is bounded -- for a standalone engine. An engine embedded in something whose main loop serves other work (a server) holds all of it for that long; there a handler whose work takes time answers later instead, parking its pipe: =pod_pending_run()= has the blocking call made on a worker thread, =pod_pending_begin()= is for work that is asynchronous already (see [[file:engine-features.org::#pending-answers][Pending answers]]). New handlers that wait for anything outside the process should do one of the two. The bounded call:
 
 #+begin_src C
 static gchar *

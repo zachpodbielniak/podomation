@@ -315,10 +315,16 @@ that is caught is over.
 ### wait
 
 ```pod
-pod t = timer->new(1000);
+pod t = timer->new(10000);
 wait "2s";
 t->on_tick => print->string_line("after the pause");
 ```
+
+Only the rule waits, as it does for a handler that answers later (`network`, `ai_classify`,
+`ai_digest`, `nats->request()`) and for the `delay:` of a `retry`. Timers go on and their
+events queue behind the rule, so a rule must be shorter than its timer's interval. At the
+top level every event that gets to the `wait` waits there. Stopping or reloading the
+engine ends the wait and drops the rest of the rule.
 
 ### break / continue / return
 

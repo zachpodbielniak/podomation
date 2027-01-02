@@ -407,19 +407,63 @@ my_handle_event(PodEventHandler *self, const gchar *name,
 }
 #+end_src
 
-=pod_pending_begin()= answers =NULL= -- and the handler works in place, as before -- when it is not called on a dispatch's stack (a direct call, a worker thread under =handler_timeout_seconds= above zero), when no stack could be mapped for the event, or while the engine is stopping or reloading.
+=pod_pending_begin()= answers =NULL= -- and the handler works in place, as before -- when it is not called on a dispatch's stack (a call from outside any event, a worker thread under =handler_timeout_seconds= above zero), when it is called by a source of a main loop that another handler waits in, when no stack could be mapped for the event, or while the engine is stopping or reloading. Calls in functions and inline blocks run on the event's stack and can park.
+
+A handler whose work blocks -- a library without asynchronous calls, a file -- leaves the rest to =pod_pending_run()= (since 1.11.0). It has a function called on a worker thread while the pipe is parked, and in place where that cannot be. The function gets its data and a =GCancellable=, which is cancelled when nobody waits for the answer any more:
+
+#+begin_src C
+/* on a worker: nothing but @data may be used, which can outlive the module */
+static GVariant *
+ask(gpointer data, GCancellable *cancellable, GError **error)
+{
+    Question *q = data;
+
+    return the_blocking_call(q->host, q->text, cancellable, error);
+}
+
+/* in the handler */
+ok = pod_pending_run(30000, ask, question_new(self, params), question_free,
+                     result, &error);
+#+end_src
+
+*What parks.*
+
+| Who                                                                                     | At most                                                                                                      |
+|-----------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------|
+| =network=: every handler                                                                | its =timeout_seconds= for a silent server; 10 minutes for one that never finishes, an hour for =download=, =upload= and =paginate= |
+| =ai_classify=, =ai_digest=                                                                | ai-glib's =timeout= (120 s) for a silent model; 10 minutes for one that never finishes                         |
+| =nats->request()=                                                                         | its =timeout_ms= (5 s)                                                                                         |
+| the =wait= statement, the delay of a =retry=                                                | what they say                                                                                                |
+
+No other handler does; those that block are bounded by limits of their own, or not at all.
+
+*What still holds the loop.* Where they cannot park these do what they did before 1.11.0. With =handler_timeout_seconds: 0= that is:
+
+- an event of =engine_event->on_shutdown=, which is dispatched when the engine has stopped everything else: the whole time, as above;
+- an event that is dispatched in place because the engine stops or reloads while it waits in the queue: a handler the whole time, although no further event is begun once =graceful_shutdown_timeout= has passed. A =wait= or a =retry= that such an event comes to is given up at once, and the rest of its rule with it;
+- an event for which no stack could be mapped, for want of address space;
+- a call typed at the REPL.
 
 Which stack a call is on is decided from the frame address (=__builtin_frame_address()=), never from the address of a local variable. Under AddressSanitizer a local whose address is taken lives in a "fake stack" frame on ASan's heap (=detect_stack_use_after_return=, on by default), so the local-variable test placed every call off every dispatch's stack: =pod_pending_begin()= answered =NULL= on the dispatch's own stack and a nested event was queued instead of dispatched. Every switch between stacks is also announced to ASan (=__sanitizer_start_switch_fiber()=), so an ASan build parks exactly as a release one does; =/pending/resumes-pipe= under =make DEBUG=1 ASAN=1 test= holds it.
 
-*Ordering.* Events are dispatched one at a time, in the order they came. So while a dispatch is alive -- parked, or suspended by an embedder that switched stacks under one of its handlers -- an event that arrives from any other stack is queued (=pod_engine_get_queued_event_count()=), and the queue is dispatched in order once it has finished. An event a handler raises itself is dispatched there and then, nested, as it always was. One that arrives in a main loop the handler is being waited for in (a handler timeout, the =nats= module's request) is not the handler's own and is queued too: it used to be dispatched inside that wait, with a wait of its own, and a fast source behind a slow handler used the stack up and crashed the process. The two are told apart by =g_main_depth()=. =pod_engine_is_dispatching_here()= tells an embedder which of the two a caller is: its cascade guard should swallow events raised inside a handler, not those of everybody else.
+*Ordering.* Events are dispatched one at a time, in the order they came. So while a dispatch is alive -- parked, or suspended by an embedder that switched stacks under one of its handlers -- an event that arrives from any other stack is queued (=pod_engine_get_queued_event_count()=), and the queue is dispatched in order once it has finished. An event a handler raises itself is dispatched there and then, nested, as it always was. One that arrives in a main loop the handler is being waited for in (a handler timeout) is not the handler's own and is queued too: it used to be dispatched inside that wait, with a wait of its own, and a fast source behind a slow handler used the stack up and crashed the process. The two are told apart by =g_main_depth()=. =pod_engine_is_dispatching_here()= tells an embedder which of the two a caller is: its cascade guard should swallow events raised inside a handler, not those of everybody else.
 
 *The queue is bounded.* It holds 10,000 events and 64 MiB of event data; what arrives beyond that is dropped, with one warning when it starts and one message with the count when the queue is empty again. =events_dropped= counts them (=pod_engine_get_stats()=, the admin socket's =stats=, =podomation_events_dropped_total=). The queue is emptied one event at a time from a source on the engine's context, so other sources, a stop and a reload get their turn between two. A source that is faster than its handlers for good needs a filter (=where=), a faster handler, or fewer events.
 
-*Deadlines and shutdown.* =timeout_ms= above zero resumes a parked pipe with =G_IO_ERROR_TIMED_OUT= if nobody has answered by then; the first answer wins and a later one is dropped. =pod_engine_stop()= and =pod_engine_reload_config()= fail every parked pipe, oldest first, with =G_IO_ERROR_CANCELLED= and unwind it -- the remaining steps are skipped at every depth, =retry= neither sleeps nor tries again, no =on_failure= runs -- then dispatch what had queued behind it, in place, before the lifecycle hooks run, for at most =graceful_shutdown_timeout= seconds: what is left then is dropped with a warning. =pod_engine_reload_config()= refuses while an event is being dispatched, by an embedder that has suspended it or by a handler that is waited for (its statements cannot be freed under it). A reload asked for with SIGHUP, or by a changed file with =watch_config=, waits for that event to finish and goes before the queued ones. A stop marks the event, and it unwinds when it next runs: a handler that is still waited for finishes, or times out, and the steps after it are skipped.
+*Deadlines and shutdown.* =timeout_ms= above zero resumes a parked pipe with =G_IO_ERROR_TIMED_OUT= if nobody has answered by then; the first answer wins and a later one is dropped. =pod_engine_stop()= and =pod_engine_reload_config()= fail every parked pipe, oldest first, with =G_IO_ERROR_CANCELLED= and unwind it -- the remaining steps are skipped at every depth, =retry= neither waits nor tries again, no =on_failure= runs, a =wait= ends -- then dispatch what had queued behind it, in place, before the lifecycle hooks run, for at most =graceful_shutdown_timeout= seconds: what is left then is dropped with a warning. =pod_engine_reload_config()= refuses while an event is being dispatched, by an embedder that has suspended it or by a handler that is waited for (its statements cannot be freed under it). A reload asked for with SIGHUP, or by a changed file with =watch_config=, waits for that event to finish and goes before the queued ones. A stop marks the event, and it unwinds when it next runs: a handler that is still waited for finishes, or times out, and the steps after it are skipped.
+
+A handler that is given up this way, or because its filter is cancelled, has not failed: neither the pod's health nor a circuit breaker counts it. (Until 1.11.0 a stop or a reload counted for the breaker.)
+
+*Rules that used to hold the whole application.* Before 1.11.0 nothing else ran while a rule was in a =wait=, in the delay of a =retry= or, without a handler timeout, in one of the handlers above. Now everything does, and some things show that did not:
+
+- Timers go on. One that fires every second behind a rule that takes ten used to lose nine ticks of ten, because GLib does not make them up. Each is now an event of its own in the queue, where they pile up until it is full. Keep a rule shorter than its timer's interval. With a handler timeout, the default of the =podomation= program, this has always been so for slow handlers; it is new for =wait= and =retry=.
+- A stop or a reload does not have to wait for the rule any more. It ends it instead, and what follows the =wait= does not run. What must be done at the end belongs in a rule for =on_shutdown=.
+- Firing an event, and =pod_engine_dispatch_filter()=, return while the rule is in its =wait= or between two attempts, and not when it has finished. Who needs to know that takes the filter's outcome.
+- The application may have changed when the rule goes on: a rule that reads, waits and then acts on what it has read has to read again.
 
 *Resuming somewhere else.* By default the pipe resumes from the source that noticed the answer. An embedder whose handlers need more around them -- VENTURE resumes on a fiber of its own, under an access scope -- sets =pod_engine_set_resume_func()= and calls the =PodResumeCallback= it is given, once, soon, on the engine's thread.
 
-Tests: =tests/test-pending.c= (a pipe resumes with its answer; events fired meanwhile wait in order; the resume function is used; stop fails a parked pipe and a late answer changes nothing; a deadline fails it; synchronous handlers are unchanged).
+Tests: =tests/test-parking-modules.c= (network, ai and nats against a server that is late, refuses, never answers or closes half-way); =tests/test-engine-wait.c= (=wait= and =retry=); =tests/test-pending.c= (a pipe resumes with its answer; events fired meanwhile wait in order; the resume function is used; stop fails a parked pipe and a late answer changes nothing; a deadline fails it; synchronous handlers are unchanged).
 
 ** Filters: events whose outcome is waited for
 :PROPERTIES:
@@ -462,7 +506,7 @@ At once, always:
 
 Its rules therefore see the engine as it is now, not as it will be once the events that came before have been dispatched. Events that sources fire keep their queue and their order among themselves. They do not wait for a filter that is parked, but they do for one whose handler waits in a main loop, as they do for any event.
 
-If no handler parks, the event is finished with when the call returns; a rule that parks costs its own event the wait and nobody else's. 
+If no handler parks, the event is finished with when the call returns; a rule that parks costs its own event the wait and nobody else's. A =wait= and the delay of a =retry= park as well, and count into whatever deadline the caller has.
 In an engine with =handler_timeout_seconds= above zero the call waits for each handler in a main loop, as firing an event there does. What that loop runs knows the id by then and may cancel the event, which is finished with, as =ABORTED=, when that handler is. It may also bring in more messages. One that is filtered from there runs on top of the one that waits, which cannot go on before it has ended; a steady stream of them nests up to the limit of 64. So queue messages that arrive while a call has not returned.
 
 At most 64 filters may be on their way, whoever they are for. 64 messages from one room whose rule is slow keep every other room's from being filtered, so the caller has to limit how many one sender may have under way. That there is no room is said in the log, once a minute at most.
@@ -504,7 +548,7 @@ A rule that fails for a filter does not count against its pod's health, and with
 
 With a timeout a handler runs on a worker, and an event it raises there is queued as an ordinary one. Its failures count against the pod's health, and it runs when the filter may have its answer already. So a rule that blocks belongs on the filter's own event and not on a raised one, and it is best given a pod of its own, which has no ordinary events that somebody's text could make fail.
 
-So nothing in the engine keeps a rule from being tried whose handler cannot work at the time, because its endpoint is down for one: it is called for every message, and each message waits for it to fail. =circuit_breaker= on the binding is for that. It counts what fails for a filter like any other failure and, once it is open, the rule is skipped for everybody until its reset interval has passed. So give it to a handler that fails because of its endpoint, and not to one that whoever writes the text can make fail, or can keep busy until it times out. It counts the *first* handler of the binding only: a step behind =|= that fails does not open it. So a handler that depends on an endpoint has to come first.
+So nothing in the engine keeps a rule from being tried whose handler cannot work at the time, because its endpoint is down for one: it is called for every message, and each message waits for it to fail. For a handler that parks that is no more than a delay of that message, as long as its time limit: 30 s for =network->http_get()=, 2 minutes for a model. Other messages, and the application, go on, up to the 64 that may be on their way. =circuit_breaker= on the binding saves the delay as well. It counts what fails for a filter like any other failure and, once it is open, the rule is skipped for everybody until its reset interval has passed. So give it to a handler that fails because of its endpoint, and not to one that whoever writes the text can make fail, or can keep busy until it times out. It counts the *first* handler of the binding only: a step behind =|= that fails does not open it. So a handler that depends on an endpoint has to come first.
 
 *** Regular expressions on other people's text
 :PROPERTIES:
@@ -540,7 +584,7 @@ In the same way =pod_json_check()= is asked before json-glib gets a text from ou
 :PROPERTIES:
 :CUSTOM_ID: filters-cancel
 :END:
-The engine sets no deadline. =pod_engine_cancel_filter(engine, id)= ends one: the handler it is parked in gets =G_IO_ERROR_CANCELLED=, the remaining steps and rules are skipped, and the callback is told =POD_FILTER_ABORTED= before the call returns. A cancelled handler has not failed, so neither a circuit breaker nor the pod's health counts it. An answer that comes later is dropped. =pod_engine_stop()= and =pod_engine_reload_config()= end all of them the same way, except that those count as failures for a circuit breaker, as for any parked event.
+The engine sets no deadline. =pod_engine_cancel_filter(engine, id)= ends one: the handler it is parked in gets =G_IO_ERROR_CANCELLED=, the remaining steps and rules are skipped, and the callback is told =POD_FILTER_ABORTED= before the call returns. A cancelled handler has not failed, so neither a circuit breaker nor the pod's health counts it. An answer that comes later is dropped. =pod_engine_stop()= and =pod_engine_reload_config()= end all of them the same way.
 
 The callback is called exactly once for every event that =pod_engine_dispatch_filter()= has returned =FALSE= for, so it may free what it was given. An id that is finished with is ignored by =pod_engine_cancel_filter()=.
 

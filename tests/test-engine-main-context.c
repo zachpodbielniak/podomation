@@ -618,6 +618,9 @@ test_failed_handler_is_still_retried(void)
     /* each failed attempt is a warning, which is what is expected */
     fatal = g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
     pod_mock_event_source_fire(source_of(engine), "on_test", NULL);
+    /* The event is parked between the attempts. */
+    while (pod_engine_has_parked_pipe(engine))
+        g_main_context_iteration(NULL, TRUE);
     g_log_set_always_fatal(fatal);
 
     calls = calls_named(handler, "bad");

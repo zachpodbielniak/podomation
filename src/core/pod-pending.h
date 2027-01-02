@@ -40,6 +40,9 @@
  *       return pod_pending_wait(pending, result, NULL);
  *   }
  *
+ * A handler whose work blocks need not see to all that: pod_pending_run()
+ * has the work done on a worker thread while the pipe is parked.
+ *
  * While a pipe is parked the engine queues the events that arrive and
  * dispatches them, in order, once it has finished (see "Pending answers"
  * in docs/engine-features.org). Stopping or reloading the engine fails a
@@ -84,8 +87,9 @@ GType pod_pending_get_type(void) G_GNUC_CONST;
  * stack of its own, on the engine's thread, while the engine is running
  * and not being stopped or reloaded. Anywhere else -- a handler called
  * from a worker thread (handler_timeout_seconds > 0), a direct call
- * outside any dispatch, an engine that could not map a stack -- this
- * answers %NULL and the handler does its work in place, as before.
+ * outside any dispatch, a main loop that another handler is waited for in,
+ * an engine that could not map a stack -- this answers %NULL and the
+ * handler does its work in place, as before.
  *
  * Returns: (transfer full) (nullable): a pending answer holding two
  *   references (see #PodPending), or %NULL when the pipe cannot park here
@@ -138,5 +142,59 @@ void pod_pending_complete(PodPending *self,
 gboolean pod_pending_wait(PodPending  *self,
                           GVariant   **result,
                           GError     **error);
+
+/**
+ * PodPendingWork:
+ * @data: what pod_pending_run() was given for it
+ * @cancellable: (nullable): cancelled when nobody waits for the answer any
+ *   more; %NULL where that cannot happen
+ * @error: return location for a #GError
+ *
+ * Work that blocks. It runs on a worker thread, or where pod_pending_run()
+ * was called when the pipe could not park. So it may use nothing but @data,
+ * which has to hold copies or references: it can outlive the handler that
+ * started it and the handler's module.
+ *
+ * Returns: (transfer full) (nullable): the answer; a floating reference is
+ *   sunk. %NULL is an answer too, unless @error is set
+ *
+ * Since: 1.11.0
+ */
+typedef GVariant *(*PodPendingWork)(gpointer       data,
+                                    GCancellable  *cancellable,
+                                    GError       **error);
+
+/**
+ * pod_pending_run:
+ * @timeout_ms: as for pod_pending_begin(); it does not apply where the pipe
+ *   cannot park
+ * @work: (scope notified) (closure data) (destroy destroy): the work
+ * @data: (nullable): what it gets
+ * @destroy: (nullable): frees @data once @work has returned, on the same
+ *   thread
+ * @result: (out) (optional) (transfer full) (nullable): the answer
+ * @error: (out) (optional): why there is none
+ *
+ * Has @work done and returns its answer. Where the handler that calls this
+ * may park its pipe, @work runs on a thread of its own meanwhile and the
+ * engine's goes on; anywhere else it is called in place (see
+ * pod_pending_begin()).
+ *
+ * When the time is up, or the engine has given up the pipe -- a filter that
+ * is cancelled, a stop, a reload -- this returns at once and @cancellable is
+ * cancelled. Whatever @work then still answers is dropped.
+ *
+ * Returns: %TRUE when @work answered without an error
+ *
+ * Since: 1.11.0
+ */
+gboolean pod_pending_run(guint            timeout_ms,
+                         PodPendingWork   work,
+                         gpointer         data,
+                         GDestroyNotify   destroy,
+                         GVariant       **result,
+                         GError         **error);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(PodPending, pod_pending_unref)
 
 G_END_DECLS

@@ -61,6 +61,7 @@ G_LOCK_DEFINE_STATIC(dispatches);
 static PodEventFrame *engine_frame(PodEngine *self);
 static void event_frame_abandoned(PodEventFrame *frame, guint64 n);
 static gboolean engine_dispatch_aborting(PodEngine *self);
+static void engine_pause(PodEngine *self, gdouble us);
 static gboolean engine_dispatch_filters(PodEngine *self);
 
 /*
@@ -2415,7 +2416,8 @@ dispatch_binding(PodEngine   *self,
                  GVariant    *event_data,
                  GHashTable  *result_scope)
 {
-    PodModule        *handler;
+    /* Kept: while it is parked its pod may be removed, and it with it. */
+    g_autoptr(PodModule) handler = NULL;
     GVariant         *params;
     const gchar      *result_name;
     gboolean          ok;
@@ -2494,7 +2496,7 @@ dispatch_binding(PodEngine   *self,
         }
     }
 
-    handler = pod_binding_get_handler(binding);
+    g_set_object(&handler, pod_binding_get_handler(binding));
     if (handler == NULL)
     {
         g_warning("pod-engine: binding for event '%s' has no "
@@ -2677,7 +2679,7 @@ dispatch_binding(PodEngine   *self,
                      stage_idx++)
                 {
                     PodBinding  *stage_binding;
-                    PodModule   *stage_handler;
+                    g_autoptr(PodModule) stage_handler = NULL;
                     const gchar *stage_result_name;
                     GVariant    *stage_params = NULL;
                     gboolean     stage_ok;
@@ -2693,7 +2695,8 @@ dispatch_binding(PodEngine   *self,
 
                     stage_binding = g_ptr_array_index(pipe_stages,
                                                        stage_idx);
-                    stage_handler = pod_binding_get_handler(stage_binding);
+                    g_set_object(&stage_handler,
+                                 pod_binding_get_handler(stage_binding));
 
                     if (stage_handler == NULL ||
                         !POD_IS_EVENT_HANDLER(stage_handler))
@@ -3029,6 +3032,21 @@ engine_restore_own_vars(PodEngine     *self,
                         GHashTable    *scope);
 
 /* --- Statement dispatch --- */
+
+/* How long a `retry` waits before @attempt, which is not its first. */
+static gdouble
+retry_delay_ms(PodDslRetryPolicy *policy,
+               guint              attempt)
+{
+    gdouble delay_ms = policy->initial_delay_ms;
+
+    if (g_strcmp0(policy->backoff_strategy, "linear") == 0)
+        return delay_ms * attempt;
+    if (g_strcmp0(policy->backoff_strategy, "exponential") == 0)
+        return delay_ms * (gdouble)(G_GUINT64_CONSTANT(1)
+                                    << MIN(attempt - 1, 62));
+    return delay_ms;
+}
 
 /* Forward declaration for mutual recursion */
 static PodDispatchResult
@@ -3667,32 +3685,17 @@ dispatch_statements(PodEngine      *self,
 
                 for (attempt = 0; attempt < max_attempts; attempt++)
                 {
-                    /* Neither sleep nor try again for an engine that is
+                    /* Neither wait nor try again for an engine that is
                      * unwinding this pipe. */
                     if (attempt > 0 && engine_dispatch_aborting(self))
                         break;
 
                     if (attempt > 0)
                     {
-                        guint delay_ms;
-
                         self->stats->retries_attempted++;
-
-                        /* Compute backoff delay */
-                        delay_ms = policy->initial_delay_ms;
-                        if (g_strcmp0(policy->backoff_strategy,
-                                      "linear") == 0)
-                        {
-                            delay_ms = policy->initial_delay_ms * attempt;
-                        }
-                        else if (g_strcmp0(policy->backoff_strategy,
-                                           "exponential") == 0)
-                        {
-                            delay_ms = policy->initial_delay_ms *
-                                       (1u << (attempt - 1));
-                        }
-
-                        g_usleep((gulong)delay_ms * 1000);
+                        /* Given up in here, it calls nothing below. */
+                        engine_pause(self, retry_delay_ms(policy, attempt) *
+                                           1000.0);
                     }
 
                     {
@@ -4097,7 +4100,7 @@ dispatch_statements(PodEngine      *self,
                 PodDslWaitStmt *ws = stmt->wait_stmt;
                 const gchar    *d = ws->duration;
                 gdouble         val;
-                gulong          sleep_us = 0;
+                gdouble         unit;   /* in microseconds */
                 gchar          *end = NULL;
 
                 /*
@@ -4112,27 +4115,16 @@ dispatch_statements(PodEngine      *self,
                     break;
                 }
 
-                if (end == NULL || *end == '\0' ||
-                    g_strcmp0(end, "ms") == 0)
-                {
-                    sleep_us = (gulong)(val * 1000.0);
-                }
+                if (*end == '\0' || g_strcmp0(end, "ms") == 0)
+                    unit = 1000.0;
                 else if (g_strcmp0(end, "us") == 0)
-                {
-                    sleep_us = (gulong)val;
-                }
+                    unit = 1.0;
                 else if (g_strcmp0(end, "s") == 0)
-                {
-                    sleep_us = (gulong)(val * 1000000.0);
-                }
+                    unit = 1000000.0;
                 else if (g_strcmp0(end, "m") == 0)
-                {
-                    sleep_us = (gulong)(val * 60000000.0);
-                }
+                    unit = 60000000.0;
                 else if (g_strcmp0(end, "h") == 0)
-                {
-                    sleep_us = (gulong)(val * 3600000000.0);
-                }
+                    unit = 3600000000.0;
                 else
                 {
                     g_warning("pod-engine: unknown duration suffix '%s'",
@@ -4140,8 +4132,7 @@ dispatch_statements(PodEngine      *self,
                     break;
                 }
 
-                if (sleep_us > 0)
-                    g_usleep(sleep_us);
+                engine_pause(self, val * unit);
             }
             break;
 
@@ -5952,8 +5943,11 @@ engine_call_outcome(PodEngine *self,
     }
     if (ended)
         self->ended_pipes++;
-    return ended || engine_dispatch_cancelled(self) ? POD_CALL_ENDED
-                                                    : POD_CALL_COUNTED;
+
+    /* Nor has one failed that was given up by a stop or a reload. */
+    return ended || engine_dispatch_cancelled(self) ||
+           (!ok && engine_dispatch_aborting(self)) ? POD_CALL_ENDED
+                                                   : POD_CALL_COUNTED;
 }
 
 /* A handler called with @event_data has something to say of its call:
@@ -6657,9 +6651,13 @@ pod_pending_begin(guint timeout_ms)
     }
     G_UNLOCK(dispatches);
 
-    /* Not on a dispatch's stack, or its engine is being stopped. */
+    /*
+     * Not on a dispatch's stack, or its engine is being stopped. Or called
+     * by a source of a main loop that a handler waits in: that loop, too,
+     * is on the stack that would be switched away from.
+     */
     if (d == NULL || d->aborting || d->parked_on != NULL ||
-        d->engine->parking_blocked > 0)
+        d->engine->parking_blocked > 0 || g_main_depth() > d->main_depth)
         return NULL;
 
     self = g_new0(PodPending, 1);
@@ -6744,6 +6742,65 @@ pod_pending_wait(PodPending  *self,
     else
         g_clear_pointer(&answer, g_variant_unref);
     return TRUE;
+}
+
+/* A year. Past it nobody can tell, and it is still a number of ms. */
+#define POD_PAUSE_MAX_US (366.0 * 24 * 3600 * G_USEC_PER_SEC)
+
+/*
+ * engine_pause:
+ *
+ * The rule waits for @us microseconds: its pipe is parked, like one whose
+ * handler answers later, and the thread goes on. Nobody answers; it is the
+ * deadline that ends it.
+ *
+ * Where it cannot park (pod_pending_begin()) the thread sleeps, except for
+ * an event that is dispatched because the engine is about to stop or reload.
+ * There is no waiting for that: a pipe that was parked in such a wait has
+ * just been given up, and so is this one. What is fired after that, by a
+ * handler of on_shutdown for one, does wait.
+ */
+static void
+engine_pause(PodEngine *self,
+             gdouble    us)
+{
+    guint64 left;   /* in ms */
+
+    if (!(us > 0))
+        return;
+    us   = MIN(us, POD_PAUSE_MAX_US);
+    left = (guint64)((us + 999.0) / 1000.0);
+
+    if (self->settling)
+    {
+        PodDispatch *d = engine_dispatch_here(self);
+
+        if (d != NULL)
+        {
+            g_message("pod-engine: giving up the wait of '%s' (the engine "
+                      "is stopping or reloading)", d->event_name);
+            d->aborting = TRUE;
+            return;
+        }
+    }
+
+    while (left > 0)
+    {
+        guint       ms      = (guint)MIN(left, (guint64)G_MAXINT);
+        PodPending *pending = pod_pending_begin(ms);
+
+        if (pending == NULL)
+        {
+            g_usleep((gulong)MIN(us, left * 1000.0));
+            return;
+        }
+
+        pod_pending_unref(pending);   /* the completer's */
+        (void)pod_pending_wait(pending, NULL, NULL);
+        if (engine_dispatch_aborting(self))
+            return;
+        left -= ms;
+    }
 }
 
 /*

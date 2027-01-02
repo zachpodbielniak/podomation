@@ -952,7 +952,6 @@ test_loopback_follow_false_returns_the_redirect(void)
 
     g_assert_true(execute_http_request(m, "GET", url, params, &result));
     g_assert_nonnull(result);
-    g_variant_ref_sink(result);
     g_assert_cmpuint(result_status(result), ==, SOUP_STATUS_FOUND);
     g_assert_cmpuint(g_atomic_int_get(&r->elsewhere_hits), ==, 0);
 
@@ -974,7 +973,6 @@ test_loopback_anonymous_request_follows(void)
 
     g_assert_true(execute_http_request(m, "GET", url, params, &result));
     g_assert_nonnull(result);
-    g_variant_ref_sink(result);
     g_assert_cmpuint(result_status(result), ==, SOUP_STATUS_OK);
     g_assert_cmpuint(g_atomic_int_get(&r->elsewhere_hits), ==, 1);
 

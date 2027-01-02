@@ -42,6 +42,7 @@ AI_LIBS = $(AI_GLIB_STATIC) $(AI_GLIB_MCP_STATIC) $(AI_GLIB_YAML_GLIB_STATIC) $(
 # Updating a dependency archive or shared helper must relink existing modules.
 $(CHAT_SO) $(CLAUDE_CODE_SO) $(OPENCODE_SO) $(GROK_BUILD_SO) $(CLASSIFY_SO) $(DIGEST_SO) $(VISION_SO): $(AI_GLIB_STATIC) $(AI_GLIB_MCP_STATIC) $(AI_GLIB_YAML_GLIB_STATIC)
 $(CHAT_SO) $(CLASSIFY_SO) $(DIGEST_SO): base/pod-ai-provider.h
+$(CLASSIFY_SO) $(DIGEST_SO): base/pod-ai-ask.h
 
 .PHONY: all
 all: $(CHAT_SO) $(CLAUDE_CODE_SO) $(OPENCODE_SO) $(GROK_BUILD_SO) \

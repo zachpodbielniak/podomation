@@ -21,8 +21,7 @@
 #include <string.h>
 
 #include <podomation.h>
-#include <ai-glib.h>
-#include "../base/pod-ai-provider.h"
+#include "../base/pod-ai-ask.h"
 
 #include "pod-ai-classify-module.h"
 
@@ -53,125 +52,6 @@ G_DEFINE_FINAL_TYPE_WITH_CODE(
     PodAiClassifyModule, pod_ai_classify_module, POD_TYPE_MODULE,
     G_IMPLEMENT_INTERFACE(POD_TYPE_EVENT_HANDLER,
                           pod_ai_classify_module_event_handler_init))
-
-/* ------------------------------------------------------------------ */
-/* Provider factory (mirrors create_provider_by_name in ai_chat)       */
-/* ------------------------------------------------------------------ */
-
-static AiProvider *
-classify_create_provider(const gchar *provider_name,
-                         const gchar *api_key)
-{
-    g_autoptr(GError) error = NULL;
-    AiProvider *provider;
-
-    provider = pod_ai_provider_new(provider_name, api_key, NULL, TRUE, &error);
-    if (provider == NULL)
-        g_warning("AI handler: %s", error->message);
-    return provider;
-}
-
-/* ------------------------------------------------------------------ */
-/* Sync "ask" helper: drives async API on a private GMainContext       */
-/* ------------------------------------------------------------------ */
-
-typedef struct
-{
-    GMainLoop  *loop;
-    gchar      *response_text;  /* transfer full; NULL on error */
-} AskSyncData;
-
-static void
-on_ask_complete(GObject      *source,
-                GAsyncResult *result,
-                gpointer      user_data)
-{
-    AskSyncData *data     = (AskSyncData *)user_data;
-    AiResponse  *response = NULL;
-    GError      *error    = NULL;
-    gchar       *text;
-
-    response = ai_provider_chat_finish(AI_PROVIDER(source), result, &error);
-    if (response != NULL)
-    {
-        text = ai_response_get_text(response);
-        data->response_text = text; /* already transfer full from getter */
-        g_object_unref(response);
-    }
-    else
-    {
-        if (error != NULL)
-        {
-            g_warning("ai_classify: LLM request failed: %s", error->message);
-            g_error_free(error);
-        }
-        data->response_text = NULL;
-    }
-
-    g_main_loop_quit(data->loop);
-}
-
-/*
- * classify_ask_sync:
- *
- * Sends system_prompt + user_prompt to @provider and returns the trimmed
- * response text.  Runs the async API to completion on a private context.
- * Returns NULL on failure.  Caller must g_free() the result.
- */
-static gchar *
-classify_ask_sync(AiProvider  *provider,
-                  const gchar *system_prompt,
-                  const gchar *user_prompt,
-                  gint         max_tokens)
-{
-    GMainContext *ctx;
-    GMainLoop    *loop;
-    AskSyncData   data;
-    AiMessage    *msg;
-    GList        *messages;
-    gchar        *trimmed;
-    gchar        *result;
-
-    ctx  = g_main_context_new();
-    loop = g_main_loop_new(ctx, FALSE);
-
-    data.loop          = loop;
-    data.response_text = NULL;
-
-    msg      = ai_message_new_user(user_prompt);
-    messages = g_list_append(NULL, msg);
-
-    g_main_context_push_thread_default(ctx);
-
-    ai_provider_chat_async(
-        provider,
-        messages,
-        system_prompt,
-        max_tokens,
-        NULL,   /* no tools */
-        NULL,   /* no cancellable */
-        on_ask_complete,
-        &data
-    );
-
-    g_main_loop_run(loop);
-
-    g_main_context_pop_thread_default(ctx);
-
-    g_list_free(messages);
-    g_object_unref(msg);
-    g_main_loop_unref(loop);
-    g_main_context_unref(ctx);
-
-    if (data.response_text == NULL)
-        return NULL;
-
-    /* Trim leading/trailing whitespace from the label */
-    trimmed = g_strstrip(data.response_text);
-    result  = g_strdup(trimmed);
-    g_free(data.response_text);
-    return result;
-}
 
 /* ------------------------------------------------------------------ */
 /* PodEventHandler interface                                           */
@@ -238,9 +118,7 @@ classify_handle_event(PodEventHandler  *handler,
     PodAiClassifyModule *self = POD_AI_CLASSIFY_MODULE(handler);
     const gchar         *text   = NULL;
     const gchar         *labels = NULL;
-    AiProvider          *provider;
-    gchar               *system_prompt;
-    gchar               *label;
+    g_autoptr(GVariant)  label  = NULL;
     GVariantBuilder      builder;
 
     (void)event_data;
@@ -282,31 +160,12 @@ classify_handle_event(PodEventHandler  *handler,
         return FALSE;
     }
 
-    /* Build the provider lazily */
-    provider = classify_create_provider(
-        self->provider_name != NULL ? self->provider_name : "claude",
-        self->api_key);
-
-    if (provider == NULL)
-    {
-        g_warning("ai_classify: failed to create provider '%s'",
-                  self->provider_name != NULL ? self->provider_name : "claude");
-        if (result != NULL) *result = NULL;
-        return FALSE;
-    }
-
-    if (self->model != NULL && self->model[0] != '\0' && AI_IS_CLIENT(provider))
-        ai_client_set_model(AI_CLIENT(provider), self->model);
-
-    system_prompt = g_strdup_printf(
-        "You are a classifier. Reply with EXACTLY one of these labels "
-        "and nothing else: %s", labels);
-
-    label = classify_ask_sync(provider, system_prompt, text, 64);
-
-    g_free(system_prompt);
-    g_object_unref(provider);
-
+    label = pod_ai_ask("ai_classify", self->provider_name, self->model,
+                       self->api_key,
+                       g_strdup_printf("You are a classifier. Reply with "
+                                       "EXACTLY one of these labels and "
+                                       "nothing else: %s", labels),
+                       text, 64, TRUE);
     if (label == NULL)
     {
         if (result != NULL) *result = NULL;
@@ -315,11 +174,8 @@ classify_handle_event(PodEventHandler  *handler,
 
     /* Build result GVariant */
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&builder, "{sv}", "label",
-                          pod_variant_new_string_lossy(label));
-    g_variant_builder_add(&builder, "{sv}", "text",
-                          pod_variant_new_string_lossy(label));
-    g_free(label);
+    g_variant_builder_add(&builder, "{sv}", "label", label);
+    g_variant_builder_add(&builder, "{sv}", "text", label);
 
     if (result != NULL)
         *result = g_variant_ref_sink(g_variant_builder_end(&builder));
@@ -416,9 +272,12 @@ pod_ai_classify_module_get_help(PodModule *module)
         "             XAI_API_KEY / GROK_API_KEY (grok)\n"
         "\n"
         "BACKEND\n"
-        "  Uses ai-glib's AiClient sync API (ai_client_chat_sync equivalent\n"
-        "  driven via a private GMainContext + GMainLoop). Supports all\n"
-        "  ai-glib HTTP providers: claude, openai, gemini, grok, ollama, openai-compatible.\n"
+        "  ai-glib, on a thread of its own: while the model thinks, the engine\n"
+        "  goes on with other things (see \"Pending answers\" in\n"
+        "  docs/engine-features.org). One that is silent is given up at\n"
+        "  ai-glib's timeout (120 s), one that never finishes after 10 minutes.\n"
+        "  All ai-glib HTTP providers: claude, openai, gemini, grok, ollama,\n"
+        "  openai-compatible.\n"
         "\n"
         "HANDLERS\n"
         "  classify(text, labels)\n"
