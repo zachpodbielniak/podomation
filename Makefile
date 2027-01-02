@@ -167,6 +167,10 @@ $(OUTDIR)/tests/test-ai-grok-build-module: $(TESTDIR)/test-ai-grok-build-module.
 $(OUTDIR)/tests/test-ai-codex-cli-module $(OUTDIR)/tests/test-ai-cursor-module $(OUTDIR)/tests/test-ai-antigravity-module: $(OUTDIR)/tests/%: $(TESTDIR)/%.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -Imodules/ai/base -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
 
+# The network and json modules against a hostile server, some of it with an engine
+$(OUTDIR)/tests/test-network-hostile: $(TESTDIR)/test-network-hostile.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+
 # The network, nats and two ai modules, dispatched to by an engine
 $(OUTDIR)/tests/test-parking-modules: $(TESTDIR)/test-parking-modules.c $(TEST_MOCK_OBJS) $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
