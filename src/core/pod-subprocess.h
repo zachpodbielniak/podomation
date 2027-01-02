@@ -193,10 +193,11 @@ gboolean pod_subprocess_run_sync_environ(const gchar *const  *argv,
  * @timeout_ms: time budget in milliseconds; 0 uses
  *   %POD_SUBPROCESS_DEFAULT_TIMEOUT_MS, %POD_SUBPROCESS_NO_TIMEOUT waits
  *   for ever
- * @cancellable: (nullable): a #GCancellable, or %NULL. Cancelling it
- *   kills the child's process group, the same way the deadline does,
- *   and the callback runs with %G_IO_ERROR_CANCELLED after the child
- *   has been reaped. A deadline that already fired stays a timeout.
+ * @cancellable: (nullable): a #GCancellable, or %NULL. Cancelling it,
+ *   from any thread, kills the child's process group as the deadline does:
+ *   the signal has been sent when g_cancellable_cancel() returns. @callback
+ *   is then given %G_IO_ERROR_CANCELLED, once the child has been reaped. A
+ *   run that had already timed out or finished keeps that as its answer
  * @callback: (scope async): called when the child finishes, is killed on
  *   timeout, or is cancelled
  * @user_data: user data for @callback

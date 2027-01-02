@@ -15,7 +15,6 @@
 #include <podomation.h>
 #include <glib/gstdio.h>
 
-#include <errno.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/types.h>
@@ -321,12 +320,28 @@ process_gone_within(pid_t pid, guint timeout_ms)
 }
 
 /*
- * A zombie keeps its process group id until whoever adopted it reaps
- * it. kill(-pgrp, 0) still succeeds then, so a pid that
- * process_is_alive() already calls gone can leave the group looking
- * occupied. Wait out that reap. A member that is still running does
- * not clear inside this window.
+ * Whether somebody in the group @pgrp still runs. Asked of /proc and not of
+ * kill(-pgrp, 0), which also finds a zombie that whoever adopted it has not
+ * reaped yet.
  */
+static gboolean
+group_is_alive(pid_t pgrp)
+{
+    g_autoptr(GDir) proc = g_dir_open("/proc", 0, NULL);
+    const gchar    *name;
+
+    g_assert_nonnull(proc);
+    while ((name = g_dir_read_name(proc)) != NULL)
+    {
+        gint64 pid = g_ascii_strtoll(name, NULL, 10);
+
+        if (pid > 0 && process_is_alive((pid_t)pid) &&
+            getpgid((pid_t)pid) == pgrp)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static gboolean
 group_gone_within(pid_t pgrp, guint timeout_ms)
 {
@@ -334,16 +349,14 @@ group_gone_within(pid_t pgrp, guint timeout_ms)
 
     deadline = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
 
-    for (;;)
+    while (group_is_alive(pgrp))
     {
-        if (kill((pid_t)(-pgrp), 0) < 0)
-            return TRUE;
-
         if (g_get_monotonic_time() > deadline)
             return FALSE;
 
-        g_usleep(20 * 1000);
+        g_usleep(5 * 1000);
     }
+    return TRUE;
 }
 
 /*
@@ -439,170 +452,291 @@ test_subprocess_timeout_kills_the_group(void)
     g_error_free(error);
 }
 
-/* The process group of @pid, or 0 when /proc cannot say. */
-static pid_t
-process_pgrp(pid_t pid)
+/* ------------------------------------------------------------------ */
+/* Test: the caller's cancellable                                       */
+/* ------------------------------------------------------------------ */
+
+typedef struct _CancelRun
 {
-    gchar       *path;
-    gchar       *stat = NULL;
-    const gchar *rest;
-    gchar       *end = NULL;
-    pid_t        pgrp = 0;
-
-    path = g_strdup_printf("/proc/%d/stat", (gint)pid);
-    if (!g_file_get_contents(path, &stat, NULL, NULL))
-    {
-        g_free(path);
-        return 0;
-    }
-    g_free(path);
-    rest = strrchr(stat, ')');
-    if (rest != NULL)
-    {
-        const gchar *p = rest + 1;
-
-        while (*p == ' ')
-            p++;
-        while (*p != '\0' && *p != ' ')
-            p++;
-        while (*p == ' ')
-            p++;
-        (void)g_ascii_strtoll(p, &end, 10);
-        p = (end != NULL) ? end : p;
-        while (*p == ' ')
-            p++;
-        pgrp = (pid_t)g_ascii_strtoll(p, NULL, 10);
-    }
-    g_free(stat);
-    return pgrp;
-}
-
-/*
- * Cancelling the call kills the group, the same way the deadline does.
- * The callback is G_IO_ERROR_CANCELLED and it arrives well before the
- * deadline. The pid file is polled without blocking the loop.
- */
-typedef struct _CancelCtx
-{
-    GMainLoop    *loop;
-    GCancellable *cancel;
+    gchar        *dir;
     gchar        *pid_file;
+    GCancellable *cancellable;
     gboolean      finished;
     gboolean      ok;
+    gchar        *text;
     GError       *error;
-    gint64        start;
-    pid_t         grandchild;
-    pid_t         pgrp;
-    guint         poll_id;
-} CancelCtx;
+} CancelRun;
 
 static void
-on_cancel_done(GObject      *source_object,
-               GAsyncResult *result,
-               gpointer      user_data)
+on_cancel_run_done(GObject      *source_object,
+                   GAsyncResult *result,
+                   gpointer      user_data)
 {
-    CancelCtx *ctx = user_data;
+    CancelRun *run = user_data;
 
     (void)source_object;
-    ctx->ok = pod_subprocess_run_finish(result, NULL, NULL, NULL, &ctx->error);
-    ctx->finished = TRUE;
-    g_main_loop_quit(ctx->loop);
+    g_assert_false(run->finished);
+    run->ok = pod_subprocess_run_finish(result, &run->text, NULL, NULL,
+                                        &run->error);
+    run->finished = TRUE;
 }
 
-static gboolean
-cancel_when_grandchild(gpointer user_data)
-{
-    CancelCtx *ctx = user_data;
-    gchar     *text = NULL;
-    gint64     value;
-
-    if (ctx->grandchild == 0 &&
-        g_get_monotonic_time() - ctx->start > 2 * G_TIME_SPAN_SECOND)
-    {
-        ctx->poll_id = 0;
-        g_cancellable_cancel(ctx->cancel);
-        return G_SOURCE_REMOVE;
-    }
-
-    if (!g_file_get_contents(ctx->pid_file, &text, NULL, NULL))
-        return G_SOURCE_CONTINUE;
-
-    value = g_ascii_strtoll(text, NULL, 10);
-    g_free(text);
-    if (value <= 1 || !process_is_alive((pid_t)value))
-        return G_SOURCE_CONTINUE;
-
-    ctx->grandchild = (pid_t)value;
-    ctx->pgrp = process_pgrp(ctx->grandchild);
-    ctx->poll_id = 0;
-    g_cancellable_cancel(ctx->cancel);
-    return G_SOURCE_REMOVE;
-}
-
+/* Runs @script with sh; its $1 is the file to leave a pid in. */
 static void
-test_subprocess_cancel_kills_the_group(void)
+cancel_run_start(CancelRun *run, const gchar *script, guint timeout_ms)
 {
-    g_autofree gchar *dir = NULL;
-    g_autofree gchar *pid_file = NULL;
-    const gchar      *argv[6];
-    CancelCtx         ctx;
-    gboolean          gone;
-    gint64            elapsed_ms;
+    const gchar *argv[6];
 
-    dir = g_dir_make_tmp("pod-subprocess-cancel-XXXXXX", NULL);
-    g_assert_nonnull(dir);
-    pid_file = g_build_filename(dir, "grandchild", NULL);
+    memset(run, 0, sizeof(*run));
+    run->dir = g_dir_make_tmp("pod-subprocess-cancel-XXXXXX", NULL);
+    g_assert_nonnull(run->dir);
+    run->pid_file    = g_build_filename(run->dir, "pid", NULL);
+    run->cancellable = g_cancellable_new();
 
     argv[0] = "/bin/sh";
     argv[1] = "-c";
-    argv[2] = "sleep 3600 & echo $! > \"$1\"; sleep 3600";
+    argv[2] = script;
     argv[3] = "sh";
-    argv[4] = pid_file;
+    argv[4] = run->pid_file;
     argv[5] = NULL;
+    pod_subprocess_run_async(argv, NULL, timeout_ms, run->cancellable,
+                             on_cancel_run_done, run);
+}
 
-    ctx.loop = g_main_loop_new(NULL, FALSE);
-    ctx.cancel = g_cancellable_new();
-    ctx.pid_file = pid_file;
-    ctx.finished = FALSE;
-    ctx.ok = FALSE;
-    ctx.error = NULL;
-    ctx.start = g_get_monotonic_time();
-    ctx.grandchild = 0;
-    ctx.pgrp = 0;
-    ctx.poll_id = 0;
+/* Turns the loop until the answer is there. */
+static void
+cancel_run_wait(CancelRun *run, guint timeout_ms)
+{
+    gint64 deadline;
 
-    /*
-     * Longer than the assert below, so a cancel that does not kill
-     * still ends, and the failure is the late callback rather than a
-     * hung suite. 10000 ms is that bound.
-     */
-    pod_subprocess_run_async(argv, NULL, 10000, ctx.cancel,
-                             on_cancel_done, &ctx);
-    ctx.poll_id = g_timeout_add(50, cancel_when_grandchild, &ctx);
-    g_main_loop_run(ctx.loop);
-    if (ctx.poll_id != 0)
-        g_source_remove(ctx.poll_id);
+    deadline = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+    while (!run->finished && g_get_monotonic_time() < deadline)
+    {
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(1000);
+    }
+    g_assert_true(run->finished);
+}
 
-    elapsed_ms = (g_get_monotonic_time() - ctx.start) / 1000;
-    gone = ctx.grandchild > 0 && process_gone_within(ctx.grandchild, 3000);
-    if (ctx.grandchild > 0 && !gone)
-        kill(ctx.grandchild, SIGKILL);
+static void
+cancel_run_clear(CancelRun *run)
+{
+    g_unlink(run->pid_file);
+    g_rmdir(run->dir);
+    g_free(run->pid_file);
+    g_free(run->dir);
+    g_free(run->text);
+    g_clear_error(&run->error);
+    g_object_unref(run->cancellable);
+}
 
-    g_unlink(pid_file);
-    g_rmdir(dir);
+/* Neither of them minds SIGTERM. */
+#define CANCEL_GROUP_SCRIPT \
+    "trap '' TERM; sleep 3600 & echo $! > \"$1\"; sleep 3600"
 
-    g_assert_true(ctx.finished);
-    g_assert_false(ctx.ok);
-    g_assert_error(ctx.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
-    g_assert_cmpint(elapsed_ms, <, TEST_TIMEOUT_MS);
-    g_assert_cmpint(ctx.grandchild, >, 1);
-    g_assert_cmpint(ctx.pgrp, >, 1);
-    g_assert_true(gone);
-    g_assert_true(group_gone_within(ctx.pgrp, 3000));
+/*
+ * Cancelling kills the group as the deadline does, and at once: the loop
+ * does not turn between the cancel and the check, because that of an
+ * engine that is stopping may not turn again. The answer comes from the
+ * loop, and is the cancel's.
+ */
+static void
+test_subprocess_cancel_kills_the_group(void)
+{
+    CancelRun run;
+    pid_t     grandchild;
+    pid_t     pgrp;
 
-    g_error_free(ctx.error);
-    g_object_unref(ctx.cancel);
-    g_main_loop_unref(ctx.loop);
+    cancel_run_start(&run, CANCEL_GROUP_SCRIPT, 60000);
+    grandchild = read_pid_file(run.pid_file);
+    g_assert_cmpint(grandchild, >, 1);
+    pgrp = getpgid(grandchild);
+    g_assert_cmpint(pgrp, >, 1);
+    g_assert_cmpint(pgrp, !=, getpgrp());
+    g_assert_true(group_is_alive(pgrp));
+
+    g_cancellable_cancel(run.cancellable);
+    g_assert_true(group_gone_within(pgrp, 1000));
+    g_assert_false(run.finished);
+
+    cancel_run_wait(&run, 5000);
+    g_assert_false(run.ok);
+    g_assert_error(run.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    cancel_run_clear(&run);
+}
+
+/*
+ * The child has ended and been reaped, and what it started has its pipe. The
+ * group is still there, under the number of a process that is not.
+ */
+static void
+test_subprocess_cancel_kills_what_is_left(void)
+{
+    CancelRun run;
+    pid_t     left;
+    pid_t     pgrp;
+    gint64    end;
+
+    cancel_run_start(&run, "sleep 3600 & echo $! > \"$1\"", 60000);
+    left = read_pid_file(run.pid_file);
+    g_assert_cmpint(left, >, 1);
+    pgrp = getpgid(left);
+    g_assert_cmpint(pgrp, !=, getpgrp());
+
+    /* GLib reaps it on a thread of its own. */
+    end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (kill(pgrp, 0) == 0 && g_get_monotonic_time() < end)
+        g_usleep(1000);
+    g_assert_cmpint(kill(pgrp, 0), !=, 0);
+    g_usleep(50 * 1000);
+    g_assert_true(process_is_alive(left));
+
+    g_cancellable_cancel(run.cancellable);
+    g_assert_true(process_gone_within(left, 1000));
+    cancel_run_wait(&run, 5000);
+    g_assert_error(run.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    cancel_run_clear(&run);
+}
+
+static gpointer
+cancel_thread(gpointer data)
+{
+    g_cancellable_cancel(G_CANCELLABLE(data));
+    return NULL;
+}
+
+/* From another thread, while the loop turns and while the child ends. */
+static void
+test_subprocess_cancel_from_a_thread(void)
+{
+    guint cancelled = 0;
+    guint i;
+
+    for (i = 0; i < 60; i++)
+    {
+        CancelRun run;
+        GThread  *thread;
+
+        /* i ms or so after the start: before, at and after its end. */
+        cancel_run_start(&run, "sleep 0.01; echo done", 60000);
+        g_usleep((i % 20) * 1000);
+        thread = g_thread_new("cancel", cancel_thread, run.cancellable);
+        cancel_run_wait(&run, 10000);
+        g_thread_join(thread);
+
+        if (run.ok)
+            g_assert_cmpstr(run.text, ==, "done\n");
+        else
+        {
+            g_assert_error(run.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+            cancelled++;
+        }
+        cancel_run_clear(&run);
+    }
+    g_test_message("%u of %u were cancelled in time", cancelled, i);
+    g_assert_cmpuint(cancelled, >, 0);
+}
+
+/* Cancelled before the call: nothing is started, so nobody finds out that
+ * there is no such program. */
+static void
+test_subprocess_cancelled_before(void)
+{
+    static const gchar *const argv[] = { "/nonexistent/program", NULL };
+    CancelRun                 run;
+
+    cancel_run_start(&run, "exit 0", 60000);
+    cancel_run_wait(&run, 5000);
+    g_assert_true(run.ok);
+    g_clear_pointer(&run.text, g_free);
+    run.finished = FALSE;
+
+    g_cancellable_cancel(run.cancellable);
+    pod_subprocess_run_async(argv, NULL, 60000, run.cancellable,
+                             on_cancel_run_done, &run);
+    g_assert_false(run.finished);
+    cancel_run_wait(&run, 5000);
+    g_assert_error(run.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    cancel_run_clear(&run);
+}
+
+/* What ended the run first is the answer: a timeout stays a timeout. */
+static void
+test_subprocess_cancel_after_timeout(void)
+{
+    CancelRun run;
+    pid_t     grandchild;
+
+    cancel_run_start(&run, CANCEL_GROUP_SCRIPT, 500);
+    grandchild = read_pid_file(run.pid_file);
+    g_assert_cmpint(grandchild, >, 1);
+
+    /* One turn of the loop, for the deadline to kill it. What the run makes
+     * of that takes another. */
+    g_usleep(600 * 1000);
+    g_main_context_iteration(NULL, FALSE);
+    g_assert_true(process_gone_within(grandchild, 1000));
+    g_assert_false(run.finished);
+
+    g_cancellable_cancel(run.cancellable);
+    cancel_run_wait(&run, 5000);
+    g_assert_error(run.error, POD_ERROR, POD_ERROR_SUBPROCESS_TIMEOUT);
+    cancel_run_clear(&run);
+}
+
+/*
+ * Somebody who has left the group is not killed, and has the pipe. The
+ * answer does not wait for him.
+ */
+static void
+test_subprocess_cancel_leaves_the_pipe(void)
+{
+    CancelRun run;
+    pid_t     gone_off;
+
+    cancel_run_start(&run,
+                     "setsid sh -c 'echo $$ > \"$1\"; exec sleep 20' sh \"$1\" & "
+                     "sleep 3600", 60000);
+    gone_off = read_pid_file(run.pid_file);
+    g_assert_cmpint(gone_off, >, 1);
+
+    g_cancellable_cancel(run.cancellable);
+    cancel_run_wait(&run, 5000);
+    g_assert_error(run.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_assert_true(process_is_alive(gone_off));
+    kill(gone_off, SIGKILL);
+    cancel_run_clear(&run);
+}
+
+static void
+cancel_on_cancelled(GCancellable *cancellable, gpointer user_data)
+{
+    CancelRun *run = user_data;
+    gint64     end;
+
+    (void)cancellable;
+    end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (!run->finished && g_get_monotonic_time() < end)
+        g_main_context_iteration(NULL, FALSE);
+}
+
+/*
+ * The run ends while the cancel is still calling its handlers: one that
+ * was connected later turns the loop. g_cancellable_disconnect() waits for
+ * the cancel to be over there, which is for ever.
+ */
+static void
+test_subprocess_ends_inside_the_cancel(void)
+{
+    CancelRun run;
+
+    cancel_run_start(&run, "sleep 3600", 60000);
+    g_signal_connect(run.cancellable, "cancelled",
+                     G_CALLBACK(cancel_on_cancelled), &run);
+    g_cancellable_cancel(run.cancellable);
+    g_assert_true(run.finished);
+    g_assert_error(run.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    cancel_run_clear(&run);
 }
 
 /* ------------------------------------------------------------------ */
@@ -739,6 +873,18 @@ main(int argc, char *argv[])
                     test_subprocess_timeout_kills_the_group);
     g_test_add_func("/bounded-exec/cancel-kills-the-group",
                     test_subprocess_cancel_kills_the_group);
+    g_test_add_func("/bounded-exec/cancel-kills-what-is-left",
+                    test_subprocess_cancel_kills_what_is_left);
+    g_test_add_func("/bounded-exec/cancel-from-a-thread",
+                    test_subprocess_cancel_from_a_thread);
+    g_test_add_func("/bounded-exec/cancelled-before",
+                    test_subprocess_cancelled_before);
+    g_test_add_func("/bounded-exec/cancel-after-timeout",
+                    test_subprocess_cancel_after_timeout);
+    g_test_add_func("/bounded-exec/cancel-leaves-the-pipe",
+                    test_subprocess_cancel_leaves_the_pipe);
+    g_test_add_func("/bounded-exec/ends-inside-the-cancel",
+                    test_subprocess_ends_inside_the_cancel);
     g_test_add_func("/bounded-exec/repairs-utf8-on-request",
                     test_subprocess_repairs_utf8_on_request);
     g_test_add_func("/bounded-exec/no-timeout-waits",
