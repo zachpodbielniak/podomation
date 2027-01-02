@@ -1666,6 +1666,377 @@ test_json_too_large(void)
     g_object_unref(m);
 }
 
+/* ================================================================== */
+/* json: how much is parsed at once                                    */
+/* ================================================================== */
+
+/* An array of small objects of @bytes, as the params of a handler. */
+static GVariant *
+objects_of(gsize bytes)
+{
+    GString  *text = g_string_new("[");
+    GVariant *params;
+
+    while (text->len + 16 < bytes)
+        g_string_append(text, "{\"a\":1},");
+    g_string_append(text, "{}]");
+    params = g_variant_ref_sink(g_variant_new("(s)", text->str));
+    g_string_free(text, TRUE);
+    return params;
+}
+
+typedef struct
+{
+    GThread      *thread;
+    GCancellable *cancellable;
+    JsonJob      *job;          /* NULL: takes a turn of @bytes and no more */
+    gsize         bytes;
+    GVariant     *answer;
+    GError       *error;
+    gint          done;         /* atomic */
+    gint          order;        /* atomic: when it was let in, from 1 */
+    gint          leave;        /* atomic: may give its turn back */
+} Parse;
+
+static gint parses_let_in;
+
+static gpointer
+parse_thread(gpointer data)
+{
+    Parse *parse = data;
+
+    if (parse->job != NULL)
+    {
+        parse->answer = json_job_work(parse->job, parse->cancellable,
+                                      &parse->error);
+        if (parse->answer != NULL)
+            g_variant_take_ref(parse->answer);
+    }
+    else if (json_turn_take(parse->bytes, parse->cancellable, &parse->error))
+    {
+        g_atomic_int_set(&parse->order,
+                         g_atomic_int_add(&parses_let_in, 1) + 1);
+        while (!g_atomic_int_get(&parse->leave))
+            g_usleep(1000);
+        json_turn_give(parse->bytes);
+    }
+    g_atomic_int_set(&parse->done, 1);
+    return NULL;
+}
+
+static guint
+parses_waiting(void)
+{
+    guint n;
+
+    g_mutex_lock(&json_turn_lock);
+    n = g_queue_get_length(&json_turn_waiting);
+    g_mutex_unlock(&json_turn_lock);
+    return n;
+}
+
+/* Until @what, and not for ever. */
+#define WAIT_FOR(what)                                                  \
+    G_STMT_START {                                                      \
+        gint64 end_ = g_get_monotonic_time() + 60 * G_TIME_SPAN_SECOND; \
+        while (!(what) && g_get_monotonic_time() < end_)                \
+            g_usleep(1000);                                             \
+        g_assert_true(what);                                            \
+    } G_STMT_END
+
+static void
+parse_start(Parse *parse)
+{
+    parse->cancellable = g_cancellable_new();
+    parse->thread = g_thread_new("parse", parse_thread, parse);
+}
+
+static void
+parse_end(Parse *parse)
+{
+    g_thread_join(parse->thread);
+    g_clear_object(&parse->cancellable);
+    g_clear_pointer(&parse->answer, g_variant_unref);
+    g_clear_error(&parse->error);
+    g_clear_pointer(&parse->job, json_job_free);
+}
+
+/* In the order they came, and one that is larger than the limit alone. */
+static void
+test_json_turns(void)
+{
+    const gsize mib = MIB;
+    Parse       first = { 0 };
+    Parse       next[4];
+    const gsize sizes[4] = { 3 * MIB, 15 * MIB, 1024, 1024 };
+    guint       i;
+
+    parses_let_in = 0;
+    memset(next, 0, sizeof(next));
+    first.bytes = mib;
+    parse_start(&first);
+    WAIT_FOR(g_atomic_int_get(&first.order) == 1);
+
+    /* 3 MiB fits beside 1; 15 has to wait, and what came later with it */
+    for (i = 0; i < 4; i++)
+    {
+        next[i].bytes = sizes[i];
+        parse_start(&next[i]);
+        if (i == 0)
+            WAIT_FOR(g_atomic_int_get(&next[0].order) == 2);
+        else
+            WAIT_FOR(parses_waiting() == i);
+    }
+    g_usleep(100000);
+    for (i = 1; i < 4; i++)
+        g_assert_cmpint(g_atomic_int_get(&next[i].order), ==, 0);
+
+    g_atomic_int_set(&first.leave, 1);
+    g_atomic_int_set(&next[0].leave, 1);
+    WAIT_FOR(g_atomic_int_get(&next[1].order) == 3);
+    g_usleep(100000);
+    /* the large one is alone, however small the others are */
+    g_assert_cmpint(g_atomic_int_get(&next[2].order), ==, 0);
+    g_assert_cmpuint(parses_waiting(), ==, 2);
+
+    g_atomic_int_set(&next[1].leave, 1);
+    WAIT_FOR(g_atomic_int_get(&next[2].order) > 0 &&
+             g_atomic_int_get(&next[3].order) > 0);
+    g_atomic_int_set(&next[2].leave, 1);
+    g_atomic_int_set(&next[3].leave, 1);
+    parse_end(&first);
+    for (i = 0; i < 4; i++)
+        parse_end(&next[i]);
+    g_assert_cmpuint(json_turn_bytes, ==, 0);
+
+    /* Strictly one after the other where no two fit. */
+    parses_let_in = 0;
+    memset(&first, 0, sizeof(first));
+    memset(next, 0, sizeof(next));
+    first.bytes = 4 * mib;
+    parse_start(&first);
+    WAIT_FOR(g_atomic_int_get(&first.order) == 1);
+    for (i = 0; i < 4; i++)
+    {
+        next[i].bytes = 3 * mib;
+        next[i].leave = 1;
+        parse_start(&next[i]);
+        WAIT_FOR(parses_waiting() == i + 1);
+    }
+    g_atomic_int_set(&first.leave, 1);
+    for (i = 0; i < 4; i++)
+    {
+        WAIT_FOR(g_atomic_int_get(&next[i].done));
+        g_assert_cmpint(next[i].order, ==, (gint)i + 2);
+        parse_end(&next[i]);
+    }
+    parse_end(&first);
+}
+
+/* Waiting ones end when cancelled, and have parsed nothing. */
+static void
+test_json_cancel(void)
+{
+    g_autoptr(GVariant) params = NULL;
+    Parse               first = { 0 };
+    Parse               waiting[32];
+    glong               before;
+    gint64              began;
+    guint               i;
+
+    if (!in_own_process())
+        return;
+
+    params = objects_of(2 * MIB);
+    first.bytes = 4 * MIB;
+    parse_start(&first);
+    WAIT_FOR(g_atomic_int_get(&first.order) == 1);
+    memset(waiting, 0, sizeof(waiting));
+    for (i = 0; i < 32; i++)
+        waiting[i].job = json_job_new("parse", NULL, params);
+    before = peak_rss(TRUE);
+    for (i = 0; i < 32; i++)
+        parse_start(&waiting[i]);
+    WAIT_FOR(parses_waiting() == 32);
+
+    began = g_get_monotonic_time();
+    /* from the back, so that none is cancelled by being the next */
+    for (i = 32; i > 0; i--)
+        g_cancellable_cancel(waiting[i - 1].cancellable);
+    for (i = 0; i < 32; i++)
+    {
+        WAIT_FOR(g_atomic_int_get(&waiting[i].done));
+        g_assert_null(waiting[i].answer);
+        g_assert_error(waiting[i].error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    }
+    g_printerr("32 waiting parses cancelled in %" G_GINT64_FORMAT " ms\n",
+               (g_get_monotonic_time() - began) / 1000);
+    g_assert_cmpint(g_get_monotonic_time() - began, <,
+                    5 * G_TIME_SPAN_SECOND);
+    assert_grew_less(before, 32, "32 cancelled parses");
+    g_assert_cmpuint(parses_waiting(), ==, 0);
+    g_assert_cmpuint(json_turn_bytes, ==, 4 * MIB);
+
+    /* One that is cancelled before it begins, with room for it. */
+    g_atomic_int_set(&first.leave, 1);
+    parse_end(&first);
+    {
+        g_autoptr(GCancellable) cancellable = g_cancellable_new();
+        g_autoptr(GError)       error = NULL;
+        JsonJob                *job = json_job_new("parse", NULL, params);
+
+        g_cancellable_cancel(cancellable);
+        g_assert_null(json_job_work(job, cancellable, &error));
+        g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+        json_job_free(job);
+    }
+    g_assert_cmpuint(json_turn_bytes, ==, 0);
+    for (i = 0; i < 32; i++)
+        parse_end(&waiting[i]);
+}
+
+/* Where nothing can be cancelled, nothing is waited for either. */
+static void
+test_json_turn_in_place(void)
+{
+    g_autoptr(GVariant) params = objects_of(128 * 1024);
+    Parse               first = { 0 };
+    Parse               here = { 0 };
+
+    parses_let_in = 0;
+    first.bytes = 4 * MIB;
+    parse_start(&first);
+    WAIT_FOR(g_atomic_int_get(&first.order) == 1);
+    /* with no cancellable, as pod_pending_run() calls it in place */
+    here.job = json_job_new("length", NULL, params);
+    here.thread = g_thread_new("here", parse_thread, &here);
+    WAIT_FOR(g_atomic_int_get(&here.done));
+    g_assert_no_error(here.error);
+    g_assert_nonnull(here.answer);
+    g_assert_cmpuint(json_turn_bytes, ==, 4 * MIB);
+    parse_end(&here);
+    g_atomic_int_set(&first.leave, 1);
+    parse_end(&first);
+    g_assert_cmpuint(json_turn_bytes, ==, 0);
+}
+
+/* ASan is many times slower, and keeps what is freed anyway. */
+#ifdef __SANITIZE_ADDRESS__
+#define PARSES_AT_ONCE (8)
+#else
+#define PARSES_AT_ONCE (64)
+#endif
+
+/* What @count texts of 2 MiB parsed at once grow the peak by, in KiB. */
+static glong
+parse_at_once(GVariant *params,
+              guint     count,
+              gsize    *answer_size)
+{
+    Parse parse[PARSES_AT_ONCE];
+    glong before;
+    glong grown;
+    guint i;
+
+    memset(parse, 0, sizeof(parse));
+    for (i = 0; i < count; i++)
+        parse[i].job = json_job_new("parse", NULL, params);
+    before = peak_rss(TRUE);
+    for (i = 0; i < count; i++)
+        parse_start(&parse[i]);
+    for (i = 0; i < count; i++)
+        g_thread_join(parse[i].thread);
+    grown = peak_rss(FALSE) - before;
+    *answer_size = g_variant_get_size(parse[0].answer);
+    for (i = 0; i < count; i++)
+    {
+        g_assert_no_error(parse[i].error);
+        g_assert_nonnull(parse[i].answer);
+        g_clear_pointer(&parse[i].answer, g_variant_unref);
+        g_clear_object(&parse[i].cancellable);
+        g_clear_pointer(&parse[i].job, json_job_free);
+    }
+    return grown;
+}
+
+/* As many as can wait: the peak of one tree or two, and the answers. */
+static void
+test_json_memory(void)
+{
+    g_autoptr(GVariant) params = NULL;
+    gsize               size = 0;
+    glong               one;
+    glong               many;
+
+    /* one parse after the other, a second each: longer than in_own_process() */
+    if (!g_test_subprocess())
+    {
+        g_test_trap_subprocess(NULL, 600 * G_USEC_PER_SEC,
+                               G_TEST_SUBPROCESS_INHERIT_STDERR);
+        g_test_trap_assert_passed();
+        return;
+    }
+
+    params = objects_of(2 * MIB);
+    one = parse_at_once(params, 1, &size);
+    many = parse_at_once(params, PARSES_AT_ONCE, &size);
+    g_printerr("2 MiB of objects: one grew the peak by %ld KiB, %d at once "
+               "by %ld KiB; an answer is %" G_GSIZE_FORMAT " KiB\n",
+               one, PARSES_AT_ONCE, many, size / 1024);
+#ifndef __SANITIZE_ADDRESS__   /* keeps what is freed */
+    g_assert_cmpint(many, <, 3 * one + 64 * (glong)(size / 1024));
+#endif
+}
+
+/* A long text among short ones, each right. */
+static void
+test_json_large_among_small(void)
+{
+    g_autoptr(GVariant) large = objects_of(15 * MIB);
+    g_autoptr(GVariant) small = objects_of(128 * 1024);
+    Parse               parse[9];
+    guint               i;
+
+    memset(parse, 0, sizeof(parse));
+    for (i = 0; i < 9; i++)
+    {
+        parse[i].job = json_job_new("length", NULL, i == 4 ? large : small);
+        parse_start(&parse[i]);
+    }
+    for (i = 0; i < 9; i++)
+    {
+        WAIT_FOR(g_atomic_int_get(&parse[i].done));
+        g_assert_no_error(parse[i].error);
+        g_assert_nonnull(parse[i].answer);
+        parse_end(&parse[i]);
+    }
+    g_assert_cmpuint(json_turn_bytes, ==, 0);
+}
+
+/* Eight rules at once, and the engine\x27s loop goes on. */
+static void
+test_json_loop_many(void)
+{
+    Server           *server;
+    g_autofree gchar *said = NULL;
+    gint64            gap = 0;
+
+    if (!in_own_process())
+        return;
+
+    server = server_start();
+    said = run_on_loop(server, "/objs/2",
+                       "json->parse(\"{pipe->message_body}\")"
+                       " | rec->note(\"got\")", 8, &gap);
+    g_assert_cmpuint(strlen(said), ==, 8 * strlen("[got]"));
+    g_printerr("8 of 2 MiB: the loop stood %" G_GINT64_FORMAT " ms\n",
+               gap / 1000);
+#ifndef __SANITIZE_ADDRESS__
+    g_assert_cmpint(gap, <, 3000 * G_TIME_SPAN_MILLISECOND);
+#endif
+    server_stop(server);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1701,6 +2072,13 @@ main(int   argc,
                          test_answers_loop);
     g_test_add_func("/hostile/json/in-place", test_json_in_place);
     g_test_add_func("/hostile/json/too-large", test_json_too_large);
+    g_test_add_func("/hostile/json/turns", test_json_turns);
+    g_test_add_func("/hostile/json/cancel", test_json_cancel);
+    g_test_add_func("/hostile/json/turn-in-place", test_json_turn_in_place);
+    g_test_add_func("/hostile/json/memory", test_json_memory);
+    g_test_add_func("/hostile/json/large-among-small",
+                    test_json_large_among_small);
+    g_test_add_func("/hostile/json/loop-many", test_json_loop_many);
 
     return g_test_run();
 }

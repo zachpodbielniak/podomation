@@ -69,7 +69,7 @@ An answer that becomes the result of a rule may have =max_response_bytes=: 2 MiB
 
 =paginate= has one =max_response_bytes= for all its pages together.
 
-All answers that are under way and not yet handed to their rules may have 128 MiB together, in the whole process. An answer that would go over it fails at once with an error that says so; it does not wait.
+All answers that are under way and not yet handed to their rules may have 128 MiB together, in the whole process. An answer that would go over it fails at once with an error that says so; it does not wait. With =max_response_bytes= raised, a few slow answers can use up the 128 MiB, and other requests fail until they are done.
 
 =download= has neither limit. The answer is written to disk as it arrives, into a temporary file beside =output_path= (=output_path.XXXXXX=), which takes that name once the answer is complete. Until then a file that is there stays as it is. A failure, a cancel or a short answer removes the temporary file; a process that is killed leaves it. A =download= is limited by its time only, an hour as said above, and so by nothing but the disk in what it may write. Where the rule cannot wait aside and the request is made in place, there is not that limit either.
 

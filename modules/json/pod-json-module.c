@@ -19,6 +19,9 @@
 #include <podomation.h>
 #include <string.h>
 #include <json-glib/json-glib.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "pod-json-module.h"
 
@@ -712,27 +715,6 @@ json_job_free(gpointer data)
     g_free(job);
 }
 
-/* Returns (bmv): what the handler returned, and its result. */
-static GVariant *
-json_job_work(gpointer       data,
-              GCancellable  *cancellable,
-              GError       **error)
-{
-    JsonJob  *job    = data;
-    GVariant *result = NULL;
-    GVariant *answer;
-    gboolean  ok;
-
-    (void)cancellable;
-    (void)error;
-
-    ok = json_handle(job->event_name, job->event_data, job->params, &result);
-    answer = g_variant_new("(bmv)", ok, result);
-    /* Serialised here, so that the engine's thread only takes it. */
-    (void)g_variant_get_data(answer);
-    return answer;
-}
-
 /* The text among @params, without a copy, and how long it is. */
 static gsize
 json_text_length(GVariant *params)
@@ -755,6 +737,140 @@ json_text_length(GVariant *params)
             g_variant_get_string(first, &length);
     }
     return length;
+}
+
+/* ------------------------------------------------------------------ */
+/* How much text is parsed at once                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A tree of JsonNodes takes some hundred times its text, and every parked
+ * pipe has a thread of its own: 64 texts of 2 MiB parsed side by side took
+ * 14 GiB. So the process parses at most this much text at once, or one text
+ * alone if that is longer. The others wait on their own worker, in the order
+ * they got here, while their pipes stay parked.
+ */
+#define JSON_PARSING_MAX ((gsize)4 * 1024 * 1024)
+
+static GMutex json_turn_lock;
+static GCond  json_turn_changed;
+static GQueue json_turn_waiting = G_QUEUE_INIT;  /* under json_turn_lock */
+static gsize  json_turn_bytes;                   /* under json_turn_lock */
+
+/* A waiter looks at its cancellable when it is woken. */
+static void
+json_turn_wake(GCancellable *cancellable,
+               gpointer      data)
+{
+    (void)cancellable;
+    (void)data;
+
+    g_mutex_lock(&json_turn_lock);
+    g_cond_broadcast(&json_turn_changed);
+    g_mutex_unlock(&json_turn_lock);
+}
+
+/*
+ * Takes @bytes of text into what is being parsed, once they fit and those
+ * who came before are in. FALSE with @error set if @cancellable is cancelled
+ * first; nothing is taken then.
+ *
+ * With no @cancellable the caller is where it was called (see
+ * pod_pending_run()), which may be the engine's thread: that one must not
+ * wait, so the text is counted and goes in at once. It is no way round the
+ * limit there, as that thread does one call at a time, on top of which only
+ * what was admitted before can be running; those who wait see it counted.
+ * With handler_timeout_seconds set, handlers run on GTask threads and come
+ * here too, and several of those can be in at once, as in 1.10.
+ */
+static gboolean
+json_turn_take(gsize          bytes,
+               GCancellable  *cancellable,
+               GError       **error)
+{
+    gchar    place;   /* its address is this caller's place in the queue */
+    gulong   heard;
+    gboolean taken;
+
+    if (cancellable == NULL)
+    {
+        g_mutex_lock(&json_turn_lock);
+        json_turn_bytes += bytes;
+        g_mutex_unlock(&json_turn_lock);
+        return TRUE;
+    }
+
+    /* Not under the lock: it calls at once if cancelled already. */
+    heard = g_cancellable_connect(cancellable, G_CALLBACK(json_turn_wake),
+                                  NULL, NULL);
+
+    g_mutex_lock(&json_turn_lock);
+    g_queue_push_tail(&json_turn_waiting, &place);
+    while (!g_cancellable_is_cancelled(cancellable) &&
+           (g_queue_peek_head(&json_turn_waiting) != &place ||
+            (json_turn_bytes > 0 &&
+             json_turn_bytes + bytes > JSON_PARSING_MAX)))
+        g_cond_wait(&json_turn_changed, &json_turn_lock);
+    g_queue_remove(&json_turn_waiting, &place);
+    taken = !g_cancellable_set_error_if_cancelled(cancellable, error);
+    if (taken)
+        json_turn_bytes += bytes;
+    /* The next one may fit as well. */
+    g_cond_broadcast(&json_turn_changed);
+    g_mutex_unlock(&json_turn_lock);
+
+    /* Not under the lock: it waits for the callback to be over. */
+    g_cancellable_disconnect(cancellable, heard);
+    return taken;
+}
+
+static void
+json_turn_give(gsize bytes)
+{
+    g_mutex_lock(&json_turn_lock);
+    json_turn_bytes -= bytes;
+    g_cond_broadcast(&json_turn_changed);
+    g_mutex_unlock(&json_turn_lock);
+}
+
+/* Returns (bmv): what the handler returned, and its result. */
+static GVariant *
+json_job_work(gpointer       data,
+              GCancellable  *cancellable,
+              GError       **error)
+{
+    JsonJob  *job    = data;
+    GVariant *result = NULL;
+    GVariant *answer;
+    gboolean  ok;
+    gsize     bytes;
+
+    /* stringify parses nothing. */
+    bytes = g_strcmp0(job->event_name, "stringify") != 0
+                ? json_text_length(job->params) : 0;
+    if (bytes > 0 && !json_turn_take(bytes, cancellable, error))
+        return NULL;
+
+    /* The tree is gone when this returns, before the turn is given back. */
+    ok = json_handle(job->event_name, job->event_data, job->params, &result);
+    answer = g_variant_new("(bmv)", ok, result);
+    /* Serialised here, so that the engine's thread only takes it. */
+    (void)g_variant_get_data(answer);
+
+#ifdef __GLIBC__
+    /*
+     * What free() is given stays with the allocator, in the arena of the
+     * thread that had it, and a tree taken one at a time by 64 threads
+     * stayed 64 times over: 5 to 10 GiB for 2 MiB texts. Hand it back
+     * before the next one begins. Not in place, where this could be the
+     * engine's thread, and there is one arena to fill again.
+     */
+    if (bytes > 0 && cancellable != NULL)
+        (void)malloc_trim(0);
+#endif
+    if (bytes > 0)
+        json_turn_give(bytes);
+    return answer;
 }
 
 /* A job for @params, whose text has been found to be long. */
@@ -989,6 +1105,8 @@ pod_json_module_get_help(PodModule *module)
         "NOTES\n"
         "  - A text longer than 64 KiB is worked on while the pipe waits\n"
         "    aside; one longer than 16 MiB is not taken, and is undecided.\n"
+        "    At most 4 MiB of such text, or one longer text, is parsed at\n"
+        "    once in the process; the others wait their turn.\n"
         "  - All JSON scalars (numbers, booleans) are stored as strings\n"
         "    for DSL string-comparison compatibility.\n"
         "  - Nested objects become nested a{sv} dicts (->property works).\n"
