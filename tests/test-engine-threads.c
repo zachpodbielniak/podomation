@@ -17,7 +17,9 @@
  *     holds, and what is dropped is counted;
  *   - a stop, a reload, a removed pod and the end of the engine leave none
  *     behind that runs later, or on other rules;
- *   - whoever iterates the engine's context is its thread.
+ *   - whoever iterates the engine's context is its thread;
+ *   - one that a filter has led to does not count against the pod's health
+ *     when its rules fail, and any other does.
  *
  * Handlers with a timeout run on workers in any case. So it is looked at
  * where "handler-completed" and "handler-failed" of the engine are emitted,
@@ -99,6 +101,7 @@ G_DECLARE_FINAL_TYPE(TestThr, test_thr, TEST, THR, PodModule)
  * raise(event, text)  fires @event of pod m
  * hold()              waits until the test releases it
  * hold_raise(...)     the same, and then raise(...)
+ * let_go()            releases it, and waits until it has done that
  * is_here()           records whether the engine takes this for its handler
  * fail()              fails
  * later(tag)          parks until the test answers
@@ -184,6 +187,15 @@ thr_handle_event(PodEventHandler  *handler,
 			                                             : "no"));
 		g_mutex_unlock(&bench.lock);
 	}
+	if (g_str_equal(name, "let_go"))
+	{
+		g_mutex_lock(&bench.lock);
+		bench.released = TRUE;
+		g_cond_broadcast(&bench.cond);
+		while (bench.finished == 0)
+			g_cond_wait(&bench.cond, &bench.lock);
+		g_mutex_unlock(&bench.lock);
+	}
 	if (g_str_equal(name, "later"))
 	{
 		bench.parked = pod_pending_begin(0);
@@ -221,7 +233,7 @@ static const gchar *const *
 thr_supported(PodEventHandler *handler)
 {
 	static const gchar *const names[] = {
-		"record", "raise", "hold", "hold_raise", "fail",
+		"record", "raise", "hold", "hold_raise", "let_go", "fail",
 		"is_here",
 		"later", NULL
 	};
@@ -1080,6 +1092,129 @@ test_engine_goes(void)
 	said = pod_test_quiet_end(&quiet);
 }
 
+/* ------------------------------------------------------------------ */
+/* Failures that a filter has led to                                   */
+/* ------------------------------------------------------------------ */
+
+/* Returns what became of it: with a timeout, no handler parks. */
+static PodFilterOutcome
+filter(const gchar *event)
+{
+	PodFilterOutcome outcome = POD_FILTER_ABORTED;
+
+	g_assert_true(pod_engine_dispatch_filter(bench.engine,
+		POD_EVENT_SOURCE(bench.source), event,
+		g_variant_new_parsed("{'n': <'x'>}"), NULL, &outcome, NULL,
+		NULL));
+	return outcome;
+}
+
+static PodPod *
+pod_m(void)
+{
+	return pod_engine_get_pod(bench.engine, "m");
+}
+
+/* How many rules have failed, of those that only fail. */
+static guint
+n_failed(void)
+{
+	const gchar *at;
+	guint        n = 0;
+
+	g_mutex_lock(&bench.lock);
+	for (at = strstr(bench.walked->str, "fail@"); at != NULL;
+	     at = strstr(at + 1, "fail@"))
+		n++;
+	g_mutex_unlock(&bench.lock);
+	return n;
+}
+
+/* One message, whose six rules raise events that fail: the pod is not turned
+ * off for everybody else's. */
+static void
+test_health_one_message(void)
+{
+	PodTestQuiet       quiet;
+	g_autofree gchar  *said = NULL;
+	g_autoptr(GString) dsl = g_string_new(NULL);
+	guint              i;
+
+	for (i = 0; i < 6; i++)
+		g_string_append(dsl, "m->on_x => thr->raise(\"on_y\", \"\");\n");
+	g_string_append(dsl, "m->on_y => thr->fail();\n");
+	bench_init(dsl->str, 30, NULL);
+	pod_test_quiet_begin(&quiet);
+	g_assert_cmpint(filter("on_x"), ==, POD_FILTER_RAN);
+	run_until(n_failed() == 6);
+	g_assert_cmpint(pod_pod_get_health(pod_m()), ==,
+	                POD_POD_HEALTH_HEALTHY);
+
+	/* Nor when a stop is what has them dispatched. */
+	g_assert_cmpint(filter("on_x"), ==, POD_FILTER_RAN);
+	pod_engine_stop(bench.engine);
+	g_assert_cmpuint(n_failed(), ==, 12);
+	g_assert_cmpint(pod_pod_get_health(pod_m()), ==,
+	                POD_POD_HEALTH_HEALTHY);
+	said = pod_test_quiet_end(&quiet);
+	bench_clear();
+}
+
+/* Nor do those count that an event raises which a filter's has raised. */
+static void
+test_health_raised(void)
+{
+	PodTestQuiet      quiet;
+	g_autofree gchar *said = NULL;
+
+	bench_init("m->on_x => thr->raise(\"on_y\", \"\");\n"
+	           "m->on_y => thr->raise(\"on_z\", \"\");\n"
+	           "m->on_z => thr->fail();\n", 30, NULL);
+	pod_test_quiet_begin(&quiet);
+	g_assert_cmpint(filter("on_x"), ==, POD_FILTER_RAN);
+	run_until(n_failed() == 1);
+	g_assert_cmpuint(pod_pod_get_consecutive_failures(pod_m()), ==, 0);
+
+	/* The same from an ordinary event counts, on the same workers. */
+	fire("on_x", "");
+	run_until(n_failed() == 2);
+	g_assert_cmpuint(pod_pod_get_consecutive_failures(pod_m()), ==, 1);
+	said = pod_test_quiet_end(&quiet);
+	bench_clear();
+}
+
+/* The handler was given up before it raised its event, which is done while
+ * another is being dispatched. It is that handler's all the same. */
+static void
+test_health_given_up(gconstpointer data)
+{
+	gboolean          filtered = GPOINTER_TO_INT(data);
+	PodTestQuiet      quiet;
+	g_autofree gchar *said = NULL;
+
+	bench_init("m->on_x => thr->hold_raise(\"on_y\", \"\");\n"
+	           "m->on_w => thr->let_go();\n"
+	           "m->on_y => thr->record(\"y\");\n"
+	           "m->on_y => thr->fail();\n", 1, NULL);
+	pod_test_quiet_begin(&quiet);
+	if (filtered)
+	{
+		g_assert_cmpint(filter("on_x"), ==, POD_FILTER_FAILED);
+		fire("on_w", "");
+	}
+	else
+	{
+		fire("on_x", "");
+		g_assert_cmpint(filter("on_w"), ==, POD_FILTER_RAN);
+	}
+	run_until(n_recorded() == 1);
+	pump();
+	g_assert_cmpuint(pod_pod_get_consecutive_failures(pod_m()), ==,
+	                 filtered ? 0 : 1);
+	said = pod_test_quiet_end(&quiet);
+	bench_clear();
+}
+
 int
 main(int    argc,
      char **argv)
@@ -1103,5 +1238,12 @@ main(int    argc,
 	g_test_add_func("/threads/removed-pod", test_removed_pod);
 	g_test_add_func("/threads/reload", test_reload);
 	g_test_add_func("/threads/engine-goes", test_engine_goes);
+	g_test_add_func("/threads/health/one-message",
+	                test_health_one_message);
+	g_test_add_func("/threads/health/raised", test_health_raised);
+	g_test_add_data_func("/threads/health/given-up-filter",
+	                     GINT_TO_POINTER(TRUE), test_health_given_up);
+	g_test_add_data_func("/threads/health/given-up-ordinary",
+	                     GINT_TO_POINTER(FALSE), test_health_given_up);
 	return g_test_run();
 }

@@ -9,6 +9,7 @@
 
 
 #include "pod-event-handler.h"
+#include "pod-event-handler-private.h"
 #include "pod-error.h"
 
 /**
@@ -75,10 +76,29 @@ pod_event_handler_get_supported_handlers(PodEventHandler *self)
 /* Default sync-to-async wrapper (GTask thread)                        */
 /* ------------------------------------------------------------------ */
 
+/* See pod-event-handler-private.h. */
+static __thread gboolean thread_from_filter;
+
+gboolean
+pod_handler_set_from_filter(gboolean from_filter)
+{
+	gboolean before = thread_from_filter;
+
+	thread_from_filter = from_filter;
+	return before;
+}
+
+gboolean
+pod_handler_get_from_filter(void)
+{
+	return thread_from_filter;
+}
+
 typedef struct {
 	gchar    *event_name;
 	GVariant *event_data;
 	GVariant *params;
+	gboolean  from_filter;  /* of the thread that made the call */
 } AsyncTaskData;
 
 static AsyncTaskData *
@@ -89,6 +109,7 @@ async_task_data_new(const gchar *event_name,
 	AsyncTaskData *data = g_new0(AsyncTaskData, 1);
 
 	data->event_name = g_strdup(event_name);
+	data->from_filter = pod_handler_get_from_filter();
 
 	if (event_data != NULL)
 		data->event_data = g_variant_ref(event_data);
@@ -129,6 +150,7 @@ default_handle_event_thread_func(GTask        *task,
 	PodEventHandlerInterface *iface;
 	GVariant                 *result = NULL;
 	gboolean                  ok;
+	gboolean                  before;
 
 	(void)cancellable;
 
@@ -146,11 +168,14 @@ default_handle_event_thread_func(GTask        *task,
 		return;
 	}
 
+	/* The thread goes back to a pool, and does something else next. */
+	before = pod_handler_set_from_filter(data->from_filter);
 	ok = iface->handle_event(self,
 	                          data->event_name,
 	                          data->event_data,
 	                          data->params,
 	                          &result);
+	pod_handler_set_from_filter(before);
 
 	if (!ok)
 	{

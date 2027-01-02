@@ -29,6 +29,7 @@
 #include "module/pod-module-manager.h"
 #include "interfaces/pod-event-source.h"
 #include "interfaces/pod-event-handler.h"
+#include "interfaces/pod-event-handler-private.h"
 #include "interfaces/pod-lifecycle-hook.h"
 #include "dsl/pod-dsl-parser.h"
 #include "pod-interpolation.h"
@@ -66,7 +67,6 @@ static PodEventFrame *engine_frame(PodEngine *self);
 static void event_frame_abandoned(PodEventFrame *frame, guint64 n);
 static gboolean engine_dispatch_aborting(PodEngine *self);
 static void engine_pause(PodEngine *self, gdouble us);
-static gboolean engine_dispatch_filters(PodEngine *self);
 
 /*
  * PodCallOutcome:
@@ -157,6 +157,8 @@ struct _PodEventFrame
     GVariant       *event_data;  /* (borrowed) (nullable) */
     PodSelfContext *self_ctx;    /* the chain: what `self` names */
     EngineProgram  *program;     /* the one being walked (borrowed) */
+    gboolean        from_filter; /* of pod_engine_dispatch_filter(), or
+                                  * raised by a handler of such a one */
     guint64         abandoned;   /* handlers left running at a timeout;
                                   * changed under `dispatches` */
     gboolean        failed;      /* a rule failed and nothing caught it */
@@ -1564,6 +1566,7 @@ dispatch_binding_with_timeout(PodEngine       *self,
     {
         PodAsyncDispatchCtx *ctx;
         gboolean             success;
+        gboolean             before;
 
         ctx = g_new0(PodAsyncDispatchCtx, 1);
         ctx->ref_count   = 1;
@@ -1603,6 +1606,7 @@ dispatch_binding_with_timeout(PodEngine       *self,
          * engine's context" true for the handler as well as for the
          * loop.
          */
+        before = pod_handler_set_from_filter(ctx->frame->from_filter);
         g_main_context_push_thread_default(self->context);
         pod_event_handler_handle_event_async(
             handler, func_name, event_data, params,
@@ -1610,6 +1614,7 @@ dispatch_binding_with_timeout(PodEngine       *self,
             on_async_dispatch_ready_cb,
             async_dispatch_ctx_ref(ctx));
         g_main_context_pop_thread_default(self->context);
+        pod_handler_set_from_filter(before);
 
         /*
          * Block until the handler finishes or the deadline passes. A
@@ -2389,16 +2394,15 @@ engine_block_allows(PodEngine      *self,
  * engine_pod_failed:
  *
  * A rule of @pod has failed. That counts against the pod's health, unless it
- * was for an event of pod_engine_dispatch_filter(), or for one raised on the
- * engine's thread by a handler of that: its text is somebody's who may want
- * it to fail, and a few of them would turn the pod off for everybody else's.
- * An event raised on a worker is queued as an ordinary one, and counts.
+ * was for an event of pod_engine_dispatch_filter(), or for one raised by a
+ * handler of that, or of this in turn: its text is somebody's who may want it
+ * to fail, and a few of them would turn the pod off for everybody else's.
  */
 static void
 engine_pod_failed(PodEngine *self,
                   PodPod    *pod)
 {
-    if (!engine_dispatch_filters(self))
+    if (!engine_frame(self)->from_filter)
         pod_pod_record_failure(pod, self->config->pod_failure_threshold);
 }
 
@@ -5344,7 +5348,8 @@ static void event_frame_open(PodEventFrame  *frame,
                              PodEngine      *self,
                              PodEventSource *source,
                              const gchar    *event_name,
-                             GVariant       *event_data);
+                             GVariant       *event_data,
+                             gboolean        from_filter);
 static void event_frame_close(PodEventFrame *frame);
 
 /* Whether a plain binding of @pod is for @event_name. */
@@ -5377,14 +5382,17 @@ pod_has_plain_rule(PodPod      *pod,
  * own, with one result scope for all of the program's pods: programs
  * share an engine, not each other's results, and one that fails does not
  * stop the next.
+ *
+ * @from_filter: PodEventFrame.from_filter; an event that is raised on the
+ * stack of its handler inherits it in any case
  */
 static void
 engine_dispatch_event(PodEventSource *source,
                       const gchar    *event_name,
                       GVariant       *event_data,
-                      gpointer        user_data)
+                      gboolean        from_filter,
+                      PodEngine      *self)
 {
-    PodEngine            *self = POD_ENGINE(user_data);
     PodEventFrame         frame;
     g_autoptr(GPtrArray)  pods = NULL;
     guint                 i;
@@ -5424,7 +5432,8 @@ engine_dispatch_event(PodEventSource *source,
         g_date_time_unref(now);
     }
 
-    event_frame_open(&frame, self, source, event_name, event_data);
+    event_frame_open(&frame, self, source, event_name, event_data,
+                     from_filter);
 
     /*
      * The pods of this source, kept: while the event is parked anybody may
@@ -5716,6 +5725,7 @@ struct _PodDispatch
     PodPending     *parked_on;   /* (nullable): the answer it waits for */
     PodEventFrame  *frame;       /* innermost event on this stack */
     gint            main_depth;  /* in main loops, where it was switched in */
+    gboolean        from_filter; /* PodEventFrame.from_filter */
     gboolean        started;
     gboolean        done;
     gboolean        aborting;    /* stopping or cancelled: unwind */
@@ -5734,12 +5744,14 @@ struct _PodDispatch
 #endif
 };
 
-/* An event that arrived while a dispatch was alive. */
+/* An event that has to wait. */
 typedef struct
 {
     PodEventSource *source;
     gchar          *event_name;
     GVariant       *event_data;
+    gboolean        from_filter; /* raised on a worker, by a handler of an
+                                  * event that is so */
 } PodQueuedEvent;
 
 struct _PodPending
@@ -5881,7 +5893,8 @@ event_frame_open(PodEventFrame  *frame,
                  PodEngine      *self,
                  PodEventSource *source,
                  const gchar    *event_name,
-                 GVariant       *event_data)
+                 GVariant       *event_data,
+                 gboolean        from_filter)
 {
     PodDispatch    *d     = engine_dispatch_here(self);
     PodEventFrame **inner = d != NULL ? &d->frame : &self->plain_frame;
@@ -5900,6 +5913,9 @@ event_frame_open(PodEventFrame  *frame,
 
     frame->outer = *inner;
     *inner       = frame;
+
+    frame->from_filter = from_filter ||
+                         (frame->outer != NULL && frame->outer->from_filter);
 
     frame->regex_own  = POD_REGEX_EVENT_BUDGET_NS;
     frame->regex_left = frame->outer != NULL ? frame->outer->regex_left
@@ -6023,15 +6039,6 @@ engine_dispatch_aborting(PodEngine *self)
     PodDispatch *d = engine_dispatch_here(self);
 
     return d != NULL && d->aborting;
-}
-
-/* Whether it is one of pod_engine_dispatch_filter(). */
-static gboolean
-engine_dispatch_filters(PodEngine *self)
-{
-    PodDispatch *d = engine_dispatch_here(self);
-
-    return d != NULL && d->filter_id != 0;
 }
 
 /* Whether it is because its caller wants it no more. Its handlers did not
@@ -6215,13 +6222,15 @@ event_data_size(GVariant *event_data)
 static PodQueuedEvent *
 queued_event_new(PodEventSource *source,
                  const gchar    *event_name,
-                 GVariant       *event_data)
+                 GVariant       *event_data,
+                 gboolean        from_filter)
 {
     PodQueuedEvent *q = g_new0(PodQueuedEvent, 1);
 
     q->source     = g_object_ref(source);
     q->event_name = g_strdup(event_name);
     q->event_data = event_data != NULL ? g_variant_ref(event_data) : NULL;
+    q->from_filter = from_filter;
     return q;
 }
 
@@ -6601,7 +6610,8 @@ static PodDispatch *
 dispatch_new(PodEngine      *engine,
              PodEventSource *source,
              const gchar    *event_name,
-             GVariant       *event_data)
+             GVariant       *event_data,
+             gboolean        from_filter)
 {
     PodDispatch *d;
     guchar      *mapping;
@@ -6616,6 +6626,7 @@ dispatch_new(PodEngine      *engine,
     d->source     = g_object_ref(source);
     d->event_name = g_strdup(event_name);
     d->event_data = event_data != NULL ? g_variant_ref(event_data) : NULL;
+    d->from_filter = from_filter;
 
     G_LOCK(dispatches);
     if (dispatch_live == NULL)
@@ -6653,7 +6664,7 @@ dispatch_entry(void)
     g_private_set(&dispatch_starting, NULL);
     dispatch_asan_entered(d);
     engine_dispatch_event(d->source, d->event_name, d->event_data,
-                          d->engine);
+                          d->from_filter, d->engine);
     d->done = TRUE;
     dispatch_asan_leave(d, TRUE);
     swapcontext(&d->context, &d->caller);
@@ -6778,16 +6789,18 @@ static void
 engine_dispatch_now(PodEngine      *self,
                     PodEventSource *source,
                     const gchar    *event_name,
-                    GVariant       *event_data)
+                    GVariant       *event_data,
+                    gboolean        from_filter)
 {
     PodDispatch *d;
 
-    d = dispatch_new(self, source, event_name, event_data);
+    d = dispatch_new(self, source, event_name, event_data, from_filter);
     if (d == NULL)
     {
         if (self->plain_depth++ == 0)
             self->main_depth = g_main_depth();
-        engine_dispatch_event(source, event_name, event_data, self);
+        engine_dispatch_event(source, event_name, event_data, from_filter,
+                              self);
         self->plain_depth--;
         return;
     }
@@ -6810,7 +6823,7 @@ engine_queue_event(PodEngine      *self,
                    GVariant       *event_data)
 {
     inbox_put(self->inbox, self->queued_events,
-              queued_event_new(source, event_name, event_data));
+              queued_event_new(source, event_name, event_data, FALSE));
 }
 
 static PodQueuedEvent *
@@ -6849,7 +6862,7 @@ engine_drain_cb(gpointer data)
         else if ((q = engine_unqueue_event(self)) != NULL)
         {
             engine_dispatch_now(self, q->source, q->event_name,
-                                q->event_data);
+                                q->event_data, q->from_filter);
             queued_event_free(q);
         }
         /* One that parked is followed by engine_dispatch_settled(). */
@@ -6932,7 +6945,7 @@ engine_drain_in_place(PodEngine *self)
         if (self->state != POD_ENGINE_STATE_STOPPED &&
             g_get_monotonic_time() < deadline)
             engine_dispatch_now(self, q->source, q->event_name,
-                                q->event_data);
+                                q->event_data, q->from_filter);
         else
             dropped++;
         queued_event_free(q);
@@ -6969,7 +6982,8 @@ on_event_fired_cb(PodEventSource *source,
     if (!inbox_is_here(inbox))
     {
         inbox_put(inbox, &inbox->events,
-                  queued_event_new(source, event_name, event_data));
+                  queued_event_new(source, event_name, event_data,
+                                   pod_handler_get_from_filter()));
         return;
     }
 
@@ -6979,7 +6993,7 @@ on_event_fired_cb(PodEventSource *source,
 
     if (engine_in_handler(self))
     {
-        engine_dispatch_event(source, event_name, event_data, self);
+        engine_dispatch_event(source, event_name, event_data, FALSE, self);
         return;
     }
 
@@ -6992,7 +7006,7 @@ on_event_fired_cb(PodEventSource *source,
     }
 
     g_object_ref(self);
-    engine_dispatch_now(self, source, event_name, event_data);
+    engine_dispatch_now(self, source, event_name, event_data, FALSE);
     engine_drain(self);
     g_object_unref(self);
 }
@@ -7440,7 +7454,7 @@ pod_engine_dispatch_filter(PodEngine        *self,
     }
     else
     {
-        d = dispatch_new(self, source, event_name, event_data);
+        d = dispatch_new(self, source, event_name, event_data, TRUE);
         if (d == NULL)
             g_warning("pod-engine: '%s' is not filtered: there is no stack "
                       "to run its rules on", event_name);
