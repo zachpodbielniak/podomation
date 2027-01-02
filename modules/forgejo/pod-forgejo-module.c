@@ -67,7 +67,7 @@ pod_forgejo_module_get_config_example(PodModule *module)
         "    webhook_secret: \"\"         # HMAC-SHA256 secret\n"
         "    webhook_path: \"/forgejo\"   # Webhook endpoint path\n"
         "    listen_port: 9880          # Port for webhook listener (0 = disabled)\n"
-        "    bind_address: \"0.0.0.0\"\n"
+        "    # bind_address omitted: 127.0.0.1 until webhook_secret is set\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n";
 }
 
@@ -84,7 +84,7 @@ pod_forgejo_module_get_help(PodModule *module)
         "    webhook_secret: \"\"                        # HMAC-SHA256 webhook secret\n"
         "    webhook_path: \"/forgejo\"                  # URL path for webhook endpoint\n"
         "    listen_port: 9880                          # Port for HTTP listener (0 = disabled)\n"
-        "    bind_address: \"0.0.0.0\"                   # Interface to bind\n"
+        "    # bind_address: \"127.0.0.1\"               # or omit; \"0.0.0.0\" opens every interface\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "\n"
         "  DSL:\n"
@@ -111,7 +111,7 @@ pod_forgejo_module_get_help(PodModule *module)
         "  on_delete            Branch or tag deleted\n"
         "  on_fork              Repository forked\n"
         "  on_star              Repository starred/unstarred\n"
-        "  on_webhook_error     Signature verification failed\n"
+        "  on_webhook_error     listed; a bad signature is 401 and no event\n"
         "\n"
         "HANDLERS (outbound API calls)\n"
         "  create_issue         Create a new issue\n"
@@ -137,7 +137,12 @@ pod_forgejo_module_get_help(PodModule *module)
         "NOTES\n"
         "  - If webhook_secret is set, all incoming webhooks are verified\n"
         "    via HMAC-SHA256 (X-Forgejo-Signature). Invalid signatures receive\n"
-        "    401 and emit on_webhook_error. If unset, all webhooks are accepted.\n"
+        "    401 and no event. If unset, webhooks are accepted and the\n"
+        "    listener stays on 127.0.0.1 unless bind_address is set.\n"
+        "    bind_address 0.0.0.0 or :: with no secret opens the port.\n"
+        "  - Every event has verified (boolean): true only when this\n"
+        "    request's signature was checked and was right. Test\n"
+        "    {event->verified}, or set webhook_secret. JSON cannot set it.\n"
         "  - access_token is required for handler (outbound API) calls.\n"
         "  - listen_port of 0 disables the built-in HTTP listener.\n"
         "  - Forgejo also sends X-Gitea-Event/X-Gitea-Signature for backwards\n"
@@ -200,11 +205,9 @@ pod_forgejo_module_configure_impl(PodModule *module,
     if (cfg->modules.forgejo.listen_port != 0)
         self->listen_port = cfg->modules.forgejo.listen_port;
 
-    if (cfg->modules.forgejo.bind_address != NULL)
-    {
-        g_free(self->bind_address);
-        self->bind_address = g_strdup(cfg->modules.forgejo.bind_address);
-    }
+    /* NULL is unset. A reload that drops the key must not keep the old one. */
+    g_free(self->bind_address);
+    self->bind_address = g_strdup(cfg->modules.forgejo.bind_address);
 }
 
 /* --- GObject lifecycle --- */
@@ -375,8 +378,11 @@ pod_forgejo_module_class_init(PodForgejoModuleClass *klass)
 
     props[PROP_BIND_ADDRESS] =
         g_param_spec_string("bind-address", "Bind Address",
-                            "Interface to bind the webhook listener to",
-                            "0.0.0.0",
+                            "Address to listen on. NULL (the default) is "
+                            "127.0.0.1 until webhook_secret is set, and "
+                            "every interface once it is. An address set "
+                            "here is used as given.",
+                            NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 
     props[PROP_MAX_BODY_BYTES] =
@@ -393,7 +399,7 @@ pod_forgejo_module_init(PodForgejoModule *self)
     self->webhook_secret = NULL;
     self->webhook_path   = g_strdup("/forgejo");
     self->listen_port    = 9880;
-    self->bind_address   = g_strdup("0.0.0.0");
+    self->bind_address   = NULL;
     self->server         = NULL;
     self->session        = NULL;
     self->listening      = FALSE;

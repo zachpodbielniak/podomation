@@ -67,7 +67,7 @@ pod_github_module_get_config_example(PodModule *module)
         "    access_token: \"\"             # Personal access token\n"
         "    webhook_path: \"/github\"      # Webhook endpoint path\n"
         "    listen_port: 9876            # Port for webhook listener (0 = disabled)\n"
-        "    bind_address: \"0.0.0.0\"\n"
+        "    # bind_address omitted: 127.0.0.1 until webhook_secret is set\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n";
 }
 
@@ -84,7 +84,7 @@ pod_github_module_get_help(PodModule *module)
         "    access_token: \"\"                    # Personal access token or OAuth token\n"
         "    webhook_path: \"/github\"             # URL path for webhook endpoint\n"
         "    listen_port: 9876                   # Port for HTTP listener (0 = disabled)\n"
-        "    bind_address: \"0.0.0.0\"             # Interface to bind\n"
+        "    # bind_address: \"127.0.0.1\"     # or omit; \"0.0.0.0\" opens every interface\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "\n"
         "  DSL:\n"
@@ -150,7 +150,14 @@ pod_github_module_get_help(PodModule *module)
         "NOTES\n"
         "  - If webhook_secret is set, all incoming webhooks are verified\n"
         "    via HMAC-SHA256 (X-Hub-Signature-256). Invalid signatures\n"
-        "    receive 401. If unset, all webhooks are accepted (with a warning).\n"
+        "    receive 401 and no event. If unset, webhooks are accepted and\n"
+        "    the listener stays on 127.0.0.1 unless bind_address is set.\n"
+        "    Setting bind_address to 0.0.0.0 or :: with no secret opens the\n"
+        "    port: anybody who can reach it can make up events.\n"
+        "  - Every event has verified (boolean). It is true only when this\n"
+        "    request's signature was checked and was right. A rule that acts\n"
+        "    on an event should test {event->verified} or set webhook_secret.\n"
+        "    A \"verified\" field in the JSON does not set it.\n"
         "  - access_token is required for handler (outbound API) calls.\n"
         "  - The on_webhook event fires for every webhook, regardless of type.\n"
         "  - listen_port of 0 disables the built-in HTTP listener.\n";
@@ -214,11 +221,9 @@ pod_github_module_configure_impl(PodModule *module,
     if (gc->listen_port > 0)
         self->listen_port = gc->listen_port;
 
-    if (gc->bind_address != NULL)
-    {
-        g_free(self->bind_address);
-        self->bind_address = g_strdup(gc->bind_address);
-    }
+    /* NULL is unset. A reload that drops the key must not keep the old one. */
+    g_free(self->bind_address);
+    self->bind_address = g_strdup(gc->bind_address);
 }
 
 /* --- GObject lifecycle --- */
@@ -389,8 +394,11 @@ pod_github_module_class_init(PodGithubModuleClass *klass)
 
     props[PROP_BIND_ADDRESS] =
         g_param_spec_string("bind-address", "Bind Address",
-                            "Interface to bind the webhook listener to",
-                            "0.0.0.0",
+                            "Address to listen on. NULL (the default) is "
+                            "127.0.0.1 until webhook_secret is set, and "
+                            "every interface once it is. An address set "
+                            "here is used as given.",
+                            NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 
     props[PROP_MAX_BODY_BYTES] =
@@ -407,7 +415,7 @@ pod_github_module_init(PodGithubModule *self)
     self->access_token   = NULL;
     self->webhook_path   = g_strdup("/github");
     self->listen_port    = 0;
-    self->bind_address   = g_strdup("0.0.0.0");
+    self->bind_address   = NULL;
     self->server         = NULL;
     self->session        = NULL;
     self->listening      = FALSE;

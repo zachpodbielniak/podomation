@@ -57,7 +57,7 @@ pod_http_module_get_config_example(PodModule *module)
         "  http:\n"
         "    enabled: true\n"
         "    default_port: 8080\n"
-        "    bind_address: \"0.0.0.0\"\n"
+        "    # bind_address omitted: 127.0.0.1 until auth_user is set\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n";
 }
 
@@ -70,14 +70,14 @@ pod_http_module_get_help(PodModule *module)
         "  http:\n"
         "    enabled: true\n"
         "    default_port: 8080          # TCP port to listen on\n"
-        "    bind_address: \"0.0.0.0\"     # Address to bind to\n"
+        "    # bind_address: \"127.0.0.1\"   # or omit; \"0.0.0.0\" opens every interface\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "    auth_user: \"\"               # Basic auth username (optional)\n"
         "    auth_pass: \"\"               # Basic auth password (optional)\n"
         "    enable_body_parsing: true   # Auto-parse JSON request bodies\n"
         "\n"
         "  DSL:\n"
-        "    http->config(port: 8080, bind_address: \"0.0.0.0\");\n"
+        "    http->config(port: 8080);  # omit bind_address until auth_user is set\n"
         "    http->config_from_file(\"/etc/podomation/http.yaml\");\n"
         "\n"
         "CONSTRUCTOR\n"
@@ -101,7 +101,7 @@ pod_http_module_get_help(PodModule *module)
         "  on_options        HTTP OPTIONS request received\n"
         "    Data: method (string), path (string), query (string),\n"
         "          query_params (dict), headers (dict), body (string),\n"
-        "          json_body (dict, optional)\n"
+        "          json_body (dict, optional), verified (boolean)\n"
         "\n"
         "  Dynamic path matching: on_get(\"/path\"), on_post(\"/api/data\")\n"
         "\n"
@@ -128,8 +128,14 @@ pod_http_module_get_help(PodModule *module)
         "\n"
         "NOTES\n"
         "  - Built on libsoup; supports HTTP/1.1.\n"
+        "  - With no auth_user the listener stays on 127.0.0.1 unless\n"
+        "    bind_address is set. \"0.0.0.0\" or \"::\" with no auth_user opens\n"
+        "    the port: anybody who can reach it can make up events.\n"
+        "  - A bad password is 401 and no event. Every event has a boolean\n"
+        "    verified, TRUE only when this request's password was checked\n"
+        "    and right. The request JSON cannot set that field.\n"
         "  - Path-specific events match before generic method events.\n"
-        "  - Basic auth is enforced globally when auth_user/auth_pass are set.\n"
+        "  - Basic auth is enforced globally when auth_user is set.\n"
         "  - JSON body parsing is automatic when Content-Type is application/json.\n";
 }
 
@@ -166,11 +172,8 @@ pod_http_module_configure_impl(PodModule *module,
     if (hc->default_port > 0)
         self->port = hc->default_port;
 
-    if (hc->bind_address != NULL)
-    {
-        g_free(self->bind_address);
-        self->bind_address = g_strdup(hc->bind_address);
-    }
+    g_free(self->bind_address);
+    self->bind_address = g_strdup(hc->bind_address);
 
     g_free(self->auth_user);
     self->auth_user = g_strdup(hc->auth_user);
@@ -298,7 +301,7 @@ static const PodConstructorParamInfo http_constructor_params[] = {
     {
         "bind_address",
         "string",
-        "Address to bind (default: the module-level bind_address).",
+        "Address to bind. Omitted is 127.0.0.1 until auth_user is set.",
         FALSE
     }
 };
@@ -374,13 +377,18 @@ pod_http_module_class_init(PodHttpModuleClass *klass)
     /**
      * PodHttpModule:bind-address:
      *
-     * The address to bind the HTTP server to.
+     * Address to listen on. %NULL (the default) is 127.0.0.1 until
+     * auth_user is set, and every interface once it is. An address set
+     * here is used as given, including "0.0.0.0".
      */
     http_properties[PROP_BIND_ADDRESS] =
         g_param_spec_string("bind-address",
                             "Bind Address",
-                            "Address to bind the HTTP server to",
-                            "0.0.0.0",
+                            "Address to listen on. NULL (the default) is "
+                            "127.0.0.1 until auth_user is set, and every "
+                            "interface once it is. An address set here is "
+                            "used as given.",
+                            NULL,
                             G_PARAM_READWRITE |
                             G_PARAM_CONSTRUCT |
                             G_PARAM_STATIC_STRINGS);

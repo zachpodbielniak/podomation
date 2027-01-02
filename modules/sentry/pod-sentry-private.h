@@ -22,7 +22,7 @@ struct _PodSentryModule
     gchar       *webhook_secret;    /* HMAC-SHA256 secret for sentry-hook-signature */
     gchar       *webhook_path;      /* "/sentry" */
     guint        listen_port;       /* 9882 */
-    gchar       *bind_address;      /* "0.0.0.0" */
+    gchar       *bind_address;      /* NULL: loopback until verified */
     guint        max_body_bytes;    /* largest request body taken */
 
     SoupServer  *server;            /* Embedded HTTP server for webhooks */

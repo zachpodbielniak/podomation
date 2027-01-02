@@ -65,7 +65,7 @@ pod_slack_module_get_config_example(PodModule *module)
         "    signing_secret: \"\"          # Signing secret for webhook verification\n"
         "    webhook_path: \"/slack\"      # Webhook endpoint path\n"
         "    listen_port: 9880            # Port for webhook listener (0 = disabled)\n"
-        "    bind_address: \"0.0.0.0\"\n"
+        "    # bind_address omitted: 127.0.0.1 until signing_secret is set\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n";
 }
 
@@ -81,7 +81,7 @@ pod_slack_module_get_help(PodModule *module)
         "    signing_secret: \"\"               # Signing secret for HMAC-SHA256 verification\n"
         "    webhook_path: \"/slack\"           # URL path for webhook endpoint\n"
         "    listen_port: 9880                # Port for HTTP listener (0 = disabled)\n"
-        "    bind_address: \"0.0.0.0\"          # Interface to bind\n"
+        "    # bind_address: \"127.0.0.1\"     # or omit; \"0.0.0.0\" opens every interface\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "\n"
         "  DSL:\n"
@@ -114,7 +114,7 @@ pod_slack_module_get_help(PodModule *module)
         "  on_member_joined    Member joined channel\n"
         "    Data: channel, user\n"
         "\n"
-        "  on_webhook_error    Signature verification failure\n"
+        "  on_webhook_error    Listed; a bad signature is 401 and no event\n"
         "    Data: error\n"
         "\n"
         "HANDLERS (outbound Slack Web API calls)\n"
@@ -144,8 +144,13 @@ pod_slack_module_get_help(PodModule *module)
         "    => slack->post_message(\"{event->channel}\", \"Hello!\");\n"
         "\n"
         "NOTES\n"
-        "  - The signing_secret is strongly recommended. Without it, any HTTP\n"
-        "    client can send fake events to your webhook endpoint.\n"
+        "  - A bad signature is 401 and no event. url_verification still\n"
+        "    answers the challenge and emits nothing.\n"
+        "  - With no signing_secret the listener stays on 127.0.0.1 unless\n"
+        "    bind_address is set. \"0.0.0.0\" or \"::\" with no secret opens\n"
+        "    the port: anybody who can reach it can make up events.\n"
+        "  - Every event has a boolean verified. TRUE only when this request's\n"
+        "    signature was checked and right. JSON cannot set that field.\n"
         "  - Timestamps are checked within 5 minutes to prevent replay attacks.\n"
         "  - Slack URL verification challenges are handled automatically.\n";
 }
@@ -197,11 +202,8 @@ pod_slack_module_configure_impl(PodModule *module,
         self->webhook_path = g_strdup(cfg->modules.slack.webhook_path);
     }
 
-    if (cfg->modules.slack.bind_address != NULL)
-    {
-        g_free(self->bind_address);
-        self->bind_address = g_strdup(cfg->modules.slack.bind_address);
-    }
+    g_free(self->bind_address);
+    self->bind_address = g_strdup(cfg->modules.slack.bind_address);
 
     self->listen_port = cfg->modules.slack.listen_port;
 }
@@ -360,8 +362,11 @@ pod_slack_module_class_init(PodSlackModuleClass *klass)
 
     props[PROP_BIND_ADDRESS] =
         g_param_spec_string("bind-address", "Bind Address",
-                            "Interface to bind the webhook listener to",
-                            "0.0.0.0",
+                            "Address to listen on. NULL (the default) is "
+                            "127.0.0.1 until signing_secret is set, and every "
+                            "interface once it is. An address set here is "
+                            "used as given.",
+                            NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 
     props[PROP_MAX_BODY_BYTES] =
@@ -377,7 +382,7 @@ pod_slack_module_init(PodSlackModule *self)
     self->signing_secret = NULL;
     self->webhook_path   = g_strdup("/slack");
     self->listen_port    = 9880;
-    self->bind_address   = g_strdup("0.0.0.0");
+    self->bind_address   = NULL;
     self->server         = NULL;
     self->session        = NULL;
     self->listening      = FALSE;

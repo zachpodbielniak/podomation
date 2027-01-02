@@ -69,7 +69,7 @@ pod_sentry_module_get_config_example(PodModule *module)
         "    webhook_secret: \"\"         # HMAC-SHA256 secret\n"
         "    webhook_path: \"/sentry\"    # Webhook endpoint path\n"
         "    listen_port: 9882           # Port for webhook listener\n"
-        "    bind_address: \"0.0.0.0\"\n"
+        "    # bind_address omitted: 127.0.0.1 until webhook_secret is set\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n";
 }
 
@@ -87,7 +87,7 @@ pod_sentry_module_get_help(PodModule *module)
         "    webhook_secret: \"\"              # HMAC-SHA256 secret for webhook verification\n"
         "    webhook_path: \"/sentry\"         # URL path for webhook endpoint\n"
         "    listen_port: 9882               # Port for HTTP listener (0 = disabled)\n"
-        "    bind_address: \"0.0.0.0\"         # Interface to bind\n"
+        "    # bind_address: \"127.0.0.1\"     # or omit; \"0.0.0.0\" opens every interface\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "\n"
         "  DSL:\n"
@@ -114,7 +114,7 @@ pod_sentry_module_get_help(PodModule *module)
         "    Data: issue_id (string), title (string), count (int64),\n"
         "          level (string)\n"
         "\n"
-        "  on_webhook_error    Signature or parse failure\n"
+        "  on_webhook_error    Parse failure (a bad signature is 401, no event)\n"
         "    Data: error (string)\n"
         "\n"
         "HANDLERS (outbound API calls)\n"
@@ -140,6 +140,12 @@ pod_sentry_module_get_help(PodModule *module)
         "  - Configure the webhook URL in Sentry under Organization Settings\n"
         "    > Developer Settings > Internal Integrations.\n"
         "  - The sentry-hook-signature header is HMAC-SHA256 of the raw body.\n"
+        "    A bad signature is 401 and no event. With no webhook_secret the\n"
+        "    listener stays on 127.0.0.1 unless bind_address is set.\n"
+        "    bind_address 0.0.0.0 or :: with no secret opens the port.\n"
+        "  - Every event has verified (boolean): true only when this\n"
+        "    request's signature was checked and was right. Test\n"
+        "    {event->verified}, or set webhook_secret. JSON cannot set it.\n"
         "  - auth_token must have issue:read and issue:write scopes.\n";
 }
 
@@ -204,11 +210,9 @@ pod_sentry_module_configure_impl(PodModule *module,
 
     self->listen_port   = cfg->modules.sentry.listen_port;
 
-    if (cfg->modules.sentry.bind_address != NULL)
-    {
-        g_free(self->bind_address);
-        self->bind_address = g_strdup(cfg->modules.sentry.bind_address);
-    }
+    /* NULL is unset. A reload that drops the key must not keep the old one. */
+    g_free(self->bind_address);
+    self->bind_address = g_strdup(cfg->modules.sentry.bind_address);
 }
 
 /* --- GObject lifecycle --- */
@@ -393,8 +397,11 @@ pod_sentry_module_class_init(PodSentryModuleClass *klass)
 
     props[PROP_BIND_ADDRESS] =
         g_param_spec_string("bind-address", "Bind Address",
-                            "Interface to bind the webhook listener to",
-                            "0.0.0.0",
+                            "Address to listen on. NULL (the default) is "
+                            "127.0.0.1 until webhook_secret is set, and "
+                            "every interface once it is. An address set "
+                            "here is used as given.",
+                            NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 
     props[PROP_MAX_BODY_BYTES] =
@@ -412,7 +419,7 @@ pod_sentry_module_init(PodSentryModule *self)
     self->webhook_secret = NULL;
     self->webhook_path   = g_strdup("/sentry");
     self->listen_port    = 9882;
-    self->bind_address   = g_strdup("0.0.0.0");
+    self->bind_address   = NULL;
     self->server         = NULL;
     self->session        = NULL;
     self->listening      = FALSE;

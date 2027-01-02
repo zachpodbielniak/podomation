@@ -65,7 +65,7 @@ pod_alertmanager_module_get_config_example(PodModule *module)
         "    api_url: \"http://localhost:9093\"\n"
         "    webhook_path: \"/alertmanager\"  # Webhook endpoint path\n"
         "    listen_port: 9879             # Port for webhook listener\n"
-        "    bind_address: \"0.0.0.0\"\n"
+        "    # bind_address omitted: 127.0.0.1 until auth_user is set\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "    auth_user: \"\"                 # Optional basic auth (incoming)\n"
         "    auth_pass: \"\"\n";
@@ -82,7 +82,7 @@ pod_alertmanager_module_get_help(PodModule *module)
         "    api_url: \"http://localhost:9093\"  # AlertManager API base URL\n"
         "    webhook_path: \"/alertmanager\"     # URL path for webhook endpoint\n"
         "    listen_port: 9879                 # Port for HTTP listener\n"
-        "    bind_address: \"0.0.0.0\"           # Interface to bind\n"
+        "    # bind_address: \"127.0.0.1\"       # or omit; \"0.0.0.0\" opens every interface\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "    auth_user: \"\"                     # Optional HTTP basic auth\n"
         "    auth_pass: \"\"\n"
@@ -146,6 +146,12 @@ pod_alertmanager_module_get_help(PodModule *module)
         "\n"
         "NOTES\n"
         "  - AlertManager sends webhook POST to the configured endpoint.\n"
+        "  - With no auth_user the listener stays on 127.0.0.1 unless\n"
+        "    bind_address is set. \"0.0.0.0\" or \"::\" with no auth_user opens\n"
+        "    the port: anybody who can reach it can make up events.\n"
+        "  - A bad password is 401 and no event. Every event has a boolean\n"
+        "    verified, TRUE only when this request's password was checked\n"
+        "    and right. The request JSON cannot set that field.\n"
         "  - on_alert is fired once per alert in the incoming batch.\n"
         "  - on_firing / on_resolved are fired once per webhook delivery.\n"
         "  - The AlertManager v2 API is used for all outbound calls.\n";
@@ -195,11 +201,8 @@ pod_alertmanager_module_configure_impl(PodModule *module,
     if (cfg->modules.alertmanager.listen_port != 0)
         self->listen_port = cfg->modules.alertmanager.listen_port;
 
-    if (cfg->modules.alertmanager.bind_address != NULL)
-    {
-        g_free(self->bind_address);
-        self->bind_address = g_strdup(cfg->modules.alertmanager.bind_address);
-    }
+    g_free(self->bind_address);
+    self->bind_address = g_strdup(cfg->modules.alertmanager.bind_address);
 
     if (cfg->modules.alertmanager.auth_user != NULL)
     {
@@ -370,8 +373,11 @@ pod_alertmanager_module_class_init(PodAlertmanagerModuleClass *klass)
 
     props[PROP_BIND_ADDRESS] =
         g_param_spec_string("bind-address", "Bind Address",
-                            "Interface to bind the webhook listener to",
-                            "0.0.0.0",
+                            "Address to listen on. NULL (the default) is "
+                            "127.0.0.1 until auth_user is set, and every "
+                            "interface once it is. An address set here is "
+                            "used as given.",
+                            NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 
     props[PROP_AUTH_USER] =
@@ -398,7 +404,7 @@ pod_alertmanager_module_init(PodAlertmanagerModule *self)
     self->api_url      = g_strdup("http://localhost:9093");
     self->webhook_path = g_strdup("/alertmanager");
     self->listen_port  = 9879;
-    self->bind_address = g_strdup("0.0.0.0");
+    self->bind_address = NULL;
     self->auth_user    = NULL;
     self->auth_pass    = NULL;
     self->server       = NULL;

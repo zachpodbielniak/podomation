@@ -571,6 +571,7 @@ pod_gitlab_module_webhook_handler(SoupServer        *server,
     g_autoptr(GError)   parse_error = NULL;
     JsonObject         *root;
     GVariant           *event_data;
+    gboolean            verified;
 
     (void)server;
     (void)query;
@@ -590,9 +591,10 @@ pod_gitlab_module_webhook_handler(SoupServer        *server,
 
     req_headers = soup_server_message_get_request_headers(msg);
 
-    /* Verify X-Gitlab-Token */
+    /* Verify X-Gitlab-Token. An empty secret accepts, and is not verified. */
     token_header = soup_message_headers_get_one(
         req_headers, "X-Gitlab-Token");
+    verified = self->webhook_secret != NULL && self->webhook_secret[0] != '\0';
     if (!gitlab_verify_token(self->webhook_secret, token_header))
     {
         g_warning("gitlab: webhook token mismatch, rejecting request");
@@ -671,6 +673,9 @@ pod_gitlab_module_webhook_handler(SoupServer        *server,
         event_data = build_generic_data(body_text,
             event_header != NULL ? event_header : "unknown");
 
+    /* After the builders, so a "verified" member of the JSON cannot win. */
+    event_data = pod_http_event_set_verified(event_data, verified);
+
     /* Emit the specific event */
     if (event_name != NULL)
         g_signal_emit_by_name(self, "event-fired", event_name, event_data);
@@ -709,10 +714,6 @@ pod_gitlab_module_start(PodEventSource  *source,
         return FALSE;
     }
 
-    if (self->webhook_secret == NULL || self->webhook_secret[0] == '\0')
-        g_warning("gitlab: no webhook_secret configured, "
-                  "accepting all incoming webhooks");
-
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);
 
@@ -723,8 +724,18 @@ pod_gitlab_module_start(PodEventSource  *source,
     pod_http_server_limit_body(self->server, G_OBJECT(self), "gitlab");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
-    ok = pod_http_server_listen(self->server, self->bind_address,
-                                self->listen_port, context, &local_error);
+    {
+        g_autofree gchar *listen_address = NULL;
+        gboolean          senders_verified;
+
+        senders_verified = self->webhook_secret != NULL &&
+                           self->webhook_secret[0] != '\0';
+        listen_address = pod_http_listen_address("gitlab", self->bind_address,
+                                                 senders_verified,
+                                                 "webhook_secret");
+        ok = pod_http_server_listen(self->server, listen_address,
+                                    self->listen_port, context, &local_error);
+    }
     if (!ok)
     {
         g_propagate_error(error, local_error);

@@ -63,7 +63,8 @@ sentry_verify_signature(const gchar *secret,
 
 static void
 emit_webhook_error(PodSentryModule *self,
-                   const gchar     *message)
+                   const gchar     *message,
+                   gboolean         verified)
 {
     GVariantBuilder builder;
     GVariant        *event_data;
@@ -72,6 +73,7 @@ emit_webhook_error(PodSentryModule *self,
     g_variant_builder_add(&builder, "{sv}", "error",
                           pod_variant_new_string_lossy(message));
     event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+    event_data = pod_http_event_set_verified(event_data, verified);
     g_signal_emit_by_name(self, "event-fired", "on_webhook_error", event_data);
     g_variant_unref(event_data);
 }
@@ -175,6 +177,7 @@ pod_sentry_webhook_handler(SoupServer        *server,
     GVariant           *event_data;
     GVariantBuilder     builder;
     const gchar        *event_name;
+    gboolean            verified;
 
     (void)server;
     (void)path;
@@ -204,7 +207,7 @@ pod_sentry_webhook_handler(SoupServer        *server,
         soup_server_message_set_response(msg, "text/plain",
                                          SOUP_MEMORY_STATIC,
                                          "Empty body", 10);
-        emit_webhook_error(self, "Empty request body");
+        emit_webhook_error(self, "Empty request body", FALSE);
         return;
     }
 
@@ -214,7 +217,11 @@ pod_sentry_webhook_handler(SoupServer        *server,
     sig_header = soup_message_headers_get_one(
         req_headers, "sentry-hook-signature");
 
-    if (self->webhook_secret != NULL && self->webhook_secret[0] != '\0')
+    /*
+     * A bad signature is 401 and no event. verified is this request.
+     */
+    verified = self->webhook_secret != NULL && self->webhook_secret[0] != '\0';
+    if (verified)
     {
         if (!sentry_verify_signature(self->webhook_secret,
                                      sig_header, body_str, body_len))
@@ -224,7 +231,6 @@ pod_sentry_webhook_handler(SoupServer        *server,
             soup_server_message_set_response(msg, "text/plain",
                                              SOUP_MEMORY_STATIC,
                                              "Invalid signature", 17);
-            emit_webhook_error(self, "Invalid webhook signature");
             g_bytes_unref(body_bytes);
             return;
         }
@@ -243,7 +249,7 @@ pod_sentry_webhook_handler(SoupServer        *server,
         g_warning("sentry: failed to parse webhook JSON body: %s",
                   parse_error->message);
         pod_http_message_refuse_json(msg, parse_error, NULL);
-        emit_webhook_error(self, "Failed to parse webhook JSON");
+        emit_webhook_error(self, "Failed to parse webhook JSON", verified);
         g_bytes_unref(body_bytes);
         return;
     }
@@ -257,7 +263,8 @@ pod_sentry_webhook_handler(SoupServer        *server,
         soup_server_message_set_response(msg, "text/plain",
                                          SOUP_MEMORY_STATIC,
                                          "Invalid JSON root", 17);
-        emit_webhook_error(self, "Webhook JSON root is not an object");
+        emit_webhook_error(self, "Webhook JSON root is not an object",
+                           verified);
         g_bytes_unref(body_bytes);
         return;
     }
@@ -284,7 +291,8 @@ pod_sentry_webhook_handler(SoupServer        *server,
          */
         if (issue_obj == NULL)
         {
-            emit_webhook_error(self, "Missing data.issue in created event");
+            emit_webhook_error(self, "Missing data.issue in created event",
+                               verified);
             soup_server_message_set_status(msg, 200, NULL);
             soup_server_message_set_response(msg, "text/plain",
                                              SOUP_MEMORY_STATIC, "OK", 2);
@@ -435,6 +443,10 @@ pod_sentry_webhook_handler(SoupServer        *server,
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
         event_name = "on_error_spike";
     }
+
+    /* One stamp for every action, after the builder. */
+    if (event_data != NULL)
+        event_data = pod_http_event_set_verified(event_data, verified);
     else
     {
         g_debug("sentry: unhandled action '%s', ignoring", action);
@@ -479,10 +491,6 @@ pod_sentry_module_start(PodEventSource  *source,
         return TRUE;
     }
 
-    if (self->webhook_secret == NULL || self->webhook_secret[0] == '\0')
-        g_warning("sentry: no webhook_secret configured, "
-                  "accepting all incoming webhooks");
-
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);
 
@@ -493,8 +501,18 @@ pod_sentry_module_start(PodEventSource  *source,
     pod_http_server_limit_body(self->server, G_OBJECT(self), "sentry");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
-    ok = pod_http_server_listen(self->server, self->bind_address,
-                                self->listen_port, context, &local_error);
+    {
+        g_autofree gchar *listen_address = NULL;
+        gboolean          senders_verified;
+
+        senders_verified = self->webhook_secret != NULL &&
+                           self->webhook_secret[0] != '\0';
+        listen_address = pod_http_listen_address("sentry", self->bind_address,
+                                                 senders_verified,
+                                                 "webhook_secret");
+        ok = pod_http_server_listen(self->server, listen_address,
+                                    self->listen_port, context, &local_error);
+    }
     if (!ok)
     {
         g_propagate_error(error, local_error);

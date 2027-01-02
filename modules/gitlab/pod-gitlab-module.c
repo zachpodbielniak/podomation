@@ -70,7 +70,7 @@ pod_gitlab_module_get_config_example(PodModule *module)
         "    access_token: \"\"             # Personal or project access token\n"
         "    webhook_path: \"/gitlab\"\n"
         "    listen_port: 9877\n"
-        "    bind_address: \"0.0.0.0\"\n"
+        "    # bind_address omitted: 127.0.0.1 until webhook_secret is set\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n";
 }
 
@@ -87,7 +87,7 @@ pod_gitlab_module_get_help(PodModule *module)
         "    access_token: \"\"                 # Personal or project access token\n"
         "    webhook_path: \"/gitlab\"           # Webhook endpoint path\n"
         "    listen_port: 9877                 # Port for webhook HTTP listener\n"
-        "    bind_address: \"0.0.0.0\"           # Interface to bind\n"
+        "    # bind_address: \"127.0.0.1\"       # or omit; \"0.0.0.0\" opens every interface\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "\n"
         "  DSL:\n"
@@ -165,7 +165,11 @@ pod_gitlab_module_get_help(PodModule *module)
         "         \"success\");\n"
         "\n"
         "NOTES\n"
-        "  - webhook_secret is optional; if empty, all webhooks are accepted.\n"
+        "  - A bad token is 401 and no event. With no webhook_secret the\n"
+        "    listener stays on 127.0.0.1 unless bind_address is set.\n"
+        "    \"0.0.0.0\" or \"::\" with no secret opens the port.\n"
+        "  - Every event has a boolean verified. TRUE only when this request's\n"
+        "    token was checked and right. JSON cannot set that field.\n"
         "  - access_token is required for outbound API calls (handlers).\n"
         "  - Project can be a numeric ID or a path like \"group/project\".\n"
         "  - Paths are automatically URL-encoded (/ becomes %%2F).\n";
@@ -236,11 +240,9 @@ pod_gitlab_module_configure_impl(PodModule *module,
             (fields == NULL || !g_hash_table_contains(fields, "listen_port"));
     }
 
-    if (gc->bind_address != NULL)
-    {
-        g_free(self->bind_address);
-        self->bind_address = g_strdup(gc->bind_address);
-    }
+    /* NULL is unset. A reload that drops the key must not keep the old one. */
+    g_free(self->bind_address);
+    self->bind_address = g_strdup(gc->bind_address);
 }
 
 /*
@@ -433,8 +435,11 @@ pod_gitlab_module_class_init(PodGitlabModuleClass *klass)
 
     props[PROP_BIND_ADDRESS] =
         g_param_spec_string("bind-address", "Bind Address",
-                            "Interface to bind the webhook listener",
-                            "0.0.0.0",
+                            "Address to listen on. NULL (the default) is "
+                            "127.0.0.1 until webhook_secret is set, and "
+                            "every interface once it is. An address set "
+                            "here is used as given.",
+                            NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 
     props[PROP_MAX_BODY_BYTES] =
@@ -451,7 +456,7 @@ pod_gitlab_module_init(PodGitlabModule *self)
     self->access_token   = NULL;
     self->webhook_path   = g_strdup("/gitlab");
     self->listen_port    = 0;
-    self->bind_address   = g_strdup("0.0.0.0");
+    self->bind_address   = NULL;
     self->server         = NULL;
     self->session        = NULL;
     self->listening      = FALSE;

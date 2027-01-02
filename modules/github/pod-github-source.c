@@ -553,6 +553,7 @@ pod_github_webhook_handler(SoupServer        *server,
     JsonObject         *root;
     GVariant           *event_data;
     gchar              *event_name;
+    gboolean            verified;
 
     (void)server;
     (void)path;
@@ -591,7 +592,12 @@ pod_github_webhook_handler(SoupServer        *server,
     sig_header = soup_message_headers_get_one(
         req_headers, "X-Hub-Signature-256");
 
-    if (self->webhook_secret != NULL && self->webhook_secret[0] != '\0')
+    /*
+     * verified is this request, not a field of it. A secret that is set
+     * and a signature that failed never gets here.
+     */
+    verified = self->webhook_secret != NULL && self->webhook_secret[0] != '\0';
+    if (verified)
     {
         if (!github_verify_signature(self->webhook_secret,
                                      sig_header, body_str, body_len))
@@ -663,6 +669,9 @@ pod_github_webhook_handler(SoupServer        *server,
     else
         event_data = parse_generic_event(root, event_header);
 
+    /* After the parsers, so a "verified" member of the JSON cannot win. */
+    event_data = pod_http_event_set_verified(event_data, verified);
+
     /* Emit specific event: on_<event_type> */
     event_name = g_strdup_printf("on_%s", event_header);
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
@@ -701,10 +710,6 @@ pod_github_module_start(PodEventSource  *source,
         return TRUE;
     }
 
-    if (self->webhook_secret == NULL || self->webhook_secret[0] == '\0')
-        g_warning("github: no webhook_secret configured, "
-                  "accepting all incoming webhooks");
-
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);
 
@@ -715,8 +720,18 @@ pod_github_module_start(PodEventSource  *source,
     pod_http_server_limit_body(self->server, G_OBJECT(self), "github");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
-    ok = pod_http_server_listen(self->server, self->bind_address,
-                                self->listen_port, context, &local_error);
+    {
+        g_autofree gchar *listen_address = NULL;
+        gboolean          senders_verified;
+
+        senders_verified = self->webhook_secret != NULL &&
+                           self->webhook_secret[0] != '\0';
+        listen_address = pod_http_listen_address("github", self->bind_address,
+                                                 senders_verified,
+                                                 "webhook_secret");
+        ok = pod_http_server_listen(self->server, listen_address,
+                                    self->listen_port, context, &local_error);
+    }
     if (!ok)
     {
         g_propagate_error(error, local_error);

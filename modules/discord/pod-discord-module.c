@@ -67,7 +67,7 @@ pod_discord_module_get_config_example(PodModule *module)
         "    application_id: \"\"       # Discord application ID\n"
         "    webhook_path: \"/discord\" # Webhook endpoint path\n"
         "    listen_port: 9881         # Port for webhook listener (0 = disabled)\n"
-        "    bind_address: \"0.0.0.0\"\n"
+        "    # bind_address omitted: 127.0.0.1 until public_key is set\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n";
 }
 
@@ -84,7 +84,7 @@ pod_discord_module_get_help(PodModule *module)
         "    application_id: \"\"        # Discord application ID for interaction replies\n"
         "    webhook_path: \"/discord\"  # URL path for webhook endpoint\n"
         "    listen_port: 9881          # Port for HTTP listener (0 = disabled)\n"
-        "    bind_address: \"0.0.0.0\"   # Interface to bind\n"
+        "    # bind_address: \"127.0.0.1\"  # or omit; \"0.0.0.0\" opens every interface\n"
         "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "\n"
         "  DSL:\n"
@@ -107,7 +107,7 @@ pod_discord_module_get_help(PodModule *module)
         "  on_button_click     Button component click (type=3, component_type=2)\n"
         "    Data: custom_id, channel_id, user_id, username, message_id\n"
         "\n"
-        "  on_webhook_error    Ed25519 verification failure\n"
+        "  on_webhook_error    Listed; a bad signature is 401 and no event\n"
         "    Data: error\n"
         "\n"
         "HANDLERS (outbound Discord REST API v10)\n"
@@ -143,11 +143,15 @@ pod_discord_module_get_help(PodModule *module)
         "         \"Pong!\");\n"
         "\n"
         "NOTES\n"
-        "  - Ed25519 signature verification requires GnuTLS at compile time.\n"
-        "    Without it, or without a usable public_key, the pod does\n"
-        "    not start.\n"
-        "  - Discord PING interactions (type=1) are responded to automatically\n"
-        "    and do not produce an event.\n"
+        "  - A bad signature is 401 and no event. PING (type=1) still answers\n"
+        "    {\"type\":1} and emits nothing.\n"
+        "  - With no public_key the listener stays on 127.0.0.1 unless\n"
+        "    bind_address is set. \"0.0.0.0\" or \"::\" with no key opens the\n"
+        "    port: anybody who can reach it can make up events.\n"
+        "  - A public_key that is not 64 hex digits, or a build without\n"
+        "    GnuTLS when a key is set, refuses to start.\n"
+        "  - Every event has a boolean verified. TRUE only when this request's\n"
+        "    signature was checked and right. JSON cannot set that field.\n"
         "  - Discord API base URL: https://discord.com/api/v10\n";
 }
 
@@ -204,11 +208,8 @@ pod_discord_module_configure_impl(PodModule *module,
         self->webhook_path = g_strdup(cfg->modules.discord.webhook_path);
     }
 
-    if (cfg->modules.discord.bind_address != NULL)
-    {
-        g_free(self->bind_address);
-        self->bind_address = g_strdup(cfg->modules.discord.bind_address);
-    }
+    g_free(self->bind_address);
+    self->bind_address = g_strdup(cfg->modules.discord.bind_address);
 
     self->listen_port = cfg->modules.discord.listen_port;
 }
@@ -381,8 +382,11 @@ pod_discord_module_class_init(PodDiscordModuleClass *klass)
 
     props[PROP_BIND_ADDRESS] =
         g_param_spec_string("bind-address", "Bind Address",
-                            "Interface to bind the webhook listener to",
-                            "0.0.0.0",
+                            "Address to listen on. NULL (the default) is "
+                            "127.0.0.1 until public_key is set, and every "
+                            "interface once it is. An address set here is "
+                            "used as given.",
+                            NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 
     props[PROP_MAX_BODY_BYTES] =
@@ -399,7 +403,7 @@ pod_discord_module_init(PodDiscordModule *self)
     self->application_id = NULL;
     self->webhook_path   = g_strdup("/discord");
     self->listen_port    = 9881;
-    self->bind_address   = g_strdup("0.0.0.0");
+    self->bind_address   = NULL;
     self->server         = NULL;
     self->session        = NULL;
     self->listening      = FALSE;

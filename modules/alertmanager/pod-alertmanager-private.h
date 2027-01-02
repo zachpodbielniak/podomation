@@ -19,7 +19,7 @@ struct _PodAlertmanagerModule
     gchar       *api_url;        /* "http://localhost:9093" */
     gchar       *webhook_path;   /* "/alertmanager" */
     guint        listen_port;    /* 9879 */
-    gchar       *bind_address;   /* "0.0.0.0" */
+    gchar       *bind_address;   /* NULL: loopback until auth_user */
     guint        max_body_bytes;    /* largest request body taken */
     gchar       *auth_user;      /* optional basic auth for incoming webhooks */
     gchar       *auth_pass;

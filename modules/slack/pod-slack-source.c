@@ -403,6 +403,7 @@ pod_slack_webhook_handler(SoupServer        *server,
     gsize               body_len;
     const gchar        *sig_header;
     const gchar        *ts_header;
+    gboolean            verified;
     g_autoptr(JsonNode) node = NULL;
     g_autoptr(GError)   parse_error = NULL;
     JsonObject         *root;
@@ -447,29 +448,23 @@ pod_slack_webhook_handler(SoupServer        *server,
     ts_header = soup_message_headers_get_one(
         req_headers, "X-Slack-Request-Timestamp");
 
-    if (self->signing_secret != NULL && self->signing_secret[0] != '\0')
+    /*
+     * A bad signature is 401 and no event. url_verification below is
+     * unchanged: it answers the challenge and emits nothing.
+     */
+    verified = self->signing_secret != NULL &&
+               self->signing_secret[0] != '\0';
+    if (verified)
     {
         if (!slack_verify_signature(self->signing_secret,
                                     sig_header, ts_header,
                                     body_str, body_len))
         {
-            GVariantBuilder eb;
-            GVariant       *err_data;
-
             g_warning("slack: invalid webhook signature");
             soup_server_message_set_status(msg, 401, NULL);
             soup_server_message_set_response(msg, "text/plain",
                                              SOUP_MEMORY_STATIC,
                                              "Invalid signature", 17);
-
-            g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&eb, "{sv}", "error",
-                                  g_variant_new_string("Invalid signature"));
-            err_data = g_variant_ref_sink(g_variant_builder_end(&eb));
-            g_signal_emit_by_name(self, "event-fired",
-                                  "on_webhook_error", err_data);
-            g_variant_unref(err_data);
-
             g_bytes_unref(body_bytes);
             return;
         }
@@ -551,13 +546,33 @@ pod_slack_webhook_handler(SoupServer        *server,
         event_type = json_object_get_string_member_with_default(
             event_obj, "type", "");
 
+        /*
+         * Build the event, then stamp verified once. A "verified" member
+         * in the Slack JSON is overwritten here.
+         */
         event_data = NULL;
 
         if (g_strcmp0(event_type, "message") == 0)
-        {
             event_data = parse_message_event(event_obj);
+        else if (g_strcmp0(event_type, "app_mention") == 0)
+            event_data = parse_app_mention_event(event_obj);
+        else if (g_strcmp0(event_type, "reaction_added") == 0)
+            event_data = parse_reaction_added_event(event_obj);
+        else if (g_strcmp0(event_type, "reaction_removed") == 0)
+            event_data = parse_reaction_removed_event(event_obj);
+        else if (g_strcmp0(event_type, "channel_created") == 0)
+            event_data = parse_channel_created_event(event_obj);
+        else if (g_strcmp0(event_type, "member_joined_channel") == 0)
+            event_data = parse_member_joined_event(event_obj);
+        else
+            g_debug("slack: unhandled event type '%s'", event_type);
 
-            /* Also emit on_mention if bot_id is not set (it's a human) */
+        if (event_data != NULL)
+            event_data = pod_http_event_set_verified(event_data, verified);
+
+        if (g_strcmp0(event_type, "message") == 0)
+        {
+            /* Also emit on_mention when the text names a user. */
             if (json_object_has_member(event_obj, "text"))
             {
                 const gchar *text;
@@ -571,41 +586,33 @@ pod_slack_webhook_handler(SoupServer        *server,
                 }
             }
 
-            g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
+            g_signal_emit_by_name(self, "event-fired",
+                                  "on_message", event_data);
         }
         else if (g_strcmp0(event_type, "app_mention") == 0)
         {
-            event_data = parse_app_mention_event(event_obj);
             g_signal_emit_by_name(self, "event-fired",
                                   "on_app_mention", event_data);
         }
         else if (g_strcmp0(event_type, "reaction_added") == 0)
         {
-            event_data = parse_reaction_added_event(event_obj);
             g_signal_emit_by_name(self, "event-fired",
                                   "on_reaction_added", event_data);
         }
         else if (g_strcmp0(event_type, "reaction_removed") == 0)
         {
-            event_data = parse_reaction_removed_event(event_obj);
             g_signal_emit_by_name(self, "event-fired",
                                   "on_reaction_removed", event_data);
         }
         else if (g_strcmp0(event_type, "channel_created") == 0)
         {
-            event_data = parse_channel_created_event(event_obj);
             g_signal_emit_by_name(self, "event-fired",
                                   "on_channel_created", event_data);
         }
         else if (g_strcmp0(event_type, "member_joined_channel") == 0)
         {
-            event_data = parse_member_joined_event(event_obj);
             g_signal_emit_by_name(self, "event-fired",
                                   "on_member_joined", event_data);
-        }
-        else
-        {
-            g_debug("slack: unhandled event type '%s'", event_type);
         }
 
         if (event_data != NULL)
@@ -645,10 +652,6 @@ pod_slack_module_start(PodEventSource  *source,
         return TRUE;
     }
 
-    if (self->signing_secret == NULL || self->signing_secret[0] == '\0')
-        g_warning("slack: no signing_secret configured, "
-                  "accepting all incoming webhooks");
-
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);
 
@@ -659,8 +662,18 @@ pod_slack_module_start(PodEventSource  *source,
     pod_http_server_limit_body(self->server, G_OBJECT(self), "slack");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
-    ok = pod_http_server_listen(self->server, self->bind_address,
-                                self->listen_port, context, &local_error);
+    {
+        g_autofree gchar *listen_address = NULL;
+        gboolean          senders_verified;
+
+        senders_verified = self->signing_secret != NULL &&
+                           self->signing_secret[0] != '\0';
+        listen_address = pod_http_listen_address("slack", self->bind_address,
+                                                 senders_verified,
+                                                 "signing_secret");
+        ok = pod_http_server_listen(self->server, listen_address,
+                                    self->listen_port, context, &local_error);
+    }
     if (!ok)
     {
         g_propagate_error(error, local_error);

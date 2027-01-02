@@ -100,7 +100,8 @@ check_basic_auth(PodAlertmanagerModule *self,
 
 static void
 emit_individual_alerts(PodAlertmanagerModule *self,
-                       JsonArray             *alerts_array)
+                       JsonArray             *alerts_array,
+                       gboolean               verified)
 {
     guint i;
     guint n;
@@ -168,6 +169,7 @@ emit_individual_alerts(PodAlertmanagerModule *self,
                               pod_variant_new_string_lossy(generator_url));
 
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+        event_data = pod_http_event_set_verified(event_data, verified);
         g_signal_emit_by_name(self, "event-fired", "on_alert", event_data);
         g_variant_unref(event_data);
     }
@@ -202,6 +204,7 @@ pod_alertmanager_webhook_handler(SoupServer        *server,
     gint64                 alert_count;
     GVariantBuilder        builder;
     GVariant              *event_data;
+    gboolean               verified;
 
     (void)server;
     (void)path;
@@ -217,7 +220,12 @@ pod_alertmanager_webhook_handler(SoupServer        *server,
         return;
     }
 
-    /* Check Basic Auth if configured */
+    /*
+     * verified is this request. check_basic_auth() accepts every
+     * caller when auth_user is empty, and refuses a bad password
+     * before any event is built.
+     */
+    verified = self->auth_user != NULL && self->auth_user[0] != '\0';
     if (!check_basic_auth(self, msg))
     {
         soup_server_message_set_status(msg, 401, NULL);
@@ -322,18 +330,20 @@ pod_alertmanager_webhook_handler(SoupServer        *server,
         g_variant_builder_add(&builder, "{sv}", "alert_count",
                               g_variant_new_int64(alert_count));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+        event_data = pod_http_event_set_verified(event_data, verified);
         g_signal_emit_by_name(self, "event-fired", "on_firing", event_data);
     }
     else
     {
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+        event_data = pod_http_event_set_verified(event_data, verified);
         g_signal_emit_by_name(self, "event-fired", "on_resolved", event_data);
     }
     g_variant_unref(event_data);
 
     /* Emit on_alert for each individual alert */
     if (alerts_array != NULL)
-        emit_individual_alerts(self, alerts_array);
+        emit_individual_alerts(self, alerts_array, verified);
 
     /* Respond 200 OK */
     soup_server_message_set_status(msg, 200, NULL);
@@ -378,8 +388,20 @@ pod_alertmanager_module_start(PodEventSource  *source,
     pod_http_server_limit_body(self->server, G_OBJECT(self), "alertmanager");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
-    ok = pod_http_server_listen(self->server, self->bind_address,
-                                self->listen_port, context, &local_error);
+    {
+        g_autofree gchar *listen_address = NULL;
+        gboolean          senders_verified;
+
+        senders_verified = self->auth_user != NULL &&
+                           self->auth_user[0] != '\0';
+        listen_address = pod_http_listen_address("alertmanager",
+                                                 self->bind_address,
+                                                 senders_verified,
+                                                 "auth_user");
+        ok = pod_http_server_listen(self->server, listen_address,
+                                    self->listen_port, context,
+                                    &local_error);
+    }
     if (!ok)
     {
         g_propagate_error(error, local_error);

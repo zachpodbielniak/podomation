@@ -523,6 +523,7 @@ pod_discord_webhook_handler(SoupServer        *server,
     JsonObject         *root;
     gint64              itype;
     gint64              component_type;
+    gboolean            verified;
 
     (void)server;
     (void)path;
@@ -557,33 +558,26 @@ pod_discord_webhook_handler(SoupServer        *server,
 
     body_str = g_bytes_get_data(body_bytes, &body_len);
 
-    /* Verify Ed25519 signature */
+    /*
+     * An empty public_key is no check: discord_verify_signature()
+     * returns TRUE in that case. A set key that fails is 401 and no
+     * event. PING below is unchanged.
+     */
     sig_header = soup_message_headers_get_one(
         req_headers, "X-Signature-Ed25519");
     ts_header = soup_message_headers_get_one(
         req_headers, "X-Signature-Timestamp");
 
+    verified = self->public_key != NULL && self->public_key[0] != '\0';
     if (!discord_verify_signature(self->public_key,
                                   sig_header, ts_header,
                                   body_str, body_len))
     {
-        GVariantBuilder eb;
-        GVariant       *err_data;
-
         g_warning("discord: invalid Ed25519 signature");
         soup_server_message_set_status(msg, 401, NULL);
         soup_server_message_set_response(msg, "text/plain",
                                          SOUP_MEMORY_STATIC,
                                          "Invalid request signature", 24);
-
-        g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&eb, "{sv}", "error",
-                              g_variant_new_string("Invalid request signature"));
-        err_data = g_variant_ref_sink(g_variant_builder_end(&eb));
-        g_signal_emit_by_name(self, "event-fired",
-                              "on_webhook_error", err_data);
-        g_variant_unref(err_data);
-
         g_bytes_unref(body_bytes);
         return;
     }
@@ -626,66 +620,61 @@ pod_discord_webhook_handler(SoupServer        *server,
         return;
     }
 
-    /* APPLICATION_COMMAND (type=2): slash commands */
-    if (itype == 2)
+    /*
+     * One stamp after the builder, before every emit. A "verified"
+     * member of the interaction JSON cannot set this field.
+     */
     {
-        GVariant *event_data;
+        GVariant    *event_data = NULL;
+        const gchar *named = NULL;
 
-        event_data = parse_slash_command(root);
-        g_signal_emit_by_name(self, "event-fired",
-                              "on_slash_command", event_data);
-        g_signal_emit_by_name(self, "event-fired",
-                              "on_interaction", event_data);
-        g_variant_unref(event_data);
-    }
-    /* MESSAGE_COMPONENT (type=3): button clicks, select menus, etc. */
-    else if (itype == 3)
-    {
-        component_type = 0;
-
-        if (json_object_has_member(root, "data"))
+        if (itype == 2)
         {
-            JsonObject *data_obj;
-
-            data_obj = json_object_get_object_member(root, "data");
-            if (data_obj != NULL)
-            {
-                component_type = json_object_get_int_member_with_default(
-                    data_obj, "component_type", 0);
-            }
+            event_data = parse_slash_command(root);
+            named = "on_slash_command";
         }
-
-        /* component_type=2 is a button */
-        if (component_type == 2)
+        else if (itype == 3)
         {
-            GVariant *event_data;
+            component_type = 0;
 
-            event_data = parse_button_click(root);
-            g_signal_emit_by_name(self, "event-fired",
-                                  "on_button_click", event_data);
-            g_signal_emit_by_name(self, "event-fired",
-                                  "on_interaction", event_data);
-            g_variant_unref(event_data);
+            if (json_object_has_member(root, "data"))
+            {
+                JsonObject *data_obj;
+
+                data_obj = json_object_get_object_member(root, "data");
+                if (data_obj != NULL)
+                {
+                    component_type = json_object_get_int_member_with_default(
+                        data_obj, "component_type", 0);
+                }
+            }
+
+            /* component_type=2 is a button */
+            if (component_type == 2)
+            {
+                event_data = parse_button_click(root);
+                named = "on_button_click";
+            }
+            else
+                event_data = parse_generic_interaction(root);
         }
         else
         {
-            GVariant *event_data;
-
+            /* Other types (autocomplete) are a generic interaction. */
             event_data = parse_generic_interaction(root);
+        }
+
+        if (event_data != NULL)
+            event_data = pod_http_event_set_verified(event_data, verified);
+
+        if (named != NULL)
+            g_signal_emit_by_name(self, "event-fired", named, event_data);
+        if (event_data != NULL)
+        {
             g_signal_emit_by_name(self, "event-fired",
                                   "on_interaction", event_data);
             g_variant_unref(event_data);
         }
-    }
-    else
-    {
-        /* Emit generic on_interaction for other types (e.g. autocomplete) */
-        GVariant *event_data;
-
-        event_data = parse_generic_interaction(root);
-        g_signal_emit_by_name(self, "event-fired",
-                              "on_interaction", event_data);
-        g_variant_unref(event_data);
     }
 
     /* Respond 200 OK with deferred message response type */
@@ -737,9 +726,6 @@ pod_discord_module_start(PodEventSource  *source,
         return FALSE;
 #endif
     }
-    else
-        g_warning("discord: no public_key configured, "
-                  "accepting all incoming webhooks");
 
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);
@@ -751,8 +737,19 @@ pod_discord_module_start(PodEventSource  *source,
     pod_http_server_limit_body(self->server, G_OBJECT(self), "discord");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
-    ok = pod_http_server_listen(self->server, self->bind_address,
-                                self->listen_port, context, &local_error);
+    {
+        g_autofree gchar *listen_address = NULL;
+        gboolean          senders_verified;
+
+        senders_verified = self->public_key != NULL &&
+                           self->public_key[0] != '\0';
+        listen_address = pod_http_listen_address("discord",
+                                                 self->bind_address,
+                                                 senders_verified,
+                                                 "public_key");
+        ok = pod_http_server_listen(self->server, listen_address,
+                                    self->listen_port, context, &local_error);
+    }
     if (!ok)
     {
         g_propagate_error(error, local_error);

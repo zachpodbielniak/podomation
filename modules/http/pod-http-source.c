@@ -203,11 +203,18 @@ pod_http_module_request_handler(SoupServer        *server,
     const gchar   *method;
     gchar         *event_name;
     GVariant      *event_data;
+    gboolean       verified;
 
     (void)server;
     (void)query;
 
-    if (self->auth_user != NULL && self->auth_user[0] != '\0')
+    /*
+     * verified is this request: TRUE only after Basic auth was required
+     * and matched. The body is stamped afterwards, so a JSON "verified"
+     * member cannot set the field.
+     */
+    verified = self->auth_user != NULL && self->auth_user[0] != '\0';
+    if (verified)
     {
         SoupMessageHeaders *req_headers;
         const gchar        *auth;
@@ -233,6 +240,7 @@ pod_http_module_request_handler(SoupServer        *server,
     event_data = g_variant_ref_sink(
         build_request_data(msg, path, self->enable_body_parsing,
                            self->max_body_bytes));
+    event_data = pod_http_event_set_verified(event_data, verified);
 
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
 
@@ -276,8 +284,18 @@ pod_http_module_start(PodEventSource  *source,
     pod_http_server_limit_body(self->server, G_OBJECT(self), "http");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
-    ok = pod_http_server_listen(self->server, self->bind_address, self->port,
-                                context, &local_error);
+    {
+        g_autofree gchar *listen_address = NULL;
+        gboolean          senders_verified;
+
+        senders_verified = self->auth_user != NULL &&
+                           self->auth_user[0] != '\0';
+        listen_address = pod_http_listen_address("http", self->bind_address,
+                                                 senders_verified,
+                                                 "auth_user");
+        ok = pod_http_server_listen(self->server, listen_address, self->port,
+                                    context, &local_error);
+    }
     if (!ok)
     {
         g_propagate_error(error, local_error);

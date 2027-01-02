@@ -21,7 +21,7 @@ struct _PodGiteaModule
     gchar       *webhook_secret;    /* HMAC-SHA256 secret */
     gchar       *webhook_path;      /* "/gitea" default */
     guint        listen_port;       /* 9878 default */
-    gchar       *bind_address;      /* "0.0.0.0" default */
+    gchar       *bind_address;      /* NULL: loopback until verified */
     guint        max_body_bytes;    /* largest request body taken */
 
     SoupServer  *server;            /* embedded HTTP server for webhooks */

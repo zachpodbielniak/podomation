@@ -575,6 +575,7 @@ pod_gitea_webhook_handler(SoupServer        *server,
     JsonObject         *root;
     GVariant           *event_data;
     gchar              *event_name;
+    gboolean            verified;
 
     (void)server;
     (void)path;
@@ -613,33 +614,17 @@ pod_gitea_webhook_handler(SoupServer        *server,
     sig_header = soup_message_headers_get_one(
         req_headers, "X-Gitea-Signature");
 
-    if (self->webhook_secret != NULL && self->webhook_secret[0] != '\0')
+    /*
+     * A bad signature is 401 and no event. verified is this request:
+     * true only when the secret is set and the signature matched.
+     */
+    verified = self->webhook_secret != NULL && self->webhook_secret[0] != '\0';
+    if (verified)
     {
         if (!gitea_verify_signature(self->webhook_secret,
                                     sig_header, body_str, body_len))
         {
-            GVariantBuilder err_builder;
-            GVariant       *err_data;
-            const gchar    *remote_addr;
-
             g_warning("gitea: invalid webhook signature");
-
-            remote_addr = soup_server_message_get_remote_host(msg);
-            if (remote_addr == NULL)
-                remote_addr = "";
-
-            g_variant_builder_init(&err_builder, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&err_builder, "{sv}", "error",
-                                  g_variant_new_string(
-                                      "HMAC-SHA256 signature mismatch"));
-            g_variant_builder_add(&err_builder, "{sv}", "remote_addr",
-                                  pod_variant_new_string_lossy(remote_addr));
-            err_data = g_variant_ref_sink(
-                g_variant_builder_end(&err_builder));
-            g_signal_emit_by_name(self, "event-fired",
-                                  "on_webhook_error", err_data);
-            g_variant_unref(err_data);
-
             soup_server_message_set_status(msg, 401, NULL);
             soup_server_message_set_response(msg, "text/plain",
                                              SOUP_MEMORY_STATIC,
@@ -723,6 +708,9 @@ pod_gitea_webhook_handler(SoupServer        *server,
         event_data = g_variant_ref_sink(g_variant_builder_end(&gen_builder));
     }
 
+    /* After the parsers, so a "verified" member of the JSON cannot win. */
+    event_data = pod_http_event_set_verified(event_data, verified);
+
     /* Emit on_<event_type> */
     event_name = g_strdup_printf("on_%s", event_header);
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
@@ -758,10 +746,6 @@ pod_gitea_module_start(PodEventSource  *source,
         return TRUE;
     }
 
-    if (self->webhook_secret == NULL || self->webhook_secret[0] == '\0')
-        g_warning("gitea: no webhook_secret configured, "
-                  "accepting all incoming webhooks");
-
     if (self->server == NULL)
         self->server = soup_server_new(NULL, NULL);
 
@@ -772,8 +756,18 @@ pod_gitea_module_start(PodEventSource  *source,
     pod_http_server_limit_body(self->server, G_OBJECT(self), "gitea");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
-    ok = pod_http_server_listen(self->server, self->bind_address,
-                                self->listen_port, context, &local_error);
+    {
+        g_autofree gchar *listen_address = NULL;
+        gboolean          senders_verified;
+
+        senders_verified = self->webhook_secret != NULL &&
+                           self->webhook_secret[0] != '\0';
+        listen_address = pod_http_listen_address("gitea", self->bind_address,
+                                                 senders_verified,
+                                                 "webhook_secret");
+        ok = pod_http_server_listen(self->server, listen_address,
+                                    self->listen_port, context, &local_error);
+    }
     if (!ok)
     {
         g_propagate_error(error, local_error);
