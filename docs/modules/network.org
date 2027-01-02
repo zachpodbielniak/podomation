@@ -16,6 +16,8 @@ and triggering remote actions.
 :END:
 Arguments are given by name, in any order, or by position, in the order of these tables. The two cannot be mixed in one call. An argument that is left out, or is empty (=\"\"=), is absent. A name that the handler does not have is ignored, with a warning when the rules are loaded (for a direct call in a function, at its first call).
 
+*Upgrading:* arguments that were dropped until now take effect, so read the calls you already have. A 4th positional word of =http_post= (and of the other handlers of the first table) is =headers= now, and the call fails if it is not a JSON object.
+
 *** =http_get=, =http_post=, =http_put=, =http_delete=, =http_patch=, =http_head=, =http_options=
 :PROPERTIES:
 :CUSTOM_ID: http_get
@@ -74,7 +76,9 @@ In order: =url=, =strategy= (=link_header=, =cursor= or =offset=; both required)
 
 With =cursor= the cursor read from the answer is URL-encoded into the query, and so is the name in =cursor_param= (=cursor= and =offset=): both are taken to be the text itself, not an already encoded one.
 
-A request with a credential does not follow a =Link= to another scheme, host or port; the handler fails.
+With =link_header= a relative =Link=, such as =</items?page=2>=, is resolved against the URL of the page it is on (RFC 8288), after any redirect that led there. The =user:password@= of =url= goes along to every link of the same scheme, host and port, in place of any that the link carries, and to no other.
+
+A request with a credential does not follow a =Link= to another scheme, host or port (=//host= and =user@host= links are judged by their host); the handler fails.
 
 --------------
 
@@ -116,7 +120,7 @@ Nothing is sent, and the log names the argument and not its value, when:
 :PROPERTIES:
 :CUSTOM_ID: urls-in-the-log
 :END:
-A URL in a log line or an error of this module is written without user and password, and without query and fragment: =?...= stands where there was one, so =https://api.example.com/items?access_token=abc= is logged as =https://api.example.com/items?...=. The path is written as it is. For what a verbose trace shows, see [[#trace][Traces]].
+A URL in a log line or an error of this module is written without user and password, and without query and fragment: =?...= stands where there was one, so =https://api.example.com/items?access_token=abc= is logged as =https://api.example.com/items?...=. The path is written as it is. A URL with an empty host, such as =http:///user:password@host/=, is not written at all, as the password would be in its path (a =file:= URL without an =@= is written). A =/= in a password ends the host part early, and the rest is then written as the path: write it as =%2F=. For what a verbose trace shows, see [[#trace][Traces]].
 
 --------------
 
@@ -124,7 +128,7 @@ A URL in a log line or an error of this module is written without user and passw
 :PROPERTIES:
 :CUSTOM_ID: trace
 :END:
-A verbose trace prints the arguments, the events and the results. With redaction on, which is the default, a URL in it (a field named for one, such as =url= or =Location=, or any value that is one, and those in a =Link= header) is shown without user, password, query and fragment, and credentials are =[REDACTED]=: arguments and fields named for a secret, =headers= as a whole, and in =response_header= =Set-Cookie= and the like.
+A verbose trace prints the arguments, the events and the results. With redaction on, which is the default, a URL in it (a field named for one, such as =url= or =Location=, or any value that is one, and those in a =Link= header; one with a space in it too) is shown without user, password, query and fragment, and credentials are =[REDACTED]=: arguments and fields named for a secret, =headers= and =query= as a whole (the raw query string of an =http= event; this also hides the =query= argument of other modules), and in =response_header= =Set-Cookie= and the like, and names with =csrf=, =xsrf=, =jwt= or =assertion=.
 
 *Bodies are shown as they are*: =body=, =message_body= and the =pages= of =paginate=. A token that a server answers with, or that a rule sends in a body, is in a verbose trace. A trace is only written when it is asked for; treat one as you would the data it saw.
 
@@ -183,6 +187,12 @@ The result has =pages= (=as=) and =complete= (=b=). It is all of the pages or a 
 A request that carries a credential never follows a redirect: libsoup copies request headers onto the redirected message, so a token would go wherever =Location= pointed. A request carries one when it has =auth_type= and =auth_value=, userinfo in its URL (=https://user:pass@host/=), or a =headers= object with any name in it other than =Accept=, =Accept-Language= and =User-Agent= (compared without case). A secret can go by any name, =X-Hub-Signature= for one, so what is not known to be harmless counts. =oauth2_refresh= always does: the client secret and refresh token are in its body.
 
 Such a request answered with =301=, =302=, =303=, =307= or =308= fails with an error naming the target's origin (or, on the same server, its path) --- configure that URL instead. =follow_redirects: false= is unchanged: the =3xx= itself comes back as the result, with =status_code= and the =Location= response header, and nothing is followed. A request with no credential follows redirects: at most =max_redirects= of them (5 by default, 20 at most, 0 for none), to =http= and =https= only. =303=, =302= for a method that is not safe and =301= for =POST= are followed as a =GET= (=HEAD= stays =HEAD=) without the body; =301=, =302=, =307= and =308= of =GET=, =HEAD= or =OPTIONS= are followed as they are; any other is the answer, =3xx= and all. A password that a =Location= carries is not used.
+
+What that means for a request without a credential, as the module sees it:
+
+- =http_request= with =GET= or =OPTIONS= takes its body along to another host on a redirect. A secret in a body or a query does *not* make a request credentialed: send it with =auth_type= and =auth_value=, or set =follow_redirects: false=.
+- A redirect is followed to any address, loopback and internal ones too. For a URL from an event or from a server you do not trust, set =follow_redirects: false=.
+- =Accept=, =Accept-Language= and =User-Agent= travel to the other host: put no token in them.
 
 =user:pass@= in a URL is sent as =Authorization: Basic= in the first request, to that request only; an =Authorization= from =auth_type= or =headers= counts over it. Digest authentication from a URL is not supported. An HTTP proxy that wants a password is not supported either: its =407= is the answer. See [[file:../module-development.org::#outbound-http][Outbound HTTP]].
 
