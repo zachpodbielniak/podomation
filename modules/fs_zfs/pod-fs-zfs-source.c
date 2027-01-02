@@ -16,6 +16,14 @@
 
 #include "pod-fs-zfs-private.h"
 
+/*
+ * How much of one `zpool events -H` line is kept. The class is the second
+ * field and a vdev path plus a description fit in far less than this; 64 KiB
+ * is the same bound auth uses for a journal line. The prefix is still parsed,
+ * so a class inside it still emits. The rest is dropped.
+ */
+#define FS_ZFS_LINE_MAX ((gsize)64 * 1024)
+
 static const gchar *source_events[] = {
     "on_pool_state_change",
     "on_scrub_complete",
@@ -268,14 +276,11 @@ static void pod_fs_zfs_module_read_line_cb(GObject      *source_object,
 static void
 schedule_next_line_read(PodFsZfsModule *self)
 {
-    if (!self->running || self->events_stream == NULL)
+    if (!self->running || self->events_reader == NULL)
         return;
 
-    g_data_input_stream_read_line_async(self->events_stream,
-                                         G_PRIORITY_DEFAULT,
-                                         NULL,
-                                         pod_fs_zfs_module_read_line_cb,
-                                         self);
+    pod_line_reader_read_async(self->events_reader, self, self->events_cancel,
+                               pod_fs_zfs_module_read_line_cb, NULL);
 }
 
 static void
@@ -283,15 +288,21 @@ pod_fs_zfs_module_read_line_cb(GObject      *source_object,
                                 GAsyncResult *res,
                                 gpointer      user_data)
 {
-    PodFsZfsModule *self = POD_FS_ZFS_MODULE(user_data);
+    PodFsZfsModule *self = POD_FS_ZFS_MODULE(source_object);
     GError *error = NULL;
     gchar  *line;
-    gsize   length;
+    gboolean cut;
 
-    (void)source_object;
+    (void)user_data;
 
-    line = g_data_input_stream_read_line_finish(self->events_stream,
-                                                 res, &length, &error);
+    line = pod_line_reader_read_finish(res, &cut, &error);
+    /* Stopped while this read was pending: no event, no further read. */
+    if (!self->running)
+    {
+        g_clear_error(&error);
+        g_free(line);
+        return;
+    }
     if (error != NULL)
     {
         if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
@@ -300,6 +311,7 @@ pod_fs_zfs_module_read_line_cb(GObject      *source_object,
                       error->message);
         }
         g_error_free(error);
+        g_free(line);
         return;
     }
 
@@ -308,6 +320,16 @@ pod_fs_zfs_module_read_line_cb(GObject      *source_object,
         /* EOF - subprocess exited */
         g_debug("FsZfsModule: event stream EOF");
         return;
+    }
+
+    if (cut && !self->cut_logged)
+    {
+        self->cut_logged = TRUE;
+        g_warning("FsZfsModule: a zpool event line was longer than %"
+                  G_GSIZE_FORMAT
+                  " bytes; the rest of that line, and of later ones, "
+                  "is dropped",
+                  FS_ZFS_LINE_MAX);
     }
 
     parse_event_line(self, line);
@@ -601,13 +623,16 @@ pod_fs_zfs_module_start(PodEventSource  *source,
     else
     {
         stdout_stream = g_subprocess_get_stdout_pipe(self->events_proc);
-        self->events_stream = g_data_input_stream_new(stdout_stream);
+        self->events_cancel = g_cancellable_new();
+        self->cut_logged = FALSE;
+        self->events_reader = pod_line_reader_new(stdout_stream,
+                                                  FS_ZFS_LINE_MAX);
     }
 
     self->running = TRUE;
 
     /* Start async line reading if we have a stream */
-    if (self->events_stream != NULL)
+    if (self->events_reader != NULL)
         schedule_next_line_read(self);
 
     /*
@@ -642,13 +667,20 @@ pod_fs_zfs_module_stop(PodEventSource *source)
     if (!self->running)
         return;
 
+    /* Before cancel, so a read that completes from inside it does not emit. */
     self->running = FALSE;
 
     /* Remove poll timer */
     pod_source_clear(&self->poll_source);
 
-    /* Tear down event stream */
-    g_clear_object(&self->events_stream);
+    if (self->events_cancel != NULL)
+    {
+        g_cancellable_cancel(self->events_cancel);
+        g_clear_object(&self->events_cancel);
+    }
+
+    /* Tear down event stream. A read already in flight keeps its own ref. */
+    g_clear_pointer(&self->events_reader, pod_line_reader_unref);
 
     if (self->events_proc != NULL)
     {

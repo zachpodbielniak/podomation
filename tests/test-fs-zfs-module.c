@@ -10,6 +10,7 @@
 #include <podomation.h>
 #include <string.h>
 #include <glib/gstdio.h>
+#include <sys/resource.h>
 
 /*
  * Include the module sources directly so the test compiles as a single
@@ -953,6 +954,249 @@ test_zfs_handler_quotes_names(void)
     fake_program_remove(dir);
 }
 
+/*
+ * Far under the 64 MiB the child writes (base RSS growth was 196648 KB),
+ * far over the 64 KiB that is kept. ASan's quarantine of a kept prefix
+ * measured 17236 KB on the exec_pipe sibling, so 16 MiB is too tight.
+ * 64 MiB stays clear of both. ru_maxrss on Linux is kilobytes.
+ */
+#define ZFS_GROWTH_LIMIT_KB (64 * 1024)
+
+typedef struct {
+    gboolean got;
+    guint    cut_warnings;
+} ZfsLineLog;
+
+static void
+zfs_on_line_event(PodEventSource *source, const gchar *name, GVariant *data,
+                  gpointer user_data)
+{
+    ZfsLineLog *log = user_data;
+
+    (void)source;
+    (void)data;
+    if (g_strcmp0(name, "on_pool_import") == 0)
+        log->got = TRUE;
+}
+
+static void
+zfs_on_cut_warning(const gchar *domain, GLogLevelFlags level,
+                   const gchar *message, gpointer user_data)
+{
+    ZfsLineLog *log = user_data;
+
+    if ((level & G_LOG_LEVEL_MASK) == G_LOG_LEVEL_WARNING &&
+        message != NULL && strstr(message, "longer than") != NULL)
+        log->cut_warnings++;
+    g_log_default_handler(domain, level, message, NULL);
+}
+
+static glong
+zfs_peak_kb(void)
+{
+    struct rusage usage;
+
+    g_assert_cmpint(getrusage(RUSAGE_SELF, &usage), ==, 0);
+    return usage.ru_maxrss;
+}
+
+static gboolean
+zfs_arm(gpointer data)
+{
+    *(gboolean *)data = TRUE;
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean
+zfs_pump(gboolean *flag, gint64 budget_ms)
+{
+    gint64 end = g_get_monotonic_time() + budget_ms * G_TIME_SPAN_MILLISECOND;
+
+    while (!*flag && g_get_monotonic_time() < end)
+        g_main_context_iteration(NULL, TRUE);
+    return *flag;
+}
+
+static void
+zfs_drain(void)
+{
+    while (g_main_context_iteration(NULL, FALSE))
+        ;
+}
+
+/* zpool and zfs on PATH. list answers; events follows POD_LINE_MODE. */
+static gchar *
+zfs_child_install(const gchar *mode, const gchar *tail, gsize tail_len)
+{
+    g_autofree gchar *zpool_path = NULL;
+    g_autofree gchar *zfs_path = NULL;
+    g_autofree gchar *tail_path = NULL;
+    g_autofree gchar *script = NULL;
+    g_autofree gchar *zfs_script = NULL;
+    g_autofree gchar *new_path = NULL;
+    gchar            *dir;
+    GError           *error = NULL;
+
+    dir = g_dir_make_tmp("pod-zfs-line-XXXXXX", &error);
+    g_assert_no_error(error);
+    tail_path = g_build_filename(dir, "tail", NULL);
+    zpool_path = g_build_filename(dir, "zpool", NULL);
+    zfs_path = g_build_filename(dir, "zfs", NULL);
+    g_assert_true(g_file_set_contents(tail_path, tail, (gssize)tail_len, NULL));
+    script = g_strdup(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        "if [ \"${1:-}\" = \"list\" ]; then\n"
+        "    printf 'tank\\tONLINE\\t1\\n'\n"
+        "    exit 0\n"
+        "fi\n"
+        "mode=\"${POD_LINE_MODE:-flood}\"\n"
+        "case \"$mode\" in\n"
+        "    flood)\n"
+        "        dd if=/dev/zero bs=1048576 count=64 status=none | tr '\\0' 'x'\n"
+        "        dd if=\"$POD_LINE_TAIL\" bs=4096 status=none\n"
+        "        exec sleep 60\n"
+        "        ;;\n"
+        "    last)\n"
+        "        dd if=\"$POD_LINE_TAIL\" bs=4096 status=none\n"
+        "        exit 0\n"
+        "        ;;\n"
+        "    stop)\n"
+        "        dd if=\"$POD_LINE_TAIL\" bs=4096 status=none\n"
+        "        exec sleep 60\n"
+        "        ;;\n"
+        "esac\n"
+        "exit 0\n");
+    zfs_script = g_strdup("#!/bin/sh\nexit 0\n");
+    g_assert_true(g_file_set_contents(zpool_path, script, -1, NULL));
+    g_assert_true(g_file_set_contents(zfs_path, zfs_script, -1, NULL));
+    g_assert_cmpint(g_chmod(zpool_path, 0755), ==, 0);
+    g_assert_cmpint(g_chmod(zfs_path, 0755), ==, 0);
+    g_setenv("POD_LINE_MODE", mode, TRUE);
+    g_setenv("POD_LINE_TAIL", tail_path, TRUE);
+    new_path = g_strdup_printf("%s:%s", dir, g_getenv("PATH"));
+    g_setenv("PATH", new_path, TRUE);
+    return dir;
+}
+
+static void
+zfs_child_remove(gchar *dir, const gchar *path_was)
+{
+    g_autofree gchar *zpool_path = NULL;
+    g_autofree gchar *zfs_path = NULL;
+    g_autofree gchar *tail_path = NULL;
+
+    g_setenv("PATH", path_was, TRUE);
+    g_unsetenv("POD_LINE_MODE");
+    g_unsetenv("POD_LINE_TAIL");
+    zpool_path = g_build_filename(dir, "zpool", NULL);
+    zfs_path = g_build_filename(dir, "zfs", NULL);
+    tail_path = g_build_filename(dir, "tail", NULL);
+    g_unlink(zpool_path);
+    g_unlink(zfs_path);
+    g_unlink(tail_path);
+    g_rmdir(dir);
+    g_free(dir);
+}
+
+static void
+test_zfs_line_no_end(void)
+{
+    g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+    gchar            *dir;
+    PodFsZfsModule   *m;
+    ZfsLineLog        log;
+    glong             before;
+    glong             after;
+    guint             handler;
+    GLogLevelFlags    fatal_was;
+    GError           *error = NULL;
+    const gchar       tail[] = "\n1\tsysevent.fs.zfs.pool_import\tok\n";
+
+    memset(&log, 0, sizeof(log));
+    dir = zfs_child_install("flood", tail, sizeof(tail) - 1);
+    m = pod_fs_zfs_module_new("tank");
+    g_signal_connect(m, "event-fired", G_CALLBACK(zfs_on_line_event), &log);
+    handler = g_log_set_handler("Podomation", G_LOG_LEVEL_WARNING,
+                                zfs_on_cut_warning, &log);
+    /*
+     * g_test_init makes warnings fatal, and the fatal bit is delivered
+     * to the log handler on its own, so a fatal-handler that only
+     * matches the warning bit still aborts. Drop that for this read.
+     * The handler still counts the one cut warning.
+     */
+    fatal_was = g_log_set_always_fatal(G_LOG_FATAL_MASK);
+    before = zfs_peak_kb();
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(zfs_pump(&log.got, 60000));
+    after = zfs_peak_kb();
+    g_test_message("fs_zfs rss %ld -> %ld (%ld KB), warnings %u",
+                   before, after, after - before, log.cut_warnings);
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    zfs_drain();
+    g_object_unref(m);
+    zfs_drain();
+    g_log_remove_handler("Podomation", handler);
+    g_log_set_always_fatal(fatal_was);
+    zfs_child_remove(dir, path_was);
+
+    g_assert_cmpint(after - before, <, ZFS_GROWTH_LIMIT_KB);
+    g_assert_cmpuint(log.cut_warnings, ==, 1);
+}
+
+static void
+test_zfs_line_last(void)
+{
+    g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+    gchar            *dir;
+    PodFsZfsModule   *m;
+    ZfsLineLog        log;
+    GError           *error = NULL;
+    const gchar       tail[] = "1\tsysevent.fs.zfs.pool_import\tok";
+
+    memset(&log, 0, sizeof(log));
+    dir = zfs_child_install("last", tail, sizeof(tail) - 1);
+    m = pod_fs_zfs_module_new("tank");
+    g_signal_connect(m, "event-fired", G_CALLBACK(zfs_on_line_event), &log);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(zfs_pump(&log.got, 5000));
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    zfs_drain();
+    g_object_unref(m);
+    zfs_drain();
+    zfs_child_remove(dir, path_was);
+}
+
+static void
+test_zfs_line_stop_pending(void)
+{
+    g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+    gchar            *dir;
+    PodFsZfsModule   *m;
+    ZfsLineLog        log;
+    gboolean          armed = FALSE;
+    GError           *error = NULL;
+    const gchar       tail[] = "PARTIAL";
+
+    memset(&log, 0, sizeof(log));
+    dir = zfs_child_install("stop", tail, sizeof(tail) - 1);
+    m = pod_fs_zfs_module_new("tank");
+    g_signal_connect(m, "event-fired", G_CALLBACK(zfs_on_line_event), &log);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+    g_timeout_add(150, zfs_arm, &armed);
+    while (!armed)
+        g_main_context_iteration(NULL, TRUE);
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    zfs_drain();
+    g_object_unref(m);
+    zfs_drain();
+    zfs_child_remove(dir, path_was);
+    g_assert_false(log.got);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1055,6 +1299,12 @@ main(int   argc,
                     test_remote_constructor_args);
     g_test_add_func("/fs_zfs/remote/distinct-hosts",
                     test_remote_distinct_hosts);
+    g_test_add_func("/fs_zfs/lines/no-end",
+                    test_zfs_line_no_end);
+    g_test_add_func("/fs_zfs/lines/last-without-newline",
+                    test_zfs_line_last);
+    g_test_add_func("/fs_zfs/lines/stop-pending",
+                    test_zfs_line_stop_pending);
 
     return g_test_run();
 }

@@ -9,6 +9,7 @@
 
 #include <gio/gio.h>
 
+#include "core/pod-line-reader-private.h"
 #include "pod-fs-zfs-module.h"
 
 /*
@@ -40,7 +41,9 @@ struct _PodFsZfsModule
 
     /* State tracking */
     GSubprocess      *events_proc;    /* zpool events -f -H subprocess */
-    GDataInputStream *events_stream;
+    PodLineReader    *events_reader;
+    GCancellable     *events_cancel;
+    gboolean          cut_logged;     /* one warning, not one per line */
     GSource  *poll_source;            /* timer for dataset-level polling */
     gchar    *last_pool_state;        /* cached pool state for change detection */
     guint     last_capacity;          /* cached capacity percentage */

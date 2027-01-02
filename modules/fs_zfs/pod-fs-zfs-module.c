@@ -215,6 +215,10 @@ pod_fs_zfs_module_get_help(PodModule *module)
         "NOTES\n"
         "  - All ZFS operations use CLI commands (zfs/zpool), not libzfs.\n"
         "  - Event stream uses `zpool events -f -H` for real-time events.\n"
+        "  - An event line is kept up to 64 KiB and the prefix is still\n"
+        "    parsed. The rest of a longer line is dropped. One warning is\n"
+        "    logged, not one per line. A last line with no newline is still\n"
+        "    a line.\n"
         "  - Periodic polling checks pool state, capacity, and snapshots.\n"
         "  - Default poll interval is 60 seconds.\n"
         "  - Capacity threshold defaults to 80%% and fires only on crossing.\n"
@@ -395,7 +399,8 @@ pod_fs_zfs_module_dispose(GObject *object)
             iface->stop(POD_EVENT_SOURCE(self));
     }
 
-    g_clear_object(&self->events_stream);
+    g_clear_pointer(&self->events_reader, pod_line_reader_unref);
+    g_clear_object(&self->events_cancel);
     g_clear_object(&self->events_proc);
 
     G_OBJECT_CLASS(pod_fs_zfs_module_parent_class)->dispose(object);
@@ -504,7 +509,9 @@ pod_fs_zfs_module_init(PodFsZfsModule *self)
     self->poll_interval_seconds = 60;
     self->capacity_threshold    = 80;
     self->events_proc           = NULL;
-    self->events_stream         = NULL;
+    self->events_reader         = NULL;
+    self->events_cancel         = NULL;
+    self->cut_logged            = FALSE;
     self->poll_source           = NULL;
     self->last_pool_state       = NULL;
     self->last_capacity         = 0;

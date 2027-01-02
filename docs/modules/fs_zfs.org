@@ -84,6 +84,8 @@ tell them apart.
 =on_error= is a reserved DSL keyword and cannot be written as a bare event
 name. Match it with a pattern: =backup->/on_error/ => ...=.
 
+A =zpool events -H= line is kept up to 64 KiB. The event class is the second field, so a line that long still carries it, and the prefix is still parsed. The rest of a longer line is dropped. One warning is logged for the source, not one per line. A last line with no newline is still a line.
+
 --------------
 
 ** Handler Actions
