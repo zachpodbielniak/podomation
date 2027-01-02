@@ -18,7 +18,15 @@
 #define TELEGRAM_POLL_TIMEOUT  20   /* seconds — long-poll timeout */
 /* The most of one answer: a hundred updates are far less. */
 #define TELEGRAM_MAX_ANSWER    ((gsize)8 * 1024 * 1024)
-#define TELEGRAM_RETRY_SECONDS (5)
+/* After a failed poll: the first wait, doubled up to the most. */
+#define TELEGRAM_RETRY_FIRST_MS (5 * 1000)
+#define TELEGRAM_RETRY_MOST_MS  (5 * 60 * 1000)
+/* The most that a server's retry_after is waited for. */
+/* libsoup 3 has no name for it. */
+#define TELEGRAM_STATUS_TOO_MANY    (429)
+#define TELEGRAM_RETRY_AFTER_MOST_S (60 * 60)
+/* The most of an error answer that is read for its retry_after. */
+#define TELEGRAM_MAX_ERROR_ANSWER   ((gsize)4096)
 
 struct _PodTelegramModule
 {
@@ -36,6 +44,13 @@ struct _PodTelegramModule
     gboolean      one_at_a_time; /* an answer was refused: find which */
     GSource      *retry_source;  /* the next poll, if it has to wait */
     PodLogLimit   refused_log;
+
+    GCancellable *cancellable;   /* this start()'s polls; NULL when stopped */
+    guint         retry_first_ms; /* TELEGRAM_RETRY_FIRST_MS; a test's own */
+    guint         retry_most_ms;  /* TELEGRAM_RETRY_MOST_MS; a test's own */
+    guint         backoff_ms;     /* the last wait of the doubling, or 0 */
+    guint         wait_ms;        /* the last wait asked for */
+    PodLogLimit   failed_log;
 };
 
 /* ---- Shared helpers (pod-telegram-module.c) ---- */

@@ -51,6 +51,24 @@ All actions return =a{sv}= with an =ok= field (="true"= on success).
 
 --------------
 
+** Polling and failures
+:PROPERTIES:
+:CUSTOM_ID: polling-failures
+:END:
+| What happens                                       | When it asks again                                   |
+|----------------------------------------------------+------------------------------------------------------|
+| An answer is taken                                 | at once; the wait goes back to 5 s                   |
+| No answer, or an HTTP error status                 | after 5 s, doubled each time, at most 5 minutes      |
+| 429 with =parameters.retry_after= or =Retry-After= | after that many seconds, at most 1 hour              |
+| 401 or 404 (the token is wrong)                    | after 5 minutes, with a warning                      |
+| An answer that is not taken and names no update    | after 5 s, doubled each time, at most 5 minutes      |
+
+=Retry-After= is read as a number of seconds, not as a date. No warning has the URL or the token in it.
+
+=stop= cancels the poll that is out: its answer is dropped, with no event and no further poll. A poll holds no reference to the module, so a module that is dropped without =stop= is disposed as usual.
+
+--------------
+
 ** Requirements
 :PROPERTIES:
 :CUSTOM_ID: requirements

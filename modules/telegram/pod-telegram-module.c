@@ -269,6 +269,8 @@ pod_telegram_module_init(PodTelegramModule *self)
     self->monitoring   = FALSE;
     self->context      = NULL;
     self->session      = NULL;
+    self->retry_first_ms = TELEGRAM_RETRY_FIRST_MS;
+    self->retry_most_ms  = TELEGRAM_RETRY_MOST_MS;
 }
 
 /*

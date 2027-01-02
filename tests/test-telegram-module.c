@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "pod-test-stream.h"
+#include "pod-test-loopback.h"
 #include "../modules/telegram/pod-telegram-source.c"
 #include "../modules/telegram/pod-telegram-handler.c"
 #include "../modules/telegram/pod-telegram-module.c"
@@ -446,8 +447,6 @@ tg_follow_single(const gchar *bad, const gchar *single, gchar **logged,
 	g_assert_false(m->one_at_a_time);
 	g_assert_cmpint(m->offset, >=, 12);
 	pod_event_source_stop(POD_EVENT_SOURCE(m));
-	/* The poll on its way has no reference: let it end first. */
-	pod_test_wait(seen, NULL, 100);
 	*logged = pod_test_quiet_end(&quiet);
 
 	g_object_unref(m);
@@ -557,6 +556,503 @@ test_tg_stream_no_number(void)
 }
 
 
+/* ------------------------------------------------------------------ */
+/* A poll that is out when the module is stopped or dropped            */
+/* ------------------------------------------------------------------ */
+
+#define TG_TOKEN "s3cretTOKEN"
+#define TG_OK    "{\"ok\":true,\"result\":[" TG_UPDATE("1", "held") "]}"
+
+typedef struct
+{
+	GPtrArray *held;   /* the messages that are not answered yet */
+	GMutex     lock;
+	gint       asked;  /* (atomic) */
+} TgHold;
+
+static void
+tg_hold_answer(SoupServer *server, SoupServerMessage *msg, const char *path,
+               GHashTable *query, gpointer data)
+{
+	TgHold *hold = data;
+
+	(void)server;
+	(void)path;
+	(void)query;
+	soup_server_message_pause(msg);
+	g_mutex_lock(&hold->lock);
+	g_ptr_array_add(hold->held, g_object_ref(msg));
+	g_mutex_unlock(&hold->lock);
+	g_atomic_int_inc(&hold->asked);
+}
+
+/* In the server's thread: answers all that is held. */
+static gboolean
+tg_hold_release(gpointer data)
+{
+	TgHold *hold = data;
+	guint   i;
+
+	g_mutex_lock(&hold->lock);
+	for (i = 0; i < hold->held->len; i++)
+	{
+		SoupServerMessage *msg = g_ptr_array_index(hold->held, i);
+
+		pod_test_answer(msg, "application/json", TG_OK);
+		soup_server_message_unpause(msg);
+	}
+	g_ptr_array_set_size(hold->held, 0);
+	g_mutex_unlock(&hold->lock);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+tg_hold_init(TgHold *hold)
+{
+	hold->held  = g_ptr_array_new_with_free_func(g_object_unref);
+	hold->asked = 0;
+	g_mutex_init(&hold->lock);
+}
+
+static void
+tg_hold_clear(TgHold *hold)
+{
+	g_ptr_array_unref(hold->held);
+	g_mutex_clear(&hold->lock);
+}
+
+/* Runs the default context until @asked is @n, for 5 s at the most. */
+static void
+tg_wait_asked(gint *asked, gint n)
+{
+	gint64 end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+
+	while (g_atomic_int_get(asked) < n && g_get_monotonic_time() < end)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpint(g_atomic_int_get(asked), >=, n);
+}
+
+static void
+tg_run(guint ms)
+{
+	g_autoptr(GString) none = g_string_new(NULL);
+
+	pod_test_wait(none, NULL, ms);
+}
+
+static void
+tg_start(PodTelegramModule *m)
+{
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m),
+	                                     g_main_context_default(), NULL));
+}
+
+/* Dropped with a poll out, with and without stop() first. */
+static void
+tg_drop_with_poll_out(gboolean stop)
+{
+	TgHold             hold;
+	PodTestServer     *server;
+	GString           *seen = g_string_new(NULL);
+	PodTelegramModule *m;
+	gpointer           alive;
+
+	tg_hold_init(&hold);
+	server = pod_test_server_new(tg_hold_answer, NULL, &hold);
+	m = tg_module(server, seen);
+	m->retry_first_ms = 20;
+	alive = m;
+	g_object_add_weak_pointer(G_OBJECT(m), &alive);
+
+	tg_start(m);
+	tg_wait_asked(&hold.asked, 1);
+	if (stop)
+		pod_event_source_stop(POD_EVENT_SOURCE(m));
+	g_object_unref(m);
+	g_assert_null(alive);
+
+	g_main_context_invoke(server->context, tg_hold_release, &hold);
+	tg_run(300);
+	g_assert_cmpstr(seen->str, ==, "");
+	g_assert_cmpint(g_atomic_int_get(&hold.asked), ==, 1);
+
+	pod_test_server_free(server);
+	tg_hold_clear(&hold);
+	g_string_free(seen, TRUE);
+}
+
+static void
+test_tg_poll_stop_unref(void)
+{
+	tg_drop_with_poll_out(TRUE);
+}
+
+static void
+test_tg_poll_unref(void)
+{
+	tg_drop_with_poll_out(FALSE);
+}
+
+static void
+test_tg_poll_restart(void)
+{
+	TgHold             hold;
+	PodTestServer     *server;
+	GString           *seen = g_string_new(NULL);
+	PodTelegramModule *m;
+
+	tg_hold_init(&hold);
+	server = pod_test_server_new(tg_hold_answer, NULL, &hold);
+	m = tg_module(server, seen);
+	m->retry_first_ms = 20;
+
+	tg_start(m);
+	tg_wait_asked(&hold.asked, 1);
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	tg_start(m);
+	tg_wait_asked(&hold.asked, 2);
+
+	/* Both are answered: only the second start's asks again. */
+	g_main_context_invoke(server->context, tg_hold_release, &hold);
+	tg_wait_asked(&hold.asked, 3);
+	tg_run(300);
+	g_assert_cmpint(g_atomic_int_get(&hold.asked), ==, 3);
+	g_assert_cmpuint(pod_test_times(seen->str, "on_message="), ==, 1);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	tg_hold_clear(&hold);
+	g_string_free(seen, TRUE);
+}
+
+static void
+tg_stop_in_event(PodEventSource *source, const gchar *name, GVariant *data,
+                 gpointer restart)
+{
+	(void)data;
+	if (g_strcmp0(name, "on_message") != 0)
+		return;
+	pod_event_source_stop(source);
+	if (GPOINTER_TO_INT(restart))
+		tg_start(POD_TELEGRAM_MODULE(source));
+}
+
+/* An event's handler stops, and may start, the module under the poll. */
+static void
+tg_event_stops(gboolean restart)
+{
+	TgHold             hold;
+	PodTestServer     *server;
+	GString           *seen = g_string_new(NULL);
+	PodTelegramModule *m;
+	gint               want = restart ? 2 : 1;
+	gulong             id;
+
+	tg_hold_init(&hold);
+	server = pod_test_server_new(tg_hold_answer, NULL, &hold);
+	m = tg_module(server, seen);
+	id = g_signal_connect(m, "event-fired", G_CALLBACK(tg_stop_in_event),
+	                      GINT_TO_POINTER(restart));
+
+	tg_start(m);
+	tg_wait_asked(&hold.asked, 1);
+	g_main_context_invoke(server->context, tg_hold_release, &hold);
+	g_assert_true(pod_test_wait(seen, "on_message=", 5000));
+	tg_wait_asked(&hold.asked, want);
+	tg_run(300);
+	g_assert_cmpint(g_atomic_int_get(&hold.asked), ==, want);
+
+	g_signal_handler_disconnect(m, id);
+	g_object_unref(m);
+	pod_test_server_free(server);
+	tg_hold_clear(&hold);
+	g_string_free(seen, TRUE);
+}
+
+static void
+test_tg_poll_event_stops(void)
+{
+	tg_event_stops(FALSE);
+}
+
+static void
+test_tg_poll_event_restarts(void)
+{
+	tg_event_stops(TRUE);
+}
+
+/* ------------------------------------------------------------------ */
+/* Polls that fail                                                     */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+	guint        status;      /* 0: the connection is closed instead */
+	const gchar *body;        /* (nullable) */
+	const gchar *retry_after; /* (nullable): the header */
+	guint        ok_at;       /* this request, from 1, is answered well */
+	gint         asked;       /* (atomic) */
+} TgFail;
+
+static void
+tg_fail_answer(SoupServer *server, SoupServerMessage *msg, const char *path,
+               GHashTable *query, gpointer data)
+{
+	TgFail *fail = data;
+	guint   n = (guint)g_atomic_int_add(&fail->asked, 1) + 1;
+
+	(void)server;
+	(void)path;
+	(void)query;
+	if (n == fail->ok_at)
+	{
+		pod_test_answer(msg, "application/json",
+		                "{\"ok\":true,\"result\":[]}");
+		return;
+	}
+	if (fail->status == 0)
+	{
+		g_autoptr(GIOStream) stream =
+			soup_server_message_steal_connection(msg);
+
+		g_io_stream_close(stream, NULL, NULL);
+		return;
+	}
+	soup_server_message_set_status(msg, fail->status, NULL);
+	if (fail->retry_after != NULL)
+		soup_message_headers_append(
+			soup_server_message_get_response_headers(msg),
+			"Retry-After", fail->retry_after);
+	if (fail->body != NULL)
+		soup_server_message_set_response(msg, "application/json",
+		                                 SOUP_MEMORY_COPY, fail->body,
+		                                 strlen(fail->body));
+}
+
+/* Runs a module against @fail for @ms; the log must not have the token. */
+static PodTelegramModule *
+tg_failing(PodTestServer *server, guint first_ms, guint ms, gchar **logged)
+{
+	static GString    *seen = NULL;
+	PodTelegramModule *m;
+	PodTestQuiet       quiet;
+
+	if (seen == NULL)
+		seen = g_string_new(NULL);
+	m = tg_module(server, seen);
+	g_free(m->token);
+	m->token = g_strdup(TG_TOKEN);
+	m->retry_first_ms = first_ms;
+
+	pod_test_quiet_begin(&quiet);
+	tg_start(m);
+	tg_run(ms);
+	*logged = pod_test_quiet_end(&quiet);
+	g_assert_null(strstr(*logged, TG_TOKEN));
+	return m;
+}
+
+static void
+tg_counted(TgFail *fail)
+{
+	PodTestServer     *server = pod_test_server_new(tg_fail_answer, NULL,
+	                                                fail);
+	g_autofree gchar  *logged = NULL;
+	PodTelegramModule *m = tg_failing(server, 200, 1000, &logged);
+
+	/* At 0, 200 and 600 ms; the next is at 1400. */
+	g_assert_cmpint(g_atomic_int_get(&fail->asked), >=, 2);
+	g_assert_cmpint(g_atomic_int_get(&fail->asked), <=, 3);
+	g_assert_nonnull(strstr(logged, "poll failed"));
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+}
+
+static void
+test_tg_fail_500(void)
+{
+	TgFail fail = { 500, "{\"ok\":false}", NULL, 0, 0 };
+
+	tg_counted(&fail);
+}
+
+static void
+test_tg_fail_closed(void)
+{
+	TgFail fail = { 0, NULL, NULL, 0, 0 };
+
+	tg_counted(&fail);
+}
+
+static void
+test_tg_fail_refused(void)
+{
+	PodTestServer      server = { 0 };
+	g_autofree gchar  *url = g_strdup_printf("http://127.0.0.1:%u",
+		pod_test_loopback_free_port());
+	g_autofree gchar  *logged = NULL;
+	PodTelegramModule *m;
+
+	server.url = url;
+	m = tg_failing(&server, 200, 1000, &logged);
+	/* Nothing counts them: the wait after the third is the third. */
+	g_assert_cmpuint(m->wait_ms, >=, 400);
+	g_assert_cmpuint(m->wait_ms, <=, 800);
+	g_object_unref(m);
+}
+
+/* One failure, and what is then waited for. */
+static guint
+tg_waits(guint status, const gchar *body, const gchar *header, gchar **logged)
+{
+	TgFail             fail = { status, body, header, 0, 0 };
+	PodTestServer     *server = pod_test_server_new(tg_fail_answer, NULL,
+	                                                &fail);
+	PodTelegramModule *m = tg_failing(server, 20000, 300, logged);
+	guint              wait = m->wait_ms;
+
+	g_assert_cmpint(g_atomic_int_get(&fail.asked), ==, 1);
+	g_object_unref(m);
+	pod_test_server_free(server);
+	return wait;
+}
+
+static void
+test_tg_fail_retry_after(void)
+{
+	g_autofree gchar *a = NULL;
+	g_autofree gchar *b = NULL;
+	g_autofree gchar *c = NULL;
+	g_autofree gchar *d = NULL;
+	g_autofree gchar *e = NULL;
+	g_autofree gchar *f = NULL;
+
+	g_assert_cmpuint(tg_waits(429, "{\"ok\":false,\"parameters\":"
+	                          "{\"retry_after\":7}}", "9", &a), ==, 7000);
+	g_assert_cmpuint(tg_waits(429, "{\"ok\":false}", "9", &b), ==, 9000);
+	g_assert_cmpuint(tg_waits(429, "{\"parameters\":{\"retry_after\":999999}}",
+	                          NULL, &c), ==, 3600 * 1000);
+	g_assert_cmpuint(tg_waits(429, NULL, "99999999999999999999999", &d),
+	                 ==, 3600 * 1000);
+	g_assert_cmpuint(tg_waits(429, "not JSON", NULL, &e), ==, 20000);
+	/* Only a 429 is believed. */
+	g_assert_cmpuint(tg_waits(500, NULL, "9", &f), ==, 20000);
+}
+
+static void
+test_tg_fail_retry_after_passes(void)
+{
+	TgFail             fail = { 429,
+		"{\"parameters\":{\"retry_after\":1}}", NULL, 0, 0 };
+	PodTestServer     *server = pod_test_server_new(tg_fail_answer, NULL,
+	                                                &fail);
+	g_autofree gchar  *logged = NULL;
+	PodTelegramModule *m = tg_failing(server, 20, 700, &logged);
+
+	g_assert_cmpint(g_atomic_int_get(&fail.asked), ==, 1);
+	tg_run(700);
+	g_assert_cmpint(g_atomic_int_get(&fail.asked), ==, 2);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+}
+
+static void
+test_tg_fail_token(gconstpointer data)
+{
+	g_autofree gchar *logged = NULL;
+
+	g_assert_cmpuint(tg_waits(GPOINTER_TO_UINT(data), NULL, NULL, &logged),
+	                 ==, TELEGRAM_RETRY_MOST_MS);
+	g_assert_nonnull(strstr(logged, "bot token is not accepted"));
+}
+
+static void
+test_tg_fail_backoff(void)
+{
+	TgFail             fail = { 500, NULL, NULL, 0, 0 };
+	PodTestServer     *server = pod_test_server_new(tg_fail_answer, NULL,
+	                                                &fail);
+	GString           *seen = g_string_new(NULL);
+	PodTelegramModule *m = tg_module(server, seen);
+	PodTestQuiet       quiet;
+	g_autofree gchar  *logged = NULL;
+
+	m->retry_first_ms = 10;
+	m->retry_most_ms  = 40;
+	pod_test_quiet_begin(&quiet);
+	tg_start(m);
+	tg_wait_asked(&fail.asked, 6);
+	tg_run(5);
+	g_assert_cmpuint(m->wait_ms, ==, 40);
+	logged = pod_test_quiet_end(&quiet);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	g_string_free(seen, TRUE);
+}
+
+/* The wait starts over after an answer that was taken. */
+static void
+test_tg_fail_recovery(void)
+{
+	TgFail             fail = { 500, NULL, NULL, 4, 0 };
+	PodTestServer     *server = pod_test_server_new(tg_fail_answer, NULL,
+	                                                &fail);
+	GString           *seen = g_string_new(NULL);
+	PodTelegramModule *m = tg_module(server, seen);
+	PodTestQuiet       quiet;
+	g_autofree gchar  *logged = NULL;
+
+	m->retry_first_ms = 100;
+	pod_test_quiet_begin(&quiet);
+	tg_start(m);
+	/* Three fail (100, 200, 400), one is taken, the fifth fails. */
+	tg_wait_asked(&fail.asked, 5);
+	tg_run(40);
+	g_assert_cmpuint(m->wait_ms, ==, 100);
+	logged = pod_test_quiet_end(&quiet);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	g_string_free(seen, TRUE);
+}
+
+/* A new start() does not carry on with the last one's wait. */
+static void
+test_tg_fail_start_resets(void)
+{
+	TgFail             fail = { 500, NULL, NULL, 0, 0 };
+	PodTestServer     *server = pod_test_server_new(tg_fail_answer, NULL,
+	                                                &fail);
+	GString           *seen = g_string_new(NULL);
+	PodTelegramModule *m = tg_module(server, seen);
+	PodTestQuiet       quiet;
+	g_autofree gchar  *logged = NULL;
+
+	m->retry_first_ms = 200;
+	pod_test_quiet_begin(&quiet);
+	tg_start(m);
+	tg_wait_asked(&fail.asked, 2);
+	tg_run(40);
+	g_assert_cmpuint(m->wait_ms, ==, 400);
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	tg_start(m);
+	tg_wait_asked(&fail.asked, 3);
+	tg_run(40);
+	g_assert_cmpuint(m->wait_ms, ==, 200);
+	logged = pod_test_quiet_end(&quiet);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	g_string_free(seen, TRUE);
+}
+
+
 int
 main(int argc, char *argv[])
 {
@@ -582,5 +1078,22 @@ main(int argc, char *argv[])
 	g_test_add_func("/telegram/stream/too-long", test_tg_stream_too_long);
 	g_test_add_func("/telegram/stream/one-at-a-time", test_tg_stream_one_at_a_time);
 	g_test_add_func("/telegram/stream/no-number", test_tg_stream_no_number);
+	g_test_add_func("/telegram/poll/stop-unref", test_tg_poll_stop_unref);
+	g_test_add_func("/telegram/poll/unref", test_tg_poll_unref);
+	g_test_add_func("/telegram/poll/restart", test_tg_poll_restart);
+	g_test_add_func("/telegram/poll/event-stops", test_tg_poll_event_stops);
+	g_test_add_func("/telegram/poll/event-restarts", test_tg_poll_event_restarts);
+	g_test_add_func("/telegram/fail/500", test_tg_fail_500);
+	g_test_add_func("/telegram/fail/closed", test_tg_fail_closed);
+	g_test_add_func("/telegram/fail/refused", test_tg_fail_refused);
+	g_test_add_func("/telegram/fail/retry-after", test_tg_fail_retry_after);
+	g_test_add_func("/telegram/fail/retry-after-passes", test_tg_fail_retry_after_passes);
+	g_test_add_func("/telegram/fail/backoff", test_tg_fail_backoff);
+	g_test_add_func("/telegram/fail/recovery", test_tg_fail_recovery);
+	g_test_add_data_func("/telegram/fail/401", GUINT_TO_POINTER(401),
+	                     test_tg_fail_token);
+	g_test_add_data_func("/telegram/fail/404", GUINT_TO_POINTER(404),
+	                     test_tg_fail_token);
+	g_test_add_func("/telegram/fail/start-resets", test_tg_fail_start_resets);
     return g_test_run();
 }

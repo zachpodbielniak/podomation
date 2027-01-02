@@ -235,6 +235,134 @@ telegram_retry_cb(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
+/* Polls again in @ms. stop() destroys the timer. */
+static void
+telegram_retry_in(PodTelegramModule *self, guint ms)
+{
+    pod_source_clear(&self->retry_source);
+    self->wait_ms      = ms;
+    self->retry_source = pod_timeout_source_attach(self->context, ms,
+                                                   telegram_retry_cb, self);
+}
+
+/* The next wait: the first, then twice the last, up to the most. */
+static guint
+telegram_backoff(PodTelegramModule *self)
+{
+    if (self->backoff_ms == 0)
+        self->backoff_ms = self->retry_first_ms;
+    else if (self->backoff_ms > self->retry_most_ms / 2)
+        self->backoff_ms = self->retry_most_ms;
+    else
+        self->backoff_ms *= 2;
+    return self->backoff_ms;
+}
+
+/*
+ * telegram_retry_after:
+ *
+ * How long a 429 asks to be left alone: "parameters":{"retry_after":N} of
+ * the body, else the Retry-After header as a number of seconds (a date is
+ * not read).
+ *
+ * Returns: the seconds, at most TELEGRAM_RETRY_AFTER_MOST_S, or 0 if the
+ *   server does not say
+ */
+static guint
+telegram_retry_after(SoupMessage *msg, GBytes *body)
+{
+    g_autoptr(JsonNode) node = NULL;
+    const gchar *header;
+    gint64       seconds = 0;
+
+    if (body != NULL)
+    {
+        gsize        len;
+        const gchar *data = g_bytes_get_data(body, &len);
+
+        node = pod_json_parse(data, len, TELEGRAM_MAX_ERROR_ANSWER, NULL);
+    }
+    if (node != NULL && JSON_NODE_HOLDS_OBJECT(node))
+    {
+        JsonNode *params = json_object_get_member(json_node_get_object(node),
+                                                  "parameters");
+
+        if (params != NULL && JSON_NODE_HOLDS_OBJECT(params))
+            seconds = json_object_get_int_member_with_default(
+                json_node_get_object(params), "retry_after", 0);
+    }
+
+    if (seconds <= 0)
+    {
+        header = soup_message_headers_get_one(
+            soup_message_get_response_headers(msg), "Retry-After");
+        if (header != NULL && g_ascii_isdigit(header[0]))
+        {
+            guint64 value = g_ascii_strtoull(header, NULL, 10);
+
+            seconds = (gint64)MIN(value, TELEGRAM_RETRY_AFTER_MOST_S);
+        }
+    }
+
+    return (guint)CLAMP(seconds, 0, TELEGRAM_RETRY_AFTER_MOST_S);
+}
+
+/*
+ * telegram_failed:
+ *
+ * No answer, or one with an error status: waits before it asks again. The
+ * URL has the token in it, so neither it nor an error's text is logged.
+ */
+static void
+telegram_failed(PodTelegramModule *self, SoupMessage *msg, GBytes *body)
+{
+    guint status = soup_message_get_status(msg);
+    guint after  = 0;
+    guint more   = 0;
+
+    if (status == SOUP_STATUS_UNAUTHORIZED || status == SOUP_STATUS_NOT_FOUND)
+    {
+        /* The token is wrong: asking soon again changes nothing. */
+        g_warning("Telegram: HTTP %u, the bot token is not accepted; "
+                  "asking again in %u s", status, self->retry_most_ms / 1000);
+        telegram_retry_in(self, self->retry_most_ms);
+        return;
+    }
+
+    if (status == TELEGRAM_STATUS_TOO_MANY)
+        after = telegram_retry_after(msg, body);
+
+    telegram_retry_in(self, after != 0 ? after * 1000
+                                       : telegram_backoff(self));
+    if (pod_log_limit(&self->failed_log, &more))
+        g_warning("Telegram: poll failed (HTTP status %u, 0 for none); "
+                  "asking again in %u s; %u more since the last report",
+                  status, self->wait_ms / 1000, more);
+}
+
+/*
+ * One poll on its way. It holds no reference to the module: a strong one
+ * would keep a module that its owner dropped without stop() from ever being
+ * disposed, and so polling for good.
+ */
+typedef struct
+{
+    GWeakRef      module;
+    GCancellable *cancellable; /* of the start() that asked */
+    SoupMessage  *message;
+} TelegramPoll;
+
+static void
+telegram_poll_free(TelegramPoll *poll)
+{
+    g_weak_ref_clear(&poll->module);
+    g_object_unref(poll->cancellable);
+    g_object_unref(poll->message);
+    g_free(poll);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(TelegramPoll, telegram_poll_free)
+
 /*
  * telegram_refused:
  *
@@ -275,47 +403,64 @@ telegram_refused(PodTelegramModule *self, const gchar *data, gsize len)
 static void
 telegram_poll_cb(GObject *src, GAsyncResult *res, gpointer user_data)
 {
-    PodTelegramModule *self = POD_TELEGRAM_MODULE(user_data);
-    g_autoptr(GBytes)  body = NULL;
-    const gchar       *data;
-    gsize              len;
-    gboolean           truncated = FALSE;
-    gboolean           at_once = TRUE;
+    g_autoptr(TelegramPoll) poll = user_data;
+    g_autoptr(GObject)      module = NULL;
+    g_autoptr(GBytes)       body = NULL;
+    PodTelegramModule      *self;
+    const gchar            *data;
+    gsize                   len;
+    guint                   status;
+    gboolean                truncated = FALSE;
+
+    /* Stopped, or stopped and started again: this poll is nobody's. */
+    if (g_cancellable_is_cancelled(poll->cancellable))
+        return;
+    module = g_weak_ref_get(&poll->module);
+    if (module == NULL)
+        return;
+    self = POD_TELEGRAM_MODULE(module);
 
     body = pod_http_send_and_read_prefix_finish(SOUP_SESSION(src), res,
                                                 &truncated, NULL);
-    if (body != NULL)
+    status = soup_message_get_status(poll->message);
+    if (body == NULL || !SOUP_STATUS_IS_SUCCESSFUL(status))
     {
-        data = g_bytes_get_data(body, &len);
-        if (!truncated && pod_telegram_handle_updates(self, data, len, TRUE))
-            self->one_at_a_time = FALSE;
-        else
-            at_once = telegram_refused(self, data, len);
+        telegram_failed(self, poll->message, body);
+        return;
     }
 
-    /* Re-issue the next long-poll if still monitoring */
-    if (!self->monitoring)
-        return;
-    if (at_once)
-        pod_telegram_poll(self);
-    else if (self->retry_source == NULL)
+    data = g_bytes_get_data(body, &len);
+    if (!truncated && pod_telegram_handle_updates(self, data, len, TRUE))
+    {
+        self->one_at_a_time = FALSE;
+        self->backoff_ms    = 0;
+    }
+    else if (!telegram_refused(self, data, len))
     {
         guint more = 0;
 
+        /* An event's handler may have stopped us. */
+        if (g_cancellable_is_cancelled(poll->cancellable))
+            return;
+        telegram_retry_in(self, telegram_backoff(self));
         if (pod_log_limit(&self->refused_log, &more))
             g_warning("Telegram: an answer is not taken and names no update; "
-                      "asking again in %d s; %u more since the last report",
-                      TELEGRAM_RETRY_SECONDS, more);
-        self->retry_source = pod_timeout_source_attach_seconds(
-            self->context, TELEGRAM_RETRY_SECONDS, telegram_retry_cb, self);
+                      "asking again in %u s; %u more since the last report",
+                      self->wait_ms / 1000, more);
+        return;
     }
+
+    /* The next one, unless an event's handler stopped us. */
+    if (!g_cancellable_is_cancelled(poll->cancellable))
+        pod_telegram_poll(self);
 }
 
 void
 pod_telegram_poll(PodTelegramModule *self)
 {
-    SoupMessage *msg;
-    gchar       *url;
+    TelegramPoll *poll;
+    SoupMessage  *msg;
+    gchar        *url;
 
     if (self->token == NULL || self->token[0] == '\0')
         return;
@@ -334,10 +479,15 @@ pod_telegram_poll(PodTelegramModule *self)
     if (msg == NULL)
         return;
 
+    poll              = g_new0(TelegramPoll, 1);
+    g_weak_ref_init(&poll->module, self);
+    poll->cancellable = g_object_ref(self->cancellable);
+    poll->message     = msg;
+
     pod_http_send_and_read_prefix_async(self->session, msg,
-                                        TELEGRAM_MAX_ANSWER, NULL,
-                                        telegram_poll_cb, self);
-    g_object_unref(msg);
+                                        TELEGRAM_MAX_ANSWER,
+                                        poll->cancellable,
+                                        telegram_poll_cb, poll);
 }
 
 /* ------------------------------------------------------------------ */
@@ -362,8 +512,10 @@ pod_telegram_module_start(PodEventSource *source,
         return FALSE;
     }
 
-    self->context    = context;
-    self->monitoring = TRUE;
+    self->context     = context;
+    self->monitoring  = TRUE;
+    self->backoff_ms  = 0;
+    self->cancellable = g_cancellable_new();
 
     g_message("Telegram: starting long-poll loop");
     pod_telegram_poll(self);
@@ -380,6 +532,8 @@ pod_telegram_module_stop(PodEventSource *source)
 
     self->monitoring = FALSE;
     pod_source_clear(&self->retry_source);
+    g_cancellable_cancel(self->cancellable);
+    g_clear_object(&self->cancellable);
     g_message("Telegram: stopped monitoring");
 }
 
