@@ -55,17 +55,12 @@ aliases, =ProxyJump=, =IdentityFile= and agent forwarding all behave exactly as
 they do from a terminal. Pass whatever you would type after =ssh=.
 
 *Authentication must be non-interactive.* =BatchMode=yes= is forced on, because
-a password prompt on the event stream, or in a handler, would block the
-engine main loop and stop every other pod. Use a key or an agent.
+a password prompt in a handler would block the engine main loop and stop
+every other pod. Use a key or an agent.
 
-The poll (=zpool list=, then =zfs list=) no longer runs on that loop.
-=start()= returns before the first poll is answered, so the baseline can
-still be unset, and a =zpool events= line can be emitted first. A failed
-or timed-out command changes no state and raises no event; the next tick
-tries again, and a failed pool check still continues into the snapshot
-command. One poll at a time: a tick while one is out is remembered once
-and run after. The event stream is still spawned on the caller, and the
-handlers still run their commands on the caller.
+A poll is =zpool list= and then =zfs list=, each with 30 seconds and neither on the engine's loop. The events come in that order. One poll runs at a time; a tick of the timer while one is out starts another when it is over. =start()= does not wait for the first poll, which raises nothing: it is what the next one is compared with. So an event from =zpool events= can come before it has been answered. A command that fails or takes too long changes nothing that is remembered, and =zfs list= is run also when =zpool list= failed. Stopping the source kills the command that is out.
+
+The handlers still run their command on the loop, up to 30 seconds.
 
 Bind through the *pod* name. =fs_zfs->start_scrub(...)= resolves to whichever
 fs_zfs pod was declared first, which is silently wrong once you have several.

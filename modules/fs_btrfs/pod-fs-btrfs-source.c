@@ -98,7 +98,7 @@ typedef struct {
 /* ------------------------------------------------------------------ */
 
 static void
-poll_scrub_status(PodFsBtrfsModule *self, gchar *output)
+poll_scrub_status(PodFsBtrfsModule *self, const gchar *output)
 {
     gboolean scrub_running;
     GVariantBuilder builder;
@@ -184,7 +184,6 @@ poll_scrub_status(PodFsBtrfsModule *self, gchar *output)
     }
 
     self->last_scrub_running = scrub_running;
-    g_free(output);
 }
 
 /* ------------------------------------------------------------------ */
@@ -192,7 +191,7 @@ poll_scrub_status(PodFsBtrfsModule *self, gchar *output)
 /* ------------------------------------------------------------------ */
 
 static void
-poll_balance_status(PodFsBtrfsModule *self, gchar *output)
+poll_balance_status(PodFsBtrfsModule *self, const gchar *output)
 {
     gboolean balance_running;
     GVariantBuilder builder;
@@ -262,7 +261,6 @@ poll_balance_status(PodFsBtrfsModule *self, gchar *output)
     }
 
     self->last_balance_running = balance_running;
-    g_free(output);
 }
 
 /* ------------------------------------------------------------------ */
@@ -270,7 +268,7 @@ poll_balance_status(PodFsBtrfsModule *self, gchar *output)
 /* ------------------------------------------------------------------ */
 
 static void
-poll_device_stats(PodFsBtrfsModule *self, gchar *output)
+poll_device_stats(PodFsBtrfsModule *self, const gchar *output)
 {
     gchar **lines;
     guint i;
@@ -407,7 +405,6 @@ poll_device_stats(PodFsBtrfsModule *self, gchar *output)
         g_hash_table_unref(self->last_device_stats);
     self->last_device_stats = new_stats;
 
-    g_free(output);
 }
 
 /* ------------------------------------------------------------------ */
@@ -415,7 +412,7 @@ poll_device_stats(PodFsBtrfsModule *self, gchar *output)
 /* ------------------------------------------------------------------ */
 
 static void
-poll_capacity(PodFsBtrfsModule *self, gchar *output)
+poll_capacity(PodFsBtrfsModule *self, const gchar *output)
 {
     gchar **lines;
     guint i;
@@ -481,24 +478,25 @@ poll_capacity(PodFsBtrfsModule *self, gchar *output)
     }
 
     self->last_capacity = capacity_percent;
-    g_free(output);
 }
 
 /* ------------------------------------------------------------------ */
 /* Poll: subvolume list                                               */
 /* ------------------------------------------------------------------ */
 
+/*
+ * The paths in the order they are listed.
+ *
+ * @ids: gets the ID of each, keyed by the path in the array
+ */
 static GPtrArray *
-parse_subvolume_list(const gchar *output)
+parse_subvolume_list(const gchar *output, GHashTable *ids)
 {
     GPtrArray *subvols;
     gchar **lines;
     guint i;
 
     subvols = g_ptr_array_new_with_free_func(g_free);
-
-    if (output == NULL)
-        return subvols;
 
     /*
      * Output format:
@@ -510,141 +508,92 @@ parse_subvolume_list(const gchar *output)
     {
         gchar *line = g_strstrip(lines[i]);
         gchar *path_marker;
-
-        if (line[0] == '\0')
-            continue;
+        gchar *path;
+        gint64 id = 0;
 
         path_marker = strstr(line, " path ");
-        if (path_marker != NULL)
-            g_ptr_array_add(subvols, g_strdup(path_marker + 6));
+        if (path_marker == NULL)
+            continue;
+
+        path = g_strdup(path_marker + 6);
+        g_ptr_array_add(subvols, path);
+
+        if (g_str_has_prefix(line, "ID "))
+            id = g_ascii_strtoll(line + 3, NULL, 10);
+        if (!g_hash_table_contains(ids, path))
+            g_hash_table_insert(ids, path, g_memdup2(&id, sizeof(id)));
     }
     g_strfreev(lines);
 
     return subvols;
 }
 
-static gboolean
-ptr_array_contains_string(GPtrArray *arr, const gchar *str)
-{
-    guint i;
-
-    if (arr == NULL)
-        return FALSE;
-
-    for (i = 0; i < arr->len; i++)
-    {
-        if (g_strcmp0(g_ptr_array_index(arr, i), str) == 0)
-            return TRUE;
-    }
-
-    return FALSE;
-}
-
-static gint64
-parse_subvolume_id(const gchar *output, const gchar *subvol_path)
-{
-    gchar **lines;
-    guint i;
-    gint64 subvol_id = 0;
-
-    if (output == NULL || subvol_path == NULL)
-        return 0;
-
-    lines = g_strsplit(output, "\n", -1);
-    for (i = 0; lines[i] != NULL; i++)
-    {
-        gchar *line = g_strstrip(lines[i]);
-        gchar *path_marker;
-
-        path_marker = strstr(line, " path ");
-        if (path_marker != NULL &&
-            g_strcmp0(path_marker + 6, subvol_path) == 0)
-        {
-            /* Extract ID from "ID NNN ..." */
-            if (g_str_has_prefix(line, "ID "))
-                subvol_id = g_ascii_strtoll(line + 3, NULL, 10);
-            break;
-        }
-    }
-    g_strfreev(lines);
-
-    return subvol_id;
-}
-
 static void
-poll_subvolumes(PodFsBtrfsModule *self, gchar *output)
+emit_subvolume(PodFsBtrfsModule *self, const gchar *event_name,
+               const gchar *path, gint64 subvol_id)
 {
-    GPtrArray *current;
-    guint i;
+    GVariantBuilder      builder;
+    g_autoptr(GVariant)  event_data = NULL;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "mountpoint",
+        pod_variant_new_string_lossy(self->mountpoint));
+    g_variant_builder_add(&builder, "{sv}", "subvolume_path",
+        pod_variant_new_string_lossy(path));
+    g_variant_builder_add(&builder, "{sv}", "subvolume_id",
+        g_variant_new_int64(subvol_id));
+
+    event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
+    g_signal_emit_by_name(self, "event-fired", event_name, event_data);
+}
+
+/*
+ * What is new and what is gone, each in the order it was listed. Compared
+ * by a hash: a filesystem that is snapshotted has thousands of subvolumes,
+ * and this is done on the loop.
+ */
+static void
+poll_subvolumes(PodFsBtrfsModule *self, const gchar *output)
+{
+    g_autoptr(GPtrArray)  current = NULL;
+    g_autoptr(GPtrArray)  last    = NULL;
+    g_autoptr(GHashTable) ids     = NULL;
+    g_autoptr(GHashTable) known   = NULL;
+    guint                 i;
 
     if (output == NULL)
         return;
 
-    current = parse_subvolume_list(output);
+    ids     = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
+    current = parse_subvolume_list(output, ids);
 
-    if (self->last_subvolumes != NULL)
+    /* Before the events: they can stop the source. */
+    last = g_steal_pointer(&self->last_subvolumes);
+    self->last_subvolumes = g_ptr_array_ref(current);
+
+    if (last == NULL)
+        return;
+
+    known = g_hash_table_new(g_str_hash, g_str_equal);
+    for (i = 0; i < last->len; i++)
+        g_hash_table_add(known, g_ptr_array_index(last, i));
+
+    for (i = 0; i < current->len; i++)
     {
-        /* Check for new subvolumes */
-        for (i = 0; i < current->len; i++)
-        {
-            const gchar *path = g_ptr_array_index(current, i);
+        const gchar *path = g_ptr_array_index(current, i);
 
-            if (!ptr_array_contains_string(self->last_subvolumes, path))
-            {
-                GVariantBuilder builder;
-                GVariant *event_data;
-                gint64 subvol_id;
-
-                subvol_id = parse_subvolume_id(output, path);
-
-                g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-                g_variant_builder_add(&builder, "{sv}", "mountpoint",
-                    pod_variant_new_string_lossy(self->mountpoint));
-                g_variant_builder_add(&builder, "{sv}", "subvolume_path",
-                    pod_variant_new_string_lossy(path));
-                g_variant_builder_add(&builder, "{sv}", "subvolume_id",
-                    g_variant_new_int64(subvol_id));
-
-                event_data = g_variant_ref_sink(
-                    g_variant_builder_end(&builder));
-                g_signal_emit_by_name(self, "event-fired",
-                                      "on_subvolume_created", event_data);
-                g_variant_unref(event_data);
-            }
-        }
-
-        /* Check for deleted subvolumes */
-        for (i = 0; i < self->last_subvolumes->len; i++)
-        {
-            const gchar *path = g_ptr_array_index(self->last_subvolumes, i);
-
-            if (!ptr_array_contains_string(current, path))
-            {
-                GVariantBuilder builder;
-                GVariant *event_data;
-
-                g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-                g_variant_builder_add(&builder, "{sv}", "mountpoint",
-                    pod_variant_new_string_lossy(self->mountpoint));
-                g_variant_builder_add(&builder, "{sv}", "subvolume_path",
-                    pod_variant_new_string_lossy(path));
-                g_variant_builder_add(&builder, "{sv}", "subvolume_id",
-                    g_variant_new_int64(0));
-
-                event_data = g_variant_ref_sink(
-                    g_variant_builder_end(&builder));
-                g_signal_emit_by_name(self, "event-fired",
-                                      "on_subvolume_deleted", event_data);
-                g_variant_unref(event_data);
-            }
-        }
+        if (!g_hash_table_contains(known, path))
+            emit_subvolume(self, "on_subvolume_created", path,
+                           *(gint64 *)g_hash_table_lookup(ids, path));
     }
 
-    if (self->last_subvolumes != NULL)
-        g_ptr_array_unref(self->last_subvolumes);
-    self->last_subvolumes = current;
+    for (i = 0; i < last->len; i++)
+    {
+        const gchar *path = g_ptr_array_index(last, i);
 
-    g_free(output);
+        if (!g_hash_table_contains(ids, path))
+            emit_subvolume(self, "on_subvolume_deleted", path, 0);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -652,228 +601,81 @@ poll_subvolumes(PodFsBtrfsModule *self, gchar *output)
 /* ------------------------------------------------------------------ */
 
 /*
- * One poll is the five commands the synchronous callback ran, in that
- * order. The run keeps the generation from when it began. The module is
- * only a weak ref, so dispose can run while a command is still out.
+ * One poll is five commands, one after the other, each compared with what
+ * it answered last before the next one is asked. The order is part of it:
+ * the events come out in the order of this table.
  */
-typedef struct
+static const struct
 {
-    GWeakRef       module;
-    PodSourceWork *work;
-    guint          generation;
-    gint           step;
-} BtrfsStepRun;
+    const gchar *words[4];
+    void       (*apply)(PodFsBtrfsModule *self, const gchar *output);
+} poll_steps[] = {
+    { { "scrub",      "status", NULL }, poll_scrub_status },
+    { { "balance",    "status", NULL }, poll_balance_status },
+    { { "device",     "stats",  NULL }, poll_device_stats },
+    { { "filesystem", "usage",  "-b", NULL }, poll_capacity },
+    { { "subvolume",  "list",   NULL }, poll_subvolumes }
+};
 
-static void btrfs_launch_step(BtrfsStepRun *run);
+static void poll_step(PodFsBtrfsModule *self, PodSourceWork *work);
 
 static void
-btrfs_run_drop(BtrfsStepRun *run, gboolean finish)
+poll_step_done(PodSourceWork *work,
+               const gchar   *stdout_text,
+               gint           exit_status,
+               const GError  *error,
+               gpointer       owner)
 {
-    if (finish)
-        pod_source_work_done(run->work, run->generation);
+    PodFsBtrfsModule *self = owner;
 
-    pod_source_work_unref(run->work);
-    g_weak_ref_clear(&run->module);
-    g_free(run);
-}
+    (void)error;
 
-static gchar *
-btrfs_step_cmdline(PodFsBtrfsModule *self, gint step)
-{
-    const gchar *w1;
-    const gchar *w2;
-    const gchar *w3;
-    const gchar *words[6];
+    /* NULL is a command that failed or took too long; the rest of the poll
+     * goes on without it. */
+    poll_steps[self->poll_step].apply(self,
+                                      exit_status == 0 ? stdout_text : NULL);
 
-    w3 = NULL;
-
-    if (step == 0)
-    {
-        w1 = "scrub";
-        w2 = "status";
-    }
-    else if (step == 1)
-    {
-        w1 = "balance";
-        w2 = "status";
-    }
-    else if (step == 2)
-    {
-        w1 = "device";
-        w2 = "stats";
-    }
-    else if (step == 3)
-    {
-        w1 = "filesystem";
-        w2 = "usage";
-        w3 = "-b";
-    }
-    else
-    {
-        w1 = "subvolume";
-        w2 = "list";
-    }
-
-    words[0] = "btrfs";
-    words[1] = w1;
-    words[2] = w2;
-
-    if (w3 == NULL)
-    {
-        words[3] = self->mountpoint;
-        words[4] = NULL;
-    }
-    else
-    {
-        words[3] = w3;
-        words[4] = self->mountpoint;
-        words[5] = NULL;
-    }
-
-    return pod_shell_join_argv(words);
-}
-
-static void
-btrfs_apply_step(PodFsBtrfsModule *self, gint step, gchar *output)
-{
-    if (step == 0)
-        poll_scrub_status(self, output);
-    else if (step == 1)
-        poll_balance_status(self, output);
-    else if (step == 2)
-        poll_device_stats(self, output);
-    else if (step == 3)
-        poll_capacity(self, output);
-    else
-        poll_subvolumes(self, output);
-}
-
-static gboolean
-btrfs_run_live(BtrfsStepRun *run, PodFsBtrfsModule **out_self)
-{
-    PodFsBtrfsModule *self;
-
-    self = g_weak_ref_get(&run->module);
-    if (self == NULL ||
-        !pod_source_work_current(run->work, run->generation) ||
-        !self->running)
-    {
-        if (self != NULL)
-            g_object_unref(self);
-        *out_self = NULL;
-        return FALSE;
-    }
-
-    *out_self = self;
-    return TRUE;
-}
-
-static void
-btrfs_step_done(GObject *source, GAsyncResult *res, gpointer user_data)
-{
-    BtrfsStepRun     *run = user_data;
-    PodFsBtrfsModule *self = NULL;
-    gchar            *stdout_buf = NULL;
-    gchar            *stderr_buf = NULL;
-    gint              status = -1;
-    GError           *error = NULL;
-    gboolean          ok;
-
-    (void)source;
-
-    ok = pod_subprocess_run_finish(res, &stdout_buf, &stderr_buf,
-                                   &status, &error);
-    g_clear_error(&error);
-    g_free(stderr_buf);
-
-    if (!btrfs_run_live(run, &self))
-    {
-        g_free(stdout_buf);
-        btrfs_run_drop(run, FALSE);
+    /* A handler of one of those events can have stopped the source, and
+     * started it again: then the count is another poll's. */
+    if (work != self->poll_work)
         return;
-    }
 
-    /* Non-zero and timeout are the old NULL. No warning: the sync path
-     * passed a NULL error pointer and did not log. */
-    if (!ok || status != 0)
-    {
-        g_free(stdout_buf);
-        stdout_buf = NULL;
-    }
-
-    btrfs_apply_step(self, run->step, stdout_buf);
-    g_object_unref(self);
-
-    if (run->step < 4)
-    {
-        run->step++;
-        btrfs_launch_step(run);
-        return;
-    }
-
-    btrfs_run_drop(run, TRUE);
+    if (++self->poll_step < G_N_ELEMENTS(poll_steps))
+        poll_step(self, work);
 }
 
 static void
-btrfs_launch_step(BtrfsStepRun *run)
+poll_step(PodFsBtrfsModule *self, PodSourceWork *work)
 {
-    PodFsBtrfsModule *self = NULL;
-    PodSourceWork    *work;
-    gchar            *cmdline;
-    gchar            *wrapped;
-    guint             timeout_ms;
-    const gchar      *argv[4];
+    const gchar *const *step = poll_steps[self->poll_step].words;
+    const gchar        *words[6] = { "btrfs", NULL, };
+    const gchar        *argv[4]  = { "/bin/sh", "-c", NULL, NULL };
+    g_autofree gchar   *cmdline  = NULL;
+    g_autofree gchar   *wrapped  = NULL;
+    guint               n;
 
-    if (!btrfs_run_live(run, &self))
-    {
-        btrfs_run_drop(run, FALSE);
-        return;
-    }
+    for (n = 0; step[n] != NULL; n++)
+        words[n + 1] = step[n];
+    words[n + 1] = self->mountpoint;
 
-    cmdline = btrfs_step_cmdline(self, run->step);
+    /* Quoted: the mount point comes from the constructor (VENTURE #856). */
+    cmdline = pod_shell_join_argv(words);
+
+    /* Poll the pod's host when one is configured. */
     wrapped = pod_fs_btrfs_wrap_cmdline(self, cmdline);
-    g_free(cmdline);
-    timeout_ms = self->command_timeout_ms;
-
-    argv[0] = "/bin/sh";
-    argv[1] = "-c";
     argv[2] = wrapped;
-    argv[3] = NULL;
 
-    work = pod_source_work_ref(run->work);
-    pod_source_work_push(work);
-    pod_subprocess_run_async(argv, NULL, timeout_ms,
-                             pod_source_work_cancellable(work),
-                             btrfs_step_done, run);
-    pod_source_work_pop(work);
-    pod_source_work_unref(work);
-    g_free(wrapped);
-    g_object_unref(self);
+    pod_source_work_program(work, argv, self->command_timeout_ms,
+                            poll_step_done);
 }
 
 static void
-btrfs_poll_begin(PodSourceWork *work, gpointer data, gpointer user_data)
+poll_begin(PodSourceWork *work, gpointer owner)
 {
-    PodFsBtrfsModule *self = user_data;
-    BtrfsStepRun     *run;
+    PodFsBtrfsModule *self = owner;
 
-    (void)data;
-
-    run = g_new0(BtrfsStepRun, 1);
-    g_weak_ref_init(&run->module, self);
-    run->work = pod_source_work_ref(work);
-    run->generation = pod_source_work_generation(work);
-    run->step = 0;
-    btrfs_launch_step(run);
-}
-
-static void
-btrfs_poll_kick(PodFsBtrfsModule *self)
-{
-    if (!self->running || self->poll_work == NULL)
-        return;
-
-    pod_source_work_kick(self->poll_work, NULL, NULL);
+    self->poll_step = 0;
+    poll_step(self, work);
 }
 
 static gboolean
@@ -884,7 +686,7 @@ poll_callback(gpointer user_data)
     if (!self->running)
         return G_SOURCE_REMOVE;
 
-    btrfs_poll_kick(self);
+    pod_source_work_kick(self->poll_work);
 
     return G_SOURCE_CONTINUE;
 }
@@ -910,12 +712,6 @@ pod_fs_btrfs_module_start(PodEventSource  *source,
         return FALSE;
     }
 
-    if (self->poll_work == NULL)
-        self->poll_work = pod_source_work_new(context, btrfs_poll_begin,
-                                              self);
-    else
-        pod_source_work_reset(self->poll_work);
-
     self->running = TRUE;
 
     /*
@@ -927,12 +723,9 @@ pod_fs_btrfs_module_start(PodEventSource  *source,
     self->poll_source = pod_timeout_source_attach_seconds(
         context, self->poll_interval_seconds, poll_callback, self);
 
-    /*
-     * The first poll still seeds the baseline and raises nothing while
-     * last_* is clear. start() no longer waits for it. A failure leaves
-     * the baseline unset and the next tick tries again.
-     */
-    btrfs_poll_kick(self);
+    /* The first poll is what the next ones are compared with. */
+    self->poll_work = pod_source_work_new(context, self, poll_begin);
+    pod_source_work_kick(self->poll_work);
 
     return TRUE;
 }
@@ -947,11 +740,10 @@ pod_fs_btrfs_module_stop(PodEventSource *source)
 
     pod_source_clear(&self->poll_source);
 
-    /* Before the cancel, so a callback from inside it does not apply. */
     self->running = FALSE;
 
-    if (self->poll_work != NULL)
-        pod_source_work_stop(self->poll_work);
+    pod_source_work_stop(self->poll_work);
+    g_clear_pointer(&self->poll_work, pod_source_work_unref);
 }
 
 static PodEventKind

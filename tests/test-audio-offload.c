@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * One rule of the flight, broken once:
- *   a burst is one follow-up, last class wins  /audio/offload/burst-one-follow-up
+ *   an event may restart the source             /audio/offload/restart-in-event
  *   result only on the engine context           /audio/offload/events-on-context
  *   stop kills the group and drops the result   /audio/offload/stop-kills-group
  *   reload does not take the old result         /audio/offload/reload-drops-old
@@ -14,7 +14,8 @@
  *   a timed-out run changes nothing              /audio/offload/timed-out-run
  *   order, and the first query is the baseline   /audio/offload/event-order
  *   the loop keeps ticking                       /audio/offload/loop-keeps-ticking
- *     (tests/test-audio-gap.c)
+ *   every line has its event                     /audio/offload/every-line
+ *     (both in tests/test-audio-gap.c)
  *
  * pod_audio_query_default() stays synchronous. These tests do not call it.
  */
@@ -48,41 +49,63 @@ audio_stop_free(PodAudioModule *m, OffloadLog *log, OffloadFix *fix)
     offload_end(fix);
 }
 
+/* What the programs are asked, and how often. */
+static guint
+audio_queries(OffloadFix *fix)
+{
+    return offload_count(fix, "wpctl", "get-volume");
+}
+
+/* A handler that stops the source and starts it again. */
+static void
+audio_restart_once(PodEventSource *source, const gchar *name,
+                   GVariant *data, gpointer user_data)
+{
+    gboolean *done = user_data;
+    GError   *error = NULL;
+
+    (void)name;
+    (void)data;
+    if (*done)
+        return;
+    *done = TRUE;
+    pod_event_source_stop(source);
+    g_assert_true(pod_event_source_start(source, NULL, &error));
+    g_assert_no_error(error);
+}
+
 /*
- * Baseline is out. new, change, remove arrive before it finishes. One
- * follow-up runs, as a remove, and that is the only event.
+ * The restart comes from inside the first line's event. What the old run
+ * does when that event returns must not read a line of the new stream: it
+ * has a baseline of its own to wait for. So there are the baseline and one
+ * line, then the baseline and two lines.
  */
 static void
-test_audio_burst_one_follow_up(void)
+test_audio_restart_in_event(void)
 {
     OffloadFix     *fix;
     PodAudioModule *m;
     OffloadLog      log;
+    gboolean        done = FALSE;
     GError         *error = NULL;
-    static const gchar *const expect[] = { "on_sink_removed", NULL };
+    static const gchar *const expect[] = {
+        "on_sink_added", "on_sink_added", "on_sink_removed", NULL
+    };
 
-    fix = offload_begin("slow");
-    m = audio_new(30000);
+    fix = offload_begin("instant");
+    offload_write(fix->dir, "lines", "Event 'new' on sink #1\n"
+                                     "Event 'remove' on sink #1\n");
+    m = audio_new(5000);
     offload_log_init(&log, NULL);
     g_signal_connect(m, "event-fired", G_CALLBACK(offload_on_event), &log);
+    g_signal_connect(m, "event-fired", G_CALLBACK(audio_restart_once), &done);
     g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
     g_assert_no_error(error);
-    g_assert_true(offload_wait_count(NULL, fix, "pactl", "get-default-sink",
-                                    1, 2000));
-
-    audio_handle_line(m, "Event 'new' on sink #1");
-    audio_handle_line(m, "Event 'change' on sink #1");
-    audio_handle_line(m, "Event 'remove' on sink #1");
+    g_assert_true(offload_wait_count(NULL, fix, "wpctl", "get-volume", 5, 5000));
     offload_pump(NULL, 300);
-    g_assert_cmpuint(offload_count(fix, "pactl", "get-default-sink"), ==, 1);
-
-    offload_set_mode(fix, "instant");
-    g_assert_true(offload_wait_count(NULL, fix, "pactl", "get-default-sink",
-                                    2, 5000));
-    offload_pump(NULL, 400);
-    g_assert_cmpuint(offload_count(fix, "pactl", "get-default-sink"), ==, 2);
+    g_assert_true(done);
+    g_assert_cmpuint(audio_queries(fix), ==, 5);
     offload_assert_names(&log, expect);
-    g_assert_true(m->have_state);
     audio_stop_free(m, &log, fix);
 }
 
@@ -96,6 +119,7 @@ test_audio_events_on_context(void)
     g_autoptr(GMainContext) ctx = NULL;
 
     fix = offload_begin("instant");
+    offload_write(fix->dir, "lines", "");
     ctx = g_main_context_new();
     m = audio_new(5000);
     offload_log_init(&log, ctx);
@@ -109,7 +133,7 @@ test_audio_events_on_context(void)
     g_assert_true(m->have_state);
 
     offload_set_out(fix, "wpctl", "get-volume", "Volume: 0.60\n");
-    audio_handle_line(m, "Event 'change' on sink #1");
+    offload_add_line(fix, "Event 'change' on sink #1");
     g_assert_true(offload_wait_count(ctx, fix, "wpctl", "get-volume", 2, 3000));
     offload_pump(ctx, 300);
     g_assert_cmpuint(log.names->len, ==, 1);
@@ -143,8 +167,9 @@ test_audio_stop_kills_group(void)
     g_assert_true(offload_wait_slow(NULL, fix, &pid, &pgrp, 3000));
 
     pod_event_source_stop(POD_EVENT_SOURCE(m));
-    offload_pump(NULL, 500);
+    /* Before the loop turns: an engine that stops may not turn it again. */
     offload_assert_dead(pid, pgrp);
+    offload_pump(NULL, 300);
     g_assert_cmpuint(log.names->len, ==, 0);
     g_assert_false(m->have_state);
     g_ptr_array_unref(log.names);
@@ -171,8 +196,9 @@ test_audio_reload_drops_old(void)
     g_assert_true(offload_wait_slow(NULL, fix, &pid, &pgrp, 3000));
 
     pod_event_source_stop(POD_EVENT_SOURCE(m));
-    offload_pump(NULL, 500);
+    /* Before the loop turns: an engine that stops may not turn it again. */
     offload_assert_dead(pid, pgrp);
+    offload_pump(NULL, 300);
     g_assert_false(m->have_state);
 
     offload_set_mode(fix, "instant");
@@ -206,8 +232,9 @@ test_audio_dispose_kills_group(void)
     g_assert_true(offload_wait_slow(NULL, fix, &pid, &pgrp, 3000));
 
     g_object_unref(m);
-    offload_pump(NULL, 500);
+    /* Before the loop turns: an engine that stops may not turn it again. */
     offload_assert_dead(pid, pgrp);
+    offload_pump(NULL, 300);
     g_assert_cmpuint(log.names->len, ==, 0);
     g_ptr_array_unref(log.names);
     offload_end(fix);
@@ -276,6 +303,7 @@ test_audio_event_order(void)
     };
 
     fix = offload_begin("instant");
+    offload_write(fix->dir, "lines", "");
     m = audio_new(5000);
     offload_log_init(&log, NULL);
     g_signal_connect(m, "event-fired", G_CALLBACK(offload_on_event), &log);
@@ -289,11 +317,11 @@ test_audio_event_order(void)
     g_assert_cmpint(m->volume_pct, ==, 40);
 
     offload_set_out(fix, "wpctl", "get-volume", "Volume: 0.60\n");
-    audio_handle_line(m, "Event 'change' on sink #1");
+    offload_add_line(fix, "Event 'change' on sink #1");
     g_assert_true(offload_wait_count(NULL, fix, "wpctl", "get-volume", 2, 3000));
     offload_pump(NULL, 200);
 
-    audio_handle_line(m, "Event 'new' on sink #2");
+    offload_add_line(fix, "Event 'new' on sink #2");
     g_assert_true(offload_wait_count(NULL, fix, "wpctl", "get-volume", 3, 3000));
     offload_pump(NULL, 200);
     offload_assert_names(&log, expect);
@@ -304,8 +332,8 @@ int
 main(int argc, char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
-    g_test_add_func("/audio/offload/burst-one-follow-up",
-                    test_audio_burst_one_follow_up);
+    g_test_add_func("/audio/offload/restart-in-event",
+                    test_audio_restart_in_event);
     g_test_add_func("/audio/offload/events-on-context",
                     test_audio_events_on_context);
     g_test_add_func("/audio/offload/stop-kills-group",

@@ -61,11 +61,11 @@ test_zfs_one_at_a_time(void)
     g_assert_no_error(error);
     g_assert_true(offload_wait_count(NULL, fix, "zpool", "list", 1, 2000));
 
-    zfs_poll_kick(m);
-    zfs_poll_kick(m);
-    zfs_poll_kick(m);
-    zfs_poll_kick(m);
-    zfs_poll_kick(m);
+    pod_source_work_kick(m->poll_work);
+    pod_source_work_kick(m->poll_work);
+    pod_source_work_kick(m->poll_work);
+    pod_source_work_kick(m->poll_work);
+    pod_source_work_kick(m->poll_work);
     offload_pump(NULL, 400);
     g_assert_cmpuint(offload_count(fix, "zpool", "list"), ==, 1);
 
@@ -98,7 +98,7 @@ test_zfs_events_on_context(void)
     g_assert_cmpuint(log.names->len, ==, 0);
 
     offload_set_out(fix, "zpool", "list", "tank\tDEGRADED\t90\n");
-    zfs_poll_kick(m);
+    pod_source_work_kick(m->poll_work);
     g_assert_true(offload_wait_count(ctx, fix, "zpool", "list", 2, 3000));
     offload_pump(ctx, 300);
     g_assert_cmpuint(log.names->len, >, 0);
@@ -133,8 +133,9 @@ test_zfs_stop_kills_group(void)
     g_assert_true(offload_wait_slow(NULL, fix, &pid, &pgrp, 3000));
 
     pod_event_source_stop(POD_EVENT_SOURCE(m));
-    offload_pump(NULL, 500);
+    /* Before the loop turns: an engine that stops may not turn it again. */
     offload_assert_dead(pid, pgrp);
+    offload_pump(NULL, 300);
     g_assert_cmpuint(log.names->len, ==, 0);
     g_assert_null(m->last_pool_state);
     g_ptr_array_unref(log.names);
@@ -163,8 +164,9 @@ test_zfs_reload_drops_old(void)
     g_assert_true(offload_wait_slow(NULL, fix, &pid, &pgrp, 3000));
 
     pod_event_source_stop(POD_EVENT_SOURCE(m));
-    offload_pump(NULL, 500);
+    /* Before the loop turns: an engine that stops may not turn it again. */
     offload_assert_dead(pid, pgrp);
+    offload_pump(NULL, 300);
     g_assert_null(m->last_pool_state);
 
     offload_set_mode(fix, "instant");
@@ -197,8 +199,9 @@ test_zfs_dispose_kills_group(void)
     g_assert_true(offload_wait_slow(NULL, fix, &pid, &pgrp, 3000));
 
     g_object_unref(m);
-    offload_pump(NULL, 500);
+    /* Before the loop turns: an engine that stops may not turn it again. */
     offload_assert_dead(pid, pgrp);
+    offload_pump(NULL, 300);
     g_assert_cmpuint(log.names->len, ==, 0);
     g_ptr_array_unref(log.names);
     offload_end(fix);
@@ -285,7 +288,7 @@ test_zfs_event_order(void)
     offload_set_out(fix, "zpool", "list", "tank\tDEGRADED\t90\n");
     offload_set_out(fix, "zfs", "list",
                     "tank/data@base\t1\ntank/data@new\t2\n");
-    zfs_poll_kick(m);
+    pod_source_work_kick(m->poll_work);
     g_assert_true(offload_wait_count(NULL, fix, "zfs", "list", 2, 3000));
     offload_pump(NULL, 200);
     offload_assert_names(&log, expect);

@@ -141,82 +141,41 @@ static gchar *audio_child_install(const gchar *mode, const gchar *tail,
                                   gsize tail_len);
 static void audio_child_remove(gchar *dir, const gchar *path_was);
 
-/* Lines in @path, or 0 when the file is not there yet. */
-static guint
-audio_log_lines(const gchar *path)
-{
-    gchar  *text = NULL;
-    gchar **lines;
-    guint   i;
-    guint   n = 0;
-
-    if (!g_file_get_contents(path, &text, NULL, NULL))
-        return 0;
-    lines = g_strsplit(text, "\n", -1);
-    g_free(text);
-    for (i = 0; lines[i] != NULL; i++)
-    {
-        if (lines[i][0] != '\0')
-            n++;
-    }
-    g_strfreev(lines);
-    return n;
-}
-
-static gboolean
-audio_wait_log(EventLog *log, const gchar *name, gint64 budget_ms)
-{
-    gint64 end;
-
-    end = g_get_monotonic_time() + budget_ms * G_TIME_SPAN_MILLISECOND;
-    while (log_count(log, name) < 1 && g_get_monotonic_time() < end)
-    {
-        if (!g_main_context_iteration(NULL, FALSE))
-            g_usleep(5 * 1000);
-    }
-    return log_count(log, name) >= 1;
-}
-
+/* A sink that comes or goes is an event; a stream's sink-input is not. */
 static void test_audio_line_classify(void)
 {
     EventLog          log;
     gulong            id;
     PodAudioModule   *m;
-    g_autofree gchar *path_was = NULL;
-    g_autofree gchar *ran = NULL;
+    g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
     gchar            *dir;
+    gint64            end;
+    GError           *error = NULL;
+    const gchar       tail[] = "Event 'new' on sink-input #9\n"
+                               "Event 'new' on sink #5\n"
+                               "Event 'new' on sink-input #10\n"
+                               "Event 'remove' on sink #5\n";
 
-    /*
-     * The line only schedules a query. The event is emitted when that
-     * query finishes, on the default context, against the fake pactl
-     * and wpctl rather than the machine's.
-     */
-    path_was = g_strdup(g_getenv("PATH"));
-    dir = audio_child_install("last", "", 0);
-    ran = g_build_filename(dir, "wpctl-ran", NULL);
-    g_setenv("POD_AUDIO_WPCTL_LOG", ran, TRUE);
+    dir = audio_child_install("last", tail, sizeof(tail) - 1);
     m = audio_new_log(&log, &id);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
 
-    audio_handle_line(m, "Event 'new' on sink #5");
-    g_assert_true(audio_wait_log(&log, "on_sink_added", 3000));
-    g_assert_cmpuint(audio_log_lines(ran), ==, 1);
+    end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    while (log_count(&log, "on_sink_removed") < 1 &&
+           g_get_monotonic_time() < end)
+    {
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(5 * 1000);
+    }
+    g_assert_cmpuint(log.names->len, ==, 2);
+    g_assert_cmpstr(g_ptr_array_index(log.names, 0), ==, "on_sink_added");
+    g_assert_cmpstr(g_ptr_array_index(log.names, 1), ==, "on_sink_removed");
 
-    /* a new sink-input (stream) is ignored: no second query */
-    log_clear(&log);
-    audio_handle_line(m, "Event 'new' on sink-input #9");
-    audio_drain();
-    g_assert_cmpuint(log.names->len, ==, 0);
-    g_assert_cmpuint(audio_log_lines(ran), ==, 1);
-
-    log_clear(&log);
-    audio_handle_line(m, "Event 'remove' on sink #5");
-    g_assert_true(audio_wait_log(&log, "on_sink_removed", 3000));
-    g_assert_cmpuint(audio_log_lines(ran), ==, 2);
-
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
     audio_drain();
     audio_free_log(m, &log, id);
     audio_drain();
-    g_unsetenv("POD_AUDIO_WPCTL_LOG");
     audio_child_remove(dir, path_was);
 }
 
@@ -385,9 +344,6 @@ audio_child_install(const gchar *mode, const gchar *tail, gsize tail_len)
     g_free(script);
     script = g_strdup(
         "#!/bin/sh\n"
-        "if [ -n \"${POD_AUDIO_WPCTL_LOG:-}\" ]; then\n"
-        "    printf 'x\\n' >> \"$POD_AUDIO_WPCTL_LOG\"\n"
-        "fi\n"
         "printf '%s\\n' 'Volume: 0.40'\n"
         "exit 0\n");
     g_assert_true(g_file_set_contents(script_path, script, -1, NULL));
@@ -409,7 +365,6 @@ audio_child_remove(gchar *dir, const gchar *path_was)
     g_setenv("PATH", path_was, TRUE);
     g_unsetenv("POD_LINE_MODE");
     g_unsetenv("POD_LINE_TAIL");
-    g_unsetenv("POD_AUDIO_WPCTL_LOG");
     script_path = g_build_filename(dir, "pactl", NULL);
     wpctl_path = g_build_filename(dir, "wpctl", NULL);
     tail_path = g_build_filename(dir, "tail", NULL);

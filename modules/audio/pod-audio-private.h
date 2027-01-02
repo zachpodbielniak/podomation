@@ -12,7 +12,14 @@
 #include "core/pod-line-reader-private.h"
 #include "pod-audio-module.h"
 
-typedef struct _PodSourceWork PodSourceWork;
+/* What the query that is out was asked for. */
+typedef enum
+{
+    POD_AUDIO_QUERY_BASELINE = 0,
+    POD_AUDIO_QUERY_CHANGE,
+    POD_AUDIO_QUERY_NEW,
+    POD_AUDIO_QUERY_REMOVE
+} PodAudioQuery;
 
 struct _PodAudioModule
 {
@@ -20,13 +27,12 @@ struct _PodAudioModule
 
     gboolean       monitoring;
     GMainContext  *context;          /* not owned */
-    /*
-     * The source query flight. pactl then wpctl, off the loop.
-     * pod_audio_query_default() stays synchronous for the handler.
-     * query_timeout_ms is the budget of each command; tests shorten it.
-     */
+    /* The source's query, off the loop. The handlers' one is
+     * pod_audio_query_default(), which blocks. */
     PodSourceWork *query_work;
-    guint          query_timeout_ms;
+    PodAudioQuery  query;
+    gchar         *query_sink;       /* the query's first answer */
+    guint          query_timeout_ms; /* of each of its programs */
     GSubprocess   *subscribe_proc;   /* pactl subscribe */
     GCancellable  *cancel;
     PodLineReader *reader;

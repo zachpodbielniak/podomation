@@ -412,7 +412,6 @@ pod_fs_btrfs_module_finalize(GObject *object)
     g_free(self->mountpoint);
     g_free(self->host);
     g_free(self->user);
-    g_clear_pointer(&self->poll_work, pod_source_work_unref);
 
     if (self->last_device_stats != NULL)
         g_hash_table_unref(self->last_device_stats);

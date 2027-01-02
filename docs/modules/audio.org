@@ -37,13 +37,9 @@ pod sound = audio->new();
 *Event data:* =a{sv}= --- =sink= (default sink name), =volume= (=i=, percent),
 =muted= (=s=, ="true"/"false"=).
 
-=start()= returns before the first =pactl get-default-sink= / =wpctl get-volume=
-query is answered, so the monitoring line can name the sink as =?= and no
-baseline is stored yet. A failed or timed-out query leaves that baseline
-unset and emits nothing. A burst of subscribe lines collapses to the query
-already out plus one follow-up, and the last line's class is the one that
-runs. =get_status= and the handler actions still run =pactl= and =wpctl= on
-their caller, and =pactl subscribe= is still spawned on the caller.
+Each line of =pactl subscribe= that matters is followed by one =pactl get-default-sink= and one =wpctl get-volume=, which do not hold the engine's loop. The next line is read when they have answered, so every line has its event, in order; with slow programs the events are late and not fewer. =start()= does not wait for the first such query, which raises nothing: it is what the first line is compared with. One that fails or takes longer than 5 seconds a program changes nothing that is remembered.
+
+=get_status= and the other handlers still run =pactl= and =wpctl= on the loop, up to 5 seconds each.
 
 A =pactl subscribe= line is kept up to 64 KiB. A real line is one short sentence naming a device, and 64 KiB is hundreds of times that. The rest of a longer line is dropped and the prefix is still classified, so it does not become an event unless that prefix already is one. One warning is logged for the source, not one per line. A last line with no newline is still a line.
 

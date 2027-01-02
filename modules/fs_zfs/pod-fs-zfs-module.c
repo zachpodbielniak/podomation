@@ -415,7 +415,6 @@ pod_fs_zfs_module_finalize(GObject *object)
     g_free(self->host);
     g_free(self->user);
     g_free(self->last_pool_state);
-    g_clear_pointer(&self->poll_work, pod_source_work_unref);
 
     if (self->last_snapshots != NULL)
         g_ptr_array_unref(self->last_snapshots);

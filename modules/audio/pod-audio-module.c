@@ -223,20 +223,8 @@ pod_audio_module_dispose(GObject *object)
         if (iface->stop != NULL)
             iface->stop(POD_EVENT_SOURCE(self));
     }
-    else if (self->query_work != NULL)
-        pod_source_work_stop(self->query_work);
-
     g_clear_pointer(&self->sink_name, g_free);
     G_OBJECT_CLASS(pod_audio_module_parent_class)->dispose(object);
-}
-
-static void
-pod_audio_module_finalize(GObject *object)
-{
-    PodAudioModule *self = POD_AUDIO_MODULE(object);
-
-    g_clear_pointer(&self->query_work, pod_source_work_unref);
-    G_OBJECT_CLASS(pod_audio_module_parent_class)->finalize(object);
 }
 
 static void
@@ -245,8 +233,7 @@ pod_audio_module_class_init(PodAudioModuleClass *klass)
     GObjectClass   *object_class = G_OBJECT_CLASS(klass);
     PodModuleClass *module_class = POD_MODULE_CLASS(klass);
 
-    object_class->dispose  = pod_audio_module_dispose;
-    object_class->finalize = pod_audio_module_finalize;
+    object_class->dispose = pod_audio_module_dispose;
 
     module_class->get_name           = pod_audio_module_get_name;
     module_class->get_description    = pod_audio_module_get_description;
@@ -260,11 +247,13 @@ pod_audio_module_class_init(PodAudioModuleClass *klass)
 static void
 pod_audio_module_init(PodAudioModule *self)
 {
-    self->monitoring       = FALSE;
-    self->context          = NULL;
-    self->query_work       = NULL;
+    self->monitoring     = FALSE;
+    self->context        = NULL;
+    self->query_work     = NULL;
+    self->query          = POD_AUDIO_QUERY_BASELINE;
+    self->query_sink     = NULL;
     self->query_timeout_ms = POD_SUBPROCESS_DEFAULT_TIMEOUT_MS;
-    self->subscribe_proc   = NULL;
+    self->subscribe_proc = NULL;
     self->cancel         = NULL;
     self->reader         = NULL;
     self->cut_logged     = FALSE;

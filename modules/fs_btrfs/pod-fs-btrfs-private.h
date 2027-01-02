@@ -11,8 +11,6 @@
 
 #include "pod-fs-btrfs-module.h"
 
-typedef struct _PodSourceWork PodSourceWork;
-
 /*
  * Time budget for a btrfs invocation, in milliseconds. Generous, since
  * scrub/balance status on a large filesystem is not instant and a remote
@@ -39,9 +37,9 @@ struct _PodFsBtrfsModule
 
     /* State tracking for change detection */
     GSource       *poll_source;
-    /* One run is scrub, balance, device stats, capacity, subvolumes. */
-    PodSourceWork *poll_work;
-    guint          command_timeout_ms;
+    PodSourceWork *poll_work;           /* while running */
+    guint          poll_step;           /* which command of it is out */
+    guint          command_timeout_ms;  /* of each */
     GHashTable *last_device_stats;      /* device path -> error counts */
     GPtrArray  *last_subvolumes;        /* cached subvolume list */
     guint       last_capacity;          /* cached capacity percentage */

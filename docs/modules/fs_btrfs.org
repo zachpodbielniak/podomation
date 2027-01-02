@@ -54,13 +54,9 @@ whatever you would type after =ssh=.
 a password prompt in a handler would block the engine main loop and stop
 every other pod.
 
-The poll (scrub, balance, device stats, capacity, subvolumes, in that
-order) no longer runs on that loop, and =start()= no longer waits for it.
-The first poll still only sets the baseline: nothing is emitted until a
-later poll differs. A failed or timed-out command leaves that step's
-state unchanged and the later steps still run; a balance with no output
-is still "not running". One poll at a time, and a tick while one is out
-is remembered once. The handlers still run their commands on the caller.
+A poll is =scrub status=, =balance status=, =device stats=, =filesystem usage= and =subvolume list=, one after the other, each with 30 seconds and none of them on the engine's loop. The events come in that order. One poll runs at a time; a tick of the timer while one is out starts another when it is over. =start()= does not wait for the first poll, which raises nothing: it is what the next one is compared with. A command that fails or takes too long changes nothing that is remembered and the rest of the poll goes on, except that a =balance status= without an answer counts as "no balance is running", as it always has. Stopping the source kills the command that is out.
+
+The handlers still run their command on the loop, up to 30 seconds.
 
 Bind through the *pod* name; =fs_btrfs->start_scrub(...)= resolves to whichever
 fs_btrfs pod was declared first.

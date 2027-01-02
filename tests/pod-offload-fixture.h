@@ -6,10 +6,13 @@
  *
  * Include after <podomation.h>. One script, five names. POD_OFFLOAD_DIR is
  * how the child finds its answers: argv[0] is the bare command, so
- * dirname("$0") is not the directory on PATH. events and subscribe sleep
- * and are not poll invocations. slow sleeps 2s, hang 30s and fail exits 1,
- * and only on the first command of a poll (zpool list, btrfs scrub,
- * pactl get-default-sink). Answer files are read when the command runs.
+ * dirname("$0") is not the directory on PATH. events and subscribe print the
+ * file "lines" and what is added to it, and are not poll invocations.
+ *
+ * The file "mode" is for the first command of a poll (zpool list, btrfs
+ * scrub, pactl get-default-sink): slow takes 2 s, hang 30 s and does not mind
+ * SIGTERM, fail answers and exits 1. Answer files are read when the command
+ * runs.
  */
 
 #pragma once
@@ -35,6 +38,9 @@ static const gchar offload_script[] =
     "printf '%s %s\\n' \"$$\" \"$pgrp\" > \"$dir/pid-$name-$cmd\"\n"
     "case \"$name:$cmd\" in\n"
     "    zpool:events|pactl:subscribe)\n"
+    "        if [ -f \"$dir/lines\" ]; then\n"
+    "            exec tail -n +1 -f \"$dir/lines\"\n"
+    "        fi\n"
     "        exec sleep 60\n"
     "        ;;\n"
     "esac\n"
@@ -53,8 +59,8 @@ static const gchar offload_script[] =
     "    printf '%s %s\\n' \"$$\" \"$pgrp\" > \"$dir/pid-slow\"\n"
     "    case \"$mode\" in\n"
     "        slow) sleep 2 ;;\n"
-    "        hang) sleep 30 ;;\n"
-    "        fail) exit 1 ;;\n"
+    "        hang) trap '' TERM; sleep 30 ;;\n"
+    "        fail) cat \"$dir/out-$name-$cmd\"; exit 1 ;;\n"
     "    esac\n"
     "fi\n"
     "out=\"$dir/out-$name-$cmd\"\n"
@@ -93,6 +99,19 @@ offload_write(const gchar *dir, const gchar *name, const gchar *text)
     path = g_build_filename(dir, name, NULL);
     g_assert_true(g_file_set_contents(path, text, -1, NULL));
     g_free(path);
+}
+
+/* One more line from `pactl subscribe` or `zpool events`. The file has to be
+ * there when the source starts. */
+static inline void
+offload_add_line(OffloadFix *fix, const gchar *line)
+{
+    g_autofree gchar *path = g_build_filename(fix->dir, "lines", NULL);
+    FILE             *file = fopen(path, "a");
+
+    g_assert_nonnull(file);
+    fprintf(file, "%s\n", line);
+    g_assert_cmpint(fclose(file), ==, 0);
 }
 
 static inline void
@@ -306,25 +325,57 @@ offload_wait_slow(GMainContext *ctx, OffloadFix *fix,
 }
 
 /*
- * A zombie keeps its process group id until whoever adopted it reaps
- * it, and kill(-pgrp, 0) still succeeds then. offload_alive() already
- * treats a zombie as gone. Wait for the reap. A member that is still
- * running does not clear inside this window.
+ * Whether somebody in the group @pgrp still runs. Asked of /proc and not of
+ * kill(-pgrp, 0), which also finds a zombie that whoever adopted it has not
+ * reaped yet.
  */
+static inline gboolean
+offload_group_alive(pid_t pgrp)
+{
+    g_autoptr(GDir) proc = g_dir_open("/proc", 0, NULL);
+    const gchar    *name;
+
+    g_assert_nonnull(proc);
+    while ((name = g_dir_read_name(proc)) != NULL)
+    {
+        g_autofree gchar *path = NULL;
+        g_autofree gchar *stat = NULL;
+        const gchar      *rest;
+        gchar             state = 'X';
+        gint              ppid  = 0;
+        gint              group = 0;
+
+        if (!g_ascii_isdigit(name[0]))
+            continue;
+        path = g_build_filename("/proc", name, "stat", NULL);
+        if (!g_file_get_contents(path, &stat, NULL, NULL))
+            continue;
+        /* "pid (comm) state ppid pgrp ...": comm may hold anything. */
+        rest = strrchr(stat, ')');
+        if (rest == NULL ||
+            sscanf(rest + 1, " %c %d %d", &state, &ppid, &group) != 3)
+            continue;
+        if (group == (gint)pgrp && state != 'Z' && state != 'X')
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* The signal has been sent by the time a stop returns; a busy machine may
+ * take a moment to end the processes. */
 static inline gboolean
 offload_group_gone(pid_t pgrp, guint ms)
 {
     gint64 end;
 
     end = g_get_monotonic_time() + (gint64)ms * 1000;
-    for (;;)
+    while (offload_group_alive(pgrp))
     {
-        if (kill((pid_t)(-pgrp), 0) < 0)
-            return TRUE;
         if (g_get_monotonic_time() > end)
             return FALSE;
-        g_usleep(20 * 1000);
+        g_usleep(5 * 1000);
     }
+    return TRUE;
 }
 
 static inline void
@@ -332,8 +383,8 @@ offload_assert_dead(pid_t pid, pid_t pgrp)
 {
     g_assert_cmpint(pid, >, 1);
     g_assert_cmpint(pgrp, >, 1);
-    g_assert_true(offload_gone(pid, 3000));
-    g_assert_true(offload_group_gone(pgrp, 3000));
+    g_assert_true(offload_gone(pid, 1000));
+    g_assert_true(offload_group_gone(pgrp, 1000));
 }
 
 static inline void

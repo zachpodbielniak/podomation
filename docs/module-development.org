@@ -943,83 +943,80 @@ Two variations, for a caller handed its work by somebody else:
 Pick a timeout that matches the work. =POD_SUBPROCESS_DEFAULT_TIMEOUT_MS= (5s) suits a local query; a module doing real remote work should define its own, as the acme module does with =ACME_TIMEOUT_MS=.
 
 *** Poll paths: always asynchronous
-Anything reached from a main-loop callback must not block at all, even briefly. Use the async form and keep a re-entry guard so a slow child cannot stack up one process per tick:
+Anything reached from a main-loop callback must not block at all, even briefly. A source that polls by running a program, or by asking a server, uses =PodSourceWork=, below. =clipboard= and =camera= are older and call =pod_subprocess_run_async()= themselves, with a flag for "one is out" and a =monitoring= check in the callback; do not copy that.
 
-#+begin_src C
-static void
-my_probe_done(GObject *source, GAsyncResult *result, gpointer user_data)
-{
-    MyModule *self = MY_MODULE(user_data);
-    gchar    *out;
-
-    self->probe_in_flight = FALSE;
-
-    /* A completion can arrive after stop(); drop it. */
-    if (!self->monitoring)
-        return;
-
-    if (pod_subprocess_run_finish(result, &out, NULL, NULL, NULL))
-    {
-        my_apply(self, out);
-        g_free(out);
-    }
-}
-
-static gboolean
-my_poll_cb(gpointer user_data)
-{
-    MyModule *self = MY_MODULE(user_data);
-
-    if (!self->monitoring)
-        return G_SOURCE_REMOVE;
-
-    if (self->probe_in_flight)      /* previous probe still running */
-        return G_SOURCE_CONTINUE;
-
-    self->probe_in_flight = TRUE;
-    pod_subprocess_run_async(argv, NULL, POD_SUBPROCESS_DEFAULT_TIMEOUT_MS,
-                             self->cancellable, my_probe_done, self);
-
-    return G_SOURCE_CONTINUE;
-}
-#+end_src
-
-Three rules for the async form:
-
-1. Baseline in =start()= asynchronously too, or engine startup stalls on the first probe.
-2. Hold a =GCancellable=, cancel it in =stop()=, and unref it in =dispose()=.
-3. Check =monitoring= in the completion callback -- it can fire after the source stopped.
-
-The clipboard and camera modules follow the skip above. A kick while one is out is dropped, not remembered. Their cancellable now kills the child's process group, the same way the deadline does, because =pod_subprocess_run_async()= honours it.
+A =GCancellable= given to =pod_subprocess_run_async()= kills the child's process group when it is cancelled, as the deadline does. The signal has been sent when =g_cancellable_cancel()= returns, whichever thread calls it; the callback gets =G_IO_ERROR_CANCELLED= once the child has been reaped. A run that had already timed out or finished keeps that as its answer. (Before 1.13.0 a cancelled child ran on to its end.)
 
 *** Sources whose work blocks
 :PROPERTIES:
 :CUSTOM_ID: sources-whose-work-blocks
 :END:
 
-A poll that runs a program, or any other blocking call, does not run on the engine context. =PodSourceWork= (=src/core/pod-source-work.h=, Since 1.11.1) is the flight around that work, and it is what =fs_zfs=, =fs_btrfs= and =audio= use. The suite compiles it as =tests/test-source-work.c=.
+=PodSourceWork= (=src/core/pod-source-work.h=, since 1.13.0) has the blocking part of a poll done elsewhere and calls the source back on its loop. =fs_zfs=, =fs_btrfs= and =audio= use it for programs; =pod_source_work_call()= is the same for a library call that blocks, an HTTP request for one.
 
-One run at a time. A kick while one is out is remembered once, the latest kick, and started when the run ends. Runs do not pile up behind a program that hangs. =stop()=, reload and dispose cancel the run and bump its generation; a result that arrives later is dropped, and a start after that does not take it. The worker is given copies. Module state changes only on the =GMainContext= =start()= was given, and events come out there in the same order as the synchronous poll did. A failed or timed-out run changes no state and raises no event; the next tick tries again.
+It is for what a source asks by itself. A /handler/ that answers a pipe uses =pod_pending_run()=, which parks the pipe meanwhile. That one cannot be used from a timer: there is no pipe to park, and it would do the work in place.
 
-A program uses =pod_source_work_kick()= and =pod_subprocess_run_async()= on the pushed context. Pass =pod_source_work_cancellable()=: cancel kills the process group. Capture the generation at the start of the run and pass it to =pod_source_work_current()= and =pod_source_work_done()=. Hold the module with a =GWeakRef=, not a ref, so the last unref can dispose and kill the child. Do not touch the run struct after =pod_subprocess_run_async()= returns: a spawn failure completes the callback before the call returns.
+What it sees to, and the module no longer has to:
+
+- *One run at a time.* A kick while one is out is remembered, once however many there are, and that run starts when the other is over. So polls do not pile up behind a server that hangs, and the last one always starts after the last kick.
+- *Callbacks on the context that =start()= was given*, also when that is not the default one.
+- *Nothing after =stop()=.* A program has been killed when =pod_source_work_stop()= returns. A call is cancelled and not waited for; what it still answers is freed.
+- *The module is held only while a callback runs.* So its last reference can go while a run is out, and =dispose()= then stops it.
+
+**** Moving a poll that blocks
+:PROPERTIES:
+:CUSTOM_ID: moving-a-poll
+:END:
+
+Say a source has a =poll()= that is called by a timer and once from =start()=, and that makes a request, parses the answer, compares it with what it remembers and raises events. Take it apart where it blocks:
+
+1. *What the request needs* goes into a struct of copies: the URL, the token, the cursor. The function that blocks gets that and the =GCancellable=, and nothing else. It may still be running when the module has been freed, so a pointer into =self= is a use after free, not a race that one may get away with.
+2. *The function* makes the request and parses the answer there too, if it can be large: it returns what the source is going to compare. It needs a time limit of its own (a timeout on the =SoupSession=) and passes the cancellable on. Cancelled is all it can be; a call that heeds neither holds its thread until it returns.
+3. *The comparison and the events* go into the callback, as they were, in the order they were. It gets the module as =owner=. On =error=, or an answer it cannot use, it returns without touching what the module remembers, so the next poll compares with the last good answer.
+4. =start()= makes the =PodSourceWork= and kicks it; the timer kicks it; =stop()= stops it. A new =start()= makes a new one.
 
 #+begin_src C
-static void
-probe_begin(PodSourceWork *work, gpointer data, gpointer user_data)
+typedef struct
 {
-    MyModule *self = user_data;
-    ProbeRun *run;
+    gchar *url;
+    gchar *token;
+} FetchRequest;
 
-    (void)data;
-    run = g_new0(ProbeRun, 1);
-    g_weak_ref_init(&run->module, self);
-    run->work = pod_source_work_ref(work);
-    run->generation = pod_source_work_generation(work);
-    pod_source_work_push(work);
-    pod_subprocess_run_async(argv, NULL, timeout_ms,
-                             pod_source_work_cancellable(work),
-                             probe_done, run);
-    pod_source_work_pop(work);
+static void fetch_request_free(gpointer data);
+
+/* On a thread. Nothing of the module in here. */
+static gpointer
+fetch(gpointer data, GCancellable *cancellable, GError **error)
+{
+    FetchRequest *request = data;
+
+    return my_fetch_and_parse(request->url, request->token, cancellable, error);
+}
+
+/* On the loop. Not called after stop(). */
+static void
+fetched(PodSourceWork *work, gpointer result, const GError *error, gpointer owner)
+{
+    MyModule *self = owner;
+
+    if (error != NULL)
+    {
+        g_warning("my: %s", error->message);
+        return;
+    }
+    my_compare_and_emit(self, result);      /* @result is freed after this */
+}
+
+static void
+poll_begin(PodSourceWork *work, gpointer owner)
+{
+    MyModule     *self    = owner;
+    FetchRequest *request = g_new0(FetchRequest, 1);
+
+    request->url   = g_strdup(self->url);
+    request->token = g_strdup(self->token);
+    pod_source_work_call(work, fetch, request, fetch_request_free,
+                         fetched, my_answer_free);
 }
 
 static gboolean
@@ -1027,28 +1024,35 @@ my_poll_cb(gpointer user_data)
 {
     MyModule *self = user_data;
 
-    if (!self->monitoring)
-        return G_SOURCE_REMOVE;
-
-    pod_source_work_kick(self->work, NULL, NULL);
+    pod_source_work_kick(self->work);
     return G_SOURCE_CONTINUE;
 }
+
+/* in start(), last: what the callbacks use has to be there */
+self->work = pod_source_work_new(context, self, poll_begin);
+pod_source_work_kick(self->work);
+
+/* in stop(), which dispose() calls */
+pod_source_work_stop(self->work);
+g_clear_pointer(&self->work, pod_source_work_unref);
 #+end_src
 
-A blocking call that is not a program (an HTTP poll) uses =pod_source_work_call()=. The function runs on a thread and must not touch the module. The result is posted with =pod_idle_source_attach()= on the engine context and the thread returns. Do not use =g_task_run_in_thread()= or =g_main_context_invoke()= from that thread: a waiting invoke can run on the worker itself, and it deadlocks when =stop()= is on the engine thread and is not iterating.
+*A poll of several requests* asks for the next one from the callback of the one before. The run is over when a callback returns without having asked for another; until then a kick waits. =fs_btrfs= goes through five programs that way. Where nothing is raised between the requests, one function that makes all of them is simpler.
 
-#+begin_src C
-static gpointer
-fetch(GCancellable *cancellable, gpointer data, GError **error)
-{
-    return my_blocking_request(data, cancellable, error);
-}
+*A program* is asked with =pod_source_work_program()=, from the same places. Its callback gets the output and the exit status; a non-zero status is an answer and not an =error=.
 
-pod_source_work_call(self->work, fetch, request, g_free,
-                     apply_body, g_free);
-#+end_src
+*What a run keeps in the module* (which step it is at, say) belongs to that run only until the source is stopped, and a handler of an event that the callback raises can stop the source and start it again. =pod_source_work_call()= does nothing then, but a field of the module is already the new run's. So after raising events, compare =work= with =self->work= before touching such a field.
 
-Small output may be parsed on the engine context. Large output is parsed where the work runs, before the result is posted.
+*A stream of lines* where each line makes the source ask something reads the next line when the last one has been answered, as =audio= does. Kicking for each line as it comes would lose all but the last of them.
+
+**** What changes for whoever uses the module
+:PROPERTIES:
+:CUSTOM_ID: moving-a-poll-effects
+:END:
+
+- =start()= returns before the first poll has been answered. Something that read its result right after =start()= has to wait for it; a test turns the loop.
+- The first poll still raises nothing. But what the source gets by other means (a stream of events) can be raised before it has been answered.
+- Say in the module's documentation which of its calls still block: the handlers usually do.
 
 *** A parameter that names something is one argument
 :PROPERTIES:

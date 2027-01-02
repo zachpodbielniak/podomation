@@ -82,242 +82,127 @@ audio_apply(PodAudioModule *self, const gchar *name, gint vol, gboolean muted,
 }
 
 /*
- * A query is pactl get-default-sink, then wpctl get-volume. The kind is
- * copied into the run: a later line only replaces the one remembered
- * follow-up, and the query already out still applies as the kind it
- * started with. pod_audio_query_default() stays synchronous for the
- * handler and for get_status.
+ * A query is `pactl get-default-sink`, then `wpctl get-volume`, and what is
+ * made of the answer depends on the line that asked for it.
+ *
+ * There is one query for each line that matters, and the next line is not
+ * read until it has been answered. So the events come in the order of the
+ * lines and none is lost, however slow the two programs are; the lines wait
+ * in the pipe meanwhile, as they did when the query was made on the loop.
  */
-typedef enum
-{
-    AUDIO_Q_BASE = 0,
-    AUDIO_Q_CHANGE,
-    AUDIO_Q_NEW,
-    AUDIO_Q_REMOVE
-} AudioQueryKind;
-
-typedef struct
-{
-    gint kind;
-} AudioKick;
-
-typedef struct
-{
-    GWeakRef       module;
-    PodSourceWork *work;
-    guint          generation;
-    gint           kind;
-    gint           step;
-    gchar         *sink_name;
-} AudioRun;
-
-static void audio_launch_step(AudioRun *run);
-
 static void
-audio_run_drop(AudioRun *run, gboolean finish)
+audio_query_answered(PodAudioModule *self, const gchar *vol_text)
 {
-    if (finish)
-        pod_source_work_done(run->work, run->generation);
+    g_autofree gchar *name  = g_steal_pointer(&self->query_sink);
+    const gchar      *text  = NULL;
+    gint              vol   = -1;
+    gboolean          muted = FALSE;
 
-    pod_source_work_unref(run->work);
-    g_weak_ref_clear(&run->module);
-    g_free(run->sink_name);
-    g_free(run);
-}
-
-static gboolean
-audio_run_live(AudioRun *run, PodAudioModule **out_self)
-{
-    PodAudioModule *self;
-
-    self = g_weak_ref_get(&run->module);
-    if (self == NULL ||
-        !pod_source_work_current(run->work, run->generation))
+    if (vol_text != NULL)
     {
-        if (self != NULL)
-            g_object_unref(self);
-        *out_self = NULL;
-        return FALSE;
-    }
-
-    *out_self = self;
-    return TRUE;
-}
-
-static void
-audio_apply_query(PodAudioModule *self, AudioRun *run,
-                  const gchar *vol_text, gboolean have_volume)
-{
-    gchar   *name;
-    gint     vol = -1;
-    gboolean muted = FALSE;
-    gboolean ok = FALSE;
-
-    name = run->sink_name;
-    run->sink_name = NULL;
-
-    if (have_volume && vol_text != NULL)
-    {
-        gchar  *p;
-        gdouble v = 0.0;
-
-        p = strstr(vol_text, "Volume:");
-        if (p != NULL)
-        {
-            v = g_ascii_strtod(p + 7, NULL);
-            ok = TRUE;
-            vol = (gint)(v * 100.0 + 0.5);
-        }
+        text  = strstr(vol_text, "Volume:");
         muted = (strstr(vol_text, "MUTED") != NULL);
     }
+    if (text != NULL)
+        vol = (gint)(g_ascii_strtod(text + strlen("Volume:"), NULL) * 100.0
+                     + 0.5);
 
-    if (run->kind == AUDIO_Q_BASE || run->kind == AUDIO_Q_CHANGE)
+    switch (self->query)
     {
-        if (ok)
-            audio_apply(self, name != NULL ? name : "", vol, muted,
-                        run->kind == AUDIO_Q_CHANGE);
-    }
-    else if (run->kind == AUDIO_Q_NEW)
-    {
-        audio_apply(self, name != NULL ? name : "", vol, muted, FALSE);
+    case POD_AUDIO_QUERY_BASELINE:
+    case POD_AUDIO_QUERY_CHANGE:
+        /* Without an answer nothing is known to have changed. */
+        if (text != NULL)
+            audio_apply(self, name, vol, muted,
+                        self->query == POD_AUDIO_QUERY_CHANGE);
+        break;
+    case POD_AUDIO_QUERY_NEW:
+        audio_apply(self, name, vol, muted, FALSE);
         audio_emit(self, "on_sink_added");
-    }
-    else
-    {
-        audio_apply(self, name != NULL ? name : "", vol, muted, FALSE);
+        break;
+    case POD_AUDIO_QUERY_REMOVE:
+        audio_apply(self, name, vol, muted, FALSE);
         audio_emit(self, "on_sink_removed");
+        break;
     }
-
-    g_free(name);
 }
 
 static void
-audio_step_done(GObject *source, GAsyncResult *res, gpointer user_data)
+audio_got_volume(PodSourceWork *work,
+                 const gchar   *stdout_text,
+                 gint           exit_status,
+                 const GError  *error,
+                 gpointer       owner)
 {
-    AudioRun       *run = user_data;
-    PodAudioModule *self = NULL;
-    gchar          *stdout_buf = NULL;
-    gchar          *stderr_buf = NULL;
-    gint            status = -1;
-    GError         *error = NULL;
-    gboolean        ok;
+    PodAudioModule *self = owner;
 
-    (void)source;
-    (void)status;
+    (void)exit_status;
+    (void)error;
 
-    ok = pod_subprocess_run_finish(res, &stdout_buf, &stderr_buf,
-                                   &status, &error);
-    g_free(stderr_buf);
-    g_clear_error(&error);
+    audio_query_answered(self, stdout_text);
 
-    if (!audio_run_live(run, &self))
-    {
-        g_free(stdout_buf);
-        audio_run_drop(run, FALSE);
-        return;
-    }
-
-    /* run_sync returns the buffer on a non-zero exit. Only a spawn
-     * failure or a timeout is "no output". */
-    if (!ok)
-    {
-        g_free(stdout_buf);
-        stdout_buf = NULL;
-    }
-
-    if (run->step == 0)
-    {
-        if (stdout_buf != NULL)
-        {
-            g_strstrip(stdout_buf);
-            run->sink_name = g_steal_pointer(&stdout_buf);
-        }
-        g_free(stdout_buf);
-        g_object_unref(self);
-        run->step = 1;
-        audio_launch_step(run);
-        return;
-    }
-
-    audio_apply_query(self, run, stdout_buf, stdout_buf != NULL);
-    g_free(stdout_buf);
-    g_object_unref(self);
-    audio_run_drop(run, TRUE);
+    /* The line this was for is done with. Unless a handler of its event has
+     * stopped the source and started it again: then the next line is for
+     * the baseline to read. */
+    if (work == self->query_work)
+        audio_read_line(self);
 }
 
 static void
-audio_launch_step(AudioRun *run)
+audio_got_sink(PodSourceWork *work,
+               const gchar   *stdout_text,
+               gint           exit_status,
+               const GError  *error,
+               gpointer       owner)
 {
-    PodAudioModule    *self = NULL;
-    PodSourceWork     *work;
-    guint              timeout_ms;
-    const gchar       *argv[4];
+    static const gchar *const argv[] = { "wpctl", "get-volume",
+                                         "@DEFAULT_AUDIO_SINK@", NULL };
+    PodAudioModule *self = owner;
 
-    if (!audio_run_live(run, &self))
-    {
-        audio_run_drop(run, FALSE);
-        return;
-    }
+    (void)exit_status;
+    (void)error;
 
-    argv[0] = (run->step == 0) ? "pactl" : "wpctl";
-    argv[1] = (run->step == 0) ? "get-default-sink" : "get-volume";
-    argv[2] = (run->step == 0) ? NULL : "@DEFAULT_AUDIO_SINK@";
-    argv[3] = NULL;
+    g_free(self->query_sink);
+    self->query_sink = g_strdup(stdout_text != NULL ? stdout_text : "");
+    g_strstrip(self->query_sink);
 
-    timeout_ms = self->query_timeout_ms;
-    work = pod_source_work_ref(run->work);
-    pod_source_work_push(work);
-    pod_subprocess_run_async(argv, NULL, timeout_ms,
-                             pod_source_work_cancellable(work),
-                             audio_step_done, run);
-    pod_source_work_pop(work);
-    pod_source_work_unref(work);
-    g_object_unref(self);
+    pod_source_work_program(work, argv, self->query_timeout_ms,
+                            audio_got_volume);
 }
 
 static void
-audio_query_begin(PodSourceWork *work, gpointer data, gpointer user_data)
+audio_query_begin(PodSourceWork *work, gpointer owner)
 {
-    PodAudioModule *self = user_data;
-    AudioKick      *kick = data;
-    AudioRun       *run;
+    static const gchar *const argv[] = { "pactl", "get-default-sink", NULL };
+    PodAudioModule *self = owner;
 
-    run = g_new0(AudioRun, 1);
-    g_weak_ref_init(&run->module, self);
-    run->work = pod_source_work_ref(work);
-    run->generation = pod_source_work_generation(work);
-    run->kind = (kick != NULL) ? kick->kind : AUDIO_Q_CHANGE;
-    run->step = 0;
-    audio_launch_step(run);
+    pod_source_work_program(work, argv, self->query_timeout_ms,
+                            audio_got_sink);
 }
 
-static void
-audio_query_kick(PodAudioModule *self, gint kind)
-{
-    AudioKick *kick;
-
-    if (self->query_work == NULL)
-        self->query_work = pod_source_work_new(self->context,
-                                               audio_query_begin, self);
-
-    kick = g_new0(AudioKick, 1);
-    kick->kind = kind;
-    pod_source_work_kick(self->query_work, kick, g_free);
-}
-
-/* Classify one `pactl subscribe` line and remember one query. */
-static void
+/*
+ * Classifies one `pactl subscribe` line.
+ *
+ * Returns: whether it has asked a query, which reads the next line when it
+ *   is answered
+ */
+static gboolean
 audio_handle_line(PodAudioModule *self, const gchar *line)
 {
     gboolean is_sink   = (strstr(line, "on sink #") != NULL);
     gboolean is_server = (strstr(line, "on server") != NULL);
 
     if (is_sink && strstr(line, "'new'") != NULL)
-        audio_query_kick(self, AUDIO_Q_NEW);
+        self->query = POD_AUDIO_QUERY_NEW;
     else if (is_sink && strstr(line, "'remove'") != NULL)
-        audio_query_kick(self, AUDIO_Q_REMOVE);
+        self->query = POD_AUDIO_QUERY_REMOVE;
     else if ((is_sink || is_server) && strstr(line, "'change'") != NULL)
-        audio_query_kick(self, AUDIO_Q_CHANGE);
+        self->query = POD_AUDIO_QUERY_CHANGE;
+    else
+        return FALSE;
+
+    pod_source_work_kick(self->query_work);
+    return TRUE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -389,11 +274,9 @@ audio_line_ready(GObject *source, GAsyncResult *result, gpointer user_data)
                   AUDIO_LINE_MAX);
     }
 
-    audio_handle_line(self, line);
-    g_free(line);
-
-    if (self->monitoring)
+    if (!audio_handle_line(self, line))
         audio_read_line(self);
+    g_free(line);
     g_object_unref(self);
     audio_line_read_free(read);
 }
@@ -431,20 +314,6 @@ pod_audio_module_start(PodEventSource  *source,
 
     self->context = context;
 
-    /*
-     * Baseline is a query like any other, with emit off. start() returns
-     * before it is answered, so sink_name may still be unset here. A
-     * failed baseline leaves have_state clear and a later line retries
-     * as its own query.
-     */
-    if (self->query_work == NULL)
-        self->query_work = pod_source_work_new(context, audio_query_begin,
-                                               self);
-    else
-        pod_source_work_reset(self->query_work);
-
-    audio_query_kick(self, AUDIO_Q_BASE);
-
     self->subscribe_proc = g_subprocess_newv(
         argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
         NULL);
@@ -460,10 +329,17 @@ pod_audio_module_start(PodEventSource  *source,
     self->cut_logged = FALSE;
     self->reader = pod_line_reader_new(stdout_stream, AUDIO_LINE_MAX);
     self->monitoring = TRUE;
-    audio_read_line(self);
 
-    g_message("Audio: monitoring (default sink=%s)",
-              self->sink_name != NULL ? self->sink_name : "?");
+    /*
+     * The state that the first line is compared with. It raises no event,
+     * and when it has been answered the first line is read. One that fails
+     * leaves no state, and the first change is then only remembered.
+     */
+    self->query = POD_AUDIO_QUERY_BASELINE;
+    self->query_work = pod_source_work_new(context, self, audio_query_begin);
+    pod_source_work_kick(self->query_work);
+
+    g_message("Audio: monitoring the default sink");
     return TRUE;
 }
 
@@ -479,7 +355,11 @@ pod_audio_module_stop(PodEventSource *source)
     self->monitoring = FALSE;
 
     if (self->query_work != NULL)
+    {
         pod_source_work_stop(self->query_work);
+        g_clear_pointer(&self->query_work, pod_source_work_unref);
+    }
+    g_clear_pointer(&self->query_sink, g_free);
 
     if (self->cancel != NULL)
     {

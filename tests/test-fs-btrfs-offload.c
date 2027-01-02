@@ -60,11 +60,11 @@ test_btrfs_one_at_a_time(void)
     g_assert_no_error(error);
     g_assert_true(offload_wait_count(NULL, fix, "btrfs", "scrub", 1, 2000));
 
-    btrfs_poll_kick(m);
-    btrfs_poll_kick(m);
-    btrfs_poll_kick(m);
-    btrfs_poll_kick(m);
-    btrfs_poll_kick(m);
+    pod_source_work_kick(m->poll_work);
+    pod_source_work_kick(m->poll_work);
+    pod_source_work_kick(m->poll_work);
+    pod_source_work_kick(m->poll_work);
+    pod_source_work_kick(m->poll_work);
     offload_pump(NULL, 400);
     g_assert_cmpuint(offload_count(fix, "btrfs", "scrub"), ==, 1);
 
@@ -98,7 +98,7 @@ test_btrfs_events_on_context(void)
 
     offload_set_out(fix, "btrfs", "scrub",
                     "Status: finished\nDuration: 0:00:03\n");
-    btrfs_poll_kick(m);
+    pod_source_work_kick(m->poll_work);
     g_assert_true(offload_wait_count(ctx, fix, "btrfs", "subvolume", 2, 3000));
     offload_pump(ctx, 300);
     g_assert_cmpuint(log.names->len, >, 0);
@@ -132,8 +132,9 @@ test_btrfs_stop_kills_group(void)
     g_assert_true(offload_wait_slow(NULL, fix, &pid, &pgrp, 3000));
 
     pod_event_source_stop(POD_EVENT_SOURCE(m));
-    offload_pump(NULL, 500);
+    /* Before the loop turns: an engine that stops may not turn it again. */
     offload_assert_dead(pid, pgrp);
+    offload_pump(NULL, 300);
     g_assert_cmpuint(log.names->len, ==, 0);
     g_assert_false(m->last_scrub_running);
     g_ptr_array_unref(log.names);
@@ -160,8 +161,9 @@ test_btrfs_reload_drops_old(void)
     g_assert_true(offload_wait_slow(NULL, fix, &pid, &pgrp, 3000));
 
     pod_event_source_stop(POD_EVENT_SOURCE(m));
-    offload_pump(NULL, 500);
+    /* Before the loop turns: an engine that stops may not turn it again. */
     offload_assert_dead(pid, pgrp);
+    offload_pump(NULL, 300);
     g_assert_false(m->last_scrub_running);
 
     offload_set_mode(fix, "instant");
@@ -193,8 +195,9 @@ test_btrfs_dispose_kills_group(void)
     g_assert_true(offload_wait_slow(NULL, fix, &pid, &pgrp, 3000));
 
     g_object_unref(m);
-    offload_pump(NULL, 500);
+    /* Before the loop turns: an engine that stops may not turn it again. */
     offload_assert_dead(pid, pgrp);
+    offload_pump(NULL, 300);
     g_assert_cmpuint(log.names->len, ==, 0);
     g_ptr_array_unref(log.names);
     offload_end(fix);
@@ -246,7 +249,7 @@ test_btrfs_timed_out_run(void)
 
 /*
  * First poll: scrub running, 10% full, one subvolume, no event. Second:
- * scrub finished, 90% full, a new subvolume. That order.
+ * scrub finished, 90% full, two new subvolumes, one gone. That order.
  */
 static void
 test_btrfs_event_order(void)
@@ -259,6 +262,8 @@ test_btrfs_event_order(void)
         "on_scrub_complete",
         "on_capacity_threshold",
         "on_subvolume_created",
+        "on_subvolume_created",
+        "on_subvolume_deleted",
         NULL
     };
 
@@ -279,11 +284,67 @@ test_btrfs_event_order(void)
     offload_set_out(fix, "btrfs", "filesystem",
                     "Used: 90\nDevice size: 100\n");
     offload_set_out(fix, "btrfs", "subvolume",
-                    "ID 256 gen 1 top level 5 path home\n"
-                    "ID 257 gen 2 top level 5 path extra\n");
-    btrfs_poll_kick(m);
+                    "ID 257 gen 2 top level 5 path extra\n"
+                    "ID 258 gen 2 top level 5 path more\n");
+    pod_source_work_kick(m->poll_work);
     g_assert_true(offload_wait_count(NULL, fix, "btrfs", "subvolume", 2, 3000));
     offload_pump(NULL, 200);
+    offload_assert_names(&log, expect);
+    btrfs_stop_free(m, &log, fix);
+}
+
+/* A handler that stops the source and starts it again. */
+static void
+btrfs_restart_once(PodEventSource *source, const gchar *name,
+                   GVariant *data, gpointer user_data)
+{
+    gboolean *done = user_data;
+    GError   *error = NULL;
+
+    (void)name;
+    (void)data;
+    if (*done)
+        return;
+    *done = TRUE;
+    pod_event_source_stop(source);
+    g_assert_true(pod_event_source_start(source, NULL, &error));
+    g_assert_no_error(error);
+}
+
+/*
+ * The event comes out of the first command of a poll. That poll ends there,
+ * and the one of the new start runs all its five commands, once.
+ */
+static void
+test_btrfs_restart_in_event(void)
+{
+    OffloadFix       *fix;
+    PodFsBtrfsModule *m;
+    OffloadLog        log;
+    gboolean          done = FALSE;
+    GError           *error = NULL;
+    static const gchar *const expect[] = { "on_scrub_complete", NULL };
+
+    fix = offload_begin("instant");
+    m = btrfs_new(5000);
+    offload_log_init(&log, NULL);
+    g_signal_connect(m, "event-fired", G_CALLBACK(offload_on_event), &log);
+    g_signal_connect(m, "event-fired", G_CALLBACK(btrfs_restart_once), &done);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(offload_wait_count(NULL, fix, "btrfs", "subvolume", 1, 3000));
+    offload_pump(NULL, 200);
+
+    offload_set_out(fix, "btrfs", "scrub", "Status: finished\n");
+    pod_source_work_kick(m->poll_work);
+    g_assert_true(offload_wait_count(NULL, fix, "btrfs", "subvolume", 2, 3000));
+    offload_pump(NULL, 300);
+    g_assert_true(done);
+    g_assert_cmpuint(offload_count(fix, "btrfs", "scrub"), ==, 3);
+    g_assert_cmpuint(offload_count(fix, "btrfs", "balance"), ==, 2);
+    g_assert_cmpuint(offload_count(fix, "btrfs", "device"), ==, 2);
+    g_assert_cmpuint(offload_count(fix, "btrfs", "filesystem"), ==, 2);
+    g_assert_cmpuint(offload_count(fix, "btrfs", "subvolume"), ==, 2);
     offload_assert_names(&log, expect);
     btrfs_stop_free(m, &log, fix);
 }
@@ -306,5 +367,7 @@ main(int argc, char *argv[])
     g_test_add_func("/fs_btrfs/offload/timed-out-run",
                     test_btrfs_timed_out_run);
     g_test_add_func("/fs_btrfs/offload/event-order", test_btrfs_event_order);
+    g_test_add_func("/fs_btrfs/offload/restart-in-event",
+                    test_btrfs_restart_in_event);
     return g_test_run();
 }

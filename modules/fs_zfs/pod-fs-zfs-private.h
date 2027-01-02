@@ -12,8 +12,6 @@
 #include "core/pod-line-reader-private.h"
 #include "pod-fs-zfs-module.h"
 
-typedef struct _PodSourceWork PodSourceWork;
-
 /*
  * Time budget for a zfs/zpool invocation, in milliseconds.
  *
@@ -47,12 +45,8 @@ struct _PodFsZfsModule
     GCancellable     *events_cancel;
     gboolean          cut_logged;     /* one warning, not one per line */
     GSource  *poll_source;            /* timer for dataset-level polling */
-    /*
-     * The poll flight. One run is zpool list then zfs list, in that
-     * order. command_timeout_ms is the budget of each; tests shorten it.
-     */
-    PodSourceWork *poll_work;
-    guint          command_timeout_ms;
+    PodSourceWork *poll_work;         /* while running */
+    guint          command_timeout_ms; /* of each of its commands */
     gchar    *last_pool_state;        /* cached pool state for change detection */
     guint     last_capacity;          /* cached capacity percentage */
     GPtrArray *last_snapshots;        /* cached snapshot list for change detection */
