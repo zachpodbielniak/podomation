@@ -15,6 +15,7 @@
 #include <podomation.h>
 #include <glib/gstdio.h>
 
+#include <errno.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/types.h>
@@ -320,6 +321,32 @@ process_gone_within(pid_t pid, guint timeout_ms)
 }
 
 /*
+ * A zombie keeps its process group id until whoever adopted it reaps
+ * it. kill(-pgrp, 0) still succeeds then, so a pid that
+ * process_is_alive() already calls gone can leave the group looking
+ * occupied. Wait out that reap. A member that is still running does
+ * not clear inside this window.
+ */
+static gboolean
+group_gone_within(pid_t pgrp, guint timeout_ms)
+{
+    gint64 deadline;
+
+    deadline = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+
+    for (;;)
+    {
+        if (kill((pid_t)(-pgrp), 0) < 0)
+            return TRUE;
+
+        if (g_get_monotonic_time() > deadline)
+            return FALSE;
+
+        g_usleep(20 * 1000);
+    }
+}
+
+/*
  * Reads a pid a fixture shell wrote, waiting a little for it: the shell
  * writes it before the deadline, but a loaded machine can start the
  * shell late.
@@ -410,6 +437,172 @@ test_subprocess_timeout_kills_the_group(void)
     g_assert_true(gone);
 
     g_error_free(error);
+}
+
+/* The process group of @pid, or 0 when /proc cannot say. */
+static pid_t
+process_pgrp(pid_t pid)
+{
+    gchar       *path;
+    gchar       *stat = NULL;
+    const gchar *rest;
+    gchar       *end = NULL;
+    pid_t        pgrp = 0;
+
+    path = g_strdup_printf("/proc/%d/stat", (gint)pid);
+    if (!g_file_get_contents(path, &stat, NULL, NULL))
+    {
+        g_free(path);
+        return 0;
+    }
+    g_free(path);
+    rest = strrchr(stat, ')');
+    if (rest != NULL)
+    {
+        const gchar *p = rest + 1;
+
+        while (*p == ' ')
+            p++;
+        while (*p != '\0' && *p != ' ')
+            p++;
+        while (*p == ' ')
+            p++;
+        (void)g_ascii_strtoll(p, &end, 10);
+        p = (end != NULL) ? end : p;
+        while (*p == ' ')
+            p++;
+        pgrp = (pid_t)g_ascii_strtoll(p, NULL, 10);
+    }
+    g_free(stat);
+    return pgrp;
+}
+
+/*
+ * Cancelling the call kills the group, the same way the deadline does.
+ * The callback is G_IO_ERROR_CANCELLED and it arrives well before the
+ * deadline. The pid file is polled without blocking the loop.
+ */
+typedef struct _CancelCtx
+{
+    GMainLoop    *loop;
+    GCancellable *cancel;
+    gchar        *pid_file;
+    gboolean      finished;
+    gboolean      ok;
+    GError       *error;
+    gint64        start;
+    pid_t         grandchild;
+    pid_t         pgrp;
+    guint         poll_id;
+} CancelCtx;
+
+static void
+on_cancel_done(GObject      *source_object,
+               GAsyncResult *result,
+               gpointer      user_data)
+{
+    CancelCtx *ctx = user_data;
+
+    (void)source_object;
+    ctx->ok = pod_subprocess_run_finish(result, NULL, NULL, NULL, &ctx->error);
+    ctx->finished = TRUE;
+    g_main_loop_quit(ctx->loop);
+}
+
+static gboolean
+cancel_when_grandchild(gpointer user_data)
+{
+    CancelCtx *ctx = user_data;
+    gchar     *text = NULL;
+    gint64     value;
+
+    if (ctx->grandchild == 0 &&
+        g_get_monotonic_time() - ctx->start > 2 * G_TIME_SPAN_SECOND)
+    {
+        ctx->poll_id = 0;
+        g_cancellable_cancel(ctx->cancel);
+        return G_SOURCE_REMOVE;
+    }
+
+    if (!g_file_get_contents(ctx->pid_file, &text, NULL, NULL))
+        return G_SOURCE_CONTINUE;
+
+    value = g_ascii_strtoll(text, NULL, 10);
+    g_free(text);
+    if (value <= 1 || !process_is_alive((pid_t)value))
+        return G_SOURCE_CONTINUE;
+
+    ctx->grandchild = (pid_t)value;
+    ctx->pgrp = process_pgrp(ctx->grandchild);
+    ctx->poll_id = 0;
+    g_cancellable_cancel(ctx->cancel);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+test_subprocess_cancel_kills_the_group(void)
+{
+    g_autofree gchar *dir = NULL;
+    g_autofree gchar *pid_file = NULL;
+    const gchar      *argv[6];
+    CancelCtx         ctx;
+    gboolean          gone;
+    gint64            elapsed_ms;
+
+    dir = g_dir_make_tmp("pod-subprocess-cancel-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    pid_file = g_build_filename(dir, "grandchild", NULL);
+
+    argv[0] = "/bin/sh";
+    argv[1] = "-c";
+    argv[2] = "sleep 3600 & echo $! > \"$1\"; sleep 3600";
+    argv[3] = "sh";
+    argv[4] = pid_file;
+    argv[5] = NULL;
+
+    ctx.loop = g_main_loop_new(NULL, FALSE);
+    ctx.cancel = g_cancellable_new();
+    ctx.pid_file = pid_file;
+    ctx.finished = FALSE;
+    ctx.ok = FALSE;
+    ctx.error = NULL;
+    ctx.start = g_get_monotonic_time();
+    ctx.grandchild = 0;
+    ctx.pgrp = 0;
+    ctx.poll_id = 0;
+
+    /*
+     * Longer than the assert below, so a cancel that does not kill
+     * still ends, and the failure is the late callback rather than a
+     * hung suite. 10000 ms is that bound.
+     */
+    pod_subprocess_run_async(argv, NULL, 10000, ctx.cancel,
+                             on_cancel_done, &ctx);
+    ctx.poll_id = g_timeout_add(50, cancel_when_grandchild, &ctx);
+    g_main_loop_run(ctx.loop);
+    if (ctx.poll_id != 0)
+        g_source_remove(ctx.poll_id);
+
+    elapsed_ms = (g_get_monotonic_time() - ctx.start) / 1000;
+    gone = ctx.grandchild > 0 && process_gone_within(ctx.grandchild, 3000);
+    if (ctx.grandchild > 0 && !gone)
+        kill(ctx.grandchild, SIGKILL);
+
+    g_unlink(pid_file);
+    g_rmdir(dir);
+
+    g_assert_true(ctx.finished);
+    g_assert_false(ctx.ok);
+    g_assert_error(ctx.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_assert_cmpint(elapsed_ms, <, TEST_TIMEOUT_MS);
+    g_assert_cmpint(ctx.grandchild, >, 1);
+    g_assert_cmpint(ctx.pgrp, >, 1);
+    g_assert_true(gone);
+    g_assert_true(group_gone_within(ctx.pgrp, 3000));
+
+    g_error_free(ctx.error);
+    g_object_unref(ctx.cancel);
+    g_main_loop_unref(ctx.loop);
 }
 
 /* ------------------------------------------------------------------ */
@@ -544,6 +737,8 @@ main(int argc, char *argv[])
                     test_subprocess_sync_times_out);
     g_test_add_func("/bounded-exec/timeout-kills-the-group",
                     test_subprocess_timeout_kills_the_group);
+    g_test_add_func("/bounded-exec/cancel-kills-the-group",
+                    test_subprocess_cancel_kills_the_group);
     g_test_add_func("/bounded-exec/repairs-utf8-on-request",
                     test_subprocess_repairs_utf8_on_request);
     g_test_add_func("/bounded-exec/no-timeout-waits",

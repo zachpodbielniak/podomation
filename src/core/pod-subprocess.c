@@ -49,7 +49,24 @@ typedef struct _RunState
      */
     pid_t         pgid;
     gboolean      repair_utf8;
-    gboolean      timed_out;
+    /*
+     * Why the child was killed, if it was. 0 until the first of the
+     * deadline and the caller's cancellable claims it. Atomic: cancel
+     * can arrive on another thread. A late claim after settling does
+     * not kill a pid the system has already reused.
+     */
+    gint          reason;
+    gint          settling;
+    /*
+     * Non-zero while the kill is inside g_cancellable_cancel() of the
+     * pipe read. That completion can run the ready callback on this
+     * stack. Disconnecting the caller's handler from inside it waits
+     * for the handler, which is us.
+     */
+    gint          in_kill;
+    gint          finish_deferred;
+    gulong        cancel_id;
+    GCancellable *caller;
 
     /* The capped path (max_output > 0) reads the pipes itself. */
     gsize         max_output;
@@ -59,6 +76,10 @@ typedef struct _RunState
     guint         open_reads;
     GBytes       *stdin_bytes;
 } RunState;
+
+/* First claim wins. The other path leaves the reason alone. */
+#define RUN_REASON_TIMEOUT 1
+#define RUN_REASON_CANCEL  2
 
 static void
 run_state_free(gpointer data)
@@ -71,6 +92,20 @@ run_state_free(gpointer data)
         g_source_unref(state->timeout_source);
     }
 
+    /*
+     * Already cancelled: the handler is on this stack, or has returned.
+     * Disconnecting from inside it waits for the handler. A cancelled
+     * cancellable does not call the handler again, so dropping the id
+     * is enough.
+     */
+    if (state->caller != NULL && state->cancel_id != 0)
+    {
+        if (!g_cancellable_is_cancelled(state->caller))
+            g_cancellable_disconnect(state->caller, state->cancel_id);
+        state->cancel_id = 0;
+    }
+
+    g_clear_object(&state->caller);
     g_clear_object(&state->io_cancellable);
     g_clear_object(&state->proc);
     if (state->out_buf != NULL)
@@ -121,14 +156,14 @@ child_setup_new_group(gpointer user_data)
  * of the kill, because a descendant that put itself in another group
  * can hold the pipe as well, and communicate() would wait for it.
  */
-static gboolean
-on_timeout(gpointer user_data)
+/*
+ * Kill the group and tear down the pipe read. May run the ready
+ * callback on this stack, which may free @state. Nothing here may
+ * touch @state after the pipe cancel.
+ */
+static void
+run_kill_group(RunState *state)
 {
-    GTask    *task  = G_TASK(user_data);
-    RunState *state = g_task_get_task_data(task);
-
-    state->timed_out = TRUE;
-
     /*
      * A process group id stays reserved while any member of the group is
      * alive, and while communicate() is pending somebody usually is: the
@@ -147,7 +182,60 @@ on_timeout(gpointer user_data)
 
     if (state->io_cancellable != NULL)
         g_cancellable_cancel(state->io_cancellable);
+}
 
+static void run_begin_reap(GTask *task);
+static void capped_return_kill(GTask *task);
+
+/*
+ * First of the deadline and the caller's cancel wins. The loser does
+ * not change the reason and does not kill again.
+ */
+static gboolean
+run_claim_killed(GTask *task, gint reason)
+{
+    RunState *state = g_task_get_task_data(task);
+    gint      deferred;
+
+    if (state == NULL)
+        return FALSE;
+
+    if (g_atomic_int_get(&state->settling))
+        return FALSE;
+
+    if (!g_atomic_int_compare_and_exchange(&state->reason, 0, reason))
+        return FALSE;
+
+    state->in_kill++;
+    run_kill_group(state);
+    deferred = state->finish_deferred;
+    state->finish_deferred = 0;
+    state->in_kill--;
+
+    /* 1: communicate still has to reap. 2: capped already reaped. */
+    if (deferred == 1)
+        run_begin_reap(task);
+    else if (deferred == 2)
+        capped_return_kill(task);
+
+    return TRUE;
+}
+
+static void
+on_caller_cancelled(GCancellable *cancellable, gpointer user_data)
+{
+    GTask *task = user_data;
+
+    (void)cancellable;
+    run_claim_killed(task, RUN_REASON_CANCEL);
+}
+
+static gboolean
+on_timeout(gpointer user_data)
+{
+    GTask *task = G_TASK(user_data);
+
+    run_claim_killed(task, RUN_REASON_TIMEOUT);
     return G_SOURCE_REMOVE;
 }
 
@@ -221,19 +309,51 @@ bytes_to_text(GBytes    *bytes,
  * so a caller that returns from the call is not left racing a process
  * that is still on its way out.
  */
+static void on_reaped_after_kill(GObject      *source_object,
+                                 GAsyncResult *res,
+                                 gpointer      user_data);
+
 static void
-on_reaped_after_timeout(GObject      *source_object,
-                        GAsyncResult *res,
-                        gpointer      user_data)
+run_begin_reap(GTask *task)
 {
-    GTask *task = G_TASK(user_data);
+    RunState *state = g_task_get_task_data(task);
+
+    /*
+     * Still inside the cancellable handler when this was deferred.
+     * Do not disconnect it here. The handler does not run again, and
+     * run_state_free skips the disconnect once the cancellable is
+     * cancelled.
+     */
+    g_subprocess_wait_async(state->proc, NULL, on_reaped_after_kill, task);
+}
+
+static void
+on_reaped_after_kill(GObject      *source_object,
+                     GAsyncResult *res,
+                     gpointer      user_data)
+{
+    GTask    *task = G_TASK(user_data);
+    RunState *state = g_task_get_task_data(task);
+    gint      reason;
 
     g_subprocess_wait_finish(G_SUBPROCESS(source_object), res, NULL);
 
-    g_task_return_new_error(task, POD_ERROR,
-                            POD_ERROR_SUBPROCESS_TIMEOUT,
-                            "child process exceeded its time budget "
-                            "and was killed with its process group");
+    reason = g_atomic_int_get(&state->reason);
+
+    if (reason == RUN_REASON_CANCEL)
+    {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                "child process was cancelled and killed "
+                                "with its process group");
+    }
+    else
+    {
+        g_task_return_new_error(task, POD_ERROR,
+                                POD_ERROR_SUBPROCESS_TIMEOUT,
+                                "child process exceeded its time budget "
+                                "and was killed with its process group");
+    }
+
     g_object_unref(task);
 }
 
@@ -251,22 +371,44 @@ on_communicate_done(GObject      *source_object,
     GError      *error  = NULL;
     gboolean     ok;
 
+    /*
+     * Settling first, so a cancel that arrives while we finish does not
+     * kill a pgid the system may reuse, and does not change the reason.
+     */
+    g_atomic_int_set(&state->settling, TRUE);
     run_state_clear_timeout(state);
 
     ok = g_subprocess_communicate_finish(proc, res, &out, &err, &error);
 
     /*
-     * A timeout is a failure whatever communicate() made of it: a killed
+     * A kill is a failure whatever communicate() made of it: a killed
      * child usually surfaces as a cancelled read, and force_exit() can
      * also let communicate() succeed with whatever was read before the
      * kill, which is incomplete.  Wait for the child before answering.
+     * The caller's cancel and the deadline share this reap; the reason
+     * decides the error. Cancel reports G_IO_ERROR_CANCELLED, not the
+     * timeout.
      */
-    if (state->timed_out)
+    if (g_atomic_int_get(&state->reason) != 0)
     {
         g_clear_error(&error);
         g_clear_pointer(&out, g_bytes_unref);
         g_clear_pointer(&err, g_bytes_unref);
-        g_subprocess_wait_async(proc, NULL, on_reaped_after_timeout, task);
+
+        if (state->in_kill)
+        {
+            state->finish_deferred = 1;
+            return;
+        }
+
+        if (state->caller != NULL && state->cancel_id != 0 &&
+            !g_cancellable_is_cancelled(state->caller))
+        {
+            g_cancellable_disconnect(state->caller, state->cancel_id);
+            state->cancel_id = 0;
+        }
+
+        g_subprocess_wait_async(proc, NULL, on_reaped_after_kill, task);
         return;
     }
 
@@ -319,6 +461,28 @@ static void capped_read_next(GTask *task, GInputStream *stream,
                              GByteArray *buf);
 
 static void
+capped_return_kill(GTask *task)
+{
+    RunState *state = g_task_get_task_data(task);
+
+    if (g_atomic_int_get(&state->reason) == RUN_REASON_CANCEL)
+    {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                "child process was cancelled and killed "
+                                "with its process group");
+    }
+    else
+    {
+        g_task_return_new_error(task, POD_ERROR,
+                                POD_ERROR_SUBPROCESS_TIMEOUT,
+                                "child process exceeded its time budget "
+                                "and was killed with its process group");
+    }
+
+    g_object_unref(task);
+}
+
+static void
 on_capped_waited(GObject      *source_object,
                  GAsyncResult *res,
                  gpointer      user_data)
@@ -333,15 +497,18 @@ on_capped_waited(GObject      *source_object,
     gboolean     ok;
 
     g_subprocess_wait_finish(proc, res, NULL);
+    g_atomic_int_set(&state->settling, TRUE);
     run_state_clear_timeout(state);
 
-    if (state->timed_out)
+    if (g_atomic_int_get(&state->reason) != 0)
     {
-        g_task_return_new_error(task, POD_ERROR,
-                                POD_ERROR_SUBPROCESS_TIMEOUT,
-                                "child process exceeded its time budget "
-                                "and was killed with its process group");
-        g_object_unref(task);
+        if (state->in_kill)
+        {
+            state->finish_deferred = 2;
+            return;
+        }
+
+        capped_return_kill(task);
         return;
     }
 
@@ -534,6 +701,13 @@ run_async_internal(const gchar *const  *argv,
 
     task = g_task_new(NULL, cancellable, callback, user_data);
     g_task_set_source_tag(task, pod_subprocess_run_async);
+    /*
+     * The error this call returns is the one we set. GTask would
+     * otherwise replace a finished result with G_IO_ERROR_CANCELLED
+     * whenever the caller's cancellable was cancelled, including when
+     * the deadline won and the caller cancelled afterwards.
+     */
+    g_task_set_check_cancellable(task, FALSE);
 
     if (timeout_ms == 0)
         timeout_ms = POD_SUBPROCESS_DEFAULT_TIMEOUT_MS;
@@ -579,6 +753,20 @@ run_async_internal(const gchar *const  *argv,
     }
 
     /*
+     * The caller's cancellable kills the group the way the deadline
+     * does. Connected after the pgid is stored, so a cancellable that
+     * is already cancelled kills this child rather than a stale one.
+     * g_cancellable_connect() invokes the handler immediately in that
+     * case and returns 0.
+     */
+    if (cancellable != NULL)
+    {
+        state->caller = g_object_ref(cancellable);
+        state->cancel_id = g_cancellable_connect(
+            state->caller, G_CALLBACK(on_caller_cancelled), task, NULL);
+    }
+
+    /*
      * Attach the timeout to the thread-default context explicitly.
      * g_timeout_add() would bind it to the global default context, which
      * is the wrong loop when a caller has pushed its own -- notably
@@ -608,9 +796,11 @@ run_async_internal(const gchar *const  *argv,
                 : g_bytes_new_static("", 0);
 
     /*
-     * The caller's cancellable stays on the GTask, so a cancelled call is
-     * still reported as cancelled by run_finish(). The I/O itself is torn
-     * down through our own cancellable, which the timeout owns.
+     * The I/O is torn down through our own cancellable. The caller's
+     * cancellable, connected above, kills the process group and then
+     * cancels this one; run_finish() reports G_IO_ERROR_CANCELLED only
+     * after the child has been reaped. The deadline takes the same
+     * kill and wins if it claimed the reason first.
      */
     g_subprocess_communicate_async(proc, stdin_bytes,
                                    state->io_cancellable,
