@@ -14,7 +14,7 @@ and triggering remote actions.
 :PROPERTIES:
 :CUSTOM_ID: handler-actions
 :END:
-Arguments are given by name, in any order, or by position, in the order of these tables. The two cannot be mixed in one call. An argument that is left out, or is empty (=\"\"=), is absent.
+Arguments are given by name, in any order, or by position, in the order of these tables. The two cannot be mixed in one call. An argument that is left out, or is empty (=\"\"=), is absent. A name that the handler does not have is ignored, with a warning when the rules are loaded (for a direct call in a function, at its first call).
 
 *** =http_get=, =http_post=, =http_put=, =http_delete=, =http_patch=, =http_head=, =http_options=
 :PROPERTIES:

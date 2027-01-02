@@ -893,6 +893,110 @@ test_trace(void)
 	g_test_trap_assert_stderr_unmatched("*s3cr3t*");
 }
 
+/* How often @text is in @log. */
+static guint
+times(const gchar *log,
+      const gchar *text)
+{
+	guint        n = 0;
+	const gchar *at;
+
+	for (at = strstr(log, text); at != NULL; at = strstr(at + 1, text))
+		n++;
+	return n;
+}
+
+/*
+ * A name the handler does not declare is told at load, once, whether the
+ * binding is the rule's own, a pipe's or a retry's; a direct call in a
+ * function is told at its first call. The rules load and run.
+ */
+static void
+test_unknown_argument(void)
+{
+	Run run;
+
+	run_init(&run);
+	run_rule(&run, "network->http_get(url: " Q("@U@/a") ", bogus: "
+	         Q("s3cr3t") ")", FALSE, FALSE);
+	g_assert_true(run.ok);
+	g_assert_cmpuint(times(run.log, "network->http_get() has no argument "
+	                       "'bogus'"), ==, 1);
+	g_assert_nonnull(strstr(run.log, "it takes url, body, content_type"));
+	g_assert_null(strstr(run.log, "s3cr3t"));
+
+	run_rule(&run, "network->download(url: " Q("@U@/a") ", output_path: "
+	         Q("@D@/out") ", timeout: 5) | network->http_get(url: "
+	         Q("@U@/b") ", nonsense: 1)", FALSE, FALSE);
+	g_assert_cmpuint(times(run.log, "has no argument 'timeout'"), ==, 1);
+	g_assert_cmpuint(times(run.log, "has no argument 'nonsense'"), ==, 1);
+	run_clear(&run);
+}
+
+/*
+ * A retry on_failure is told at load with no call made; a direct call in a
+ * function has no binding, and is told at its first call, once.
+ */
+static void
+test_unknown_at_load(void)
+{
+	g_autoptr(GError)   error = NULL;
+	g_autoptr(GVariant) data = NULL;
+	PodTestQuiet        quiet;
+	PodEngine          *engine;
+	PodModuleManager   *manager;
+	PodEventSource     *source;
+	g_autofree gchar   *log = NULL;
+	guint               i;
+
+	pod_test_quiet_begin(&quiet);
+	engine = pod_engine_new();
+	manager = pod_engine_get_module_manager(engine);
+	pod_module_manager_register(manager,
+	                            POD_MODULE(pod_mock_event_source_new()));
+	pod_module_manager_register(manager,
+		g_object_new(POD_TYPE_NETWORK_MODULE, NULL));
+	pod_engine_parse_dsl(engine,
+		"fn f() {\n"
+		"  network->http_get(url: \"http://127.0.0.1:1/\", inside: \"1\");\n"
+		"};\n"
+		"pod p = mock_source->New();\n"
+		"p->on_x => network->http_get(url: \"http://127.0.0.1:1/\","
+		" bogus: \"1\");\n"
+		"retry(1) {\n"
+		"  p->on_y => network->http_get(\"http://127.0.0.1:1/\");\n"
+		"} on_failure => network->http_get(url: \"http://127.0.0.1:1/\","
+		" after: \"1\");\n"
+		"f();\n", &error);
+	g_assert_no_error(error);
+
+	G_LOCK(pod_test_quiet);
+	g_assert_cmpuint(times(quiet.log->str, "has no argument 'bogus'"), ==, 1);
+	g_assert_cmpuint(times(quiet.log->str, "has no argument 'after'"), ==, 1);
+	g_assert_cmpuint(times(quiet.log->str, "has no argument 'inside'"), ==, 0);
+	G_UNLOCK(pod_test_quiet);
+
+	pod_engine_start_embedded(engine, &error);
+	g_assert_no_error(error);
+	source = POD_EVENT_SOURCE(pod_pod_get_source(
+		pod_engine_get_pod(engine, "p")));
+	data = g_variant_ref_sink(g_variant_new_parsed("@a{sv} {}"));
+	for (i = 0; i < 2; i++)
+	{
+		gint64 end = g_get_monotonic_time() + G_TIME_SPAN_SECOND / 5;
+
+		pod_mock_event_source_fire(POD_MOCK_EVENT_SOURCE(source),
+		                           "on_z", data);
+		while (g_get_monotonic_time() < end)
+			g_main_context_iteration(NULL, FALSE);
+	}
+	pod_engine_stop(engine);
+	g_object_unref(engine);
+	log = pod_test_quiet_end(&quiet);
+	g_assert_cmpuint(times(log, "has no argument 'inside'"), ==, 1);
+	g_assert_cmpuint(times(log, "has no argument 'bogus'"), ==, 1);
+}
+
 /*
  * The examples of docs/modules/network.org, run as they are written but for
  * the source, which a test fires itself, and the server.
@@ -973,5 +1077,9 @@ main(int argc, char **argv)
 	g_test_add_func("/network-rules/strict-unset", test_strict_unset);
 	g_test_add_func("/network-rules/documented", test_documented);
 	g_test_add_func("/network-rules/trace", test_trace);
+	g_test_add_func("/network-rules/unknown-argument",
+	                test_unknown_argument);
+	g_test_add_func("/network-rules/unknown-argument-at-load",
+	                test_unknown_at_load);
 	return g_test_run();
 }

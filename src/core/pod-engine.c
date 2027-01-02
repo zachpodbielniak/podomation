@@ -1872,6 +1872,64 @@ configure_module_from_file(PodEngine   *self,
 }
 
 /*
+ * engine_warn_unknown_kwargs:
+ *
+ * A named argument that the handler does not declare has no place in the
+ * tuple and never reaches it. Says so, once for a handler module, handler
+ * and name: when a binding is loaded, or else at the first call. A warning
+ * only, as rules that have such a word load and run.
+ */
+static void
+engine_warn_unknown_kwargs(PodModule   *module,
+                           const gchar *func_name,
+                           GHashTable  *kwargs)
+{
+    const PodHandlerParamInfo *info;
+    GHashTableIter             iter;
+    gpointer                   key;
+    guint                      n_params = 0;
+
+    if (kwargs == NULL || !POD_IS_EVENT_HANDLER(module))
+        return;
+    info = pod_event_handler_get_handler_params(POD_EVENT_HANDLER(module),
+                                                func_name, &n_params);
+    /* A handler that declares nothing is reported where it is called. */
+    if (info == NULL || n_params == 0)
+        return;
+
+    g_hash_table_iter_init(&iter, kwargs);
+    while (g_hash_table_iter_next(&iter, &key, NULL))
+    {
+        g_autofree gchar   *seen = NULL;
+        g_autoptr(GString)  known = NULL;
+        guint               i;
+
+        for (i = 0; i < n_params; i++)
+        {
+            if (g_strcmp0(info[i].name, key) == 0)
+                break;
+        }
+        if (i < n_params)
+            continue;
+
+        seen = g_strdup_printf("pod-unknown-kwarg:%s:%s", func_name,
+                               (const gchar *)key);
+        if (g_object_get_data(G_OBJECT(module), seen) != NULL)
+            continue;
+        g_object_set_data(G_OBJECT(module), seen, GINT_TO_POINTER(1));
+
+        known = g_string_new(NULL);
+        for (i = 0; i < n_params; i++)
+            g_string_append_printf(known, "%s%s", i > 0 ? ", " : "",
+                                   info[i].name);
+        g_warning("pod-engine: %s->%s() has no argument '%s', which is "
+                  "ignored (it takes %s)",
+                  pod_module_get_name(module), func_name, (const gchar *)key,
+                  known->str);
+    }
+}
+
+/*
  * build_params_from_kwargs:
  *
  * Maps keyword arguments to positional order using the handler's
@@ -1902,6 +1960,8 @@ build_params_from_kwargs(PodEngine       *self,
         self->stats->handlers_failed++;
         return NULL;
     }
+
+    engine_warn_unknown_kwargs(POD_MODULE(eh), func_name, kwargs);
 
     children = g_new(GVariant *, n_params);
 
@@ -10051,6 +10111,12 @@ engine_parse_program(PodEngine   *self,
                 return FALSE;
             }
 
+            /* One that had no handler yet is new: look at its arguments. */
+            if (pod_binding_get_handler(binding) == NULL)
+                engine_warn_unknown_kwargs(
+                    handler_module,
+                    pod_binding_get_handler_func_name(binding),
+                    pod_binding_get_handler_kwargs(binding));
             pod_binding_set_handler(binding, handler_module);
         }
     }
@@ -10078,6 +10144,9 @@ engine_parse_program(PodEngine   *self,
             return FALSE;
         }
 
+        engine_warn_unknown_kwargs(handler_module,
+                                   pod_binding_get_handler_func_name(binding),
+                                   pod_binding_get_handler_kwargs(binding));
         pod_binding_set_handler(binding, handler_module);
     }
 
