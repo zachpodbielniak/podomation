@@ -16,6 +16,8 @@
  *     told exactly once, and nothing of them runs afterwards;
  *   - the outcome says what became of the rules;
  *   - events that sources fire keep their queue and their order;
+ *   - a text that could not be decided on is one whatever caught that;
+ *   - a failure for a filter does not count against the pod's health;
  *   - a handler that ends its pipe is counted as nothing;
  *   - pod_engine_has_rules_for() agrees with what the walker does.
  *
@@ -641,6 +643,30 @@ filter(Bench       *b,
 	                                      &outcome, on_done, b);
 	g_assert_cmpint(finished, ==, b->last == 0);
 	return finished ? outcome_name(outcome) : "parked";
+}
+
+/* The same, waiting for one that parks on what comes by itself. */
+static const gchar *
+filter_through(Bench       *b,
+               const gchar *pod,
+               const gchar *event,
+               const gchar *n)
+{
+	static gchar outcome[16];
+	const gchar *at_once = filter(b, pod, event, n);
+	const gchar *colon;
+	gint64       end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+
+	if (g_strcmp0(at_once, "parked") != 0)
+		return at_once;
+	while (b->done->len == 0 && g_get_monotonic_time() < end)
+		g_main_context_iteration(NULL, FALSE);
+	colon = strchr(b->done->str, ':');
+	g_assert_nonnull(colon);
+	g_strlcpy(outcome, colon + 1, sizeof outcome);
+	g_strchomp(outcome);
+	g_string_truncate(b->done, 0);
+	return outcome;
 }
 
 /* The answer to later(tag): its text, in the pipe. */
@@ -1741,13 +1767,14 @@ test_remove_pod_parked(void)
 		"pod m = mock_source->New();\n"
 		"m->on_message => pend->later(\"{event->n}\");\n"
 		"m->on_message => pend->fail();\n");
-	g_assert_cmpstr(filter(&b, "m", "on_message", "a"), ==, "parked");
+	/* An ordinary event: a filter's failure is not counted anyway. */
+	fire(&b, "m", "on_message", "a");
+	g_assert_true(pod_engine_has_parked_pipe(b.engine));
 	pod_config_set_pod_failure_threshold(pod_engine_get_config(b.engine), 1);
 	g_assert_true(pod_engine_remove_pod(b.engine, "m"));
 	pod_test_quiet_begin(&quiet);
 	answer(&b, "a");
 	said = pod_test_quiet_end(&quiet);
-	assert_done(&b, "1:failed ");
 	/* It was the last reference: no timer may hold on to the pod. */
 	g_assert_nonnull(strstr(said, "'fail' failed"));
 	g_assert_null(strstr(said, "recovery in"));
@@ -1888,10 +1915,10 @@ test_outcome_undecided(void)
 		  " parallel { pend->record(\"1\"); };\n", "failed", "" },
 		{ "m->on_x where event->n =~ \"" UNSOUND "\" => bash { true };\n",
 		  "failed", "" },
-		/* a program may see to it, as to any failure */
+		/* a program may see to it, but the text is no better for that */
 		{ "try { m->on_x where event->n =~ \"" UNSOUND "\" =>"
 		  " pend->record(\"1\"); } on_error {"
-		  " m->on_x => pend->record(\"2\"); };\n", "ran", "[2]" },
+		  " m->on_x => pend->record(\"2\"); };\n", "failed", "[2]" },
 		/* filters: an argument, a pipe's, a variable, a function's */
 		{ "m->on_x => pend->record(\"{event->n|regex(\\\"" UNSOUND
 		  "\\\")}\");\n", "failed", "" },
@@ -1928,6 +1955,11 @@ test_outcome_undecided(void)
 			g_assert_cmpint(g_get_monotonic_time() - started, <,
 			                2 * G_TIME_SPAN_SECOND);
 			g_assert_cmpstr(outcome, ==, cases[i].outcome);
+			assert_log(&b, cases[i].log);
+
+			/* A filter's failures are not counted whatever they
+			 * are; these would be. */
+			QUIETLY(fire(&b, "m", "on_x", EVIL));
 			assert_log(&b, cases[i].log);
 		}
 		g_assert_cmpint(
@@ -2596,14 +2628,22 @@ test_end_pipe_and_timeout(void)
 			pod_engine_get_stats(b.engine)->handlers_failed, ==, 1);
 		g_assert_cmpuint(pod_engine_get_ended_pipe_count(b.engine), ==,
 		                 0);
-		g_assert_cmpuint(
-			pod_pod_get_consecutive_failures(
-				pod_engine_get_pod(b.engine, "m")), ==, 1);
 		if (i == 1)
 		{
 			QUIETLY(next = filter(&b, "m", "on_x", "n"));
 			g_assert_cmpstr(next, ==, "skipped");
 		}
+		QUIETLY(g_usleep(2500 * 1000); pump());
+		bench_clear(&b);
+
+		/* The pod's health hears of it for an ordinary event. */
+		bench_init1(&b, dsl);
+		pod_config_set_handler_timeout_seconds(
+			pod_engine_get_config(b.engine), 1);
+		QUIETLY(fire(&b, "m", "on_x", "n"));
+		g_assert_cmpuint(
+			pod_pod_get_consecutive_failures(
+				pod_engine_get_pod(b.engine, "m")), ==, 1);
 		QUIETLY(g_usleep(2500 * 1000); pump());
 		bench_clear(&b);
 	}
@@ -2616,8 +2656,8 @@ test_end_pipe_and_timeout(void)
 /*
  * Breaks if a handler that could not decide is taken for one that ended its
  * pipe, succeeded or was passed over; if a pod or a breaker hears of it; if
- * `try` cannot catch it; or if `retry` tries again. In every place a handler
- * is called from.
+ * `try` does not go on after it; or if `retry` tries again. In every place a
+ * handler is called from.
  */
 static void
 test_undecided(void)
@@ -2638,7 +2678,7 @@ test_undecided(void)
 		{ "fn f() { pend->unsure(); pend->record(\"1\"); }\nf();\n",
 		  "failed", "" },
 		{ "fn f() { try { pend->unsure(); } on_error {"
-		  " pend->record(\"1\"); }; }\nf();\n", "ran", "[1]" },
+		  " pend->record(\"1\"); }; }\nf();\n", "failed", "[1]" },
 		{ "m->on_x => bash { unsure };\n"
 		  "m->on_x => pend->record(\"1\");\n", "failed", "" },
 		{ "m->on_x => crispy { unsure };\n"
@@ -2659,32 +2699,32 @@ test_undecided(void)
 		/* one that succeeds has decided */
 		{ "m->on_x => pend->unsure_ok() | pend->record(\"1\");\n",
 		  "ran", "[1]" },
-		/* caught */
+		/* caught, which does not decide it */
 		{ "try { m->on_x => pend->unsure(); } on_error {"
-		  " m->on_x => pend->record(\"1\"); };\n", "ran", "[1]" },
+		  " m->on_x => pend->record(\"1\"); };\n", "failed", "[1]" },
 		{ "try { m->on_x => bash { unsure }; } on_error {"
-		  " m->on_x => pend->record(\"1\"); };\n", "ran", "[1]" },
+		  " m->on_x => pend->record(\"1\"); };\n", "failed", "[1]" },
 		{ "try { m->on_x => sync { pend->unsure(); }; } on_error {"
-		  " m->on_x => pend->record(\"1\"); };\n", "ran", "[1]" },
+		  " m->on_x => pend->record(\"1\"); };\n", "failed", "[1]" },
 		/* not tried again, be it a handler, a condition or an argument */
 		{ "retry(3, delay: 60000) { m->on_x => pend->record(\"1\")"
 		  " | pend->unsure(); }"
 		  " on_failure => pend->record(\"{error->type}\");\n",
-		  "ran", "[1][retry_skipped_undecided]" },
+		  "failed", "[1][retry_skipped_undecided]" },
 		{ "retry(3, delay: 60000) { m->on_x => pend->unsure(); };\n"
 		  "m->on_x => pend->record(\"1\");\n", "failed", "[1]" },
 		{ "retry(3, delay: 60000) { m->on_x where event->n =~ \"" UNSOUND
 		  "\" => pend->record(\"1\"); }"
 		  " on_failure => pend->record(\"{error->type}\");\n",
-		  "ran", "[retry_skipped_undecided]" },
+		  "failed", "[retry_skipped_undecided]" },
 		{ "retry(3, delay: 60000) { if event->n =~ \"" UNSOUND "\" {"
 		  " m->on_x => pend->record(\"1\"); } }"
 		  " on_failure => pend->record(\"{error->type}\");\n",
-		  "ran", "[retry_skipped_undecided]" },
+		  "failed", "[retry_skipped_undecided]" },
 		{ "retry(3, delay: 60000) { m->on_x => pend->record(\"{event->n"
 		  "|regex(\\\"" UNSOUND "\\\")}\"); }"
 		  " on_failure => pend->record(\"{error->type}\");\n",
-		  "ran", "[retry_skipped_undecided]" },
+		  "failed", "[retry_skipped_undecided]" },
 		{ "retry(3, delay: 60000) { m->on_x => pend->unsure(); }"
 		  " on_failure => pend->unsure();\n", "failed", "" },
 		/* but another failure is, whatever was caught before it */
@@ -2692,7 +2732,7 @@ test_undecided(void)
 		  " on_error { m->on_x => pend->record(\"c\"); };"
 		  " m->on_x => pend->act(\"fail\"); }"
 		  " on_failure => pend->record(\"{error->type}\");\n",
-		  "ran", "[c][c][retry_exhausted]" },
+		  "failed", "[c][c][retry_exhausted]" },
 		{ "retry(1, delay: 1) { parallel { m->on_x => pend->unsure(); };"
 		  " m->on_x => pend->act(\"fail\"); }"
 		  " on_failure => pend->record(\"{error->type}\");\n",
@@ -2726,6 +2766,9 @@ test_undecided(void)
 				QUIETLY(outcome = filter(&b, "m", "on_x", EVIL));
 				g_assert_cmpstr(outcome, ==, cases[i].outcome);
 				assert_log(&b, cases[i].log);
+				/* of an ordinary event all failures count */
+				QUIETLY(fire(&b, "m", "on_x", EVIL));
+				assert_log(&b, cases[i].log);
 			}
 			if (i + 2 < G_N_ELEMENTS(cases))
 				g_assert_cmpuint(
@@ -2754,7 +2797,7 @@ test_undecided_is_used_up(void)
 		"m->on_x => pend->unsure_ok();\n"
 		"m->on_x => pend->fail();\n");
 	pod = pod_engine_get_pod(b.engine, "m");
-	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "failed"));
+	QUIETLY(fire(&b, "m", "on_x", "n"));
 	g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 1);
 	bench_clear(&b);
 }
@@ -2833,52 +2876,419 @@ test_undecided_from_worker(void)
 		while (b.done->len == 0 && g_get_monotonic_time() < end)
 			g_main_context_iteration(NULL, FALSE));
 	assert_done(&b, "1:failed ");
-	g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 0);
 	answer(&b, "p");
 	assert_log(&b, "[p]");
+
+	/* An ordinary event, whose failures are counted. */
+	QUIETLY(
+		fire(&b, "m", "on_x", "n");
+		g_assert_true(pod_engine_has_parked_pipe(b.engine));
+		while (pod_engine_has_parked_pipe(b.engine) &&
+		       g_get_monotonic_time() < end)
+			g_main_context_iteration(NULL, FALSE));
+	g_assert_false(pod_engine_has_parked_pipe(b.engine));
+	assert_log(&b, "");
+	g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 0);
 	bench_clear(&b);
 
 	/* Nobody's event. */
 	pod_dispatch_undecided(NULL);
 }
 
-/* Breaks if a timeout is no longer counted because the handler had said
- * before, or says too late, that it could not decide; or if what it says
- * too late is taken for a later handler's. */
+/*
+ * Breaks if a timeout is no longer counted because the handler had said
+ * before, or says too late, that it could not decide; if what it says too
+ * late is taken for a later handler's; or if the filter hears that its rules
+ * ran once a `try` has caught the timeout.
+ */
 static void
 test_undecided_and_timeout(void)
 {
 	static const struct
 	{
 		const gchar *rules;
-		guint        failures;
+		const gchar *outcome;
+		guint        failures;   /* of an ordinary event */
 	} cases[] = {
-		{ "m->on_x => pend->unsure_slow();\n", 1 },
+		{ "m->on_x => pend->unsure_slow();\n", "failed", 1 },
+		{ "try { m->on_x => pend->unsure_slow(); } on_error {"
+		  " var z = \"1\"; };\n", "failed", 1 },
 		{ "try { m->on_x => pend->late_unsure(); } on_error {"
-		  " var z = \"1\"; };\nm->on_x => pend->nap_fail();\n", 2 }
+		  " var z = \"1\"; };\nm->on_x => pend->nap_fail();\n",
+		  "failed", 2 },
+		/* the last rule is a success, which starts the count again */
+		{ "try { m->on_x => pend->late_unsure(); } on_error {"
+		  " var z = \"1\"; };\nm->on_x => pend->nap();\n",
+		  "failed", 0 },
+		/* one that hangs and says nothing of the text */
+		{ "try { m->on_x => pend->end_hang(); } on_error {"
+		  " var z = \"1\"; };\n", "ran", 1 }
+	};
+	guint i;
+	guint ordinary;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+		for (ordinary = 0; ordinary < 2; ordinary++)
+		{
+			g_autofree gchar *dsl = NULL;
+			const gchar      *outcome = cases[i].outcome;
+			Bench             b;
+
+			dsl = g_strconcat("pod m = mock_source->New();\n",
+			                  cases[i].rules, NULL);
+			g_test_message("case %u: %s", i, cases[i].rules);
+			bench_init1(&b, dsl);
+			pod_config_set_handler_timeout_seconds(
+				pod_engine_get_config(b.engine), 1);
+			QUIETLY(
+				if (ordinary != 0)
+					fire(&b, "m", "on_x", "n");
+				else
+					outcome = filter(&b, "m", "on_x", "n");
+				g_usleep(2500 * 1000); pump());
+			g_assert_cmpstr(outcome, ==, cases[i].outcome);
+			g_assert_cmpuint(
+				pod_pod_get_consecutive_failures(
+					pod_engine_get_pod(b.engine, "m")), ==,
+				ordinary != 0 ? cases[i].failures : 0);
+			bench_clear(&b);
+		}
+}
+
+/* What catches a failure, around one of the cases below: both on_error and
+ * the rule after it still run. */
+#define CAUGHT(body)                                                 \
+	"try { " body " } on_error { m->on_x => pend->record(\"e\"); };\n" \
+	"m->on_x => pend->record(\"next\");\n"
+
+/*
+ * Breaks if a filter is told that its rules ran although one could not
+ * decide on the text, because something has caught that on its way: of each
+ * construct that a rule may stand in, and that may take a result for its
+ * own. Whoever writes the text chooses that it is undecided.
+ */
+static void
+test_undecided_stays(void)
+{
+	static const OutcomeCase cases[] = {
+		/* conditions */
+		{ CAUGHT("m->on_x where event->n =~ \"" UNSOUND "\" =>"
+		         " pend->record(\"1\");"), "failed", "[e][next]" },
+		{ CAUGHT("m->on_x where event->n !~ \"" UNSOUND "\" =>"
+		         " pend->record(\"1\");"), "failed", "[e][next]" },
+		{ CAUGHT("m->on_x where event->n =~ \"" UNSOUND "\" ||"
+		         " event->n != \"\" => pend->record(\"1\");"),
+		  "failed", "[e][next]" },
+		{ CAUGHT("if !(event->n =~ \"" UNSOUND "\") {"
+		         " m->on_x => pend->record(\"1\"); } else {"
+		         " m->on_x => pend->record(\"2\"); }"),
+		  "failed", "[e][next]" },
+		{ CAUGHT("if event->n == \"\" { m->on_x => pend->record(\"1\"); }"
+		         " elif event->n !~ \"" UNSOUND "\" {"
+		         " m->on_x => pend->record(\"2\"); }"),
+		  "failed", "[e][next]" },
+		{ CAUGHT("m->on_x where event->n =~ \"" UNSOUND "\" =>"
+		         " sync { pend->record(\"1\"); };"),
+		  "failed", "[e][next]" },
+		{ CAUGHT("m->on_x where event->n =~ \"" UNSOUND "\" =>"
+		         " parallel { pend->record(\"1\"); };"),
+		  "failed", "[e][next]" },
+		{ CAUGHT("m->on_x where event->n =~ \"" UNSOUND "\" =>"
+		         " bash { true };"), "failed", "[e][next]" },
+		/* arguments */
+		{ CAUGHT("m->on_x => pend->record(\"{event->n|regex(\\\"" UNSOUND
+		         "\\\")}\");"), "failed", "[e][next]" },
+		{ CAUGHT("m->on_x => pend->record(\"1\") | pend->record("
+		         "\"{event->n|regex(\\\"" UNSOUND "\\\")}\");"),
+		  "failed", "[1][e][next]" },
+		/* handlers: a binding's, a pipe's, one that had parked */
+		{ CAUGHT("m->on_x => pend->unsure();"), "failed", "[e][next]" },
+		{ CAUGHT("m->on_x => pend->record(\"1\") | pend->unsure()"
+		         " | pend->record(\"2\");"), "failed", "[1][e][next]" },
+		{ CAUGHT("m->on_x => pend->unsure_end();"), "failed", "[e][next]" },
+		{ CAUGHT("m->on_x => pend->unsure_later()"
+		         " | pend->record(\"1\");"), "failed", "[e][next]" },
+		{ CAUGHT("m->on_x => crispy { unsure };"), "failed", "[e][next]" },
+		{ CAUGHT("m->on_x => bacon { unsure };"), "failed", "[e][next]" },
+		{ CAUGHT("m->on_x => bash { unsure };"), "failed", "[e][next]" },
+		/* blocks */
+		{ CAUGHT("foreach w in event->n { m->on_x => pend->unsure(); };"),
+		  "failed", "[e][next]" },
+		{ CAUGHT("foreach w in event->n { try { m->on_x => pend->unsure();"
+		         " } on_error { break; }; };"), "failed", "[next]" },
+		{ CAUGHT("switch event->n { case \"a\" {"
+		         " m->on_x => pend->record(\"1\"); } default {"
+		         " m->on_x => pend->unsure(); } };"),
+		  "failed", "[e][next]" },
+		{ CAUGHT("m->on_x => sync { pend->unsure();"
+		         " pend->record(\"1\"); };"), "failed", "[e][next]" },
+		{ CAUGHT("{ m->on_x => pend->unsure(); };"),
+		  "failed", "[e][next]" },
+		{ CAUGHT("parallel { m->on_x => pend->unsure();"
+		         " m->on_x => pend->record(\"1\"); };"),
+		  "failed", "[1][next]" },
+		{ CAUGHT("try { m->on_x => pend->unsure(); } on_error {"
+		         " m->on_x => pend->fail(); };"), "failed", "[e][next]" },
+		/* functions, and one that gives something back instead */
+		{ "fn f() { pend->unsure(); }\n" CAUGHT("f();"),
+		  "failed", "[e][next]" },
+		{ "fn f() { try { pend->unsure(); } on_error {"
+		  " return \"no\"; }; }\nf();\n"
+		  "m->on_x => pend->record(\"next\");\n", "failed", "[next]" },
+		/* retry, whose own way to catch is on_failure */
+		{ "retry(3, delay: 60000) { m->on_x => pend->unsure(); }"
+		  " on_failure => pend->record(\"f\");\n"
+		  "m->on_x => pend->record(\"next\");\n",
+		  "failed", "[f][next]" },
+		{ "retry(3, delay: 60000) { m->on_x => pend->unsure(); }"
+		  " on_failure => pend->end();\n"
+		  "m->on_x => pend->record(\"next\");\n",
+		  "failed", "[next]" },
+		/* a later rule that asks again, and is answered */
+		{ "try { res r := m->on_x => pend->unsure(); } on_error {"
+		  " m->on_x => pend->record(\"e\"); };\n"
+		  "res r := m->on_x => pend->unsure_ok();\n"
+		  "m->on_x => pend->record(\"next\");\n",
+		  "failed", "[e][next]" },
+		/* a failure that is not the text's is over once it is caught */
+		{ CAUGHT("m->on_x => pend->fail();"), "ran", "[e][next]" },
+		{ CAUGHT("m->on_x => pend->record(\"1\") | pend->fail();"),
+		  "ran", "[1][e][next]" },
+		{ CAUGHT("m->on_x => bash { fail };"), "ran", "[e][next]" },
+		{ CAUGHT("m->on_x => pend->unsure_ok(); m->on_x => pend->fail();"),
+		  "ran", "[e][next]" }
+	};
+	guint i;
+	guint timeout;
+
+	for (timeout = 0; timeout <= 30; timeout += 30)
+		for (i = 0; i < G_N_ELEMENTS(cases); i++)
+		{
+			g_autofree gchar *dsl = NULL;
+			const gchar      *outcome = NULL;
+			Bench             b;
+
+			/* Handlers that park do so without a timeout only. */
+			if (timeout != 0 &&
+			    strstr(cases[i].rules, "unsure_later") != NULL)
+				continue;
+
+			dsl = g_strconcat("pod m = mock_source->New();\n",
+			                  cases[i].rules, NULL);
+			g_test_message("timeout %u, case %u: %s", timeout, i,
+			               cases[i].rules);
+			bench_init1(&b, dsl);
+			pod_config_set_handler_timeout_seconds(
+				pod_engine_get_config(b.engine), timeout);
+			QUIETLY(outcome = filter_through(&b, "m", "on_x", EVIL));
+			g_assert_cmpstr(outcome, ==, cases[i].outcome);
+			assert_log(&b, cases[i].log);
+
+			/* The next text is another. */
+			QUIETLY(outcome = filter_through(&b, "m", "on_none",
+			                                 "n"));
+			g_test_message("afterwards: %s", outcome);
+			if (strstr(cases[i].rules, " include ") == NULL &&
+			    strstr(cases[i].rules, "fn f()") == NULL)
+				g_assert_cmpstr(outcome, ==, "ran");
+			bench_clear(&b);
+		}
+}
+
+/* The same in a file that is read for the event, which is also the only way
+ * to have a script's include in a `try`. */
+static void
+test_undecided_in_include(void)
+{
+	static const gchar *const files[] = {
+		"fn g() { if event->n =~ \"" UNSOUND "\" {"
+		" pend->record(\"1\"); } }\ng();\n",
+		"if event->n == \"" EVIL "\" { fn g() { pend->unsure(); } g(); }\n",
+		"if event->n == \"" EVIL "\" { return \"\"; }\n",
+		"bash include \"unsure.sh\";\n",
+		"crispy include \"unsure.c\";\n",
+		"bacon include \"unsure.sh\";\n"
 	};
 	guint i;
 
-	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	for (i = 0; i < G_N_ELEMENTS(files); i++)
+	{
+		g_autofree gchar *dir = g_dir_make_tmp("pod-filter-XXXXXX",
+		                                       NULL);
+		g_autofree gchar *path = write_pod(dir, "unsure.pod", files[i]);
+		g_autofree gchar *dsl = NULL;
+		const gchar      *outcome = NULL;
+		gboolean          control = strstr(files[i], "return") != NULL;
+		Bench             b;
+
+		dsl = g_strdup_printf(
+			"pod m = mock_source->New();\n"
+			"try { include \"%s\"; } on_error {"
+			" m->on_x => pend->record(\"e\"); };\n"
+			"m->on_x => pend->record(\"next\");\n", path);
+		g_test_message("case %u: %s", i, files[i]);
+		bench_init1(&b, dsl);
+		QUIETLY(outcome = filter(&b, "m", "on_x", EVIL));
+		/* A return ends the program, and is no failure. */
+		g_assert_cmpstr(outcome, ==, control ? "ran" : "failed");
+		assert_log(&b, control ? "" : "[e][next]");
+		if (i < 3)
+		{
+			g_assert_cmpstr(filter(&b, "m", "on_x", "hello"), ==,
+			                "ran");
+			assert_log(&b, "[next]");
+		}
+		bench_clear(&b);
+
+		g_unlink(path);
+		g_rmdir(dir);
+	}
+}
+
+static void
+call_evil_event(gpointer data)
+{
+	fire(data, "p", "on_text", EVIL);
+}
+
+/*
+ * Breaks if a handler can lose an undecided text by handing it on as an event
+ * of its own, whose rules then do not know what to make of it. Any other
+ * failure there is that event's affair: see test_outcome_is_its_own().
+ */
+static void
+test_undecided_in_raised_event(void)
+{
+	Bench b;
+
+	bench_init1(&b,
+		"pod p = mock_source->New();\n"
+		"pod m = mock_source->New();\n"
+		"p->on_text where event->n =~ \"" UNSOUND "\" =>"
+		" pend->record(\"1\");\n"
+		"m->on_x => pend->call() | pend->record(\"2\");\n");
+	b.pend->called = call_evil_event;
+	b.pend->called_data = &b;
+	QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "failed"));
+	assert_log(&b, "[2]");
+	bench_clear(&b);
+}
+
+/* ------------------------------------------------------------------ */
+/* Pods' health                                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Breaks if the failures of a filter's rules turn their pod off, which is
+ * off for every other message then; or if those of ordinary events no longer
+ * do. Wherever a failure is counted.
+ */
+static void
+test_health_not_counted(void)
+{
+	static const gchar *const rules[] = {
+		"m->on_x => pend->fail();\n",
+		"var v = \"1\";\nm->on_x => pend->fail();\n",
+		"m->on_x => pend->record(\"\") | pend->fail();\n",
+		"m->on_x => bash { fail };\n",
+		"m->on_x => crispy { fail };\n",
+		"m->on_x => bacon { fail };\n"
+	};
+	guint i;
+	guint k;
+
+	for (i = 0; i < G_N_ELEMENTS(rules); i++)
 	{
 		g_autofree gchar *dsl = NULL;
 		const gchar      *outcome = NULL;
 		Bench             b;
+		PodPod           *pod;
 
-		dsl = g_strconcat("pod m = mock_source->New();\n",
-		                  cases[i].rules, NULL);
+		dsl = g_strconcat("pod m = mock_source->New();\n", rules[i],
+		                  NULL);
+		g_test_message("case %u: %s", i, rules[i]);
 		bench_init1(&b, dsl);
-		pod_config_set_handler_timeout_seconds(
-			pod_engine_get_config(b.engine), 1);
-		QUIETLY(outcome = filter(&b, "m", "on_x", "n");
-		        g_usleep(2500 * 1000); pump());
+		pod = pod_engine_get_pod(b.engine, "m");
+		for (k = 0; k < 6; k++)
+		{
+			QUIETLY(outcome = filter(&b, "m", "on_x", "n"));
+			g_assert_cmpstr(outcome, ==, "failed");
+		}
+		g_assert_cmpuint(pod_pod_get_consecutive_failures(pod), ==, 0);
+		g_assert_cmpint(pod_pod_get_health(pod), ==,
+		                POD_POD_HEALTH_HEALTHY);
+
+		/* The default threshold is five. */
+		for (k = 0; k < 5; k++)
+		{
+			g_assert_cmpint(pod_pod_get_health(pod), !=,
+			                POD_POD_HEALTH_FAILED);
+			QUIETLY(fire(&b, "m", "on_x", "n"));
+		}
+		g_assert_cmpint(pod_pod_get_health(pod), ==,
+		                POD_POD_HEALTH_FAILED);
+
+		/* Off for another reason it is passed over, as ever. */
+		g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==, "skipped");
+
+		/* And one that is being tried again is not turned off. */
+		QUIETLY(
+			pod_pod_set_health(pod, POD_POD_HEALTH_RECOVERING);
+			outcome = filter(&b, "m", "on_x", "n"));
 		g_assert_cmpstr(outcome, ==, "failed");
-		g_assert_cmpuint(
-			pod_pod_get_consecutive_failures(
-				pod_engine_get_pod(b.engine, "m")), ==,
-			cases[i].failures);
+		g_assert_cmpint(pod_pod_get_health(pod), ==,
+		                POD_POD_HEALTH_RECOVERING);
 		bench_clear(&b);
 	}
+}
+
+/* The same for a rule that parks, and for the event that a handler raises:
+ * its pod is another one. */
+static void
+test_health_parked_and_raised(void)
+{
+	Bench b;
+	guint k;
+
+	bench_init1(&b,
+		"pod p = mock_source->New();\n"
+		"pod m = mock_source->New();\n"
+		"p->on_bad => pend->fail();\n"
+		"m->on_x => pend->call();\n"
+		"m->on_later => pend->later(\"{event->n}\");\n");
+	b.pend->called = call_failing_event;
+	b.pend->called_data = &b;
+	for (k = 0; k < 6; k++)
+	{
+		g_assert_cmpstr(filter(&b, "m", "on_later", "a"), ==, "parked");
+		QUIETLY(refuse(&b, "a"));
+		QUIETLY(g_assert_cmpstr(filter(&b, "m", "on_x", "n"), ==,
+		                        "ran"));
+		g_assert_cmpuint(
+			pod_pod_get_consecutive_failures(
+				pod_engine_get_pod(b.engine, "p")), ==, 0);
+	}
+	g_string_truncate(b.done, 0);
+
+	/* In that order the count would have been started again by on_x. */
+	for (k = 0; k < 6; k++)
+	{
+		g_assert_cmpstr(filter(&b, "m", "on_later", "a"), ==, "parked");
+		QUIETLY(refuse(&b, "a"));
+		g_assert_cmpuint(
+			pod_pod_get_consecutive_failures(
+				pod_engine_get_pod(b.engine, "m")), ==, 0);
+	}
+	/* Each on_x above had an id as well. */
+	assert_done(&b, "13:failed 14:failed 15:failed 16:failed 17:failed"
+	                " 18:failed ");
+
+	/* An ordinary event raises one that counts. */
+	QUIETLY(fire(&b, "m", "on_x", "n"));
+	g_assert_cmpuint(
+		pod_pod_get_consecutive_failures(
+			pod_engine_get_pod(b.engine, "p")), ==, 1);
+	bench_clear(&b);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3356,6 +3766,13 @@ main(int   argc,
 	g_test_add_func("/filter/undecided/breaker", test_undecided_and_breaker);
 	g_test_add_func("/filter/undecided/worker", test_undecided_from_worker);
 	g_test_add_func("/filter/undecided/timeout", test_undecided_and_timeout);
+	g_test_add_func("/filter/undecided/stays", test_undecided_stays);
+	g_test_add_func("/filter/undecided/include", test_undecided_in_include);
+	g_test_add_func("/filter/undecided/raised-event",
+	                test_undecided_in_raised_event);
+	g_test_add_func("/filter/health/not-counted", test_health_not_counted);
+	g_test_add_func("/filter/health/parked-and-raised",
+	                test_health_parked_and_raised);
 	g_test_add_func("/filter/budget/runaways", test_budget_runaways);
 	g_test_add_func("/filter/budget/ordinary", test_budget_ordinary);
 	g_test_add_func("/filter/budget/the-events", test_budget_is_the_events);

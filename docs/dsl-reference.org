@@ -1167,7 +1167,7 @@ retry(<max_retries> [, backoff: "<strategy>"] [, delay: <milliseconds>]) {
 
 An attempt whose handler *timed out* is not retried. The handler timeout (=handler_timeout_seconds=) abandons a handler that cannot stop, and it may still be acting --- creating the container, sending the message --- so running the body again would do it twice. When an attempt abandons a handler the block stops there: the event fails with a warning, and ={error}= has =type= =retry_skipped_abandoned= and a =message= saying the first call may still be acting and the retry was skipped for that reason. A handler that returned a failure in time is retried as before (VENTURE #855).
 
-An attempt that fails because a regular expression could not be decided on a text -- in a condition, an argument or a handler -- is not retried either: it would be undecided again and take as long. ={error}= then has =type= =retry_skipped_undecided=.
+An attempt that fails because a regular expression could not be decided on a text -- in a condition, an argument or a handler -- is not retried either: it would be undecided again and take as long. ={error}= then has =type= =retry_skipped_undecided=. An application that waits for the rules is told that they failed even if =on_failure= succeeds: see [[file:engine-features.org::#filters-outcomes][Outcomes]].
 
 | Strategy      | Delay between attempts                      |
 |---------------+---------------------------------------------|
@@ -1385,6 +1385,7 @@ try {
 - If any statement fails, remaining =try= statements are skipped and =on_error= runs
 - A structured =error= result is injected into the =on_error= scope (see below)
 - =try/on_error= blocks can be nested
+- The program goes on after the block whatever failed in it. But an application that waits for the rules to pass a text is told that they failed if something could not be decided on the text, caught or not: see [[file:engine-features.org::#filters-outcomes][Outcomes]]
 
 *** Structured Error Context
 :PROPERTIES:

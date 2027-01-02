@@ -61,6 +61,7 @@ G_LOCK_DEFINE_STATIC(dispatches);
 static PodEventFrame *engine_frame(PodEngine *self);
 static void event_frame_abandoned(PodEventFrame *frame, guint64 n);
 static gboolean engine_dispatch_aborting(PodEngine *self);
+static gboolean engine_dispatch_filters(PodEngine *self);
 
 /*
  * PodCallOutcome:
@@ -157,6 +158,8 @@ struct _PodEventFrame
     gboolean        undecided;   /* pod_dispatch_undecided(); `dispatches` */
     gboolean        unwinding;   /* the POD_DISPATCH_ERROR on its way up is
                                   * that of something undecided */
+    gboolean        text_undecided; /* something was, whatever became of it
+                                  * since; changed under `dispatches` */
 
     /* What is left for the engine's own regular expressions: the
      * outermost event's, shared by those its handlers raise. */
@@ -777,6 +780,22 @@ typedef enum {
     POD_DISPATCH_RETURN
 } PodDispatchResult;
 
+/*
+ * Something could not be decided because of the text it was asked of. That
+ * is said where it is found out, and nothing takes it back: a `try` catches
+ * the failure, but whoever waits for what the rules say of the text must not
+ * hear that they ran. Nothing but a filter's outcome depends on it.
+ */
+static void
+engine_text_undecided(PodEngine *self)
+{
+    PodEventFrame *frame = engine_frame(self);
+
+    G_LOCK(dispatches);
+    frame->text_undecided = TRUE;
+    G_UNLOCK(dispatches);
+}
+
 /* Until pod_regex_budget_leave(), what is matched comes out of what the event
  * being dispatched has for it. */
 static gint64 *
@@ -1329,8 +1348,10 @@ on_handler_timeout_cb(gpointer user_data)
     event_frame_abandoned(ctx->frame, 1);
 
     /* Whatever it has said of its call, it did not return: that is a
-     * timeout like any other. */
+     * timeout like any other. What it has said of the text stands. */
     G_LOCK(dispatches);
+    if (ctx->frame->undecided)
+        ctx->frame->text_undecided = TRUE;
     ctx->frame->end_pipe  = FALSE;
     ctx->frame->undecided = FALSE;
     G_UNLOCK(dispatches);
@@ -1694,7 +1715,7 @@ engine_event_matches(PodEngine   *self,
 
     pod_regex_budget_leave(outer);
     if (verdict == POD_VERDICT_UNDECIDED)
-        engine_frame(self)->failed = TRUE;
+        engine_text_undecided(self);
     return verdict == POD_VERDICT_YES;
 }
 
@@ -1984,8 +2005,9 @@ engine_interpolate(PodEngine   *self,
     value = pod_interpolate_string_with_config(self->config, text, scope);
     pod_regex_budget_leave(outer);
     pod_interpolation_get_problems(&now, NULL);
-    if (engine_regex_refused(refused) ||
-        (self->config->interpolation_strict && now != unresolved))
+    if (engine_regex_refused(refused))
+        engine_text_undecided(self);
+    if (self->config->interpolation_strict && now != unresolved)
         engine_frame(self)->failed = TRUE;
     return value;
 }
@@ -2125,6 +2147,7 @@ build_handler_params(PodEngine        *self,
     /* An argument a regular expression was to make, and did not. */
     if (engine_regex_refused(refused))
     {
+        engine_text_undecided(self);
         if (built)
         {
             g_clear_pointer(params, g_variant_unref);
@@ -2252,6 +2275,8 @@ engine_condition(PodEngine      *self,
     pod_regex_budget_leave(outer);
     if (conditions_unresolved != before)
         engine_unresolved(self);
+    if (verdict == POD_VERDICT_UNDECIDED)
+        engine_text_undecided(self);
     return verdict;
 }
 
@@ -2344,6 +2369,22 @@ engine_block_allows(PodEngine      *self,
 
     engine_self_sync(self, pod_pod_get_name(pod), result_scope);
     return engine_guard_allows(self, guard, result_scope);
+}
+
+/*
+ * engine_pod_failed:
+ *
+ * A rule of @pod has failed. That counts against the pod's health, unless it
+ * was for an event of pod_engine_dispatch_filter(), or for one raised by a
+ * handler of that: its text is somebody's who may want it to fail, and a few
+ * of them would turn the pod off for everybody else's.
+ */
+static void
+engine_pod_failed(PodEngine *self,
+                  PodPod    *pod)
+{
+    if (!engine_dispatch_filters(self))
+        pod_pod_record_failure(pod, self->config->pod_failure_threshold);
 }
 
 /* --- Binding dispatch helper --- */
@@ -3287,8 +3328,7 @@ dispatch_statements(PodEngine      *self,
                                 0, dsl_b->pod_name,
                                 "crispy_inline",
                                 "inline crispy execution failed");
-                            pod_pod_record_failure(pod,
-                                self->config->pod_failure_threshold);
+                            engine_pod_failed(self, pod);
                             self->stats->handlers_failed++;
                         }
 
@@ -3371,8 +3411,7 @@ dispatch_statements(PodEngine      *self,
                                 0, dsl_b->pod_name,
                                 "bash_inline",
                                 "inline bash execution failed");
-                            pod_pod_record_failure(pod,
-                                self->config->pod_failure_threshold);
+                            engine_pod_failed(self, pod);
                             self->stats->handlers_failed++;
                         }
 
@@ -3455,8 +3494,7 @@ dispatch_statements(PodEngine      *self,
                                 0, dsl_b->pod_name,
                                 "bacon_inline",
                                 "inline bacon execution failed");
-                            pod_pod_record_failure(pod,
-                                self->config->pod_failure_threshold);
+                            engine_pod_failed(self, pod);
                             self->stats->handlers_failed++;
                         }
 
@@ -3507,8 +3545,7 @@ dispatch_statements(PodEngine      *self,
                                 0, dsl_b->pod_name,
                                 dsl_b->handler_name,
                                 "handler dispatch failed");
-                            pod_pod_record_failure(pod,
-                                self->config->pod_failure_threshold);
+                            engine_pod_failed(self, pod);
                         }
 
                         self->stats->handler_duration_total_us +=
@@ -5410,8 +5447,7 @@ engine_dispatch_event(PodEventSource *source,
                                       engine_signals[SIGNAL_HANDLER_FAILED],
                                       0, pod_name, handler_func,
                                       "handler dispatch failed");
-                        pod_pod_record_failure(pod,
-                            self->config->pod_failure_threshold);
+                        engine_pod_failed(self, pod);
                     }
 
                     /* Emit trace signal (legacy) */
@@ -5778,12 +5814,17 @@ event_frame_close(PodEventFrame *frame)
     G_UNLOCK(dispatches);
 
     /* A `retry` round the handler that raised this event asks. What became
-     * of this one's rules is not the outer event's business. */
+     * of this one's rules is not the outer event's business, but a text
+     * that they could not decide on came with it. */
     if (frame->outer != NULL)
+    {
         event_frame_abandoned(frame->outer, frame->abandoned);
+        if (frame->text_undecided)
+            engine_text_undecided(self);
+    }
     else if (d != NULL)
     {
-        d->failed  = frame->failed;
+        d->failed  = frame->failed || frame->text_undecided;
         d->skipped = frame->skipped;
     }
 
@@ -5859,6 +5900,15 @@ engine_dispatch_aborting(PodEngine *self)
     return d != NULL && d->aborting;
 }
 
+/* Whether it is one of pod_engine_dispatch_filter(). */
+static gboolean
+engine_dispatch_filters(PodEngine *self)
+{
+    PodDispatch *d = engine_dispatch_here(self);
+
+    return d != NULL && d->filter_id != 0;
+}
+
 /* Whether it is because its caller wants it no more. Its handlers did not
  * fail, then: a caller that gives up often must not trip a breaker. */
 static gboolean
@@ -5896,6 +5946,7 @@ engine_call_outcome(PodEngine *self,
     if (undecided && !ok)
     {
         self->stats->handlers_failed++;
+        engine_text_undecided(self);
         return POD_CALL_UNDECIDED;
     }
     if (ended)
@@ -5938,10 +5989,18 @@ dispatch_tell(GVariant *event_data,
     {
         PodEventFrame *frame = g_ptr_array_index(frame_live, i);
 
-        /* Nobody can tell a handler that was abandoned from the one that
-         * runs by now, and what it says must not be taken for that one's. */
-        if (frame->event_data != event_data || frame->abandoned != 0)
+        if (frame->event_data != event_data)
             continue;
+
+        /* Nobody can tell a handler that was abandoned from the one that
+         * runs by now, and what it says must not be taken for that one's.
+         * The text is the same for both. */
+        if (frame->abandoned != 0)
+        {
+            if (undecided)
+                frame->text_undecided = TRUE;
+            continue;
+        }
         if (undecided)
             frame->undecided = TRUE;
         else

@@ -122,6 +122,7 @@ Each PodPod tracks a health state:
 - Once =FAILED=, a recovery timer fires after =recovery_interval_seconds=, transitioning to =RECOVERING=
 - In =RECOVERING=, a successful dispatch moves back to =HEALTHY=; a failure returns to =FAILED=
 - =pod_pod_record_success()= always resets the consecutive failure counter
+- A rule that fails for an event of =pod_engine_dispatch_filter()= does not count ([[#filters-outcomes][Outcomes]])
 
 *** Configuration
 :PROPERTIES:
@@ -473,17 +474,17 @@ At most 64 filters may be on their way, whoever they are for. 64 messages from o
 | =PodFilterOutcome=   | Meaning                                                                                  |
 |----------------------+------------------------------------------------------------------------------------------|
 | =POD_FILTER_RAN=     | The program went to its end for the event, or there was nothing in it for the event      |
-| =POD_FILTER_FAILED=  | A rule failed and the program did not catch it: the rules after it in its program did not run |
+| =POD_FILTER_FAILED=  | A rule failed and the program did not catch it, so the rules after it in its program did not run; or something could not be decided on the text, caught or not |
 | =POD_FILTER_SKIPPED= | A rule could not be run, or the event could not be dispatched at all                     |
 | =POD_FILTER_ABORTED= | The engine stopped or reloaded, or the filter was cancelled, before the rules had finished |
 
-The worst is reported: aborted, then failed, then skipped. What the rules did before that stands. Only the event's own rules count, not those of an event one of its handlers raised.
+The worst is reported: aborted, then failed, then skipped. What the rules did before that stands. Only the event's own rules count, not those of an event one of its handlers raised, except for a text that those could not decide on.
 
 These are failures:
 
 - a handler that fails or times out, unless =try= or a =retry= whose =on_failure= succeeded has caught it;
-- a handler that says it cannot decide, such as one of =regex=, =log= or =transform= whose pattern is not decided on the text in good time (see below);
-- a regular expression that is not decided in good time, in =where=, =if=, =elif=, an event pattern or a =regex()= filter (see below);
+- a handler that says it cannot decide, such as one of =regex=, =log= or =transform= whose pattern is not decided on the text in good time (see below), whether or not it is caught;
+- a regular expression that is not decided in good time, in =where=, =if=, =elif=, an event pattern or a =regex()= filter (see below), whether or not it is caught;
 - an =include= that cannot be read or parsed when the event gets to it;
 - in strict mode (=interpolation_strict=), a property that is not there: in a handler's argument, which refuses the call, and in a condition, =foreach=, =switch=, a function's argument, what it returns or a =var= in a block, after which the program goes on.
 
@@ -494,25 +495,30 @@ These are neither, and the outcome is =RAN=:
 - a =break=, =continue= or =return= at the top of a program, which ends the program for the event: rules below it do not run. In a function it ends the function;
 - without strict mode, a property that is not there: a condition on it is false, a =foreach= over it does nothing, and it is an empty string anywhere else, with a warning;
 - a condition on a result that is not there at all, which is how a program for several pods tells them apart;
+- a failure that =try= or the =on_failure= of a =retry= has caught, unless it is that something could not be decided on the text;
 - a pipe that a handler has ended (see below). The steps behind a handler that may do that do not run, so a rule that blocks must not be such a step: give it a binding of its own.
 
-What to do about an outcome other than =RAN= is the caller's decision. The engine's failure threshold and circuit breakers work as for any event, so a pod whose rules fail five times is off for the recovery interval, and its rules are reported as skipped for that long.
+What to do about an outcome other than =RAN= is the caller's decision.
+
+A rule that fails for a filter does not count against its pod's health, and neither does one for an event that a handler of the filter raised. The text is somebody's, who may want it to fail, and five such messages would turn the pod off for everybody's. A rule that succeeds counts as for any event. A pod that is off because of ordinary events, or because the application has set its health, is passed over, and its rules are reported as skipped.
+
+So nothing in the engine keeps a rule from being tried whose handler cannot work at the time, because its endpoint is down for one: it is called for every message, and each message waits for it to fail. =circuit_breaker= on the binding is for that. It counts what fails for a filter like any other failure and, once it is open, the rule is skipped for everybody until its reset interval has passed. So give it to a handler that fails because of its endpoint, and not to one that whoever writes the text can make fail.
 
 *** Regular expressions on other people's text
 :PROPERTIES:
 :CUSTOM_ID: filters-regex
 :END:
-A backtracking matcher can be kept busy for minutes by a few kilobytes that were written for it, and may then answer "no match" when it has only run into its own limit. So every match of a condition, an event pattern or a =regex()= filter has 50 ms of processor time (=POD_REGEX_BUDGET_MS=). That is some ten times what an ordinary pattern needs for 100 KB of ordinary text. Past it the match is given up, with a warning, and the rule has failed: a condition is then neither true nor false, and =!~= and =!= do not make it true. =try= catches it. It counts neither against the pod's health nor for a circuit breaker, which whoever wrote the text could otherwise turn off for everybody. =retry= does not try again: the same text gives the same answer and takes as long. Its =on_failure= runs, with ={error->type}= =retry_skipped_undecided=.
+A backtracking matcher can be kept busy for minutes by a few kilobytes that were written for it, and may then answer "no match" when it has only run into its own limit. So every match of a condition, an event pattern or a =regex()= filter has 50 ms of processor time (=POD_REGEX_BUDGET_MS=). That is some ten times what an ordinary pattern needs for 100 KB of ordinary text. Past it the match is given up, with a warning, and the rule has failed: a condition is then neither true nor false, and =!~= and =!= do not make it true. =try= and the =on_failure= of a =retry= go on after it, and a block that they record stands. But the text is no better for that: the outcome of a filter is =POD_FILTER_FAILED= all the same, since whoever wrote the text could otherwise choose to have it taken for one that the rules let through. It counts neither against the pod's health nor for a circuit breaker, which whoever wrote the text could otherwise turn off for everybody. =retry= does not try again: the same text gives the same answer and takes as long. Its =on_failure= runs, with ={error->type}= =retry_skipped_undecided=.
 
 All these matches together have 250 ms for one event (=POD_REGEX_EVENT_BUDGET_MS=), counted in the time they really took. A match gets the smaller of 50 ms and what its event has left, and once nothing is left it is undecided without being tried, so the rules behind it fail too. Twenty ordinary patterns on 100 KB of ordinary text take some 50 ms. An event that a handler raises takes from the one the handler was called for; one that is given to =pod_engine_dispatch_filter()= has its own, wherever that is called. A =var= at the top of a program is evaluated once, for all events, and does not take from that of the first.
 
 An invalid regular expression in a condition or an event pattern is refused when the program is parsed.
 
-The handlers that match the text of an event have 50 ms for each match as well: all of =regex=, =log->parse()=, and =transform->regex_extract()= and =filter()= with =matches=. When it is not enough they fail as a condition does: the event is =FAILED= and not =RAN= with a rule passed over, and neither the pod's health nor a circuit breaker counts it. Without a timeout (=handler_timeout_seconds: 0=) their result then holds =error= and nothing else, no =matched= and no =count=. An invalid pattern is the rule's fault and counts as any failure. The =text= module's own patterns take time in proportion to the text and are not under this limit; where the matcher reaches one of its own, on megabytes, =extract_*= and =is_email= fail in the same way.
+The handlers that match the text of an event have 50 ms for each match as well: all of =regex=, =log->parse()=, and =transform->regex_extract()= and =filter()= with =matches=. When it is not enough they fail as a condition does: the event is =FAILED=, caught or not, and not =RAN= with a rule passed over, and neither the pod's health nor a circuit breaker counts it. Without a timeout (=handler_timeout_seconds: 0=) their result then holds =error= and nothing else, no =matched= and no =count=. An invalid pattern is the rule's fault and counts as any failure. The =text= module's own patterns take time in proportion to the text and are not under this limit; where the matcher reaches one of its own, on megabytes, =extract_*= and =is_email= fail in the same way.
 
 The 250 ms are not theirs: a handler with a timeout runs on a worker and keeps nobody waiting but its own event. With =handler_timeout_seconds: 0=, and when a function calls it, it runs on the engine's thread, and twenty such calls can take a second of it. Where somebody else writes the text, prefer conditions there.
 
-A handler of your own that cannot tell because of the text says so with =pod_dispatch_undecided(event_data)=, from any thread, and returns =FALSE=. It has no effect on a handler that returns =TRUE= or is given up at its timeout. Together with =pod_dispatch_end_pipe()= it is what counts: a pipe that is ended lets the event pass. After a script that an =include= statement runs (=bash include= and its like) the program stops, as after an undecided condition; any other failure of one only marks the event.
+A handler of your own that cannot tell because of the text says so with =pod_dispatch_undecided(event_data)=, from any thread, and returns =FALSE=. It has no effect on a handler that returns =TRUE=. One that is given up at its timeout has timed out, and that is counted; the outcome of a filter is =FAILED= even if the timeout is caught. Together with =pod_dispatch_end_pipe()= it is what counts: a pipe that is ended lets the event pass. After a script that an =include= statement runs (=bash include= and its like) the program stops, as after an undecided condition; any other failure of one only marks the event.
 
 Event sources that match what is logged are described with them: [[file:modules/journal.org][journal]] passes an entry on that =match_pattern= is not decided on, [[file:modules/auth.org][auth]] has no pattern that can be kept busy.
 
@@ -532,7 +538,7 @@ In the same way =pod_json_check()= is asked before json-glib gets a text from ou
 :PROPERTIES:
 :CUSTOM_ID: filters-cancel
 :END:
-The engine sets no deadline. =pod_engine_cancel_filter(engine, id)= ends one: the handler it is parked in gets =G_IO_ERROR_CANCELLED=, the remaining steps and rules are skipped, and the callback is told =POD_FILTER_ABORTED= before the call returns. A cancelled handler has not failed, so neither a circuit breaker nor the pod's health counts it. An answer that comes later is dropped. =pod_engine_stop()= and =pod_engine_reload_config()= end all of them the same way, except that those count as failures, as for any parked event.
+The engine sets no deadline. =pod_engine_cancel_filter(engine, id)= ends one: the handler it is parked in gets =G_IO_ERROR_CANCELLED=, the remaining steps and rules are skipped, and the callback is told =POD_FILTER_ABORTED= before the call returns. A cancelled handler has not failed, so neither a circuit breaker nor the pod's health counts it. An answer that comes later is dropped. =pod_engine_stop()= and =pod_engine_reload_config()= end all of them the same way, except that those count as failures for a circuit breaker, as for any parked event.
 
 The callback is called exactly once for every event that =pod_engine_dispatch_filter()= has returned =FALSE= for, so it may free what it was given. An id that is finished with is ignored by =pod_engine_cancel_filter()=.
 

@@ -170,7 +170,9 @@ GType pod_pod_health_get_type(void);
  * @POD_FILTER_RAN: every rule for the event ran to its end, or there was
  *   none
  * @POD_FILTER_FAILED: a rule failed and the program did not catch it, so
- *   the rules after it did not run
+ *   the rules after it did not run; or something could not be decided on
+ *   the text of the event (pod_dispatch_undecided()), whether or not the
+ *   program caught that
  * @POD_FILTER_SKIPPED: no rule failed, but one was passed over: its pod is
  *   failed, its circuit breaker is open, or the event could not be
  *   dispatched at all

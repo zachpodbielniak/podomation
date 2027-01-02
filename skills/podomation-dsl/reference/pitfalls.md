@@ -67,7 +67,8 @@ together. When they are used up the rules that are left fail as well.
 `regex->*`, `log->parse`, `transform->regex_extract` and `transform->filter` with
 `matches` have 50 ms for each match too: the handler fails, it does not say "no
 match". In none of these cases does the failure count for the pod's health or a
-circuit breaker, and `retry` does not try again.
+circuit breaker, and `retry` does not try again. `try` goes on after it, but a message
+that an application holds back for the rules has still failed.
 
 `text->csv_to_json`, `json_to_csv`, `json_to_yaml`, `yaml_to_json`, `indent` and
 `repeat`, and `transform->template`, fail in the same way rather than make more than

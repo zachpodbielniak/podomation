@@ -306,6 +306,12 @@ try {
 
 `on_error` is mandatory — there is no bare `try`.
 
+`try` does not make an undecided text a decided one. Where an application holds a
+message back until the rules have run (`pod_engine_dispatch_filter()`), a regular
+expression or handler that could not be decided on the text fails the message even
+when `on_error`, or the `on_failure` of a `retry`, has dealt with it. Any other failure
+that is caught is over.
+
 ### wait
 
 ```pod

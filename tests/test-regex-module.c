@@ -1473,6 +1473,20 @@ test_regex_undecided_not_counted(void)
 				gboolean          finished;
 
 				pod_test_quiet_begin(&quiet);
+				if (k < 20)
+				{
+					g_autoptr(GVariant) data = NULL;
+
+					/* An ordinary event, whose failures
+					 * count against the pod. */
+					data = g_variant_ref_sink(
+						g_variant_new_parsed(
+							"{'body': <%s>}",
+							evil));
+					pod_mock_event_source_fire(
+						POD_MOCK_EVENT_SOURCE(source),
+						"on_x", data);
+				}
 				finished = pod_engine_dispatch_filter(
 					engine, source, "on_x",
 					g_variant_new_parsed("{'body': <%s>}",

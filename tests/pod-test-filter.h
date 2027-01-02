@@ -75,7 +75,8 @@ pod_test_filter_done(PodEngine        *engine,
  * Dispatches an event with @text in it to @rule_case's call and, if there is
  * a value to be had, to a rule that fails unless the call had it. Done twice:
  * with the handler on the engine's thread, and with it on a worker, where it
- * is under a timeout. What is logged has to contain @says.
+ * is under a timeout. What is logged has to contain @says. An ordinary event
+ * with the same text then says whether the pod is blamed for it.
  */
 G_GNUC_UNUSED static void
 pod_test_filter(GType                    module_type,
@@ -92,6 +93,7 @@ pod_test_filter(GType                    module_type,
 		g_autoptr(GString)    dsl = g_string_new(NULL);
 		g_autoptr(GError)     error = NULL;
 		g_autofree gchar     *said = NULL;
+		g_autoptr(GVariant)   data = NULL;
 		PodModuleManager     *manager;
 		PodModule            *module;
 		PodModule            *source;
@@ -136,6 +138,15 @@ pod_test_filter(GType                    module_type,
 		while (outcome == -1)
 			g_main_context_iteration(NULL, TRUE);
 		took = g_get_monotonic_time() - started;
+
+		/* A filter's failures are not counted, those of an ordinary
+		 * event are. */
+		data = g_variant_ref_sink(
+			g_variant_new_parsed("{'body': <%s>}", text));
+		pod_mock_event_source_fire(POD_MOCK_EVENT_SOURCE(source),
+		                           "on_x", data);
+		while (pod_engine_has_parked_pipe(engine))
+			g_main_context_iteration(NULL, TRUE);
 		failures = pod_pod_get_consecutive_failures(
 			pod_engine_get_pod(engine, "m"));
 		pod_engine_stop(engine);
