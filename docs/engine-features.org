@@ -460,6 +460,15 @@ A handler that is given up this way, or because its filter is cancelled, has not
 - A stop or a reload does not have to wait for the rule any more. It ends it instead, and what follows the =wait= does not run. What must be done at the end belongs in a rule for =on_shutdown=.
 - Firing an event, and =pod_engine_dispatch_filter()=, return while the rule is in its =wait= or between two attempts, and not when it has finished. Who needs to know that takes the filter's outcome.
 - The application may have changed when the rule goes on: a rule that reads, waits and then acts on what it has read has to read again.
+- So may everything that rules share, if there are filters: other messages are judged while one waits. A quota that is read before a question and written after it, or a file that is written before and read after it, worked and does not any more. See [[#filters-shared][What parked events share]] for what to write instead.
+- A function that a block declares is gone when the event is over, and was there for all later ones before. See [[file:dsl-reference.org::#declaration-in-a-block][Declared in a block]].
+
+*What calls that wait still take from the rest of the process.* Each has a thread of its own, but not for everything. The TLS handshake is made in GLib's pool for =GTask=, and a host name is looked up in the pool of GLib's resolver. The whole process shares both, every =g_task_run_in_thread()= and every asynchronous file operation of the application included. A few calls do no harm. Many at once to an endpoint that is silent at that point do:
+
+- with a server that accepts connections and then says nothing, 40 calls held an unrelated task up for 4.9 s, and 64 calls with a =timeout_seconds= of 12 did so for 11.9 s;
+- with a DNS server that says nothing, 64 calls to different names kept every other lookup in the process waiting for 30 s. Giving the calls up does not help: the lookups go on.
+
+The calls wait for each other there, too, so one can take longer than its =timeout_seconds=. That an endpoint is down is enough for this. Put a [[file:dsl-reference.org::#circuit-breaker][circuit_breaker]] on a rule that asks one, so that a dead endpoint is not asked by every event, and do not let a message choose the host that is asked.
 
 *Resuming somewhere else.* By default the pipe resumes from the source that noticed the answer. An embedder whose handlers need more around them -- VENTURE resumes on a fiber of its own, under an access scope -- sets =pod_engine_set_resume_func()= and calls the =PodResumeCallback= it is given, once, soon, on the engine's thread.
 
@@ -548,7 +557,7 @@ A rule that fails for a filter does not count against its pod's health, and with
 
 With a timeout a handler runs on a worker, and an event it raises there is queued as an ordinary one. Its failures count against the pod's health, and it runs when the filter may have its answer already. So a rule that blocks belongs on the filter's own event and not on a raised one, and it is best given a pod of its own, which has no ordinary events that somebody's text could make fail.
 
-So nothing in the engine keeps a rule from being tried whose handler cannot work at the time, because its endpoint is down for one: it is called for every message, and each message waits for it to fail. For a handler that parks that is no more than a delay of that message, as long as its time limit: 30 s for =network->http_get()=, 2 minutes for a model. Other messages, and the application, go on, up to the 64 that may be on their way. =circuit_breaker= on the binding saves the delay as well. It counts what fails for a filter like any other failure and, once it is open, the rule is skipped for everybody until its reset interval has passed. So give it to a handler that fails because of its endpoint, and not to one that whoever writes the text can make fail, or can keep busy until it times out. It counts the *first* handler of the binding only: a step behind =|= that fails does not open it. So a handler that depends on an endpoint has to come first.
+So nothing in the engine keeps a rule from being tried whose handler cannot work at the time, because its endpoint is down for one: it is called for every message, and each message waits for it to fail. For a handler that parks that is no more than a delay of that message, about as long as its time limit: 30 s for =network->http_get()=, 2 minutes for a model. It is more when many wait for a dead endpoint at once, and then the application notices as well (see [[#pending-answers][Pending answers]]). Other messages, and the application, go on, up to the 64 that may be on their way. =circuit_breaker= on the binding saves the delay as well. It counts what fails for a filter like any other failure and, once it is open, the rule is skipped for everybody until its reset interval has passed. So give it to a handler that fails because of its endpoint, and not to one that whoever writes the text can make fail, or can keep busy until it times out. It counts the *first* handler of the binding only: a step behind =|= that fails does not open it. So a handler that depends on an endpoint has to come first.
 
 *** Regular expressions on other people's text
 :PROPERTIES:
@@ -611,7 +620,7 @@ The callback is called exactly once for every event that =pod_engine_dispatch_fi
 =pod_engine_has_rules_for(engine, source, event_name)= says whether a handler /could/ be called for the event. It runs nothing and looks at no =where= or =if=, so =TRUE= is a maybe and =FALSE= is certain.
 
 - A binding counts when its pod has that source, or is not there, and its event name -- exact, glob or =/regex/= -- matches, wherever in the program it stands. A direct call inside an inline block counts when the block's event does.
-- What is in a function counts, whether it is called or not: which body a name stands for can change while the program runs.
+- What is in a function counts, whether it is called or not: which body a name stands for can change while the event is dispatched.
 - A =retry= with an =on_failure= counts, since a =break= in its body is enough to call that.
 - =include= and =bash include= (=crispy=, =bacon=) always count: what the file does is not known until it runs. =bash source= does not: it is made into a pod when the program is read and does nothing when an event is dispatched.
 - An event pattern that is not decided in time counts, and a call has the 250 ms of an event for all of them: when they are used up the answer is =TRUE=.
@@ -635,9 +644,41 @@ Once a handler of an event has been given up at its timeout, calls from other th
 :PROPERTIES:
 :CUSTOM_ID: filters-shared
 :END:
-Each has its own chain (=self->chain=), results, variables and place in its program. The circuit breakers, the pods' health, persistent results and =self->pod= belong to the engine: a rule that reads one of those, parks and then writes it can overwrite what another event wrote meanwhile.
+Each has its own chain (=self->chain=), results, variables and place in its program, and its own functions as far as they are declared in a block or an included file ([[file:dsl-reference.org::#declaration-in-a-block][Declared in a block]]). Nothing else is an event's own.
 
-Tests: =tests/test-engine-filter.c=.
+What is outside of the event is shared, from one step that waits to the next: persistent results, =self->pod=, whatever a module keeps (=state_store=, the connection of a database and a transaction begun on it), files, and the circuit breakers and the pods' health. Between two steps none of which waits nobody else gets in. During one that does, any number of other events can do all that this rule does. So a rule must not read something shared, wait, and then act on what it has read. Two rules of this kind were safe before 1.11.0 and are not any more.
+
+/A quota./ Twenty messages that arrive together all read the old number here, and all twenty ask, whatever the limit is:
+
+#+begin_example
+# wrong: the question is between reading and writing
+res used := m->on_message => state_store->get("asked");
+if used->value != "1" {
+    m->on_message => network->http_get("https://check.example.com/");
+    m->on_message => state_store->set("asked", "1");
+}
+#+end_example
+
+Count first, in one step, and then ask. Each message gets a number of its own. One whose question fails has used up its place as well:
+
+#+begin_example
+res used := m->on_message => state_store->increment("asked");
+if used->value <= "1" {
+    m->on_message => network->http_get("https://check.example.com/");
+}
+#+end_example
+
+/A file under a fixed name./ A rule fetches an attachment to =/tmp/scan.bin=, asks somebody about it, and then has the file scanned. While it asks, the rule of a second, harmless message writes its own attachment there. The scanner finds that harmless, and the first message passes. Give each event a path of its own. =event_trace_id= is made by the engine, so nobody can choose it:
+
+#+begin_example
+m->on_message => shell->exec("/usr/local/bin/fetch-attachment /tmp/scan-{self->event_trace_id}");
+m->on_message => network->http_get("https://reputation.example.com/");
+m->on_message => shell->exec("/usr/local/bin/scan /tmp/scan-{self->event_trace_id}");
+#+end_example
+
+The same goes for =download= of the =network= module when it is called from C: its =output_path= has to be another for each event.
+
+Tests: =tests/test-engine-filter.c=; the quota in =tests/test-parking-modules.c=.
 
 ** Complete Embedding Example
 :PROPERTIES:

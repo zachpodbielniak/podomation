@@ -42,6 +42,11 @@
 #define pod_module_register digest_module_register
 #include "../modules/ai/digest/pod-ai-digest-module.c"
 #undef pod_module_register
+#define pod_module_register state_store_module_register
+#define supported_handlers  state_store_supported_handlers
+#include "../modules/state_store/pod-state-store-module.c"
+#undef supported_handlers
+#undef pod_module_register
 
 #include "mock-event-source.h"
 #include "pod-test-endpoint.h"
@@ -362,6 +367,8 @@ bench_init(Bench       *b,
 	pod_module_manager_register(manager, rec_network);
 	pod_module_manager_register(manager,
 		g_object_new(POD_TYPE_NATS_MODULE, NULL));
+	pod_module_manager_register(manager,
+		g_object_new(POD_TYPE_STATE_STORE_MODULE, NULL));
 
 	module = g_object_new(POD_TYPE_AI_CLASSIFY_MODULE, NULL);
 	g_free(POD_AI_CLASSIFY_MODULE(module)->provider_name);
@@ -867,6 +874,36 @@ bench_ask(Bench       *b,
 	return bench_filter(b, n);
 }
 
+/* The quota of docs/engine-features.org ("What parked events share"): of
+ * twenty messages that come together as many ask as may, and no more. */
+static void
+test_quota(void)
+{
+	g_auto(GStrv) asked = NULL;
+	Bench         b;
+	gint64        end;
+	guint         i;
+
+	bench_init(&b, &kinds[0], FALSE,
+		"pod p = mock_source->New();\n"
+		"res used := p->on_x => state_store->increment(\"asked\");\n"
+		"if used->value <= \"3\" {\n"
+		"    p->on_x => @CALL@;\n"
+		"    p->on_x => rec->note(\"asked\");\n"
+		"}");
+	for (i = 0; i < 20; i++)
+		bench_filter(&b, "answer-100-hi");
+	end = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
+	while (b.done->len < 20 * strlen("ran ") &&
+	       g_get_monotonic_time() < end)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpuint(b.done->len, ==, 20 * strlen("ran "));
+	g_assert_null(strstr(b.done->str, "failed"));
+	asked = g_strsplit(b.rec->log->str, "[asked]", -1);
+	g_assert_cmpuint(g_strv_length(asked), ==, 3 + 1);
+	bench_clear(&b);
+}
+
 /* The files of download and upload, and that nothing is written for a
  * download nobody waits for any more */
 static void
@@ -1013,6 +1050,7 @@ main(int   argc,
 	g_test_add_func("/parking/pod-removed", test_pod_removed);
 	g_test_add_func("/parking/nested-loop", test_nested_loop);
 	g_test_add_func("/parking/direct-call", test_direct_call);
+	g_test_add_func("/parking/quota", test_quota);
 	g_test_add_func("/parking/files", test_files);
 	g_test_add_func("/parking/own-timeout", test_own_timeout);
 	g_test_add_func("/parking/measure", test_measure);

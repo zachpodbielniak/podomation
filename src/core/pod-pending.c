@@ -18,8 +18,14 @@
  * 64 filters and one ordinary event in an engine. More are only there when
  * work that was given up is slow to notice, and past this it has to wait.
  * They are threads of our own: GLib shares the ten of GTask with every
- * asynchronous file operation in the process, and a dead endpoint would
+ * asynchronous file operation in the process, and a few slow answers would
  * hold all of them.
+ *
+ * That keeps the work off them, not what GLib does for it. A connection that
+ * is made synchronously in here still has its TLS handshake made by a GTask
+ * thread, and its host's name looked up by the resolver's. An endpoint that
+ * is silent in one of those does hold threads that others wait for, once
+ * enough calls are at it (docs/engine-features.org).
  */
 #define PENDING_MAX_THREADS (256)
 

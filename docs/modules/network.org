@@ -53,7 +53,7 @@ Perform an HTTP POST request.
 :END:
 The rule waits for the answer and nothing else does: the request is made on a thread of its own, and the engine and the application it is part of go on. Other ordinary events queue behind the rule, filters do not. See [[file:../engine-features.org::#pending-answers][Pending answers]], also for the few cases in which the application does have to wait.
 
-- =timeout_seconds= is for a server that says nothing: the request fails when nothing has been sent or received for that long. A call's =timeout= is the same for that call alone.
+- =timeout_seconds= is for a server that says nothing: the request fails when nothing has been sent or received for that long. A call's =timeout= is the same for that call alone. It can take longer when many requests at once wait for a TLS handshake or a name that nobody answers, and then other parts of the process wait as well: give a rule that asks an endpoint a =circuit_breaker=.
 - A server that is never silent and never finishes is given up after 10 minutes, or an hour for =download=, =upload= and =paginate=; later if the timeout is longer than that. This does not apply with a handler timeout, which has its own limit.
 - A filter that is cancelled, a stop and a reload close the connection at once. That is no failure of the server's: no circuit breaker counts it. A =download= that is given up before the whole answer is there writes no file.
 - As many requests can be on their way as there can be rules that wait, to one server, too: 65.
