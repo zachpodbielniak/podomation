@@ -634,35 +634,25 @@ apply_custom_headers(SoupMessage *msg, const gchar *headers_json)
 }
 
 /*
- * Whether a custom header's name says it carries a secret.
+ * Whether a custom header of this name is known to hold no secret.
  *
- * The headers parameter is free-form JSON, so this is a reading of the
- * name, not a guarantee: Authorization, Proxy-Authorization and Cookie
- * by name, and anything mentioning a token, key, secret, password,
- * session or auth -- X-Vault-Token, PRIVATE-TOKEN, X-Api-Key,
- * X-Gotify-Key, X-Auth-Token.  Erring towards "secret" costs a
- * redirect the person can configure around; erring the other way
- * costs the secret.
+ * The headers parameter is free-form JSON and a secret can go by any name
+ * (X-Signature, X-Hub-Signature), so the list is of what is harmless and
+ * everything else is taken for a credential. That costs a redirect the
+ * person can configure around; erring the other way costs the secret.
+ * A name is only added with a reason why it cannot hold one.
  */
 static gboolean
-header_name_is_credential(const gchar *name)
+header_name_is_harmless(const gchar *name)
 {
-    static const gchar *const fragments[] = {
-        "token", "key", "secret", "password", "session", "auth", NULL
+    static const gchar *const harmless[] = {
+        "Accept", "Accept-Language", "User-Agent", NULL
     };
-    g_autofree gchar *lower = NULL;
     guint i;
 
-    if (name == NULL)
-        return FALSE;
-
-    if (g_ascii_strcasecmp(name, "Cookie") == 0)
-        return TRUE;
-
-    lower = g_ascii_strdown(name, -1);
-    for (i = 0; fragments[i] != NULL; i++)
+    for (i = 0; harmless[i] != NULL; i++)
     {
-        if (strstr(lower, fragments[i]) != NULL)
+        if (g_ascii_strcasecmp(name, harmless[i]) == 0)
             return TRUE;
     }
 
@@ -672,7 +662,7 @@ header_name_is_credential(const gchar *name)
 /*
  * Whether a request built from @url and @params carries a credential:
  * an auth_type/auth_value pair, userinfo in the URL (libsoup answers a
- * 401 challenge with it), or a custom header whose name says so.  Such
+ * 401 challenge with it), or a custom header that is not harmless.  Such
  * a request is created with POD_HTTP_CARRIES_CREDENTIALS and never
  * follows a redirect -- see pod-http.h.
  */
@@ -720,7 +710,7 @@ request_carries_credentials(const gchar *url,
         obj = json_node_get_object(root);
         members = json_object_get_members(obj);
         for (l = members; l != NULL && !found; l = l->next)
-            found = header_name_is_credential((const gchar *)l->data);
+            found = !header_name_is_harmless((const gchar *)l->data);
         g_list_free(members);
 
         return found;
@@ -2847,8 +2837,8 @@ pod_network_module_get_help(PodModule *module)
         "\n"
         "REDIRECTS\n"
         "  A request carrying a credential -- auth_type/auth_value, user:pass@\n"
-        "  in the URL, or a custom header named like Authorization, Cookie or\n"
-        "  *token*/*key*/*secret*/*auth* -- never follows a redirect; a 3xx\n"
+        "  in the URL, or any custom header other than Accept,\n"
+        "  Accept-Language and User-Agent -- never follows a redirect; a 3xx\n"
         "  fails naming the address to configure instead.  oauth2_refresh is\n"
         "  always such a request.  follow_redirects: false still returns the\n"
         "  3xx itself (status_code and Location) without following it.\n"

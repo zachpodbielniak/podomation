@@ -629,6 +629,18 @@ static const Case cases[] = {
 	{ "redirect/header-token", "network->http_get(url: "
 	  Q("@U@/to?u=@V@/x") ", headers: " Q("${POD_TEST_TOKEN}") ")",
 	  FALSE, "GET /to", "PRIVATE-TOKEN: s3cr3t", NULL, "edirect" },
+	{ "redirect/header-signature", "network->http_get(url: "
+	  Q("@U@/to?u=@V@/x") ", headers: " Q("${POD_TEST_SIGNATURE}") ")",
+	  FALSE, "GET /to", "X-Signature: s3cr3t", NULL, "edirect" },
+	{ "redirect/header-hub-signature", "network->http_get(url: "
+	  Q("@U@/to?u=@V@/x") ", headers: " Q("${POD_TEST_HUB}") ")",
+	  FALSE, "GET /to", "X-Hub-Signature: s3cr3t", NULL, "edirect" },
+	{ "redirect/header-amz-signature", "network->http_get(url: "
+	  Q("@U@/to?u=@V@/x") ", headers: " Q("${POD_TEST_AMZ}") ")",
+	  FALSE, "GET /to", "X-Amz-Signature: s3cr3t", NULL, "edirect" },
+	{ "redirect/header-mixed-with-harmless", "network->http_get(url: "
+	  Q("@U@/to?u=@V@/x") ", headers: " Q("${POD_TEST_MIXED}") ")",
+	  FALSE, "GET /to", "X-Signature: s3cr3t", NULL, "edirect" },
 	{ "redirect/userinfo", "network->http_get(url: "
 	  Q("http://u:s3cr3t@@H@/to?u=@V@/x") ")",
 	  FALSE, "GET /to", NULL, NULL, "edirect" },
@@ -797,6 +809,14 @@ static const gchar *const environment[][2] = {
 	  "{\"Authorization\": \"Bearer s3cr3t\"}" },
 	{ "POD_TEST_COOKIE", "{\"Cookie\": \"s3cr3t\"}" },
 	{ "POD_TEST_TOKEN", "{\"PRIVATE-TOKEN\": \"s3cr3t\"}" },
+	{ "POD_TEST_SIGNATURE", "{\"X-Signature\": \"s3cr3t\"}" },
+	{ "POD_TEST_HUB", "{\"X-Hub-Signature\": \"s3cr3t\"}" },
+	{ "POD_TEST_AMZ", "{\"X-Amz-Signature\": \"s3cr3t\"}" },
+	{ "POD_TEST_MIXED",
+	  "{\"Accept\": \"a/b\", \"X-Signature\": \"s3cr3t\"}" },
+	{ "POD_TEST_HARMLESS",
+	  "{\"aCcEpT\": \"a/b\", \"ACCEPT-language\": \"en\","
+	  " \"user-agent\": \"mine\"}" },
 	{ "POD_TEST_NOT_JSON", "{\"Authorization\": \"s3cr3t" },
 	{ "POD_TEST_ARRAY", "[\"s3cr3t\"]" },
 	{ "POD_TEST_NUMBER", "{\"X-N\": 5}" },
@@ -832,6 +852,23 @@ test_paginate_link(gconstpointer data)
 	g_assert_cmpuint(server_count(run.one), ==, 1);
 	g_assert_cmpuint(server_count(run.two), ==, credential ? 0 : 1);
 	g_assert_null(strstr(run.log, "s3cr3t"));
+	run_clear(&run);
+}
+
+/* Headers that hold no secret go along to another port. */
+static void
+test_redirect_harmless(void)
+{
+	g_autofree gchar *call = NULL;
+	Run               run;
+
+	run_init(&run);
+	call = expand(&run, "network->http_get(url: " Q("@U@/to?u=@V@/x")
+	              ", headers: " Q("${POD_TEST_HARMLESS}") ")");
+	run_rule(&run, call, FALSE, FALSE);
+	g_assert_true(run.ok);
+	g_assert_cmpuint(server_count(run.two), ==, 1);
+	g_assert_nonnull(strstr(g_ptr_array_index(run.two->seen, 0), "a/b"));
 	run_clear(&run);
 }
 
@@ -1074,6 +1111,8 @@ main(int argc, char **argv)
 	                     GINT_TO_POINTER(0), test_paginate_link);
 	g_test_add_func("/network-rules/paginate-link/same-server",
 	                test_paginate_link_same);
+	g_test_add_func("/network-rules/redirect/harmless-headers",
+	                test_redirect_harmless);
 	g_test_add_func("/network-rules/strict-unset", test_strict_unset);
 	g_test_add_func("/network-rules/documented", test_documented);
 	g_test_add_func("/network-rules/trace", test_trace);

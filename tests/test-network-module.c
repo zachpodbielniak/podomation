@@ -663,27 +663,26 @@ cred_params(const gchar *auth_type,
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
 
-/* Header names that say "secret", and ones that do not. */
+/* Only the names on the short list are harmless, in any case of letters. */
 static void
-test_header_name_is_credential(void)
+test_header_name_is_harmless(void)
 {
-    g_assert_true(header_name_is_credential("Authorization"));
-    g_assert_true(header_name_is_credential("proxy-authorization"));
-    g_assert_true(header_name_is_credential("Cookie"));
-    g_assert_true(header_name_is_credential("X-Vault-Token"));
-    g_assert_true(header_name_is_credential("PRIVATE-TOKEN"));
-    g_assert_true(header_name_is_credential("X-Api-Key"));
-    g_assert_true(header_name_is_credential("X-Gotify-Key"));
-    g_assert_true(header_name_is_credential("X-Session-Id"));
+    g_assert_true(header_name_is_harmless("Accept"));
+    g_assert_true(header_name_is_harmless("accept-LANGUAGE"));
+    g_assert_true(header_name_is_harmless("User-Agent"));
 
-    g_assert_false(header_name_is_credential("Accept"));
-    g_assert_false(header_name_is_credential("Content-Type"));
-    g_assert_false(header_name_is_credential("User-Agent"));
-    g_assert_false(header_name_is_credential(NULL));
+    g_assert_false(header_name_is_harmless("Authorization"));
+    g_assert_false(header_name_is_harmless("Cookie"));
+    g_assert_false(header_name_is_harmless("X-Vault-Token"));
+    g_assert_false(header_name_is_harmless("X-Signature"));
+    g_assert_false(header_name_is_harmless("X-Hub-Signature"));
+    g_assert_false(header_name_is_harmless("X-Amz-Signature"));
+    g_assert_false(header_name_is_harmless("Content-Type"));
+    g_assert_false(header_name_is_harmless("Accept-Encoding"));
 }
 
 /*
- * auth params, URL userinfo and a secret-looking custom header each make
+ * auth params, URL userinfo and a header not known to be harmless each make
  * a request credentialed; a plain GET with Accept does not.
  */
 static void
@@ -2375,7 +2374,7 @@ main(int   argc,
                     test_handle_event_no_url);
 
     g_test_add_func("/network/redirects/header-name-is-credential",
-                    test_header_name_is_credential);
+                    test_header_name_is_harmless);
     g_test_add_func("/network/redirects/request-carries-credentials",
                     test_request_carries_credentials);
     g_test_add_func("/network/redirects/create-http-message-declares",
