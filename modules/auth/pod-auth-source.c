@@ -102,8 +102,8 @@ auth_is_name(gunichar c)
  * may begin with a piece of the directory.
  *
  * sudo cuts what it logs at about 960 bytes and writes the rest as
- * "user : (command continued) rest", each part an entry of its own. A later
- * part never makes an event, and the parts are not joined: the command ends
+ * "user : (command continued) rest", and sudo-rs as "[...] rest", each part
+ * an entry of its own. A later part never makes an event, and the parts are not joined: the command ends
  * where sudo cut it. A first part of which the command is not there at all
  * still makes one, with an empty command. It is known by its TTY= or PWD=:
  * with a terminal and a long directory it can end behind "TTY=pts/0 ;".
@@ -123,6 +123,8 @@ auth_find_sudo(const gchar  *message,
     /* One word, which sudo pads to eight columns, and a colon. */
     while (*message == ' ')
         message++;
+    if (g_str_has_prefix(message, "[...]"))
+        return FALSE;
     start = message;
     while (*message != '\0' && *message != ':' && !g_ascii_isspace(*message))
         message++;
@@ -439,6 +441,18 @@ static const gchar *const auth_sshd_names[] = {
     "sshd", "sshd-session", "sshd-auth", NULL
 };
 
+/* Whether @exe is there and is called as sshd is. */
+static gboolean
+auth_is_sshd_exe(const gchar *exe)
+{
+    const gchar *base;
+
+    if (exe == NULL)
+        return FALSE;
+    base = strrchr(exe, '/');
+    return g_strv_contains(auth_sshd_names, base != NULL ? base + 1 : exe);
+}
+
 /*
  * auth_is_believed:
  * @event_name: what the message claims
@@ -452,12 +466,14 @@ static const gchar *const auth_sshd_names[] = {
  * by stdout or the native protocol can be any text that a root program
  * passes on. journalctl is asked for no other, and it is checked here again.
  *
- * Root's own programs are believed by _UID: _EXE is missing when the
- * process was gone before journald looked. A login also needs sshd's name,
- * and an _EXE that says sshd if there is one. A program that logs as its caller
+ * Root's sessions are believed by _UID: _EXE is missing when the process was
+ * gone before journald looked. A login needs sshd's name and an _EXE that
+ * says sshd: without that, whoever may run one command as root that prints
+ * text of his could make one up. A program that logs as its caller
  * is known by _EXE, and only for what it writes itself. _EXE does not prove
  * which program that was (see auth_callers): it keeps out what is logged by
- * accident or without that effort, and no more. Only _UID 0 is verified.
+ * accident or without that effort, and no more. What is verified is decided
+ * by auth_is_verified().
  *
  * Returns: whether to make an event of it
  */
@@ -478,13 +494,9 @@ auth_is_believed(const gchar *event_name,
     if (g_strcmp0(event_name, "on_login") == 0 ||
         g_strcmp0(event_name, "on_failed_login") == 0)
     {
-        const gchar *base = exe != NULL ? strrchr(exe, '/') : NULL;
-
         if (identifier == NULL ||
-            !g_strv_contains(auth_sshd_names, identifier))
-            return FALSE;
-        if (exe != NULL &&
-            !g_strv_contains(auth_sshd_names, base != NULL ? base + 1 : exe))
+            !g_strv_contains(auth_sshd_names, identifier) ||
+            !auth_is_sshd_exe(exe))
             return FALSE;
     }
 
@@ -506,6 +518,29 @@ auth_is_believed(const gchar *event_name,
     return FALSE;
 }
 
+/*
+ * auth_is_verified:
+ * @uid: who wrote the entry
+ * @exe: (nullable): with which program, if the journal could tell
+ * @pam: (nullable): the PAM service of a session line
+ *
+ * For an entry that is believed. Root wrote it, journald saw the program
+ * that did, and that of a session of sshd's is sshd. This narrows what can
+ * be made up and does not close it: a program that still runs when journald
+ * looks has an _EXE, whoever chose its text.
+ *
+ * Returns: the event's "verified"
+ */
+static gboolean
+auth_is_verified(guint32      uid,
+                 const gchar *exe,
+                 const gchar *pam)
+{
+    if (uid != 0 || exe == NULL)
+        return FALSE;
+    return g_strcmp0(pam, "sshd") != 0 || auth_is_sshd_exe(exe);
+}
+
 /* Reads the entry in @line and makes the event's data of it. */
 static void
 auth_line_read(AuthLine *line)
@@ -520,6 +555,7 @@ auth_line_read(AuthLine *line)
     g_autofree gchar     *pam     = NULL;
     const gchar          *logged_uid;
     const gchar          *service;
+    const gchar          *exe;
     JsonNode             *root;
     JsonObject           *entry;
     guint64               uid;
@@ -548,14 +584,16 @@ auth_line_read(AuthLine *line)
                                     NULL))
         return;
 
+    /* A list or bytes counts as missing. */
+    exe = auth_entry_string(entry, "_EXE");
+
     text = auth_entry_message(entry);
     if (text == NULL ||
         !pod_auth_classify_line(text, &name, &user, &ip, &command, &pam) ||
         !auth_is_believed(name,
                           auth_entry_string(entry, "_TRANSPORT"),
                           auth_entry_string(entry, "SYSLOG_IDENTIFIER"),
-                          (guint32)uid,
-                          auth_entry_string(entry, "_EXE"), pam))
+                          (guint32)uid, exe, pam))
         return;
     line->event_name = g_steal_pointer(&name);
 
@@ -581,9 +619,9 @@ auth_line_read(AuthLine *line)
                           pod_variant_new_string_lossy(text));
     g_variant_builder_add(&b, "{sv}", "uid",
                           g_variant_new_int64((gint64)uid));
-    /* Whatever else was believed, was believed for its _EXE alone. */
     g_variant_builder_add(&b, "{sv}", "verified",
-                          g_variant_new_boolean(uid == 0));
+                          g_variant_new_boolean(
+                              auth_is_verified((guint32)uid, exe, pam)));
     line->data = g_variant_ref_sink(g_variant_builder_end(&b));
 }
 
@@ -767,7 +805,8 @@ pod_auth_module_get_event_data_fields(PodEventSource *source,
         { "message", "string", "The entry's whole MESSAGE" },
         { "uid",     "integer", "The journal's _UID: who wrote the entry" },
         { "verified", "boolean",
-          "Logged by root through syslog; if false, nothing has to be true" }
+          "Logged by root through syslog, by a program that journald saw; "
+          "if false, nothing has to be true" }
     };
     (void)source;
     (void)event_name;

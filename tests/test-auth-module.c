@@ -595,13 +595,27 @@ check_beliefs(const Belief *cases,
     }
 }
 
+/* A message as journalctl has it when it is not printable. */
+static gchar *
+byte_list(const gchar *bytes,
+          gsize        length)
+{
+    GString *list = g_string_new("[");
+    gsize    i;
+
+    for (i = 0; i < length; i++)
+        g_string_append_printf(list, "%s%u", i ? "," : "", (guchar)bytes[i]);
+    g_string_append_c(list, ']');
+    return g_string_free(list, FALSE);
+}
+
 /* Breaks if what sshd is said to have done is believed of a non-root one. */
 static void
 test_entry_sshd(void)
 {
     static const Belief cases[] = {
         { LOGIN, "0", SSHD, "on_login" },
-        { LOGIN, "0", NULL, "on_login" },
+        { LOGIN, "0", NULL, NULL },
         { LOGIN, "1000", SSHD, NULL },
         { LOGIN, "1000", "/usr/bin/logger", NULL },
         { LOGIN, "1000", SUDO, NULL },
@@ -799,7 +813,7 @@ test_entry_transport(void)
                                                   cases[i].identifier);
         g_autofree gchar    *control = entry_of(cases[i].message, cases[i].uid,
                                                 strstr(cases[i].uid, "1000")
-                                                ? SUDO : NULL);
+                                                ? SUDO : SSHD);
         g_autofree gchar    *event = NULL;
         g_autofree gchar    *event_control = NULL;
         g_autoptr(GVariant)  data = handle_entry(control, &event_control);
@@ -824,7 +838,7 @@ test_entry_sshd_name(void)
         { "sshd", "/usr/sbin/sshd", TRUE },
         { "sshd-session", SSHD, TRUE },
         { "sshd-auth", "/usr/libexec/openssh/sshd-auth", TRUE },
-        { "sshd-session", NULL, TRUE },
+        { "sshd-session", NULL, FALSE },
         { "logger", NULL, FALSE },
         { "logger", SSHD, FALSE },
         { "webapp", NULL, FALSE },
@@ -903,20 +917,6 @@ test_entry_sudo_cut(void)
         g_assert_true(g_variant_lookup(data, "command", "&s", &command));
         g_assert_cmpstr(command, ==, cases[i].command);
     }
-}
-
-/* A message as journalctl has it when it is not printable. */
-static gchar *
-byte_list(const gchar *bytes,
-          gsize        length)
-{
-    GString *list = g_string_new("[");
-    gsize    i;
-
-    for (i = 0; i < length; i++)
-        g_string_append_printf(list, "%s%u", i ? "," : "", (guchar)bytes[i]);
-    g_string_append_c(list, ']');
-    return g_string_free(list, FALSE);
 }
 
 /* Breaks if a message that is no string is lost, made up or warned about. */
@@ -1015,15 +1015,115 @@ test_entry_malformed(void)
         auth_line_free(line);
     }
 
-    /* Root's entry needs no _EXE that can be read. */
-    {
-        g_autofree gchar    *name = NULL;
-        g_autoptr(GVariant)  data = handle_entry(
-            "{" SYSLOG ",\"MESSAGE\":\"" LOGIN "\",\"_UID\":\"0\",\"_EXE\":[\"a\",\"b\"]}",
-            &name);
+}
 
-        g_assert_cmpstr(name, ==, "on_login");
+/* An entry with @exe as its _EXE, put in as it is; %NULL for none. */
+static gchar *
+entry_exe(const gchar *message,
+          const gchar *exe)
+{
+    g_autofree gchar *entry = entry_of(message, "0", NULL);
+
+    if (exe == NULL)
+        return g_steal_pointer(&entry);
+    entry[strlen(entry) - 1] = '\0';
+    return g_strdup_printf("%s,\"_EXE\":%s}", entry, exe);
+}
+
+/* What _EXE can be, as JSON: none, no string, sshd's, another's. */
+#define SSHD_JSON   "\"" SSHD "\""
+#define OTHER_JSON  "\"/usr/bin/journalctl\""
+
+/* Breaks if a login is believed without an _EXE that is sshd's. */
+static void
+test_entry_login_exe(void)
+{
+    static const gchar *const messages[] = {
+        LOGIN, "Failed password for root from 7.7.7.7 port 22 ssh2"
+    };
+    g_autofree gchar *bytes = byte_list(SSHD, strlen(SSHD));
+    const gchar *const refused[] = {
+        NULL, "[" SSHD_JSON "," SSHD_JSON "]", bytes, "null", OTHER_JSON
+    };
+    guint i;
+    guint j;
+
+    for (j = 0; j < G_N_ELEMENTS(messages); j++)
+    {
+        g_autofree gchar    *control = entry_exe(messages[j], SSHD_JSON);
+        g_autofree gchar    *event = NULL;
+        g_autoptr(GVariant)  data = handle_entry(control, &event);
+
+        g_assert_nonnull(data);
+        for (i = 0; i < G_N_ELEMENTS(refused); i++)
+        {
+            g_autofree gchar *entry = entry_exe(messages[j], refused[i]);
+            g_autofree gchar *name = NULL;
+
+            g_test_message("%s", entry);
+            g_assert_null(handle_entry(entry, &name));
+        }
     }
+}
+
+/* Breaks if a session is lost for want of an _EXE, or passes for verified
+ * without one, or one of sshd's with another program's. */
+static void
+test_entry_session_exe(void)
+{
+    g_autofree gchar *bytes = byte_list(SSHD, strlen(SSHD));
+    const struct
+    {
+        const gchar *message;
+        const gchar *exe;
+        gboolean     verified;
+    } cases[] = {
+        { OPEN("sshd"), SSHD_JSON, TRUE },
+        { CLOSE("sshd"), "\"/usr/sbin/sshd\"", TRUE },
+        { OPEN("sshd"), NULL, FALSE },
+        { CLOSE("sshd"), NULL, FALSE },
+        { OPEN("sshd"), "[" SSHD_JSON "," SSHD_JSON "]", FALSE },
+        { OPEN("sshd"), bytes, FALSE },
+        { OPEN("sshd"), OTHER_JSON, FALSE },
+        { CLOSE("sshd"), "\"" SUDO "\"", FALSE },
+        { OPEN("login"), "\"/usr/bin/login\"", TRUE },
+        { OPEN("login"), OTHER_JSON, TRUE },
+        { OPEN("login"), NULL, FALSE },
+        { CLOSE("sudo"), NULL, FALSE },
+        { CLOSE("sudo"), "\"" SUDO "\"", TRUE }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autofree gchar    *entry = entry_exe(cases[i].message, cases[i].exe);
+        g_autofree gchar    *event = NULL;
+        g_autoptr(GVariant)  data = handle_entry(entry, &event);
+        gboolean             verified = !cases[i].verified;
+
+        g_test_message("%s", entry);
+        g_assert_nonnull(data);
+        g_assert_true(g_variant_lookup(data, "verified", "b", &verified));
+        g_assert_cmpint(verified, ==, cases[i].verified);
+    }
+}
+
+/* Breaks if a part that sudo-rs continued makes an event, or its first part
+ * none. */
+static void
+test_entry_sudo_rs_cut(void)
+{
+    static const Belief cases[] = {
+        { "ann :  PWD=/tmp ; USER=root ; COMMAND=/usr/bin/true aaa [...]",
+          "1000", SUDO, "on_sudo" },
+        { "[...]  bbb end", "1000", SUDO, NULL },
+        { "[...] : PWD=/ ; USER=root ; COMMAND=/bin/forged", "1000", SUDO,
+          NULL },
+        { "    [...] : TTY=pts/0 ;", "1000", SUDO, NULL },
+        { "[...] x USER=root ; COMMAND=/bin/forged", "0", SUDO, NULL }
+    };
+
+    check_beliefs(cases, G_N_ELEMENTS(cases));
 }
 
 /* Breaks if names that fall in one place of a table get to json-glib. */
@@ -1443,6 +1543,9 @@ main(int argc, char *argv[])
     g_test_add_func("/auth/entry/sudo-cut",          test_entry_sudo_cut);
     g_test_add_func("/auth/entry/message-forms",     test_entry_message_forms);
     g_test_add_func("/auth/entry/malformed",         test_entry_malformed);
+    g_test_add_func("/auth/entry/login-exe",         test_entry_login_exe);
+    g_test_add_func("/auth/entry/session-exe",       test_entry_session_exe);
+    g_test_add_func("/auth/entry/sudo-rs-cut",       test_entry_sudo_rs_cut);
     g_test_add_func("/auth/entry/costly-json",       test_entry_costly_json);
 
     g_test_add_func("/auth/classify/linear",         test_classify_linear);
