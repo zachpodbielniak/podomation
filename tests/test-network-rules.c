@@ -1146,6 +1146,149 @@ test_url_in_error(void)
 
 	shown = pod_http_url_for_log("u:s3cr3t@host/x");
 	g_assert_null(strstr(shown, "s3cr3t"));
+
+	/* With an empty host the password parses as a part of the path. */
+	g_free(shown);
+	shown = pod_http_url_for_log("http:///user:s3cr3t@host/");
+	g_assert_cmpstr(shown, ==, "(a URL that cannot be read)");
+	g_free(shown);
+	shown = pod_http_url_for_log("file:///tmp/x");
+	g_assert_cmpstr(shown, ==, "file:///tmp/x");
+}
+
+/* A strategy that is none is not repeated: it may be a credential. */
+static void
+test_unknown_strategy(void)
+{
+	Run run;
+
+	run_init(&run);
+	run_rule(&run, "network->paginate(url: " Q("@U@/pg") ", strategy: "
+	         Q("s3cr3t") ")", FALSE, FALSE);
+	g_assert_false(run.ok);
+	g_assert_cmpuint(server_count(run.one), ==, 0);
+	g_assert_nonnull(strstr(run.log, "unknown strategy"));
+	g_assert_null(strstr(run.log, "s3cr3t"));
+	run_clear(&run);
+}
+
+/* The password of the URL that the paginate tests give, and what is sent. */
+#define URL_LOGIN "http://us:s3cr3t%40x@@H@/links"
+#define URL_BASIC "Authorization: Basic dXM6czNjcjN0QHg="   /* us:s3cr3t@x */
+
+static void
+paginate_two(Run *run, const gchar *url)
+{
+	g_autofree gchar *call = g_strconcat(
+		"network->paginate(url: \"", url, "\", strategy: "
+		Q("link_header") ", max_pages: 2)", NULL);
+
+	run_rule(run, call, FALSE, FALSE);
+}
+
+/*
+ * A link of the same origin, however it is written, is asked for with the
+ * user and password of the first URL. @data is the link and the request
+ * line that it is to make.
+ */
+static void
+test_paginate_userinfo_same(gconstpointer data)
+{
+	const gchar *const *pair = data;
+	Run                 run;
+	guint               i;
+
+	run_init(&run);
+	run.one->link = expand(&run, pair[0]);
+	paginate_two(&run, URL_LOGIN);
+	g_assert_true(run.ok);
+	g_assert_cmpuint(server_count(run.one), ==, 2);
+	for (i = 0; i < 2; i++)
+		g_assert_nonnull(strstr(g_ptr_array_index(run.one->seen, i),
+		                        URL_BASIC));
+	g_assert_true(g_str_has_prefix(g_ptr_array_index(run.one->seen, 1),
+	                               pair[1]));
+	g_assert_null(strstr(run.log, "s3cr3t"));
+	run_clear(&run);
+}
+
+/* ... and one of another origin is not asked for at all. "@P@" in @data is
+ * the port of the second server. */
+static void
+test_paginate_userinfo_other(gconstpointer data)
+{
+	g_autoptr(GString) link = g_string_new(data);
+	g_autofree gchar  *port = NULL;
+	Run                run;
+
+	run_init(&run);
+	port = g_strdup_printf("%u", run.two->port);
+	g_string_replace(link, "@P@", port, 0);
+	run.one->link = g_strdup(link->str);
+	paginate_two(&run, URL_LOGIN);
+	g_assert_false(run.ok);
+	g_assert_cmpuint(server_count(run.one), ==, 1);
+	g_assert_cmpuint(server_count(run.two), ==, 0);
+	g_assert_nonnull(strstr(run.log, "on another server"));
+	g_assert_null(strstr(run.log, "s3cr3t"));
+	run_clear(&run);
+}
+
+/* The password is put on no URL of another origin, whoever asks for it. */
+static void
+test_paginate_link_url(void)
+{
+	static const gchar *const other[] = {
+		"http://elsewhere/p", "//elsewhere/p", "https://h/p",
+		"http://h:81/p", "//user@elsewhere/p" };
+	g_autoptr(GUri) base = g_uri_parse("http://h/a/b", SOUP_HTTP_URI_FLAGS,
+	                                   NULL);
+	guint           i;
+
+	for (i = 0; i < G_N_ELEMENTS(other); i++)
+	{
+		g_autofree gchar *url = paginate_link_url("http://u:s3cr3t@h/a",
+		                                          base, other[i]);
+
+		g_assert_nonnull(url);
+		g_assert_null(strstr(url, "s3cr3t"));
+	}
+}
+
+/* A relative link is that of the page it is on, also with auth_type. */
+static void
+test_paginate_relative_auth(void)
+{
+	Run run;
+
+	run_init(&run);
+	run.one->link = g_strdup("/links/2?page=2");
+	run_rule(&run, "network->paginate(url: " Q("@U@/links") ", strategy: "
+	         Q("link_header") ", max_pages: 2, auth_type: " Q("bearer")
+	         ", auth_value: " Q("s3cr3t") ")", FALSE, FALSE);
+	g_assert_true(run.ok);
+	g_assert_cmpuint(server_count(run.one), ==, 2);
+	g_assert_true(g_str_has_prefix(g_ptr_array_index(run.one->seen, 1),
+	                               "GET /links/2?page=2 "));
+	g_assert_nonnull(strstr(g_ptr_array_index(run.one->seen, 1),
+	                        "Authorization: Bearer s3cr3t"));
+	run_clear(&run);
+}
+
+/* After a redirect the page is where that led, and so are its links. */
+static void
+test_paginate_relative_redirected(void)
+{
+	Run run;
+
+	run_init(&run);
+	run.two->link = g_strdup("links/2");
+	paginate_two(&run, "@U@/to?u=@V@/links");
+	g_assert_true(run.ok);
+	g_assert_cmpuint(server_count(run.two), ==, 2);
+	g_assert_true(g_str_has_prefix(g_ptr_array_index(run.two->seen, 1),
+	                               "GET /links/2 "));
+	run_clear(&run);
 }
 
 /* A scheme other than http or https has no origin, not even its own. */
@@ -1424,6 +1567,49 @@ main(int argc, char **argv)
 	g_test_add_func("/network-rules/encoding/cursor-name",
 	                test_cursor_name_encoding);
 	g_test_add_func("/network-rules/url-in-error", test_url_in_error);
+	g_test_add_func("/network-rules/unknown-strategy",
+	                test_unknown_strategy);
+	{
+		static const gchar *const absolute[] = {
+			"@U@/links/2", "GET /links/2 " };
+		static const gchar *const rooted[] = {
+			"/links/2?page=2", "GET /links/2?page=2 " };
+		static const gchar *const query[] = {
+			"?page=2", "GET /links?page=2 " };
+		static const gchar *const path[] = {
+			"links/2", "GET /links/2 " };
+		static const gchar *const own_user[] = {
+			"http://other:pw@@H@/links/2", "GET /links/2 " };
+
+		g_test_add_data_func("/network-rules/paginate-userinfo/absolute",
+		                     absolute, test_paginate_userinfo_same);
+		g_test_add_data_func("/network-rules/paginate-userinfo/rooted",
+		                     rooted, test_paginate_userinfo_same);
+		g_test_add_data_func("/network-rules/paginate-userinfo/query",
+		                     query, test_paginate_userinfo_same);
+		g_test_add_data_func("/network-rules/paginate-userinfo/path",
+		                     path, test_paginate_userinfo_same);
+		g_test_add_data_func("/network-rules/paginate-userinfo/own-user",
+		                     own_user, test_paginate_userinfo_same);
+	}
+	g_test_add_data_func("/network-rules/paginate-userinfo/other",
+	                     "http://127.0.0.1:@P@/links/2",
+	                     test_paginate_userinfo_other);
+	g_test_add_data_func("/network-rules/paginate-userinfo/other-slashes",
+	                     "//127.0.0.1:@P@/links/2",
+	                     test_paginate_userinfo_other);
+	g_test_add_data_func("/network-rules/paginate-userinfo/other-user",
+	                     "http://user@127.0.0.1:@P@/links/2",
+	                     test_paginate_userinfo_other);
+	g_test_add_data_func("/network-rules/paginate-userinfo/other-user-slashes",
+	                     "//user@127.0.0.1:@P@/links/2",
+	                     test_paginate_userinfo_other);
+	g_test_add_func("/network-rules/paginate-link-url/other-origin",
+	                test_paginate_link_url);
+	g_test_add_func("/network-rules/paginate-relative/auth",
+	                test_paginate_relative_auth);
+	g_test_add_func("/network-rules/paginate-relative/redirected",
+	                test_paginate_relative_redirected);
 	g_test_add_func("/network-rules/origin", test_origin);
 	g_test_add_data_func("/network-rules/paginate-link/ftp", "ftp",
 	                     test_paginate_link_scheme);

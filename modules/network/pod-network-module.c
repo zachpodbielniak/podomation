@@ -2289,6 +2289,41 @@ same_origin(const gchar *one,
 }
 
 /*
+ * The URL of the page that @link, found on the page at @base, names. It is
+ * resolved against @base (RFC 8288), and gets the user and password of
+ * @first, the URL that the rule gave, if it is of the same origin as that.
+ * The result is for the request only: it may hold the password.
+ *
+ * Returns: (transfer full) (nullable): that, %NULL if @link cannot be read
+ */
+static gchar *
+paginate_link_url(const gchar *first,
+                  GUri        *base,
+                  const gchar *link)
+{
+    g_autoptr(GUri)   next  = NULL;
+    g_autoptr(GUri)   start = NULL;
+    g_autoptr(GUri)   carried = NULL;
+    g_autofree gchar *url   = NULL;
+
+    next = g_uri_parse_relative(base, link, SOUP_HTTP_URI_FLAGS, NULL);
+    if (next == NULL)
+        return NULL;
+    url = g_uri_to_string(next);
+
+    start = g_uri_parse(first, SOUP_HTTP_URI_FLAGS, NULL);
+    if (start == NULL || g_uri_get_user(start) == NULL ||
+        !same_origin(first, url))
+        return (gchar *)g_steal_pointer(&url);
+
+    carried = soup_uri_copy(next,
+                            SOUP_URI_USER, g_uri_get_user(start),
+                            SOUP_URI_PASSWORD, g_uri_get_password(start),
+                            SOUP_URI_NONE);
+    return g_uri_to_string(carried);
+}
+
+/*
  * Where the page after the one that @msg was answered with is: @next is
  * NULL if there is none. @offset is that of this page, and is then the next
  * one's.
@@ -2314,6 +2349,20 @@ paginate_next_url(NetworkJob   *job,
     if (g_strcmp0(strategy, "link_header") == 0)
     {
         g_autofree gchar *link = extract_link_header_next(msg);
+
+        if (link != NULL)
+        {
+            gchar *resolved = paginate_link_url(job->url,
+                                                soup_message_get_uri(msg),
+                                                link);
+
+            /* One that cannot be read is left to fail as it is. */
+            if (resolved != NULL)
+            {
+                g_free(link);
+                link = resolved;
+            }
+        }
 
         /*
          * The server names the next page, and it is asked for with the
@@ -2401,8 +2450,9 @@ paginate_work(NetworkJob    *job,
         g_strcmp0(strategy, "cursor") != 0 &&
         g_strcmp0(strategy, "offset") != 0)
     {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-                    "unknown strategy '%s'", strategy);
+        /* Not the value: it may be a credential in the wrong place. */
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "unknown strategy");
         return NULL;
     }
 

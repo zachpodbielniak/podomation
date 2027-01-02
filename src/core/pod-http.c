@@ -135,6 +135,15 @@ pod_http_url_for_log(const gchar *url)
         return NULL;
 
     uri = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
+    /*
+     * With an empty host, "http:///user:password@host/", the password is in
+     * what parses as the path. Only a file: URL has none by right.
+     */
+    if (uri != NULL && g_strcmp0(g_uri_get_host(uri), "") == 0 &&
+        (g_strcmp0(g_uri_get_scheme(uri), "file") != 0 ||
+         strchr(url, '@') != NULL))
+        return g_strdup("(a URL that cannot be read)");
+
     /* "user:password@host" parses too, as a URI of the scheme "user". */
     if (uri != NULL &&
         (g_uri_get_host(uri) != NULL || strchr(url, '@') == NULL))
