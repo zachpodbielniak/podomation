@@ -218,6 +218,32 @@ offload_count(OffloadFix *fix, const gchar *prog, const gchar *cmd)
     return n;
 }
 
+static gboolean
+offload_turn_over(gpointer user_data)
+{
+    (void)user_data;
+    return G_SOURCE_REMOVE;
+}
+
+/*
+ * One turn of the loop, which waits 5 ms at most for something to do. It has
+ * to wake for a pipe: a user who has very many of them open gets new ones of
+ * 8 KiB, and a list of 8 MiB is a thousand of those. A turn that did not
+ * wait, with 5 ms of sleep after it, needed seconds for that.
+ */
+static inline void
+offload_turn(GMainContext *ctx)
+{
+    GSource *timer;
+
+    timer = g_timeout_source_new(5);
+    g_source_set_callback(timer, offload_turn_over, NULL, NULL);
+    g_source_attach(timer, ctx);
+    g_main_context_iteration(ctx, TRUE);
+    g_source_destroy(timer);
+    g_source_unref(timer);
+}
+
 static inline void
 offload_pump(GMainContext *ctx, gint64 ms)
 {
@@ -226,8 +252,7 @@ offload_pump(GMainContext *ctx, gint64 ms)
     end = g_get_monotonic_time() + ms * G_TIME_SPAN_MILLISECOND;
     while (g_get_monotonic_time() < end)
     {
-        if (!g_main_context_iteration(ctx, FALSE))
-            g_usleep(5 * 1000);
+        offload_turn(ctx);
     }
 }
 
@@ -242,8 +267,7 @@ offload_wait_count(GMainContext *ctx, OffloadFix *fix,
     while (offload_count(fix, prog, cmd) < want &&
            g_get_monotonic_time() < end)
     {
-        if (!g_main_context_iteration(ctx, FALSE))
-            g_usleep(5 * 1000);
+        offload_turn(ctx);
     }
     return offload_count(fix, prog, cmd) >= want;
 }
@@ -317,8 +341,7 @@ offload_wait_slow(GMainContext *ctx, OffloadFix *fix,
                 return TRUE;
             }
         }
-        if (!g_main_context_iteration(ctx, FALSE))
-            g_usleep(5 * 1000);
+        offload_turn(ctx);
     }
     g_free(path);
     return FALSE;
