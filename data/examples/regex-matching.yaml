@@ -132,7 +132,7 @@ modules:
     enabled: true
   http:
     enabled: true
-    bind_address: "0.0.0.0"
+    # bind_address omitted: 127.0.0.1 until auth_user is set
   inotify:
     enabled: true
   network:

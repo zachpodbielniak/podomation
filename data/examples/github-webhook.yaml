@@ -84,7 +84,7 @@ modules:
     access_token: ""
     webhook_path: "/github"
     listen_port: 9876
-    bind_address: "0.0.0.0"
+    # bind_address omitted: 127.0.0.1 while webhook_secret is empty
   webhook:
     enabled: true
     timeout_seconds: 10

@@ -82,7 +82,7 @@ modules:
     access_token: ""
     webhook_path: "/gitlab"
     listen_port: 9877
-    bind_address: "0.0.0.0"
+    # bind_address omitted: 127.0.0.1 while webhook_secret is empty
   email:
     enabled: true
     smtp_server: "smtp.example.com"

@@ -1,5 +1,20 @@
 #+title: Webhook listeners: what is taken of a request
-#+description: Body limit and JSON checks of alertmanager, discord, forgejo, gitea, github, gitlab, slack, sentry and http
+#+description: Bind address, verified field, body limit and JSON checks of alertmanager, discord, forgejo, gitea, github, gitlab, slack, sentry and http
+
+* Where it listens (=pod_http_listen_address()=, since 1.11.0)
+
+The nine listeners used to bind =0.0.0.0= with no secret and take an event from anybody who could reach the port. Since 1.11.0 the address comes from one helper:
+
+- =bind_address= set by the operator, including ="0.0.0.0"=, is used as given. Left out of the config, the property stays %NULL, which is not the same as writing =0.0.0.0=.
+- %NULL and senders checked (a non-empty =webhook_secret=, =signing_secret=, =public_key= or =auth_user=): every interface, as before.
+- %NULL and senders not checked: =127.0.0.1=, and one warning that names the secret option and =bind_address=.
+- A set address that is not loopback (=127.0.0.0/8= or =::1=, judged with =GInetAddress=; =0.0.0.0=, =::= and an empty string are every interface) with nobody checked: one warning that anybody who can reach the port can make up events. That warning replaces the old "accepting all incoming webhooks" lines. There is not a second one.
+
+A podomation in a container with a published port needs a secret or a =bind_address=. =127.0.0.1= is the container's own loopback, which a published port does not forward. A proxy on the same machine still reaches that loopback.
+
+A bad signature, token or password is =401= and no event. Slack =url_verification= and a Discord PING (=type= 1, answered ={"type":1}=) are unchanged and emit nothing.
+
+Every event has a boolean =verified=. It is %TRUE only when this request's signature, token or password was checked and was right. It is stamped after the event is built, so a JSON member, a header or a query parameter named =verified= cannot set it. A rule that acts on an event should test ={event->verified}=, or the listener should have a secret.
 
 * Body limit (=max_body_bytes=, since 1.11.0)
 

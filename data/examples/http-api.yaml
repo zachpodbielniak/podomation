@@ -49,7 +49,7 @@ modules:
   http:
     enabled: true
     default_port: 8080
-    bind_address: "0.0.0.0"
+    bind_address: "0.0.0.0"       # opens every interface; auth_user is set
     auth_user: "admin"            # Require HTTP basic auth on all endpoints
     auth_pass: "change-me"
     enable_body_parsing: true     # Parse JSON request bodies into event_data
