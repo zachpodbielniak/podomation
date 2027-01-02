@@ -41,6 +41,8 @@ typedef enum {
  * @threshold: failures before tripping to OPEN
  * @reset_interval_us: microseconds before OPEN transitions to HALF_OPEN
  * @last_failure_us: timestamp of last failure (monotonic)
+ * @trial_out: in HALF_OPEN, whether the trial request is on its way (since
+ *   1.11.0)
  *
  * Per-binding circuit breaker context.
  */
@@ -50,6 +52,7 @@ typedef struct _PodCircuitBreakerCtx {
 	guint           threshold;
 	gint64          reset_interval_us;
 	gint64          last_failure_us;
+	gboolean        trial_out;
 } PodCircuitBreakerCtx;
 
 GType pod_circuit_breaker_ctx_get_type(void) G_GNUC_CONST;
@@ -58,7 +61,8 @@ GType pod_circuit_breaker_ctx_get_type(void) G_GNUC_CONST;
  * pod_circuit_breaker_ctx_copy:
  * @ctx: a circuit breaker context
  *
- * Copies the current state and thresholds.
+ * Copies the current state and thresholds. A trial that is on its way stays
+ * with @ctx: nobody would tell the copy how it ends.
  *
  * Returns: (transfer full): an independent context
  */
@@ -91,7 +95,11 @@ void pod_circuit_breaker_ctx_free(PodCircuitBreakerCtx *ctx);
  * Checks whether a request should be allowed through.
  * In CLOSED state, always allows. In OPEN state, checks whether
  * the reset interval has elapsed and transitions to HALF_OPEN if so.
- * In HALF_OPEN state, allows exactly one request.
+ * In HALF_OPEN state, allows exactly one request, the trial, until it is
+ * known how that ended: every other is rejected meanwhile. The caller that
+ * was allowed through then has to call pod_circuit_breaker_record_success(),
+ * pod_circuit_breaker_record_failure() or pod_circuit_breaker_end_trial().
+ * It can tell that it has the trial from @ctx being in HALF_OPEN afterwards.
  *
  * Returns: %TRUE if the request should proceed, %FALSE if rejected
  */
@@ -115,6 +123,17 @@ void pod_circuit_breaker_record_success(PodCircuitBreakerCtx *ctx);
  * transitions back to OPEN.
  */
 void pod_circuit_breaker_record_failure(PodCircuitBreakerCtx *ctx);
+
+/**
+ * pod_circuit_breaker_end_trial:
+ * @ctx: a #PodCircuitBreakerCtx
+ *
+ * For a trial that proved nothing, because it was given up or nothing was
+ * called: the next request is the trial. Has no effect in another state.
+ *
+ * Since: 1.11.0
+ */
+void pod_circuit_breaker_end_trial(PodCircuitBreakerCtx *ctx);
 
 /**
  * pod_parse_duration_string:

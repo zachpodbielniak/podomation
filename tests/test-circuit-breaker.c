@@ -121,6 +121,47 @@ test_half_open_allows_one_request(void)
     pod_circuit_breaker_ctx_free(ctx);
 }
 
+/* Breaks if another request goes through while the trial is on its way, or
+ * if none does any more once that has ended, whichever way. */
+static void
+test_half_open_one_at_a_time(void)
+{
+    PodCircuitBreakerCtx *ctx = pod_circuit_breaker_ctx_new(1, 1000);
+    PodCircuitBreakerCtx *copy;
+
+    pod_circuit_breaker_record_failure(ctx);
+    g_usleep(5000);
+    g_assert_true(pod_circuit_breaker_should_allow(ctx));
+    g_assert_false(pod_circuit_breaker_should_allow(ctx));
+    g_assert_false(pod_circuit_breaker_should_allow(ctx));
+
+    /* A copy does not wait for a trial that is not its own. */
+    copy = pod_circuit_breaker_ctx_copy(ctx);
+    g_assert_true(pod_circuit_breaker_should_allow(copy));
+    pod_circuit_breaker_ctx_free(copy);
+
+    /* given up: the next is the trial */
+    pod_circuit_breaker_end_trial(ctx);
+    g_assert_cmpint(ctx->state, ==, POD_CIRCUIT_STATE_HALF_OPEN);
+    g_assert_true(pod_circuit_breaker_should_allow(ctx));
+    g_assert_false(pod_circuit_breaker_should_allow(ctx));
+
+    /* failed: another after the interval */
+    pod_circuit_breaker_record_failure(ctx);
+    g_usleep(5000);
+    g_assert_true(pod_circuit_breaker_should_allow(ctx));
+    g_assert_false(pod_circuit_breaker_should_allow(ctx));
+
+    /* succeeded: everybody, and it says nothing of the next time */
+    pod_circuit_breaker_record_success(ctx);
+    g_assert_true(pod_circuit_breaker_should_allow(ctx));
+    g_assert_true(pod_circuit_breaker_should_allow(ctx));
+    pod_circuit_breaker_end_trial(ctx);
+    g_assert_cmpint(ctx->state, ==, POD_CIRCUIT_STATE_CLOSED);
+
+    pod_circuit_breaker_ctx_free(ctx);
+}
+
 static void
 test_half_open_success_transitions_to_closed(void)
 {
@@ -266,6 +307,8 @@ main(int argc, char *argv[])
     /* HALF_OPEN behaviour */
     g_test_add_func("/circuit-breaker/half-open/allows-one-request",
                     test_half_open_allows_one_request);
+    g_test_add_func("/circuit-breaker/half-open/one-at-a-time",
+                    test_half_open_one_at_a_time);
     g_test_add_func("/circuit-breaker/half-open/success-closes",
                     test_half_open_success_transitions_to_closed);
     g_test_add_func("/circuit-breaker/half-open/failure-reopens",

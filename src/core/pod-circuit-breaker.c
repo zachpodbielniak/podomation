@@ -25,6 +25,7 @@ pod_circuit_breaker_ctx_copy(const PodCircuitBreakerCtx *ctx)
 	g_return_val_if_fail(ctx != NULL, NULL);
 	copy = g_new(PodCircuitBreakerCtx, 1);
 	*copy = *ctx;
+	copy->trial_out = FALSE;
 	return copy;
 }
 
@@ -39,8 +40,9 @@ pod_circuit_breaker_ctx_copy(const PodCircuitBreakerCtx *ctx)
  *   count reaches the threshold, the circuit trips to OPEN.
  * - **OPEN**: All requests are rejected immediately. After the reset
  *   interval elapses, the circuit transitions to HALF_OPEN.
- * - **HALF_OPEN**: A single trial request is allowed through. On success,
- *   the circuit closes (resets). On failure, it re-opens.
+ * - **HALF_OPEN**: A single trial request is allowed through, and others are
+ *   rejected until it is known how that ended. On success, the circuit closes
+ *   (resets). On failure, it re-opens.
  */
 
 PodCircuitBreakerCtx *
@@ -86,7 +88,8 @@ pod_circuit_breaker_should_allow(PodCircuitBreakerCtx *ctx)
 			if (elapsed >= ctx->reset_interval_us)
 			{
 				/* Reset interval elapsed — try half-open */
-				ctx->state = POD_CIRCUIT_STATE_HALF_OPEN;
+				ctx->state     = POD_CIRCUIT_STATE_HALF_OPEN;
+				ctx->trial_out = TRUE;
 				return TRUE;
 			}
 
@@ -94,8 +97,11 @@ pod_circuit_breaker_should_allow(PodCircuitBreakerCtx *ctx)
 		}
 
 	case POD_CIRCUIT_STATE_HALF_OPEN:
-		/* Allow exactly one trial request.
-		 * The caller must call record_success or record_failure after. */
+		/* Exactly one trial request at a time: others can come while it
+		 * waits for its answer. The caller says how it ended. */
+		if (ctx->trial_out)
+			return FALSE;
+		ctx->trial_out = TRUE;
 		return TRUE;
 
 	default:
@@ -151,6 +157,15 @@ pod_circuit_breaker_record_failure(PodCircuitBreakerCtx *ctx)
 	default:
 		break;
 	}
+}
+
+void
+pod_circuit_breaker_end_trial(PodCircuitBreakerCtx *ctx)
+{
+	g_return_if_fail(ctx != NULL);
+
+	if (ctx->state == POD_CIRCUIT_STATE_HALF_OPEN)
+		ctx->trial_out = FALSE;
 }
 
 /*

@@ -2410,7 +2410,12 @@ engine_pod_failed(PodEngine *self,
  * engine_count_for_breaker:
  *
  * @binding has come to an end, its pipe included: one success or one failure
- * for its circuit breaker. That is looked up anew. While the pipe was parked
+ * for its circuit breaker, as @ok says, or nothing if it has not @counted.
+ * @trial is whether it was the breaker's trial. That has to be told of either
+ * way, or no other is ever made; and while one is on its way nobody else has
+ * a say, that is a pipe which was there before the breaker opened.
+ *
+ * The breaker is looked up anew. While the pipe was parked
  * its pod may have been removed, and the breaker with it
  * (engine_forget_pod_breakers()). The event keeps the pod, and so @binding,
  * until it is over: no other binding has its address yet, and none is found.
@@ -2418,20 +2423,37 @@ engine_pod_failed(PodEngine *self,
 static void
 engine_count_for_breaker(PodEngine  *self,
                          PodBinding *binding,
+                         gboolean    trial,
+                         gboolean    counted,
                          gboolean    ok)
 {
     PodCircuitBreakerCtx *cb_ctx;
 
     cb_ctx = g_hash_table_lookup(self->circuit_breakers, binding);
-    if (cb_ctx == NULL)
+    if (cb_ctx == NULL ||
+        (!trial && cb_ctx->state == POD_CIRCUIT_STATE_HALF_OPEN))
         return;
-    if (ok)
+    if (!counted)
+    {
+        if (trial)
+            pod_circuit_breaker_end_trial(cb_ctx);
+    }
+    else if (ok)
         pod_circuit_breaker_record_success(cb_ctx);
     else
         pod_circuit_breaker_record_failure(cb_ctx);
 }
 
 /* --- Binding dispatch helper --- */
+
+static PodBindingResult dispatch_binding_pipe(PodEngine   *self,
+                                              PodBinding  *binding,
+                                              const gchar *event_name,
+                                              const gchar *pod_name,
+                                              GVariant    *event_data,
+                                              GHashTable  *result_scope,
+                                              gboolean     should_trace,
+                                              gboolean    *counted);
 
 /**
  * dispatch_binding:
@@ -2458,16 +2480,11 @@ dispatch_binding(PodEngine   *self,
                  GVariant    *event_data,
                  GHashTable  *result_scope)
 {
-    /* Kept: while it is parked its pod may be removed, and it with it. */
-    g_autoptr(PodModule) handler = NULL;
-    GVariant         *params;
-    const gchar      *result_name;
-    gboolean          ok;
-    gboolean          should_trace;
-    PodBindingResult  built;
-    PodCallOutcome    called;
+    PodBindingResult  ran;
     PodVerdict        allowed;
-    gboolean          unwound = FALSE;
+    gboolean          should_trace;
+    gboolean          trial   = FALSE;
+    gboolean          counted = FALSE;
 
     /* Match on event name (supports exact, glob, and regex patterns) */
     if (!engine_event_matches(self, pod_binding_get_event_name(binding),
@@ -2537,7 +2554,45 @@ dispatch_binding(PodEngine   *self,
             engine_frame(self)->skipped = TRUE;
             return POD_BINDING_DONE;
         }
+        trial = cb_ctx != NULL &&
+                cb_ctx->state == POD_CIRCUIT_STATE_HALF_OPEN;
     }
+
+    ran = dispatch_binding_pipe(self, binding, event_name, pod_name,
+                                event_data, result_scope, should_trace,
+                                &counted);
+    engine_count_for_breaker(self, binding, trial, counted,
+                             ran == POD_BINDING_DONE);
+    return ran;
+}
+
+/*
+ * dispatch_binding_pipe:
+ *
+ * The second half of dispatch_binding(): nothing keeps @binding from being
+ * called any more. Calls its handler and the steps behind it.
+ *
+ * @counted is set when that has come to a success or a failure. It is not
+ * when nothing was called, or what was called is neither.
+ */
+static PodBindingResult
+dispatch_binding_pipe(PodEngine   *self,
+                      PodBinding  *binding,
+                      const gchar *event_name,
+                      const gchar *pod_name,
+                      GVariant    *event_data,
+                      GHashTable  *result_scope,
+                      gboolean     should_trace,
+                      gboolean    *counted)
+{
+    /* Kept: while it is parked its pod may be removed, and it with it. */
+    g_autoptr(PodModule) handler = NULL;
+    GVariant         *params;
+    const gchar      *result_name;
+    gboolean          ok;
+    PodBindingResult  built;
+    PodCallOutcome    called;
+    gboolean          unwound = FALSE;
 
     g_set_object(&handler, pod_binding_get_handler(binding));
     if (handler == NULL)
@@ -2883,8 +2938,7 @@ dispatch_binding(PodEngine   *self,
 
     /* The whole pipe, and not its first handler: what depends on an endpoint
      * that is down may stand anywhere in it. */
-    if (!unwound)
-        engine_count_for_breaker(self, binding, ok);
+    *counted = !unwound;
     return ok ? POD_BINDING_DONE : POD_BINDING_FAILED;
 }
 
@@ -5401,8 +5455,8 @@ pod_has_plain_rule(PodPod      *pod,
  * share an engine, not each other's results, and one that fails does not
  * stop the next.
  *
- * @from_filter: PodEventFrame.from_filter; an event that is raised on the
- * stack of its handler inherits it in any case
+ * For @from_filter see PodEventFrame.from_filter. An event that is raised on
+ * the stack of its handler inherits it in any case.
  */
 static void
 engine_dispatch_event(PodEventSource *source,

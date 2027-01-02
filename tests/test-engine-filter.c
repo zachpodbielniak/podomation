@@ -3566,11 +3566,78 @@ test_breaker_parked(void)
 	bench_clear(&b);
 }
 
+/*
+ * A half-open breaker lets one event through at a time, the trial, however
+ * many come while that waits for its answer. Breaks as well if the breaker
+ * listens to one that was on its way before it opened, or if nobody is let
+ * through any more after a trial that was given up.
+ */
+static void
+test_breaker_one_trial(void)
+{
+	Bench b;
+	guint trial;
+
+	bench_init1(&b,
+		"pod m = mock_source->New();\n"
+		"m->on_x => pend->later(\"{event->n}\")"
+		" circuit_breaker(threshold: 1, reset: \"300ms\")"
+		" | pend->record(\"{event->n}\");\n");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "old1"), ==, "parked");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "old2"), ==, "parked");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "a"), ==, "parked");
+	QUIETLY(refuse(&b, "a"));
+	g_assert_cmpstr(filter(&b, "m", "on_x", "b"), ==, "skipped");
+
+	/* b and c at once */
+	g_usleep(350 * 1000);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "b"), ==, "parked");
+	trial = b.last;
+	g_assert_cmpstr(filter(&b, "m", "on_x", "c"), ==, "skipped");
+
+	/* Neither a success nor a failure from before is the trial's. */
+	answer(&b, "old1");
+	assert_log(&b, "[old1]");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "c"), ==, "skipped");
+	QUIETLY(refuse(&b, "old2"));
+	g_assert_cmpstr(filter(&b, "m", "on_x", "c"), ==, "skipped");
+
+	/* Given up, it makes way for one more, and one only. */
+	answer_only(&b, "b");
+	pod_engine_cancel_filter(b.engine, trial);
+	pump();
+	g_assert_cmpstr(filter(&b, "m", "on_x", "d"), ==, "parked");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "e"), ==, "skipped");
+
+	/* d succeeds: closed, for any number. */
+	answer(&b, "d");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "e"), ==, "parked");
+	g_assert_cmpstr(filter(&b, "m", "on_x", "f"), ==, "parked");
+	answer(&b, "e");
+	answer(&b, "f");
+
+	/* One that fails shuts it again, for another interval. */
+	g_assert_cmpstr(filter(&b, "m", "on_x", "g"), ==, "parked");
+	QUIETLY(refuse(&b, "g"));
+	g_usleep(350 * 1000);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "h"), ==, "parked");
+	QUIETLY(refuse(&b, "h"));
+	g_assert_cmpstr(filter(&b, "m", "on_x", "i"), ==, "skipped");
+	g_usleep(350 * 1000);
+	g_assert_cmpstr(filter(&b, "m", "on_x", "i"), ==, "parked");
+	answer(&b, "i");
+	bench_clear(&b);
+}
+
 /* Its pod goes while the pipe is parked, and another with a breaker comes. */
 static void
 test_breaker_pod_removed(void)
 {
-	guint i;
+	g_autofree gchar *dir = g_dir_make_tmp("pod-filter-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "state", NULL);
+	g_autofree gchar *state = NULL;
+	Bench             gone;
+	guint             i;
 
 	for (i = 0; i < 50; i++)
 	{
@@ -3587,6 +3654,24 @@ test_breaker_pod_removed(void)
 		answer(&b, "c");
 		bench_clear(&b);
 	}
+
+	/* It takes its breaker along: the state that is saved has none. */
+	bench_init1(&gone, breaker_parked);
+	pod_config_set_state_persistence_enabled(
+		pod_engine_get_config(gone.engine), TRUE);
+	pod_config_set_state_persistence_path(
+		pod_engine_get_config(gone.engine), path);
+	g_assert_true(pod_engine_save_state(gone.engine, NULL));
+	g_assert_true(g_file_get_contents(path, &state, NULL, NULL));
+	g_assert_nonnull(strstr(state, "cb_0"));
+	g_clear_pointer(&state, g_free);
+	g_assert_true(pod_engine_remove_pod(gone.engine, "m"));
+	g_assert_true(pod_engine_save_state(gone.engine, NULL));
+	g_assert_true(g_file_get_contents(path, &state, NULL, NULL));
+	g_assert_null(strstr(state, "cb_0"));
+	bench_clear(&gone);
+	g_unlink(path);
+	g_rmdir(dir);
 }
 
 /* A reload gives the pipe up between two of its steps, and is then refused:
@@ -4237,6 +4322,7 @@ main(int   argc,
 	g_test_add_func("/filter/undecided/raised-event",
 	                test_undecided_in_raised_event);
 	g_test_add_func("/filter/breaker/any-step", test_breaker_any_step);
+	g_test_add_func("/filter/breaker/one-trial", test_breaker_one_trial);
 	g_test_add_func("/filter/breaker/parked", test_breaker_parked);
 	g_test_add_func("/filter/breaker/pod-removed",
 	                test_breaker_pod_removed);

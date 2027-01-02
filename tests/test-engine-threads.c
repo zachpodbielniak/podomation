@@ -758,11 +758,15 @@ test_own_context(void)
 	pod_engine_set_main_context(bench.made, context);
 	bench_init("m->on_x => thr->record(\"{event->n}\");\n", 0, NULL);
 	fire_elsewhere("on_x", "a", 1);
+	while (g_main_context_iteration(context, FALSE))
+		;
+	assert_log("a0", "record@here ");
+	fire_elsewhere("on_x", "b", 1);
 	pump();
 	assert_log("", "");
 	while (g_main_context_iteration(context, FALSE))
 		;
-	assert_log("a0", "record@here ");
+	assert_log("b0", "record@here ");
 	bench_clear();
 }
 

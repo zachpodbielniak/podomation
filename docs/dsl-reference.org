@@ -1029,7 +1029,8 @@ The =circuit_breaker= modifier protects a binding from cascading failures using 
 - =threshold=: number of consecutive failures before the circuit opens
 - =reset=: duration string (e.g. ="30s"=, ="5m"=, ="100ms"=) before OPEN transitions to HALF_OPEN
 - When OPEN, handler dispatch is skipped entirely
-- In HALF_OPEN, one request is allowed through -- success closes the circuit, failure re-opens it
+- In HALF_OPEN, one request is allowed through, the trial -- success closes the circuit, failure re-opens it. Until its whole pipe is through, which may take as long as its endpoint does, every other event is skipped as when OPEN. A trial that is not counted (see below) makes way for the next. Up to 1.11.0 every event that came while the trial waited went through as well
+- An event that was on its way already when the circuit opened does not count while there is a trial
 - The whole pipe is counted, once for each event: as a success when its last step has succeeded, as a failure when the handler or a step behind =|= fails, or a step's arguments cannot be resolved (=interpolation_strict=). Up to 1.11.0 only the first handler was
 - Not counted is a pipe that a handler ends, that is given up by a stop, a reload or a cancelled filter, or that fails because something could not be decided on the text
 
