@@ -918,7 +918,7 @@ healthcheck->on_tick where r->status_code != "200" && r->status_code != "301"
     => log->write_error("unexpected status: {r->status_code}");
 
 # Compound where clause with OR
-watcher->on_modify where event->path =~ "\.conf$" || event->path =~ "\.yaml$"
+watcher->on_modify where event->path =~ "\\.conf$" || event->path =~ "\\.yaml$"
     => system->execute("systemctl reload myapp");
 #+end_example
 
