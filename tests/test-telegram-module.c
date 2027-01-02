@@ -384,6 +384,7 @@ typedef struct
 {
 	const gchar *bad;      /* the answer to an offset of 0 */
 	gint         asked;    /* (atomic): polls so far */
+	const gchar *single;   /* (nullable): the same with limit=1 */
 } TgServer;
 
 /* Update 10 is the bad one. Past it there is one good one, and then none. */
@@ -397,7 +398,10 @@ tg_answer(SoupServer *server, SoupServerMessage *msg, const char *path,
 	(void)server;
 	(void)path;
 	g_atomic_int_inc(&tg->asked);
-	if (g_strcmp0(offset, "0") == 0)
+	if (g_strcmp0(offset, "0") == 0 && tg->single != NULL &&
+	    g_hash_table_contains(query, "limit"))
+		pod_test_answer(msg, "application/json", tg->single);
+	else if (g_strcmp0(offset, "0") == 0)
 		pod_test_answer(msg, "application/json", tg->bad);
 	else if (g_strcmp0(offset, "11") == 0)
 		pod_test_answer(msg, "application/json",
@@ -422,9 +426,10 @@ tg_module(PodTestServer *server, GString *seen)
 }
 
 static gchar *
-tg_follow(const gchar *bad, gchar **logged, gint64 *cpu)
+tg_follow_single(const gchar *bad, const gchar *single, gchar **logged,
+                 gint64 *cpu)
 {
-	TgServer           tg = { bad, 0 };
+	TgServer           tg = { bad, 0, single };
 	PodTestServer     *server = pod_test_server_new(tg_answer, NULL, &tg);
 	GString           *seen = g_string_new(NULL);
 	PodTelegramModule *m = tg_module(server, seen);
@@ -448,6 +453,12 @@ tg_follow(const gchar *bad, gchar **logged, gint64 *cpu)
 	g_object_unref(m);
 	pod_test_server_free(server);
 	return g_string_free(seen, FALSE);
+}
+
+static gchar *
+tg_follow(const gchar *bad, gchar **logged, gint64 *cpu)
+{
+	return tg_follow_single(bad, NULL, logged, cpu);
 }
 
 static void
@@ -503,11 +514,26 @@ test_tg_stream_too_long(void)
 	g_assert_cmpuint(pod_test_times(logged, "dropped update 10"), ==, 1);
 }
 
+/* Only the update at fault is lost, not the ones sent with it. */
+static void
+test_tg_stream_one_at_a_time(void)
+{
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = tg_follow_single(
+		"{\"ok\":true,\"result\":[{\"update_id\":10},"
+		"{\"update_id\":50,nonsense",
+		"{\"ok\":true,\"result\":[" TG_UPDATE("10", "first") "]}",
+		&logged, NULL);
+
+	g_assert_nonnull(strstr(seen, "on_message=first;"));
+	g_assert_null(strstr(logged, "dropped"));
+}
+
 /* With no number to go past, it waits before it asks again. */
 static void
 test_tg_stream_no_number(void)
 {
-	TgServer           tg = { "not JSON at all", 0 };
+	TgServer           tg = { "not JSON at all", 0, NULL };
 	PodTestServer     *server = pod_test_server_new(tg_answer, NULL, &tg);
 	GString           *seen = g_string_new(NULL);
 	PodTelegramModule *m = tg_module(server, seen);
@@ -554,6 +580,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/telegram/stream/bad", test_tg_stream_bad);
 	g_test_add_func("/telegram/stream/colliding", test_tg_stream_colliding);
 	g_test_add_func("/telegram/stream/too-long", test_tg_stream_too_long);
+	g_test_add_func("/telegram/stream/one-at-a-time", test_tg_stream_one_at_a_time);
 	g_test_add_func("/telegram/stream/no-number", test_tg_stream_no_number);
     return g_test_run();
 }
