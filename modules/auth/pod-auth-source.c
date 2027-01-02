@@ -249,10 +249,10 @@ static const struct
       " for (?P<user>\\S+) from (?P<ip>\\S+)" },
     { "on_session_open",
       "^pam_\\w+\\((?P<pam>[^):]*+)[^)]*+\\): session opened for user"
-      " (?P<user>\\S+)" },
+      " (?P<user>[^\\s(]++)" },
     { "on_session_close",
       "^pam_\\w+\\((?P<pam>[^):]*+)[^)]*+\\): session closed for user"
-      " (?P<user>\\S+)" }
+      " (?P<user>[^\\s(]++)" }
 };
 
 /*

@@ -85,6 +85,7 @@ What has been seen in a real journal (one Fedora workstation, 60 days, systemd 2
 :PROPERTIES:
 :CUSTOM_ID: changes
 :END:
+- =user= of =on_session_open= is the name alone. PAM writes =root(uid=0)=, and that was passed on as it was, so a rule that compared it with a name never matched.
 - An event from a non-root process is gone, except those of =sudo=, =su= and =pkexec= in the table. Among what is gone: the =session closed= of =systemd-user=, which is logged as the session's user.
 - Lines with a syslog head (time, host, program) are no longer recognised. The journal does not keep it in =MESSAGE=.
 - =message= is the entry's =MESSAGE=; =uid= is new.

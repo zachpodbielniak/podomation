@@ -223,6 +223,15 @@ test_classify_session_open(void)
     g_assert_null(cmd);
 
     g_free(ev); g_free(user); g_free(ip); g_free(cmd); g_free(pam);
+
+    /* As PAM writes it since 1.4: the name has the uid behind it. */
+    ok = pod_auth_classify_line(
+        "pam_unix(sudo:session): session opened for user root(uid=0) by "
+        "eve(uid=1000)", &ev, &user, &ip, &cmd, &pam);
+    g_assert_true(ok);
+    g_assert_cmpstr(ev,   ==, "on_session_open");
+    g_assert_cmpstr(user, ==, "root");
+    g_free(ev); g_free(user); g_free(ip); g_free(cmd); g_free(pam);
 }
 
 static void
