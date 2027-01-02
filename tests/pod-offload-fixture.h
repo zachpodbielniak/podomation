@@ -499,6 +499,56 @@ offload_assert_names(OffloadLog *log, const gchar *const *expect)
     }
 }
 
+/*
+ * A handler that, on the first event of a name, stops the source, starts it
+ * again and turns the loop until the new poll is over, as the engine's
+ * nested dispatch does when a rule reloads the source.
+ */
+typedef struct
+{
+    OffloadFix  *fix;
+    const gchar *event;
+    const gchar *prog;      /* the last command of a poll */
+    const gchar *cmd;
+    gboolean     done;
+} OffloadNested;
+
+static inline void
+offload_restart_nested(PodEventSource *source, const gchar *name,
+                       GVariant *data, gpointer user_data)
+{
+    OffloadNested *nested = user_data;
+    GError        *error = NULL;
+    guint          polls;
+
+    (void)data;
+    if (nested->done || g_strcmp0(name, nested->event) != 0)
+        return;
+    nested->done = TRUE;
+    polls = offload_count(nested->fix, nested->prog, nested->cmd);
+    pod_event_source_stop(source);
+    g_assert_true(pod_event_source_start(source, NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(offload_wait_count(NULL, nested->fix, nested->prog,
+                                     nested->cmd, polls + 1, 5000));
+    offload_pump(NULL, 300);
+}
+
+/* How often @name was raised. */
+static inline guint
+offload_raised(OffloadLog *log, const gchar *name)
+{
+    guint i;
+    guint n = 0;
+
+    for (i = 0; i < log->names->len; i++)
+    {
+        if (g_strcmp0(g_ptr_array_index(log->names, i), name) == 0)
+            n++;
+    }
+    return n;
+}
+
 static inline gboolean
 offload_gap_tick(gpointer data)
 {

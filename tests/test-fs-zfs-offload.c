@@ -295,6 +295,75 @@ test_zfs_event_order(void)
     zfs_stop_free(m, &log, fix);
 }
 
+/*
+ * One poll raises every event there is. Whichever of them a handler restarts
+ * the source in, with a whole poll inside the event, each is raised once:
+ * the new poll finds what the old one has raised, and the old one goes on
+ * with an answer of its own. Under ASan it also shows who still reads what
+ * the new poll has replaced.
+ */
+static void
+test_zfs_restart_nested(void)
+{
+    static const struct { const gchar *name; guint n; } expect[] = {
+        { "on_snapshot", 3 },
+        { "on_pool_state_change", 1 },
+        { "on_capacity_threshold", 1 }
+    };
+    guint e;
+    guint i;
+
+    for (e = 0; e < G_N_ELEMENTS(expect); e++)
+    {
+        OffloadFix *fix;
+        PodFsZfsModule *m;
+        OffloadLog log;
+        OffloadNested nested;
+        GError *error = NULL;
+
+        fix = offload_begin("instant");
+        m = zfs_new(5000);
+        offload_log_init(&log, NULL);
+        memset(&nested, 0, sizeof(nested));
+        nested.fix   = fix;
+        nested.event = expect[e].name;
+        nested.prog  = "zfs";
+        nested.cmd   = "list";
+        g_signal_connect(m, "event-fired", G_CALLBACK(offload_on_event), &log);
+        g_signal_connect(m, "event-fired",
+                         G_CALLBACK(offload_restart_nested), &nested);
+        g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL,
+                                             &error));
+        g_assert_no_error(error);
+        g_assert_true(offload_wait_count(NULL, fix, nested.prog, nested.cmd,
+                                         1, 5000));
+        offload_pump(NULL, 200);
+        g_assert_cmpuint(log.names->len, ==, 0);
+
+        offload_set_out(fix, "zpool", "list", "tank\tDEGRADED\t90\n");
+        /* The old one last: it is looked up after the events, in what the
+         * old poll compares with. */
+        offload_set_out(fix, "zfs", "list",
+                        "tank/data@a\t2\ntank/data@b\t3\n"
+                        "tank/data@c\t4\ntank/data@base\t1\n");
+        pod_source_work_kick(m->poll_work);
+        g_assert_true(offload_wait_count(NULL, fix, nested.prog, nested.cmd,
+                                         2, 5000));
+        offload_pump(NULL, 300);
+
+        g_assert_true(nested.done);
+        for (i = 0; i < G_N_ELEMENTS(expect); i++)
+        {
+            g_test_message("restarted in %s: %s %u times", expect[e].name,
+                           expect[i].name,
+                           offload_raised(&log, expect[i].name));
+            g_assert_cmpuint(offload_raised(&log, expect[i].name), ==,
+                             expect[i].n);
+        }
+        zfs_stop_free(m, &log, fix);
+    }
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -311,5 +380,7 @@ main(int argc, char *argv[])
     g_test_add_func("/fs_zfs/offload/failed-run", test_zfs_failed_run);
     g_test_add_func("/fs_zfs/offload/timed-out-run", test_zfs_timed_out_run);
     g_test_add_func("/fs_zfs/offload/event-order", test_zfs_event_order);
+    g_test_add_func("/fs_zfs/offload/restart-nested",
+                    test_zfs_restart_nested);
     return g_test_run();
 }

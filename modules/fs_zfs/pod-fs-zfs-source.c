@@ -325,10 +325,20 @@ pod_fs_zfs_module_read_line_cb(GObject      *source_object,
 
 /* --- Poll callback: check pool state, capacity, snapshots --- */
 
+/*
+ * What a poll remembers is put into the module before the first event is
+ * raised, and the comparison goes on with its own copy of the last answer.
+ * A handler can turn the loop, and stop and start the source in there: then
+ * a whole poll has been and gone when the event returns. It has to find
+ * this answer, or it raises the same events again, and it replaces what the
+ * module held.
+ */
 static void
 check_pool_state(PodFsZfsModule *self, const gchar *output)
 {
     g_autofree gchar *text = NULL;
+    g_autofree gchar *last_state = NULL;
+    guint  last_capacity;
     gchar **lines;
     gchar **fields;
     const gchar *health;
@@ -356,15 +366,19 @@ check_pool_state(PodFsZfsModule *self, const gchar *output)
         health = fields[1];
         capacity = (guint)strtoul(fields[2], NULL, 10);
 
+        last_state            = g_steal_pointer(&self->last_pool_state);
+        last_capacity         = self->last_capacity;
+        self->last_pool_state = g_strdup(health);
+        self->last_capacity   = capacity;
+
         /* Check for pool state change */
-        if (self->last_pool_state != NULL &&
-            g_strcmp0(self->last_pool_state, health) != 0)
+        if (last_state != NULL && g_strcmp0(last_state, health) != 0)
         {
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&builder, "{sv}", "pool",
                 pod_variant_new_string_lossy(fields[0]));
             g_variant_builder_add(&builder, "{sv}", "old_state",
-                pod_variant_new_string_lossy(self->last_pool_state));
+                pod_variant_new_string_lossy(last_state));
             g_variant_builder_add(&builder, "{sv}", "new_state",
                 pod_variant_new_string_lossy(health));
 
@@ -372,12 +386,9 @@ check_pool_state(PodFsZfsModule *self, const gchar *output)
                        g_variant_builder_end(&builder));
         }
 
-        g_free(self->last_pool_state);
-        self->last_pool_state = g_strdup(health);
-
         /* Check capacity threshold */
         if (capacity >= self->capacity_threshold &&
-            self->last_capacity < self->capacity_threshold)
+            last_capacity < self->capacity_threshold)
         {
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&builder, "{sv}", "pool",
@@ -390,8 +401,6 @@ check_pool_state(PodFsZfsModule *self, const gchar *output)
             emit_event(self, "on_capacity_threshold",
                        g_variant_builder_end(&builder));
         }
-
-        self->last_capacity = capacity;
     }
 
     g_strfreev(fields);
@@ -403,9 +412,10 @@ check_snapshots(PodFsZfsModule *self, const gchar *output)
 {
     g_autofree gchar      *text  = NULL;
     g_autoptr(GHashTable)  known = NULL;
+    g_autoptr(GPtrArray)   last  = NULL;
+    g_autoptr(GPtrArray)   current_snapshots = NULL;
     gchar                **lines;
     guint                  i;
-    GPtrArray             *current_snapshots;
 
     if (output == NULL)
         return;
@@ -418,14 +428,16 @@ check_snapshots(PodFsZfsModule *self, const gchar *output)
     for (i = 0; lines[i] != NULL && lines[i][0] != '\0'; i++)
         g_ptr_array_add(current_snapshots, g_strdup(lines[i]));
 
+    last = g_steal_pointer(&self->last_snapshots);
+    self->last_snapshots = g_ptr_array_ref(current_snapshots);
+
     /* Compare with last known snapshots to detect new ones */
-    if (self->last_snapshots != NULL)
+    if (last != NULL)
     {
         /* By name: a pool can have thousands, and this is the loop. */
         known = g_hash_table_new(g_str_hash, g_str_equal);
-        for (i = 0; i < self->last_snapshots->len; i++)
-            g_hash_table_add(known,
-                             g_ptr_array_index(self->last_snapshots, i));
+        for (i = 0; i < last->len; i++)
+            g_hash_table_add(known, g_ptr_array_index(last, i));
 
         for (i = 0; i < current_snapshots->len; i++)
         {
@@ -477,11 +489,6 @@ check_snapshots(PodFsZfsModule *self, const gchar *output)
             }
         }
     }
-
-    /* Replace cached snapshot list */
-    if (self->last_snapshots != NULL)
-        g_ptr_array_unref(self->last_snapshots);
-    self->last_snapshots = current_snapshots;
 
     g_strfreev(lines);
 }

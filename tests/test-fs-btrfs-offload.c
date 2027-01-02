@@ -349,6 +349,86 @@ test_btrfs_restart_in_event(void)
     btrfs_stop_free(m, &log, fix);
 }
 
+/*
+ * One poll raises every event there is. Whichever of them a handler restarts
+ * the source in, with a whole poll inside the event, each is raised once:
+ * the new poll finds what the old one has raised, and the old one goes on
+ * with an answer of its own. Under ASan it also shows who still reads what
+ * the new poll has replaced.
+ */
+static void
+test_btrfs_restart_nested(void)
+{
+    static const struct { const gchar *name; guint n; } expect[] = {
+        { "on_scrub_complete", 1 },
+        { "on_balance_complete", 1 },
+        { "on_device_error", 2 },
+        { "on_capacity_threshold", 1 },
+        { "on_subvolume_created", 2 },
+        { "on_subvolume_deleted", 1 }
+    };
+    guint e;
+    guint i;
+
+    for (e = 0; e < G_N_ELEMENTS(expect); e++)
+    {
+        OffloadFix *fix;
+        PodFsBtrfsModule *m;
+        OffloadLog log;
+        OffloadNested nested;
+        GError *error = NULL;
+
+        fix = offload_begin("instant");
+        offload_set_out(fix, "btrfs", "balance", "Balance is running\n");
+        offload_set_out(fix, "btrfs", "device",
+                        "[/dev/sda1].write_io_errs 0\n"
+                        "[/dev/sdb1].write_io_errs 0\n");
+        m = btrfs_new(5000);
+        offload_log_init(&log, NULL);
+        memset(&nested, 0, sizeof(nested));
+        nested.fix   = fix;
+        nested.event = expect[e].name;
+        nested.prog  = "btrfs";
+        nested.cmd   = "subvolume";
+        g_signal_connect(m, "event-fired", G_CALLBACK(offload_on_event), &log);
+        g_signal_connect(m, "event-fired",
+                         G_CALLBACK(offload_restart_nested), &nested);
+        g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL,
+                                             &error));
+        g_assert_no_error(error);
+        g_assert_true(offload_wait_count(NULL, fix, nested.prog, nested.cmd,
+                                         1, 5000));
+        offload_pump(NULL, 200);
+        g_assert_cmpuint(log.names->len, ==, 0);
+
+        offload_set_out(fix, "btrfs", "scrub", "Status: finished\n");
+        offload_set_out(fix, "btrfs", "balance", "No balance found\n");
+        offload_set_out(fix, "btrfs", "device",
+                        "[/dev/sda1].write_io_errs 1\n"
+                        "[/dev/sdb1].write_io_errs 1\n");
+        offload_set_out(fix, "btrfs", "filesystem",
+                        "Used: 90\nDevice size: 100\n");
+        offload_set_out(fix, "btrfs", "subvolume",
+                        "ID 257 gen 2 top level 5 path extra\n"
+                        "ID 258 gen 2 top level 5 path more\n");
+        pod_source_work_kick(m->poll_work);
+        g_assert_true(offload_wait_count(NULL, fix, nested.prog, nested.cmd,
+                                         2, 5000));
+        offload_pump(NULL, 300);
+
+        g_assert_true(nested.done);
+        for (i = 0; i < G_N_ELEMENTS(expect); i++)
+        {
+            g_test_message("restarted in %s: %s %u times", expect[e].name,
+                           expect[i].name,
+                           offload_raised(&log, expect[i].name));
+            g_assert_cmpuint(offload_raised(&log, expect[i].name), ==,
+                             expect[i].n);
+        }
+        btrfs_stop_free(m, &log, fix);
+    }
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -369,5 +449,7 @@ main(int argc, char *argv[])
     g_test_add_func("/fs_btrfs/offload/event-order", test_btrfs_event_order);
     g_test_add_func("/fs_btrfs/offload/restart-in-event",
                     test_btrfs_restart_in_event);
+    g_test_add_func("/fs_btrfs/offload/restart-nested",
+                    test_btrfs_restart_nested);
     return g_test_run();
 }

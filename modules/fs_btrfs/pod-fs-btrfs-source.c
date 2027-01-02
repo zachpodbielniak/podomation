@@ -93,6 +93,15 @@ typedef struct {
     gint64 generation_errs;
 } DeviceErrorCounts;
 
+/*
+ * What a poll remembers is put into the module before the first event is
+ * raised, and the comparison goes on with its own copy of the last answer.
+ * A handler can turn the loop, and stop and start the source in there: then
+ * a whole poll has been and gone when the event returns. It has to find
+ * this answer, or it raises the same events again, and it replaces what the
+ * module held.
+ */
+
 /* ------------------------------------------------------------------ */
 /* Poll: scrub status                                                 */
 /* ------------------------------------------------------------------ */
@@ -101,6 +110,7 @@ static void
 poll_scrub_status(PodFsBtrfsModule *self, const gchar *output)
 {
     gboolean scrub_running;
+    gboolean was_running;
     GVariantBuilder builder;
     GVariant *event_data;
     gchar **lines;
@@ -116,8 +126,10 @@ poll_scrub_status(PodFsBtrfsModule *self, const gchar *output)
     /* Parse scrub status output */
     scrub_running = (strstr(output, "running") != NULL &&
                      strstr(output, "no stats") == NULL);
+    was_running = self->last_scrub_running;
+    self->last_scrub_running = scrub_running;
 
-    if (!scrub_running && self->last_scrub_running)
+    if (!scrub_running && was_running)
     {
         /* Scrub just completed - parse details */
         lines = g_strsplit(output, "\n", -1);
@@ -182,8 +194,6 @@ poll_scrub_status(PodFsBtrfsModule *self, const gchar *output)
                               "on_scrub_complete", event_data);
         g_variant_unref(event_data);
     }
-
-    self->last_scrub_running = scrub_running;
 }
 
 /* ------------------------------------------------------------------ */
@@ -194,6 +204,7 @@ static void
 poll_balance_status(PodFsBtrfsModule *self, const gchar *output)
 {
     gboolean balance_running;
+    gboolean was_running;
     GVariantBuilder builder;
     GVariant *event_data;
     gchar **lines;
@@ -201,10 +212,16 @@ poll_balance_status(PodFsBtrfsModule *self, const gchar *output)
     gint64 chunks_relocated = 0;
     gint64 chunks_considered = 0;
 
+    /* No output is an error, or that no balance is running. */
+    balance_running = (output != NULL &&
+                       (strstr(output, "running") != NULL ||
+                        strstr(output, "in progress") != NULL));
+    was_running = self->last_balance_running;
+    self->last_balance_running = balance_running;
+
     if (output == NULL)
     {
-        /* balance not running or error */
-        if (self->last_balance_running)
+        if (was_running)
         {
             /* Balance just completed but we can't get details */
             g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
@@ -220,14 +237,10 @@ poll_balance_status(PodFsBtrfsModule *self, const gchar *output)
                                   "on_balance_complete", event_data);
             g_variant_unref(event_data);
         }
-        self->last_balance_running = FALSE;
         return;
     }
 
-    balance_running = (strstr(output, "running") != NULL ||
-                       strstr(output, "in progress") != NULL);
-
-    if (!balance_running && self->last_balance_running)
+    if (!balance_running && was_running)
     {
         /* Balance completed - parse details */
         lines = g_strsplit(output, "\n", -1);
@@ -259,8 +272,6 @@ poll_balance_status(PodFsBtrfsModule *self, const gchar *output)
                               "on_balance_complete", event_data);
         g_variant_unref(event_data);
     }
-
-    self->last_balance_running = balance_running;
 }
 
 /* ------------------------------------------------------------------ */
@@ -272,7 +283,8 @@ poll_device_stats(PodFsBtrfsModule *self, const gchar *output)
 {
     gchar **lines;
     guint i;
-    GHashTable *new_stats;
+    g_autoptr(GHashTable) new_stats = NULL;
+    g_autoptr(GHashTable) last      = NULL;
 
     if (output == NULL)
         return;
@@ -350,8 +362,11 @@ poll_device_stats(PodFsBtrfsModule *self, const gchar *output)
     }
     g_strfreev(lines);
 
+    last = g_steal_pointer(&self->last_device_stats);
+    self->last_device_stats = g_hash_table_ref(new_stats);
+
     /* Compare with last stats and emit events for increases */
-    if (self->last_device_stats != NULL)
+    if (last != NULL)
     {
         GHashTableIter iter;
         gpointer key, value_ptr;
@@ -363,7 +378,7 @@ poll_device_stats(PodFsBtrfsModule *self, const gchar *output)
             DeviceErrorCounts *cur = value_ptr;
             DeviceErrorCounts *prev;
 
-            prev = g_hash_table_lookup(self->last_device_stats, dev);
+            prev = g_hash_table_lookup(last, dev);
             if (prev == NULL)
                 continue;
 
@@ -400,11 +415,6 @@ poll_device_stats(PodFsBtrfsModule *self, const gchar *output)
             }
         }
     }
-
-    if (self->last_device_stats != NULL)
-        g_hash_table_unref(self->last_device_stats);
-    self->last_device_stats = new_stats;
-
 }
 
 /* ------------------------------------------------------------------ */
@@ -419,6 +429,7 @@ poll_capacity(PodFsBtrfsModule *self, const gchar *output)
     gint64 data_used = 0;
     gint64 data_total = 0;
     guint capacity_percent;
+    guint last_capacity;
 
     if (output == NULL)
         return;
@@ -454,9 +465,12 @@ poll_capacity(PodFsBtrfsModule *self, const gchar *output)
     else
         capacity_percent = 0;
 
+    last_capacity       = self->last_capacity;
+    self->last_capacity = capacity_percent;
+
     /* Emit if threshold was crossed (from below to at-or-above) */
     if (capacity_percent >= self->capacity_threshold &&
-        self->last_capacity < self->capacity_threshold)
+        last_capacity < self->capacity_threshold)
     {
         GVariantBuilder builder;
         GVariant *event_data;
@@ -476,8 +490,6 @@ poll_capacity(PodFsBtrfsModule *self, const gchar *output)
                               "on_capacity_threshold", event_data);
         g_variant_unref(event_data);
     }
-
-    self->last_capacity = capacity_percent;
 }
 
 /* ------------------------------------------------------------------ */
@@ -567,7 +579,6 @@ poll_subvolumes(PodFsBtrfsModule *self, const gchar *output)
     ids     = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
     current = parse_subvolume_list(output, ids);
 
-    /* Before the events: they can stop the source. */
     last = g_steal_pointer(&self->last_subvolumes);
     self->last_subvolumes = g_ptr_array_ref(current);
 
