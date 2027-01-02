@@ -176,6 +176,19 @@ endpoint_answer_http(EndpointJob *job,
 		return;
 	}
 
+	if (g_strcmp0(job->verb, "large") == 0)
+	{
+		/* A right answer, with so many KiB of white space behind it. */
+		g_autofree gchar *space = g_strnfill((gsize)job->ms * 1024, ' ');
+
+		all = g_strdup_printf("HTTP/1.1 200 OK\r\nContent-Length: %u\r\n"
+		                      "Connection: close\r\n\r\n%s%s",
+		                      (guint)(strlen(body) + strlen(space)), body,
+		                      space);
+		endpoint_write(job->peer, all, strlen(all));
+		return;
+	}
+
 	all = g_strdup("HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n"
 	               "Connection: close\r\n\r\n{\"a\":");
 	endpoint_write(job->peer, all, strlen(all));

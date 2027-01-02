@@ -203,3 +203,7 @@ AI plugins link ai-glib's factory and its transitive MCP, YAML, XML and libdex d
 ** Dedicated CLI modules
 
 For independent YAML configurations and response session metadata, use [[file:ai_codex_cli.org][=ai_codex_cli=]], [[file:ai_cursor.org][=ai_cursor=]], or [[file:ai_antigravity.org][=ai_antigravity=]]. Each supports =new([session_id], [working_directory])= and provider-specific =options:=, matching the existing dedicated CLI modules. Selecting these providers through =ai_chat= remains supported.
+
+** How long an answer may be
+
+An answer of more than 4 MiB, as it comes from the model's server, is given up and the call fails (since 1.11.0). A request to a model follows no redirect: give =base_url= as the address that answers.

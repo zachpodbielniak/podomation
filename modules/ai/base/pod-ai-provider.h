@@ -8,6 +8,10 @@
 
 #include <ai-glib.h>
 
+/* How many bytes a model's answer may have, as it is on the wire after
+ * decompression: some times what the longest answer of a model is. */
+#define POD_AI_ANSWER_MAX ((guint64)4 * 1024 * 1024)
+
 /**
  * pod_ai_provider_new:
  * @name: provider name or alias understood by ai-glib
@@ -49,6 +53,11 @@ pod_ai_provider_new(const gchar *name,
                     "provider '%s' is not an HTTP provider", name);
         return NULL;
     }
+
+    /* ai-glib would take 64 MiB of each answer, and many can be out. */
+    if (AI_IS_CLIENT(client))
+        ai_client_set_max_response_bytes(AI_CLIENT(client),
+                                         POD_AI_ANSWER_MAX);
 
     return AI_PROVIDER(g_steal_pointer(&client));
 }

@@ -791,6 +791,27 @@ test_decides(void)
 	bench_clear(&b);
 }
 
+/* A model's answer that is too long is no answer, and the rule fails. */
+static void
+test_model_says_too_much(void)
+{
+	Bench b;
+
+	bench_init(&b, &kinds[1], FALSE,
+		"pod p = mock_source->New();\n"
+		"p->on_x => @CALL@ | rec->note(\"went on {event->n}\");");
+	bench_filter(&b, "large-900-good");
+	bench_run_until(b.rec->log, "[done]");
+	g_assert_cmpstr(b.rec->log->str, ==, "[went on large-900-good][done]");
+	g_string_truncate(b.rec->log, 0);
+	g_string_truncate(b.done, 0);
+	bench_filter(&b, "large-1100-good");
+	bench_run_until(b.rec->log, "[done]");
+	g_assert_cmpstr(b.rec->log->str, ==, "[done]");
+	g_assert_cmpstr(b.done->str, ==, "failed ");
+	bench_clear(&b);
+}
+
 /*
  * A call from a source of a loop that a handler waits in is on the stack of
  * that handler's event, and must not park it: the loop is on that stack, too.
@@ -987,6 +1008,7 @@ main(int   argc,
 		add("two-at-once", &kinds[i], test_two);
 	}
 	g_test_add_func("/parking/filter-decided-by-a-model", test_decides);
+	g_test_add_func("/parking/model-says-too-much", test_model_says_too_much);
 	g_test_add_func("/parking/many", test_many);
 	g_test_add_func("/parking/pod-removed", test_pod_removed);
 	g_test_add_func("/parking/nested-loop", test_nested_loop);
