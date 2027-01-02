@@ -6,7 +6,7 @@
 The nine listeners used to bind =0.0.0.0= with no secret and take an event from anybody who could reach the port. Since 1.11.0 the address comes from one helper:
 
 - =bind_address= set by the operator is used as given. ="0.0.0.0"= and ="::"= are every interface. Left out of the config, the property stays %NULL. =""= is the same as %NULL: an empty string in this file means there is none, the way =webhook_secret: ""= does, and emptying the field does not open the port.
-- %NULL or =""= and senders checked (a non-empty =webhook_secret=, =signing_secret=, =public_key= or =auth_user=): every interface, as before.
+- %NULL or =""= and senders checked (a non-empty =webhook_secret=, =signing_secret=, =public_key=, or both =auth_user= and =auth_pass=): every interface, as before. A name with no password is not checked.
 - %NULL or =""= and senders not checked: =127.0.0.1=, and one warning that names the secret option and =bind_address=.
 - A set address that is not loopback (=127.0.0.0/8= or =::1=, judged with =GInetAddress=; =0.0.0.0= and =::= are every interface) with nobody checked: one warning that anybody who can reach the port can make up events. That warning replaces the old "accepting all incoming webhooks" lines. There is not a second one.
 

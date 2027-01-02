@@ -901,6 +901,129 @@ test_configure_clears_bind(void)
 	g_object_unref(module);
 }
 
+static const Listener *
+listener_named(const gchar *name)
+{
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(listeners); i++)
+	{
+		if (strcmp(listeners[i].name, name) == 0)
+			return &listeners[i];
+	}
+	g_assert_not_reached();
+	return NULL;
+}
+
+static gchar *
+module_so(const gchar *name)
+{
+	g_autofree gchar *exe = g_file_read_link("/proc/self/exe", NULL);
+	g_autofree gchar *dir = g_path_get_dirname(exe);
+
+	return g_strdup_printf("%s/../modules/libpod-module-%s.so", dir, name);
+}
+
+static gboolean
+server_start_user(Server *server, const Listener *kind,
+                  const gchar *user, GError **error)
+{
+	PodModule *loaded;
+
+	loaded = pod_module_manager_get_module(manager, kind->name);
+	g_assert_nonnull(loaded);
+
+	server->kind    = kind;
+	server->context = g_main_context_new();
+	server->events  = g_string_new(NULL);
+	server->data    = NULL;
+	server->port    = free_port();
+	server->module  = g_object_new(G_OBJECT_TYPE(loaded),
+	                               kind->port_property, server->port,
+	                               "auth-user", user,
+	                               NULL);
+	if (g_object_class_find_property(G_OBJECT_GET_CLASS(server->module),
+	                                 "webhook-path") != NULL)
+		g_object_set(server->module, "webhook-path", "/hook", NULL);
+	if (strcmp(kind->name, "http") == 0)
+		g_object_set(server->module, "enable-body-parsing", TRUE, NULL);
+	g_signal_connect(server->module, "event-fired", G_CALLBACK(on_event),
+	                 server);
+	g_string_truncate(logged, 0);
+	return pod_event_source_start(POD_EVENT_SOURCE(server->module),
+	                              server->context, error);
+}
+
+static guint
+post_basic(Server *server, const gchar *user, const gchar *pass,
+           const gchar *body, gboolean authorize)
+{
+	Client            client;
+	g_autofree gchar *pair = NULL;
+	g_autofree gchar *b64 = NULL;
+	gsize             length = strlen(body);
+	guint             status;
+
+	client_init(&client, server);
+	g_string_append_printf(client.head,
+	                       "POST /hook HTTP/1.1\r\nHost: h\r\n"
+	                       "Connection: close\r\n"
+	                       "Content-Type: application/json\r\n");
+	if (authorize)
+	{
+		pair = g_strdup_printf("%s:%s", user, pass != NULL ? pass : "");
+		b64 = g_base64_encode((const guchar *)pair, strlen(pair));
+		g_string_append_printf(client.head,
+		                       "Authorization: Basic %s\r\n", b64);
+	}
+	g_string_append_printf(client.head, "Content-Length: %" G_GSIZE_FORMAT
+	                       "\r\n\r\n", length);
+	g_string_append_len(client.body, body, (gssize)length);
+	status = client_run(&client, server);
+	client_clear(&client);
+	return status;
+}
+
+/* A name and no password is asked for, and it is not a checked sender. */
+static void
+test_name_only(void)
+{
+	static const gchar *const names[] = { "http", "alertmanager" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+	{
+		const Listener   *kind = listener_named(names[i]);
+		Server            server;
+		g_autoptr(GError) error = NULL;
+
+		memset(&server, 0, sizeof(server));
+		g_assert_true(server_start_user(&server, kind, "me", &error));
+		g_assert_no_error(error);
+		g_assert_true(listeners_are(server.port, FALSE));
+		g_assert_false(listeners_are(server.port, TRUE));
+		g_assert_cmpuint(count_of(logged->str, "listening on 127.0.0.1"),
+		                 ==, 1);
+		g_assert_nonnull(strstr(logged->str, "auth_pass"));
+		g_assert_null(strstr(logged->str, "make up events"));
+
+		g_assert_cmpuint(post_basic(&server, "me", "", kind->body, TRUE),
+		                 ==, 200);
+		assert_verified(&server, FALSE);
+
+		g_string_truncate(server.events, 0);
+		g_clear_pointer(&server.data, g_variant_unref);
+		g_assert_cmpuint(post_basic(&server, "other", "", kind->body, TRUE),
+		                 ==, 401);
+		g_assert_cmpstr(server.events->str, ==, "");
+
+		g_string_truncate(server.events, 0);
+		g_assert_cmpuint(post_basic(&server, "me", "", kind->body, FALSE),
+		                 ==, 401);
+		server_stop(&server);
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -959,5 +1082,6 @@ main(int argc, char *argv[])
 	g_test_add_func("/webhook-bind/discord-deferred", test_discord_deferred);
 	g_test_add_func("/webhook-bind/slack-challenge", test_slack_challenge);
 
+	g_test_add_func("/webhook-bind/name-only", test_name_only);
 	return g_test_run();
 }

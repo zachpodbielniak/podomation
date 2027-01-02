@@ -128,9 +128,12 @@ pod_http_module_get_help(PodModule *module)
         "\n"
         "NOTES\n"
         "  - Built on libsoup; supports HTTP/1.1.\n"
-        "  - With no auth_user the listener stays on 127.0.0.1 unless\n"
-        "    bind_address is set. \"0.0.0.0\" or \"::\" with no auth_user opens\n"
-        "    the port: anybody who can reach it can make up events.\n"
+        "  - With no auth_user and auth_pass the listener stays on\n"
+        "    127.0.0.1 unless bind_address is set. A name alone is still\n"
+        "    asked for, and it is not a credential: verified stays false\n"
+        "    and the warning names auth_pass. \"0.0.0.0\" or \"::\" with\n"
+        "    no complete password opens the port: anybody who can reach\n"
+        "    it can make up events.\n"
         "  - A bad password is 401 and no event. Every event has a boolean\n"
         "    verified, TRUE only when this request's password was checked\n"
         "    and right. The request JSON cannot set that field.\n"
@@ -385,9 +388,10 @@ pod_http_module_class_init(PodHttpModuleClass *klass)
         g_param_spec_string("bind-address",
                             "Bind Address",
                             "Address to listen on. NULL (the default) is "
-                            "127.0.0.1 until auth_user is set, and every "
-                            "interface once it is. \"\" is unset. An address "
-                            "set here is used as given.",
+                            "127.0.0.1 until auth_user and auth_pass are "
+                            "both set, and every interface once they are. "
+                            "\"\" is unset. An address set here is used as "
+                            "given.",
                             NULL,
                             G_PARAM_READWRITE |
                             G_PARAM_CONSTRUCT |

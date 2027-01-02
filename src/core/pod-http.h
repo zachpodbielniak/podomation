@@ -376,7 +376,10 @@ GBytes *pod_http_send_and_read_prefix_finish(SoupSession   *session,
  * With nothing set and senders verified, the return is %NULL: every
  * interface, as before. With nothing set and senders not verified, the
  * return is `127.0.0.1` and one warning names both ways out,
- * @verify_option or `bind_address`.
+ * @verify_option or `bind_address`. For http and alertmanager,
+ * @senders_verified is pod_http_basic_auth_complete(): a name with no
+ * password is not a checked sender, and @verify_option is then
+ * `auth_pass`.
  *
  * Returns: (transfer full) (nullable): the address, or %NULL for every
  *   interface
@@ -449,9 +452,12 @@ gboolean pod_http_server_listen(SoupServer    *server,
  * settings let in. Without a name nobody is asked for anything, which is
  * allowed; pod_http_listen_address() is the one warning about that, so
  * this function stays quiet and the listener is not warned twice. A name
- * with no password is allowed and a warning. A password with no name
- * would not be asked for either, and somebody who set one did not mean
- * that, so it is refused.
+ * with no password is allowed here: the name is still asked for, and
+ * pod_http_listen_address() is the one warning, naming `auth_pass`,
+ * because that pair is not a checked sender (see
+ * pod_http_basic_auth_complete()). A password with no name would not be
+ * asked for either, and somebody who set one did not mean that, so it
+ * is refused.
  *
  * Returns: %FALSE with @error set when the listener should not open
  */
@@ -459,5 +465,23 @@ gboolean pod_http_check_basic_auth(const gchar  *module_name,
                                    const gchar  *auth_user,
                                    const gchar  *auth_pass,
                                    GError      **error);
+
+/**
+ * pod_http_basic_auth_complete:
+ * @auth_user: (nullable): the name callers have to give
+ * @auth_pass: (nullable): the password that goes with it
+ *
+ * Whether both are set and not empty. A name alone is still asked for,
+ * and it is not a checked sender: the listener stays on loopback unless
+ * `bind_address` says otherwise, and `verified` on the event is %FALSE.
+ * White space alone is not empty; pod_module_check_credentials() refuses
+ * that before the listener opens.
+ *
+ * Returns: %TRUE when name and password are both there
+ *
+ * Since: 1.11.0
+ */
+gboolean pod_http_basic_auth_complete(const gchar *auth_user,
+                                      const gchar *auth_pass);
 
 G_END_DECLS

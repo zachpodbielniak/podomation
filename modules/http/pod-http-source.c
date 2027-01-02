@@ -209,12 +209,15 @@ pod_http_module_request_handler(SoupServer        *server,
     (void)query;
 
     /*
-     * verified is this request: TRUE only after Basic auth was required
-     * and matched. The body is stamped afterwards, so a JSON "verified"
-     * member cannot set the field.
+     * The name is still asked for when only the name is set. verified
+     * is this request, and only when the password was there to check:
+     * a name alone matches an empty password and is not a credential.
+     * The body is stamped afterwards, so a JSON "verified" member
+     * cannot set the field.
      */
-    verified = self->auth_user != NULL && self->auth_user[0] != '\0';
-    if (verified)
+    verified = pod_http_basic_auth_complete(self->auth_user,
+                                            self->auth_pass);
+    if (self->auth_user != NULL && self->auth_user[0] != '\0')
     {
         SoupMessageHeaders *req_headers;
         const gchar        *auth;
@@ -287,12 +290,16 @@ pod_http_module_start(PodEventSource  *source,
     {
         g_autofree gchar *listen_address = NULL;
         gboolean          senders_verified;
+        const gchar      *missing;
 
-        senders_verified = self->auth_user != NULL &&
-                           self->auth_user[0] != '\0';
+        senders_verified = pod_http_basic_auth_complete(self->auth_user,
+                                                        self->auth_pass);
+        missing = (self->auth_user != NULL &&
+                   self->auth_user[0] != '\0' &&
+                   !senders_verified) ? "auth_pass" : "auth_user";
         listen_address = pod_http_listen_address("http", self->bind_address,
                                                  senders_verified,
-                                                 "auth_user");
+                                                 missing);
         ok = pod_http_server_listen(self->server, listen_address, self->port,
                                     context, &local_error);
     }

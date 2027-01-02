@@ -947,15 +947,18 @@ pod_http_check_basic_auth(const gchar  *module_name,
         return FALSE;
     }
 
-    /* No name: pod_http_listen_address() warns once. Not this too. */
-    if (!has_user)
-        return TRUE;
-
-    if (!has_pass)
-        g_warning("%s: %s, accepting auth_user with an empty password",
-                  module_name,
-                  auth_pass != NULL ? "auth_pass is set but empty"
-                                    : "no auth_pass configured");
-
+    /*
+     * No name, or a name and no password: pod_http_listen_address()
+     * warns once, and names auth_pass when the name is the only half.
+     * Not this too.
+     */
     return TRUE;
+}
+
+gboolean
+pod_http_basic_auth_complete(const gchar *auth_user,
+                             const gchar *auth_pass)
+{
+    return auth_user != NULL && auth_user[0] != '\0' &&
+           auth_pass != NULL && auth_pass[0] != '\0';
 }

@@ -1012,8 +1012,8 @@ test_open_basic_auth(void)
     } settings[] = {
         { NULL, NULL, "make up events" },
         { "",   NULL, "make up events" },
-        { "me", NULL, "no auth_pass configured, accepting auth_user" },
-        { "me", "",   "auth_pass is set but empty, accepting auth_user" },
+        { "me", NULL, "auth_pass" },
+        { "me", "",   "auth_pass" },
         { "me", "pw", NULL }
     };
     static const gchar *const modules[] = { "http", "alertmanager" };
@@ -1052,11 +1052,17 @@ test_open_basic_auth(void)
             g_assert_nonnull(strstr(error->message, "nowhere"));
 
             if (settings[j].said == NULL)
-                g_assert_null(strstr(said, "accepting"));
+                g_assert_null(strstr(said, "make up events"));
             else
             {
+                const gchar *hit;
+
                 g_assert_nonnull(strstr(said, settings[j].said));
                 g_assert_nonnull(strstr(said, modules[i]));
+                g_assert_null(strstr(said, "accepting"));
+                hit = strstr(said, "make up events");
+                g_assert_nonnull(hit);
+                g_assert_null(strstr(hit + 1, "make up events"));
             }
             g_object_unref(engine);
         }
