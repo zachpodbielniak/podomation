@@ -158,6 +158,11 @@ $(OUTDIR)/tests/test-lsp-completion $(OUTDIR)/tests/test-lsp-interpolation: $(OU
 $(OUTDIR)/tests/test-webhook-bind: $(TESTDIR)/test-webhook-bind.c $(LIB_STATIC) | $(OUTDIR)/tests modules
 	$(CC) $(CFLAGS) $(if $(shell pkg-config --exists gnutls && echo 1),-DHAVE_GNUTLS=1 $(shell pkg-config --cflags gnutls)) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS) $(shell pkg-config --libs gnutls 2>/dev/null)
 
+# Includes the discord sources. The window is compiled only with GnuTLS,
+# which is also how the module itself is built.
+$(OUTDIR)/tests/test-discord-module: $(TESTDIR)/test-discord-module.c $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(if $(shell pkg-config --exists gnutls && echo 1),-DHAVE_GNUTLS=1 $(shell pkg-config --cflags gnutls)) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(LDFLAGS) $(shell pkg-config --libs gnutls 2>/dev/null)
+
 $(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
 

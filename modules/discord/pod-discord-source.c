@@ -75,12 +75,42 @@ hex_decode(const gchar *hex,
 
 #endif /* HAVE_GNUTLS */
 
+#ifdef HAVE_GNUTLS
+/*
+ * Same window as slack_verify_signature(): 300 seconds either side of
+ * now, and the boundary itself is still inside. A timestamp that is not
+ * a whole number is refused. Discord sends the digits alone.
+ */
+static gboolean
+discord_timestamp_fresh(const gchar *ts_header)
+{
+    gchar *end = NULL;
+    gint64 ts;
+    gint64 now;
+
+    if (ts_header == NULL || ts_header[0] == '\0')
+        return FALSE;
+
+    ts = g_ascii_strtoll(ts_header, &end, 10);
+    if (end == ts_header || *end != '\0')
+        return FALSE;
+
+    now = (gint64)g_get_real_time() / G_USEC_PER_SEC;
+    if (ts <= 0 || (now - ts) > 300 || (ts - now) > 300)
+        return FALSE;
+
+    return TRUE;
+}
+#endif /* HAVE_GNUTLS */
+
 /* --- Ed25519 signature verification --- */
 
 /*
  * Discord uses Ed25519 signatures.
  * Signed message = timestamp_bytes + body_bytes
  * Public key and signature are hex-encoded.
+ * The timestamp is the same window as Slack: 300 seconds either way.
+ * One that is not a number is refused.
  *
  * Requires GnuTLS for actual Ed25519 verification.
  * If GnuTLS is not available (HAVE_GNUTLS not defined), a call that should
@@ -115,6 +145,9 @@ discord_verify_signature(const gchar *public_key_hex,
         return FALSE;
 
     if (ts_header == NULL || ts_header[0] == '\0')
+        return FALSE;
+
+    if (!discord_timestamp_fresh(ts_header))
         return FALSE;
 
     /* Decode hex public key (32 bytes for Ed25519) */

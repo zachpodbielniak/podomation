@@ -10,6 +10,16 @@
 #include <podomation.h>
 #include <string.h>
 
+#ifdef HAVE_GNUTLS
+/* A timestamp inside the 300 s window, so a later check is reached. */
+static gchar *
+fresh_timestamp(void)
+{
+	return g_strdup_printf("%" G_GINT64_FORMAT,
+	                       (gint64)(g_get_real_time() / G_USEC_PER_SEC));
+}
+#endif
+
 /*
  * Include the module sources directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
@@ -545,6 +555,9 @@ test_discord_module_verify_signature_bad_key_hex(void)
 
 #ifdef HAVE_GNUTLS
 	/* Too short, not valid hex */
+	{
+	g_autofree gchar *ts = fresh_timestamp();
+
 	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
 	                      "*invalid public_key hex*");
 	result = discord_verify_signature(
@@ -553,10 +566,11 @@ test_discord_module_verify_signature_bad_key_hex(void)
 	    "aabbccddeeff00112233445566778899"
 	    "aabbccddeeff00112233445566778899"
 	    "aabbccddeeff00112233445566778899",
-	    "1700000000",
+	    ts,
 	    body, strlen(body));
 	g_test_assert_expected_messages();
 	g_assert_false(result);
+	}
 #else
 	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*");
 	result = discord_verify_signature(
@@ -584,16 +598,20 @@ test_discord_module_verify_signature_bad_sig_hex(void)
 
 #ifdef HAVE_GNUTLS
 	/* sig_header is too short (not 128 hex chars / 64 bytes) */
+	{
+	g_autofree gchar *ts = fresh_timestamp();
+
 	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
 	                      "*invalid X-Signature-Ed25519*");
 	result = discord_verify_signature(
 	    "aabbccddeeff00112233445566778899"
 	    "aabbccddeeff001122334455667788aa",
 	    "tooshort",
-	    "1700000000",
+	    ts,
 	    body, strlen(body));
 	g_test_assert_expected_messages();
 	g_assert_false(result);
+	}
 #else
 	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING, "*");
 	result = discord_verify_signature(
@@ -617,11 +635,13 @@ test_discord_module_verify_signature_wrong_sig(void)
 #ifdef HAVE_GNUTLS
 	const gchar *body = "{\"type\":2}";
 	gboolean result;
+	g_autofree gchar *ts = fresh_timestamp();
 
 	/*
 	 * Provide correctly-sized but garbage key and signature hex.
 	 * GnuTLS may fail on key import or on verify; either way the
-	 * function must return FALSE.
+	 * function must return FALSE. The timestamp is this second, so
+	 * the window is not what refuses it.
 	 */
 	result = discord_verify_signature(
 	    "aabbccddeeff00112233445566778899"
@@ -630,7 +650,7 @@ test_discord_module_verify_signature_wrong_sig(void)
 	    "aabbccddeeff00112233445566778899"
 	    "aabbccddeeff00112233445566778899"
 	    "aabbccddeeff00112233445566778899",
-	    "1700000000",
+	    ts,
 	    body, strlen(body));
 	g_assert_false(result);
 #else
@@ -1163,6 +1183,73 @@ test_discord_module_property_roundtrip_bind_address(void)
 	g_object_unref(m);
 }
 
+#ifdef HAVE_GNUTLS
+
+/* A second with room left in it, so the edge is still the edge when checked. */
+static gint64
+window_now(void)
+{
+	gint64 now;
+
+	do
+		now = g_get_real_time();
+	while ((now % G_USEC_PER_SEC) > 200000L);
+
+	return now / G_USEC_PER_SEC;
+}
+
+/*
+ * The window is decided before the key is decoded. A timestamp inside it
+ * reaches the hex warning. One outside it does not.
+ */
+static void
+test_discord_timestamp_window(void)
+{
+	const gchar *sig =
+		"aabbccddeeff00112233445566778899"
+		"aabbccddeeff00112233445566778899"
+		"aabbccddeeff00112233445566778899"
+		"aabbccddeeff00112233445566778899";
+	const gchar *body = "{\"type\":2}";
+	gint64       now;
+	gchar        ts[64];
+
+	g_assert_false(discord_verify_signature(
+		"deadbeef", sig, "not-a-number", body, strlen(body)));
+	g_assert_false(discord_verify_signature(
+		"deadbeef", sig, "12x", body, strlen(body)));
+	g_assert_false(discord_verify_signature(
+		"deadbeef", sig, "2020", body, strlen(body)));
+
+	now = window_now();
+	g_snprintf(ts, sizeof(ts), "%" G_GINT64_FORMAT, now - 300);
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*invalid public_key hex*");
+	g_assert_false(discord_verify_signature(
+		"deadbeef", sig, ts, body, strlen(body)));
+	g_test_assert_expected_messages();
+
+	now = window_now();
+	g_snprintf(ts, sizeof(ts), "%" G_GINT64_FORMAT, now + 300);
+	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+	                      "*invalid public_key hex*");
+	g_assert_false(discord_verify_signature(
+		"deadbeef", sig, ts, body, strlen(body)));
+	g_test_assert_expected_messages();
+
+	now = window_now();
+	g_snprintf(ts, sizeof(ts), "%" G_GINT64_FORMAT, now - 301);
+	g_assert_false(discord_verify_signature(
+		"deadbeef", sig, ts, body, strlen(body)));
+
+	now = window_now();
+	g_snprintf(ts, sizeof(ts), "%" G_GINT64_FORMAT, now + 301);
+	g_assert_false(discord_verify_signature(
+		"deadbeef", sig, ts, body, strlen(body)));
+}
+
+#endif /* HAVE_GNUTLS */
+
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
@@ -1227,6 +1314,10 @@ main(int   argc,
 	                test_discord_module_verify_signature_bad_sig_hex);
 	g_test_add_func("/discord-module/verify-signature-wrong-sig",
 	                test_discord_module_verify_signature_wrong_sig);
+#ifdef HAVE_GNUTLS
+	g_test_add_func("/discord-module/timestamp-window",
+	                test_discord_timestamp_window);
+#endif
 	g_test_add_func("/discord-module/unknown-handler",
 	                test_discord_module_unknown_handler);
 	g_test_add_func("/discord-module/multiple-instances",

@@ -420,11 +420,13 @@ client_head(Client *client, const Server *server, const gchar *body,
 	else if (good)
 	{
 #ifdef HAVE_GNUTLS
-		g_autofree gchar *hex = ed25519_sign_hex("1", body, length);
+		gint64            now = g_get_real_time() / G_USEC_PER_SEC;
+		g_autofree gchar *ts = g_strdup_printf("%" G_GINT64_FORMAT, now);
+		g_autofree gchar *hex = ed25519_sign_hex(ts, body, length);
 
 		g_string_append_printf(head, "%s: %s\r\n"
-		                       "X-Signature-Timestamp: 1\r\n",
-		                       kind->header, hex);
+		                       "X-Signature-Timestamp: %s\r\n",
+		                       kind->header, hex, ts);
 #else
 		g_string_append_printf(head, "%s: %0128d\r\n"
 		                       "X-Signature-Timestamp: 1\r\n",
@@ -1256,6 +1258,107 @@ test_blank_from_file(void)
 	g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+#ifdef HAVE_GNUTLS
+
+static guint
+discord_post_ts(Server *server, const gchar *ts)
+{
+	const gchar      *body = server->kind->body;
+	g_autofree gchar *hex = ed25519_sign_hex(ts, body, strlen(body));
+	Client            client;
+	guint             status;
+	gsize             length = strlen(body);
+
+	client_init(&client, server);
+	g_string_append_printf(client.head,
+	                       "POST /hook HTTP/1.1\r\nHost: h\r\n"
+	                       "Connection: close\r\n"
+	                       "Content-Type: application/json\r\n"
+	                       "%s: %s\r\n"
+	                       "X-Signature-Timestamp: %s\r\n"
+	                       "Content-Length: %" G_GSIZE_FORMAT "\r\n\r\n",
+	                       server->kind->header, hex, ts, length);
+	g_string_append_len(client.body, body, (gssize)length);
+	status = client_run(&client, server);
+	client_clear(&client);
+	return status;
+}
+
+static void
+discord_expect(Server *server, gint64 delta, guint want)
+{
+	guint i;
+
+	for (i = 0; i < 6; i++)
+	{
+		gint64            now = g_get_real_time() / G_USEC_PER_SEC;
+		g_autofree gchar *ts = g_strdup_printf("%" G_GINT64_FORMAT,
+		                                       now + delta);
+		guint             status;
+		gint64            after;
+
+		g_string_truncate(server->events, 0);
+		g_clear_pointer(&server->data, g_variant_unref);
+		status = discord_post_ts(server, ts);
+		after = g_get_real_time() / G_USEC_PER_SEC;
+		if (now != after)
+			continue;
+		g_assert_cmpuint(status, ==, want);
+		if (want == 200)
+		{
+			g_assert_nonnull(strstr(server->events->str,
+			                        "on_slash_command;"));
+			assert_verified(server, TRUE);
+		}
+		else
+		{
+			g_assert_cmpstr(server->events->str, ==,
+			                "on_webhook_error;");
+			assert_verified(server, FALSE);
+		}
+		return;
+	}
+	g_assert_not_reached();
+}
+
+#endif /* HAVE_GNUTLS */
+
+/* Five minutes either way, and a timestamp that is not a number. */
+static void
+test_discord_window(void)
+{
+#ifdef HAVE_GNUTLS
+	Case              c;
+	Server            server;
+	g_autoptr(GError) error = NULL;
+
+	c.kind = listener_named("discord");
+	c.mode = MODE_SECRET;
+	memset(&server, 0, sizeof(server));
+	g_assert_true(server_start(&server, &c, &error));
+	g_assert_no_error(error);
+
+	discord_expect(&server, 0, 200);
+	discord_expect(&server, -300, 200);
+	discord_expect(&server, 300, 200);
+	discord_expect(&server, -301, 401);
+	discord_expect(&server, 301, 401);
+
+	g_string_truncate(server.events, 0);
+	g_clear_pointer(&server.data, g_variant_unref);
+	g_assert_cmpuint(discord_post_ts(&server, "not-a-number"), ==, 401);
+	g_assert_cmpstr(server.events->str, ==, "on_webhook_error;");
+	assert_verified(&server, FALSE);
+
+	g_string_truncate(server.events, 0);
+	g_clear_pointer(&server.data, g_variant_unref);
+	g_assert_cmpuint(discord_post_ts(&server, "2020"), ==, 401);
+	server_stop(&server);
+#else
+	g_test_skip("discord signature window needs GnuTLS");
+#endif
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1318,5 +1421,6 @@ main(int argc, char *argv[])
 	g_test_add_func("/webhook-bind/blank", test_blank_credentials);
 	g_test_add_func("/webhook-bind/padded-secret", test_padded_secret);
 	g_test_add_func("/webhook-bind/blank-file", test_blank_from_file);
+	g_test_add_func("/webhook-bind/discord-window", test_discord_window);
 	return g_test_run();
 }
