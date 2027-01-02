@@ -133,12 +133,14 @@ pod_gitea_module_get_help(PodModule *module)
         "  - If webhook_secret is set, all incoming webhooks are verified\n"
         "    via HMAC-SHA256 (X-Gitea-Signature). Invalid signatures receive\n"
         "    401 and on_webhook_error (verified false; remote_addr is the\n"
-        "    sender's). If unset, webhooks are accepted and the\n"
+        "    sender's, or the proxy's when one sits in front). If unset,\n"
+        "    webhooks are accepted and the\n"
         "    listener stays on 127.0.0.1 unless bind_address is set.\n"
         "    bind_address 0.0.0.0 or :: with no secret opens the port.\n"
         "  - Every event has verified (boolean): true only when this\n"
-        "    request's signature was checked and was right. Test\n"
-        "    {event->verified}, or set webhook_secret. JSON cannot set it.\n"
+        "    request's signature was checked and was right. Copy\n"
+        "    where event->verified == \"true\". The signature covers the\n"
+        "    body alone. JSON cannot set the field.\n"
         "  - access_token is required for handler (outbound API) calls.\n"
         "  - listen_port of 0 disables the built-in HTTP listener.\n";
 }

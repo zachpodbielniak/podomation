@@ -146,8 +146,8 @@ pod_sentry_module_get_help(PodModule *module)
         "    listener stays on 127.0.0.1 unless bind_address is set.\n"
         "    bind_address 0.0.0.0 or :: with no secret opens the port.\n"
         "  - Every event has verified (boolean): true only when this\n"
-        "    request's signature was checked and was right. Test\n"
-        "    {event->verified}, or set webhook_secret. JSON cannot set it.\n"
+        "    request's signature was checked and was right. Copy\n"
+        "    where event->verified == \"true\". JSON cannot set the field.\n"
         "  - auth_token must have issue:read and issue:write scopes.\n";
 }
 

@@ -155,9 +155,10 @@ pod_github_module_get_help(PodModule *module)
         "    Setting bind_address to 0.0.0.0 or :: with no secret opens the\n"
         "    port: anybody who can reach it can make up events.\n"
         "  - Every event has verified (boolean). It is true only when this\n"
-        "    request's signature was checked and was right. A rule that acts\n"
-        "    on an event should test {event->verified} or set webhook_secret.\n"
-        "    A \"verified\" field in the JSON does not set it.\n"
+        "    request's signature was checked and was right. Copy\n"
+        "    where event->verified == \"true\". It says nothing about a\n"
+        "    replay or the kind of event: the signature covers the body\n"
+        "    alone, so put TLS in front. JSON cannot set the field.\n"
         "  - access_token is required for handler (outbound API) calls.\n"
         "  - The on_webhook event fires for every webhook, regardless of type.\n"
         "  - listen_port of 0 disables the built-in HTTP listener.\n";
