@@ -4,11 +4,13 @@
  * Copyright (C) 2026
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Spawns `journalctl -f -o cat -n 0`, reads lines asynchronously, classifies
- * each line on a worker thread, and emits authentication events.
+ * Spawns `journalctl -f -n 0 -o json`, reads lines asynchronously, and on a
+ * worker thread reads each entry, classifies its message, decides by who
+ * wrote it whether to believe it, and emits authentication events.
  */
 
 #include <podomation.h>
+#include <json-glib/json-glib.h>
 #include <string.h>
 
 #include "core/pod-line-reader-private.h"
@@ -24,38 +26,55 @@ static const gchar *const supported_events[] = {
 };
 
 /*
- * How much of a line is read. What sshd and PAM log is far shorter, and sudo
- * breaks a command up after about a kilobyte; whatever is longer is somebody
- * else's. Of that the beginning is classified, which is where a line of
- * theirs says what it is.
+ * How much of an entry is read. journalctl has null for a field of 4 KiB or
+ * more and writes a byte in six characters at most, so an entry with the
+ * fields asked for is far from this unless one was logged many times over.
+ * Of a longer one nothing is made: half an entry is no JSON. The main loop
+ * only looks for the end of the line and copies up to this much of it.
  */
 #define AUTH_LINE_MAX (64 * 1024)
+
+/*
+ * The programs that log as whoever runs them: they are setuid, and the
+ * journal's _UID is the caller's. What they write is believed at any _UID,
+ * of the PAM services listed here and, for sudo, of the commands it ran.
+ * The paths are where distributions have them; Ubuntu has sudo-rs in
+ * /usr/lib/cargo/bin and the other sudo as sudo.ws.
+ */
+typedef struct
+{
+    const gchar *exe;
+    const gchar *program;
+} AuthCaller;
+
+static const AuthCaller auth_callers[] = {
+    { "/usr/bin/sudo",           "sudo" },
+    { "/usr/sbin/sudo",          "sudo" },
+    { "/bin/sudo",               "sudo" },
+    { "/usr/local/bin/sudo",     "sudo" },
+    { "/usr/bin/sudo.ws",        "sudo" },
+    { "/usr/lib/cargo/bin/sudo", "sudo" },
+    { "/usr/bin/su",             "su" },
+    { "/bin/su",                 "su" },
+    { "/usr/bin/pkexec",         "pkexec" }
+};
+
+/* The PAM services that each of them opens sessions as. */
+static const struct
+{
+    const gchar *program;
+    const gchar *service;
+} auth_caller_services[] = {
+    { "sudo",   "sudo" },
+    { "sudo",   "sudo-i" },
+    { "su",     "su" },
+    { "su",     "su-l" },
+    { "pkexec", "polkit-1" }
+};
 
 /* ------------------------------------------------------------------ */
 /* Line classifier                                                    */
 /* ------------------------------------------------------------------ */
-
-/*
- * auth_message:
- *
- * `journalctl -o cat` writes what was logged and nothing else. Lines of a
- * syslog file have the time, the host and the program before it.
- *
- * Returns: where the message begins in @line
- */
-static const gchar *
-auth_message(const gchar *line)
-{
-    g_autoptr(GRegex)     head = NULL;
-    g_autoptr(GMatchInfo) match = NULL;
-    gint                  end = 0;
-
-    head = g_regex_new("^[A-Z][a-z]{2} [ \\d]\\d \\d\\d:\\d\\d:\\d\\d \\S+ "
-                       "[^\\s:\\[]+(?:\\[\\d+\\])?: ", 0, 0, NULL);
-    if (g_regex_match(head, line, 0, &match))
-        g_match_info_fetch_pos(match, 0, NULL, &end);
-    return line + end;
-}
 
 /* Whether @c can be in a user's name, as far as it is reported. */
 static gboolean
@@ -129,12 +148,13 @@ auth_find_sudo(const gchar  *message,
 }
 
 #define UNKNOWN_PASSWORD "Failed password for invalid user "
+#define UNKNOWN_KEYBOARD \
+    "Failed keyboard-interactive/pam for invalid user "
 #define UNKNOWN_KEY      "Failed publickey for invalid user "
 
 /*
  * auth_find_unknown:
  * @message: what was logged
- * @cut:     whether that is only the beginning of it
  * @user:    (out): the name that was tried, caller frees
  * @ip:      (out): the address it came from, caller frees; %NULL if that
  *   cannot be told
@@ -144,8 +164,8 @@ auth_find_sudo(const gchar  *message,
  *   "Failed method for invalid user name from address port number ssh2"
  *
  * The name is there as it was sent, and may have all of this in it. The
- * address is then the last one, if the line ends with it: nothing comes
- * behind it when a password was tried. With a key its details can, and a
+ * address is then the last one, if the message ends with it: nothing comes
+ * behind it when a password was tried, or PAM was asked for one. With a key its details can, and a
  * certificate's are free text too, which sshd itself cuts off at about a
  * kilobyte: then even the end of the line may be somebody's choice.
  *
@@ -156,7 +176,6 @@ auth_find_sudo(const gchar  *message,
  */
 static gboolean
 auth_find_unknown(const gchar  *message,
-                  gboolean      cut,
                   gchar       **user,
                   gchar       **ip)
 {
@@ -165,15 +184,17 @@ auth_find_unknown(const gchar  *message,
     const gchar *p;
     guint        addresses = 0;
 
-    if (g_str_has_prefix(message, UNKNOWN_PASSWORD))
+    if (g_str_has_prefix(message, UNKNOWN_PASSWORD) ||
+        g_str_has_prefix(message, UNKNOWN_KEYBOARD))
     {
         g_autoptr(GRegex)     re = NULL;
         g_autoptr(GMatchInfo) match = NULL;
 
-        name = message + strlen(UNKNOWN_PASSWORD);
+        name = message + strlen(g_str_has_prefix(message, UNKNOWN_PASSWORD)
+                                ? UNKNOWN_PASSWORD : UNKNOWN_KEYBOARD);
         re = g_regex_new("(?s)\\A(.*) from (\\S+) port \\d+ ssh2\\z",
                          0, 0, NULL);
-        if (!cut && g_regex_match(re, name, 0, &match))
+        if (g_regex_match(re, name, 0, &match))
         {
             *user = g_match_info_fetch(match, 1);
             *ip   = g_match_info_fetch(match, 2);
@@ -224,55 +245,60 @@ static const struct
       "^Accepted (?:password|publickey|keyboard-interactive/pam)"
       " for (?P<user>\\S+) from (?P<ip>\\S+)" },
     { "on_failed_login",
-      "^Failed (?:password|publickey) for (?P<user>\\S+) from (?P<ip>\\S+)" },
+      "^Failed (?:password|publickey|keyboard-interactive/pam)"
+      " for (?P<user>\\S+) from (?P<ip>\\S+)" },
     { "on_session_open",
-      "^pam_\\w+\\([^)]*\\): session opened for user (?P<user>\\S+)" },
+      "^pam_\\w+\\((?P<pam>[^):]*+)[^)]*+\\): session opened for user"
+      " (?P<user>\\S+)" },
     { "on_session_close",
-      "^pam_\\w+\\([^)]*\\): session closed for user (?P<user>\\S+)" }
+      "^pam_\\w+\\((?P<pam>[^):]*+)[^)]*+\\): session closed for user"
+      " (?P<user>\\S+)" }
 };
 
 /*
  * pod_auth_classify_line:
- * @line:       a raw journal/syslog line, in UTF-8
- * @cut:        whether @line is only the beginning of it
+ * @message:    what was logged, in UTF-8: the whole MESSAGE of an entry,
+ *   of which nothing after a newline counts as a beginning
  * @event_name: (out): event name, caller frees; NULL on no match
  * @user:       (out): matched user, caller frees; NULL if unused
  * @ip:         (out): matched IP, caller frees; NULL if unused, or if it
  *   cannot be told which it is
  * @command:    (out): matched command, caller frees; NULL if unused
+ * @pam:        (out): the PAM service of a session line, caller frees;
+ *   NULL otherwise
  *
- * Pure classifier: no side effects, no GObject access. Anybody can write a
- * line: whatever is in @line, this must take time in proportion to its
+ * Pure classifier: no side effects, no GObject access. It says what the
+ * text claims, not whether to believe it. Anybody can write a message:
+ * whatever is in @message, this must take time in proportion to its
  * length, and must not take the line of one program for that of another
  * because of what somebody had it log.
  * Returns TRUE when a match is found.
  */
 gboolean
-pod_auth_classify_line(const gchar  *line,
-                       gboolean      cut,
+pod_auth_classify_line(const gchar  *message,
                        gchar       **event_name,
                        gchar       **user,
                        gchar       **ip,
-                       gchar       **command)
+                       gchar       **command,
+                       gchar       **pam)
 {
-    const gchar *message;
-    guint        i;
+    guint i;
 
-    if (line == NULL)
+    if (message == NULL)
         return FALSE;
 
     *event_name = NULL;
     *user       = NULL;
     *ip         = NULL;
     *command    = NULL;
+    *pam        = NULL;
 
-    message = auth_message(line);
     if (auth_find_sudo(message, user, command))
     {
         *event_name = g_strdup("on_sudo");
         return TRUE;
     }
-    if (auth_find_unknown(message, cut, user, ip))
+    if (auth_find_unknown(message, user, ip))
     {
         *event_name = g_strdup("on_failed_login");
         return TRUE;
@@ -293,6 +319,10 @@ pod_auth_classify_line(const gchar  *line,
         *event_name = g_strdup(auth_patterns[i].event_name);
         *user       = g_match_info_fetch_named(match, "user");
         *ip         = g_match_info_fetch_named(match, "ip");
+        *pam        = g_match_info_fetch_named(match, "pam");
+        /* A pattern without the group gives "" or NULL. */
+        if (*pam != NULL && **pam == '\0')
+            g_clear_pointer(pam, g_free);
         return TRUE;
     }
 
@@ -303,7 +333,7 @@ pod_auth_classify_line(const gchar  *line,
 /* A line, from the pipe to the event                                 */
 /* ------------------------------------------------------------------ */
 
-/* A line that a worker classifies. */
+/* A line that a worker reads. */
 typedef struct
 {
     gchar    *logged;
@@ -323,27 +353,160 @@ auth_line_free(gpointer data)
     g_free(line);
 }
 
-/* Classifies @line and makes the event's data of it. */
+/*
+ * auth_entry_string:
+ *
+ * Returns: (nullable): the field as it is, or %NULL if the entry has none or
+ *   it is not one string: null, a list of bytes, or logged twice
+ */
+static const gchar *
+auth_entry_string(JsonObject  *entry,
+                  const gchar *name)
+{
+    JsonNode *node = json_object_get_member(entry, name);
+
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_STRING)
+        return NULL;
+    return json_node_get_string(node);
+}
+
+/*
+ * auth_entry_message:
+ *
+ * journalctl has MESSAGE as a string, as a list of bytes if it is not
+ * printable UTF-8, and as null if it is large. Logged twice it is a list of
+ * those, and it cannot be told which was meant.
+ *
+ * Returns: (transfer full) (nullable): the message in UTF-8, or %NULL if the
+ *   entry has not exactly one
+ */
+static gchar *
+auth_entry_message(JsonObject *entry)
+{
+    JsonNode          *node = json_object_get_member(entry, "MESSAGE");
+    g_autoptr(GString) bytes = NULL;
+    const gchar       *text;
+    JsonArray         *array;
+    guint              i;
+
+    text = auth_entry_string(entry, "MESSAGE");
+    if (text != NULL)
+        return g_strdup(text);
+    if (node == NULL || !JSON_NODE_HOLDS_ARRAY(node))
+        return NULL;
+
+    array = json_node_get_array(node);
+    bytes = g_string_new(NULL);
+    for (i = 0; i < json_array_get_length(array); i++)
+    {
+        JsonNode *element = json_array_get_element(array, i);
+        gint64    byte;
+
+        if (!JSON_NODE_HOLDS_VALUE(element) ||
+            json_node_get_value_type(element) != G_TYPE_INT64)
+            return NULL;
+        byte = json_node_get_int(element);
+        if (byte < 0 || byte > 255)
+            return NULL;
+        g_string_append_c(bytes, (gchar)byte);
+    }
+    /* With a length given, this replaces a NUL too, which would otherwise
+     * end the text before its end. */
+    return g_utf8_make_valid(bytes->str, (gssize)bytes->len);
+}
+
+/*
+ * auth_is_believed:
+ * @event_name: what the message claims
+ * @uid:        who wrote it
+ * @exe:        (nullable): with which program, if the journal could tell
+ * @pam:        (nullable): the PAM service of a session line
+ *
+ * Root's own programs are believed by _UID alone: _EXE is missing when the
+ * process was gone before journald looked. A program that logs as its caller
+ * is known by _EXE, and only for what it writes itself.
+ *
+ * Returns: whether to make an event of it
+ */
+static gboolean
+auth_is_believed(const gchar *event_name,
+                 guint32      uid,
+                 const gchar *exe,
+                 const gchar *pam)
+{
+    const gchar *program = NULL;
+    guint        i;
+
+    for (i = 0; i < G_N_ELEMENTS(auth_callers); i++)
+        if (g_strcmp0(exe, auth_callers[i].exe) == 0)
+            program = auth_callers[i].program;
+
+    if (g_strcmp0(event_name, "on_sudo") == 0)
+        return g_strcmp0(program, "sudo") == 0;
+    if (uid == 0)
+        return TRUE;
+    if (program == NULL || pam == NULL)
+        return FALSE;
+
+    for (i = 0; i < G_N_ELEMENTS(auth_caller_services); i++)
+        if (strcmp(program, auth_caller_services[i].program) == 0 &&
+            strcmp(pam, auth_caller_services[i].service) == 0)
+            return TRUE;
+    return FALSE;
+}
+
+/* Reads the entry in @line and makes the event's data of it. */
 static void
 auth_line_read(AuthLine *line)
 {
-    g_autofree gchar *text    = NULL;
-    g_autofree gchar *user    = NULL;
-    g_autofree gchar *ip      = NULL;
-    g_autofree gchar *command = NULL;
-    const gchar      *service;
-    GVariantBuilder   b;
+    g_autoptr(JsonParser) parser  = NULL;
+    g_autoptr(GError)     error   = NULL;
+    g_autofree gchar     *text    = NULL;
+    g_autofree gchar     *name    = NULL;
+    g_autofree gchar     *user    = NULL;
+    g_autofree gchar     *ip      = NULL;
+    g_autofree gchar     *command = NULL;
+    g_autofree gchar     *pam     = NULL;
+    const gchar          *logged_uid;
+    const gchar          *service;
+    JsonNode             *root;
+    JsonObject           *entry;
+    guint64               uid;
+    GVariantBuilder       b;
 
-    /* journalctl -o cat passes on whatever bytes were logged, and no pattern
-     * matches in a line with a bad one. */
-    text = g_utf8_make_valid(line->logged, -1);
-
-    if (!pod_auth_classify_line(text, line->cut, &line->event_name, &user, &ip,
-                                &command))
+    if (line->cut)
         return;
 
-    /* Determine the service label from the classified event (journalctl -o
-     * cat strips the syslog identifier, so infer it from the event). */
+    if (!pod_json_check(line->logged, &error))
+    {
+        g_debug("Auth: an entry is ignored: %s", error->message);
+        return;
+    }
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, line->logged, -1, NULL))
+        return;
+    root = json_parser_get_root(parser);
+    if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+        return;
+    entry = json_node_get_object(root);
+
+    /* Without a _UID nothing is known of who wrote it. */
+    logged_uid = auth_entry_string(entry, "_UID");
+    if (logged_uid == NULL ||
+        !g_ascii_string_to_unsigned(logged_uid, 10, 0, G_MAXUINT32 - 1, &uid,
+                                    NULL))
+        return;
+
+    text = auth_entry_message(entry);
+    if (text == NULL ||
+        !pod_auth_classify_line(text, &name, &user, &ip, &command, &pam) ||
+        !auth_is_believed(name, (guint32)uid,
+                          auth_entry_string(entry, "_EXE"), pam))
+        return;
+    line->event_name = g_steal_pointer(&name);
+
+    /* The service label says what kind of event it is. */
     if (g_strcmp0(line->event_name, "on_sudo") == 0)
         service = "sudo";
     else if (g_strcmp0(line->event_name, "on_login") == 0 ||
@@ -363,6 +526,8 @@ auth_line_read(AuthLine *line)
                           pod_variant_new_string_lossy(service));
     g_variant_builder_add(&b, "{sv}", "message",
                           pod_variant_new_string_lossy(text));
+    g_variant_builder_add(&b, "{sv}", "uid",
+                          g_variant_new_int64((gint64)uid));
     line->data = g_variant_ref_sink(g_variant_builder_end(&b));
 }
 
@@ -448,11 +613,17 @@ pod_auth_module_start(PodEventSource  *source,
                       GMainContext    *context,
                       GError         **error)
 {
-    PodAuthModule      *self = POD_AUTH_MODULE(source);
-    static const gchar *const argv[] = {
-        "journalctl", "-f", "-o", "cat", "-n", "0", NULL
+    PodAuthModule       *self = POD_AUTH_MODULE(source);
+    g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func(g_free);
+    static const gchar *const fixed[] = {
+        "journalctl", "-f", "-n", "0", "-o", "json",
+        "--output-fields=MESSAGE,_UID,_EXE,SYSLOG_IDENTIFIER",
+        /* Root's entries, or those of the programs that log as a caller:
+         * nothing else is believed, so nothing else needs to be read. */
+        "_UID=0", "+"
     };
     GInputStream *stdout_stream;
+    guint         i;
 
     (void)error;
 
@@ -461,8 +632,14 @@ pod_auth_module_start(PodEventSource  *source,
 
     self->context = context;
 
+    for (i = 0; i < G_N_ELEMENTS(fixed); i++)
+        g_ptr_array_add(argv, g_strdup(fixed[i]));
+    for (i = 0; i < G_N_ELEMENTS(auth_callers); i++)
+        g_ptr_array_add(argv, g_strconcat("_EXE=", auth_callers[i].exe, NULL));
+    g_ptr_array_add(argv, NULL);
+
     self->proc = g_subprocess_newv(
-        argv,
+        (const gchar *const *)argv->pdata,
         G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
         NULL);
     if (self->proc == NULL)
@@ -530,7 +707,8 @@ pod_auth_module_get_event_data_fields(PodEventSource *source,
         { "ip",      "string", "Remote IP address (empty for local events, or if unclear)" },
         { "command", "string", "Command executed via sudo (empty otherwise)" },
         { "service", "string", "Source service: sshd, sudo, or pam" },
-        { "message", "string", "Full raw journal line" }
+        { "message", "string", "The entry's whole MESSAGE" },
+        { "uid",     "integer", "The journal's _UID: who wrote the entry" }
     };
     (void)source;
     (void)event_name;

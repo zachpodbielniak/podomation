@@ -23,12 +23,12 @@ struct _PodAuthModule
 };
 
 /* ---- Parsing helper (pod-auth-source.c) ---- */
-gboolean pod_auth_classify_line(const gchar  *line,
-                                gboolean      cut,
+gboolean pod_auth_classify_line(const gchar  *message,
                                 gchar       **event_name,
                                 gchar       **user,
                                 gchar       **ip,
-                                gchar       **command);
+                                gchar       **command,
+                                gchar       **pam);
 
 /* ---- Interface init ---- */
 void pod_auth_module_event_source_init(PodEventSourceInterface *iface);

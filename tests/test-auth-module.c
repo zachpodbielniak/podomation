@@ -31,7 +31,6 @@ typedef struct
 {
     GPtrArray *names;
     GPtrArray *users;
-    gsize      longest;     /* of the messages */
 } EventLog;
 
 static void
@@ -39,14 +38,11 @@ on_event_log(PodEventSource *s, const gchar *name, GVariant *d, gpointer ud)
 {
     EventLog    *l    = ud;
     const gchar *user = "";
-    const gchar *message = "";
     (void)s;
     if (d != NULL)
     {
         g_variant_lookup(d, "user", "&s", &user);
-        g_variant_lookup(d, "message", "&s", &message);
     }
-    l->longest = MAX(l->longest, strlen(message));
     g_ptr_array_add(l->names, g_strdup(name));
     g_ptr_array_add(l->users, g_strdup(user));
 }
@@ -94,7 +90,7 @@ test_auth_events(void)
 
     g_assert_nonnull(pod_event_source_get_event_data_fields(POD_EVENT_SOURCE(m),
                      "on_login", &n));
-    g_assert_cmpuint(n, ==, 5);
+    g_assert_cmpuint(n, ==, 6);
 
     g_object_unref(m);
 }
@@ -127,135 +123,135 @@ test_auth_help(void)
 static void
 test_classify_login(void)
 {
-    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL;
+    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL, *pam = NULL;
     gboolean ok;
 
     ok = pod_auth_classify_line(
-        "Mar 10 12:00:01 host sshd[1234]: Accepted password for alice from 192.168.1.10 port 54321 ssh2",
-        FALSE, &ev, &user, &ip, &cmd);
+        "Accepted password for alice from 192.168.1.10 port 54321 ssh2",
+        &ev, &user, &ip, &cmd, &pam);
     g_assert_true(ok);
     g_assert_cmpstr(ev,   ==, "on_login");
     g_assert_cmpstr(user, ==, "alice");
     g_assert_cmpstr(ip,   ==, "192.168.1.10");
     g_assert_null(cmd);
 
-    g_free(ev); g_free(user); g_free(ip); g_free(cmd);
+    g_free(ev); g_free(user); g_free(ip); g_free(cmd); g_free(pam);
 }
 
 static void
 test_classify_login_publickey(void)
 {
-    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL;
+    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL, *pam = NULL;
     gboolean ok;
 
     ok = pod_auth_classify_line(
-        "Mar 10 12:00:01 host sshd[999]: Accepted publickey for bob from 10.0.0.5 port 22 ssh2",
-        FALSE, &ev, &user, &ip, &cmd);
+        "Accepted publickey for bob from 10.0.0.5 port 22 ssh2",
+        &ev, &user, &ip, &cmd, &pam);
     g_assert_true(ok);
     g_assert_cmpstr(ev,   ==, "on_login");
     g_assert_cmpstr(user, ==, "bob");
     g_assert_cmpstr(ip,   ==, "10.0.0.5");
 
-    g_free(ev); g_free(user); g_free(ip); g_free(cmd);
+    g_free(ev); g_free(user); g_free(ip); g_free(cmd); g_free(pam);
 }
 
 static void
 test_classify_failed_login(void)
 {
-    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL;
+    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL, *pam = NULL;
     gboolean ok;
 
     ok = pod_auth_classify_line(
-        "Mar 10 13:00:00 host sshd[5678]: Failed password for charlie from 1.2.3.4 port 11111 ssh2",
-        FALSE, &ev, &user, &ip, &cmd);
+        "Failed password for charlie from 1.2.3.4 port 11111 ssh2",
+        &ev, &user, &ip, &cmd, &pam);
     g_assert_true(ok);
     g_assert_cmpstr(ev,   ==, "on_failed_login");
     g_assert_cmpstr(user, ==, "charlie");
     g_assert_cmpstr(ip,   ==, "1.2.3.4");
 
-    g_free(ev); g_free(user); g_free(ip); g_free(cmd);
+    g_free(ev); g_free(user); g_free(ip); g_free(cmd); g_free(pam);
 }
 
 static void
 test_classify_failed_invalid_user(void)
 {
-    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL;
+    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL, *pam = NULL;
     gboolean ok;
 
     ok = pod_auth_classify_line(
-        "Mar 10 13:01:00 host sshd[5678]: Failed password for invalid user nobody from 5.5.5.5 port 9999 ssh2",
-        FALSE, &ev, &user, &ip, &cmd);
+        "Failed password for invalid user nobody from 5.5.5.5 port 9999 ssh2",
+        &ev, &user, &ip, &cmd, &pam);
     g_assert_true(ok);
     g_assert_cmpstr(ev,   ==, "on_failed_login");
     g_assert_cmpstr(user, ==, "nobody");
     g_assert_cmpstr(ip,   ==, "5.5.5.5");
 
-    g_free(ev); g_free(user); g_free(ip); g_free(cmd);
+    g_free(ev); g_free(user); g_free(ip); g_free(cmd); g_free(pam);
 }
 
 static void
 test_classify_sudo(void)
 {
-    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL;
+    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL, *pam = NULL;
     gboolean ok;
 
     ok = pod_auth_classify_line(
-        "Mar 10 14:00:00 host sudo[2000]: dave : TTY=pts/0 ; PWD=/home/dave ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx",
-        FALSE, &ev, &user, &ip, &cmd);
+        "dave : TTY=pts/0 ; PWD=/home/dave ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx",
+        &ev, &user, &ip, &cmd, &pam);
     g_assert_true(ok);
     g_assert_cmpstr(ev,   ==, "on_sudo");
     g_assert_cmpstr(user, ==, "dave");
     g_assert_true(strstr(cmd, "systemctl") != NULL);
     g_assert_null(ip);
 
-    g_free(ev); g_free(user); g_free(ip); g_free(cmd);
+    g_free(ev); g_free(user); g_free(ip); g_free(cmd); g_free(pam);
 }
 
 static void
 test_classify_session_open(void)
 {
-    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL;
+    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL, *pam = NULL;
     gboolean ok;
 
     ok = pod_auth_classify_line(
-        "Mar 10 15:00:00 host sshd[3000]: pam_unix(sshd:session): session opened for user eve by (uid=0)",
-        FALSE, &ev, &user, &ip, &cmd);
+        "pam_unix(sshd:session): session opened for user eve by (uid=0)",
+        &ev, &user, &ip, &cmd, &pam);
     g_assert_true(ok);
     g_assert_cmpstr(ev,   ==, "on_session_open");
     g_assert_cmpstr(user, ==, "eve");
     g_assert_null(ip);
     g_assert_null(cmd);
 
-    g_free(ev); g_free(user); g_free(ip); g_free(cmd);
+    g_free(ev); g_free(user); g_free(ip); g_free(cmd); g_free(pam);
 }
 
 static void
 test_classify_session_close(void)
 {
-    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL;
+    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL, *pam = NULL;
     gboolean ok;
 
     ok = pod_auth_classify_line(
-        "Mar 10 16:00:00 host sshd[3001]: pam_unix(sshd:session): session closed for user frank",
-        FALSE, &ev, &user, &ip, &cmd);
+        "pam_unix(sshd:session): session closed for user frank",
+        &ev, &user, &ip, &cmd, &pam);
     g_assert_true(ok);
     g_assert_cmpstr(ev,   ==, "on_session_close");
     g_assert_cmpstr(user, ==, "frank");
     g_assert_null(ip);
     g_assert_null(cmd);
 
-    g_free(ev); g_free(user); g_free(ip); g_free(cmd);
+    g_free(ev); g_free(user); g_free(ip); g_free(cmd); g_free(pam);
 }
 
 static void
 test_classify_no_match(void)
 {
-    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL;
+    gchar *ev = NULL, *user = NULL, *ip = NULL, *cmd = NULL, *pam = NULL;
     gboolean ok;
 
     ok = pod_auth_classify_line(
-        "Mar 10 17:00:00 host kernel[0]: some unrelated kernel message",
-        FALSE, &ev, &user, &ip, &cmd);
+        "some unrelated kernel message",
+        &ev, &user, &ip, &cmd, &pam);
     g_assert_false(ok);
     g_assert_null(ev);
     g_assert_null(user);
@@ -299,8 +295,6 @@ test_classify_disguised(void)
           "on_sudo", "bob", "/bin/id" },
         { "bob : user NOT in sudoers ; TTY=pts/0 ; PWD=/ ; USER=root ;"
           " COMMAND=/bin/id", "on_sudo", "bob", "/bin/id" },
-        { "Mar 10 14:00:00 host sudo[1]:      bob : TTY=pts/0 ; PWD=/ ;"
-          " USER=root ; COMMAND=/bin/id", "on_sudo", "bob", "/bin/id" },
         { "DOMAIN\\bob : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/id",
           "on_sudo", "bob", "/bin/id" },
         { "1000 : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/id",
@@ -308,6 +302,12 @@ test_classify_disguised(void)
         { "j\303\266rg.b : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/id",
           "on_sudo", "j\303\266rg.b", "/bin/id" },
         /* None of the daemons writes these. */
+        { "Mar 10 14:00:00 host sudo[1]:      bob : TTY=pts/0 ; PWD=/ ;"
+          " USER=root ; COMMAND=/bin/id", NULL, NULL, NULL },
+        { "Mar 10 12:00:01 host sshd[12]: Failed password for eve from"
+          " 1.2.3.4 port 1 ssh2", NULL, NULL, NULL },
+        { "x\nAccepted password for eve from 1.2.3.4 port 1 ssh2", NULL, NULL,
+          NULL },
         { "x Accepted password for eve from 1.2.3.4 port 1 ssh2", NULL, NULL, NULL },
         { "say: Failed password for eve from 1.2.3.4 port 1 ssh2", NULL, NULL, NULL },
         { "x pam_unix(sshd:session): session opened for user eve", NULL, NULL, NULL },
@@ -337,10 +337,11 @@ test_classify_disguised(void)
         g_autofree gchar *user = NULL;
         g_autofree gchar *ip = NULL;
         g_autofree gchar *command = NULL;
+        g_autofree gchar *pam = NULL;
 
         g_test_message("%s", cases[i].line);
-        g_assert_cmpint(pod_auth_classify_line(cases[i].line, FALSE, &event,
-                                               &user, &ip, &command), ==,
+        g_assert_cmpint(pod_auth_classify_line(cases[i].line, &event, &user,
+                                               &ip, &command, &pam), ==,
                         cases[i].event != NULL);
         g_assert_cmpstr(event, ==, cases[i].event);
         g_assert_cmpstr(user, ==, cases[i].user);
@@ -362,62 +363,57 @@ test_classify_address(void)
     static const struct
     {
         const gchar *line;
-        gboolean     cut;
         const gchar *user;
         const gchar *ip;
     } cases[] = {
         /* An account that there is: what follows its name. */
         { "Failed publickey for certprobe from 127.0.0.1 port 51260 ssh2: "
-          KEY " ID x " FAKE " " CA, FALSE, "certprobe", "127.0.0.1" },
-        { "Mar 10 12:00:01 host sshd-session[12]: Failed publickey for"
-          " certprobe from 127.0.0.1 port 51260 ssh2: " KEY " ID x " FAKE
-          " " CA, FALSE, "certprobe", "127.0.0.1" },
+          KEY " ID x " FAKE " " CA, "certprobe", "127.0.0.1" },
         { "Failed publickey for certprobe from 127.0.0.1 port 51260 ssh2: "
-          KEY " ID x " FAKE, FALSE, "certprobe", "127.0.0.1" },
-        { "Failed publickey for certprobe from 127.0.0.1 port 51260 ssh2: "
-          KEY " ID x " FAKE, TRUE, "certprobe", "127.0.0.1" },
+          KEY " ID x " FAKE, "certprobe", "127.0.0.1" },
         /* No account: the end of the line, if that is sshd's. */
         { "Failed password for invalid user a " FAKE " from 127.0.0.1 port"
-          " 55080 ssh2", FALSE, "a " FAKE, "127.0.0.1" },
-        { "Mar 10 12:00:01 host sshd[12]: Failed password for invalid user a "
-          FAKE " from 127.0.0.1 port 55080 ssh2", FALSE, "a " FAKE,
-          "127.0.0.1" },
+          " 55080 ssh2", "a " FAKE, "127.0.0.1" },
         { "Failed password for invalid user a from from 127.0.0.1 port 2"
-          " ssh2", FALSE, "a from", "127.0.0.1" },
+          " ssh2", "a from", "127.0.0.1" },
         { "Failed password for invalid user a  from 127.0.0.1 port 2 ssh2",
-          FALSE, "a ", "127.0.0.1" },
+          "a ", "127.0.0.1" },
         { "Failed password for invalid user a " FAKE "  from 127.0.0.1 port"
-          " 2 ssh2", FALSE, "a " FAKE " ", "127.0.0.1" },
+          " 2 ssh2", "a " FAKE " ", "127.0.0.1" },
         { "Failed password for invalid user  from 127.0.0.1 port 2 ssh2",
-          FALSE, "", "127.0.0.1" },
+          "", "127.0.0.1" },
+        /* PAM was asked: what sshd writes of a wrong password then. */
+        { "Failed keyboard-interactive/pam for eve from 127.0.0.1 port 2"
+          " ssh2", "eve", "127.0.0.1" },
+        { "Failed keyboard-interactive/pam for invalid user eve from"
+          " 127.0.0.1 port 2 ssh2", "eve", "127.0.0.1" },
+        { "Failed keyboard-interactive/pam for invalid user a " FAKE
+          " from 127.0.0.1 port 55080 ssh2", "a " FAKE, "127.0.0.1" },
+        { "Failed keyboard-interactive/pam for invalid user a " FAKE
+          " from 127.0.0.1", "a", NULL },
         /* Not the end, but there is no other. */
         { "Failed publickey for invalid user eve from 127.0.0.1 port 2 ssh2",
-          FALSE, "eve", "127.0.0.1" },
-        { "Failed publickey for invalid user eve from 127.0.0.1 port 2 ssh2:"
-          " " KEY " ID x " CA, FALSE, "eve", "127.0.0.1" },
-        { "Failed password for invalid user eve from 127.0.0.1 port 2 ssh2"
-          " [preauth]", FALSE, "eve", "127.0.0.1" },
-        { "Failed password for invalid user eve from 127.0.0.1", FALSE,
           "eve", "127.0.0.1" },
-        { "Failed password for invalid user eve from 127.0.0.1 port 2 ssh2",
-          TRUE, "eve", "127.0.0.1" },
-        { "Failed password for invalid user a from  from 127.0.0.1", FALSE,
+        { "Failed publickey for invalid user eve from 127.0.0.1 port 2 ssh2:"
+          " " KEY " ID x " CA, "eve", "127.0.0.1" },
+        { "Failed password for invalid user eve from 127.0.0.1 port 2 ssh2"
+          " [preauth]", "eve", "127.0.0.1" },
+        { "Failed password for invalid user eve from 127.0.0.1", "eve", "127.0.0.1" },
+        { "Failed password for invalid user a from  from 127.0.0.1",
           "a from ", "127.0.0.1" },
         /* It could be either. */
         { "Failed publickey for invalid user eve from 127.0.0.1 port 2 ssh2:"
-          " " KEY " ID x " FAKE " " CA, FALSE, "eve", NULL },
+          " " KEY " ID x " FAKE " " CA, "eve", NULL },
         { "Failed publickey for invalid user a " FAKE " from 127.0.0.1 port"
-          " 2 ssh2: " KEY " ID x " FAKE " " CA, FALSE, "a", NULL },
+          " 2 ssh2: " KEY " ID x " FAKE " " CA, "a", NULL },
         { "Failed publickey for invalid user eve from 127.0.0.1 port 2 ssh2:"
-          " " KEY " ID x " FAKE, FALSE, "eve", NULL },
-        { "Failed password for invalid user eve from 127.0.0.1 port 2 ssh2"
-          " " FAKE, TRUE, "eve", NULL },
-        { "Failed password for invalid user a " FAKE " from 127.0.0.1", FALSE,
+          " " KEY " ID x " FAKE, "eve", NULL },
+        { "Failed password for invalid user a " FAKE " from 127.0.0.1",
           "a", NULL },
         { "Failed password for invalid user a from 9.9.9.9 from 127.0.0.1",
-          FALSE, "a", NULL },
+          "a", NULL },
         { "Failed publickey for invalid user a from from 127.0.0.1 port 2"
-          " ssh2", FALSE, "a", NULL }
+          " ssh2", "a", NULL }
     };
     guint i;
 
@@ -427,10 +423,11 @@ test_classify_address(void)
         g_autofree gchar *user = NULL;
         g_autofree gchar *ip = NULL;
         g_autofree gchar *command = NULL;
+        g_autofree gchar *pam = NULL;
 
         g_test_message("%s", cases[i].line);
-        g_assert_true(pod_auth_classify_line(cases[i].line, cases[i].cut,
-                                             &event, &user, &ip, &command));
+        g_assert_true(pod_auth_classify_line(cases[i].line, &event, &user, &ip,
+                                             &command, &pam));
         g_assert_cmpstr(event, ==, "on_failed_login");
         g_assert_cmpstr(user, ==, cases[i].user);
         g_assert_cmpstr(ip, ==, cases[i].ip);
@@ -441,11 +438,12 @@ test_classify_address(void)
         g_autofree gchar *user = NULL;
         g_autofree gchar *ip = NULL;
         g_autofree gchar *command = NULL;
+        g_autofree gchar *pam = NULL;
 
         g_assert_true(pod_auth_classify_line(
             "Accepted publickey for certprobe from 127.0.0.1 port 55144 ssh2:"
-            " " KEY " ID x " FAKE " " CA, FALSE, &event, &user, &ip,
-            &command));
+            " " KEY " ID x " FAKE " " CA, &event, &user, &ip,
+            &command, &pam));
         g_assert_cmpstr(event, ==, "on_login");
         g_assert_cmpstr(user, ==, "certprobe");
         g_assert_cmpstr(ip, ==, "127.0.0.1");
@@ -459,112 +457,368 @@ test_classify_address(void)
 /* A line to its event, via EventLog                                  */
 /* ------------------------------------------------------------------ */
 
-/* What the source does with a line, without the worker. */
-static void
-handle_line(PodAuthModule *module,
-            const gchar   *logged)
+/*
+ * A line of journalctl's JSON. @message is put in as it is, quotes and all,
+ * so that it can be a list or null; @uid and @exe may be %NULL.
+ */
+static gchar *
+entry_raw(const gchar *message,
+          const gchar *uid,
+          const gchar *exe)
+{
+    GString *entry = g_string_new("{\"__CURSOR\":\"s=1\",\"MESSAGE\":");
+
+    g_string_append(entry, message);
+    if (uid != NULL)
+        g_string_append_printf(entry, ",\"_UID\":\"%s\"", uid);
+    if (exe != NULL)
+        g_string_append_printf(entry, ",\"_EXE\":\"%s\"", exe);
+    g_string_append(entry, ",\"SYSLOG_IDENTIFIER\":\"x\"}");
+    return g_string_free(entry, FALSE);
+}
+
+static gchar *
+entry_of(const gchar *message,
+         const gchar *uid,
+         const gchar *exe)
+{
+    g_autoptr(GString) quoted = g_string_new("\"");
+    const gchar       *p;
+
+    for (p = message; *p != '\0'; p++)
+    {
+        if (*p == '\n')
+            g_string_append(quoted, "\\n");
+        else
+        {
+            if (*p == '"' || *p == '\\')
+                g_string_append_c(quoted, '\\');
+            g_string_append_c(quoted, *p);
+        }
+    }
+    g_string_append_c(quoted, '"');
+    return entry_raw(quoted->str, uid, exe);
+}
+
+/* What the source does with a line, without the worker. Returns the data of
+ * the event that was emitted, or NULL. */
+static GVariant *
+handle_entry(const gchar *logged,
+             gchar      **event)
 {
     AuthLine *line = g_new0(AuthLine, 1);
+    GVariant *data = NULL;
 
     line->logged = g_strdup(logged);
     auth_line_read(line);
-    if (line->event_name != NULL)
-        g_signal_emit_by_name(module, "event-fired", line->event_name,
-                              line->data);
+    *event = g_strdup(line->event_name);
+    if (line->data != NULL)
+        data = g_variant_ref(line->data);
     auth_line_free(line);
+    return data;
 }
 
-static void
-test_handle_line_emits_login(void)
+#define SSHD    "/usr/libexec/openssh/sshd-session"
+#define SUDO    "/usr/bin/sudo"
+#define LOGIN   "Accepted publickey for ann from 1.2.3.4 port 1 ssh2"
+#define COMMAND "ann : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/id"
+#define OPEN(s) "pam_unix(" s ":session): session opened for user root(uid=0)"
+#define CLOSE(s) "pam_unix(" s ":session): session closed for user root"
+
+typedef struct
 {
-    PodAuthModule *m = g_object_new(POD_TYPE_AUTH_MODULE, NULL);
-    EventLog       log = { NULL, NULL, 0 };
-    gulong         id;
+    const gchar *message;
+    const gchar *uid;
+    const gchar *exe;
+    const gchar *event;     /* NULL: none */
+} Belief;
 
-    log.names = g_ptr_array_new_with_free_func(g_free);
-    log.users = g_ptr_array_new_with_free_func(g_free);
-    id = g_signal_connect(m, "event-fired", G_CALLBACK(on_event_log), &log);
+static void
+check_beliefs(const Belief *cases,
+              guint         n)
+{
+    guint i;
 
-    handle_line(m,
-        "Mar 10 12:00:01 host sshd[1234]: Accepted password for grace from 10.1.2.3 port 22 ssh2");
+    for (i = 0; i < n; i++)
+    {
+        g_autofree gchar    *entry = entry_of(cases[i].message, cases[i].uid,
+                                              cases[i].exe);
+        g_autofree gchar    *event = NULL;
+        g_autoptr(GVariant)  data = handle_entry(entry, &event);
+        gint64               uid = -1;
 
-    g_assert_cmpuint(log.names->len, ==, 1);
-    g_assert_cmpstr(g_ptr_array_index(log.names, 0), ==, "on_login");
-    g_assert_cmpstr(g_ptr_array_index(log.users, 0), ==, "grace");
-
-    g_signal_handler_disconnect(m, id);
-    g_ptr_array_unref(log.names);
-    g_ptr_array_unref(log.users);
-    g_object_unref(m);
+        g_test_message("%s", entry);
+        g_assert_cmpstr(event, ==, cases[i].event);
+        if (data == NULL)
+            continue;
+        g_assert_true(g_variant_lookup(data, "uid", "x", &uid));
+        g_assert_cmpint(uid, ==, g_ascii_strtoll(cases[i].uid, NULL, 10));
+    }
 }
 
+/* Breaks if what sshd is said to have done is believed of a non-root one. */
 static void
-test_handle_line_emits_failed_login(void)
+test_entry_sshd(void)
 {
-    PodAuthModule *m = g_object_new(POD_TYPE_AUTH_MODULE, NULL);
-    EventLog       log = { NULL, NULL, 0 };
-    gulong         id;
+    static const Belief cases[] = {
+        { LOGIN, "0", SSHD, "on_login" },
+        { LOGIN, "0", NULL, "on_login" },
+        { LOGIN, "1000", SSHD, NULL },
+        { LOGIN, "1000", "/usr/bin/logger", NULL },
+        { LOGIN, "1000", SUDO, NULL },
+        { "Failed password for ann from 1.2.3.4 port 1 ssh2", "0", SSHD,
+          "on_failed_login" },
+        { "Failed password for ann from 1.2.3.4 port 1 ssh2", "1000", SUDO,
+          NULL },
+        { "Failed keyboard-interactive/pam for ann from 1.2.3.4 port 1 ssh2",
+          "0", SSHD, "on_failed_login" },
+        { "Failed keyboard-interactive/pam for invalid user ann from 1.2.3.4"
+          " port 1 ssh2", "0", SSHD, "on_failed_login" },
+        { OPEN("sshd"), "0", SSHD, "on_session_open" },
+        { CLOSE("sshd"), "0", NULL, "on_session_close" },
+        { OPEN("sshd"), "1000", SSHD, NULL },
+        { OPEN("sshd"), "1000", SUDO, NULL }
+    };
 
-    log.names = g_ptr_array_new_with_free_func(g_free);
-    log.users = g_ptr_array_new_with_free_func(g_free);
-    id = g_signal_connect(m, "event-fired", G_CALLBACK(on_event_log), &log);
-
-    handle_line(m,
-        "Mar 10 13:00:00 host sshd[5678]: Failed password for hank from 9.9.9.9 port 22 ssh2");
-
-    g_assert_cmpuint(log.names->len, ==, 1);
-    g_assert_cmpstr(g_ptr_array_index(log.names, 0), ==, "on_failed_login");
-    g_assert_cmpstr(g_ptr_array_index(log.users, 0), ==, "hank");
-
-    g_signal_handler_disconnect(m, id);
-    g_ptr_array_unref(log.names);
-    g_ptr_array_unref(log.users);
-    g_object_unref(m);
+    check_beliefs(cases, G_N_ELEMENTS(cases));
 }
 
-/* Breaks if a byte that is not UTF-8 keeps a login from being seen. */
+/* Breaks if a command is believed of anything but sudo, or not of sudo. */
 static void
-test_handle_line_bad_utf8(void)
+test_entry_sudo(void)
 {
-    PodAuthModule *m = g_object_new(POD_TYPE_AUTH_MODULE, NULL);
-    EventLog       log = { NULL, NULL, 0 };
-    gulong         id;
+    static const Belief cases[] = {
+        { COMMAND, "1000", SUDO, "on_sudo" },
+        { COMMAND, "0", SUDO, "on_sudo" },
+        { COMMAND, "1000", "/usr/sbin/sudo", "on_sudo" },
+        { COMMAND, "1000", "/bin/sudo", "on_sudo" },
+        { COMMAND, "1000", "/usr/local/bin/sudo", "on_sudo" },
+        { COMMAND, "1000", "/usr/bin/sudo.ws", "on_sudo" },
+        { COMMAND, "1000", "/usr/lib/cargo/bin/sudo", "on_sudo" },
+        { COMMAND, "0", NULL, NULL },
+        { COMMAND, "0", "/usr/bin/bash", NULL },
+        { COMMAND, "1000", NULL, NULL },
+        { COMMAND, "1000", "/tmp/sudo", NULL },
+        { COMMAND, "1000", "sudo", NULL },
+        { COMMAND, "1000", "/usr/bin/su", NULL }
+    };
 
-    log.names = g_ptr_array_new_with_free_func(g_free);
-    log.users = g_ptr_array_new_with_free_func(g_free);
-    id = g_signal_connect(m, "event-fired", G_CALLBACK(on_event_log), &log);
-
-    handle_line(m,
-        "Failed password for ivan from 9.9.9.9 port 22 ssh2 \377");
-
-    g_assert_cmpuint(log.names->len, ==, 1);
-    g_assert_cmpstr(g_ptr_array_index(log.users, 0), ==, "ivan");
-
-    g_signal_handler_disconnect(m, id);
-    g_ptr_array_unref(log.names);
-    g_ptr_array_unref(log.users);
-    g_object_unref(m);
+    check_beliefs(cases, G_N_ELEMENTS(cases));
 }
 
+/* Breaks if a program that logs as its caller is not believed about its own
+ * session, or is about another's, or somebody else is. */
 static void
-test_handle_line_no_emit_on_no_match(void)
+test_entry_sessions(void)
 {
-    PodAuthModule *m = g_object_new(POD_TYPE_AUTH_MODULE, NULL);
-    EventLog       log = { NULL, NULL, 0 };
-    gulong         id;
+    static const Belief cases[] = {
+        { OPEN("sudo"), "1000", SUDO, "on_session_open" },
+        { CLOSE("sudo-i"), "1000", SUDO, "on_session_close" },
+        { OPEN("su"), "1000", "/usr/bin/su", "on_session_open" },
+        { CLOSE("su-l"), "1000", "/bin/su", "on_session_close" },
+        { OPEN("polkit-1"), "1000", "/usr/bin/pkexec", "on_session_open" },
+        { OPEN("su"), "1000", SUDO, NULL },
+        { OPEN("sudo"), "1000", "/usr/bin/su", NULL },
+        { OPEN("su"), "1000", "/usr/bin/pkexec", NULL },
+        { OPEN("sudo"), "1000", NULL, NULL },
+        { OPEN("sudo"), "1000", "/usr/bin/logger", NULL },
+        { OPEN("login"), "0", "/usr/bin/login", "on_session_open" },
+        { OPEN("login"), "1000", "/usr/bin/login", NULL },
+        { OPEN("gdm-password"), "0", NULL, "on_session_open" },
+        { CLOSE("systemd-user"), "1000", "/usr/lib/systemd/systemd", NULL }
+    };
 
-    log.names = g_ptr_array_new_with_free_func(g_free);
-    log.users = g_ptr_array_new_with_free_func(g_free);
-    id = g_signal_connect(m, "event-fired", G_CALLBACK(on_event_log), &log);
+    check_beliefs(cases, G_N_ELEMENTS(cases));
+}
 
-    handle_line(m, "Mar 10 17:00:00 host cron[100]: (root) CMD (/usr/lib/cron/run-crons)");
+/* Breaks if an entry that does not say who wrote it is believed. */
+static void
+test_entry_uid(void)
+{
+    static const Belief cases[] = {
+        { LOGIN, NULL, SSHD, NULL },
+        { COMMAND, NULL, SUDO, NULL },
+        { LOGIN, "", SSHD, NULL },
+        { LOGIN, "0x", SSHD, NULL },
+        { LOGIN, "-0", SSHD, NULL },
+        { LOGIN, " 0", SSHD, NULL },
+        { LOGIN, "4294967296", SSHD, NULL },
+        { COMMAND, "4294967294", SUDO, "on_sudo" }
+    };
 
-    g_assert_cmpuint(log.names->len, ==, 0);
+    check_beliefs(cases, G_N_ELEMENTS(cases));
+}
 
-    g_signal_handler_disconnect(m, id);
-    g_ptr_array_unref(log.names);
-    g_ptr_array_unref(log.users);
-    g_object_unref(m);
+/* Breaks if what follows a newline is taken for a message of its own. */
+static void
+test_entry_newline(void)
+{
+    static const Belief cases[] = {
+        { "hello\n" LOGIN, "0", SSHD, NULL },
+        { "\n" LOGIN, "0", SSHD, NULL },
+        { "hello\n" COMMAND, "1000", SUDO, NULL },
+        { "hello\n" OPEN("sshd"), "0", SSHD, NULL }
+    };
+    g_autofree gchar    *entry = NULL;
+    g_autofree gchar    *event = NULL;
+    g_autoptr(GVariant)  data = NULL;
+    const gchar         *message = NULL;
+
+    check_beliefs(cases, G_N_ELEMENTS(cases));
+
+    /* All of it is the command, as it was logged. */
+    entry = entry_of(COMMAND "\n" LOGIN, "1000", SUDO);
+    data = handle_entry(entry, &event);
+    g_assert_cmpstr(event, ==, "on_sudo");
+    g_assert_true(g_variant_lookup(data, "command", "&s", &message));
+    g_assert_cmpstr(message, ==, "/bin/id\n" LOGIN);
+}
+
+/* A message as journalctl has it when it is not printable. */
+static gchar *
+byte_list(const gchar *bytes,
+          gsize        length)
+{
+    GString *list = g_string_new("[");
+    gsize    i;
+
+    for (i = 0; i < length; i++)
+        g_string_append_printf(list, "%s%u", i ? "," : "", (guchar)bytes[i]);
+    g_string_append_c(list, ']');
+    return g_string_free(list, FALSE);
+}
+
+/* Breaks if a message that is no string is lost, made up or warned about. */
+static void
+test_entry_message_forms(void)
+{
+    static const gchar bad[] = LOGIN " \377";
+    static const gchar nul[] = COMMAND "\0x";
+    static const gchar *const none[] = {
+        "null", "7", "true", "{}", "[300]", "[-1]", "[1.5]", "[null]",
+        "[\"" LOGIN "\"]", "[\"" LOGIN "\",\"" LOGIN "\"]", "[[65],[65]]",
+        "[]"
+    };
+    g_autofree gchar    *list = byte_list(bad, sizeof bad - 1);
+    g_autofree gchar    *with_nul = byte_list(nul, sizeof nul - 1);
+    g_autofree gchar    *entry = entry_raw(list, "0", SSHD);
+    g_autofree gchar    *entry_nul = entry_raw(with_nul, "1000", SUDO);
+    g_autofree gchar    *event = NULL;
+    g_autofree gchar    *event_nul = NULL;
+    g_autoptr(GVariant)  data = handle_entry(entry, &event);
+    g_autoptr(GVariant)  data_nul = handle_entry(entry_nul, &event_nul);
+    const gchar         *text = NULL;
+    guint                i;
+
+    /* A whole login, but for one element that is no byte. */
+    {
+        static const gchar *const spoil[] = { "null", "\"x\"", "321", "-191" };
+        g_autofree gchar *login = byte_list(LOGIN, strlen(LOGIN));
+
+        for (i = 0; i < G_N_ELEMENTS(spoil); i++)
+        {
+            g_autofree gchar *spoilt = g_strdup_printf(
+                "%.*s,%s]", (gint)strlen(login) - 1, login, spoil[i]);
+            g_autofree gchar *line = entry_raw(spoilt, "0", SSHD);
+            g_autofree gchar *name = NULL;
+
+            g_test_message("%s", line);
+            g_assert_null(handle_entry(line, &name));
+        }
+    }
+
+    g_assert_cmpstr(event, ==, "on_login");
+    g_assert_cmpstr(event_nul, ==, "on_sudo");
+    g_assert_true(g_variant_lookup(data_nul, "command", "&s", &text));
+    g_assert_cmpstr(text, ==, "/bin/id\357\277\275x");
+
+    for (i = 0; i < G_N_ELEMENTS(none); i++)
+    {
+        g_autofree gchar *line = entry_raw(none[i], "0", SSHD);
+        g_autofree gchar *name = NULL;
+
+        g_test_message("%s", line);
+        g_assert_null(handle_entry(line, &name));
+    }
+}
+
+/* Breaks if a field that is there twice is guessed at, or if what is not an
+ * entry is taken for one. */
+static void
+test_entry_malformed(void)
+{
+    static const gchar *const none[] = {
+        "{\"MESSAGE\":\"" LOGIN "\",\"_UID\":[\"0\",\"0\"]}",
+        "{\"MESSAGE\":\"" LOGIN "\",\"_UID\":0}",
+        "{\"MESSAGE\":\"" LOGIN "\",\"_UID\":null}",
+        "{\"MESSAGE\":\"" COMMAND "\",\"_UID\":\"1000\","
+            "\"_EXE\":[\"" SUDO "\",\"" SUDO "\"]}",
+        "{\"_UID\":\"0\"}",
+        "{\"MESSAGE\":\"" LOGIN "\",\"_UID\":\"0\"",
+        "[\"" LOGIN "\"]",
+        "\"" LOGIN "\"",
+        "-- No entries --",
+        LOGIN,
+        "",
+        "   "
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(none); i++)
+    {
+        g_autofree gchar *name = NULL;
+
+        g_test_message("%s", none[i]);
+        g_assert_null(handle_entry(none[i], &name));
+        g_assert_null(name);
+    }
+
+    /* Nothing is made of a line of which only the beginning was kept. */
+    {
+        AuthLine *line = g_new0(AuthLine, 1);
+
+        line->logged = entry_of(LOGIN, "0", SSHD);
+        line->cut    = TRUE;
+        auth_line_read(line);
+        g_assert_null(line->event_name);
+        auth_line_free(line);
+    }
+
+    /* Root's entry needs no _EXE that can be read. */
+    {
+        g_autofree gchar    *name = NULL;
+        g_autoptr(GVariant)  data = handle_entry(
+            "{\"MESSAGE\":\"" LOGIN "\",\"_UID\":\"0\",\"_EXE\":[\"a\",\"b\"]}",
+            &name);
+
+        g_assert_cmpstr(name, ==, "on_login");
+    }
+}
+
+/* Breaks if names that fall in one place of a table get to json-glib. */
+static void
+test_entry_costly_json(void)
+{
+    g_autoptr(GString)  entry = g_string_new("{\"MESSAGE\":\"" LOGIN
+                                             "\",\"_UID\":\"0\"");
+    g_autofree gchar   *name = NULL;
+    guint               i;
+    gint64              used;
+
+    /* "Ez" and "FY" hash alike, and so do all names made of the two. */
+    for (i = 0; entry->len < AUTH_LINE_MAX - 64; i++)
+    {
+        guint bit;
+
+        g_string_append(entry, ",\"");
+        for (bit = 0; bit < 13; bit++)
+            g_string_append(entry, (i >> bit) & 1 ? "Ez" : "FY");
+        g_string_append(entry, "\":1");
+    }
+    g_string_append_c(entry, '}');
+    used = pod_test_cpu_ms();
+    g_assert_null(handle_entry(entry->str, &name));
+    g_assert_cmpint(pod_test_cpu_ms() - used, <, POD_TEST_CPU_LIMIT(200));
 }
 
 /* ------------------------------------------------------------------ */
@@ -626,8 +880,8 @@ test_classify_linear(void)
         { "pam_unix", "(", "", NULL },
         { "pam_unix(x): session opened for user ", "a", "",
           "on_session_open" },
-        { "Mar 10 12:00:01 ", "a", "", NULL },
-        { "Mar 10 12:00:01 a ", "b[1", "", NULL }
+        { "pam_unix(", ":", "", NULL },
+        { "pam_unix(a:", "a:", "", NULL }
     };
     guint i;
 
@@ -639,9 +893,10 @@ test_classify_linear(void)
         g_autofree gchar *user = NULL;
         g_autofree gchar *ip = NULL;
         g_autofree gchar *command = NULL;
+        g_autofree gchar *pam = NULL;
         gint64            used = pod_test_cpu_ms();
 
-        pod_auth_classify_line(line, i % 2, &event, &user, &ip, &command);
+        pod_auth_classify_line(line, &event, &user, &ip, &command, &pam);
         used = pod_test_cpu_ms() - used;
         g_test_message("case %u: %" G_GINT64_FORMAT " ms", i, used);
         g_assert_cmpint(used, <, POD_TEST_CPU_LIMIT(200));
@@ -682,6 +937,7 @@ test_sudo_same_as_before(void)
         g_autofree gchar     *command = NULL;
         g_autofree gchar     *want_user = NULL;
         g_autofree gchar     *want_command = NULL;
+        g_autofree gchar     *pam = NULL;
         g_autoptr(GMatchInfo) match = NULL;
 
         line = g_strdup_printf("%*s : %s%sPWD=%s ; USER=root ; COMMAND=%s",
@@ -693,8 +949,8 @@ test_sudo_same_as_before(void)
         want_user    = g_match_info_fetch_named(match, "user");
         want_command = g_match_info_fetch_named(match, "command");
 
-        g_assert_true(pod_auth_classify_line(line, FALSE, &event, &user, &ip,
-                                             &command));
+        g_assert_true(pod_auth_classify_line(line, &event, &user, &ip,
+                                             &command, &pam));
         g_assert_cmpstr(event, ==, "on_sudo");
         g_assert_cmpstr(user, ==, want_user);
         g_assert_cmpstr(command, ==, want_command);
@@ -717,60 +973,66 @@ on_event_ip(PodEventSource *source,
     g_ptr_array_add(ips, ip);
 }
 
-/* Breaks if the main loop goes through what was logged, or if a line that is
- * longer than is read hides what it says, or what comes after it, or is taken
- * to end where it was cut. */
+/* Appends the entry of @message to what the fake journalctl writes. */
 static void
-test_source_long_lines(void)
+append_entry(GString     *lines,
+             const gchar *message,
+             const gchar *uid,
+             const gchar *exe)
+{
+    g_autofree gchar *entry = entry_of(message, uid, exe);
+
+    g_string_append(lines, entry);
+    g_string_append_c(lines, '\n');
+}
+
+/*
+ * Breaks if the source asks journalctl for other than it should, if the main
+ * loop goes through what was logged, or if an entry that is longer than is
+ * read, or is none, hides what comes after it.
+ */
+static void
+test_source_journalctl(void)
 {
     static const gchar *const want[] = {
-        "on_login", "on_sudo", "on_failed_login", "on_failed_login",
-        "on_session_close"
+        "on_login", "on_sudo", "on_failed_login", "on_session_close"
     };
-    static const gchar *const want_ips[] = {
-        "1.2.3.4", "", "", "1.2.3.4", ""
-    };
-    static const gchar  other[] = " from 9.9.9.9 port 1 ssh2";
+    static const gchar *const want_ips[] = { "1.2.3.4", "", "1.2.3.4", "" };
     g_autoptr(GPtrArray) ips = g_ptr_array_new_with_free_func(g_free);
-    gsize              begin;
     g_autoptr(GString) lines = g_string_new(NULL);
     g_autoptr(GError)  error = NULL;
     g_autofree gchar  *dir = g_dir_make_tmp("pod-auth-XXXXXX", NULL);
     g_autofree gchar  *script = g_build_filename(dir, "journalctl", NULL);
     g_autofree gchar  *entries = g_build_filename(dir, "entries", NULL);
+    g_autofree gchar  *args = g_build_filename(dir, "args", NULL);
+    g_autofree gchar  *asked = NULL;
     g_autofree gchar  *text = NULL;
     g_autofree gchar  *path_was = g_strdup(g_getenv("PATH"));
     g_autofree gchar  *path = g_strconcat(dir, ":", path_was, NULL);
     g_autofree gchar  *evil = g_strnfill(20 * 1000 * 1000, 'x');
     g_autofree gchar  *port = NULL;
     PodAuthModule     *m = g_object_new(POD_TYPE_AUTH_MODULE, NULL);
-    EventLog           log = { NULL, NULL, 0 };
+    EventLog           log = { NULL, NULL };
     gint64             used;
     guint              i;
 
-    g_string_append(lines, "Accepted password for ann from 1.2.3.4 port 1"
-                           " ssh2\n");
-    g_string_append_printf(lines, "%s Accepted password for eve from"
-                           " 1.2.3.4 port 1 ssh2\n", evil);
-    g_string_append_printf(lines, "bob : TTY=x ; PWD=/ ; USER=root ;"
-                           " COMMAND=/bin/%s\n", evil);
-    /* The last that is read of this is another address. */
-    begin = lines->len;
-    g_string_append(lines, "Failed password for invalid user eve from 1.2.3.4"
-                           " port 1 ssh2: ");
-    g_string_append_len(lines, evil, (gssize)(AUTH_LINE_MAX - strlen(other) -
-                                              (lines->len - begin)));
-    g_string_append_printf(lines, "%s: more\n", other);
-    /* Lines that take as long as any does, a second together. */
-    port = line_of("Failed password for invalid user a", " from  port 1x", 4000,
-                   "\377\n");
+    append_entry(lines, LOGIN, "0", SSHD);
+    append_entry(lines, evil, "0", SSHD);
+    g_string_append(lines, "not JSON\n\n");
+    append_entry(lines, LOGIN, "1000", "/usr/bin/logger");
+    append_entry(lines, COMMAND, "1000", SUDO);
+    /* Messages that take as long as any does. */
+    port = line_of("Failed password for invalid user a", " from  port 1x", 250,
+                   "");
     for (i = 0; i < 300; i++)
-        g_string_append(lines, port);
-    g_string_append(lines, "Failed password for eve from 1.2.3.4 port 1 ssh2"
-                           "\n\npam_unix(su:session): session closed for"
-                           " user bob");
+        append_entry(lines, port, "1000", "/usr/bin/logger");
+    append_entry(lines, "Failed password for ann from 1.2.3.4 port 1 ssh2",
+                 "0", SSHD);
+    append_entry(lines, CLOSE("sshd"), "0", NULL);
+    g_string_truncate(lines, lines->len - 1);
 
-    text = g_strdup_printf("#!/bin/sh\nexec cat '%s'\n", entries);
+    text = g_strdup_printf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > '%s'\n"
+                           "exec cat '%s'\n", args, entries);
     g_assert_true(g_file_set_contents(entries, lines->str,
                                       (gssize)lines->len, NULL));
     g_assert_true(g_file_set_contents(script, text, -1, NULL));
@@ -794,8 +1056,17 @@ test_source_long_lines(void)
         g_assert_cmpstr(g_ptr_array_index(log.names, i), ==, want[i]);
         g_assert_cmpstr(g_ptr_array_index(ips, i), ==, want_ips[i]);
     }
-    g_assert_cmpuint(log.longest, ==, AUTH_LINE_MAX);
     g_assert_cmpint(used, <, POD_TEST_CPU_LIMIT(400));
+
+    g_assert_true(g_file_get_contents(args, &asked, NULL, NULL));
+    g_assert_cmpstr(asked, ==,
+        "-f\n-n\n0\n-o\njson\n"
+        "--output-fields=MESSAGE,_UID,_EXE,SYSLOG_IDENTIFIER\n"
+        "_UID=0\n+\n"
+        "_EXE=/usr/bin/sudo\n_EXE=/usr/sbin/sudo\n_EXE=/bin/sudo\n"
+        "_EXE=/usr/local/bin/sudo\n_EXE=/usr/bin/sudo.ws\n"
+        "_EXE=/usr/lib/cargo/bin/sudo\n_EXE=/usr/bin/su\n_EXE=/bin/su\n"
+        "_EXE=/usr/bin/pkexec\n");
 
     pod_event_source_stop(POD_EVENT_SOURCE(m));
     while (g_main_context_iteration(NULL, FALSE))
@@ -806,6 +1077,7 @@ test_source_long_lines(void)
     g_setenv("PATH", path_was, TRUE);
     g_unlink(script);
     g_unlink(entries);
+    g_unlink(args);
     g_rmdir(dir);
 }
 
@@ -832,10 +1104,14 @@ main(int argc, char *argv[])
     g_test_add_func("/auth/classify/session-close",  test_classify_session_close);
     g_test_add_func("/auth/classify/no-match",       test_classify_no_match);
 
-    g_test_add_func("/auth/handle/emits-login",      test_handle_line_emits_login);
-    g_test_add_func("/auth/handle/bad-utf8",         test_handle_line_bad_utf8);
-    g_test_add_func("/auth/handle/emits-failed",     test_handle_line_emits_failed_login);
-    g_test_add_func("/auth/handle/no-emit-no-match", test_handle_line_no_emit_on_no_match);
+    g_test_add_func("/auth/entry/sshd",              test_entry_sshd);
+    g_test_add_func("/auth/entry/sudo",              test_entry_sudo);
+    g_test_add_func("/auth/entry/sessions",          test_entry_sessions);
+    g_test_add_func("/auth/entry/uid",               test_entry_uid);
+    g_test_add_func("/auth/entry/newline",           test_entry_newline);
+    g_test_add_func("/auth/entry/message-forms",     test_entry_message_forms);
+    g_test_add_func("/auth/entry/malformed",         test_entry_malformed);
+    g_test_add_func("/auth/entry/costly-json",       test_entry_costly_json);
 
     g_test_add_func("/auth/classify/linear",         test_classify_linear);
     g_test_add_func("/auth/classify/sudo-same-as-before",
@@ -843,7 +1119,7 @@ main(int argc, char *argv[])
 
     g_test_add_func("/auth/classify/disguised",      test_classify_disguised);
     g_test_add_func("/auth/classify/address",        test_classify_address);
-    g_test_add_func("/auth/source/long-lines",       test_source_long_lines);
+    g_test_add_func("/auth/source/journalctl",       test_source_journalctl);
 
     return g_test_run();
 }

@@ -4,8 +4,9 @@
  * Copyright (C) 2026
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Tails `journalctl -f -o cat -n 0` and emits authentication events
- * (login, failed login, sudo, session open/close) parsed from journal lines.
+ * Tails `journalctl -f -n 0 -o json` and emits authentication events
+ * (login, failed login, sudo, session open/close) from the entries of the
+ * programs that can be believed about them.
  *
  * Source logic: pod-auth-source.c
  */
@@ -60,28 +61,32 @@ pod_auth_module_get_help(PodModule *module)
         "  new()   Create an auth source (no arguments)\n"
         "\n"
         "BACKEND\n"
-        "  Spawns `journalctl -f -o cat -n 0` as a subprocess and reads lines\n"
-        "  asynchronously. Each line is classified on a worker thread by how\n"
-        "  it begins, and matched lines become events. Of a line past 64 KiB\n"
-        "  only the beginning is read. Requires read access to the systemd\n"
-        "  journal (the invoking user must be in the `systemd-journal` group\n"
-        "  or be root on some distributions).\n"
+        "  Spawns `journalctl -f -n 0 -o json` for the entries of root and of\n"
+        "  sudo, su and pkexec, and reads them asynchronously. A worker thread\n"
+        "  reads each entry, classifies its whole MESSAGE by how it begins,\n"
+        "  and drops what its _UID and _EXE do not allow. An entry past\n"
+        "  64 KiB is ignored. Requires read access to the systemd journal\n"
+        "  (the invoking user must be in the `systemd-journal` group or be\n"
+        "  root on some distributions).\n"
         "  If journalctl cannot be spawned the source degrades gracefully\n"
         "  (logs a g_message) and the pod remains idle.\n"
         "\n"
         "EVENTS (source)\n"
         "  on_login          Successful SSH login (password/publickey/pam)\n"
-        "    Data: user, ip\n"
+        "    Data: user, ip. Only from _UID 0.\n"
         "  on_failed_login   Failed SSH authentication attempt\n"
-        "    Data: user, ip\n"
+        "    Data: user, ip. Only from _UID 0.\n"
         "  on_sudo           A user ran a command via sudo\n"
-        "    Data: user, command\n"
+        "    Data: user, command. Only from sudo, at any _UID.\n"
         "  on_session_open   PAM session opened for a user\n"
         "    Data: user\n"
         "  on_session_close  PAM session closed for a user\n"
         "    Data: user\n"
         "\n"
-        "  All events also carry: service (sshd/sudo/pam), message (raw line).\n"
+        "  Sessions: from _UID 0, or from sudo, su or pkexec for their own.\n"
+        "\n"
+        "  All events also carry: service (sshd/sudo/pam), message, and uid\n"
+        "  (the journal's _UID, an integer).\n"
         "\n"
         "HANDLERS\n"
         "  (none -- use ntfy/firewall/log to respond to auth events)\n"
@@ -104,9 +109,11 @@ pod_auth_module_get_help(PodModule *module)
         "\n"
         "NOTES\n"
         "  - Patterns are PCRE via GRegex; use =~ guards for IP filtering.\n"
-        "  - Anybody who may log can write a line that looks like one of these\n"
-        "    programs' own, with logger(1) for instance.\n"
-        "  - The `message` field always carries the raw journal line.\n"
+        "  - An entry of a non-root process is ignored, except what sudo, su\n"
+        "    and pkexec write as their caller. Such an event shows only that\n"
+        "    a process of that uid wrote it: check event->uid.\n"
+        "  - Whatever runs as root and logs text of somebody's choosing at the\n"
+        "    beginning of a message is still believed.\n"
         "  - Unused data fields (e.g. ip on on_sudo) are set to empty string.\n"
         "  - ip on on_failed_login is empty when the name that was tried is\n"
         "    unknown and more than one address in the line could be the real\n"

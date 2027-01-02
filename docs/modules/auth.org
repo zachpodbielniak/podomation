@@ -5,7 +5,7 @@
 *Role:* Source
 *DSL name:* =auth=
 
-Tails the systemd journal via =journalctl -f -o cat -n 0= and emits events
+Tails the systemd journal via =journalctl -f -n 0 -o json= and emits events
 for SSH logins, failed authentication attempts, sudo invocations, and PAM
 session open/close transitions. No external dependency beyond =journalctl=.
 
@@ -35,31 +35,64 @@ No constructor arguments.
 | =on_session_open=  | A PAM session was opened for a user               |
 | =on_session_close= | A PAM session was closed for a user               |
 
-*Event data:* =a{sv}= --- =user=, =ip=, =command=, =service=, =message=.
-Unused fields for a given event are set to empty string (e.g. =ip= on
-=on_sudo=, =command= on =on_login=).
+*Event data:* =a{sv}= --- =user=, =ip=, =command=, =service=, =message= and =uid=.
+Unused string fields for a given event are set to empty string (e.g. =ip= on
+=on_sudo=, =command= on =on_login=). =uid= is an integer, the journal's =_UID= of the entry: who wrote it, not who the event is about. No name is looked up for it.
 
-*** What a line is recognised by
+*** What an entry is recognised by
 :PROPERTIES:
 :CUSTOM_ID: recognition
 :END:
-Lines are classified on a worker thread, in the order they were logged, by how they begin:
+Entries are read on a worker thread, in the order they were logged. The whole =MESSAGE= is classified by how it begins; text after a newline is never a message of its own.
 
-| Event                                | The line is                                                            |
-|--------------------------------------+------------------------------------------------------------------------|
-| =on_sudo=                            | ~USER : ... USER=TARGET ; ... COMMAND=COMMAND~                         |
-| =on_login=                           | =Accepted METHOD for USER from ADDRESS ...=                            |
-| =on_failed_login=                    | =Failed METHOD for [invalid user] USER from ADDRESS port PORT ...=     |
-| =on_session_open=, =on_session_close= | =pam_MODULE(SERVICE): session opened (closed) for user USER ...=       |
+| Event                                 | The message is                                                     |
+|---------------------------------------+--------------------------------------------------------------------|
+| =on_sudo=                             | ~USER : ... USER=TARGET ; ... COMMAND=COMMAND~                     |
+| =on_login=                            | =Accepted METHOD for USER from ADDRESS ...=                        |
+| =on_failed_login=                     | =Failed METHOD for [invalid user] USER from ADDRESS port PORT ...= |
+| =on_session_open=, =on_session_close= | =pam_MODULE(SERVICE:...): session opened (closed) for user USER ...= |
 
-What one program logs for somebody is therefore not taken for a line of another: =sudo echo "Accepted password for ..."= is =on_sudo=. The same text at the beginning of a line of its own is.
+=Failed= methods are =password=, =publickey= and =keyboard-interactive/pam=. =sshd= logs the last for a wrong password where PAM asks for it.
+
+*** Which entries are believed
+:PROPERTIES:
+:CUSTOM_ID: belief
+:END:
+| Entry                                                   | Believed when                                                       |
+|---------------------------------------------------------+---------------------------------------------------------------------|
+| =sshd= logins, failed logins and its sessions           | =_UID= is 0                                                         |
+| =sudo= commands                                         | =_EXE= is a =sudo= binary, at any =_UID=                            |
+| sessions of =sudo=, =sudo-i=                            | =_UID= is 0, or =_EXE= is a =sudo= binary                           |
+| sessions of =su=, =su-l=                                | =_UID= is 0, or =_EXE= is =su=                                      |
+| sessions of =polkit-1=                                  | =_UID= is 0, or =_EXE= is =pkexec=                                  |
+| every other PAM session (=login=, =gdm=, =cron=, =runuser=, =systemd-user=, ...) | =_UID= is 0                                |
+
+An entry with no =_UID= is not believed. =_EXE= is not required of root's entries: it is missing when the process was gone before journald looked. The same makes a short-lived =sudo=, =su= or =pkexec= entry of a non-root caller without =_EXE= go unreported.
+
+The binaries are =/usr/bin/sudo=, =/usr/sbin/sudo=, =/bin/sudo=, =/usr/local/bin/sudo=, =/usr/bin/sudo.ws=, =/usr/lib/cargo/bin/sudo=, =/usr/bin/su=, =/bin/su= and =/usr/bin/pkexec=. =journalctl= is asked only for the entries with =_UID=0= or one of these as =_EXE=.
+
+What has been seen in a real journal (one Fedora workstation, 60 days, systemd 262): =sshd= accepted logins and sessions at =_UID= 0, and =sudo= at the caller's =_UID= with =_EXE=/usr/bin/sudo=. It had no failed password, keyboard-interactive, =su=, =pkexec= or =login= entry, so what is said of those rests on how the programs work. =sudo-rs= was not tried.
+
+*** What an event proves
+:PROPERTIES:
+:CUSTOM_ID: proof
+:END:
+- =on_login= and =on_failed_login=, and sessions with =uid= 0: a process running as root wrote the message. It does not show that the process was =sshd= or PAM: a root program that logs text of somebody's choosing at the beginning of a message is believed too.
+- =on_sudo=, and sessions with another =uid=: a process of that =uid= wrote it. Do not take it to show more than that about who or what it was. It does not show that =sudo= allowed or ran anything.
+- So a rule that does something an ordinary user must not be able to cause must check =event->uid=, and must not rest on =on_sudo= alone.
+
+*** Changes for existing rules
+:PROPERTIES:
+:CUSTOM_ID: changes
+:END:
+- An event from a non-root process is gone, except those of =sudo=, =su= and =pkexec= in the table. Among what is gone: the =session closed= of =systemd-user=, which is logged as the session's user.
+- Lines with a syslog head (time, host, program) are no longer recognised. The journal does not keep it in =MESSAGE=.
+- =message= is the entry's =MESSAGE=; =uid= is new.
 
 - =command= is everything behind the first ~COMMAND=~ that follows ~USER=~. Whoever runs sudo chooses the directory, which is logged before it, so =command= can begin with a piece of that; nothing that was run is missing from it.
-- *=ip= of a failed login is empty when it cannot be told which address is the real one.* For an account that exists it is always there: the word after the name. A name that =sshd= does not know is logged as it was sent, and may contain =from ADDRESS port PORT ssh2= itself. Then =ip= is the address at the end of the line, if a password was tried and the line ends like that. Otherwise, as when the details of a key follow, or of a line that was cut, it is the only address there is, or empty if there is more than one. =on_failed_login= fires all the same, and =message= has the line.
+- *=ip= of a failed login is empty when it cannot be told which address is the real one.* For an account that exists it is always there: the word after the name. A name that =sshd= does not know is logged as it was sent, and may contain =from ADDRESS port PORT ssh2= itself. Then =ip= is the address at the end of the message, if a password was tried (=password= or =keyboard-interactive/pam=) and the message ends like that. Otherwise, as when the details of a key follow, it is the only address there is, or empty if there is more than one. =on_failed_login= fires all the same, and =message= has the text.
 - A rule that blocks an address must leave out the empty one: ~where event->ip != ""~.
-- Of a line longer than 64 KiB only the beginning is read, and =message= has no more than that. None of these programs writes one.
-
-*Anybody who may log can write such a line* with =logger=. =message= is all there is to go by: this source does not look at which program logged it. Do not let an event of it alone do something that an ordinary user of the machine must not be able to cause.
+- =journalctl= has no text for a =MESSAGE= of 4 KiB or more, and an entry past 64 KiB (fields logged many times over) is ignored. None of these programs writes one. A =MESSAGE= that is not printable UTF-8 is read from its bytes; an entry with two =MESSAGE= fields is ignored.
 
 --------------
 
