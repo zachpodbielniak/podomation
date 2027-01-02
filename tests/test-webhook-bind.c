@@ -596,7 +596,7 @@ test_case(gconstpointer data)
 	if (c->mode == MODE_OPEN)
 	{
 		g_assert_true(listeners_are(server.port, FALSE));
-		g_assert_cmpuint(count_of(logged->str, "listening on 127.0.0.1"),
+		g_assert_cmpuint(count_of(logged->str, "callers are not checked"),
 		                 ==, 1);
 		g_assert_nonnull(strstr(logged->str, c->kind->option));
 		g_assert_null(strstr(logged->str, "make up events"));
@@ -604,7 +604,7 @@ test_case(gconstpointer data)
 	else if (c->mode == MODE_SECRET)
 	{
 		g_assert_true(listeners_are(server.port, TRUE));
-		g_assert_null(strstr(logged->str, "listening on 127.0.0.1"));
+		g_assert_null(strstr(logged->str, "callers are not checked"));
 		g_assert_null(strstr(logged->str, "make up events"));
 	}
 	else
@@ -612,7 +612,7 @@ test_case(gconstpointer data)
 		g_assert_true(listeners_are(server.port, TRUE));
 		g_assert_cmpuint(count_of(logged->str, "make up events"), ==, 1);
 		g_assert_nonnull(strstr(logged->str, c->kind->option));
-		g_assert_null(strstr(logged->str, "listening on 127.0.0.1"));
+		g_assert_null(strstr(logged->str, "callers are not checked"));
 	}
 
 	if (c->mode == MODE_SECRET)
@@ -763,7 +763,7 @@ test_empty_bind(void)
 	g_assert_true(server_start(&server, &c, &error));
 	g_assert_no_error(error);
 	g_assert_true(listeners_are(server.port, FALSE));
-	g_assert_cmpuint(count_of(logged->str, "listening on 127.0.0.1"), ==, 1);
+	g_assert_cmpuint(count_of(logged->str, "callers are not checked"), ==, 1);
 	g_assert_null(strstr(logged->str, "make up events"));
 	server_stop(&server);
 }
@@ -777,7 +777,10 @@ test_helper_policy(void)
 	address = pod_http_listen_address("github", NULL, FALSE,
 	                                  "webhook_secret");
 	g_assert_cmpstr(address, ==, "127.0.0.1");
-	g_assert_cmpuint(count_of(logged->str, "listening on 127.0.0.1"), ==, 1);
+	g_assert_cmpuint(count_of(logged->str, "callers are not checked"), ==, 1);
+	g_assert_nonnull(strstr(logged->str, "1.11.0"));
+	g_assert_nonnull(strstr(logged->str, "bind_address: \"0.0.0.0\""));
+	g_assert_null(strstr(logged->str, "make up events"));
 	g_clear_pointer(&address, g_free);
 
 	g_string_truncate(logged, 0);
@@ -804,7 +807,7 @@ test_helper_policy(void)
 	address = pod_http_listen_address("github", "", FALSE,
 	                                  "webhook_secret");
 	g_assert_cmpstr(address, ==, "127.0.0.1");
-	g_assert_cmpuint(count_of(logged->str, "listening on 127.0.0.1"), ==, 1);
+	g_assert_cmpuint(count_of(logged->str, "callers are not checked"), ==, 1);
 	g_assert_null(strstr(logged->str, "make up events"));
 	g_clear_pointer(&address, g_free);
 
@@ -1003,7 +1006,7 @@ test_name_only(void)
 		g_assert_no_error(error);
 		g_assert_true(listeners_are(server.port, FALSE));
 		g_assert_false(listeners_are(server.port, TRUE));
-		g_assert_cmpuint(count_of(logged->str, "listening on 127.0.0.1"),
+		g_assert_cmpuint(count_of(logged->str, "callers are not checked"),
 		                 ==, 1);
 		g_assert_nonnull(strstr(logged->str, "auth_pass"));
 		g_assert_null(strstr(logged->str, "make up events"));

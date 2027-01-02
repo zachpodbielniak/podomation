@@ -375,8 +375,10 @@ GBytes *pod_http_send_and_read_prefix_finish(SoupSession   *session,
  *
  * With nothing set and senders verified, the return is %NULL: every
  * interface, as before. With nothing set and senders not verified, the
- * return is `127.0.0.1` and one warning names both ways out,
- * @verify_option or `bind_address`. For http and alertmanager,
+ * return is `127.0.0.1` and one warning says callers are not checked,
+ * that this is so since 1.11.0, and what to write: @verify_option, or
+ * `bind_address: "0.0.0.0"`. Loopback is not the end of it: every local
+ * user can still make up events. For http and alertmanager,
  * @senders_verified is pod_http_basic_auth_complete(): a name with no
  * password is not a checked sender, and @verify_option is then
  * `auth_pass`.

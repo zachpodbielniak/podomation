@@ -7,10 +7,12 @@ The nine listeners used to bind =0.0.0.0= with no secret and take an event from 
 
 - =bind_address= set by the operator is used as given. ="0.0.0.0"= and ="::"= are every interface. Left out of the config, the property stays %NULL. =""= is the same as %NULL: an empty string in this file means there is none, the way =webhook_secret: ""= does, and emptying the field does not open the port.
 - %NULL or =""= and senders checked (a non-empty =webhook_secret=, =signing_secret=, =public_key=, or both =auth_user= and =auth_pass=): every interface, as before. A name with no password is not checked.
-- %NULL or =""= and senders not checked: =127.0.0.1=, and one warning that names the secret option and =bind_address=.
+- %NULL or =""= and senders not checked: =127.0.0.1=, and one warning that callers are not checked, that this is so since 1.11.0, and what to write: the secret, or =bind_address: "0.0.0.0"=. =127.0.0.1= is not the end of it.
 - A set address that is not loopback (=127.0.0.0/8= or =::1=, judged with =GInetAddress=; =0.0.0.0= and =::= are every interface) with nobody checked: one warning that anybody who can reach the port can make up events. That warning replaces the old "accepting all incoming webhooks" lines. There is not a second one.
 
-A podomation in a container with a published port needs a secret or a =bind_address=. =127.0.0.1= is the container's own loopback, which a published port does not forward. A proxy on the same machine still reaches that loopback.
+Who can still make up an event on that loopback listener, with no secret: every local user; a container that shares the host's network; and a web page open in a browser on this machine. For http, slack, discord, alertmanager, sentry and gitlab a page's POST needs no permission the browser will refuse. github, gitea and forgejo want a header a page cannot send. A sender that only has =::1= is cut off as well: the listener is IPv4 loopback.
+
+A podomation in a container with a published port needs a secret or a =bind_address=. =127.0.0.1= is the container's own loopback, which a published port does not forward. A proxy on the same machine still reaches that loopback. A container with the host's network reaches the host's loopback.
 
 A bad signature, token or password is =401=. github, gitlab, http and alertmanager emit nothing for it. slack, discord, gitea, forgejo and sentry emit =on_webhook_error= once. That is the one event that says =verified= %FALSE although a secret is set, and its fields come from whoever sent the request: a rule can alert on it, or ban =remote_addr= (gitea, forgejo). It is not the event the sender asked for. Slack =url_verification= and a Discord PING (=type= 1, answered ={"type":1}=) are unchanged and emit nothing.
 
