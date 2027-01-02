@@ -21,9 +21,9 @@
 /* After a failed poll: the first wait, doubled up to the most. */
 #define TELEGRAM_RETRY_FIRST_MS (5 * 1000)
 #define TELEGRAM_RETRY_MOST_MS  (5 * 60 * 1000)
-/* The most that a server's retry_after is waited for. */
 /* libsoup 3 has no name for it. */
 #define TELEGRAM_STATUS_TOO_MANY    (429)
+/* The most that a server's retry_after is waited for. */
 #define TELEGRAM_RETRY_AFTER_MOST_S (60 * 60)
 /* The most of an error answer that is read for its retry_after. */
 #define TELEGRAM_MAX_ERROR_ANSWER   ((gsize)4096)
