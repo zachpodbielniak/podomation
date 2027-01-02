@@ -63,7 +63,7 @@ typedef struct _PodCronConfig {
  * PodHttpConfig:
  * @enabled: whether the HTTP module is loaded
  * @default_port: TCP port for the built-in HTTP server
- * @bind_address: interface to bind (e.g. "0.0.0.0" or "127.0.0.1")
+ * @bind_address: address to listen on, or %NULL. %NULL is 127.0.0.1 until auth_user is set, and every interface once it is. A value set here, including "0.0.0.0", is used as given.
  * @auth_user: HTTP basic-auth username (NULL = auth disabled)
  * @auth_pass: HTTP basic-auth password
  * @enable_body_parsing: parse JSON request body into event_data
@@ -738,7 +738,7 @@ typedef struct _PodGitConfig {
  * @access_token: personal access token or OAuth token
  * @webhook_path: URL path for the webhook endpoint (default "/github")
  * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
- * @bind_address: interface to bind (default "0.0.0.0")
+ * @bind_address: address to listen on, or %NULL (loopback until senders are verified; a set value is used as given)
  *
  * Configuration for the GitHub webhook source and API handler module.
  */
@@ -760,7 +760,7 @@ typedef struct _PodGithubConfig {
  * @access_token: personal or project access token
  * @webhook_path: URL path for the webhook endpoint (default "/gitlab")
  * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
- * @bind_address: interface to bind (default "0.0.0.0")
+ * @bind_address: address to listen on, or %NULL (loopback until senders are verified; a set value is used as given)
  *
  * Configuration for the GitLab webhook source and API handler module.
  */
@@ -864,7 +864,7 @@ typedef struct _PodKubernetesConfig {
  * @webhook_secret: HMAC-SHA256 secret for webhook verification
  * @webhook_path: URL path for the webhook endpoint (default "/gitea")
  * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
- * @bind_address: interface to bind (default "0.0.0.0")
+ * @bind_address: address to listen on, or %NULL (loopback until senders are verified; a set value is used as given)
  *
  * Configuration for the Gitea/Forgejo webhook source and API handler module.
  */
@@ -886,7 +886,7 @@ typedef struct _PodGiteaConfig {
  * @webhook_secret: HMAC-SHA256 secret for webhook verification
  * @webhook_path: URL path for the webhook endpoint (default "/forgejo")
  * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
- * @bind_address: interface to bind (default "0.0.0.0")
+ * @bind_address: address to listen on, or %NULL (loopback until senders are verified; a set value is used as given)
  *
  * Configuration for the Forgejo webhook source and API handler module.
  * Forgejo is a hard fork of Gitea with its own webhook headers
@@ -924,7 +924,7 @@ typedef struct _PodForgejoPollConfig {
  * @api_url: Prometheus AlertManager API URL (default "http://localhost:9093")
  * @webhook_path: URL path for receiving AM webhooks (default "/alertmanager")
  * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
- * @bind_address: interface to bind (default "0.0.0.0")
+ * @bind_address: address to listen on, or %NULL (loopback until senders are verified; a set value is used as given)
  * @auth_user: optional HTTP basic auth username for incoming webhooks
  * @auth_pass: optional HTTP basic auth password for incoming webhooks
  *
@@ -947,7 +947,7 @@ typedef struct _PodAlertmanagerConfig {
  * @signing_secret: signing secret for webhook event verification
  * @webhook_path: URL path for Slack Events API webhooks (default "/slack")
  * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
- * @bind_address: interface to bind (default "0.0.0.0")
+ * @bind_address: address to listen on, or %NULL (loopback until senders are verified; a set value is used as given)
  *
  * Configuration for the Slack Events API source and message handler module.
  */
@@ -968,7 +968,7 @@ typedef struct _PodSlackConfig {
  * @application_id: Discord application/client ID
  * @webhook_path: URL path for Discord interaction webhooks (default "/discord")
  * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
- * @bind_address: interface to bind (default "0.0.0.0")
+ * @bind_address: address to listen on, or %NULL (loopback until senders are verified; a set value is used as given)
  *
  * Configuration for the Discord interaction source and message handler module.
  */
@@ -991,7 +991,7 @@ typedef struct _PodDiscordConfig {
  * @webhook_secret: HMAC-SHA256 secret for sentry-hook-signature verification
  * @webhook_path: URL path for Sentry webhooks (default "/sentry")
  * @listen_port: TCP port for the webhook HTTP listener (0 = disabled)
- * @bind_address: interface to bind (default "0.0.0.0")
+ * @bind_address: address to listen on, or %NULL (loopback until senders are verified; a set value is used as given)
  *
  * Configuration for the Sentry issue webhook source and API handler module.
  */

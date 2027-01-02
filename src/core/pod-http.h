@@ -351,6 +351,56 @@ GBytes *pod_http_send_and_read_prefix_finish(SoupSession   *session,
                                              GError       **error);
 
 /**
+ * pod_http_listen_address:
+ * @module_name: the listener, for the warning
+ * @bind_address: (nullable): the address the operator set, or %NULL when
+ *   the setting was left unset
+ * @senders_verified: %TRUE when this listener checks a secret, token,
+ *   key or user on every request
+ * @verify_option: the setting that turns that check on
+ *   (`webhook_secret`, `signing_secret`, `public_key`, `auth_user`)
+ *
+ * The address to give pod_http_server_listen(). One place, so the nine
+ * webhook listeners share one policy.
+ *
+ * An address the operator set is returned as given. When senders are
+ * not verified and that address is not a loopback address, one warning
+ * says anybody who can reach the port can make up events, and names
+ * @verify_option. Loopback is #GInetAddress, not a string compare.
+ * `0.0.0.0`, `::` and `""` are every interface.
+ *
+ * With nothing set and senders verified, the return is %NULL: every
+ * interface, as before. With nothing set and senders not verified, the
+ * return is `127.0.0.1` and one warning names both ways out,
+ * @verify_option or `bind_address`.
+ *
+ * Returns: (transfer full) (nullable): the address, or %NULL for every
+ *   interface
+ *
+ * Since: 1.11.0
+ */
+gchar *pod_http_listen_address(const gchar *module_name,
+                               const gchar *bind_address,
+                               gboolean     senders_verified,
+                               const gchar *verify_option);
+
+/**
+ * pod_http_event_set_verified:
+ * @event: (transfer full): the event dictionary (`a{sv}`)
+ * @verified: %TRUE only when this request's signature, token or
+ *   password was checked and was right
+ *
+ * Sets the boolean `verified` on @event, replacing any value already
+ * under that name. A field of the request cannot set it.
+ *
+ * Returns: (transfer full): the same dictionary with `verified` set
+ *
+ * Since: 1.11.0
+ */
+GVariant *pod_http_event_set_verified(GVariant *event,
+                                      gboolean  verified);
+
+/**
  * pod_http_server_listen:
  * @server: the server
  * @bind_address: (nullable): the address to listen on
@@ -393,9 +443,11 @@ gboolean pod_http_server_listen(SoupServer    *server,
  *
  * Says, before a listener opens, what its HTTP Basic authentication
  * settings let in. Without a name nobody is asked for anything, which is
- * allowed and a warning; so is a name with no password. A password with no
- * name would not be asked for either, and somebody who set one did not
- * mean that, so it is refused.
+ * allowed; pod_http_listen_address() is the one warning about that, so
+ * this function stays quiet and the listener is not warned twice. A name
+ * with no password is allowed and a warning. A password with no name
+ * would not be asked for either, and somebody who set one did not mean
+ * that, so it is refused.
  *
  * Returns: %FALSE with @error set when the listener should not open
  */

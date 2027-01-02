@@ -10,6 +10,8 @@
 #include "pod-http.h"
 #include "pod-error.h"
 
+#include <gio/gio.h>
+
 /**
  * SECTION:pod-http
  * @title: PodHttp
@@ -815,6 +817,74 @@ pod_http_message_refuse_json(SoupServerMessage *message,
                                      text, strlen(text));
 }
 
+/*
+ * Loopback is the address itself, not its text. 0.0.0.0 and :: parse
+ * and are not loopback; an empty string and a host name do not parse.
+ */
+static gboolean
+address_is_loopback(const gchar *bind_address)
+{
+    g_autoptr(GInetAddress) address = NULL;
+
+    if (bind_address == NULL || bind_address[0] == '\0')
+        return FALSE;
+
+    address = g_inet_address_new_from_string(bind_address);
+    if (address == NULL)
+        return FALSE;
+
+    return g_inet_address_get_is_loopback(address);
+}
+
+gchar *
+pod_http_listen_address(const gchar *module_name,
+                        const gchar *bind_address,
+                        gboolean     senders_verified,
+                        const gchar *verify_option)
+{
+    g_return_val_if_fail(module_name != NULL, NULL);
+    g_return_val_if_fail(verify_option != NULL, NULL);
+
+    /* Set, including "" and the wildcards. NULL is the unset state. */
+    if (bind_address != NULL)
+    {
+        if (!senders_verified && !address_is_loopback(bind_address))
+            g_warning("%s: bind_address '%s' is not loopback and %s is "
+                      "not set; anybody who can reach the port can make "
+                      "up events. Set %s.",
+                      module_name,
+                      bind_address[0] != '\0' ? bind_address : "(empty)",
+                      verify_option, verify_option);
+        return g_strdup(bind_address);
+    }
+
+    if (senders_verified)
+        return NULL;
+
+    g_warning("%s: no %s configured, listening on 127.0.0.1. "
+              "Set %s, or set bind_address, to listen elsewhere.",
+              module_name, verify_option, verify_option);
+    return g_strdup("127.0.0.1");
+}
+
+GVariant *
+pod_http_event_set_verified(GVariant *event,
+                            gboolean  verified)
+{
+    GVariantDict dict;
+    GVariant    *out;
+
+    g_return_val_if_fail(event != NULL, NULL);
+    g_return_val_if_fail(g_variant_is_of_type(event, G_VARIANT_TYPE("a{sv}")),
+                         event);
+
+    g_variant_dict_init(&dict, event);
+    g_variant_dict_insert(&dict, "verified", "b", verified);
+    out = g_variant_ref_sink(g_variant_dict_end(&dict));
+    g_variant_unref(event);
+    return out;
+}
+
 gboolean
 pod_http_server_listen(SoupServer    *server,
                        const gchar   *bind_address,
@@ -876,11 +946,11 @@ pod_http_check_basic_auth(const gchar  *module_name,
         return FALSE;
     }
 
+    /* No name: pod_http_listen_address() warns once. Not this too. */
     if (!has_user)
-        g_warning("%s: %s, accepting all incoming requests", module_name,
-                  auth_user != NULL ? "auth_user is set but empty"
-                                    : "no auth_user configured");
-    else if (!has_pass)
+        return TRUE;
+
+    if (!has_pass)
         g_warning("%s: %s, accepting auth_user with an empty password",
                   module_name,
                   auth_pass != NULL ? "auth_pass is set but empty"

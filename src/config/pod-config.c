@@ -482,7 +482,7 @@ pod_config_set_defaults(PodConfig *self)
 	/* http */
 	m->http.enabled             = TRUE;
 	m->http.default_port        = 8080;
-	m->http.bind_address        = g_strdup("0.0.0.0");
+	/* bind_address stays NULL: loopback until auth_user is set. */
 	m->http.auth_user           = NULL;
 	m->http.auth_pass           = NULL;
 	m->http.enable_body_parsing = FALSE;
@@ -702,7 +702,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->github.access_token   = NULL;
 	m->github.webhook_path   = g_strdup("/github");
 	m->github.listen_port    = 0;       /* no port, no listener */
-	m->github.bind_address   = g_strdup("0.0.0.0");
+	/* bind_address stays NULL: loopback until webhook_secret is set. */
 
 	/* gitlab (disabled by default) */
 	m->gitlab.enabled        = FALSE;
@@ -711,7 +711,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->gitlab.access_token   = NULL;
 	m->gitlab.webhook_path   = g_strdup("/gitlab");
 	m->gitlab.listen_port    = 9877;    /* see its create_instance() */
-	m->gitlab.bind_address   = g_strdup("0.0.0.0");
+	/* bind_address stays NULL: loopback until webhook_secret is set. */
 
 	/* rss (disabled by default) */
 	m->rss.enabled              = FALSE;
@@ -753,7 +753,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->gitea.webhook_secret = NULL;
 	m->gitea.webhook_path   = g_strdup("/gitea");
 	m->gitea.listen_port    = 9878;
-	m->gitea.bind_address   = g_strdup("0.0.0.0");
+	/* bind_address stays NULL: loopback until webhook_secret is set. */
 
 	/* forgejo (disabled by default) */
 	m->forgejo.enabled        = FALSE;
@@ -762,7 +762,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->forgejo.webhook_secret = NULL;
 	m->forgejo.webhook_path   = g_strdup("/forgejo");
 	m->forgejo.listen_port    = 9880;
-	m->forgejo.bind_address   = g_strdup("0.0.0.0");
+	/* bind_address stays NULL: loopback until webhook_secret is set. */
 
 	/* forgejo_poll (disabled by default) */
 	m->forgejo_poll.enabled              = FALSE;
@@ -785,7 +785,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->alertmanager.api_url      = g_strdup("http://localhost:9093");
 	m->alertmanager.webhook_path = g_strdup("/alertmanager");
 	m->alertmanager.listen_port  = 9879;
-	m->alertmanager.bind_address = g_strdup("0.0.0.0");
+	/* bind_address stays NULL: loopback until auth_user is set. */
 	m->alertmanager.auth_user    = NULL;
 	m->alertmanager.auth_pass    = NULL;
 
@@ -795,7 +795,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->slack.signing_secret  = NULL;
 	m->slack.webhook_path    = g_strdup("/slack");
 	m->slack.listen_port     = 9880;
-	m->slack.bind_address    = g_strdup("0.0.0.0");
+	/* bind_address stays NULL: loopback until signing_secret is set. */
 
 	/* discord (disabled by default) */
 	m->discord.enabled        = FALSE;
@@ -804,7 +804,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->discord.application_id = NULL;
 	m->discord.webhook_path   = g_strdup("/discord");
 	m->discord.listen_port    = 9881;
-	m->discord.bind_address   = g_strdup("0.0.0.0");
+	/* bind_address stays NULL: loopback until public_key is set. */
 
 	/* sentry (disabled by default) */
 	m->sentry.enabled         = FALSE;
@@ -814,7 +814,7 @@ pod_config_set_defaults(PodConfig *self)
 	m->sentry.webhook_secret  = NULL;
 	m->sentry.webhook_path    = g_strdup("/sentry");
 	m->sentry.listen_port     = 9882;
-	m->sentry.bind_address    = g_strdup("0.0.0.0");
+	/* bind_address stays NULL: loopback until webhook_secret is set. */
 
 	/* caldav (disabled by default) */
 	m->caldav.enabled                = FALSE;
