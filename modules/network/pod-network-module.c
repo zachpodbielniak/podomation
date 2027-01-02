@@ -1994,6 +1994,20 @@ handle_upload(PodNetworkModule  *self,
 /* Handler: oauth2_refresh                                            */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Appends "&@name=value" to a form body. Every byte of the value that is not
+ * unreserved is escaped, so an & or = in a secret starts no other field.
+ */
+static void
+form_append(GString     *body,
+            const gchar *name,
+            const gchar *value)
+{
+    g_autofree gchar *escaped = g_uri_escape_string(value, NULL, FALSE);
+
+    g_string_append_printf(body, "&%s=%s", name, escaped);
+}
+
 static GVariant *
 oauth2_refresh_work(NetworkJob    *job,
                     GCancellable  *cancellable,
@@ -2020,16 +2034,15 @@ oauth2_refresh_work(NetworkJob    *job,
     }
 
     /* Build form-encoded body */
-    body = g_string_new(NULL);
-    g_string_append_printf(body, "grant_type=refresh_token"
-                           "&client_id=%s"
-                           "&client_secret=%s"
-                           "&refresh_token=%s",
-                           get_string_param(job->params, "client_id"),
-                           get_string_param(job->params, "client_secret"),
-                           get_string_param(job->params, "refresh_token"));
+    body = g_string_new("grant_type=refresh_token");
+    form_append(body, "client_id",
+                get_string_param(job->params, "client_id"));
+    form_append(body, "client_secret",
+                get_string_param(job->params, "client_secret"));
+    form_append(body, "refresh_token",
+                get_string_param(job->params, "refresh_token"));
     if (scope != NULL && scope[0] != '\0')
-        g_string_append_printf(body, "&scope=%s", scope);
+        form_append(body, "scope", scope);
     request = g_string_free_to_bytes(body);
     soup_message_set_request_body_from_bytes(
         msg, "application/x-www-form-urlencoded", request);
@@ -2217,14 +2230,17 @@ extract_link_header_next(SoupMessage *msg)
     return next_url;
 }
 
-/* @url with one more parameter in its query. */
+/* @url with one more parameter in its query, the value of it escaped. */
 static gchar *
 url_with_param(const gchar *url,
                const gchar *name,
                const gchar *value)
 {
+    g_autofree gchar *escaped = g_uri_escape_string(value, NULL, FALSE);
+
     return g_strdup_printf("%s%s%s=%s", url,
-                           strchr(url, '?') != NULL ? "&" : "?", name, value);
+                           strchr(url, '?') != NULL ? "&" : "?", name,
+                           escaped);
 }
 
 /* The port of @uri, the scheme's own if it names none. */

@@ -48,12 +48,16 @@ typedef struct
 	GSocketConnection *connection;
 } Peer;
 
+/* Text that means something else in a form or a query if put in as it is. */
+#define AWKWARD "a&b=c%d+e f\303\251"
+
 /*
  * Reads one request and answers by its path:
  *   /to?u=X   302 to X
  *   /slow     answers after two seconds
  *   /links    a JSON array with a Link to the next page
  *   /token    an OAuth2 answer
+ *   /cursor   an object with a cursor that needs escaping
  *   others    200 "[]"
  */
 static gpointer
@@ -104,6 +108,11 @@ server_peer(gpointer data)
 			answer = g_strdup_printf("HTTP/1.1 200 OK\r\n"
 				"Link: <%s>; rel=\"next\"\r\nContent-Length: 3\r\n"
 				"Connection: close\r\n\r\n[1]", server->link);
+		else if (g_str_has_prefix(words[1], "/cursor"))
+			answer = g_strdup_printf("HTTP/1.1 200 OK\r\n"
+				"Content-Length: %" G_GSIZE_FORMAT "\r\n"
+				"Connection: close\r\n\r\n{\"next\": \"%s\"}",
+				strlen(AWKWARD) + 12, AWKWARD);
 		else if (g_str_has_prefix(words[1], "/token"))
 			answer = g_strdup("HTTP/1.1 200 OK\r\nContent-Length: 20\r\n"
 				"Connection: close\r\n\r\n{\"access_token\":\"T\"}");
@@ -936,6 +945,61 @@ test_reserved_headers(void)
 	run_clear(&run);
 }
 
+/* The server decodes every form value to the text that was given. */
+static void
+test_oauth2_encoding(void)
+{
+	static const gchar *const fields[] = {
+		"client_id", "client_secret", "refresh_token", "scope"
+	};
+	g_autoptr(GHashTable) form = NULL;
+	const gchar          *body;
+	Run                   run;
+	guint                 i;
+
+	run_init(&run);
+	g_setenv("POD_TEST_AWKWARD", AWKWARD, TRUE);
+	run_rule(&run, "network->oauth2_refresh(token_url: " Q("@U@/token")
+	         ", client_id: " Q("${POD_TEST_AWKWARD}") ", client_secret: "
+	         Q("${POD_TEST_AWKWARD}") ", refresh_token: "
+	         Q("${POD_TEST_AWKWARD}") ", scope: "
+	         Q("${POD_TEST_AWKWARD}") ")", FALSE, FALSE);
+	g_assert_true(run.ok);
+	g_assert_cmpuint(server_count(run.one), ==, 1);
+	body = strstr(g_ptr_array_index(run.one->seen, 0), "\r\n\r\n") + 4;
+	form = soup_form_decode(body);
+	g_assert_cmpuint(g_hash_table_size(form), ==, 5);
+	g_assert_cmpstr(g_hash_table_lookup(form, "grant_type"), ==,
+	                "refresh_token");
+	for (i = 0; i < G_N_ELEMENTS(fields); i++)
+		g_assert_cmpstr(g_hash_table_lookup(form, fields[i]), ==,
+		                AWKWARD);
+	g_unsetenv("POD_TEST_AWKWARD");
+	run_clear(&run);
+}
+
+/* ... and so it does a cursor, in the query of the next page. */
+static void
+test_cursor_encoding(void)
+{
+	g_autoptr(GHashTable) query = NULL;
+	g_auto(GStrv)         words = NULL;
+	Run                   run;
+
+	run_init(&run);
+	run_rule(&run, "network->paginate(url: " Q("@U@/cursor?x=1")
+	         ", strategy: " Q("cursor") ", max_pages: 2, cursor_path: "
+	         Q("next") ")", FALSE, FALSE);
+	g_assert_true(run.ok);
+	g_assert_cmpuint(server_count(run.one), ==, 2);
+	words = g_strsplit(g_ptr_array_index(run.one->seen, 1), " ", 3);
+	query = soup_form_decode(strchr(words[1], '?') + 1);
+	g_assert_cmpuint(g_hash_table_size(query), ==, 2);
+	g_assert_cmpstr(g_hash_table_lookup(query, "x"), ==, "1");
+	g_assert_cmpstr(g_hash_table_lookup(query, "cursor"), ==, AWKWARD);
+	run_clear(&run);
+}
+
 /* With strict interpolation an unset variable keeps the call from going. */
 static void
 test_strict_unset(void)
@@ -1163,6 +1227,10 @@ main(int argc, char **argv)
 	                test_redirect_harmless);
 	g_test_add_func("/network-rules/reserved-headers",
 	                test_reserved_headers);
+	g_test_add_func("/network-rules/encoding/oauth2",
+	                test_oauth2_encoding);
+	g_test_add_func("/network-rules/encoding/cursor",
+	                test_cursor_encoding);
 	g_test_add_func("/network-rules/strict-unset", test_strict_unset);
 	g_test_add_func("/network-rules/documented", test_documented);
 	g_test_add_func("/network-rules/trace", test_trace);

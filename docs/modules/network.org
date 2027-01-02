@@ -64,13 +64,15 @@ In order: =url=, =file_path= (both required), =field_name= (default =file=), =au
 :PROPERTIES:
 :CUSTOM_ID: oauth2_refresh
 :END:
-In order: =token_url=, =client_id=, =client_secret=, =refresh_token= (all required), =scope=. The values are put into the form body as they are, without URL encoding.
+In order: =token_url=, =client_id=, =client_secret=, =refresh_token= (all required), =scope=. The values are URL-encoded into the form body, so give them as they are and not already encoded.
 
 *** =paginate=
 :PROPERTIES:
 :CUSTOM_ID: paginate-arguments
 :END:
 In order: =url=, =strategy= (=link_header=, =cursor= or =offset=; both required), =max_pages= (default 10), =cursor_param=, =cursor_path=, =auth_type=, =auth_value=, =auth_header=.
+
+With =cursor= the cursor read from the answer is URL-encoded into the query: it is taken to be the text itself, not an already encoded one.
 
 A request with a credential does not follow a =Link= to another scheme, host or port; the handler fails.
 
