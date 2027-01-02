@@ -1062,7 +1062,7 @@ test_gotify_stream_backfill_ordinary(void)
 }
 
 static void
-gotify_backfill_refused(const gchar *backfill, gint64 *cpu)
+gotify_backfill_refused(const gchar *backfill, gint64 *cpu, const gchar *log)
 {
 	GotifyServer      g = { { GOTIFY_GOOD, NULL }, NULL, NULL };
 	g_autofree gchar *logged = NULL;
@@ -1073,7 +1073,7 @@ gotify_backfill_refused(const gchar *backfill, gint64 *cpu)
 	seen = gotify_follow(&g, 5, &last, &logged, cpu);
 	g_assert_null(strstr(seen, "on_message=bad;"));
 	g_assert_cmpint(last, ==, 9);
-	g_assert_cmpuint(pod_test_times(logged, "dropped a text"), ==, 1);
+	g_assert_cmpuint(pod_test_times(logged, log), ==, 1);
 }
 
 static void
@@ -1084,7 +1084,7 @@ test_gotify_stream_backfill_colliding(void)
 		"\"", "\":1", ",", "}}]}", 26000, TRUE);
 	gint64 cpu = 0;
 
-	gotify_backfill_refused(bad, &cpu);
+	gotify_backfill_refused(bad, &cpu, "dropped 1 of them");
 	g_assert_cmpint(cpu, <, POD_TEST_CPU_LIMIT(700));
 }
 
@@ -1095,7 +1095,62 @@ test_gotify_stream_backfill_too_long(void)
 	g_autofree gchar *bad = g_strconcat(
 		"{\"messages\":[{\"id\":9,\"message\":\"", fill, "\"}]}", NULL);
 
-	gotify_backfill_refused(bad, NULL);
+	gotify_backfill_refused(bad, NULL, "dropped a text");
+}
+
+/* Ten messages, 6 to 15, of which one is refused; and "good" after them on
+ * the stream, which is what is waited for. */
+static void
+gotify_one_of_ten(guint at, const gchar *tail, const gchar *want,
+                  gint64 want_last, const gchar *log)
+{
+	g_autofree gchar  *names = pod_test_names(",\"extras\":{", "\"", "\":1",
+	                                          ",", "}", 3000, TRUE);
+	g_autoptr(GString) page = g_string_new("{\"messages\":[");
+	GotifyServer       g = { { GOTIFY_GOOD, NULL }, NULL, NULL };
+	g_autofree gchar  *logged = NULL;
+	g_autofree gchar  *seen = NULL;
+	gint64             last = 0;
+	guint              i;
+
+	for (i = 0; i < 10; i++)
+		g_string_append_printf(page, "%s{\"id\":%u,\"message\":\"m%u\"%s}",
+		                       i > 0 ? "," : "", 6 + i, i,
+		                       i == at ? names : "");
+	g_string_append(page, tail);
+	g.backfill = page->str;
+	seen = gotify_follow(&g, 5, &last, &logged, NULL);
+	g_assert_nonnull(strstr(seen, want));
+	g_assert_cmpuint(pod_test_times(seen, "on_message=m"), ==,
+	                 pod_test_times(want, "on_message=m"));
+	g_assert_cmpint(last, ==, want_last);
+	g_assert_cmpuint(pod_test_times(logged, log), ==, 1);
+}
+
+static void
+test_gotify_stream_backfill_fifth(void)
+{
+	gotify_one_of_ten(4, "]}",
+		"on_message=m0;on_message=m1;on_message=m2;on_message=m3;"
+		"on_message=m5;on_message=m6;on_message=m7;on_message=m8;"
+		"on_message=m9;", 15, "dropped 1 of them");
+}
+
+/* Its number counts also when it is the largest. */
+static void
+test_gotify_stream_backfill_last(void)
+{
+	gotify_one_of_ten(9, "]}",
+		"on_message=m0;on_message=m1;on_message=m2;on_message=m3;"
+		"on_message=m4;on_message=m5;on_message=m6;on_message=m7;"
+		"on_message=m8;", 15, "dropped 1 of them");
+}
+
+static void
+test_gotify_stream_backfill_broken(void)
+{
+	gotify_one_of_ten(4, "],\"paging\":", "on_message=good;", 15,
+	                  "dropped a text");
 }
 
 
@@ -1193,5 +1248,8 @@ main(int argc, char *argv[])
 	g_test_add_func("/gotify/stream/backfill-ordinary", test_gotify_stream_backfill_ordinary);
 	g_test_add_func("/gotify/stream/backfill-colliding", test_gotify_stream_backfill_colliding);
 	g_test_add_func("/gotify/stream/backfill-too-long", test_gotify_stream_backfill_too_long);
+	g_test_add_func("/gotify/stream/backfill-fifth", test_gotify_stream_backfill_fifth);
+	g_test_add_func("/gotify/stream/backfill-last", test_gotify_stream_backfill_last);
+	g_test_add_func("/gotify/stream/backfill-broken", test_gotify_stream_backfill_broken);
     return g_test_run();
 }

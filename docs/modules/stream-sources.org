@@ -3,7 +3,7 @@
 
 * The rule
 
-Every text from the server goes through =pod_json_parse()= (see [[file:../engine-features.org::#json-from-outside][engine features]]). One that is refused (names chosen to collide, too long, not JSON) is dropped and the source goes on. The warning is logged at most once a minute, with the number passed over since the last one, and quotes nothing of the text.
+Every text from the server goes through =pod_json_parse()= (see [[file:../engine-features.org::#json-from-outside][engine features]]). One that is refused (names chosen to collide, too long, not JSON) is dropped and the source goes on. The sync of matrix and the backfill of gotify hold many messages: there only the message at fault is dropped (see below). The warning is logged at most once a minute, with the number passed over since the last one, and quotes nothing of the text.
 
 The limits are constants, not options.
 
@@ -12,18 +12,27 @@ The limits are constants, not options.
 | ntfy | a line of the stream | 1 MiB | that message |
 | mastodon | a line of the stream | 1 MiB | that event |
 | gotify | a message of the WebSocket | 1 MiB (libsoup closes above 128 KiB) | that message |
-| gotify | the answer to a backfill | 8 MiB | every message of that backfill |
+| gotify | the answer to a backfill | 8 MiB | one message; all of them if longer than that or not put together as JSON |
 | telegram | the answer to =getUpdates= | 8 MiB | one update |
-| matrix | the answer to =/sync= | 64 MiB | everything in that sync |
+| matrix | the answer to =/sync= | 64 MiB | one event; all of them if longer than that or not put together as JSON |
 
 * Going on after a refusal
 
 A server sends the same again until it is told that it was received. So each source reads the one number or token it needs out of the bytes, without parsing them.
 
-- gotify :: the last message's number is moved to the largest =id= found, so that the next backfill does not ask for the text again.
+- gotify :: the last message's number is moved to the largest =id= delivered or refused, so that the next backfill does not ask for the text again.
 - telegram :: the same poll is made once more with =limit=1=, so that only one update is refused. Its =update_id= is read and the offset moved past it. If none can be read, the source waits five seconds and asks again; it does not poll without a pause.
-- matrix :: =next_batch= is read and used as the next =since=. The whole sync is lost, also what other senders and rooms had in it: whoever can send a text that is refused to one room can suppress what else that sync held. An answer over 64 MiB is read to its end for the token, up to 256 MiB; beyond that it is asked for again.
+- matrix :: =next_batch= is read and used as the next =since=. If none can be read, the source lets polls go by before it asks again: one (10 s between requests), then three, seven, and so on up to 59 (five minutes), until a token is read.
+
+* Only the message at fault
+
+When the sync of matrix or the backfill of gotify is refused as a whole, it is taken apart without being parsed: the elements of =rooms.join.<room_id>.timeline.events= and =.ephemeral.events=, or of =messages=. Each is then checked and parsed by itself, and raises its event as usual, in order. One that is refused is dropped, and the warning says how many were.
+
+- Together the elements get what one text gets: one step of the check for each byte, and 4 MiB of steps beyond that, which they share. An element that needs more than is left is dropped too, so a text with one costly event may lose a later one that is costly as well. Events with ordinary names need less than a step for each byte and are not affected.
+- An element nested more than 1024 deep is dropped.
+- A text that is not put together as JSON on the way to those arrays (a missing comma or bracket, a string with no end) is dropped whole, and so is one that is too long, and a sync with no =next_batch=.
+- What is wrong elsewhere in the text (in =state=, say) costs nothing.
 
 * What still runs on the main loop
 
-Parsing, and the =/sync= request of matrix and the backfill of gotify, which were synchronous before 1.11.0 and still are.
+Parsing, taking a refused text apart, and the =/sync= request of matrix and the backfill of gotify, which were synchronous before 1.11.0 and still are.

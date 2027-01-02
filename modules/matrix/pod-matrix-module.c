@@ -21,7 +21,7 @@
 #define MATRIX_MAX_SYNC ((gsize)64 * 1024 * 1024)
 #endif
 #ifndef MATRIX_MAX_READ
-#define MATRIX_MAX_READ ((gsize)256 * 1024 * 1024)
+#define MATRIX_MAX_READ ((gsize)64 * 1024 * 1024)
 #endif
 
 #include <libsoup/soup.h>
@@ -29,6 +29,9 @@
 #include <string.h>
 
 #include "pod-matrix-module.h"
+
+/* The most polls that are let go by between two tries for a cursor. */
+#define MATRIX_MAX_SKIP (59u)
 
 /* ------------------------------------------------------------------ */
 /* PodMatrixModule instance                                           */
@@ -45,6 +48,8 @@ struct _PodMatrixModule
 
     gchar        *since_token;
     PodLogLimit   refused_log;
+    guint         unread;      /* syncs in a row that named no cursor */
+    guint         skip_polls;  /* polls to let go by before the next */
     GSource *poll_source;
     SoupSession  *session;
     guint         txn_counter;
@@ -95,19 +100,64 @@ static const gchar *handler_events[] = {
 /* Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
+/*
+ * build_sync_filter:
+ *
+ * Only one room is read, so the server is asked for that one alone, and for
+ * nothing of the account: what is not sent cannot make a sync be refused.
+ * With no room_id nothing is handled, and no room is asked for.
+ */
+static gchar *
+build_sync_filter(PodMatrixModule *self)
+{
+    g_autoptr(JsonBuilder)   builder = json_builder_new();
+    g_autoptr(JsonGenerator) generator = json_generator_new();
+    g_autoptr(JsonNode)      root = NULL;
+    g_autofree gchar        *text = NULL;
+    static const gchar *const unread[] = { "presence", "account_data" };
+    guint                    i;
+
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "room");
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "rooms");
+    json_builder_begin_array(builder);
+    if (self->room_id != NULL)
+        json_builder_add_string_value(builder, self->room_id);
+    json_builder_end_array(builder);
+    json_builder_end_object(builder);
+    for (i = 0; i < G_N_ELEMENTS(unread); i++)
+    {
+        json_builder_set_member_name(builder, unread[i]);
+        json_builder_begin_object(builder);
+        json_builder_set_member_name(builder, "types");
+        json_builder_begin_array(builder);
+        json_builder_end_array(builder);
+        json_builder_end_object(builder);
+    }
+    json_builder_end_object(builder);
+
+    root = json_builder_get_root(builder);
+    json_generator_set_root(generator, root);
+    text = json_generator_to_data(generator, NULL);
+    return g_uri_escape_string(text, NULL, FALSE);
+}
+
 static gchar *
 build_sync_url(PodMatrixModule *self)
 {
+    g_autofree gchar *filter = build_sync_filter(self);
+
     if (self->since_token != NULL)
     {
         return g_strdup_printf(
-            "%s/_matrix/client/v3/sync?since=%s&timeout=0",
-            self->homeserver, self->since_token);
+            "%s/_matrix/client/v3/sync?since=%s&timeout=0&filter=%s",
+            self->homeserver, self->since_token, filter);
     }
 
     return g_strdup_printf(
-        "%s/_matrix/client/v3/sync?timeout=0",
-        self->homeserver);
+        "%s/_matrix/client/v3/sync?timeout=0&filter=%s",
+        self->homeserver, filter);
 }
 
 static SoupMessage *
@@ -472,232 +522,353 @@ emit_message_event(PodMatrixModule *self,
 }
 
 static void
-process_room_events(PodMatrixModule *self,
-                    JsonObject      *room_obj)
+process_timeline_event(PodMatrixModule *self,
+                       JsonObject      *event)
 {
-    JsonObject *timeline;
-    JsonArray  *events;
-    guint       i, len;
+    const gchar *type;
+    const gchar *sender;
+    const gchar *event_id;
+    JsonObject  *content;
 
-    if (!json_object_has_member(room_obj, "timeline"))
+    if (event == NULL)
         return;
 
-    timeline = json_object_get_object_member(room_obj, "timeline");
-    if (timeline == NULL || !json_object_has_member(timeline, "events"))
+    type     = json_object_get_string_member(event, "type");
+    sender   = json_object_get_string_member(event, "sender");
+    event_id = json_object_get_string_member(event, "event_id");
+    content  = json_object_get_object_member(event, "content");
+
+    if (content == NULL)
         return;
 
-    events = json_object_get_array_member(timeline, "events");
-    len = json_array_get_length(events);
-
-    for (i = 0; i < len; i++)
+    /* m.room.message — text, image, file, etc. */
+    if (g_strcmp0(type, "m.room.message") == 0)
     {
-        JsonObject  *event = json_array_get_object_element(events, i);
-        const gchar *type;
-        const gchar *sender;
-        const gchar *event_id;
-        JsonObject  *content;
+        const gchar *body;
+        const gchar *msgtype;
+        const gchar *format = NULL;
+        const gchar *formatted_body = NULL;
+        JsonObject  *relates_to = NULL;
+        JsonObject  *mentions = NULL;
 
-        if (event == NULL)
-            continue;
+        body    = json_object_has_member(content, "body")
+                    ? json_object_get_string_member(content, "body")
+                    : "";
+        msgtype = json_object_has_member(content, "msgtype")
+                    ? json_object_get_string_member(content, "msgtype")
+                    : "m.text";
 
-        type     = json_object_get_string_member(event, "type");
-        sender   = json_object_get_string_member(event, "sender");
-        event_id = json_object_get_string_member(event, "event_id");
-        content  = json_object_get_object_member(event, "content");
+        if (json_object_has_member(content, "format"))
+            format = json_object_get_string_member(content, "format");
+        if (json_object_has_member(content, "formatted_body"))
+            formatted_body = json_object_get_string_member(content, "formatted_body");
+        if (json_object_has_member(content, "m.mentions"))
+            mentions = json_object_get_object_member(content, "m.mentions");
 
-        if (content == NULL)
-            continue;
-
-        /* m.room.message — text, image, file, etc. */
-        if (g_strcmp0(type, "m.room.message") == 0)
+        /* Check for edit (m.relates_to with rel_type m.replace) */
+        if (json_object_has_member(content, "m.relates_to"))
         {
-            const gchar *body;
-            const gchar *msgtype;
-            const gchar *format = NULL;
-            const gchar *formatted_body = NULL;
-            JsonObject  *relates_to = NULL;
-            JsonObject  *mentions = NULL;
-
-            body    = json_object_has_member(content, "body")
-                        ? json_object_get_string_member(content, "body")
-                        : "";
-            msgtype = json_object_has_member(content, "msgtype")
-                        ? json_object_get_string_member(content, "msgtype")
-                        : "m.text";
-
-            if (json_object_has_member(content, "format"))
-                format = json_object_get_string_member(content, "format");
-            if (json_object_has_member(content, "formatted_body"))
-                formatted_body = json_object_get_string_member(content, "formatted_body");
-            if (json_object_has_member(content, "m.mentions"))
-                mentions = json_object_get_object_member(content, "m.mentions");
-
-            /* Check for edit (m.relates_to with rel_type m.replace) */
-            if (json_object_has_member(content, "m.relates_to"))
+            relates_to = json_object_get_object_member(content, "m.relates_to");
+            if (relates_to != NULL &&
+                json_object_has_member(relates_to, "rel_type") &&
+                g_strcmp0(json_object_get_string_member(relates_to, "rel_type"),
+                         "m.replace") == 0)
             {
-                relates_to = json_object_get_object_member(content, "m.relates_to");
-                if (relates_to != NULL &&
-                    json_object_has_member(relates_to, "rel_type") &&
-                    g_strcmp0(json_object_get_string_member(relates_to, "rel_type"),
-                             "m.replace") == 0)
-                {
-                    GVariantBuilder eb;
-                    GVariant       *edata;
-                    const gchar    *orig_event_id = "";
-
-                    if (json_object_has_member(relates_to, "event_id"))
-                        orig_event_id = json_object_get_string_member(
-                            relates_to, "event_id");
-
-                    g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
-                    g_variant_builder_add(&eb, "{sv}", "sender",
-                                          pod_variant_new_string_lossy(sender != NULL ? sender : ""));
-                    g_variant_builder_add(&eb, "{sv}", "body",
-                                          pod_variant_new_string_lossy(body));
-                    g_variant_builder_add(&eb, "{sv}", "event_id",
-                                          pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
-                    g_variant_builder_add(&eb, "{sv}", "original_event_id",
-                                          pod_variant_new_string_lossy(orig_event_id));
-                    g_variant_builder_add(&eb, "{sv}", "room_id",
-                                          pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
-
-                    edata = g_variant_ref_sink(g_variant_builder_end(&eb));
-                    g_signal_emit_by_name(self, "event-fired", "on_edit", edata);
-                    g_variant_unref(edata);
-                    continue;
-                }
-            }
-
-            emit_message_event(self, sender, body, event_id, msgtype,
-                               format, formatted_body, mentions);
-        }
-        /* m.reaction — emoji reaction */
-        else if (g_strcmp0(type, "m.reaction") == 0)
-        {
-            JsonObject *relates_to = NULL;
-
-            if (json_object_has_member(content, "m.relates_to"))
-                relates_to = json_object_get_object_member(content, "m.relates_to");
-
-            if (relates_to != NULL)
-            {
-                const gchar *target_event_id = "";
-                const gchar *key = "";
-                GVariantBuilder rb;
-                GVariant *rdata;
+                GVariantBuilder eb;
+                GVariant       *edata;
+                const gchar    *orig_event_id = "";
 
                 if (json_object_has_member(relates_to, "event_id"))
-                    target_event_id = json_object_get_string_member(
+                    orig_event_id = json_object_get_string_member(
                         relates_to, "event_id");
-                if (json_object_has_member(relates_to, "key"))
-                    key = json_object_get_string_member(relates_to, "key");
 
-                g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
-                g_variant_builder_add(&rb, "{sv}", "sender",
+                g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
+                g_variant_builder_add(&eb, "{sv}", "sender",
                                       pod_variant_new_string_lossy(sender != NULL ? sender : ""));
-                g_variant_builder_add(&rb, "{sv}", "event_id",
+                g_variant_builder_add(&eb, "{sv}", "body",
+                                      pod_variant_new_string_lossy(body));
+                g_variant_builder_add(&eb, "{sv}", "event_id",
                                       pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
-                g_variant_builder_add(&rb, "{sv}", "target_event_id",
-                                      pod_variant_new_string_lossy(target_event_id));
-                g_variant_builder_add(&rb, "{sv}", "key",
-                                      pod_variant_new_string_lossy(key));
-                g_variant_builder_add(&rb, "{sv}", "room_id",
+                g_variant_builder_add(&eb, "{sv}", "original_event_id",
+                                      pod_variant_new_string_lossy(orig_event_id));
+                g_variant_builder_add(&eb, "{sv}", "room_id",
                                       pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
 
-                rdata = g_variant_ref_sink(g_variant_builder_end(&rb));
-                g_signal_emit_by_name(self, "event-fired", "on_reaction", rdata);
-                g_variant_unref(rdata);
+                edata = g_variant_ref_sink(g_variant_builder_end(&eb));
+                g_signal_emit_by_name(self, "event-fired", "on_edit", edata);
+                g_variant_unref(edata);
+                return;
             }
         }
-        /* m.room.redaction — message deletion */
-        else if (g_strcmp0(type, "m.room.redaction") == 0)
+
+        emit_message_event(self, sender, body, event_id, msgtype,
+                           format, formatted_body, mentions);
+    }
+    /* m.reaction — emoji reaction */
+    else if (g_strcmp0(type, "m.reaction") == 0)
+    {
+        JsonObject *relates_to = NULL;
+
+        if (json_object_has_member(content, "m.relates_to"))
+            relates_to = json_object_get_object_member(content, "m.relates_to");
+
+        if (relates_to != NULL)
         {
-            const gchar *redacts = "";
-            const gchar *reason = "";
+            const gchar *target_event_id = "";
+            const gchar *key = "";
             GVariantBuilder rb;
             GVariant *rdata;
 
-            if (json_object_has_member(event, "redacts"))
-                redacts = json_object_get_string_member(event, "redacts");
-            if (json_object_has_member(content, "reason"))
-                reason = json_object_get_string_member(content, "reason");
+            if (json_object_has_member(relates_to, "event_id"))
+                target_event_id = json_object_get_string_member(
+                    relates_to, "event_id");
+            if (json_object_has_member(relates_to, "key"))
+                key = json_object_get_string_member(relates_to, "key");
 
             g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
             g_variant_builder_add(&rb, "{sv}", "sender",
                                   pod_variant_new_string_lossy(sender != NULL ? sender : ""));
             g_variant_builder_add(&rb, "{sv}", "event_id",
                                   pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
-            g_variant_builder_add(&rb, "{sv}", "redacted_event_id",
-                                  pod_variant_new_string_lossy(redacts));
-            g_variant_builder_add(&rb, "{sv}", "reason",
-                                  pod_variant_new_string_lossy(reason));
+            g_variant_builder_add(&rb, "{sv}", "target_event_id",
+                                  pod_variant_new_string_lossy(target_event_id));
+            g_variant_builder_add(&rb, "{sv}", "key",
+                                  pod_variant_new_string_lossy(key));
             g_variant_builder_add(&rb, "{sv}", "room_id",
                                   pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
 
             rdata = g_variant_ref_sink(g_variant_builder_end(&rb));
-            g_signal_emit_by_name(self, "event-fired", "on_redaction", rdata);
+            g_signal_emit_by_name(self, "event-fired", "on_reaction", rdata);
             g_variant_unref(rdata);
         }
-        /* m.room.member — join/leave/invite */
-        else if (g_strcmp0(type, "m.room.member") == 0)
+    }
+    /* m.room.redaction — message deletion */
+    else if (g_strcmp0(type, "m.room.redaction") == 0)
+    {
+        const gchar *redacts = "";
+        const gchar *reason = "";
+        GVariantBuilder rb;
+        GVariant *rdata;
+
+        if (json_object_has_member(event, "redacts"))
+            redacts = json_object_get_string_member(event, "redacts");
+        if (json_object_has_member(content, "reason"))
+            reason = json_object_get_string_member(content, "reason");
+
+        g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&rb, "{sv}", "sender",
+                              pod_variant_new_string_lossy(sender != NULL ? sender : ""));
+        g_variant_builder_add(&rb, "{sv}", "event_id",
+                              pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
+        g_variant_builder_add(&rb, "{sv}", "redacted_event_id",
+                              pod_variant_new_string_lossy(redacts));
+        g_variant_builder_add(&rb, "{sv}", "reason",
+                              pod_variant_new_string_lossy(reason));
+        g_variant_builder_add(&rb, "{sv}", "room_id",
+                              pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
+
+        rdata = g_variant_ref_sink(g_variant_builder_end(&rb));
+        g_signal_emit_by_name(self, "event-fired", "on_redaction", rdata);
+        g_variant_unref(rdata);
+    }
+    /* m.room.member — join/leave/invite */
+    else if (g_strcmp0(type, "m.room.member") == 0)
+    {
+        const gchar *membership = json_object_get_string_member_with_default(content, "membership", "");
+        const gchar *displayname = "";
+        GVariantBuilder mb;
+        GVariant *mdata;
+
+        if (json_object_has_member(content, "displayname"))
+            displayname = json_object_get_string_member(content, "displayname");
+
+        g_variant_builder_init(&mb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&mb, "{sv}", "sender",       pod_variant_new_string_lossy(sender != NULL ? sender : ""));
+        g_variant_builder_add(&mb, "{sv}", "room_id",      pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
+        g_variant_builder_add(&mb, "{sv}", "event_id",     pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
+        g_variant_builder_add(&mb, "{sv}", "display_name", pod_variant_new_string_lossy(displayname));
+        mdata = g_variant_ref_sink(g_variant_builder_end(&mb));
+
+        if (g_strcmp0(membership, "join") == 0)
+            g_signal_emit_by_name(self, "event-fired", "on_join", mdata);
+        else if (g_strcmp0(membership, "leave") == 0)
+            g_signal_emit_by_name(self, "event-fired", "on_leave", mdata);
+        else if (g_strcmp0(membership, "invite") == 0)
+            g_signal_emit_by_name(self, "event-fired", "on_invite", mdata);
+
+        g_variant_unref(mdata);
+    }
+    /* m.room.topic — topic change */
+    else if (g_strcmp0(type, "m.room.topic") == 0)
+    {
+        const gchar *topic = json_object_get_string_member_with_default(content, "topic", "");
+        GVariantBuilder tb;
+        GVariant *tdata;
+
+        g_variant_builder_init(&tb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&tb, "{sv}", "sender",   pod_variant_new_string_lossy(sender != NULL ? sender : ""));
+        g_variant_builder_add(&tb, "{sv}", "room_id",  pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
+        g_variant_builder_add(&tb, "{sv}", "event_id", pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
+        g_variant_builder_add(&tb, "{sv}", "topic",    pod_variant_new_string_lossy(topic));
+        tdata = g_variant_ref_sink(g_variant_builder_end(&tb));
+        g_signal_emit_by_name(self, "event-fired", "on_topic_change", tdata);
+        g_variant_unref(tdata);
+    }
+    /* m.room.name — room name change */
+    else if (g_strcmp0(type, "m.room.name") == 0)
+    {
+        const gchar *name = json_object_get_string_member_with_default(content, "name", "");
+        GVariantBuilder nb;
+        GVariant *ndata;
+
+        g_variant_builder_init(&nb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&nb, "{sv}", "sender",   pod_variant_new_string_lossy(sender != NULL ? sender : ""));
+        g_variant_builder_add(&nb, "{sv}", "room_id",  pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
+        g_variant_builder_add(&nb, "{sv}", "event_id", pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
+        g_variant_builder_add(&nb, "{sv}", "name",     pod_variant_new_string_lossy(name));
+        ndata = g_variant_ref_sink(g_variant_builder_end(&nb));
+        g_signal_emit_by_name(self, "event-fired", "on_room_name_change", ndata);
+        g_variant_unref(ndata);
+    }
+}
+
+/* A typing indicator is all that is read of the ephemeral events. */
+static void
+process_ephemeral_event(PodMatrixModule *self,
+                        JsonObject      *event)
+{
+    JsonObject        *content;
+    JsonArray         *uids;
+    g_autoptr(GString) uid_str = NULL;
+    GVariantBuilder    builder;
+    GVariant          *data;
+    guint              u;
+
+    if (g_strcmp0(json_object_get_string_member(event, "type"),
+                  "m.typing") != 0)
+        return;
+    content = json_object_get_object_member(event, "content");
+    if (content == NULL || !json_object_has_member(content, "user_ids"))
+        return;
+
+    uids    = json_object_get_array_member(content, "user_ids");
+    uid_str = g_string_new("");
+    for (u = 0; u < json_array_get_length(uids); u++)
+    {
+        if (u > 0)
+            g_string_append_c(uid_str, ',');
+        g_string_append(uid_str, json_array_get_string_element(uids, u));
+    }
+    if (uid_str->len == 0)
+        return;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "user_ids",
+                          pod_variant_new_string_lossy(uid_str->str));
+    g_variant_builder_add(&builder, "{sv}", "room_id",
+                          pod_variant_new_string_lossy(
+                              self->room_id != NULL ? self->room_id : ""));
+    data = g_variant_ref_sink(g_variant_builder_end(&builder));
+    g_signal_emit_by_name(self, "event-fired", "on_typing", data);
+    g_variant_unref(data);
+}
+
+typedef void (*MatrixEventFunc)(PodMatrixModule *self, JsonObject *event);
+
+/* The events of "timeline" or "ephemeral" of a room that was parsed. */
+static void
+process_events(PodMatrixModule *self,
+               JsonObject      *room,
+               const gchar     *section,
+               MatrixEventFunc  process)
+{
+    JsonObject *object;
+    JsonArray  *events;
+    guint       i;
+
+    if (room == NULL || !json_object_has_member(room, section))
+        return;
+    object = json_object_get_object_member(room, section);
+    if (object == NULL || !json_object_has_member(object, "events"))
+        return;
+
+    events = json_object_get_array_member(object, "events");
+    for (i = 0; i < json_array_get_length(events); i++)
+    {
+        JsonObject *event = json_array_get_object_element(events, i);
+
+        if (event != NULL)
+            process(self, event);
+    }
+}
+
+/*
+ * matrix_sync_apart:
+ * @why: why the text as a whole was not taken
+ *
+ * Reads the events of the room one by one, so that only one that is refused
+ * by itself is lost. Together they are given no more of the check than one
+ * text is.
+ *
+ * Returns: %FALSE if the text is not put together as JSON is, and nothing was
+ *   done with it
+ */
+static gboolean
+matrix_sync_apart(PodMatrixModule *self,
+                  const gchar     *text,
+                  gsize            length,
+                  const GError    *why)
+{
+    static const gchar *const sections[] = { "timeline", "ephemeral" };
+    static const MatrixEventFunc process[] = {
+        process_timeline_event, process_ephemeral_event
+    };
+    PodJsonSpans      events[G_N_ELEMENTS(sections)] = { 0 };
+    g_autoptr(GError) first = NULL;
+    guint64           spare = POD_KEY_STEPS_MIN;
+    guint             dropped = 0;
+    guint             more = 0;
+    guint             i;
+
+    /* All of the frame first: nothing is raised from a text that is broken. */
+    for (i = 0; self->room_id != NULL && i < G_N_ELEMENTS(sections); i++)
+    {
+        const gchar *path[] = { "rooms", "join", self->room_id, sections[i],
+                                "events", NULL };
+
+        if (!pod_json_elements(text, length, path, &events[i]))
+            return FALSE;
+    }
+
+    for (i = 0; i < G_N_ELEMENTS(sections); i++)
+    {
+        PodJsonSpan span;
+
+        while (pod_json_spans_next(&events[i], &span))
         {
-            const gchar *membership = json_object_get_string_member_with_default(content, "membership", "");
-            const gchar *displayname = "";
-            GVariantBuilder mb;
-            GVariant *mdata;
+            g_autoptr(JsonNode) node = NULL;
+            g_autoptr(GError)   error = NULL;
 
-            if (json_object_has_member(content, "displayname"))
-                displayname = json_object_get_string_member(content, "displayname");
-
-            g_variant_builder_init(&mb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&mb, "{sv}", "sender",       pod_variant_new_string_lossy(sender != NULL ? sender : ""));
-            g_variant_builder_add(&mb, "{sv}", "room_id",      pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
-            g_variant_builder_add(&mb, "{sv}", "event_id",     pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
-            g_variant_builder_add(&mb, "{sv}", "display_name", pod_variant_new_string_lossy(displayname));
-            mdata = g_variant_ref_sink(g_variant_builder_end(&mb));
-
-            if (g_strcmp0(membership, "join") == 0)
-                g_signal_emit_by_name(self, "event-fired", "on_join", mdata);
-            else if (g_strcmp0(membership, "leave") == 0)
-                g_signal_emit_by_name(self, "event-fired", "on_leave", mdata);
-            else if (g_strcmp0(membership, "invite") == 0)
-                g_signal_emit_by_name(self, "event-fired", "on_invite", mdata);
-
-            g_variant_unref(mdata);
-        }
-        /* m.room.topic — topic change */
-        else if (g_strcmp0(type, "m.room.topic") == 0)
-        {
-            const gchar *topic = json_object_get_string_member_with_default(content, "topic", "");
-            GVariantBuilder tb;
-            GVariant *tdata;
-
-            g_variant_builder_init(&tb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&tb, "{sv}", "sender",   pod_variant_new_string_lossy(sender != NULL ? sender : ""));
-            g_variant_builder_add(&tb, "{sv}", "room_id",  pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
-            g_variant_builder_add(&tb, "{sv}", "event_id", pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
-            g_variant_builder_add(&tb, "{sv}", "topic",    pod_variant_new_string_lossy(topic));
-            tdata = g_variant_ref_sink(g_variant_builder_end(&tb));
-            g_signal_emit_by_name(self, "event-fired", "on_topic_change", tdata);
-            g_variant_unref(tdata);
-        }
-        /* m.room.name — room name change */
-        else if (g_strcmp0(type, "m.room.name") == 0)
-        {
-            const gchar *name = json_object_get_string_member_with_default(content, "name", "");
-            GVariantBuilder nb;
-            GVariant *ndata;
-
-            g_variant_builder_init(&nb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&nb, "{sv}", "sender",   pod_variant_new_string_lossy(sender != NULL ? sender : ""));
-            g_variant_builder_add(&nb, "{sv}", "room_id",  pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
-            g_variant_builder_add(&nb, "{sv}", "event_id", pod_variant_new_string_lossy(event_id != NULL ? event_id : ""));
-            g_variant_builder_add(&nb, "{sv}", "name",     pod_variant_new_string_lossy(name));
-            ndata = g_variant_ref_sink(g_variant_builder_end(&nb));
-            g_signal_emit_by_name(self, "event-fired", "on_room_name_change", ndata);
-            g_variant_unref(ndata);
+            if (!span.deep)
+                node = pod_json_parse_shared(span.value, span.length,
+                                             MATRIX_MAX_SYNC, &spare, &error);
+            if (node == NULL)
+            {
+                dropped++;
+                if (first == NULL && error != NULL)
+                    first = g_steal_pointer(&error);
+            }
+            else if (JSON_NODE_HOLDS_OBJECT(node))
+                process[i](self, json_node_get_object(node));
         }
     }
+
+    if (pod_log_limit(&self->refused_log, &more))
+        g_warning("MatrixModule: read a sync event by event (%s), and dropped "
+                  "%u of them%s%s; %u more since the last report",
+                  why->message, dropped, first != NULL ? ": " : "",
+                  first != NULL ? first->message : "", more);
+    return TRUE;
 }
 
 /*
@@ -793,11 +964,26 @@ pod_matrix_module_do_sync(PodMatrixModule *self)
     {
         guint more = 0;
 
-        /* Past it, or the same answer comes for ever. */
         if (scan.has_text)
         {
+            /* Past it, or the same answer comes for ever. */
             g_free(self->since_token);
             self->since_token = g_strdup(scan.text);
+            self->unread = 0;
+            if (length <= MATRIX_MAX_SYNC &&
+                matrix_sync_apart(self, (const gchar *)body->data, length,
+                                  error))
+            {
+                g_error_free(error);
+                g_object_unref(msg);
+                return;
+            }
+        }
+        else
+        {
+            /* It is asked for again: wait twice as long each time. */
+            self->unread     = MIN(self->unread + 1, 6u);
+            self->skip_polls = MIN((1u << self->unread) - 1, MATRIX_MAX_SKIP);
         }
         if (pod_log_limit(&self->refused_log, &more))
             g_warning("MatrixModule: dropped a sync whose text is not taken: "
@@ -808,6 +994,7 @@ pod_matrix_module_do_sync(PodMatrixModule *self)
         g_object_unref(msg);
         return;
     }
+    self->unread = 0;
 
     if (!JSON_NODE_HOLDS_OBJECT(root))
     {
@@ -837,50 +1024,10 @@ pod_matrix_module_do_sync(PodMatrixModule *self)
             {
                 JsonObject *room = json_object_get_object_member(join,
                                                                    self->room_id);
-                process_room_events(self, room);
 
-                /* Process ephemeral events (typing indicators, etc.) */
-                if (room != NULL && json_object_has_member(room, "ephemeral"))
-                {
-                    JsonObject *ephemeral = json_object_get_object_member(room, "ephemeral");
-                    if (ephemeral != NULL && json_object_has_member(ephemeral, "events"))
-                    {
-                        JsonArray *eph_events = json_object_get_array_member(ephemeral, "events");
-                        guint e, elen = json_array_get_length(eph_events);
-                        for (e = 0; e < elen; e++)
-                        {
-                            JsonObject *eph_event = json_array_get_object_element(eph_events, e);
-                            if (eph_event == NULL) continue;
-                            if (g_strcmp0(json_object_get_string_member(eph_event, "type"), "m.typing") == 0)
-                            {
-                                JsonObject *eph_content = json_object_get_object_member(eph_event, "content");
-                                if (eph_content != NULL && json_object_has_member(eph_content, "user_ids"))
-                                {
-                                    JsonArray *uids = json_object_get_array_member(eph_content, "user_ids");
-                                    GString *uid_str = g_string_new("");
-                                    guint u;
-                                    for (u = 0; u < json_array_get_length(uids); u++)
-                                    {
-                                        if (u > 0) g_string_append_c(uid_str, ',');
-                                        g_string_append(uid_str, json_array_get_string_element(uids, u));
-                                    }
-                                    if (uid_str->len > 0)
-                                    {
-                                        GVariantBuilder tyb;
-                                        GVariant *tydata;
-                                        g_variant_builder_init(&tyb, G_VARIANT_TYPE("a{sv}"));
-                                        g_variant_builder_add(&tyb, "{sv}", "user_ids", pod_variant_new_string_lossy(uid_str->str));
-                                        g_variant_builder_add(&tyb, "{sv}", "room_id",  pod_variant_new_string_lossy(self->room_id != NULL ? self->room_id : ""));
-                                        tydata = g_variant_ref_sink(g_variant_builder_end(&tyb));
-                                        g_signal_emit_by_name(self, "event-fired", "on_typing", tydata);
-                                        g_variant_unref(tydata);
-                                    }
-                                    g_string_free(uid_str, TRUE);
-                                }
-                            }
-                        }
-                    }
-                }
+                process_events(self, room, "timeline", process_timeline_event);
+                process_events(self, room, "ephemeral",
+                               process_ephemeral_event);
             }
         }
     }
@@ -892,7 +1039,11 @@ static gboolean
 pod_matrix_module_poll_cb(gpointer user_data)
 {
     PodMatrixModule *self = POD_MATRIX_MODULE(user_data);
-    pod_matrix_module_do_sync(self);
+
+    if (self->skip_polls > 0)
+        self->skip_polls--;
+    else
+        pod_matrix_module_do_sync(self);
     return G_SOURCE_CONTINUE;
 }
 

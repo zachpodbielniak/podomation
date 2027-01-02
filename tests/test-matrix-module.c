@@ -557,6 +557,7 @@ test_matrix_stream_bad(void)
 	g_assert_cmpuint(pod_test_times(logged, "dropped a sync"), ==, 1);
 }
 
+/* What is wrong with it is outside the events, which all come. */
 static void
 test_matrix_stream_colliding(void)
 {
@@ -568,8 +569,9 @@ test_matrix_stream_colliding(void)
 	gint64            cpu = 0;
 
 	seen = matrix_follow(first, &logged, &cpu);
-	g_assert_null(strstr(seen, "on_message=bad;"));
+	g_assert_nonnull(strstr(seen, "on_message=bad;"));
 	g_assert_nonnull(strstr(seen, "on_message=good;"));
+	g_assert_cmpuint(pod_test_times(logged, "dropped 0 of them"), ==, 1);
 	g_assert_cmpint(cpu, <, POD_TEST_CPU_LIMIT(700));
 }
 
@@ -585,6 +587,329 @@ test_matrix_stream_too_long(void)
 	g_autofree gchar *seen = matrix_follow(first, &logged, NULL);
 
 	g_assert_cmpuint(pod_test_times(logged, "dropped a sync"), ==, 1);
+}
+
+/* --- Only the event at fault is lost --- */
+
+/* The room's name has everything that a URL and JSON have to escape. */
+#define ODD_ROOM "!r&since=x #\"\\\303\251:test"
+
+/* 3000 names of 16 characters that g_str_hash() has one value for: an event
+ * of less than the 64 KiB a homeserver takes, and refused. */
+static gchar *
+matrix_bad_content(guint n)
+{
+	static const gchar *const pairs[] = { "az", "bY", "c8" };
+	GString *text = g_string_new(",\"x\":{");
+	guint    i;
+
+	for (i = 0; i < n; i++)
+	{
+		gchar name[17] = { 0 };
+		guint rest = i;
+		guint k;
+
+		for (k = 0; k < 8; k++, rest /= 3)
+			memcpy(name + 2 * k, pairs[rest % 3], 2);
+		g_string_append_printf(text, "%s\"%s\":1", i > 0 ? "," : "", name);
+	}
+	g_string_append_c(text, '}');
+	return g_string_free(text, FALSE);
+}
+
+static void
+matrix_add_event(GString *events, const gchar *body, const gchar *more)
+{
+	g_string_append_printf(events,
+		"%s{\"type\":\"m.room.message\",\"sender\":\"@a:test\","
+		"\"event_id\":\"$%s\",\"content\":{\"msgtype\":\"m.text\","
+		"\"body\":\"%s\"%s}}", events->len > 0 ? "," : "", body, body,
+		more);
+}
+
+/* A sync with @events in @room, named as JSON has it, and a typing event. */
+static gchar *
+matrix_room_sync(const gchar *room, const gchar *events, const gchar *tail)
+{
+	return g_strdup_printf(
+		"{\"next_batch\":\"s1\",\"rooms\":{\"join\":{\"%s\":{"
+		"\"timeline\":{\"events\":[%s]},\"ephemeral\":{\"events\":["
+		"{\"type\":\"m.typing\",\"content\":{\"user_ids\":[\"@t:test\"]}}"
+		"]}}}}%s}", room, events, tail);
+}
+
+typedef struct
+{
+	const gchar *first;
+	gchar       *filter;   /* of the last request */
+	gchar       *since;
+	gint         requests; /* (atomic) */
+} MatrixServer;
+
+static void
+matrix_recording_answer(SoupServer *server, SoupServerMessage *msg,
+                        const char *path, GHashTable *query, gpointer data)
+{
+	MatrixServer *s = data;
+	const gchar  *since = query != NULL
+		? g_hash_table_lookup(query, "since") : NULL;
+
+	(void)server;
+	(void)path;
+	g_atomic_int_inc(&s->requests);
+	g_free(s->filter);
+	s->filter = g_strdup(query != NULL
+		? g_hash_table_lookup(query, "filter") : NULL);
+	g_free(s->since);
+	s->since = g_strdup(since);
+	pod_test_answer(msg, "application/json",
+	                since == NULL ? s->first : "{\"next_batch\":\"s2\"}");
+}
+
+/* Two syncs of @room; what was raised, in order. */
+static gchar *
+matrix_two_syncs(MatrixServer *s, const gchar *room, gchar **logged)
+{
+	PodTestServer   *server = pod_test_server_new(matrix_recording_answer,
+	                                              NULL, s);
+	PodMatrixModule *m = pod_matrix_module_new(room);
+	GString         *seen = g_string_new(NULL);
+	PodTestQuiet     quiet;
+
+	g_signal_connect(m, "event-fired", G_CALLBACK(pod_test_seen_cb), seen);
+	m->homeserver   = g_strdup(server->url);
+	m->access_token = g_strdup("token");
+	m->session      = soup_session_new();
+
+	pod_test_quiet_begin(&quiet);
+	pod_matrix_module_do_sync(m);
+	g_assert_cmpstr(m->since_token, ==, "s1");
+	pod_matrix_module_do_sync(m);
+	g_assert_cmpstr(m->since_token, ==, "s2");
+	g_assert_cmpstr(s->since, ==, "s1");
+	*logged = pod_test_quiet_end(&quiet);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	return g_string_free(seen, FALSE);
+}
+
+static void
+matrix_fifth_of_ten(const gchar *room, const gchar *room_json)
+{
+	g_autofree gchar   *bad = matrix_bad_content(3000);
+	g_autoptr(GString)  events = g_string_new(NULL);
+	g_autoptr(GString)  want = g_string_new(NULL);
+	g_autofree gchar   *logged = NULL;
+	g_autofree gchar   *seen = NULL;
+	g_autofree gchar   *first = NULL;
+	MatrixServer        s = { 0 };
+	guint               i;
+
+	for (i = 0; i < 10; i++)
+	{
+		g_autofree gchar *body = g_strdup_printf("m%u", i);
+		gsize             from = events->len;
+
+		matrix_add_event(events, body, i == 4 ? bad : "");
+		if (i == 4)
+			g_assert_cmpuint(events->len - from, <, 64 * 1024);
+		else
+			g_string_append_printf(want, "on_message=%s;", body);
+	}
+	g_string_append(want, "on_typing=;");
+
+	first = matrix_room_sync(room_json, events->str, "");
+	s.first = first;
+	seen = matrix_two_syncs(&s, room, &logged);
+	g_assert_cmpstr(seen, ==, want->str);
+	g_assert_cmpuint(pod_test_times(logged, "dropped 1 of them"), ==, 1);
+	g_free(s.filter);
+	g_free(s.since);
+}
+
+static void
+test_matrix_stream_fifth_of_ten(void)
+{
+	matrix_fifth_of_ten(MATRIX_ROOM, MATRIX_ROOM);
+}
+
+static void
+test_matrix_stream_odd_room(void)
+{
+	matrix_fifth_of_ten(ODD_ROOM, "!r&since=x #\\\"\\\\\\u00e9:test");
+}
+
+static void
+test_matrix_stream_filter(void)
+{
+	static const gchar *const rooms[] = { MATRIX_ROOM, ODD_ROOM, NULL };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rooms); i++)
+	{
+		MatrixServer        s = { .first = "{\"next_batch\":\"s1\"}" };
+		g_autofree gchar   *logged = NULL;
+		g_autofree gchar   *seen = matrix_two_syncs(&s, rooms[i], &logged);
+		g_autoptr(JsonNode) node = NULL;
+		JsonObject         *filter;
+		JsonArray          *named;
+
+		g_assert_nonnull(s.filter);
+		node   = pod_json_parse(s.filter, strlen(s.filter), 4096, NULL);
+		g_assert_nonnull(node);
+		filter = json_node_get_object(node);
+		named  = json_object_get_array_member(
+			json_object_get_object_member(filter, "room"), "rooms");
+		g_assert_cmpuint(json_array_get_length(named), ==,
+		                 rooms[i] != NULL ? 1 : 0);
+		if (rooms[i] != NULL)
+			g_assert_cmpstr(json_array_get_string_element(named, 0), ==,
+			                rooms[i]);
+		g_assert_cmpuint(json_array_get_length(json_object_get_array_member(
+			json_object_get_object_member(filter, "presence"),
+			"types")), ==, 0);
+		g_assert_cmpuint(json_array_get_length(json_object_get_array_member(
+			json_object_get_object_member(filter, "account_data"),
+			"types")), ==, 0);
+		g_free(s.filter);
+		g_free(s.since);
+	}
+}
+
+/* The fault is outside the events too: nothing is raised from such a text. */
+static void
+test_matrix_stream_broken_frame(void)
+{
+	static const gchar *const tails[] = { ",\"x\":", ",\"x\":{", " x" };
+	g_autofree gchar *bad = matrix_bad_content(3000);
+	guint             i;
+
+	for (i = 0; i < G_N_ELEMENTS(tails); i++)
+	{
+		g_autoptr(GString) events = g_string_new(NULL);
+		g_autofree gchar  *first = NULL;
+		g_autofree gchar  *logged = NULL;
+		g_autofree gchar  *seen = NULL;
+		MatrixServer       s = { 0 };
+
+		matrix_add_event(events, "m0", "");
+		matrix_add_event(events, "m1", bad);
+		first = matrix_room_sync(MATRIX_ROOM, events->str, tails[i]);
+		s.first = first;
+		seen = matrix_two_syncs(&s, MATRIX_ROOM, &logged);
+		g_assert_cmpstr(seen, ==, "");
+		g_assert_cmpuint(pod_test_times(logged, "dropped a sync"), ==, 1);
+		g_free(s.filter);
+		g_free(s.since);
+	}
+}
+
+/* Each of these passes alone and all of them do not: one of them is taken,
+ * and what costs nothing still is. */
+static void
+test_matrix_stream_shared_budget(void)
+{
+	g_autofree gchar  *dear = matrix_bad_content(2000);
+	g_autoptr(GString) events = g_string_new(NULL);
+	g_autofree gchar  *first = NULL;
+	g_autofree gchar  *logged = NULL;
+	g_autofree gchar  *seen = NULL;
+	MatrixServer       s = { 0 };
+	guint              i;
+
+	for (i = 0; i < 5; i++)
+	{
+		g_autofree gchar *body = g_strdup_printf("d%u", i);
+
+		matrix_add_event(events, body, dear);
+	}
+	matrix_add_event(events, "good", "");
+	first = matrix_room_sync(MATRIX_ROOM, events->str, "");
+	s.first = first;
+	seen = matrix_two_syncs(&s, MATRIX_ROOM, &logged);
+	g_assert_cmpstr(seen, ==,
+	                "on_message=d0;on_message=good;on_typing=;");
+	g_assert_cmpuint(pod_test_times(logged, "dropped 4 of them"), ==, 1);
+	g_free(s.filter);
+	g_free(s.since);
+}
+
+/* How many polls are let go by, counted and not timed. */
+static void
+test_matrix_stream_backoff(void)
+{
+	/* The polls at which the server is asked, of the first 240. */
+	static const guint asked[] = { 1, 3, 7, 15, 31, 63, 123, 183 };
+	MatrixServer     s = { .first = "{\"x\":1,bad" };
+	PodTestServer   *server = pod_test_server_new(matrix_recording_answer,
+	                                              NULL, &s);
+	PodMatrixModule *m = pod_matrix_module_new(MATRIX_ROOM);
+	PodTestQuiet     quiet;
+	guint            poll;
+	guint            n = 0;
+
+	m->homeserver   = g_strdup(server->url);
+	m->access_token = g_strdup("token");
+	m->session      = soup_session_new();
+
+	pod_test_quiet_begin(&quiet);
+	for (poll = 1; poll <= 240; poll++)
+	{
+		gint before = g_atomic_int_get(&s.requests);
+
+		pod_matrix_module_poll_cb(m);
+		if (g_atomic_int_get(&s.requests) != before)
+		{
+			g_assert_cmpuint(n, <, G_N_ELEMENTS(asked));
+			g_assert_cmpuint(poll, ==, asked[n++]);
+		}
+	}
+	g_assert_cmpuint(n, ==, G_N_ELEMENTS(asked));
+
+	/* A cursor that can be read ends it. */
+	s.first = "{\"next_batch\":\"s1\"}";
+	for (poll = 0; poll < 60 && m->since_token == NULL; poll++)
+		pod_matrix_module_poll_cb(m);
+	g_assert_cmpstr(m->since_token, ==, "s1");
+	n = (guint)g_atomic_int_get(&s.requests);
+	pod_matrix_module_poll_cb(m);
+	pod_matrix_module_poll_cb(m);
+	g_assert_cmpuint((guint)g_atomic_int_get(&s.requests), ==, n + 2);
+
+	/* And the wait begins again at one poll, whichever way the cursor
+	 * was read: from a sync that is taken, or from one that is not. */
+	{
+		static const gchar *const read[] = {
+			"{\"next_batch\":\"s1\"}", "{\"next_batch\":\"s1\",bad"
+		};
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(read); i++)
+		{
+			s.first = "{\"x\":1,bad";
+			g_clear_pointer(&m->since_token, g_free);
+			for (poll = 0; poll < 7; poll++)
+				pod_matrix_module_poll_cb(m);
+			s.first = read[i];
+			for (poll = 0; poll < 60 && m->since_token == NULL; poll++)
+				pod_matrix_module_poll_cb(m);
+			g_assert_cmpstr(m->since_token, ==, "s1");
+			s.first = "{\"x\":1,bad";
+			g_clear_pointer(&m->since_token, g_free);
+			pod_matrix_module_poll_cb(m);
+			g_assert_cmpuint(m->skip_polls, ==, 1);
+			m->skip_polls = 0;
+			s.first = "{\"next_batch\":\"s1\"}";
+			pod_matrix_module_poll_cb(m);
+		}
+	}
+	g_free(pod_test_quiet_end(&quiet));
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	g_free(s.filter);
+	g_free(s.since);
 }
 
 
@@ -635,5 +960,11 @@ main(int   argc,
 	g_test_add_func("/matrix/stream/bad", test_matrix_stream_bad);
 	g_test_add_func("/matrix/stream/colliding", test_matrix_stream_colliding);
 	g_test_add_func("/matrix/stream/too-long", test_matrix_stream_too_long);
+	g_test_add_func("/matrix/stream/fifth-of-ten", test_matrix_stream_fifth_of_ten);
+	g_test_add_func("/matrix/stream/odd-room", test_matrix_stream_odd_room);
+	g_test_add_func("/matrix/stream/filter", test_matrix_stream_filter);
+	g_test_add_func("/matrix/stream/broken-frame", test_matrix_stream_broken_frame);
+	g_test_add_func("/matrix/stream/shared-budget", test_matrix_stream_shared_budget);
+	g_test_add_func("/matrix/stream/backoff", test_matrix_stream_backoff);
 	return g_test_run();
 }

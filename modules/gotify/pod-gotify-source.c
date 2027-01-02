@@ -186,6 +186,81 @@ gotify_skip(PodGotifyModule *self, const gchar *text, gsize len, guint depth,
                   "since the last report", why, more);
 }
 
+/* Raises on_message for one message, and keeps the largest number. */
+static void
+gotify_deliver(PodGotifyModule *self, JsonObject *msg_obj)
+{
+    GVariant *event_data;
+    gint64    msg_id = 0;
+
+    event_data = parse_gotify_message(msg_obj, &msg_id);
+
+    /* Track last message ID for backfill */
+    if (msg_id > self->last_message_id)
+        self->last_message_id = msg_id;
+
+    g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
+    g_variant_unref(event_data);
+}
+
+/*
+ * gotify_backfill_apart:
+ * @why: why the answer as a whole was not taken
+ *
+ * Reads the messages one by one, so that only one that is refused by itself
+ * is lost. Together they are given no more of the check than one text is.
+ *
+ * Returns: %FALSE if the text is not put together as JSON is, and nothing was
+ *   done with it
+ */
+static gboolean
+gotify_backfill_apart(PodGotifyModule *self, const gchar *text, gsize len,
+                      const GError *why)
+{
+    static const gchar *const path[] = { "messages", NULL };
+    PodJsonSpans      messages;
+    PodJsonSpan       span;
+    g_autoptr(GError) first = NULL;
+    guint64           spare = POD_KEY_STEPS_MIN;
+    guint             dropped = 0;
+    guint             more = 0;
+
+    if (!pod_json_elements(text, len, path, &messages))
+        return FALSE;
+
+    while (pod_json_spans_next(&messages, &span))
+    {
+        g_autoptr(JsonNode) node = NULL;
+        g_autoptr(GError)   error = NULL;
+
+        if (!span.deep)
+            node = pod_json_parse_shared(span.value, span.length,
+                                         GOTIFY_MAX_BACKFILL, &spare, &error);
+        if (node == NULL)
+        {
+            PodJsonScan scan;
+
+            /* Past it, or the next backfill asks for it again. */
+            pod_json_scan_init(&scan, "id", 1);
+            pod_json_scan_feed(&scan, span.value, span.length);
+            if (scan.has_number && scan.largest > self->last_message_id)
+                self->last_message_id = scan.largest;
+            dropped++;
+            if (first == NULL && error != NULL)
+                first = g_steal_pointer(&error);
+        }
+        else if (JSON_NODE_HOLDS_OBJECT(node))
+            gotify_deliver(self, json_node_get_object(node));
+    }
+
+    if (pod_log_limit(&self->refused_log, &more))
+        g_warning("gotify: read a backfill message by message (%s), and "
+                  "dropped %u of them%s%s; %u more since the last report",
+                  why->message, dropped, first != NULL ? ": " : "",
+                  first != NULL ? first->message : "", more);
+    return TRUE;
+}
+
 /* --- WebSocket message handler --- */
 
 static void
@@ -199,9 +274,6 @@ on_ws_message(SoupWebsocketConnection *ws,
     gsize            len;
     g_autoptr(JsonNode) node = NULL;
     g_autoptr(GError)   error = NULL;
-    JsonObject      *root;
-    GVariant        *event_data;
-    gint64           msg_id = 0;
 
     (void)ws;
 
@@ -220,16 +292,7 @@ on_ws_message(SoupWebsocketConnection *ws,
 
     if (!JSON_NODE_HOLDS_OBJECT(node))
         return;
-    root = json_node_get_object(node);
-
-    event_data = parse_gotify_message(root, &msg_id);
-
-    /* Track last message ID for backfill */
-    if (msg_id > self->last_message_id)
-        self->last_message_id = msg_id;
-
-    g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
-    g_variant_unref(event_data);
+    gotify_deliver(self, json_node_get_object(node));
 }
 
 /* --- WebSocket lifecycle handlers --- */
@@ -319,10 +382,14 @@ gotify_backfill(PodGotifyModule *self)
 
         if (node == NULL)
         {
-            /* {"messages":[{"id":...: three deep. */
-            gotify_skip(self, data, data_len, 3,
-                        truncated ? "the backfill is too long"
-                                  : refused->message);
+            if (truncated ||
+                !gotify_backfill_apart(self, data, data_len, refused))
+            {
+                /* {"messages":[{"id":...: three deep. */
+                gotify_skip(self, data, data_len, 3,
+                            truncated ? "the backfill is too long"
+                                      : refused->message);
+            }
         }
         else
         {
@@ -347,18 +414,10 @@ gotify_backfill(PodGotifyModule *self)
                     for (i = 0; i < n; i++)
                     {
                         JsonObject *msg_obj;
-                        GVariant   *event_data;
-                        gint64      msg_id = 0;
 
                         msg_obj = json_array_get_object_element(msgs, i);
-                        event_data = parse_gotify_message(msg_obj, &msg_id);
-
-                        if (msg_id > self->last_message_id)
-                            self->last_message_id = msg_id;
-
-                        g_signal_emit_by_name(self, "event-fired",
-                                              "on_message", event_data);
-                        g_variant_unref(event_data);
+                        if (msg_obj != NULL)
+                            gotify_deliver(self, msg_obj);
                     }
 
                     g_debug("gotify: backfilled %u missed messages", n);

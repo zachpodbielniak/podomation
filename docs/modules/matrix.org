@@ -7,6 +7,18 @@
 
 Polls the Matrix client-server API =/sync= endpoint for new messages, reactions, edits, redactions, membership changes, topic/name changes, and typing indicators. Provides a comprehensive set of handler actions covering all common Matrix client-server API operations.
 
+** What is asked of the homeserver
+:PROPERTIES:
+:CUSTOM_ID: sync-filter
+:END:
+Only one room is read, so each =/sync= carries a =filter= parameter that asks for that room alone, and for no presence or account data (since 1.11.0):
+
+#+begin_src js
+{"room":{"rooms":["!abc123:matrix.org"]},"presence":{"types":[]},"account_data":{"types":[]}}
+#+end_src
+
+With no =room_id= nothing is handled, and =rooms= is empty. A sync longer than 64 MiB is not read. What else is not taken from the server, and what is lost then, is in [[file:stream-sources.org][stream sources]].
+
 --------------
 
 ** Declaration
