@@ -39,7 +39,7 @@ Fires for each line of stdout output from the child process.
 
 | Key           | Type   | Description                                              |
 |---------------+--------+----------------------------------------------------------|
-| =line=        | string | The line content (may be truncated by =max_line_length=) |
+| =line=        | string | The line content, kept up to =max_line_length= or 1 MiB |
 | =line_number= | uint32 | 1-based line counter                                     |
 
 *** =on_exit=
@@ -69,7 +69,9 @@ modules:
 
 | Field             | Type | Default         | Description                          |
 |-------------------+------+-----------------+--------------------------------------|
-| =max_line_length= | uint | =0= (unlimited) | Truncate lines exceeding this length |
+| =max_line_length= | uint | =0= (keep 1 MiB) | Most bytes kept of one stdout line |
+
+A line is kept up to =max_line_length= bytes, or 1 MiB when that is =0= or larger than 1 MiB. The child can withhold the newline, so the bound is applied as the bytes arrive rather than after the whole line is in memory. The rest of a longer line is dropped. The kept prefix is still an =on_line=, in order, and a last line with no newline is still a line. One warning is logged for the source, not one per line.
 
 --------------
 

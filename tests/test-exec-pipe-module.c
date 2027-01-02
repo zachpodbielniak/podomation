@@ -9,6 +9,10 @@
 
 #include <podomation.h>
 
+#include <glib/gstdio.h>
+#include <string.h>
+#include <sys/resource.h>
+
 /*
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
@@ -329,6 +333,279 @@ test_exec_pipe_module_command_with_special_chars(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Bounded lines: a child that withholds the newline                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Far under the 64 MiB the child writes (base RSS growth was 262400 KB),
+ * far over the prefix that is kept (at most 1 MiB). ASan's quarantine of
+ * that prefix measured 17236 KB, so 16 MiB is too tight there. 64 MiB
+ * stays clear of both. ru_maxrss on Linux is kilobytes.
+ */
+#define EXEC_PIPE_GROWTH_LIMIT_KB (64 * 1024)
+
+typedef struct
+{
+	gboolean got_good;
+	guint32  good_number;
+	guint    lines;
+	gboolean exited;
+	guint    cut_warnings;
+} ExecLineLog;
+
+static void
+exec_on_event(PodEventSource *source,
+              const gchar    *name,
+              GVariant       *data,
+              gpointer        user_data)
+{
+	ExecLineLog *log = user_data;
+	const gchar *line = NULL;
+	guint32      number = 0;
+
+	(void)source;
+	if (g_strcmp0(name, "on_exit") == 0)
+	{
+		log->exited = TRUE;
+		return;
+	}
+	if (g_strcmp0(name, "on_line") != 0)
+		return;
+	log->lines++;
+	g_variant_lookup(data, "line", "&s", &line);
+	g_variant_lookup(data, "line_number", "u", &number);
+	if (g_strcmp0(line, "POD-GOOD-LINE") == 0)
+	{
+		log->got_good = TRUE;
+		log->good_number = number;
+	}
+}
+
+static void
+exec_on_cut_warning(const gchar    *domain,
+                    GLogLevelFlags  level,
+                    const gchar    *message,
+                    gpointer        user_data)
+{
+	ExecLineLog *log = user_data;
+
+	if ((level & G_LOG_LEVEL_MASK) == G_LOG_LEVEL_WARNING &&
+	    message != NULL && strstr(message, "longer than") != NULL)
+		log->cut_warnings++;
+	g_log_default_handler(domain, level, message, NULL);
+}
+
+static glong
+exec_peak_kb(void)
+{
+	struct rusage usage;
+
+	g_assert_cmpint(getrusage(RUSAGE_SELF, &usage), ==, 0);
+	return usage.ru_maxrss;
+}
+
+/*
+ * A stand-in child on PATH. @mode is flood (64 MiB, no newline, then the
+ * tail file), last (the tail file and exit) or stop (the tail file, no
+ * newline, then sleep). The tail is written with dd so it is not stuck
+ * in the shell's stdio buffer.
+ */
+static gchar *
+exec_child_install(const gchar *mode,
+                   const gchar *tail,
+                   gsize        tail_len)
+{
+	g_autofree gchar *script_path = NULL;
+	g_autofree gchar *tail_path = NULL;
+	g_autofree gchar *script = NULL;
+	g_autofree gchar *new_path = NULL;
+	gchar            *dir;
+	GError           *error = NULL;
+
+	dir = g_dir_make_tmp("pod-exec-line-XXXXXX", &error);
+	g_assert_no_error(error);
+	tail_path = g_build_filename(dir, "tail", NULL);
+	script_path = g_build_filename(dir, "pod-line-child", NULL);
+	g_assert_true(g_file_set_contents(tail_path, tail, (gssize)tail_len,
+	                                  NULL));
+	script = g_strdup_printf(
+		"#!/bin/sh\n"
+		"set -eu\n"
+		"mode=\"${POD_LINE_MODE:-flood}\"\n"
+		"case \"$mode\" in\n"
+		"    flood)\n"
+		"        dd if=/dev/zero bs=1048576 count=64 status=none | tr '\\0' 'x'\n"
+		"        dd if=\"$POD_LINE_TAIL\" bs=4096 status=none\n"
+		"        exec sleep 60\n"
+		"        ;;\n"
+		"    last)\n"
+		"        dd if=\"$POD_LINE_TAIL\" bs=4096 status=none\n"
+		"        exit 0\n"
+		"        ;;\n"
+		"    stop)\n"
+		"        dd if=\"$POD_LINE_TAIL\" bs=4096 status=none\n"
+		"        exec sleep 60\n"
+		"        ;;\n"
+		"esac\n"
+		"exit 0\n");
+	g_assert_true(g_file_set_contents(script_path, script, -1, NULL));
+	g_assert_cmpint(g_chmod(script_path, 0755), ==, 0);
+	g_setenv("POD_LINE_MODE", mode, TRUE);
+	g_setenv("POD_LINE_TAIL", tail_path, TRUE);
+	new_path = g_strdup_printf("%s:%s", dir, g_getenv("PATH"));
+	g_setenv("PATH", new_path, TRUE);
+	return dir;
+}
+
+static void
+exec_child_remove(gchar *dir, const gchar *path_was)
+{
+	g_autofree gchar *script_path = NULL;
+	g_autofree gchar *tail_path = NULL;
+
+	g_setenv("PATH", path_was, TRUE);
+	g_unsetenv("POD_LINE_MODE");
+	g_unsetenv("POD_LINE_TAIL");
+	script_path = g_build_filename(dir, "pod-line-child", NULL);
+	tail_path = g_build_filename(dir, "tail", NULL);
+	g_unlink(script_path);
+	g_unlink(tail_path);
+	g_rmdir(dir);
+	g_free(dir);
+}
+
+static gboolean
+exec_arm(gpointer data)
+{
+	*(gboolean *)data = TRUE;
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+exec_pump(gboolean *flag, gint64 budget_ms)
+{
+	gint64 end = g_get_monotonic_time() + budget_ms * G_TIME_SPAN_MILLISECOND;
+
+	while (!*flag && g_get_monotonic_time() < end)
+		g_main_context_iteration(NULL, TRUE);
+	return *flag;
+}
+
+static void
+exec_drain(void)
+{
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+}
+
+/* 64 MiB with no newline must not stick, and the next line still fires. */
+static void
+test_exec_pipe_line_no_end(void)
+{
+	g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+	gchar            *dir;
+	PodExecPipeModule *m;
+	ExecLineLog       log;
+	glong             before;
+	glong             after;
+	guint             handler;
+	GLogLevelFlags    fatal_was;
+	GError           *error = NULL;
+	const gchar       tail[] = "\nPOD-GOOD-LINE\n";
+
+	memset(&log, 0, sizeof(log));
+	dir = exec_child_install("flood", tail, sizeof(tail) - 1);
+	m = pod_exec_pipe_module_new("pod-line-child");
+	g_signal_connect(m, "event-fired", G_CALLBACK(exec_on_event), &log);
+	handler = g_log_set_handler("Podomation", G_LOG_LEVEL_WARNING,
+	                            exec_on_cut_warning, &log);
+	/*
+	 * g_test_init makes warnings fatal, and the fatal bit is delivered
+	 * to the log handler on its own, so a fatal-handler that only
+	 * matches the warning bit still aborts. Drop that for this read.
+	 * The handler still counts the one cut warning.
+	 */
+	fatal_was = g_log_set_always_fatal(G_LOG_FATAL_MASK);
+	before = exec_peak_kb();
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(exec_pump(&log.got_good, 60000));
+	after = exec_peak_kb();
+	g_test_message("exec_pipe rss %ld -> %ld (%ld KB), lines %u, warnings %u",
+	               before, after, after - before, log.lines, log.cut_warnings);
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	exec_drain();
+	g_object_unref(m);
+	exec_drain();
+	g_log_remove_handler("Podomation", handler);
+	g_log_set_always_fatal(fatal_was);
+	exec_child_remove(dir, path_was);
+
+	g_assert_cmpuint(log.good_number, ==, 2);
+	g_assert_cmpint(after - before, <, EXEC_PIPE_GROWTH_LIMIT_KB);
+	g_assert_cmpuint(log.cut_warnings, ==, 1);
+}
+
+/* The last line of a child that exits without a newline is still a line. */
+static void
+test_exec_pipe_line_last(void)
+{
+	g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+	gchar            *dir;
+	PodExecPipeModule *m;
+	ExecLineLog       log;
+	GError           *error = NULL;
+	const gchar       tail[] = "POD-GOOD-LINE";
+
+	memset(&log, 0, sizeof(log));
+	dir = exec_child_install("last", tail, sizeof(tail) - 1);
+	m = pod_exec_pipe_module_new("pod-line-child");
+	g_signal_connect(m, "event-fired", G_CALLBACK(exec_on_event), &log);
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(exec_pump(&log.exited, 5000));
+	g_assert_true(log.got_good);
+	g_assert_cmpuint(log.lines, ==, 1);
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	exec_drain();
+	g_object_unref(m);
+	exec_drain();
+	exec_child_remove(dir, path_was);
+}
+
+/* stop() while a line has no end: no event, and nothing touches a freed module. */
+static void
+test_exec_pipe_line_stop_pending(void)
+{
+	g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+	gchar            *dir;
+	PodExecPipeModule *m;
+	ExecLineLog       log;
+	gboolean          armed = FALSE;
+	GError           *error = NULL;
+	const gchar       tail[] = "PARTIAL";
+
+	memset(&log, 0, sizeof(log));
+	dir = exec_child_install("stop", tail, sizeof(tail) - 1);
+	m = pod_exec_pipe_module_new("pod-line-child");
+	g_signal_connect(m, "event-fired", G_CALLBACK(exec_on_event), &log);
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+	g_assert_no_error(error);
+	/* Let the child write and the read arm, without completing a line. */
+	g_timeout_add(150, exec_arm, &armed);
+	while (!armed)
+		g_main_context_iteration(NULL, TRUE);
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	exec_drain();
+	g_object_unref(m);
+	exec_drain();
+	exec_child_remove(dir, path_was);
+	g_assert_cmpuint(log.lines, ==, 0);
+	g_assert_false(log.exited);
+	g_assert_false(log.got_good);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -374,6 +651,12 @@ main(int   argc,
 	                test_exec_pipe_module_empty_command);
 	g_test_add_func("/exec-pipe-module/command-with-special-chars",
 	                test_exec_pipe_module_command_with_special_chars);
+	g_test_add_func("/exec-pipe-module/lines/no-end",
+	                test_exec_pipe_line_no_end);
+	g_test_add_func("/exec-pipe-module/lines/last-without-newline",
+	                test_exec_pipe_line_last);
+	g_test_add_func("/exec-pipe-module/lines/stop-pending",
+	                test_exec_pipe_line_stop_pending);
 
 	return g_test_run();
 }

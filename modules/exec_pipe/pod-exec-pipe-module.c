@@ -12,7 +12,16 @@
 #include <gio/gio.h>
 #include <string.h>
 
+#include "core/pod-line-reader-private.h"
 #include "pod-exec-pipe-module.h"
+
+/*
+ * How much of a line is kept when max_line_length is 0, or when it asks
+ * for more than this. The child is whatever command the pod was given, and
+ * it can withhold the newline; a stack trace or one JSON record fits, and
+ * journal uses the same bound. A smaller max_line_length still wins.
+ */
+#define EXEC_PIPE_LINE_MAX ((gsize)1024 * 1024)
 
 /**
  * SECTION:pod-exec-pipe-module
@@ -29,13 +38,15 @@ struct _PodExecPipeModule
 {
     PodModule parent_instance;
 
-    gchar            *command;
-    guint             max_line_length;
+    gchar         *command;
+    guint          max_line_length;
 
-    GSubprocess      *subprocess;
-    GDataInputStream *data_stream;
-    GCancellable     *cancellable;
-    guint32           line_count;
+    GSubprocess   *subprocess;
+    PodLineReader *reader;
+    GCancellable  *cancellable;
+    guint32        line_count;
+    gboolean       stopped;      /* stop won the race with a read */
+    gboolean       cut_logged;   /* one warning, not one per line */
 };
 
 static void pod_exec_pipe_module_event_source_init(PodEventSourceInterface *iface);
@@ -57,6 +68,16 @@ static const gchar *supported_events[] = { "on_line", "on_exit", NULL };
 /* --- Forward declarations --- */
 
 static void pod_exec_pipe_module_read_line_async(PodExecPipeModule *self);
+
+/* How many bytes of one line are kept. See EXEC_PIPE_LINE_MAX. */
+static gsize
+exec_pipe_keep(PodExecPipeModule *self)
+{
+    if (self->max_line_length > 0 &&
+        (gsize)self->max_line_length < EXEC_PIPE_LINE_MAX)
+        return (gsize)self->max_line_length;
+    return EXEC_PIPE_LINE_MAX;
+}
 
 /* --- Fire on_exit event --- */
 
@@ -101,7 +122,10 @@ pod_exec_pipe_module_wait_done(GObject      *source,
     PodExecPipeModule *self = POD_EXEC_PIPE_MODULE(user_data);
 
     g_subprocess_wait_finish(G_SUBPROCESS(source), result, NULL);
-    pod_exec_pipe_module_fire_exit(self);
+    /* stop() may have won; the ref taken for this wait is released either way. */
+    if (!self->stopped)
+        pod_exec_pipe_module_fire_exit(self);
+    g_object_unref(self);
 }
 
 static void
@@ -109,20 +133,29 @@ pod_exec_pipe_module_line_ready(GObject      *source,
                                 GAsyncResult *result,
                                 gpointer      user_data)
 {
-    PodExecPipeModule *self = POD_EXEC_PIPE_MODULE(user_data);
+    PodExecPipeModule *self = POD_EXEC_PIPE_MODULE(source);
     GError *error = NULL;
     gchar *line;
-    gsize length;
+    gboolean cut;
     GVariantBuilder builder;
     GVariant *event_data;
 
-    line = g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(source),
-                                                result, &length, &error);
+    (void)user_data;
+
+    line = pod_line_reader_read_finish(result, &cut, &error);
+    /* Stopped while this read was pending: no event, no further read. */
+    if (self->stopped)
+    {
+        g_clear_error(&error);
+        g_free(line);
+        return;
+    }
     if (error != NULL)
     {
         if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
             g_warning("ExecPipeModule: read error: %s", error->message);
         g_error_free(error);
+        g_free(line);
         return;
     }
 
@@ -135,11 +168,13 @@ pod_exec_pipe_module_line_ready(GObject      *source,
          * This waits asynchronously: a child that closes stdout but does
          * not exit promptly would otherwise block the engine main loop
          * here indefinitely. on_exit fires from the wait callback.
+         * The wait does not hold the module, so the callback holds a ref.
          */
         if (self->subprocess != NULL)
         {
             g_subprocess_wait_async(self->subprocess, NULL,
-                                    pod_exec_pipe_module_wait_done, self);
+                                    pod_exec_pipe_module_wait_done,
+                                    g_object_ref(self));
         }
         else
         {
@@ -148,11 +183,22 @@ pod_exec_pipe_module_line_ready(GObject      *source,
         return;
     }
 
-    self->line_count++;
+    /*
+     * The reader already kept only exec_pipe_keep() bytes. What used to
+     * happen after the whole line was in memory now happens as it arrives.
+     * One warning for the life of the source: a flood of long lines is the
+     * case, and a warning per line would be a second flood.
+     */
+    if (cut && !self->cut_logged)
+    {
+        self->cut_logged = TRUE;
+        g_warning("ExecPipeModule: a line was longer than %" G_GSIZE_FORMAT
+                  " bytes; the rest of that line, and of later ones, "
+                  "is dropped",
+                  exec_pipe_keep(self));
+    }
 
-    /* Truncate if max_line_length is set and line exceeds it */
-    if (self->max_line_length > 0 && length > self->max_line_length)
-        line[self->max_line_length] = '\0';
+    self->line_count++;
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "line",
@@ -174,14 +220,11 @@ pod_exec_pipe_module_line_ready(GObject      *source,
 static void
 pod_exec_pipe_module_read_line_async(PodExecPipeModule *self)
 {
-    if (self->data_stream == NULL)
+    if (self->reader == NULL || self->stopped)
         return;
 
-    g_data_input_stream_read_line_async(self->data_stream,
-                                        G_PRIORITY_DEFAULT,
-                                        self->cancellable,
-                                        pod_exec_pipe_module_line_ready,
-                                        self);
+    pod_line_reader_read_async(self->reader, self, self->cancellable,
+                               pod_exec_pipe_module_line_ready, NULL);
 }
 
 /* --- PodEventSource interface --- */
@@ -229,11 +272,14 @@ pod_exec_pipe_module_start(PodEventSource  *source,
     }
 
     self->line_count = 0;
+    self->stopped = FALSE;
+    self->cut_logged = FALSE;
 
-    /* Set up async line reader on stdout */
+    /* Set up async line reader on stdout. The bound is applied as the
+     * bytes arrive, so a line with no end cannot grow without limit. */
     stdout_stream = g_subprocess_get_stdout_pipe(self->subprocess);
     self->cancellable = g_cancellable_new();
-    self->data_stream = g_data_input_stream_new(stdout_stream);
+    self->reader = pod_line_reader_new(stdout_stream, exec_pipe_keep(self));
 
     pod_exec_pipe_module_read_line_async(self);
 
@@ -245,13 +291,16 @@ pod_exec_pipe_module_stop(PodEventSource *source)
 {
     PodExecPipeModule *self = POD_EXEC_PIPE_MODULE(source);
 
+    /* Before cancel, so a read that completes from inside it does not emit. */
+    self->stopped = TRUE;
+
     if (self->cancellable != NULL)
     {
         g_cancellable_cancel(self->cancellable);
         g_clear_object(&self->cancellable);
     }
 
-    g_clear_object(&self->data_stream);
+    g_clear_pointer(&self->reader, pod_line_reader_unref);
 
     if (self->subprocess != NULL)
     {
@@ -317,7 +366,8 @@ pod_exec_pipe_module_get_help(PodModule *module)
         "CONFIG\n"
         "  exec_pipe:\n"
         "    enabled: true\n"
-        "    max_line_length: 65536    # Truncate lines exceeding this length (0=no limit)\n"
+        "    max_line_length: 65536    # Keep at most this many bytes of a line\n"
+        "                              # (0 = keep up to 1 MiB)\n"
         "\n"
         "  DSL:\n"
         "    exec_pipe->config(command: \"vmstat 5\");\n"
@@ -354,7 +404,11 @@ pod_exec_pipe_module_get_help(PodModule *module)
         "    g_shell_parse_argv, not executed via /bin/sh).\n"
         "  - Reads stdout asynchronously; stderr is piped but not consumed.\n"
         "  - on_exit fires after EOF on stdout and subprocess wait.\n"
-        "  - The subprocess is force-killed on stop/deactivate.\n";
+        "  - The subprocess is force-killed on stop/deactivate.\n"
+        "  - A line is kept up to max_line_length, or 1 MiB when that is 0\n"
+        "    or larger. The rest of a longer line is dropped. The kept\n"
+        "    prefix is still an on_line. One warning is logged, not one\n"
+        "    per line. A last line with no newline is still a line.\n";
 }
 
 static gboolean
@@ -530,9 +584,11 @@ pod_exec_pipe_module_init(PodExecPipeModule *self)
     self->command         = NULL;
     self->max_line_length = 0;
     self->subprocess      = NULL;
-    self->data_stream     = NULL;
+    self->reader          = NULL;
     self->cancellable     = NULL;
     self->line_count      = 0;
+    self->stopped         = FALSE;
+    self->cut_logged      = FALSE;
 }
 
 /* --- Public API --- */
