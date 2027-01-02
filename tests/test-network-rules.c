@@ -641,6 +641,8 @@ static const Case cases[] = {
 	{ "redirect/header-mixed-with-harmless", "network->http_get(url: "
 	  Q("@U@/to?u=@V@/x") ", headers: " Q("${POD_TEST_MIXED}") ")",
 	  FALSE, "GET /to", "X-Signature: s3cr3t", NULL, "edirect" },
+	{ "bad/headers-twice", GET_NAMED "headers: " Q("${POD_TEST_TWICE}") ")",
+	  FALSE, NULL, NULL, NULL, "twice" },
 	{ "redirect/userinfo", "network->http_get(url: "
 	  Q("http://u:s3cr3t@@H@/to?u=@V@/x") ")",
 	  FALSE, "GET /to", NULL, NULL, "edirect" },
@@ -817,6 +819,7 @@ static const gchar *const environment[][2] = {
 	{ "POD_TEST_HARMLESS",
 	  "{\"aCcEpT\": \"a/b\", \"ACCEPT-language\": \"en\","
 	  " \"user-agent\": \"mine\"}" },
+	{ "POD_TEST_TWICE", "{\"X-A\": \"s3cr3t\", \"x-a\": \"b\"}" },
 	{ "POD_TEST_NOT_JSON", "{\"Authorization\": \"s3cr3t" },
 	{ "POD_TEST_ARRAY", "[\"s3cr3t\"]" },
 	{ "POD_TEST_NUMBER", "{\"X-N\": 5}" },
@@ -885,6 +888,51 @@ test_paginate_link_same(void)
 	         ", auth_value: " Q("s3cr3t") ")", FALSE, FALSE);
 	g_assert_cmpuint(server_count(run.one), ==, 2);
 	g_assert_nonnull(strstr(g_ptr_array_index(run.one->seen, 1), BEARER));
+	run_clear(&run);
+}
+
+/*
+ * No rule sets a header that frames the request or is about the connection,
+ * by either way of naming one, and nothing reaches the server.
+ */
+static void
+test_reserved_headers(void)
+{
+	static const gchar *const names[] = {
+		"hOsT", "content-LENGTH", "Transfer-encoding", "te", "TRAILER",
+		"connection", "Keep-alive", "proxy-Connection", "UpGrade",
+		"eXpect"
+	};
+	Run   run;
+	guint i;
+
+	run_init(&run);
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+	{
+		g_autofree gchar *object = NULL;
+		g_autofree gchar *call = NULL;
+		g_autofree gchar *said = NULL;
+
+		object = g_strdup_printf("{\"%s\": \"s3cr3t\"}", names[i]);
+		g_setenv("POD_TEST_RESERVED", object, TRUE);
+		run_rule(&run, GET_NAMED "headers: " Q("${POD_TEST_RESERVED}")
+		         ")", FALSE, FALSE);
+		said = g_strdup_printf("'headers' must not set %s", names[i]);
+		g_assert_false(run.ok);
+		g_assert_nonnull(strstr(run.log, said));
+		g_assert_null(strstr(run.log, "s3cr3t"));
+
+		call = g_strdup_printf(GET_NAMED "auth_type: " Q("api_key")
+		                       ", auth_value: " Q("s3cr3t")
+		                       ", auth_header: " Q("%s") ")", names[i]);
+		run_rule(&run, call, FALSE, FALSE);
+		g_assert_false(run.ok);
+		g_assert_nonnull(strstr(run.log, "'auth_header' must not be"));
+		g_assert_nonnull(strstr(run.log, names[i]));
+		g_assert_null(strstr(run.log, "s3cr3t"));
+	}
+	g_unsetenv("POD_TEST_RESERVED");
+	g_assert_cmpuint(server_count(run.one), ==, 0);
 	run_clear(&run);
 }
 
@@ -1113,6 +1161,8 @@ main(int argc, char **argv)
 	                test_paginate_link_same);
 	g_test_add_func("/network-rules/redirect/harmless-headers",
 	                test_redirect_harmless);
+	g_test_add_func("/network-rules/reserved-headers",
+	                test_reserved_headers);
 	g_test_add_func("/network-rules/strict-unset", test_strict_unset);
 	g_test_add_func("/network-rules/documented", test_documented);
 	g_test_add_func("/network-rules/trace", test_trace);

@@ -373,6 +373,30 @@ network_read_string(GVariant     *params,
 }
 
 /*
+ * Whether the header @name says how a request is framed or who it is for,
+ * or is about the connection. libsoup sets those itself; one from a rule
+ * goes out beside libsoup's own, and with headers taken from an event a
+ * stranger would frame the request.
+ */
+static gboolean
+network_header_is_reserved(const gchar *name)
+{
+    static const gchar *const reserved[] = {
+        "Host", "Content-Length", "Transfer-Encoding", "TE", "Trailer",
+        "Connection", "Keep-Alive", "Proxy-Connection", "Upgrade", "Expect",
+        NULL
+    };
+    guint i;
+
+    for (i = 0; reserved[i] != NULL; i++)
+    {
+        if (g_ascii_strcasecmp(name, reserved[i]) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*
  * The headers argument, looked at before a request is made of it. What
  * cannot be applied as written fails the call: the request would otherwise
  * go out without what the rule gives it, which may be its credential.
@@ -385,6 +409,7 @@ network_check_headers(GVariant  *params,
 {
     g_autoptr(JsonParser) parser = NULL;
     g_autoptr(GList)      members = NULL;
+    g_autoptr(GHashTable) seen = NULL;
     const gchar          *text = NULL;
     const gchar          *problem = NULL;
     JsonNode             *root;
@@ -413,6 +438,7 @@ network_check_headers(GVariant  *params,
 
     object = json_node_get_object(root);
     members = json_object_get_members(object);
+    seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     for (l = members; l != NULL; l = l->next)
     {
         const gchar *name = l->data;
@@ -423,6 +449,19 @@ network_check_headers(GVariant  *params,
             g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                                 "'headers' has a name that is no HTTP "
                                 "token");
+            return FALSE;
+        }
+        if (network_header_is_reserved(name))
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                        "'headers' must not set %s", name);
+            return FALSE;
+        }
+        /* Header names know no case: the one would replace the other. */
+        if (!g_hash_table_add(seen, g_ascii_strdown(name, -1)))
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                        "'headers' names %s twice", name);
             return FALSE;
         }
         if (!JSON_NODE_HOLDS_VALUE(node) ||
@@ -467,6 +506,14 @@ network_check_params(const gchar  *event_name,
         !network_read_string(params, "auth_header", &auth_header, error) ||
         !network_read_string(params, "content_type", &content_type, error))
         return FALSE;
+
+    /* The message may name it: it is one of the names on the list. */
+    if (auth_header != NULL && network_header_is_reserved(auth_header))
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "'auth_header' must not be %s", auth_header);
+        return FALSE;
+    }
 
     if (auth_type == NULL && auth_value != NULL)
         problem = "'auth_value' is given without 'auth_type'";
@@ -2834,6 +2881,9 @@ pod_network_module_get_help(PodModule *module)
         "  Positional arguments are taken in the order above. http_get does\n"
         "  not send a body. A value that cannot be read fails the call.\n"
         "  JSON cannot be written in a rule; give headers as \"${VAR}\".\n"
+        "  Neither headers nor auth_header may set Host, Content-Length,\n"
+        "  Transfer-Encoding, TE, Trailer, Connection, Keep-Alive,\n"
+        "  Proxy-Connection, Upgrade or Expect.\n"
         "\n"
         "REDIRECTS\n"
         "  A request carrying a credential -- auth_type/auth_value, user:pass@\n"

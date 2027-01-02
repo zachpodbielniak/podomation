@@ -86,7 +86,9 @@ A request with a credential does not follow a =Link= to another scheme, host or 
 
 and write =headers: \"${API_HEADERS}\"=. An event field that holds a whole JSON object works too: =headers: \"{event->headers}\"=.
 
-*Warning:* an object taken whole from an event lets whoever sends the event choose every header of the request, =Host= and =Authorization= among them. Do it only with a source you trust.
+*Warning:* an object taken whole from an event lets whoever sends the event choose the headers of the request, =Authorization= among them. Do it only with a source you trust.
+
+Some headers cannot be set, by =headers= or by =auth_header=, in any case of letters: =Host=, =Content-Length=, =Transfer-Encoding=, =TE=, =Trailer=, =Connection=, =Keep-Alive=, =Proxy-Connection=, =Upgrade= and =Expect=. They frame the request, say who it is for or are about the connection, and the module's own request already does. A call that names one fails. So does a =headers= object with two names that differ only in case, as one value would silently replace the other.
 
 An unset variable, or a field that is not there, gives an empty argument, which is an absent one: the request goes out without the headers. With =interpolation_strict= set, an unset variable fails the call instead.
 
@@ -100,8 +102,8 @@ Nothing is sent, and the log names the argument and not its value, when:
 
 - =timeout= or =max_pages= is not a whole number from 0 up, or =follow_redirects= is no switch;
 - =auth_type= is unknown, or =auth_type= or =auth_value= is given without the other;
-- =headers= is no JSON object, has a name that is no HTTP token or a value that is not a string, or has CR, LF or NUL, written out or as =\\u000a= and the like;
-- =auth_value= (=bearer=, =api_key=), =content_type= or =field_name= holds CR or LF, =file_path= names a file with one, or =auth_header= or =method= is no HTTP token.
+- =headers= is no JSON object, has a name that is no HTTP token, that may not be set (see [[#headers][Headers]]) or that is there twice but for case, or a value that is not a string, or has CR, LF or NUL, written out or as =\\u000a= and the like;
+- =auth_value= (=bearer=, =api_key=), =content_type= or =field_name= holds CR or LF, =file_path= names a file with one, =auth_header= or =method= is no HTTP token, or =auth_header= is a header that may not be set.
 
 --------------
 
