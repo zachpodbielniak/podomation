@@ -12,6 +12,9 @@
 
 #include "pod-slack-module.h"
 
+/* The longest url_verification challenge that is answered, in bytes. */
+#define SLACK_MAX_CHALLENGE ((gsize)1024)
+
 struct _PodSlackModule
 {
     PodModule parent_instance;

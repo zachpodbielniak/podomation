@@ -10,6 +10,8 @@
 #include <podomation.h>
 #include <string.h>
 
+#include "pod-test-stream.h"
+
 /*
  * Include the module sources directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
@@ -1139,6 +1141,93 @@ test_slack_module_config_example_content(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: the url_verification challenge is answered as JSON            */
+/* ------------------------------------------------------------------ */
+
+/* Sends @challenge as Slack would; (transfer full): the answer. */
+static gchar *
+slack_challenge(PodTestServer *server, const gchar *challenge, guint *status)
+{
+	g_autoptr(JsonBuilder)   builder = json_builder_new();
+	g_autoptr(JsonGenerator) generator = json_generator_new();
+	g_autoptr(JsonNode)      root = NULL;
+	g_autoptr(SoupSession)   session = soup_session_new();
+	g_autoptr(SoupMessage)   msg = NULL;
+	g_autoptr(GBytes)        sent = NULL;
+	g_autoptr(GBytes)        got = NULL;
+	g_autoptr(GError)        error = NULL;
+	gchar *text;
+	gsize  len;
+
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "type");
+	json_builder_add_string_value(builder, "url_verification");
+	json_builder_set_member_name(builder, "challenge");
+	json_builder_add_string_value(builder, challenge);
+	json_builder_end_object(builder);
+	root = json_builder_get_root(builder);
+	json_generator_set_root(generator, root);
+	text = json_generator_to_data(generator, &len);
+	sent = g_bytes_new_take(text, len);
+
+	msg = soup_message_new("POST", server->url);
+	soup_message_set_request_body_from_bytes(msg, "application/json", sent);
+	got = soup_session_send_and_read(session, msg, NULL, &error);
+	g_assert_no_error(error);
+	*status = soup_message_get_status(msg);
+	return g_strndup(g_bytes_get_data(got, NULL), g_bytes_get_size(got));
+}
+
+static void
+test_slack_module_challenge(void)
+{
+	static const gchar *const challenges[] = {
+		"plain", "a\"b", "a\\b", "a\nb",
+		"\",\"injected\":\"x", NULL
+	};
+	PodSlackModule *m = pod_slack_module_new();
+	PodTestServer  *server = pod_test_server_new(pod_slack_webhook_handler,
+	                                             NULL, m);
+	g_autofree gchar *most = g_strnfill(SLACK_MAX_CHALLENGE, 'c');
+	g_autofree gchar *over = g_strnfill(SLACK_MAX_CHALLENGE + 1, 'c');
+	guint status = 0;
+	guint i;
+
+	for (i = 0; challenges[i] != NULL; i++)
+	{
+		g_autofree gchar    *answer = slack_challenge(server,
+		                                              challenges[i],
+		                                              &status);
+		g_autoptr(JsonParser) parser = json_parser_new();
+		JsonObject          *object;
+
+		g_assert_cmpuint(status, ==, 200);
+		g_assert_true(json_parser_load_from_data(parser, answer, -1,
+		                                         NULL));
+		object = json_node_get_object(json_parser_get_root(parser));
+		g_assert_cmpuint(json_object_get_size(object), ==, 1);
+		g_assert_cmpstr(json_object_get_string_member(object,
+		                                              "challenge"),
+		                ==, challenges[i]);
+	}
+
+	{
+		g_autofree gchar *taken = slack_challenge(server, most,
+		                                          &status);
+		g_assert_cmpuint(status, ==, 200);
+	}
+	{
+		g_autofree gchar *refused = slack_challenge(server, over,
+		                                            &status);
+		g_assert_cmpuint(status, ==, 400);
+		g_assert_null(strstr(refused, "ccc"));
+	}
+
+	pod_test_server_free(server);
+	g_object_unref(m);
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1234,6 +1323,9 @@ main(int   argc,
 	                test_slack_module_help_mentions_signing_secret);
 	g_test_add_func("/slack-module/config-example-content",
 	                test_slack_module_config_example_content);
+
+	g_test_add_func("/slack-module/challenge",
+	                test_slack_module_challenge);
 
 	return g_test_run();
 }

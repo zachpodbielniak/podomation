@@ -344,6 +344,48 @@ parse_member_joined_event(JsonObject *event_obj)
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
 
+/* --- URL verification --- */
+
+/*
+ * slack_answer_challenge:
+ *
+ * Answers {"challenge":...} with @challenge, which the sender chose, written
+ * as a JSON string. One longer than SLACK_MAX_CHALLENGE is refused.
+ */
+static void
+slack_answer_challenge(SoupServerMessage *msg, const gchar *challenge)
+{
+    g_autoptr(JsonBuilder)   builder = NULL;
+    g_autoptr(JsonGenerator) generator = NULL;
+    g_autoptr(JsonNode)      root = NULL;
+    gchar *text;
+    gsize  len;
+
+    if (strlen(challenge) > SLACK_MAX_CHALLENGE)
+    {
+        soup_server_message_set_status(msg, 400, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Challenge too long", 18);
+        return;
+    }
+
+    builder = json_builder_new();
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "challenge");
+    json_builder_add_string_value(builder, challenge);
+    json_builder_end_object(builder);
+
+    root      = json_builder_get_root(builder);
+    generator = json_generator_new();
+    json_generator_set_root(generator, root);
+    text = json_generator_to_data(generator, &len);
+
+    soup_server_message_set_status(msg, 200, NULL);
+    soup_server_message_set_response(msg, "application/json",
+                                     SOUP_MEMORY_TAKE, text, len);
+}
+
 /* --- Soup request handler for Slack webhooks --- */
 
 static void
@@ -469,18 +511,9 @@ pod_slack_webhook_handler(SoupServer        *server,
     /* Handle URL verification challenge */
     if (g_strcmp0(outer_type, "url_verification") == 0)
     {
-        const gchar *challenge;
-        gchar       *resp_body;
-
-        challenge = json_object_get_string_member_with_default(
-            root, "challenge", "");
-        resp_body = g_strdup_printf("{\"challenge\":\"%s\"}", challenge);
-
-        soup_server_message_set_status(msg, 200, NULL);
-        soup_server_message_set_response(msg, "application/json",
-                                         SOUP_MEMORY_COPY,
-                                         resp_body, strlen(resp_body));
-        g_free(resp_body);
+        slack_answer_challenge(msg,
+            json_object_get_string_member_with_default(root, "challenge",
+                                                       ""));
         g_bytes_unref(body_bytes);
         return;
     }

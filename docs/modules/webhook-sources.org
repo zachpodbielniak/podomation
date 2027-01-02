@@ -59,3 +59,7 @@ The signature or token is checked first, on the bytes as received. Then the body
 * GitLab: =raw_body=
 
 Events that have no fields of their own carry =raw_body=. Since 1.11.0 it is the text as GitLab sent it. Before, it was the parsed tree written out again. A rule that matches on =raw_body= now sees the sender's spacing and escapes (=\/=, =\u0041=) where it used to see a compact form with them resolved. The order of the members is the same as before.
+
+* Slack: URL verification
+
+A =url_verification= request is answered =200= with ={"challenge":"..."}=, the challenge written as a JSON string. A challenge of more than 1024 bytes is answered =400=. With a =signing_secret= set the signature is checked first, as for any request.
