@@ -42,7 +42,7 @@ typedef enum {
  * @reset_interval_us: microseconds before OPEN transitions to HALF_OPEN
  * @last_failure_us: timestamp of last failure (monotonic)
  * @trial_out: in HALF_OPEN, whether the trial request is on its way (since
- *   1.11.0)
+ *   1.12.0)
  *
  * Per-binding circuit breaker context.
  */
@@ -131,7 +131,7 @@ void pod_circuit_breaker_record_failure(PodCircuitBreakerCtx *ctx);
  * For a trial that proved nothing, because it was given up or nothing was
  * called: the next request is the trial. Has no effect in another state.
  *
- * Since: 1.11.0
+ * Since: 1.12.0
  */
 void pod_circuit_breaker_end_trial(PodCircuitBreakerCtx *ctx);
 
