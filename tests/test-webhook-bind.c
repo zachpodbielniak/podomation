@@ -532,6 +532,17 @@ post(Server *server, const gchar *body, gboolean good)
 	return status;
 }
 
+/* The answer body, after the header block, compared in full. */
+static void
+assert_body(const gchar *reply, const gchar *want)
+{
+	const gchar *split;
+
+	split = strstr(reply, "\r\n\r\n");
+	g_assert_nonnull(split);
+	g_assert_cmpstr(split + 4, ==, want);
+}
+
 static void
 assert_verified(Server *server, gboolean want)
 {
@@ -636,7 +647,34 @@ test_discord_ping(void)
 	                       strlen(body));
 	g_string_append(client.body, body);
 	g_assert_cmpuint(client_run(&client, &server), ==, 200);
+	assert_body(client.reply->str, "{\"type\":1}");
 	g_assert_cmpstr(server.events->str, ==, "");
+	client_clear(&client);
+	server_stop(&server);
+}
+
+/* A slash command is deferred. The body is {"type":5}, all ten bytes. */
+static void
+test_discord_deferred(void)
+{
+	Case              c;
+	Server            server;
+	g_autoptr(GError) error = NULL;
+	Client            client;
+	const gchar      *body =
+		"{\"type\":2,\"data\":{\"name\":\"x\"},\"verified\":true}";
+
+	c.kind = &listeners[1];
+	c.mode = MODE_OPEN;
+	g_assert_true(server_start(&server, &c, &error));
+	g_assert_no_error(error);
+	client_init(&client, &server);
+	client_head(&client, &server, body, strlen(body), FALSE);
+	g_string_append_printf(client.head, "Content-Length: %" G_GSIZE_FORMAT
+	                       "\r\n\r\n", strlen(body));
+	g_string_append(client.body, body);
+	g_assert_cmpuint(client_run(&client, &server), ==, 200);
+	assert_body(client.reply->str, "{\"type\":5}");
 	client_clear(&client);
 	server_stop(&server);
 }
@@ -853,6 +891,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/webhook-bind/configure-clears",
 	                test_configure_clears_bind);
 	g_test_add_func("/webhook-bind/discord-ping", test_discord_ping);
+	g_test_add_func("/webhook-bind/discord-deferred", test_discord_deferred);
 	g_test_add_func("/webhook-bind/slack-challenge", test_slack_challenge);
 
 	return g_test_run();

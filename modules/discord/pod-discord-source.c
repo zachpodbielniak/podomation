@@ -615,7 +615,7 @@ pod_discord_webhook_handler(SoupServer        *server,
         soup_server_message_set_status(msg, 200, NULL);
         soup_server_message_set_response(msg, "application/json",
                                          SOUP_MEMORY_STATIC,
-                                         "{\"type\":1}", 9);
+                                         "{\"type\":1}", 10);
         g_bytes_unref(body_bytes);
         return;
     }
@@ -681,7 +681,7 @@ pod_discord_webhook_handler(SoupServer        *server,
     soup_server_message_set_status(msg, 200, NULL);
     soup_server_message_set_response(msg, "application/json",
                                      SOUP_MEMORY_STATIC,
-                                     "{\"type\":5}", 9);
+                                     "{\"type\":5}", 10);
 
     g_bytes_unref(body_bytes);
 }
