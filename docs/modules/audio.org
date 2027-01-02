@@ -37,6 +37,8 @@ pod sound = audio->new();
 *Event data:* =a{sv}= --- =sink= (default sink name), =volume= (=i=, percent),
 =muted= (=s=, ="true"/"false"=).
 
+A =pactl subscribe= line is kept up to 64 KiB. A real line is one short sentence naming a device, and 64 KiB is hundreds of times that. The rest of a longer line is dropped and the prefix is still classified, so it does not become an event unless that prefix already is one. One warning is logged for the source, not one per line. A last line with no newline is still a line.
+
 --------------
 
 ** Handler Actions

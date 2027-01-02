@@ -9,6 +9,7 @@
 
 #include <gio/gio.h>
 
+#include "core/pod-line-reader-private.h"
 #include "pod-audio-module.h"
 
 struct _PodAudioModule
@@ -19,7 +20,8 @@ struct _PodAudioModule
     GMainContext  *context;          /* not owned */
     GSubprocess   *subscribe_proc;   /* pactl subscribe */
     GCancellable  *cancel;
-    GDataInputStream *stream;
+    PodLineReader *reader;
+    gboolean       cut_logged;       /* one warning, not one per line */
 
     /* Cached default-sink state for edge detection */
     gboolean  have_state;

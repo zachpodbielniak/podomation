@@ -12,6 +12,8 @@
 
 #include <podomation.h>
 #include <string.h>
+#include <glib/gstdio.h>
+#include <sys/resource.h>
 
 #include "../modules/audio/pod-audio-source.c"
 #include "../modules/audio/pod-audio-handler.c"
@@ -204,6 +206,240 @@ static void test_audio_unknown_handler(void)
     g_object_unref(m);
 }
 
+/*
+ * Far under the 64 MiB the child writes (base RSS growth was 131572 KB),
+ * far over the 64 KiB that is kept. ASan's quarantine of a kept prefix
+ * measured 17236 KB on the exec_pipe sibling, so 16 MiB is too tight.
+ * 64 MiB stays clear of both. ru_maxrss on Linux is kilobytes.
+ */
+#define AUDIO_GROWTH_LIMIT_KB (64 * 1024)
+
+typedef struct {
+    gboolean got;
+    guint    cut_warnings;
+} AudioLineLog;
+
+static void
+audio_on_line_event(PodEventSource *source, const gchar *name, GVariant *data,
+                    gpointer user_data)
+{
+    AudioLineLog *log = user_data;
+
+    (void)source;
+    (void)data;
+    if (g_strcmp0(name, "on_sink_added") == 0)
+        log->got = TRUE;
+}
+
+static void
+audio_on_cut_warning(const gchar *domain, GLogLevelFlags level,
+                     const gchar *message, gpointer user_data)
+{
+    AudioLineLog *log = user_data;
+
+    if ((level & G_LOG_LEVEL_MASK) == G_LOG_LEVEL_WARNING &&
+        message != NULL && strstr(message, "longer than") != NULL)
+        log->cut_warnings++;
+    g_log_default_handler(domain, level, message, NULL);
+}
+
+static glong
+audio_peak_kb(void)
+{
+    struct rusage usage;
+
+    g_assert_cmpint(getrusage(RUSAGE_SELF, &usage), ==, 0);
+    return usage.ru_maxrss;
+}
+
+static gboolean
+audio_arm(gpointer data)
+{
+    *(gboolean *)data = TRUE;
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean
+audio_pump(gboolean *flag, gint64 budget_ms)
+{
+    gint64 end = g_get_monotonic_time() + budget_ms * G_TIME_SPAN_MILLISECOND;
+
+    while (!*flag && g_get_monotonic_time() < end)
+        g_main_context_iteration(NULL, TRUE);
+    return *flag;
+}
+
+static void
+audio_drain(void)
+{
+    while (g_main_context_iteration(NULL, FALSE))
+        ;
+}
+
+/* pactl on PATH. get-default-sink answers; subscribe follows POD_LINE_MODE. */
+static gchar *
+audio_child_install(const gchar *mode, const gchar *tail, gsize tail_len)
+{
+    g_autofree gchar *script_path = NULL;
+    g_autofree gchar *tail_path = NULL;
+    g_autofree gchar *script = NULL;
+    g_autofree gchar *new_path = NULL;
+    gchar            *dir;
+    GError           *error = NULL;
+
+    dir = g_dir_make_tmp("pod-audio-line-XXXXXX", &error);
+    g_assert_no_error(error);
+    tail_path = g_build_filename(dir, "tail", NULL);
+    script_path = g_build_filename(dir, "pactl", NULL);
+    g_assert_true(g_file_set_contents(tail_path, tail, (gssize)tail_len, NULL));
+    script = g_strdup(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        "if [ \"${1:-}\" = \"get-default-sink\" ]; then\n"
+        "    printf '%s\\n' 'fake-sink'\n"
+        "    exit 0\n"
+        "fi\n"
+        "mode=\"${POD_LINE_MODE:-flood}\"\n"
+        "case \"$mode\" in\n"
+        "    flood)\n"
+        "        dd if=/dev/zero bs=1048576 count=64 status=none | tr '\\0' 'x'\n"
+        "        dd if=\"$POD_LINE_TAIL\" bs=4096 status=none\n"
+        "        exec sleep 60\n"
+        "        ;;\n"
+        "    last)\n"
+        "        dd if=\"$POD_LINE_TAIL\" bs=4096 status=none\n"
+        "        exit 0\n"
+        "        ;;\n"
+        "    stop)\n"
+        "        dd if=\"$POD_LINE_TAIL\" bs=4096 status=none\n"
+        "        exec sleep 60\n"
+        "        ;;\n"
+        "esac\n"
+        "exit 0\n");
+    g_assert_true(g_file_set_contents(script_path, script, -1, NULL));
+    g_assert_cmpint(g_chmod(script_path, 0755), ==, 0);
+    g_setenv("POD_LINE_MODE", mode, TRUE);
+    g_setenv("POD_LINE_TAIL", tail_path, TRUE);
+    new_path = g_strdup_printf("%s:%s", dir, g_getenv("PATH"));
+    g_setenv("PATH", new_path, TRUE);
+    return dir;
+}
+
+static void
+audio_child_remove(gchar *dir, const gchar *path_was)
+{
+    g_autofree gchar *script_path = NULL;
+    g_autofree gchar *tail_path = NULL;
+
+    g_setenv("PATH", path_was, TRUE);
+    g_unsetenv("POD_LINE_MODE");
+    g_unsetenv("POD_LINE_TAIL");
+    script_path = g_build_filename(dir, "pactl", NULL);
+    tail_path = g_build_filename(dir, "tail", NULL);
+    g_unlink(script_path);
+    g_unlink(tail_path);
+    g_rmdir(dir);
+    g_free(dir);
+}
+
+static void
+test_audio_line_no_end(void)
+{
+    g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+    gchar            *dir;
+    PodAudioModule   *m;
+    AudioLineLog      log;
+    glong             before;
+    glong             after;
+    guint             handler;
+    GLogLevelFlags    fatal_was;
+    GError           *error = NULL;
+    const gchar       tail[] = "\nEvent 'new' on sink #1\n";
+
+    memset(&log, 0, sizeof(log));
+    dir = audio_child_install("flood", tail, sizeof(tail) - 1);
+    m = g_object_new(POD_TYPE_AUDIO_MODULE, NULL);
+    g_signal_connect(m, "event-fired", G_CALLBACK(audio_on_line_event), &log);
+    handler = g_log_set_handler("Podomation", G_LOG_LEVEL_WARNING,
+                                audio_on_cut_warning, &log);
+    /*
+     * g_test_init makes warnings fatal, and the fatal bit is delivered
+     * to the log handler on its own, so a fatal-handler that only
+     * matches the warning bit still aborts. Drop that for this read.
+     * The handler still counts the one cut warning.
+     */
+    fatal_was = g_log_set_always_fatal(G_LOG_FATAL_MASK);
+    before = audio_peak_kb();
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(audio_pump(&log.got, 60000));
+    after = audio_peak_kb();
+    g_test_message("audio rss %ld -> %ld (%ld KB), warnings %u",
+                   before, after, after - before, log.cut_warnings);
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    audio_drain();
+    g_object_unref(m);
+    audio_drain();
+    g_log_remove_handler("Podomation", handler);
+    g_log_set_always_fatal(fatal_was);
+    audio_child_remove(dir, path_was);
+
+    g_assert_cmpint(after - before, <, AUDIO_GROWTH_LIMIT_KB);
+    g_assert_cmpuint(log.cut_warnings, ==, 1);
+}
+
+static void
+test_audio_line_last(void)
+{
+    g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+    gchar            *dir;
+    PodAudioModule   *m;
+    AudioLineLog      log;
+    GError           *error = NULL;
+    const gchar       tail[] = "Event 'new' on sink #1";
+
+    memset(&log, 0, sizeof(log));
+    dir = audio_child_install("last", tail, sizeof(tail) - 1);
+    m = g_object_new(POD_TYPE_AUDIO_MODULE, NULL);
+    g_signal_connect(m, "event-fired", G_CALLBACK(audio_on_line_event), &log);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(audio_pump(&log.got, 5000));
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    audio_drain();
+    g_object_unref(m);
+    audio_drain();
+    audio_child_remove(dir, path_was);
+}
+
+static void
+test_audio_line_stop_pending(void)
+{
+    g_autofree gchar *path_was = g_strdup(g_getenv("PATH"));
+    gchar            *dir;
+    PodAudioModule   *m;
+    AudioLineLog      log;
+    gboolean          armed = FALSE;
+    GError           *error = NULL;
+    const gchar       tail[] = "PARTIAL";
+
+    memset(&log, 0, sizeof(log));
+    dir = audio_child_install("stop", tail, sizeof(tail) - 1);
+    m = g_object_new(POD_TYPE_AUDIO_MODULE, NULL);
+    g_signal_connect(m, "event-fired", G_CALLBACK(audio_on_line_event), &log);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+    g_timeout_add(150, audio_arm, &armed);
+    while (!armed)
+        g_main_context_iteration(NULL, TRUE);
+    pod_event_source_stop(POD_EVENT_SOURCE(m));
+    audio_drain();
+    g_object_unref(m);
+    audio_drain();
+    audio_child_remove(dir, path_was);
+    g_assert_false(log.got);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -219,5 +455,8 @@ main(int argc, char *argv[])
     g_test_add_func("/audio/set-volume-missing-arg", test_audio_set_volume_missing_arg);
     g_test_add_func("/audio/default-sink-missing-arg", test_audio_default_sink_missing_arg);
     g_test_add_func("/audio/unknown-handler", test_audio_unknown_handler);
+    g_test_add_func("/audio/lines/no-end", test_audio_line_no_end);
+    g_test_add_func("/audio/lines/last-without-newline", test_audio_line_last);
+    g_test_add_func("/audio/lines/stop-pending", test_audio_line_stop_pending);
     return g_test_run();
 }

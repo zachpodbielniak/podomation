@@ -178,7 +178,11 @@ pod_audio_module_get_help(PodModule *module)
         "\n"
         "NOTES\n"
         "  - Needs pipewire/pulseaudio tools (wpctl, pactl, paplay).\n"
-        "  - muted is the string \"true\"/\"false\".\n";
+        "  - muted is the string \"true\"/\"false\".\n"
+        "  - A pactl subscribe line is kept up to 64 KiB. The rest of a\n"
+        "    longer line is dropped and the prefix is still classified.\n"
+        "    One warning is logged, not one per line. A last line with no\n"
+        "    newline is still a line.\n";
 }
 
 static gboolean
@@ -247,7 +251,8 @@ pod_audio_module_init(PodAudioModule *self)
     self->context        = NULL;
     self->subscribe_proc = NULL;
     self->cancel         = NULL;
-    self->stream         = NULL;
+    self->reader         = NULL;
+    self->cut_logged     = FALSE;
     self->have_state     = FALSE;
     self->sink_name      = NULL;
     self->volume_pct     = -1;

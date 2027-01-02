@@ -13,6 +13,14 @@
 
 #include "pod-audio-private.h"
 
+/*
+ * How much of one `pactl subscribe` line is kept. A real line is one short
+ * sentence naming a device ("Event 'change' on sink #N"); 64 KiB is the
+ * same bound auth uses for a journal line, and hundreds of times a real
+ * one. Past it the rest is dropped. The prefix is still classified.
+ */
+#define AUDIO_LINE_MAX ((gsize)64 * 1024)
+
 static const gchar *const supported_events[] = {
     "on_default_sink_change",
     "on_volume_change",
@@ -112,22 +120,40 @@ audio_handle_line(PodAudioModule *self, const gchar *line)
 static void
 audio_line_ready(GObject *source, GAsyncResult *result, gpointer user_data)
 {
-    PodAudioModule *self = POD_AUDIO_MODULE(user_data);
-    GError         *error = NULL;
+    PodAudioModule *self = POD_AUDIO_MODULE(source);
+    g_autoptr(GError) error = NULL;
     gchar          *line;
+    gboolean        cut;
 
-    line = g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(source),
-                                                result, NULL, &error);
+    (void)user_data;
+
+    line = pod_line_reader_read_finish(result, &cut, &error);
+    /* Stopped while this read was pending: no event, no further read. */
+    if (!self->monitoring)
+    {
+        g_free(line);
+        return;
+    }
     if (error != NULL)
     {
-        g_clear_error(&error);
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            g_warning("Audio: read error: %s", error->message);
+        g_free(line);
         return;
     }
     if (line == NULL)
         return;   /* EOF: pactl exited */
 
-    if (self->monitoring)
-        audio_handle_line(self, line);
+    if (cut && !self->cut_logged)
+    {
+        self->cut_logged = TRUE;
+        g_warning("Audio: a pactl line was longer than %" G_GSIZE_FORMAT
+                  " bytes; the rest of that line, and of later ones, "
+                  "is dropped",
+                  AUDIO_LINE_MAX);
+    }
+
+    audio_handle_line(self, line);
     g_free(line);
 
     if (self->monitoring)
@@ -137,10 +163,10 @@ audio_line_ready(GObject *source, GAsyncResult *result, gpointer user_data)
 static void
 audio_read_line(PodAudioModule *self)
 {
-    if (self->stream == NULL)
+    if (self->reader == NULL || !self->monitoring)
         return;
-    g_data_input_stream_read_line_async(self->stream, G_PRIORITY_DEFAULT,
-                                        self->cancel, audio_line_ready, self);
+    pod_line_reader_read_async(self->reader, self, self->cancel,
+                               audio_line_ready, NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -183,7 +209,8 @@ pod_audio_module_start(PodEventSource  *source,
 
     stdout_stream = g_subprocess_get_stdout_pipe(self->subscribe_proc);
     self->cancel = g_cancellable_new();
-    self->stream = g_data_input_stream_new(stdout_stream);
+    self->cut_logged = FALSE;
+    self->reader = pod_line_reader_new(stdout_stream, AUDIO_LINE_MAX);
     self->monitoring = TRUE;
     audio_read_line(self);
 
@@ -200,6 +227,7 @@ pod_audio_module_stop(PodEventSource *source)
     if (!self->monitoring)
         return;
 
+    /* Before cancel, so a read that completes from inside it does not emit. */
     self->monitoring = FALSE;
 
     if (self->cancel != NULL)
@@ -207,7 +235,7 @@ pod_audio_module_stop(PodEventSource *source)
         g_cancellable_cancel(self->cancel);
         g_clear_object(&self->cancel);
     }
-    g_clear_object(&self->stream);
+    g_clear_pointer(&self->reader, pod_line_reader_unref);
     if (self->subscribe_proc != NULL)
     {
         g_subprocess_force_exit(self->subscribe_proc);
