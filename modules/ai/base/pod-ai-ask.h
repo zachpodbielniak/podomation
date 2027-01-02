@@ -40,9 +40,10 @@ typedef struct
     gboolean  strip;      /* no white space around the answer */
 } PodAiQuestion;
 
-/* How many bytes an answer may have. A label or a summary is short, and there
- * can be one under way for every event that waits. */
-#define POD_AI_ASK_MAX ((guint64)1024 * 1024)
+/* How many bytes an answer may have. A label or a summary is short (64 and
+ * 1024 tokens are asked for). ai-glib parses it on the thread of its pipe, 64
+ * of them at once, and JSON takes some hundred times its size there. */
+#define POD_AI_ASK_MAX ((guint64)128 * 1024)
 
 /* The answer, for the loop that waits for it. */
 typedef struct

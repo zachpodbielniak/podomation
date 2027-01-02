@@ -807,12 +807,12 @@ test_model_says_too_much(void)
 	bench_init(&b, &kinds[1], FALSE,
 		"pod p = mock_source->New();\n"
 		"p->on_x => @CALL@ | rec->note(\"went on {event->n}\");");
-	bench_filter(&b, "large-900-good");
+	bench_filter(&b, "large-120-good");
 	bench_run_until(b.rec->log, "[done]");
-	g_assert_cmpstr(b.rec->log->str, ==, "[went on large-900-good][done]");
+	g_assert_cmpstr(b.rec->log->str, ==, "[went on large-120-good][done]");
 	g_string_truncate(b.rec->log, 0);
 	g_string_truncate(b.done, 0);
-	bench_filter(&b, "large-1100-good");
+	bench_filter(&b, "large-130-good");
 	bench_run_until(b.rec->log, "[done]");
 	g_assert_cmpstr(b.rec->log->str, ==, "[done]");
 	g_assert_cmpstr(b.done->str, ==, "failed ");
