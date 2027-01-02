@@ -12,13 +12,14 @@
 
 #include "pod-key-cost-private.h"
 
-/* Objects with no more names than this are not counted: all of them in one
- * place are some hundred steps for each, whatever they are called. */
+/* Objects with no more names than this are counted by where each would go in
+ * the first table that holds them all, and no more: that takes one pass and
+ * no sorting. */
 #define NAMES_MIN (256u)
 
-/* How many steps are worth a text, and how many more for each byte of it.
- * Names that were not chosen for the purpose take less than one each. */
-#define STEPS_MIN (G_GUINT64_CONSTANT(4) * 1024 * 1024)
+/* Objects with no more than this are not counted at all: all of them in one
+ * place are a few steps for each, whatever they are called. */
+#define SMALL_MIN (16u)
 
 /* What a GHashTable of 1 << n places takes the remainder by (ghash.c), from
  * the smallest that NAMES_MIN names do not fit in. */
@@ -47,7 +48,7 @@ pod_key_cost_new(gsize length)
 
     cost->keys   = g_array_new(FALSE, FALSE, sizeof(PodKey));
     cost->opened = g_array_new(FALSE, FALSE, sizeof(guint32));
-    cost->limit  = STEPS_MIN + length;
+    cost->limit  = POD_KEY_STEPS_MIN + length;
     cost->seed   = ((guint64)g_random_int() << 32) | g_random_int() | 1;
     return cost;
 }
@@ -58,6 +59,19 @@ pod_key_cost_free(PodKeyCost *cost)
     g_array_unref(cost->keys);
     g_array_unref(cost->opened);
     g_free(cost);
+}
+
+void
+pod_key_cost_limit(PodKeyCost *cost,
+                   guint64     limit)
+{
+    cost->limit = limit;
+}
+
+guint64
+pod_key_cost_steps(const PodKeyCost *cost)
+{
+    return cost->steps;
 }
 
 void
@@ -172,10 +186,26 @@ key_cost_count(PodKeyCost *cost,
     }
 }
 
+/* The steps for the @n names at @keys, no more than NAMES_MIN of them. Many
+ * such objects add up. A name that is there twice is counted as one that
+ * collides, which is a little more than it takes. */
+static void
+key_cost_count_small(PodKeyCost   *cost,
+                     const PodKey *keys,
+                     guint         n)
+{
+    guint16 places[NAMES_MIN] = { 0 };
+    guint   i;
+
+    for (i = 0; i < n; i++)
+        cost->steps += places[keys[i].hash * 11u % remainders[0]]++;
+}
+
 void
 pod_key_cost_close(PodKeyCost *cost)
 {
     guint32 start;
+    guint   n;
 
     if (cost->opened->len == 0)
         return;
@@ -184,9 +214,12 @@ pod_key_cost_close(PodKeyCost *cost)
     if (start == NO_NAMES)
         return;
 
-    if (cost->keys->len - start > NAMES_MIN && cost->steps <= cost->limit)
-        key_cost_count(cost, &g_array_index(cost->keys, PodKey, start),
-                       cost->keys->len - start);
+    n = cost->keys->len - start;
+    if (n > NAMES_MIN && cost->steps <= cost->limit)
+        key_cost_count(cost, &g_array_index(cost->keys, PodKey, start), n);
+    else if (n > SMALL_MIN && cost->steps <= cost->limit)
+        key_cost_count_small(cost,
+                             &g_array_index(cost->keys, PodKey, start), n);
     g_array_set_size(cost->keys, start);
 }
 

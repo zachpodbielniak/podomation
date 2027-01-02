@@ -266,22 +266,37 @@ json_walk(JsonWalk *walk)
         g_string_append_len(walk->bare, walk->p, walk->end - walk->p);
 }
 
-/* The check itself, of a text that has no NUL in it. */
+/*
+ * json_check:
+ * @spare: (nullable): steps that a number of texts share beyond one for each
+ *   of their bytes; %NULL for a text on its own
+ *
+ * The check itself, of a text that has no NUL in it.
+ */
 static gboolean
 json_check(const gchar  *text,
            gsize         length,
+           guint64      *spare,
            GError      **error)
 {
     g_autoptr(PodKeyCost) cost = NULL;
     JsonWalk              walk = { 0 };
+    guint64               steps;
+    gboolean              ok;
 
-    cost      = pod_key_cost_new(length);
+    cost = pod_key_cost_new(length);
+    if (spare != NULL)
+        pod_key_cost_limit(cost, length + *spare);
     walk.p    = text;
     walk.end  = text + length;
     walk.cost = cost;
     json_walk(&walk);
 
-    return pod_key_cost_check(cost, error);
+    ok    = pod_key_cost_check(cost, error);
+    steps = pod_key_cost_steps(cost);
+    if (spare != NULL && steps > length)
+        *spare -= MIN(steps - length, *spare);
+    return ok;
 }
 
 gboolean
@@ -290,7 +305,7 @@ pod_json_check(const gchar  *text,
 {
     g_return_val_if_fail(text != NULL, FALSE);
 
-    return json_check(text, strlen(text), error);
+    return json_check(text, strlen(text), NULL, error);
 }
 
 gboolean
@@ -308,7 +323,7 @@ pod_json_check_length(const gchar  *text,
                             "the text has a NUL in it");
         return FALSE;
     }
-    return json_check(text, length, error);
+    return json_check(text, length, NULL, error);
 }
 
 struct _JsonNode *
@@ -316,6 +331,16 @@ pod_json_parse(const gchar  *text,
                gsize         length,
                gsize         max_bytes,
                GError      **error)
+{
+    return pod_json_parse_shared(text, length, max_bytes, NULL, error);
+}
+
+struct _JsonNode *
+pod_json_parse_shared(const gchar  *text,
+                      gsize         length,
+                      gsize         max_bytes,
+                      guint64      *spare,
+                      GError      **error)
 {
     g_autoptr(JsonParser) parser = NULL;
     g_autoptr(GError)     parse_error = NULL;
@@ -338,7 +363,7 @@ pod_json_parse(const gchar  *text,
                                         : "not JSON: the text has a NUL in it");
         return NULL;
     }
-    if (!json_check(text, length, error))
+    if (!json_check(text, length, spare, error))
         return NULL;
 
     parser = json_parser_new();
@@ -380,6 +405,249 @@ pod_json_is_valid(const gchar *text)
     parser = json_parser_new();
     return json_parser_load_from_data(parser, bare->str, (gssize)bare->len,
                                       NULL);
+}
+
+/* --- The parts of a text that is not parsed --- */
+
+/* Goes past space and comments. */
+static const gchar *
+span_skip_space(const gchar *p,
+                const gchar *end)
+{
+    while (p < end)
+    {
+        if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+            p++;
+        else if (*p == '/')
+            p = json_comment_end(p, end);
+        else
+            break;
+    }
+    return p;
+}
+
+/*
+ * span_skip_string:
+ * @p: at a quote
+ *
+ * Only where the string ends is asked, as json-glib has it: a backslash
+ * takes the next byte with it between double quotes and not between single
+ * ones. What else may be wrong with it is for whoever parses it.
+ *
+ * Returns: behind the closing quote, or %NULL if there is none
+ */
+static const gchar *
+span_skip_string(const gchar *p,
+                 const gchar *end)
+{
+    gchar quote = *p++;
+
+    while (p < end && *p != quote)
+        p += quote == '"' && *p == '\\' && p + 1 < end ? 2 : 1;
+    return p < end ? p + 1 : NULL;
+}
+
+/*
+ * span_skip_value:
+ * @deep: (out): whether it is nested deeper than %POD_JSON_DEPTH
+ *
+ * Goes past one value. The brackets in it are counted and not matched: one
+ * that has the wrong ones is refused by itself when it is parsed. Nothing
+ * is kept for a level, so any depth is got past.
+ *
+ * Returns: behind it, or %NULL if there is none or it does not end
+ */
+static const gchar *
+span_skip_value(const gchar *p,
+                const gchar *end,
+                gboolean    *deep)
+{
+    gsize depth = 0;
+
+    *deep = FALSE;
+    if (p >= end)
+        return NULL;
+    if (*p == '"' || *p == '\'')
+        return span_skip_string(p, end);
+    if (*p != '{' && *p != '[')
+    {
+        const gchar *from = p;
+
+        while (p < end && strchr(",:]}{[\"' \t\r\n/", *p) == NULL)
+            p++;
+        return p > from ? p : NULL;
+    }
+
+    while (p < end)
+    {
+        if (*p == '"' || *p == '\'')
+        {
+            p = span_skip_string(p, end);
+            if (p == NULL)
+                return NULL;
+            continue;
+        }
+        if (*p == '/')
+        {
+            p = json_comment_end(p, end);
+            continue;
+        }
+        if (*p == '{' || *p == '[')
+        {
+            if (++depth > POD_JSON_DEPTH)
+                *deep = TRUE;
+        }
+        else if ((*p == '}' || *p == ']') && --depth == 0)
+            return p + 1;
+        p++;
+    }
+    return NULL;
+}
+
+void
+pod_json_spans_init(PodJsonSpans *spans,
+                    const gchar  *value,
+                    gsize         length)
+{
+    memset(spans, 0, sizeof(*spans));
+    spans->end = value + length;
+    spans->p   = span_skip_space(value, spans->end);
+    if (spans->p < spans->end && (*spans->p == '{' || *spans->p == '['))
+    {
+        spans->close = *spans->p == '{' ? '}' : ']';
+        spans->p++;
+    }
+    else
+        spans->broken = TRUE;
+}
+
+gboolean
+pod_json_spans_next(PodJsonSpans *spans,
+                    PodJsonSpan  *span)
+{
+    const gchar *p;
+    const gchar *after;
+
+    if (spans->broken || spans->close == '\0')
+        return FALSE;
+
+    memset(span, 0, sizeof(*span));
+    p = span_skip_space(spans->p, spans->end);
+    if (p < spans->end && *p == spans->close)
+    {
+        /* Nothing may follow it. */
+        spans->broken = span_skip_space(p + 1, spans->end) != spans->end;
+        spans->close  = '\0';
+        return FALSE;
+    }
+    if (spans->started)
+    {
+        if (p >= spans->end || *p != ',')
+            goto broken;
+        p = span_skip_space(p + 1, spans->end);
+    }
+
+    if (spans->close == '}')
+    {
+        if (p >= spans->end || (*p != '"' && *p != '\''))
+            goto broken;
+        after = span_skip_string(p, spans->end);
+        if (after == NULL)
+            goto broken;
+        span->name        = p;
+        span->name_length = (gsize)(after - p);
+        p = span_skip_space(after, spans->end);
+        if (p >= spans->end || *p != ':')
+            goto broken;
+        p = span_skip_space(p + 1, spans->end);
+    }
+
+    after = span_skip_value(p, spans->end, &span->deep);
+    if (after == NULL)
+        goto broken;
+    span->value    = p;
+    span->length   = (gsize)(after - p);
+    spans->p       = after;
+    spans->started = TRUE;
+    return TRUE;
+
+broken:
+    spans->broken = TRUE;
+    return FALSE;
+}
+
+/* Whether the quoted name of @span stands for @name. */
+static gboolean
+span_is_named(const PodJsonSpan *span,
+              const gchar       *name)
+{
+    const gchar *p = span->name + 1;
+    const gchar *end = span->name + span->name_length - 1;
+
+    while (p < end)
+    {
+        gchar    bytes[6];
+        gint     n_bytes = 1;
+        gsize    length = 1;
+        gboolean common;
+
+        bytes[0] = *p;
+        if (*span->name == '"' && *p == '\\')
+        {
+            length = 1 + json_read_escape(p + 1, end, bytes, &n_bytes,
+                                          &common);
+            if (length == 1)
+                return FALSE;
+        }
+        if (strncmp(name, bytes, (gsize)n_bytes) != 0)
+            return FALSE;
+        name += n_bytes;
+        p    += length;
+    }
+    return *name == '\0';
+}
+
+gboolean
+pod_json_elements(const gchar        *text,
+                  gsize               length,
+                  const gchar *const *path,
+                  PodJsonSpans       *elements)
+{
+    const gchar  *value = text;
+    PodJsonSpans  spans;
+    PodJsonSpan   span;
+    guint         i;
+
+    memset(elements, 0, sizeof(*elements));
+    for (i = 0; path[i] != NULL; i++)
+    {
+        PodJsonSpan found = { 0 };
+
+        pod_json_spans_init(&spans, value, length);
+        if (spans.broken)
+            /* Further in, a value that holds nothing has no such member. */
+            return i > 0;
+        if (spans.close != '}')
+            return TRUE;
+        /* The last of a name is the one json-glib keeps. */
+        while (pod_json_spans_next(&spans, &span))
+            if (span_is_named(&span, path[i]))
+                found = span;
+        if (spans.broken)
+            return FALSE;
+        if (found.value == NULL)
+            return TRUE;
+        value  = found.value;
+        length = found.length;
+    }
+
+    pod_json_spans_init(&spans, value, length);
+    if (spans.broken || spans.close != ']')
+        return TRUE;
+    *elements = spans;
+    while (pod_json_spans_next(&spans, &span))
+        ;
+    return !spans.broken;
 }
 
 /* --- One member of a text that is not parsed --- */

@@ -580,7 +580,7 @@ What a handler makes of a text can be far longer than the text: every row of a C
 
 The same 16 MiB is what the =network= handlers take of a server's answer, after decompression (see [[file:modules/network.org::#answer-limit][How much of an answer is taken]]). A handler that is answered with more fails, but does not call =pod_dispatch_undecided()=: it is the server's doing and not the text's.
 
-In the same way =pod_json_check()= is asked before json-glib gets a text from outside. It refuses an object in which thousands of names repeat or were chosen to collide in json-glib's hash table. An object may have any number of ordinary names.
+In the same way =pod_json_check()= is asked before json-glib gets a text from outside. It refuses a text in which names repeat or were chosen to collide in json-glib's hash table often enough to take long: thousands in one object, or a few hundred in each of very many. An object may have any number of ordinary names.
 
 *** JSON from outside
 :PROPERTIES:

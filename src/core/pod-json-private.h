@@ -20,7 +20,77 @@
 
 #include <glib.h>
 
+#include "pod-key-cost-private.h"
+
 G_BEGIN_DECLS
+
+/*
+ * pod_json_parse_shared: (skip)
+ * @spare: (inout) (nullable): steps of the check that a number of texts
+ *   share beyond one for each byte of theirs; start with
+ *   %POD_KEY_STEPS_MIN
+ *
+ * pod_json_parse() for the parts of one text: together they are given no
+ * more than the whole would be. What a part takes beyond its length comes out
+ * of @spare, also if it is refused.
+ */
+struct _JsonNode *pod_json_parse_shared(const gchar  *text,
+                                        gsize         length,
+                                        gsize         max_bytes,
+                                        guint64      *spare,
+                                        GError      **error);
+
+/* How deep a span may be nested: json-glib takes no more. */
+#define POD_JSON_DEPTH (1024)
+
+/* One member of an object, or element of an array, where it stands. */
+typedef struct
+{
+    const gchar *name;        /* with its quotes; %NULL in an array */
+    gsize        name_length;
+    const gchar *value;
+    gsize        length;
+    gboolean     deep;        /* nested beyond %POD_JSON_DEPTH */
+} PodJsonSpan;
+
+/* The direct members or elements of one value, one after the other. */
+typedef struct
+{
+    const gchar *p;
+    const gchar *end;
+    gchar        close;       /* its closing bracket, or 0 when done */
+    gboolean     started;
+    gboolean     broken;      /* it is not put together as JSON is */
+} PodJsonSpans;
+
+/* @value is to be an object or an array, or @spans is broken from the start. */
+void pod_json_spans_init(PodJsonSpans *spans,
+                         const gchar  *value,
+                         gsize         length);
+
+/*
+ * pod_json_spans_next:
+ *
+ * Takes time in proportion to what it goes past, and nothing is kept.
+ *
+ * Returns: %FALSE at the end, or where @spans->broken was found
+ */
+gboolean pod_json_spans_next(PodJsonSpans *spans,
+                             PodJsonSpan  *span);
+
+/*
+ * pod_json_elements:
+ * @path: (array zero-terminated=1): the names that lead from the text's
+ *   object to an array
+ * @elements: (out): that array's elements; none if it is not there
+ *
+ * Returns: %FALSE if the text is broken on the way there or in the array
+ *   itself, so that it cannot be taken apart
+ */
+gboolean pod_json_elements(const gchar        *text,
+                           gsize               length,
+                           const gchar *const *path,
+                           PodJsonSpans       *elements);
 
 #define POD_JSON_SCAN_MAX (512)
 

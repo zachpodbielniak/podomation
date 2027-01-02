@@ -11,6 +11,8 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 
+#include "core/pod-json-private.h"
+
 #include "pod-test-cpu.h"
 
 /* What json-glib says of it. */
@@ -354,6 +356,216 @@ test_slowest_passing(void)
 	}
 }
 
+/* --- The parts of a text that is not parsed --- */
+
+/* Each element of the array at "a" is what json-glib has at that place. */
+static void
+compare_elements(const gchar *text)
+{
+	static const gchar *const path[] = { "a", NULL };
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autoptr(GError)     error = NULL;
+	PodJsonSpans          spans;
+	PodJsonSpan           span;
+	JsonArray            *array;
+	guint                 n = 0;
+
+	json_parser_load_from_data(parser, text, -1, &error);
+	g_assert_no_error(error);
+	array = json_object_get_array_member(
+		json_node_get_object(json_parser_get_root(parser)), "a");
+
+	g_assert_true(pod_json_elements(text, strlen(text), path, &spans));
+	while (pod_json_spans_next(&spans, &span))
+	{
+		g_autoptr(JsonNode) node = NULL;
+
+		node = pod_json_parse(span.value, span.length, G_MAXSIZE, &error);
+		g_assert_no_error(error);
+		g_assert_cmpuint(n, <, json_array_get_length(array));
+		g_assert_true(json_node_equal(node,
+			json_array_get_element(array, n)));
+		n++;
+	}
+	g_assert_false(spans.broken);
+	g_assert_cmpuint(n, ==, json_array_get_length(array));
+}
+
+static void
+random_value(GString *text, guint depth)
+{
+	static const gchar *const leaves[] = {
+		"1", "-2.5e3", "true", "null", "\"\"", "\"}\"", "\"]{[\"",
+		"\"a\\\"]\"", "\"\\\\\"", "\"\\\\\\\"}\"", "\"//\"", "\"/*\"",
+		"\"\\u005d\"", "'}\"]'"
+	};
+	static const gchar *const space[] = { "", " ", "\n", "/* ]} \" */", "/x\"]/" };
+	guint n = (guint)g_test_rand_int_range(0, 4);
+	gint  kind = depth < 4 ? g_test_rand_int_range(0, 4) : 0;
+	guint i;
+
+	g_string_append(text, space[g_test_rand_int_range(0, G_N_ELEMENTS(space))]);
+	if (kind < 2)
+		g_string_append(text,
+			leaves[g_test_rand_int_range(0, G_N_ELEMENTS(leaves))]);
+	else
+	{
+		g_string_append_c(text, kind == 2 ? '[' : '{');
+		for (i = 0; i < n; i++)
+		{
+			if (i > 0)
+				g_string_append_c(text, ',');
+			if (kind == 3)
+				g_string_append_printf(text, "\"%u}]\\\"\":", i);
+			random_value(text, depth + 1);
+		}
+		g_string_append_c(text, kind == 2 ? ']' : '}');
+	}
+	g_string_append(text, space[g_test_rand_int_range(0, G_N_ELEMENTS(space))]);
+}
+
+static void
+test_spans_agree(void)
+{
+	guint round;
+
+	compare_elements("{\"a\":[]}");
+	compare_elements(" {\"b\":{\"a\":[9]},\"a\":[1],\"\\u0061\":[\"}\",{\"]\":\"\\\"\"}]} ");
+	for (round = 0; round < 3000; round++)
+	{
+		g_autoptr(GString) text = g_string_new("{\"x\":");
+		guint              n = (guint)g_test_rand_int_range(0, 6);
+		guint              i;
+
+		random_value(text, 0);
+		g_string_append(text, ",\"a\":[");
+		for (i = 0; i < n; i++)
+		{
+			if (i > 0)
+				g_string_append_c(text, ',');
+			random_value(text, 0);
+		}
+		g_string_append(text, "]}");
+		compare_elements(text->str);
+	}
+}
+
+static void
+test_spans_broken(void)
+{
+	static const gchar *const path[] = { "r", "a", NULL };
+	static const gchar *const broken[] = {
+		"", "{", "{\"r\":{\"a\":[1,]}}", "{\"r\":{\"a\":[1 2]}}",
+		"{\"r\":{\"a\":[1}}}", "{\"r\":{\"a\":[\"]}}", "{\"r\":{\"a\":[{}}}",
+		"{\"r\":{\"a\":[]}} x", "{\"r\":{\"a\":[]}", "{\"r\" {}}",
+		"{\"r\":{\"a\":[]},}", "{r:{}}", "{\"r\":}", "{\"r\":{\"a\":[]]}"
+	};
+	static const gchar *const absent[] = {
+		"{}", "[]", "{\"r\":1}", "{\"r\":[]}", "{\"r\":{}}",
+		"{\"r\":{\"a\":{}}}", "{\"r\":{\"a\":\"x\"}}", "{\"rr\":{\"a\":[1]}}"
+	};
+	PodJsonSpans spans;
+	PodJsonSpan  span;
+	guint        i;
+
+	for (i = 0; i < G_N_ELEMENTS(broken); i++)
+		if (pod_json_elements(broken[i], strlen(broken[i]), path, &spans))
+			g_error("taken apart: %s", broken[i]);
+	for (i = 0; i < G_N_ELEMENTS(absent); i++)
+	{
+		g_assert_true(pod_json_elements(absent[i], strlen(absent[i]),
+		                                path, &spans));
+		g_assert_false(pod_json_spans_next(&spans, &span));
+	}
+}
+
+/* Deeper than json-glib goes: said of that element, and got past. */
+static void
+test_spans_deep(void)
+{
+	static const gchar *const path[] = { "a", NULL };
+	g_autoptr(GString) text = g_string_new("{\"a\":[");
+	PodJsonSpans       spans;
+	PodJsonSpan        span;
+	guint              i;
+
+	for (i = 0; i < 100000; i++)
+		g_string_append_c(text, '[');
+	for (i = 0; i < 100000; i++)
+		g_string_append_c(text, ']');
+	g_string_append(text, ",7]}");
+
+	g_assert_true(pod_json_elements(text->str, text->len, path, &spans));
+	g_assert_true(pod_json_spans_next(&spans, &span));
+	g_assert_true(span.deep);
+	g_assert_true(pod_json_spans_next(&spans, &span));
+	g_assert_false(span.deep);
+	g_assert_cmpuint(span.length, ==, 1);
+	g_assert_false(pod_json_spans_next(&spans, &span));
+}
+
+/* One budget for many texts, measured in steps. */
+static void
+test_shared_budget(void)
+{
+	g_autofree gchar *dear = pod_test_names("{", "\"", "\":1", ",", "}",
+	                                        2000, TRUE);
+	g_autofree gchar *cheap = pod_test_names("{", "\"", "\":1", ",", "}",
+	                                         500, FALSE);
+	guint64           spare = POD_KEY_STEPS_MIN;
+	guint64           after;
+	guint             taken = 0;
+	guint             i;
+
+	for (i = 0; i < 100; i++)
+	{
+		g_autoptr(JsonNode) node = pod_json_parse_shared(dear,
+			strlen(dear), G_MAXSIZE, &spare, NULL);
+
+		taken += node != NULL;
+	}
+	g_assert_cmpuint(taken, ==, 1);
+	g_assert_cmpuint(spare, ==, 0);
+	after = spare;
+	{
+		g_autoptr(JsonNode) node = pod_json_parse_shared(cheap,
+			strlen(cheap), G_MAXSIZE, &spare, NULL);
+
+		g_assert_nonnull(node);
+	}
+	g_assert_cmpuint(spare, ==, after);
+}
+
+/* Objects that are too small to be counted at once add up. */
+static void
+test_small_objects(void)
+{
+	g_autofree gchar  *one = pod_test_names("{", "\"", "\":1", ",", "}",
+	                                        256, TRUE);
+	g_autofree gchar  *plain = pod_test_names("{", "\"", "\":1", ",", "}",
+	                                          200, FALSE);
+	g_autoptr(GString) colliding = g_string_new("[");
+	g_autoptr(GString) ordinary = g_string_new("[");
+	g_autoptr(GError)  error = NULL;
+	guint              i;
+
+	for (i = 0; i < 222; i++)
+		g_string_append_printf(colliding, "%s%s", i > 0 ? "," : "", one);
+	g_string_append_c(colliding, ']');
+	/* All in one place they would be past the budget, and ordinary names are
+	 * not. */
+	for (i = 0; i < 1000; i++)
+		g_string_append_printf(ordinary, "%s%s", i > 0 ? "," : "", plain);
+	g_string_append_c(ordinary, ']');
+	g_assert_cmpuint(1000 * 200 * 199 / 2, >,
+	                 POD_KEY_STEPS_MIN + ordinary->len);
+
+	g_assert_true(pod_json_check(ordinary->str, &error));
+	g_assert_no_error(error);
+	g_assert_false(pod_json_check(colliding->str, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -369,5 +581,10 @@ main(int   argc,
 	g_test_add_func("/json-check/check-length", test_check_length);
 	g_test_add_func("/json-check/slowest-passing", test_slowest_passing);
 
+	g_test_add_func("/json-check/spans-agree", test_spans_agree);
+	g_test_add_func("/json-check/spans-broken", test_spans_broken);
+	g_test_add_func("/json-check/spans-deep", test_spans_deep);
+	g_test_add_func("/json-check/shared-budget", test_shared_budget);
+	g_test_add_func("/json-check/small-objects", test_small_objects);
 	return g_test_run();
 }

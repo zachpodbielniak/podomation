@@ -20,6 +20,10 @@
 
 G_BEGIN_DECLS
 
+/* How many steps are worth a text, and one more for each byte of it. Names
+ * that were not chosen for the purpose take less than one each. */
+#define POD_KEY_STEPS_MIN (G_GUINT64_CONSTANT(4) * 1024 * 1024)
+
 typedef struct _PodKeyCost PodKeyCost;
 
 /* A name, which is fed to it byte by byte. */
@@ -38,6 +42,13 @@ typedef struct
  */
 PodKeyCost *pod_key_cost_new(gsize length);
 void        pod_key_cost_free(PodKeyCost *cost);
+
+/* The most steps it may come to, in place of what the length gives. */
+void        pod_key_cost_limit(PodKeyCost *cost,
+                               guint64     limit);
+
+/* The steps counted so far. */
+guint64     pod_key_cost_steps(const PodKeyCost *cost);
 
 /* An object begins, or something else that can hold one and has no names. */
 void        pod_key_cost_open(PodKeyCost *cost,
