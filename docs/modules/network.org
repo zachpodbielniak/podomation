@@ -72,7 +72,7 @@ In order: =token_url=, =client_id=, =client_secret=, =refresh_token= (all requir
 :END:
 In order: =url=, =strategy= (=link_header=, =cursor= or =offset=; both required), =max_pages= (default 10), =cursor_param=, =cursor_path=, =auth_type=, =auth_value=, =auth_header=.
 
-With =cursor= the cursor read from the answer is URL-encoded into the query: it is taken to be the text itself, not an already encoded one.
+With =cursor= the cursor read from the answer is URL-encoded into the query, and so is the name in =cursor_param= (=cursor= and =offset=): both are taken to be the text itself, not an already encoded one.
 
 A request with a credential does not follow a =Link= to another scheme, host or port; the handler fails.
 

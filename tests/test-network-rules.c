@@ -1102,6 +1102,33 @@ test_cursor_encoding(void)
 	run_clear(&run);
 }
 
+/* The name given for the cursor is encoded as its value is. */
+static void
+test_cursor_name_encoding(void)
+{
+	g_autoptr(GHashTable) query = NULL;
+	g_auto(GStrv)         words = NULL;
+	Run                   run;
+
+	run_init(&run);
+	g_setenv("POD_TEST_AWKWARD", AWKWARD, TRUE);
+	run_rule(&run, "network->paginate(url: " Q("@U@/cursor?x=1")
+	         ", strategy: " Q("cursor") ", max_pages: 2, cursor_path: "
+	         Q("next") ", cursor_param: " Q("${POD_TEST_AWKWARD}") ")",
+	         FALSE, FALSE);
+	g_assert_true(run.ok);
+	g_assert_cmpuint(server_count(run.one), ==, 2);
+	words = g_strsplit(g_ptr_array_index(run.one->seen, 1), " ", 3);
+	g_assert_cmpuint(g_strv_length(words), ==, 3);
+	g_assert_true(g_str_has_prefix(words[2], "HTTP/1.1\r\n"));
+	query = soup_form_decode(strchr(words[1], '?') + 1);
+	g_assert_cmpuint(g_hash_table_size(query), ==, 2);
+	g_assert_cmpstr(g_hash_table_lookup(query, "x"), ==, "1");
+	g_assert_cmpstr(g_hash_table_lookup(query, AWKWARD), ==, AWKWARD);
+	g_unsetenv("POD_TEST_AWKWARD");
+	run_clear(&run);
+}
+
 /* The error itself, before anything logs it. */
 static void
 test_url_in_error(void)
@@ -1394,6 +1421,8 @@ main(int argc, char **argv)
 	                test_oauth2_encoding);
 	g_test_add_func("/network-rules/encoding/cursor",
 	                test_cursor_encoding);
+	g_test_add_func("/network-rules/encoding/cursor-name",
+	                test_cursor_name_encoding);
 	g_test_add_func("/network-rules/url-in-error", test_url_in_error);
 	g_test_add_func("/network-rules/origin", test_origin);
 	g_test_add_data_func("/network-rules/paginate-link/ftp", "ftp",

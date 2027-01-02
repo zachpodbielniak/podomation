@@ -2238,16 +2238,17 @@ extract_link_header_next(SoupMessage *msg)
     return next_url;
 }
 
-/* @url with one more parameter in its query, the value of it escaped. */
+/* @url with one more parameter in its query, name and value escaped. */
 static gchar *
 url_with_param(const gchar *url,
                const gchar *name,
                const gchar *value)
 {
+    g_autofree gchar *key = g_uri_escape_string(name, NULL, FALSE);
     g_autofree gchar *escaped = g_uri_escape_string(value, NULL, FALSE);
 
     return g_strdup_printf("%s%s%s=%s", url,
-                           strchr(url, '?') != NULL ? "&" : "?", name,
+                           strchr(url, '?') != NULL ? "&" : "?", key,
                            escaped);
 }
 
