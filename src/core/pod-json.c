@@ -217,10 +217,15 @@ json_comment_end(const gchar *p,
 
     if (p + 1 < end && p[1] == '*')
     {
-        close = strstr(p + 2, "*/");
-        return close != NULL ? close + 2 : end;
+        /* Not strstr(): the text need not end in a NUL. */
+        for (close = p + 2; close + 1 < end; close++)
+        {
+            if (close[0] == '*' && close[1] == '/')
+                return close + 2;
+        }
+        return end;
     }
-    close = strchr(p + 1, '/');
+    close = memchr(p + 1, '/', (gsize)(end - (p + 1)));
     return close != NULL ? close + 1 : end;
 }
 
@@ -260,17 +265,15 @@ json_walk(JsonWalk *walk)
         g_string_append_len(walk->bare, walk->p, walk->end - walk->p);
 }
 
-gboolean
-pod_json_check(const gchar  *text,
-               GError      **error)
+/* The check itself, of a text that has no NUL in it. */
+static gboolean
+json_check(const gchar  *text,
+           gsize         length,
+           GError      **error)
 {
     g_autoptr(PodKeyCost) cost = NULL;
     JsonWalk              walk = { 0 };
-    gsize                 length;
 
-    g_return_val_if_fail(text != NULL, FALSE);
-
-    length    = strlen(text);
     cost      = pod_key_cost_new(length);
     walk.p    = text;
     walk.end  = text + length;
@@ -278,6 +281,80 @@ pod_json_check(const gchar  *text,
     json_walk(&walk);
 
     return pod_key_cost_check(cost, error);
+}
+
+gboolean
+pod_json_check(const gchar  *text,
+               GError      **error)
+{
+    g_return_val_if_fail(text != NULL, FALSE);
+
+    return json_check(text, strlen(text), error);
+}
+
+gboolean
+pod_json_check_length(const gchar  *text,
+                      gsize         length,
+                      GError      **error)
+{
+    g_return_val_if_fail(text != NULL || length == 0, FALSE);
+
+    if (length == 0)
+        return TRUE;
+    if (memchr(text, '\0', length) != NULL)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "the text has a NUL in it");
+        return FALSE;
+    }
+    return json_check(text, length, error);
+}
+
+struct _JsonNode *
+pod_json_parse(const gchar  *text,
+               gsize         length,
+               gsize         max_bytes,
+               GError      **error)
+{
+    g_autoptr(JsonParser) parser = NULL;
+    g_autoptr(GError)     parse_error = NULL;
+    JsonNode             *root;
+
+    g_return_val_if_fail(text != NULL || length == 0, NULL);
+
+    /* The limit first: nothing else looks at a text that is too long. */
+    if (length > max_bytes)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                    "%" G_GSIZE_FORMAT " bytes of JSON, and %" G_GSIZE_FORMAT
+                    " are the most", length, max_bytes);
+        return NULL;
+    }
+    if (length == 0 || memchr(text, '\0', length) != NULL)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            length == 0 ? "not JSON: the text is empty"
+                                        : "not JSON: the text has a NUL in it");
+        return NULL;
+    }
+    if (!json_check(text, length, error))
+        return NULL;
+
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, text, (gssize)length,
+                                    &parse_error))
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "not JSON: %s", parse_error->message);
+        return NULL;
+    }
+
+    /* json-glib takes a text of nothing but space, and has no root then. */
+    root = json_parser_steal_root(parser);
+    if (root == NULL)
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "not JSON: there is no value in the text");
+    return root;
 }
 
 gboolean

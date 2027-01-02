@@ -174,6 +174,182 @@ test_valid_linear(void)
 	g_assert_cmpint(pod_test_cpu_ms() - from, <, POD_TEST_CPU_LIMIT(500));
 }
 
+/* pod_json_parse() of the whole of a string. */
+static JsonNode *
+parse(const gchar *text, gsize max_bytes, GError **error)
+{
+	return pod_json_parse(text, strlen(text), max_bytes, error);
+}
+
+/* Breaks if the three refusals are not told apart, which a listener needs
+ * to answer 413 or 400, or if the order of them changes. */
+static void
+test_parse_errors(void)
+{
+	g_autofree gchar   *collide = pod_test_names("{", "\"", "\":1", ",", "}",
+	                                             10000, TRUE);
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(GError)   error = NULL;
+	static const gchar *const not_json[] = { "{", "nul", " ", "\n\t",
+	                                         "// x" };
+	guint               i;
+
+	node = parse("{\"a\":[1]}", 9, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(json_node_get_node_type(node), ==, JSON_NODE_OBJECT);
+	g_clear_pointer(&node, json_node_unref);
+
+	/* One byte over, whatever the text is. */
+	g_assert_null(parse("{\"a\":[1]}", 8, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE);
+	g_clear_error(&error);
+	g_assert_null(parse(collide, 8, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE);
+	g_clear_error(&error);
+
+	g_assert_null(parse(collide, G_MAXSIZE, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+	g_clear_error(&error);
+
+	for (i = 0; i < G_N_ELEMENTS(not_json); i++)
+	{
+		g_assert_null(parse(not_json[i], 100, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+		g_clear_error(&error);
+	}
+	g_assert_null(parse(collide, 100000000, NULL));
+}
+
+/* Breaks if an empty text, or one with a NUL, gets to json-glib. */
+static void
+test_parse_empty_and_nul(void)
+{
+	static const gchar  nul[] = "[1]\0[2]";
+	g_autoptr(GError)   error = NULL;
+
+	g_assert_null(pod_json_parse("", 0, 100, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
+	g_assert_null(pod_json_parse(NULL, 0, 100, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
+
+	g_assert_null(pod_json_parse(nul, sizeof(nul) - 1, 100, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
+	g_assert_false(pod_json_check_length(nul, sizeof(nul) - 1, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+}
+
+/* Breaks if the form with a length reads past it, or differs from the one
+ * without. Every text is a block of its own of exactly its length, so that
+ * AddressSanitizer sees one byte too many. */
+static void
+test_check_length(void)
+{
+	static const gchar *const texts[] = {
+		"[1]", "/* x", "/*", "/", "//", "\"", "\"\\", "\"\\u12", "{\"a\":",
+		"[1] /* a */", "/ x / [1]", "'", "[\"\\ud83d"
+	};
+	g_autofree gchar *collide = pod_test_names("{", "\"", "\":1", ",", "}",
+	                                           10000, TRUE);
+	gsize             length = strlen(collide);
+	g_autofree gchar *bare = g_memdup2(collide, length);
+	guint             i;
+
+	for (i = 0; i < G_N_ELEMENTS(texts); i++)
+	{
+		gsize             n = strlen(texts[i]);
+		g_autofree gchar *copy = g_memdup2(texts[i], n);
+		g_autoptr(JsonNode) node = NULL;
+
+		g_assert_true(pod_json_check_length(copy, n, NULL));
+		node = pod_json_parse(copy, n, 100, NULL);
+	}
+	g_assert_false(pod_json_check_length(bare, length, NULL));
+	g_assert_false(pod_json_check(collide, NULL));
+	g_assert_true(pod_json_check_length(NULL, 0, NULL));
+}
+
+/*
+ * The largest text of colliding names that the check lets through, for a
+ * text of about @size bytes: what is left is filled with a string, which
+ * costs nothing but its length. Returns how many names it has.
+ */
+static gchar *
+slowest_passing(gsize size, guint *n_names)
+{
+	guint low = 0;
+	guint high = (guint)(size / 12);
+
+	while (low < high)
+	{
+		guint              mid = low + (high - low + 1) / 2;
+		g_autofree gchar  *names = pod_test_names("{", "\"", "\":1", ",", "",
+		                                          mid, TRUE);
+		gsize              have = strlen(names);
+		g_autoptr(GString) text = g_string_new(names);
+		gsize              i;
+
+		g_string_append(text, ",\"pad\":\"");
+		for (i = have + 10; i < size; i++)
+			g_string_append_c(text, 'x');
+		g_string_append(text, "\"}");
+		if (have < size && pod_json_check(text->str, NULL))
+			low = mid;
+		else
+			high = mid - 1;
+	}
+
+	{
+		g_autofree gchar *names = pod_test_names("{", "\"", "\":1", ",", "",
+		                                         low, TRUE);
+		GString          *text = g_string_new(names);
+		gsize             i;
+
+		g_string_append(text, ",\"pad\":\"");
+		for (i = strlen(names) + 10; i < size; i++)
+			g_string_append_c(text, 'x');
+		g_string_append(text, "\"}");
+		*n_names = low;
+		return g_string_free(text, FALSE);
+	}
+}
+
+/* Not a pass or a fail: how long the worst that passes takes. Run with
+ * -m perf. */
+static void
+test_slowest_passing(void)
+{
+	static const gsize sizes[] = { 64 << 10, 256 << 10, 1 << 20, 2 << 20 };
+	guint              i;
+
+	if (!g_test_perf())
+	{
+		g_test_skip("timing; run with -m perf");
+		return;
+	}
+	for (i = 0; i < G_N_ELEMENTS(sizes); i++)
+	{
+		guint               names = 0;
+		g_autofree gchar   *text = slowest_passing(sizes[i], &names);
+		g_autoptr(JsonNode) node = NULL;
+		g_autoptr(GError)   error = NULL;
+		gint64              check = pod_test_cpu_ms();
+		gint64              from;
+
+		g_assert_true(pod_json_check(text, NULL));
+		check = pod_test_cpu_ms() - check;
+		from  = pod_test_cpu_ms();
+		node  = parse(text, G_MAXSIZE, &error);
+		g_assert_no_error(error);
+		g_test_message("%" G_GSIZE_FORMAT " KB: %u colliding names; check "
+		               "%" G_GINT64_FORMAT " ms, parse %" G_GINT64_FORMAT
+		               " ms of thread CPU", sizes[i] >> 10, names, check,
+		               pod_test_cpu_ms() - from);
+	}
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -184,6 +360,10 @@ main(int   argc,
 	g_test_add_func("/json-check/random", test_random);
 	g_test_add_func("/json-check/names", test_names);
 	g_test_add_func("/json-check/valid-linear", test_valid_linear);
+	g_test_add_func("/json-check/parse-errors", test_parse_errors);
+	g_test_add_func("/json-check/parse-empty-and-nul", test_parse_empty_and_nul);
+	g_test_add_func("/json-check/check-length", test_check_length);
+	g_test_add_func("/json-check/slowest-passing", test_slowest_passing);
 
 	return g_test_run();
 }

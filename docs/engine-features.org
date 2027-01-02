@@ -580,6 +580,20 @@ What a handler makes of a text can be far longer than the text: every row of a C
 
 In the same way =pod_json_check()= is asked before json-glib gets a text from outside. It refuses an object in which thousands of names repeat or were chosen to collide in json-glib's hash table. An object may have any number of ordinary names.
 
+*** JSON from outside
+:PROPERTIES:
+:CUSTOM_ID: json-from-outside
+:END:
+=pod_json_parse(text, length, max_bytes, &error)= (since 1.11.0) is how a source reads what somebody else wrote. It holds the length against =max_bytes=, asks =pod_json_check_length()=, and only then calls json-glib. The three refusals can be told apart, so that a listener can answer 413 or 400:
+
+| error code | meaning |
+|-
+| =G_IO_ERROR_MESSAGE_TOO_LARGE= | longer than =max_bytes= |
+| =G_IO_ERROR_INVALID_DATA= | refused by the check |
+| =G_IO_ERROR_INVALID_ARGUMENT= | not JSON: empty, only space, a NUL inside, or refused by json-glib |
+
+It returns the root =JsonNode=, owned by the caller. It parses where it is called. The check bounds what colliding names cost, not what a large text costs: two megabytes of small objects take several hundred milliseconds to parse.
+
 *** Giving up
 :PROPERTIES:
 :CUSTOM_ID: filters-cancel
