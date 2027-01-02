@@ -429,6 +429,62 @@ test_btrfs_restart_nested(void)
     }
 }
 
+/* Two polls with these answers to `device stats`.
+ * Returns: how many device errors the second one raised */
+static guint
+btrfs_poll_devices(const gchar *before, const gchar *after)
+{
+    OffloadFix       *fix;
+    PodFsBtrfsModule *m;
+    OffloadLog        log;
+    GError           *error = NULL;
+    guint             raised;
+
+    fix = offload_begin("instant");
+    offload_set_out(fix, "btrfs", "device", before);
+    m = btrfs_new(5000);
+    offload_log_init(&log, NULL);
+    g_signal_connect(m, "event-fired", G_CALLBACK(offload_on_event), &log);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(offload_wait_count(NULL, fix, "btrfs", "subvolume", 1, 5000));
+    offload_pump(NULL, 100);
+    offload_set_out(fix, "btrfs", "device", after);
+    pod_source_work_kick(m->poll_work);
+    g_assert_true(offload_wait_count(NULL, fix, "btrfs", "subvolume", 2, 5000));
+    offload_pump(NULL, 100);
+    raised = offload_raised(&log, "on_device_error");
+    btrfs_stop_free(m, &log, fix);
+    return raised;
+}
+
+/* A line without "[device]" is skipped; the ones after it are not. */
+static void
+test_btrfs_device_brackets(void)
+{
+    static const gchar *const odd[] = {
+        "] [ x.y 1", "]", "[", "[x.write_io_errs 1", "x].write_io_errs 1",
+        "][", "[]", "[].", "[x]", "[x].", "[x].write_io_errs"
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(odd); i++)
+    {
+        g_autofree gchar *before = NULL;
+        g_autofree gchar *after  = NULL;
+
+        g_test_message("line: %s", odd[i]);
+        before = g_strdup_printf("%s\n[/dev/sda1].write_io_errs 0\n", odd[i]);
+        after  = g_strdup_printf("%s\n[/dev/sda1].write_io_errs 1\n", odd[i]);
+        g_assert_cmpuint(btrfs_poll_devices(before, after), ==, 1);
+    }
+
+    /* A stray ']' before the device does not hide it. */
+    g_assert_cmpuint(btrfs_poll_devices("] [/dev/sda1].write_io_errs 0\n",
+                                        "] [/dev/sda1].write_io_errs 1\n"),
+                     ==, 1);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -451,5 +507,7 @@ main(int argc, char *argv[])
                     test_btrfs_restart_in_event);
     g_test_add_func("/fs_btrfs/offload/restart-nested",
                     test_btrfs_restart_nested);
+    g_test_add_func("/fs_btrfs/offload/device-brackets",
+                    test_btrfs_device_brackets);
     return g_test_run();
 }

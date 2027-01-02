@@ -313,9 +313,13 @@ poll_device_stats(PodFsBtrfsModule *self, const gchar *output)
         if (line[0] == '\0')
             continue;
 
+        /* The ']' after the '[': one before it made the length below negative,
+         * which is an enormous gsize, and the allocation ended the process. */
         bracket_open = strchr(line, '[');
-        bracket_close = strchr(line, ']');
-        if (bracket_open == NULL || bracket_close == NULL)
+        if (bracket_open == NULL)
+            continue;
+        bracket_close = strchr(bracket_open + 1, ']');
+        if (bracket_close == NULL)
             continue;
 
         device = g_strndup(bracket_open + 1,
