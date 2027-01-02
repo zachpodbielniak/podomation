@@ -810,6 +810,66 @@ module_is_open(PodModule *self)
     return takes_one;
 }
 
+/* A value that is not empty and has no character that is not white space. */
+static gboolean
+text_is_only_space(const gchar *text)
+{
+    const gchar *p;
+
+    if (text == NULL || text[0] == '\0')
+        return FALSE;
+
+    for (p = text; *p != '\0'; p++)
+    {
+        if (!g_ascii_isspace(*p))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/*
+ * A credential of nothing but white space is not a secret: its HMAC is
+ * whatever that string hashes to, and it would open every interface.
+ * Blanks around a real secret are left as they were written. One place,
+ * so YAML, config(), config_from_file() and a constructor argument all
+ * meet it when the listener starts.
+ */
+static gboolean
+module_credentials_not_blank(PodModule  *self,
+                             GError    **error)
+{
+    static const gchar *const names[] = {
+        "webhook-secret", "signing-secret", "public-key",
+        "auth-user", "auth-pass"
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(names); i++)
+    {
+        g_autofree gchar *current = NULL;
+        g_autofree gchar *setting = NULL;
+        GParamSpec       *pspec;
+
+        pspec = g_object_class_find_property(G_OBJECT_GET_CLASS(self),
+                                             names[i]);
+        if (pspec == NULL || pspec->value_type != G_TYPE_STRING)
+            continue;
+
+        g_object_get(self, names[i], &current, NULL);
+        if (!text_is_only_space(current))
+            continue;
+
+        setting = g_strdelimit(g_strdup(names[i]), "-", '_');
+        g_set_error(error, POD_ERROR, POD_ERROR_CONFIG_INVALID,
+                    "%s: %s is only white space; not listening, because "
+                    "every caller would be accepted",
+                    pod_module_get_name(self), setting);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 gboolean
 pod_module_check_credentials(PodModule  *self,
                              GError    **error)
@@ -835,6 +895,9 @@ pod_module_check_credentials(PodModule  *self,
         if (number == 0)
             return TRUE;
     }
+
+    if (!module_credentials_not_blank(self, error))
+        return FALSE;
 
     g_hash_table_iter_init(&iter, priv->unusable);
     while (g_hash_table_iter_next(&iter, &key, &wrong))

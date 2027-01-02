@@ -13,6 +13,7 @@
 #include <podomation.h>
 #include <core/pod-http.h>
 #include <gio/gio.h>
+#include <glib/gstdio.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1024,6 +1025,234 @@ test_name_only(void)
 	}
 }
 
+static PodModule *
+module_of(const gchar *name, guint port, const gchar *property,
+          const gchar *value)
+{
+	PodModule   *loaded;
+	PodModule   *module;
+	const gchar *port_property;
+
+	loaded = pod_module_manager_get_module(manager, name);
+	g_assert_nonnull(loaded);
+	port_property = strcmp(name, "http") == 0 ? "port" : "listen-port";
+	if (value != NULL)
+		module = g_object_new(G_OBJECT_TYPE(loaded),
+		                      port_property, port,
+		                      property, value,
+		                      NULL);
+	else
+		module = g_object_new(G_OBJECT_TYPE(loaded),
+		                      port_property, port,
+		                      NULL);
+	return module;
+}
+
+static void
+give_setting(PodModule *module, const gchar *setting, const gchar *value)
+{
+	g_autoptr(GVariant) held = g_variant_ref_sink(g_variant_new_string(value));
+	g_autoptr(GError)   error = NULL;
+
+	g_assert_true(pod_module_set_setting(module, setting, held, &error));
+	g_assert_no_error(error);
+}
+
+static void
+give_yaml(PodModule *module, const gchar *setting, const gchar *value)
+{
+	g_autoptr(PodConfig) config = pod_config_new();
+	g_autofree gchar    *yaml = NULL;
+	g_autoptr(GError)    error = NULL;
+
+	yaml = g_strdup_printf("modules:\n  %s:\n    %s: \"%s\"\n",
+	                       pod_module_get_name(module), setting, value);
+	g_assert_true(pod_config_load_from_string(config, yaml, &error));
+	g_assert_no_error(error);
+	pod_module_configure(module, config);
+}
+
+static void
+assert_blank_refused(PodModule *module, const gchar *setting)
+{
+	g_autoptr(GError) error = NULL;
+	guint             port = 0;
+	const gchar      *port_property;
+
+	port_property = strcmp(pod_module_get_name(module), "http") == 0
+		? "port" : "listen-port";
+	g_object_get(module, port_property, &port, NULL);
+	g_assert_cmpuint(port, >, 0);
+	g_assert_false(pod_event_source_start(POD_EVENT_SOURCE(module),
+	                                      NULL, &error));
+	g_assert_nonnull(error);
+	g_assert_nonnull(strstr(error->message, setting));
+	g_assert_nonnull(strstr(error->message, "only white space"));
+	g_assert_nonnull(strstr(error->message, "not listening"));
+	g_assert_false(listeners_are(port, TRUE));
+	g_assert_false(listeners_are(port, FALSE));
+}
+
+/* Nothing but white space is not a secret, however it was written. */
+static void
+test_blank_credentials(void)
+{
+	static const struct
+	{
+		const gchar *module;
+		const gchar *property;
+		const gchar *setting;
+	} rows[] = {
+		{ "github",       "webhook-secret", "webhook_secret" },
+		{ "gitlab",       "webhook-secret", "webhook_secret" },
+		{ "gitea",        "webhook-secret", "webhook_secret" },
+		{ "forgejo",      "webhook-secret", "webhook_secret" },
+		{ "sentry",       "webhook-secret", "webhook_secret" },
+		{ "slack",        "signing-secret", "signing_secret" },
+		{ "discord",      "public-key",     "public_key" },
+		{ "http",         "auth-user",      "auth_user" },
+		{ "http",         "auth-pass",      "auth_pass" },
+		{ "alertmanager", "auth-user",      "auth_user" },
+		{ "alertmanager", "auth-pass",      "auth_pass" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++)
+	{
+		guint port = free_port();
+		g_autoptr(PodModule) by_new = NULL;
+		g_autoptr(PodModule) by_set = NULL;
+		g_autoptr(PodModule) by_yaml = NULL;
+
+		by_new = module_of(rows[i].module, port, rows[i].property,
+		                   " \t");
+		assert_blank_refused(by_new, rows[i].setting);
+
+		port = free_port();
+		by_set = module_of(rows[i].module, port, NULL, NULL);
+		give_setting(by_set, rows[i].setting, " \t");
+		assert_blank_refused(by_set, rows[i].setting);
+
+		port = free_port();
+		by_yaml = module_of(rows[i].module, port, NULL, NULL);
+		give_yaml(by_yaml, rows[i].setting, " \t");
+		assert_blank_refused(by_yaml, rows[i].setting);
+	}
+}
+
+/* Blanks around a real secret stay, and it still counts as one. */
+static void
+test_padded_secret(void)
+{
+	static const gchar *const ways[] = { "new", "setting", "yaml" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(ways); i++)
+	{
+		guint                 port = free_port();
+		g_autoptr(PodModule)  module = NULL;
+		g_autofree gchar     *got = NULL;
+		g_autoptr(GError)     error = NULL;
+		Server                server;
+
+		module = module_of("github", port, NULL, NULL);
+		if (strcmp(ways[i], "new") == 0)
+		{
+			g_object_unref(module);
+			module = module_of("github", port, "webhook-secret",
+			                   " secret ");
+		}
+		else if (strcmp(ways[i], "setting") == 0)
+			give_setting(module, "webhook_secret", " secret ");
+		else
+			give_yaml(module, "webhook_secret", " secret ");
+
+		g_object_get(module, "webhook-secret", &got, NULL);
+		g_assert_cmpstr(got, ==, " secret ");
+		g_assert_true(pod_module_check_credentials(module, &error));
+		g_assert_no_error(error);
+
+		if (i != 0)
+			continue;
+
+		memset(&server, 0, sizeof(server));
+		server.kind    = listener_named("github");
+		server.context = g_main_context_new();
+		server.events  = g_string_new(NULL);
+		server.module  = g_object_ref(module);
+		server.port    = port;
+		g_signal_connect(server.module, "event-fired",
+		                 G_CALLBACK(on_event), &server);
+		g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(module),
+		                                     server.context, &error));
+		g_assert_true(listeners_are(port, TRUE));
+		server_stop(&server);
+	}
+}
+
+/* config_from_file() meets the same check as the other three ways. */
+static void
+test_blank_from_file(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("pod-blank-XXXXXX", NULL);
+	g_autofree gchar *mod = g_build_filename(dir, "github.yaml", NULL);
+	g_autofree gchar *cfg = g_build_filename(dir, "c.yaml", NULL);
+	g_autofree gchar *so = module_so("github");
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *dsl = NULL;
+	guint             port = free_port();
+	PodEngine        *engine;
+	GError           *error = NULL;
+	PodModule        *pod;
+
+	text = g_strdup_printf("modules:\n  github:\n"
+	                       "    listen_port: %u\n"
+	                       "    webhook_secret: \" \"\n", port);
+	g_assert_true(g_file_set_contents(mod, text, -1, &error));
+	g_assert_no_error(error);
+	dsl = g_strdup_printf("pods: |\n"
+	                      "  github->config_from_file(\"%s\");\n"
+	                      "  pod g = github->new();\n", mod);
+	g_assert_true(g_file_set_contents(cfg, dsl, -1, &error));
+	g_assert_no_error(error);
+
+	engine = pod_engine_new();
+	g_assert_true(pod_module_manager_load_module(
+		pod_engine_get_module_manager(engine), so, &error));
+	g_assert_no_error(error);
+	g_assert_true(pod_config_load_from_file(pod_engine_get_config(engine),
+	                                        cfg, &error));
+	g_assert_no_error(error);
+	pod_config_set_module_paths(pod_engine_get_config(engine), NULL);
+	g_assert_true(pod_engine_load_modules(engine, &error));
+	g_assert_no_error(error);
+	g_assert_true(pod_engine_parse_dsl(
+		engine,
+		pod_config_get_pods_dsl(pod_engine_get_config(engine)),
+		&error));
+	g_assert_no_error(error);
+
+	{
+		GPtrArray *pods = pod_engine_get_pods(engine);
+		guint      i;
+
+		pod = NULL;
+		for (i = 0; i < pods->len; i++)
+		{
+			PodPod *one = g_ptr_array_index(pods, i);
+
+			if (g_strcmp0(pod_pod_get_name(one), "g") == 0)
+				pod = pod_pod_get_source(one);
+		}
+	}
+	g_assert_nonnull(pod);
+	assert_blank_refused(pod, "webhook_secret");
+	g_object_unref(engine);
+	g_assert_cmpint(g_unlink(mod), ==, 0);
+	g_assert_cmpint(g_unlink(cfg), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1083,5 +1312,8 @@ main(int argc, char *argv[])
 	g_test_add_func("/webhook-bind/slack-challenge", test_slack_challenge);
 
 	g_test_add_func("/webhook-bind/name-only", test_name_only);
+	g_test_add_func("/webhook-bind/blank", test_blank_credentials);
+	g_test_add_func("/webhook-bind/padded-secret", test_padded_secret);
+	g_test_add_func("/webhook-bind/blank-file", test_blank_from_file);
 	return g_test_run();
 }

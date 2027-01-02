@@ -392,6 +392,8 @@ gboolean     pod_module_set_setting     (PodModule   *self,
  * Whether every credential @self was told to check its callers against is
  * there to be used. pod_event_source_start() refuses to start a module
  * for which it is not, because a listener with no secret accepts anybody.
+ * A credential that is only white space is refused the same way. Blanks
+ * around a real secret are kept.
  *
  * The same goes for a listener that has no credential, but was given a key
  * it does not know: that may be the credential, misspelt. A module that
