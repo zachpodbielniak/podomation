@@ -1754,6 +1754,59 @@ test_redact_urls_and_headers(void)
     g_assert_nonnull(strstr(out, "id=s3cr3t"));
 }
 
+/* What a verbose trace shows of the event @data, given as GVariant text. */
+static gchar *
+traced_event(const gchar *data)
+{
+    g_autoptr(PodTracer) tracer = pod_tracer_new();
+    g_autoptr(GVariant)  event  = NULL;
+    FILE                *tmp;
+    gint                 saved;
+
+    event = g_variant_ref_sink(g_variant_new_parsed(data));
+    pod_tracer_set_level(tracer, POD_TRACE_LEVEL_VERBOSE);
+    pod_tracer_set_max_payload(tracer, 0);
+    tmp = capture_begin(&saved);
+    pod_tracer_trace_event(tracer, "src", "ev", event);
+    return capture_end(tmp, saved);
+}
+
+/* The raw query of an http source event. */
+static void
+test_redact_raw_query(void)
+{
+    g_autofree gchar *out = traced_event(
+        "{'path': <'/kept'>, 'query': <'token=s3cr3t&a=1'>}");
+
+    g_assert_nonnull(strstr(out, "/kept"));
+    g_assert_null(strstr(out, "s3cr3t"));
+}
+
+static void
+test_redact_url_with_space(void)
+{
+    g_autofree gchar *out = traced_event(
+        "{'note': <'http://h/x?t=s3cr3t b'>}");
+
+    g_assert_nonnull(strstr(out, "note"));
+    g_assert_null(strstr(out, "s3cr3t"));
+}
+
+static void
+test_redact_response_header_words(void)
+{
+    g_autofree gchar *out = traced_event(
+        "{'response_header': <{'X-CSRF': 's3cr3t1', 'X-XSRF': 's3cr3t2',"
+        " 'X-JWT': 's3cr3t3', 'X-Saml-Assertion': 's3cr3t4',"
+        " 'X-Other': 'kept'}>}");
+
+    g_assert_nonnull(strstr(out, "kept"));
+    g_assert_null(strstr(out, "s3cr3t1"));
+    g_assert_null(strstr(out, "s3cr3t2"));
+    g_assert_null(strstr(out, "s3cr3t3"));
+    g_assert_null(strstr(out, "s3cr3t4"));
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1849,6 +1902,11 @@ main(int   argc,
 
     g_test_add_func("/tracer/redact/urls-and-headers",
                     test_redact_urls_and_headers);
+    g_test_add_func("/tracer/redact/raw-query", test_redact_raw_query);
+    g_test_add_func("/tracer/redact/url-with-space",
+                    test_redact_url_with_space);
+    g_test_add_func("/tracer/redact/response-header-words",
+                    test_redact_response_header_words);
 
     return g_test_run();
 }

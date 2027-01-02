@@ -208,9 +208,11 @@ key_is_sensitive(const gchar *key)
 
     /*
      * "headers" is where a rule puts Authorization and the like. Only the
-     * whole word: a response_header is what a trace is read for.
+     * whole word: a response_header is what a trace is read for. "query" is
+     * the raw query string of an http source event, ?token= and all.
      */
-    if (g_ascii_strcasecmp(key, "headers") == 0)
+    if (g_ascii_strcasecmp(key, "headers") == 0 ||
+        g_ascii_strcasecmp(key, "query") == 0)
         return TRUE;
 
     lower = g_ascii_strdown(key, -1);
@@ -236,7 +238,8 @@ static gboolean
 header_is_sensitive(const gchar *name)
 {
     static const gchar *const words[] = {
-        "cookie", "session", "signature", "refresh", NULL
+        "cookie", "session", "signature", "refresh", "csrf", "xsrf", "jwt",
+        "assertion", NULL
     };
     g_autofree gchar *lower = g_ascii_strdown(name, -1);
     guint             i;
@@ -260,7 +263,8 @@ key_is_body(const gchar *key)
 
 /*
  * Whether @text, found under @key, is a URL: by the name of its field, which
- * also catches a relative one, or by being an absolute one.
+ * also catches a relative one, or by beginning as an absolute one does. With
+ * a space in it, it is still taken for one: what follows "?" may be a secret.
  */
 static gboolean
 is_url(const gchar *key,
@@ -284,7 +288,7 @@ is_url(const gchar *key,
         return FALSE;
     while (g_ascii_isalnum(*p) || *p == '+' || *p == '-' || *p == '.')
         p++;
-    return g_str_has_prefix(p, "://") && strpbrk(p, " \t\r\n") == NULL;
+    return g_str_has_prefix(p, "://");
 }
 
 /*
