@@ -458,6 +458,26 @@ test_parser_foreach_error_bad_separator_name(void)
 	g_object_unref(parser);
 }
 
+/* Error: a separator that g_strsplit() cannot split at */
+static void
+test_parser_foreach_error_empty_separator(void)
+{
+	PodDslParser  *parser;
+	PodDslProgram *program;
+	GError        *error = NULL;
+	const gchar   *dsl =
+		"foreach item in r->names, separator: \"\" {\n"
+		"};\n";
+
+	parser = pod_dsl_parser_new();
+	program = pod_dsl_parser_parse(parser, dsl, &error);
+	g_assert_null(program);
+	g_assert_error(error, POD_ERROR, POD_ERROR_DSL_SYNTAX);
+	g_assert_nonnull(strstr(error->message, "must not be empty"));
+	g_error_free(error);
+	g_object_unref(parser);
+}
+
 /* Nested foreach */
 static void
 test_parser_foreach_nested(void)
@@ -1654,6 +1674,8 @@ main(int   argc,
 	                test_parser_foreach_error_missing_arrow);
 	g_test_add_func("/dsl/new/parser/foreach-error-missing-semicolon",
 	                test_parser_foreach_error_missing_semicolon);
+	g_test_add_func("/dsl/new/parser/foreach-error-empty-separator",
+	                test_parser_foreach_error_empty_separator);
 	g_test_add_func("/dsl/new/parser/foreach-error-bad-separator",
 	                test_parser_foreach_error_bad_separator_name);
 	g_test_add_func("/dsl/new/parser/foreach-nested",

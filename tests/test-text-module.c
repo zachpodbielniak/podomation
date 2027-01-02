@@ -757,6 +757,27 @@ test_split_basic(void)
     g_object_unref(mod);
 }
 
+/* Breaks if a delimiter that was left out, which arrives as "", is given to
+ * g_strsplit(). */
+static void
+test_split_no_delimiter(void)
+{
+    PodTextModule *mod;
+    GVariant      *params;
+    GVariant      *result;
+
+    mod    = POD_TEXT_MODULE(g_object_new(POD_TYPE_TEXT_MODULE, NULL));
+    params = make_str_params_2("a,b,c,d", "");
+    result = call_handler(mod, "split", NULL, params);
+
+    g_assert_nonnull(result);
+    g_assert_cmpint(result_int(result, "count"), ==, 4);
+
+    g_variant_unref(result);
+    g_variant_unref(params);
+    g_object_unref(mod);
+}
+
 /* ================================================================== */
 /* Transform: first_line / last_line                                 */
 /* ================================================================== */
@@ -2035,6 +2056,8 @@ main(int argc, char *argv[])
     g_test_add_func("/text/transform/slugify",          test_slugify_basic);
     g_test_add_func("/text/transform/slugify-numbers",  test_slugify_numbers);
     g_test_add_func("/text/transform/split",            test_split_basic);
+    g_test_add_func("/text/transform/split-no-delimiter",
+                    test_split_no_delimiter);
     g_test_add_func("/text/transform/first-line",       test_first_line);
     g_test_add_func("/text/transform/last-line",        test_last_line);
     g_test_add_func("/text/transform/sort-lines",       test_sort_lines);

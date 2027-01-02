@@ -1165,8 +1165,13 @@ handle_split(GVariant *event_data, GVariant *params, GVariant **result)
         return FALSE;
     }
 
-    if (delim == NULL)
+    /* "" is how one that was left out arrives, and g_strsplit() has no answer
+     * to it but NULL. */
+    if (delim == NULL || delim[0] == '\0')
+    {
+        g_free(delim);
         delim = g_strdup(",");
+    }
 
     parts = g_strsplit(text, delim, -1);
     count = 0;

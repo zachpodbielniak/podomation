@@ -1212,7 +1212,7 @@ foreach <var> in <result>-><property> {
 :CUSTOM_ID: separator
 :END:
 By default, items are split by newlines. Use the =separator= option to split on
-a different delimiter:
+a different delimiter, which must not be empty:
 
 #+begin_example
 foreach item in data->csv_line, separator: "," {

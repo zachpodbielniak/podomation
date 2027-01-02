@@ -2838,6 +2838,13 @@ parse_foreach_block(PodDslParser  *self,
             val_tok = parser_expect(self, POD_TOKEN_STRING, error);
             if (!val_tok)
                 goto fail;
+            if (val_tok->value[0] == '\0')
+            {
+                parser_error(error, val_tok,
+                             "the separator of a foreach must not be empty");
+                pod_token_free(val_tok);
+                goto fail;
+            }
             g_free(block->separator);
             block->separator = g_strdup(val_tok->value);
             pod_token_free(val_tok);
