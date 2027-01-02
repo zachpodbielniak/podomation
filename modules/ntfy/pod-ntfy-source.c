@@ -11,6 +11,7 @@
 
 #include <podomation.h>
 #include <core/pod-http.h>
+#include <core/pod-line-reader-private.h>
 #include <string.h>
 
 #include "pod-ntfy-private.h"
@@ -32,7 +33,10 @@ typedef struct
     gchar         *topic;
     GInputStream  *stream;
     GCancellable  *cancel;
-    GByteArray    *buf;   /* accumulates raw SSE bytes */
+    PodLineReader *reader;
+    gchar         *event_type;  /* (nullable): of the event on its way */
+    gchar         *data;        /* (nullable): likewise */
+    gboolean       cut;         /* one of its lines was too long */
 } SseState;
 
 static void sse_state_free (SseState *s);
@@ -49,8 +53,10 @@ sse_state_free(SseState *s)
     g_clear_object(&s->stream);
     g_clear_object(&s->module);
     g_free(s->topic);
-    if (s->buf != NULL)
-        g_byte_array_free(s->buf, TRUE);
+    if (s->reader != NULL)
+        pod_line_reader_unref(s->reader);
+    g_free(s->event_type);
+    g_free(s->data);
     g_slice_free(SseState, s);
 }
 
@@ -62,7 +68,8 @@ sse_dispatch_event(SseState    *s,
                    const gchar *data_line)
 {
     PodNtfyModule *self = s->module;
-    JsonParser    *parser;
+    g_autoptr(JsonNode) node = NULL;
+    g_autoptr(GError)   error = NULL;
     GVariant      *event_data;
 
     /* Ignore keepalive events */
@@ -87,13 +94,23 @@ sse_dispatch_event(SseState    *s,
     if (data_line == NULL || data_line[0] == '\0')
         return;
 
-    parser = json_parser_new();
-    if (json_parser_load_from_data(parser, data_line, -1, NULL))
+    node = pod_json_parse(data_line, strlen(data_line), NTFY_MAX_LINE,
+                          &error);
+    if (node == NULL)
+    {
+        guint more = 0;
+
+        if (pod_log_limit(&self->refused_log, &more))
+            g_warning("ntfy[%s]: dropped a message whose text is not taken: "
+                      "%s; %u more since the last report",
+                      s->topic, error->message, more);
+    }
+    else
     {
         JsonNode   *root_node;
         JsonObject *obj;
 
-        root_node = json_parser_get_root(parser);
+        root_node = node;
         if (JSON_NODE_HOLDS_OBJECT(root_node))
         {
             GVariantBuilder  builder;
@@ -159,11 +176,9 @@ sse_dispatch_event(SseState    *s,
             g_variant_unref(event_data);
         }
     }
-
-    g_object_unref(parser);
 }
 
-/* --- Process accumulated buffer looking for complete SSE events --- */
+/* --- One line of the stream --- */
 
 /*
  * SSE format:
@@ -171,99 +186,45 @@ sse_dispatch_event(SseState    *s,
  *   data: <json>\n
  *   \n
  *
- * We accumulate raw bytes in s->buf and scan for double-newline boundaries.
+ * A blank line ends an event. One of whose lines was longer than is kept is
+ * dropped.
  */
 static void
-sse_process_buffer(SseState *s)
+sse_take_line(SseState *s, gchar *line, gboolean cut)
 {
-    gchar   *text;
-    gchar   *p;
-    gchar   *event_type;
-    gchar   *data_line;
-    gchar  **lines;
-    gint     i;
+    s->cut = s->cut || cut;
+    g_strstrip(line);
 
-    text = g_strndup((const gchar *)s->buf->data, s->buf->len);
-    p    = text;
-
-    event_type = NULL;
-    data_line  = NULL;
-
-    lines = g_strsplit(text, "\n", -1);
-    i     = 0;
-
-    while (lines[i] != NULL)
+    if (line[0] == '\0' && !cut)
     {
-        gchar *line = g_strstrip(lines[i]);
+        if (s->cut)
+        {
+            guint more = 0;
 
-        if (line[0] == '\0')
-        {
-            /* Blank line = end of one SSE event */
-            if (data_line != NULL || event_type != NULL)
-            {
-                sse_dispatch_event(s,
-                                   event_type != NULL ? event_type : "message",
-                                   data_line);
-            }
-            g_free(event_type);
-            g_free(data_line);
-            event_type = NULL;
-            data_line  = NULL;
+            if (pod_log_limit(&s->module->refused_log, &more))
+                g_warning("ntfy[%s]: dropped a message with a line of more "
+                          "than %" G_GSIZE_FORMAT " bytes; %u more since the "
+                          "last report", s->topic, NTFY_MAX_LINE, more);
         }
-        else if (g_str_has_prefix(line, "event:"))
-        {
-            g_free(event_type);
-            event_type = g_strstrip(g_strdup(line + 6));
-        }
-        else if (g_str_has_prefix(line, "data:"))
-        {
-            g_free(data_line);
-            data_line = g_strstrip(g_strdup(line + 5));
-        }
-        /* ignore "id:", "retry:", and comment lines */
-
-        i++;
+        else if (s->data != NULL || s->event_type != NULL)
+            sse_dispatch_event(s, s->event_type != NULL ? s->event_type
+                                                        : "message",
+                               s->data);
+        g_clear_pointer(&s->event_type, g_free);
+        g_clear_pointer(&s->data, g_free);
+        s->cut = FALSE;
     }
-
-    g_strfreev(lines);
-    g_free(event_type);
-    g_free(data_line);
-
-    /*
-     * Find the last completely consumed position so we can keep any
-     * partial event in the buffer.  Look for the last double-newline.
-     */
+    else if (g_str_has_prefix(line, "event:"))
     {
-        const gchar *last_boundary;
-        gsize        consumed;
-
-        /* Find last "\n\n" (or "\r\n\r\n") in the raw buffer */
-        last_boundary = NULL;
-        {
-            const gchar *scan;
-            gsize        tlen;
-
-            tlen = strlen(text);
-            for (scan = text; scan < text + tlen - 1; scan++)
-            {
-                if (scan[0] == '\n' && scan[1] == '\n')
-                    last_boundary = scan + 2;
-            }
-        }
-
-        if (last_boundary != NULL)
-        {
-            consumed = (gsize)(last_boundary - text);
-            if (consumed <= s->buf->len)
-            {
-                /* Remove consumed bytes from front of buffer */
-                g_byte_array_remove_range(s->buf, 0, (guint)consumed);
-            }
-        }
+        g_free(s->event_type);
+        s->event_type = g_strstrip(g_strdup(line + 6));
     }
-
-    g_free(text);
-    (void)p; /* suppress unused-variable warning */
+    else if (g_str_has_prefix(line, "data:"))
+    {
+        g_free(s->data);
+        s->data = g_strstrip(g_strdup(line + 5));
+    }
+    /* ignore "id:", "retry:", and comment lines */
 }
 
 /* --- Async read loop --- */
@@ -273,51 +234,34 @@ on_read_ready(GObject      *source,
               GAsyncResult *result,
               gpointer      user_data)
 {
-    SseState       *s = (SseState *)user_data;
-    PodNtfyModule  *self = s->module;
-    gssize          nread;
-    guint8          chunk[4096];
-    GError         *error = NULL;
+    SseState          *s = (SseState *)user_data;
+    PodNtfyModule     *self = s->module;
+    g_autofree gchar  *line = NULL;
+    gboolean           cut = FALSE;
+    GError            *error = NULL;
+    GVariantBuilder    eb;
+    GVariant          *ev;
 
-    nread = g_input_stream_read_finish(G_INPUT_STREAM(source), result, &error);
+    (void)source;
 
-    if (nread < 0)
+    line = pod_line_reader_read_finish(result, &cut, &error);
+
+    /* Unsubscribed since: nothing of this one is wanted any more. */
+    if (line != NULL && !g_cancellable_is_cancelled(s->cancel))
     {
-        /* Stream error */
-        GVariant *ev;
-        GVariantBuilder eb;
-
-        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        {
-            g_warning("ntfy[%s]: SSE read error: %s",
-                      s->topic, error->message);
-
-            g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
-            g_variant_builder_add(&eb, "{sv}", "topic",
-                                  pod_variant_new_string_lossy(s->topic));
-            ev = g_variant_ref_sink(g_variant_builder_end(&eb));
-            g_signal_emit_by_name(self, "event-fired", "on_disconnected", ev);
-            g_variant_unref(ev);
-        }
-
-        if (error != NULL)
-            g_error_free(error);
-
-        /* Remove from subscription table and free */
-        if (self->subscriptions != NULL)
-            g_hash_table_remove(self->subscriptions, s->topic);
-
-        sse_state_free(s);
+        sse_take_line(s, line, cut);
+        sse_read_next(s);
         return;
     }
 
-    if (nread == 0)
+    if (line == NULL &&
+        !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
     {
-        /* EOF */
-        GVariant *ev;
-        GVariantBuilder eb;
-
-        g_message("ntfy[%s]: SSE stream closed (EOF)", s->topic);
+        if (error != NULL)
+            g_warning("ntfy[%s]: SSE read error: %s",
+                      s->topic, error->message);
+        else
+            g_message("ntfy[%s]: SSE stream closed (EOF)", s->topic);
 
         g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&eb, "{sv}", "topic",
@@ -326,36 +270,20 @@ on_read_ready(GObject      *source,
         g_signal_emit_by_name(self, "event-fired", "on_disconnected", ev);
         g_variant_unref(ev);
 
+        /* Remove from subscription table */
         if (self->subscriptions != NULL)
             g_hash_table_remove(self->subscriptions, s->topic);
-
-        sse_state_free(s);
-        return;
     }
 
-    /* Append to accumulation buffer */
-    g_byte_array_append(s->buf, chunk, (guint)nread);
-    sse_process_buffer(s);
-
-    /* Schedule next read */
-    sse_read_next(s);
+    g_clear_error(&error);
+    sse_state_free(s);
 }
 
 static void
 sse_read_next(SseState *s)
 {
-    guint8 *chunk_buf;
-
-    chunk_buf = g_new0(guint8, 4096);
-
-    g_input_stream_read_async(s->stream,
-                               chunk_buf, 4096,
-                               G_PRIORITY_DEFAULT,
-                               s->cancel,
-                               on_read_ready,
-                               s);
-
-    g_free(chunk_buf);
+    pod_line_reader_read_async(s->reader, s->stream, s->cancel,
+                               on_read_ready, s);
 }
 
 /* --- HTTP send callback: start the read loop on success --- */
@@ -417,6 +345,7 @@ on_sse_response(GObject      *source,
 
     g_message("ntfy[%s]: SSE stream opened", s->topic);
     s->stream = stream;
+    s->reader = pod_line_reader_new(stream, NTFY_MAX_LINE);
     sse_read_next(s);
 }
 
@@ -458,7 +387,6 @@ ntfy_subscribe_topic(PodNtfyModule *self,
     s->topic   = g_strdup(topic);
     s->stream  = NULL;
     s->cancel  = g_cancellable_new();
-    s->buf     = g_byte_array_new();
 
     /* Store cancellable as the subscription handle (ownership given to hash table) */
     g_hash_table_insert(self->subscriptions, g_strdup(topic), g_object_ref(s->cancel));

@@ -321,6 +321,36 @@ void pod_http_message_refuse_json(SoupServerMessage *message,
                                   const gchar       *text);
 
 /**
+ * pod_http_send_and_read_prefix_async: (skip)
+ *
+ * pod_http_send_and_read_bounded_async() that does not give up on a longer
+ * answer: it keeps the first @max_bytes of it. Finish it with
+ * pod_http_send_and_read_prefix_finish().
+ *
+ * Since: 1.11.0
+ */
+void pod_http_send_and_read_prefix_async(SoupSession         *session,
+                                         SoupMessage         *message,
+                                         gsize                max_bytes,
+                                         GCancellable        *cancellable,
+                                         GAsyncReadyCallback  callback,
+                                         gpointer             user_data);
+
+/**
+ * pod_http_send_and_read_prefix_finish: (skip)
+ * @truncated: (out): whether the answer was longer than what is returned
+ *
+ * Returns: (transfer full) (nullable): the body or the beginning of it, or
+ *   %NULL with @error set
+ *
+ * Since: 1.11.0
+ */
+GBytes *pod_http_send_and_read_prefix_finish(SoupSession   *session,
+                                             GAsyncResult  *result,
+                                             gboolean      *truncated,
+                                             GError       **error);
+
+/**
  * pod_http_server_listen:
  * @server: the server
  * @bind_address: (nullable): the address to listen on

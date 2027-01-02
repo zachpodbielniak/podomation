@@ -14,6 +14,15 @@
 
 #include <podomation.h>
 #include <core/pod-http.h>
+#include <core/pod-json-private.h>
+
+/* The most of a sync that is parsed, and that is read at all. */
+#ifndef MATRIX_MAX_SYNC
+#define MATRIX_MAX_SYNC ((gsize)64 * 1024 * 1024)
+#endif
+#ifndef MATRIX_MAX_READ
+#define MATRIX_MAX_READ ((gsize)256 * 1024 * 1024)
+#endif
 
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
@@ -35,6 +44,7 @@ struct _PodMatrixModule
     gchar        *user_id;
 
     gchar        *since_token;
+    PodLogLimit   refused_log;
     GSource *poll_source;
     SoupSession  *session;
     guint         txn_counter;
@@ -690,17 +700,61 @@ process_room_events(PodMatrixModule *self,
     }
 }
 
+/*
+ * matrix_read_sync:
+ * @scan: fed with the whole answer, for the next token
+ * @length: (out): how long the answer was
+ *
+ * Reads the answer to a sync, and keeps it if it is no longer than
+ * %MATRIX_MAX_SYNC. A longer one is read all the same, so that it can be got
+ * past. This reads where it is called, as the request itself is made.
+ *
+ * Returns: (transfer full) (nullable): what was kept; %NULL with @error set
+ */
+static GByteArray *
+matrix_read_sync(PodMatrixModule *self,
+                 SoupMessage     *msg,
+                 PodJsonScan     *scan,
+                 gsize           *length,
+                 GError         **error)
+{
+    g_autoptr(GInputStream) stream = NULL;
+    g_autoptr(GByteArray)   body = NULL;
+    guint8                  chunk[16384];
+    gssize                  got;
+
+    *length = 0;
+    stream = soup_session_send(self->session, msg, NULL, error);
+    if (stream == NULL || !pod_http_check_redirect(msg, error))
+        return NULL;
+
+    body = g_byte_array_new();
+    while ((got = g_input_stream_read(stream, chunk, sizeof(chunk), NULL,
+                                      error)) > 0)
+    {
+        pod_json_scan_feed(scan, (const gchar *)chunk, (gsize)got);
+        *length += (gsize)got;
+        if (*length <= MATRIX_MAX_SYNC)
+            g_byte_array_append(body, chunk, (guint)got);
+        else if (*length > MATRIX_MAX_READ)
+            break;
+    }
+    if (got < 0)
+        return NULL;
+
+    return g_steal_pointer(&body);
+}
+
 static void
 pod_matrix_module_do_sync(PodMatrixModule *self)
 {
     gchar          *url;
     SoupMessage    *msg;
-    GBytes         *body;
+    g_autoptr(GByteArray) body = NULL;
+    g_autoptr(JsonNode)   root = NULL;
     GError         *error = NULL;
-    const gchar    *body_data;
-    gsize           body_len;
-    JsonParser     *parser;
-    JsonNode       *root;
+    gsize           length = 0;
+    PodJsonScan     scan;
     JsonObject     *root_obj;
 
     if (self->homeserver == NULL || self->access_token == NULL)
@@ -710,7 +764,8 @@ pod_matrix_module_do_sync(PodMatrixModule *self)
     msg = create_authenticated_message(self, "GET", url);
     g_free(url);
 
-    body = pod_http_send_and_read(self->session, msg, NULL, &error);
+    pod_json_scan_init(&scan, "next_batch", 1);
+    body = matrix_read_sync(self, msg, &scan, &length, &error);
     if (body == NULL)
     {
         if (error != NULL)
@@ -726,27 +781,36 @@ pod_matrix_module_do_sync(PodMatrixModule *self)
     {
         g_warning("MatrixModule: sync returned status %u",
                   soup_message_get_status(msg));
-        g_bytes_unref(body);
         g_object_unref(msg);
         return;
     }
 
-    body_data = g_bytes_get_data(body, &body_len);
-
-    parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, body_data, (gssize)body_len, NULL))
+    /* The length that arrived, so that a longer one is refused as that. */
+    root = pod_json_parse(length > MATRIX_MAX_SYNC
+                              ? "" : (const gchar *)body->data,
+                          length, MATRIX_MAX_SYNC, &error);
+    if (root == NULL)
     {
-        g_object_unref(parser);
-        g_bytes_unref(body);
+        guint more = 0;
+
+        /* Past it, or the same answer comes for ever. */
+        if (scan.has_text)
+        {
+            g_free(self->since_token);
+            self->since_token = g_strdup(scan.text);
+        }
+        if (pod_log_limit(&self->refused_log, &more))
+            g_warning("MatrixModule: dropped a sync whose text is not taken: "
+                      "%s%s; %u more since the last report", error->message,
+                      scan.has_text ? "" : " (and it has no next_batch)",
+                      more);
+        g_error_free(error);
         g_object_unref(msg);
         return;
     }
 
-    root = json_parser_get_root(parser);
-    if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+    if (!JSON_NODE_HOLDS_OBJECT(root))
     {
-        g_object_unref(parser);
-        g_bytes_unref(body);
         g_object_unref(msg);
         return;
     }
@@ -821,8 +885,6 @@ pod_matrix_module_do_sync(PodMatrixModule *self)
         }
     }
 
-    g_object_unref(parser);
-    g_bytes_unref(body);
     g_object_unref(msg);
 }
 

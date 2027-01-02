@@ -10,7 +10,13 @@
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
 
+#include <core/pod-json-private.h>
+
 #include "pod-gotify-module.h"
+
+/* One message of the stream, and one answer to a backfill. */
+#define GOTIFY_MAX_MESSAGE  ((gsize)1024 * 1024)
+#define GOTIFY_MAX_BACKFILL ((gsize)8 * 1024 * 1024)
 
 struct _PodGotifyModule
 {
@@ -41,6 +47,7 @@ struct _PodGotifyModule
 
     /* Message tracking for backfill after reconnect */
     gint64                    last_message_id;
+    PodLogLimit               refused_log;
 };
 
 /* Interface inits (defined in source/handler .c files) */

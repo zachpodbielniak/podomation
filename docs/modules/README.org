@@ -15,6 +15,7 @@ declared as a pod. It exposes the engine's own view of the event being
 dispatched, plus two scoped key/value stores.
 
 What the webhook listeners take of a request, and how large it may be, is in [[file:webhook-sources.org][webhook listeners]].
+What the stream sources do with a text they will not take is in [[file:stream-sources.org][stream sources]].
 
 --------------
 

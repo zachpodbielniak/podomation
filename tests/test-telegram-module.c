@@ -8,6 +8,7 @@
 #include <podomation.h>
 #include <string.h>
 
+#include "pod-test-stream.h"
 #include "../modules/telegram/pod-telegram-source.c"
 #include "../modules/telegram/pod-telegram-handler.c"
 #include "../modules/telegram/pod-telegram-module.c"
@@ -371,6 +372,165 @@ test_tg_unknown_handler(void)
 /* main                                                               */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* The long poll, and what is not taken from it                        */
+/* ------------------------------------------------------------------ */
+
+#define TG_UPDATE(id, text) \
+	"{\"update_id\":" id ",\"message\":{\"chat\":{\"id\":1},\"text\":\"" \
+	text "\"}}"
+
+typedef struct
+{
+	const gchar *bad;      /* the answer to an offset of 0 */
+	gint         asked;    /* (atomic): polls so far */
+} TgServer;
+
+/* Update 10 is the bad one. Past it there is one good one, and then none. */
+static void
+tg_answer(SoupServer *server, SoupServerMessage *msg, const char *path,
+          GHashTable *query, gpointer data)
+{
+	TgServer    *tg = data;
+	const gchar *offset = g_hash_table_lookup(query, "offset");
+
+	(void)server;
+	(void)path;
+	g_atomic_int_inc(&tg->asked);
+	if (g_strcmp0(offset, "0") == 0)
+		pod_test_answer(msg, "application/json", tg->bad);
+	else if (g_strcmp0(offset, "11") == 0)
+		pod_test_answer(msg, "application/json",
+		                "{\"ok\":true,\"result\":["
+		                TG_UPDATE("11", "good") "]}");
+	else
+		pod_test_answer(msg, "application/json",
+		                "{\"ok\":true,\"result\":[]}");
+}
+
+static PodTelegramModule *
+tg_module(PodTestServer *server, GString *seen)
+{
+	PodTelegramModule *m = g_object_new(POD_TYPE_TELEGRAM_MODULE, NULL);
+
+	g_signal_connect(m, "event-fired", G_CALLBACK(pod_test_seen_cb), seen);
+	g_free(m->token);
+	m->token = g_strdup("token");
+	g_free(m->api_base);
+	m->api_base = g_strconcat(server->url, "/bot", NULL);
+	return m;
+}
+
+static gchar *
+tg_follow(const gchar *bad, gchar **logged, gint64 *cpu)
+{
+	TgServer           tg = { bad, 0 };
+	PodTestServer     *server = pod_test_server_new(tg_answer, NULL, &tg);
+	GString           *seen = g_string_new(NULL);
+	PodTelegramModule *m = tg_module(server, seen);
+	PodTestQuiet       quiet;
+	gint64             from;
+
+	pod_test_quiet_begin(&quiet);
+	from = pod_test_cpu_ms();
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m),
+	                                     g_main_context_default(), NULL));
+	g_assert_true(pod_test_wait(seen, "on_message=good;", 20000));
+	if (cpu != NULL)
+		*cpu = pod_test_cpu_ms() - from;
+	g_assert_false(m->one_at_a_time);
+	g_assert_cmpint(m->offset, >=, 12);
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	/* The poll on its way has no reference: let it end first. */
+	pod_test_wait(seen, NULL, 100);
+	*logged = pod_test_quiet_end(&quiet);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	return g_string_free(seen, FALSE);
+}
+
+static void
+test_tg_stream_ordinary(void)
+{
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = tg_follow(
+		"{\"ok\":true,\"result\":[" TG_UPDATE("10", "first") "]}",
+		&logged, NULL);
+
+	g_assert_nonnull(strstr(seen, "on_message=first;"));
+	g_assert_null(strstr(logged, "dropped"));
+}
+
+static void
+test_tg_stream_bad(void)
+{
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = tg_follow(
+		"{\"ok\":true,\"result\":[{\"update_id\":10,nonsense", &logged,
+		NULL);
+
+	g_assert_cmpuint(pod_test_times(seen, "on_message="), ==, 1);
+	g_assert_cmpuint(pod_test_times(logged, "dropped update 10"), ==, 1);
+}
+
+static void
+test_tg_stream_colliding(void)
+{
+	g_autofree gchar *bad = pod_test_names(
+		"{\"ok\":true,\"result\":[{\"update_id\":10,\"message\":"
+		"{\"text\":\"bad\",\"update_id\":900,",
+		"\"", "\":1", ",", "}}]}", 26000, TRUE);
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = NULL;
+	gint64            cpu = 0;
+
+	seen = tg_follow(bad, &logged, &cpu);
+	g_assert_null(strstr(seen, "on_message=bad;"));
+	g_assert_cmpint(cpu, <, POD_TEST_CPU_LIMIT(700));
+}
+
+static void
+test_tg_stream_too_long(void)
+{
+	g_autofree gchar *fill = g_strnfill(TELEGRAM_MAX_ANSWER, 'x');
+	g_autofree gchar *bad = g_strconcat(
+		"{\"ok\":true,\"result\":[{\"update_id\":10,\"message\":"
+		"{\"text\":\"", fill, "\"}}]}", NULL);
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = tg_follow(bad, &logged, NULL);
+
+	g_assert_cmpuint(pod_test_times(logged, "dropped update 10"), ==, 1);
+}
+
+/* With no number to go past, it waits before it asks again. */
+static void
+test_tg_stream_no_number(void)
+{
+	TgServer           tg = { "not JSON at all", 0 };
+	PodTestServer     *server = pod_test_server_new(tg_answer, NULL, &tg);
+	GString           *seen = g_string_new(NULL);
+	PodTelegramModule *m = tg_module(server, seen);
+	PodTestQuiet       quiet;
+	g_autofree gchar  *logged = NULL;
+
+	pod_test_quiet_begin(&quiet);
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m),
+	                                     g_main_context_default(), NULL));
+	pod_test_wait(seen, NULL, 600);
+	g_assert_cmpint(g_atomic_int_get(&tg.asked), ==, 2);
+	g_assert_nonnull(m->retry_source);
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	g_assert_null(m->retry_source);
+	logged = pod_test_quiet_end(&quiet);
+	g_assert_cmpuint(pod_test_times(logged, "names no update"), ==, 1);
+
+	g_string_free(seen, TRUE);
+	g_object_unref(m);
+	pod_test_server_free(server);
+}
+
+
 int
 main(int argc, char *argv[])
 {
@@ -390,5 +550,10 @@ main(int argc, char *argv[])
     g_test_add_func("/telegram/reply-no-args",      test_tg_reply_no_args);
     g_test_add_func("/telegram/unknown-handler",    test_tg_unknown_handler);
 
+	g_test_add_func("/telegram/stream/ordinary", test_tg_stream_ordinary);
+	g_test_add_func("/telegram/stream/bad", test_tg_stream_bad);
+	g_test_add_func("/telegram/stream/colliding", test_tg_stream_colliding);
+	g_test_add_func("/telegram/stream/too-long", test_tg_stream_too_long);
+	g_test_add_func("/telegram/stream/no-number", test_tg_stream_no_number);
     return g_test_run();
 }

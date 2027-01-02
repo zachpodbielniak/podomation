@@ -87,11 +87,17 @@ telegram_emit_callback(PodTelegramModule *self, const gchar *chat_id,
 /* JSON parsing                                                       */
 /* ------------------------------------------------------------------ */
 
-void
+/*
+ * pod_telegram_handle_updates:
+ *
+ * Returns: %FALSE if @json was not taken by pod_json_parse(), and nothing
+ *   was done with it
+ */
+gboolean
 pod_telegram_handle_updates(PodTelegramModule *self, const gchar *json,
                             gsize len, gboolean emit)
 {
-    JsonParser  *parser;
+    g_autoptr(JsonNode) node = NULL;
     JsonNode    *root;
     JsonObject  *top;
     JsonArray   *result;
@@ -99,33 +105,21 @@ pod_telegram_handle_updates(PodTelegramModule *self, const gchar *json,
     guint        i;
     gint64       max_update_id;
 
-    parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, json, (gssize)len, NULL))
-    {
-        g_object_unref(parser);
-        return;
-    }
+    node = pod_json_parse(json, len, TELEGRAM_MAX_ANSWER, NULL);
+    if (node == NULL)
+        return FALSE;
 
-    root = json_parser_get_root(parser);
-    if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
-    {
-        g_object_unref(parser);
-        return;
-    }
+    root = node;
+    if (!JSON_NODE_HOLDS_OBJECT(root))
+        return TRUE;
 
     top = json_node_get_object(root);
     if (!json_object_get_boolean_member_with_default(top, "ok", FALSE))
-    {
-        g_object_unref(parser);
-        return;
-    }
+        return TRUE;
 
     result = json_object_get_array_member(top, "result");
     if (result == NULL)
-    {
-        g_object_unref(parser);
-        return;
-    }
+        return TRUE;
 
     n = (guint)json_array_get_length(result);
     max_update_id = self->offset - 1;
@@ -223,32 +217,98 @@ pod_telegram_handle_updates(PodTelegramModule *self, const gchar *json,
     if (max_update_id >= 0 && (max_update_id + 1) > self->offset)
         self->offset = max_update_id + 1;
 
-    g_object_unref(parser);
+    return TRUE;
 }
 
 /* ------------------------------------------------------------------ */
 /* HTTP long-poll                                                     */
 /* ------------------------------------------------------------------ */
 
+static gboolean
+telegram_retry_cb(gpointer user_data)
+{
+    PodTelegramModule *self = POD_TELEGRAM_MODULE(user_data);
+
+    pod_source_clear(&self->retry_source);
+    if (self->monitoring)
+        pod_telegram_poll(self);
+    return G_SOURCE_REMOVE;
+}
+
+/*
+ * telegram_refused:
+ *
+ * An answer that is not taken must not be asked for again, or the source
+ * stays where it is for good. First the updates are asked for one at a time,
+ * so that only the one at fault is lost. Then its number is read out of the
+ * bytes and the offset moved past it.
+ *
+ * Returns: whether to poll again at once
+ */
+static gboolean
+telegram_refused(PodTelegramModule *self, const gchar *data, gsize len)
+{
+    PodJsonScan scan;
+    guint       more = 0;
+
+    if (!self->one_at_a_time)
+    {
+        self->one_at_a_time = TRUE;
+        return TRUE;
+    }
+
+    /* {"ok":true,"result":[{"update_id":...: three deep. */
+    pod_json_scan_init(&scan, "update_id", 3);
+    pod_json_scan_feed(&scan, data, len);
+    if (!scan.has_number || scan.largest < self->offset)
+        return FALSE;
+
+    self->offset        = scan.largest + 1;
+    self->one_at_a_time = FALSE;
+    if (pod_log_limit(&self->refused_log, &more))
+        g_warning("Telegram: dropped update %" G_GINT64_FORMAT ", whose text "
+                  "is not taken; %u more since the last report",
+                  scan.largest, more);
+    return TRUE;
+}
+
 static void
 telegram_poll_cb(GObject *src, GAsyncResult *res, gpointer user_data)
 {
     PodTelegramModule *self = POD_TELEGRAM_MODULE(user_data);
-    GBytes            *body;
+    g_autoptr(GBytes)  body = NULL;
     const gchar       *data;
     gsize              len;
+    gboolean           truncated = FALSE;
+    gboolean           at_once = TRUE;
 
-    body = pod_http_send_and_read_finish(SOUP_SESSION(src), res, NULL);
+    body = pod_http_send_and_read_prefix_finish(SOUP_SESSION(src), res,
+                                                &truncated, NULL);
     if (body != NULL)
     {
         data = g_bytes_get_data(body, &len);
-        pod_telegram_handle_updates(self, data, len, TRUE);
-        g_bytes_unref(body);
+        if (!truncated && pod_telegram_handle_updates(self, data, len, TRUE))
+            self->one_at_a_time = FALSE;
+        else
+            at_once = telegram_refused(self, data, len);
     }
 
     /* Re-issue the next long-poll if still monitoring */
-    if (self->monitoring)
+    if (!self->monitoring)
+        return;
+    if (at_once)
         pod_telegram_poll(self);
+    else if (self->retry_source == NULL)
+    {
+        guint more = 0;
+
+        if (pod_log_limit(&self->refused_log, &more))
+            g_warning("Telegram: an answer is not taken and names no update; "
+                      "asking again in %d s; %u more since the last report",
+                      TELEGRAM_RETRY_SECONDS, more);
+        self->retry_source = pod_timeout_source_attach_seconds(
+            self->context, TELEGRAM_RETRY_SECONDS, telegram_retry_cb, self);
+    }
 }
 
 void
@@ -264,16 +324,19 @@ pod_telegram_poll(PodTelegramModule *self)
         self->session = soup_session_new();
 
     url = g_strdup_printf("%s%s/getUpdates?offset=%" G_GINT64_FORMAT
-                          "&timeout=%d",
-                          TELEGRAM_API_BASE, self->token,
-                          self->offset, TELEGRAM_POLL_TIMEOUT);
+                          "&timeout=%d%s",
+                          self->api_base != NULL ? self->api_base
+                                                 : TELEGRAM_API_BASE,
+                          self->token, self->offset, TELEGRAM_POLL_TIMEOUT,
+                          self->one_at_a_time ? "&limit=1" : "");
     msg = pod_http_message_new("GET", url, POD_HTTP_CARRIES_CREDENTIALS);
     g_free(url);
     if (msg == NULL)
         return;
 
-    soup_session_send_and_read_async(self->session, msg, G_PRIORITY_DEFAULT,
-                                     NULL, telegram_poll_cb, self);
+    pod_http_send_and_read_prefix_async(self->session, msg,
+                                        TELEGRAM_MAX_ANSWER, NULL,
+                                        telegram_poll_cb, self);
     g_object_unref(msg);
 }
 
@@ -316,6 +379,7 @@ pod_telegram_module_stop(PodEventSource *source)
         return;
 
     self->monitoring = FALSE;
+    pod_source_clear(&self->retry_source);
     g_message("Telegram: stopped monitoring");
 }
 

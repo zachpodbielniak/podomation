@@ -31,10 +31,9 @@ static const gchar *source_events[] = {
 
 /* Forward declarations */
 static void mastodon_connect      (PodMastodonModule *self);
-static void on_stream_read_bytes  (GObject           *source,
+static void on_stream_read_line   (GObject           *source,
                                    GAsyncResult      *result,
                                    gpointer           user_data);
-static void mastodon_process_sse  (PodMastodonModule *self);
 static void mastodon_dispatch_sse (PodMastodonModule *self,
                                    const gchar       *event_type,
                                    const gchar       *data);
@@ -358,7 +357,8 @@ mastodon_dispatch_sse(PodMastodonModule *self,
                        const gchar       *event_type,
                        const gchar       *data)
 {
-    JsonParser  *parser;
+    g_autoptr(JsonNode) node = NULL;
+    g_autoptr(GError)   error = NULL;
     JsonNode    *root_node;
     JsonObject  *root_obj;
     GVariant    *event_data;
@@ -382,20 +382,21 @@ mastodon_dispatch_sse(PodMastodonModule *self,
     }
 
     /* update and notification events: data is JSON */
-    parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, data, -1, NULL))
+    node = pod_json_parse(data, strlen(data), MASTODON_MAX_LINE, &error);
+    if (node == NULL)
     {
-        g_warning("mastodon: failed to parse SSE JSON for event '%s'", event_type);
-        g_object_unref(parser);
+        guint more = 0;
+
+        if (pod_log_limit(&self->refused_log, &more))
+            g_warning("mastodon: dropped an event whose text is not taken: "
+                      "%s; %u more since the last report",
+                      error->message, more);
         return;
     }
 
-    root_node = json_parser_get_root(parser);
+    root_node = node;
     if (!JSON_NODE_HOLDS_OBJECT(root_node))
-    {
-        g_object_unref(parser);
         return;
-    }
 
     root_obj = json_node_get_object(root_node);
 
@@ -411,103 +412,92 @@ mastodon_dispatch_sse(PodMastodonModule *self,
     {
         g_debug("mastodon: unhandled SSE event type '%s'", event_type);
     }
-
-    g_object_unref(parser);
 }
 
 /* --- SSE line parsing --- */
 
+/* A blank line ends an event; one of whose lines was cut is dropped. */
 static void
-mastodon_process_sse(PodMastodonModule *self)
+mastodon_take_line(PodMastodonModule *self, gchar *line, gboolean cut)
 {
-    gchar *buf;
-    gchar *line_start;
-    gchar *newline;
+    gsize length = strlen(line);
 
-    buf        = self->sse_buffer->str;
-    line_start = buf;
+    self->sse_cut = self->sse_cut || cut;
 
-    while ((newline = strchr(line_start, '\n')) != NULL)
+    /* Strip trailing \r */
+    if (length > 0 && line[length - 1] == '\r')
+        line[length - 1] = '\0';
+
+    if (line[0] == '\0' && !cut)
     {
-        gsize line_len;
-        gchar *line;
-
-        line_len = (gsize)(newline - line_start);
-
-        /* Strip trailing \r */
-        if (line_len > 0 && line_start[line_len - 1] == '\r')
-            line_len--;
-
-        line = g_strndup(line_start, line_len);
-        line_start = newline + 1;
-
-        if (line[0] == '\0')
+        if (self->sse_cut)
         {
-            /* Blank line: dispatch accumulated event */
-            if (self->current_event_type != NULL &&
-                self->current_data != NULL)
-            {
-                mastodon_dispatch_sse(self,
-                                      self->current_event_type,
-                                      self->current_data);
-            }
+            guint more = 0;
 
-            g_free(self->current_event_type);
-            g_free(self->current_data);
-            self->current_event_type = NULL;
-            self->current_data       = NULL;
+            if (pod_log_limit(&self->refused_log, &more))
+                g_warning("mastodon: dropped an event with a line of more "
+                          "than %" G_GSIZE_FORMAT " bytes; %u more since the "
+                          "last report", MASTODON_MAX_LINE, more);
         }
-        else if (g_str_has_prefix(line, "event: "))
+        else if (self->current_event_type != NULL &&
+                 self->current_data != NULL)
         {
-            g_free(self->current_event_type);
-            self->current_event_type = g_strdup(line + 7);
-        }
-        else if (g_str_has_prefix(line, "data: "))
-        {
-            g_free(self->current_data);
-            self->current_data = g_strdup(line + 6);
-        }
-        else if (line[0] == ':')
-        {
-            /* SSE comment / heartbeat — ignore */
+            mastodon_dispatch_sse(self, self->current_event_type,
+                                  self->current_data);
         }
 
-        g_free(line);
+        g_clear_pointer(&self->current_event_type, g_free);
+        g_clear_pointer(&self->current_data, g_free);
+        self->sse_cut = FALSE;
     }
-
-    /* Remove consumed portion from buffer */
-    if (line_start > buf)
+    else if (g_str_has_prefix(line, "event: "))
     {
-        gsize consumed;
-
-        consumed = (gsize)(line_start - buf);
-        g_string_erase(self->sse_buffer, 0, (gssize)consumed);
+        g_free(self->current_event_type);
+        self->current_event_type = g_strdup(line + 7);
     }
+    else if (g_str_has_prefix(line, "data: "))
+    {
+        g_free(self->current_data);
+        self->current_data = g_strdup(line + 6);
+    }
+    /* SSE comment / heartbeat: ignored */
 }
 
 /* --- Async read loop --- */
 
+/* The reference to @self is passed from one read to the next. */
 static void
-on_stream_read_bytes(GObject      *source,
-                      GAsyncResult *result,
-                      gpointer      user_data)
+mastodon_read_next(PodMastodonModule *self)
+{
+    pod_line_reader_read_async(self->reader, self->stream, NULL,
+                               on_stream_read_line, self);
+}
+
+static void
+on_stream_read_line(GObject      *source,
+                    GAsyncResult *result,
+                    gpointer      user_data)
 {
     PodMastodonModule *self = POD_MASTODON_MODULE(user_data);
-    GInputStream      *stream = G_INPUT_STREAM(source);
-    GBytes            *bytes;
+    g_autofree gchar  *line = NULL;
+    gboolean           cut = FALSE;
     GError            *error = NULL;
-    const guint8      *data;
-    gsize              data_len;
 
-    bytes = g_input_stream_read_bytes_finish(stream, result, &error);
+    line = pod_line_reader_read_finish(result, &cut, &error);
 
-    if (bytes == NULL || error != NULL)
+    /* A stream that was stopped, or has been replaced. */
+    if (G_INPUT_STREAM(source) != self->stream)
+    {
+        g_clear_error(&error);
+        g_object_unref(self);
+        return;
+    }
+
+    if (line == NULL)
     {
         GVariantBuilder builder;
-        GVariant        *event_data;
-        const gchar     *reason;
-
-        reason = (error != NULL) ? error->message : "stream ended";
+        GVariant       *event_data;
+        const gchar    *reason = error != NULL ? error->message : "EOF";
 
         g_message("mastodon: stream disconnected: %s", reason);
 
@@ -516,41 +506,10 @@ on_stream_read_bytes(GObject      *source,
                               pod_variant_new_string_lossy(reason));
         event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
 
-        g_signal_emit_by_name(self, "event-fired", "on_disconnected", event_data);
+        g_signal_emit_by_name(self, "event-fired", "on_disconnected",
+                              event_data);
         g_variant_unref(event_data);
-
-        if (error != NULL)
-            g_error_free(error);
-        if (bytes != NULL)
-            g_bytes_unref(bytes);
-
-        g_clear_object(&self->stream);
-        g_clear_object(&self->stream_msg);
-
-        schedule_reconnect(self);
-
-        g_object_unref(self);
-        return;
-    }
-
-    data     = g_bytes_get_data(bytes, &data_len);
-    data_len = g_bytes_get_size(bytes);
-
-    if (data_len == 0)
-    {
-        /* EOF */
-        GVariantBuilder builder;
-        GVariant        *event_data;
-
-        g_bytes_unref(bytes);
-
-        g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&builder, "{sv}", "reason",
-                              g_variant_new_string("EOF"));
-        event_data = g_variant_ref_sink(g_variant_builder_end(&builder));
-
-        g_signal_emit_by_name(self, "event-fired", "on_disconnected", event_data);
-        g_variant_unref(event_data);
+        g_clear_error(&error);
 
         g_clear_object(&self->stream);
         g_clear_object(&self->stream_msg);
@@ -560,28 +519,12 @@ on_stream_read_bytes(GObject      *source,
         return;
     }
 
-    /* Append chunk to SSE buffer */
-    g_string_append_len(self->sse_buffer, (const gchar *)data, (gssize)data_len);
-    g_bytes_unref(bytes);
+    mastodon_take_line(self, line, cut);
 
-    /* Parse any complete SSE events */
-    mastodon_process_sse(self);
-
-    /* Schedule next read (self ref is transferred) */
     if (self->listening && self->stream != NULL)
-    {
-        g_input_stream_read_bytes_async(
-            self->stream,
-            4096,
-            G_PRIORITY_DEFAULT,
-            NULL,
-            on_stream_read_bytes,
-            self);
-    }
+        mastodon_read_next(self);
     else
-    {
         g_object_unref(self);
-    }
 }
 
 /* --- SSE stream connected callback --- */
@@ -651,13 +594,10 @@ on_stream_connected(GObject      *source,
     g_variant_unref(event_data);
 
     /* Start async read loop (self ref is transferred) */
-    g_input_stream_read_bytes_async(
-        self->stream,
-        4096,
-        G_PRIORITY_DEFAULT,
-        NULL,
-        on_stream_read_bytes,
-        self);
+    if (self->reader != NULL)
+        pod_line_reader_unref(self->reader);
+    self->reader = pod_line_reader_new(self->stream, MASTODON_MAX_LINE);
+    mastodon_read_next(self);
 }
 
 /* --- Connect to Mastodon SSE stream --- */
@@ -706,10 +646,7 @@ mastodon_connect(PodMastodonModule *self)
         "Accept", "text/event-stream");
 
     /* Reset SSE state */
-    if (self->sse_buffer == NULL)
-        self->sse_buffer = g_string_new(NULL);
-    else
-        g_string_truncate(self->sse_buffer, 0);
+    self->sse_cut = FALSE;
 
     g_free(self->current_event_type);
     g_free(self->current_data);

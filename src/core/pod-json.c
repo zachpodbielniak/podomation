@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "pod-json.h"
+#include "pod-json-private.h"
 #include "pod-key-cost-private.h"
 
 /* Where json_walk() is, and what it makes of the text on its way. */
@@ -379,4 +380,123 @@ pod_json_is_valid(const gchar *text)
     parser = json_parser_new();
     return json_parser_load_from_data(parser, bare->str, (gssize)bare->len,
                                       NULL);
+}
+
+/* --- One member of a text that is not parsed --- */
+
+#define LOG_INTERVAL (60 * G_USEC_PER_SEC)
+
+void
+pod_json_scan_init(PodJsonScan *scan,
+                   const gchar *key,
+                   guint        depth)
+{
+    memset(scan, 0, sizeof(*scan));
+    scan->key  = key;
+    scan->want = depth;
+}
+
+/* The number that was being read is over. */
+static void
+scan_number_done(PodJsonScan *scan)
+{
+    scan->in_number = FALSE;
+    if (!scan->has_number || scan->number > scan->largest)
+        scan->largest = scan->number;
+    scan->has_number = TRUE;
+}
+
+static void
+scan_string_done(PodJsonScan *scan)
+{
+    scan->in_string = FALSE;
+    scan->string[scan->length] = '\0';
+    if (scan->in_value)
+    {
+        scan->in_value = FALSE;
+        if (!scan->unclean)
+        {
+            memcpy(scan->text, scan->string, scan->length + 1);
+            scan->has_text = TRUE;
+        }
+    }
+    else
+        scan->named = scan->depth == scan->want && !scan->unclean;
+}
+
+void
+pod_json_scan_feed(PodJsonScan *scan,
+                   const gchar *data,
+                   gsize        length)
+{
+    gsize i;
+
+    for (i = 0; i < length; i++)
+    {
+        gchar c = data[i];
+
+        if (scan->in_string)
+        {
+            if (scan->escaped)
+                scan->escaped = FALSE;
+            else if (c == '\\')
+                scan->escaped = scan->unclean = TRUE;
+            else if (c == '"')
+                scan_string_done(scan);
+            else if (scan->length + 1 < sizeof(scan->string))
+                scan->string[scan->length++] = c;
+            else
+                scan->unclean = TRUE;
+            continue;
+        }
+        if (scan->in_number)
+        {
+            if (g_ascii_isdigit(c) && scan->number < G_MAXINT64 / 10)
+            {
+                scan->number = scan->number * 10 + (c - '0');
+                continue;
+            }
+            scan_number_done(scan);
+        }
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+            continue;
+
+        if (c == '"')
+        {
+            scan->in_string = TRUE;
+            scan->unclean   = FALSE;
+            scan->length    = 0;
+            scan->in_value  = scan->expect;
+        }
+        else if (scan->expect && g_ascii_isdigit(c))
+        {
+            scan->in_number = TRUE;
+            scan->number    = c - '0';
+        }
+        else if (c == '{' || c == '[')
+            scan->depth++;
+        else if ((c == '}' || c == ']') && scan->depth > 0)
+            scan->depth--;
+
+        scan->expect = c == ':' && scan->named &&
+                       strcmp(scan->string, scan->key) == 0;
+        scan->named = FALSE;
+    }
+}
+
+gboolean
+pod_log_limit(PodLogLimit *limit,
+              guint       *unlogged)
+{
+    gint64 now = g_get_monotonic_time();
+
+    if (limit->logged != 0 && now - limit->logged < LOG_INTERVAL)
+    {
+        limit->unlogged++;
+        return FALSE;
+    }
+    *unlogged       = limit->unlogged;
+    limit->logged   = now;
+    limit->unlogged = 0;
+    return TRUE;
 }

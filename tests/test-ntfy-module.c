@@ -15,6 +15,7 @@
  * translation unit without requiring a separate Makefile rule.
  * Order matters: module first (shared helpers), then source, then handler.
  */
+#include "pod-test-stream.h"
 #include "../modules/ntfy/pod-ntfy-module.c"
 #include "../modules/ntfy/pod-ntfy-source.c"
 #include "../modules/ntfy/pod-ntfy-handler.c"
@@ -998,6 +999,106 @@ test_instance_inherits_module_config(void)
     g_object_unref(tmpl);
 }
 
+/* ------------------------------------------------------------------ */
+/* The stream, and what is not taken from it                           */
+/* ------------------------------------------------------------------ */
+
+static void
+ntfy_answer(SoupServer *server, SoupServerMessage *msg, const char *path,
+            GHashTable *query, gpointer data)
+{
+	(void)server;
+	(void)path;
+	(void)query;
+	pod_test_answer(msg, "text/event-stream", data);
+}
+
+/* Follows @stream to its end. Returns what was emitted, and what was logged. */
+static gchar *
+ntfy_follow(const gchar *stream, gchar **logged, gint64 *cpu)
+{
+	PodTestServer *server = pod_test_server_new(ntfy_answer, NULL,
+	                                            (gpointer)stream);
+	PodNtfyModule *m = pod_ntfy_module_new();
+	GString       *seen = g_string_new(NULL);
+	PodTestQuiet   quiet;
+	gint64         from;
+
+	g_signal_connect(m, "event-fired", G_CALLBACK(pod_test_seen_cb), seen);
+	g_free(m->server_url);
+	m->server_url = g_strdup(server->url);
+
+	pod_test_quiet_begin(&quiet);
+	from = pod_test_cpu_ms();
+	ntfy_subscribe_topic(m, "t");
+	g_assert_true(pod_test_wait(seen, "on_disconnected", 20000));
+	if (cpu != NULL)
+		*cpu = pod_test_cpu_ms() - from;
+	*logged = pod_test_quiet_end(&quiet);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	return g_string_free(seen, FALSE);
+}
+
+#define NTFY_GOOD "data: {\"message\":\"good\"}\n\n"
+
+static void
+test_ntfy_stream_ordinary(void)
+{
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = ntfy_follow(
+		"event: open\ndata: {}\n\n" NTFY_GOOD, &logged, NULL);
+
+	g_assert_nonnull(strstr(seen, "on_connected="));
+	g_assert_nonnull(strstr(seen, "on_message=good;"));
+	g_assert_null(strstr(logged, "dropped"));
+}
+
+static void
+test_ntfy_stream_bad(void)
+{
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = ntfy_follow(
+		"data: {bad\n\ndata: {worse\n\n" NTFY_GOOD, &logged, NULL);
+
+	g_assert_cmpuint(pod_test_times(seen, "on_message="), ==, 1);
+	g_assert_nonnull(strstr(seen, "on_message=good;"));
+	g_assert_cmpuint(pod_test_times(logged, "dropped"), ==, 1);
+}
+
+static void
+test_ntfy_stream_colliding(void)
+{
+	g_autofree gchar *bad = pod_test_names(
+		"data: {\"message\":\"bad\",", "\"", "\":1", ",",
+		"}\n\n" NTFY_GOOD, 26000, TRUE);
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = NULL;
+	gint64            cpu = 0;
+
+	g_assert_cmpuint(strlen(bad), <, NTFY_MAX_LINE);
+	seen = ntfy_follow(bad, &logged, &cpu);
+	g_assert_null(strstr(seen, "on_message=bad;"));
+	g_assert_nonnull(strstr(seen, "on_message=good;"));
+	g_assert_cmpint(cpu, <, POD_TEST_CPU_LIMIT(700));
+}
+
+static void
+test_ntfy_stream_long_line(void)
+{
+	g_autofree gchar *fill = g_strnfill(2 * NTFY_MAX_LINE, 'x');
+	g_autofree gchar *text = g_strconcat(
+		"data: {\"message\":\"", fill, "\"}\n\n" NTFY_GOOD, NULL);
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = ntfy_follow(text, &logged, NULL);
+
+	g_assert_cmpuint(pod_test_times(seen, "on_message="), ==, 1);
+	g_assert_nonnull(strstr(seen, "on_message=good;"));
+	g_assert_nonnull(strstr(logged, "a line of more than"));
+}
+
+
 int
 main(int   argc,
      char *argv[])
@@ -1115,5 +1216,9 @@ main(int   argc,
 	g_test_add_func("/ntfy/instance/inherits-config",
 	                test_instance_inherits_module_config);
 
+	g_test_add_func("/ntfy/stream/ordinary", test_ntfy_stream_ordinary);
+	g_test_add_func("/ntfy/stream/bad", test_ntfy_stream_bad);
+	g_test_add_func("/ntfy/stream/colliding", test_ntfy_stream_colliding);
+	g_test_add_func("/ntfy/stream/long-line", test_ntfy_stream_long_line);
 	return g_test_run();
 }

@@ -15,6 +15,7 @@
 #include "pod-test-context.h"
 #include "pod-test-quiet.h"
 
+#include "pod-test-stream.h"
 #include "../modules/gotify/pod-gotify-module.c"
 #include "../modules/gotify/pod-gotify-source.c"
 #include "../modules/gotify/pod-gotify-handler.c"
@@ -930,6 +931,174 @@ test_gotify_reconnect_honours_its_context(void)
     g_object_unref(m);
 }
 
+/* ------------------------------------------------------------------ */
+/* The stream and the backfill, and what is not taken from them        */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+	const gchar             *pushed[4];  /* sent once connected */
+	const gchar             *backfill;   /* (nullable) */
+	SoupWebsocketConnection *ws;
+} GotifyServer;
+
+static void
+gotify_answer(SoupServer *server, SoupServerMessage *msg, const char *path,
+              GHashTable *query, gpointer data)
+{
+	GotifyServer *g = data;
+
+	(void)server;
+	(void)path;
+	(void)query;
+	pod_test_answer(msg, "application/json",
+	                g->backfill != NULL ? g->backfill
+	                                    : "{\"messages\":[]}");
+}
+
+static void
+gotify_socket(SoupServer *server, SoupServerMessage *msg, const char *path,
+              SoupWebsocketConnection *ws, gpointer data)
+{
+	GotifyServer *g = data;
+	guint         i;
+
+	(void)server;
+	(void)msg;
+	(void)path;
+	g->ws = g_object_ref(ws);
+	for (i = 0; i < G_N_ELEMENTS(g->pushed) && g->pushed[i] != NULL; i++)
+		soup_websocket_connection_send_text(ws, g->pushed[i]);
+}
+
+/* Until the message "good" has arrived. @last is the number kept. */
+static gchar *
+gotify_follow(GotifyServer *g, gint64 since, gint64 *last, gchar **logged,
+              gint64 *cpu)
+{
+	PodTestServer   *server = pod_test_server_new(gotify_answer,
+	                                              gotify_socket, g);
+	PodGotifyModule *m = g_object_new(POD_TYPE_GOTIFY_MODULE, NULL);
+	GString         *seen = g_string_new(NULL);
+	PodTestQuiet     quiet;
+	gint64           from;
+
+	g_signal_connect(m, "event-fired", G_CALLBACK(pod_test_seen_cb), seen);
+	g_free(m->url);
+	m->url = g_strdup(server->url);
+	g_free(m->client_token);
+	m->client_token = g_strdup("token");
+	m->auto_reconnect = FALSE;
+	m->last_message_id = since;
+
+	pod_test_quiet_begin(&quiet);
+	from = pod_test_cpu_ms();
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m),
+	                                     g_main_context_default(), NULL));
+	g_assert_true(pod_test_wait(seen, "on_message=good;", 20000));
+	if (cpu != NULL)
+		*cpu = pod_test_cpu_ms() - from;
+	*last = m->last_message_id;
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	pod_test_wait(seen, NULL, 50);
+	*logged = pod_test_quiet_end(&quiet);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	g_clear_object(&g->ws);
+	return g_string_free(seen, FALSE);
+}
+
+#define GOTIFY_GOOD "{\"id\":3,\"message\":\"good\"}"
+
+static void
+test_gotify_stream_bad(void)
+{
+	GotifyServer      g = { { "{\"id\":7,bad", "{\"id\":8,worse",
+	                          GOTIFY_GOOD, NULL }, NULL, NULL };
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = NULL;
+	gint64            last = 0;
+
+	seen = gotify_follow(&g, 0, &last, &logged, NULL);
+	g_assert_cmpuint(pod_test_times(seen, "on_message="), ==, 1);
+	g_assert_cmpint(last, ==, 8);
+	g_assert_cmpuint(pod_test_times(logged, "dropped a text"), ==, 1);
+}
+
+/* libsoup takes no more than 128 KiB in one message of a WebSocket. */
+static void
+test_gotify_stream_colliding(void)
+{
+	g_autofree gchar *bad = pod_test_names(
+		"{\"id\":7,\"message\":\"bad\",\"extras\":{",
+		"\"", "\":1", ",", "}}", 3000, TRUE);
+	GotifyServer      g = { { NULL, GOTIFY_GOOD, NULL }, NULL, NULL };
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = NULL;
+	gint64            last = 0;
+	gint64            cpu = 0;
+
+	g.pushed[0] = bad;
+	seen = gotify_follow(&g, 0, &last, &logged, &cpu);
+	g_assert_null(strstr(seen, "on_message=bad;"));
+	g_assert_cmpint(last, ==, 7);
+	g_assert_cmpuint(pod_test_times(logged, "dropped a text"), ==, 1);
+	g_assert_cmpint(cpu, <, POD_TEST_CPU_LIMIT(700));
+}
+
+static void
+test_gotify_stream_backfill_ordinary(void)
+{
+	GotifyServer      g = { { NULL }, NULL, NULL };
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = NULL;
+	gint64            last = 0;
+
+	g.backfill = "{\"messages\":[{\"id\":9,\"message\":\"good\"}]}";
+	seen = gotify_follow(&g, 5, &last, &logged, NULL);
+	g_assert_cmpint(last, ==, 9);
+	g_assert_null(strstr(logged, "dropped"));
+}
+
+static void
+gotify_backfill_refused(const gchar *backfill, gint64 *cpu)
+{
+	GotifyServer      g = { { GOTIFY_GOOD, NULL }, NULL, NULL };
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = NULL;
+	gint64            last = 0;
+
+	g.backfill = backfill;
+	seen = gotify_follow(&g, 5, &last, &logged, cpu);
+	g_assert_null(strstr(seen, "on_message=bad;"));
+	g_assert_cmpint(last, ==, 9);
+	g_assert_cmpuint(pod_test_times(logged, "dropped a text"), ==, 1);
+}
+
+static void
+test_gotify_stream_backfill_colliding(void)
+{
+	g_autofree gchar *bad = pod_test_names(
+		"{\"messages\":[{\"id\":9,\"message\":\"bad\",\"extras\":{",
+		"\"", "\":1", ",", "}}]}", 26000, TRUE);
+	gint64 cpu = 0;
+
+	gotify_backfill_refused(bad, &cpu);
+	g_assert_cmpint(cpu, <, POD_TEST_CPU_LIMIT(700));
+}
+
+static void
+test_gotify_stream_backfill_too_long(void)
+{
+	g_autofree gchar *fill = g_strnfill(GOTIFY_MAX_BACKFILL, 'x');
+	g_autofree gchar *bad = g_strconcat(
+		"{\"messages\":[{\"id\":9,\"message\":\"", fill, "\"}]}", NULL);
+
+	gotify_backfill_refused(bad, NULL);
+}
+
+
 int
 main(int argc, char *argv[])
 {
@@ -1019,5 +1188,10 @@ main(int argc, char *argv[])
     g_test_add_func("/gotify/reconnect-honours-its-context",
                     test_gotify_reconnect_honours_its_context);
 
+	g_test_add_func("/gotify/stream/bad", test_gotify_stream_bad);
+	g_test_add_func("/gotify/stream/colliding", test_gotify_stream_colliding);
+	g_test_add_func("/gotify/stream/backfill-ordinary", test_gotify_stream_backfill_ordinary);
+	g_test_add_func("/gotify/stream/backfill-colliding", test_gotify_stream_backfill_colliding);
+	g_test_add_func("/gotify/stream/backfill-too-long", test_gotify_stream_backfill_too_long);
     return g_test_run();
 }

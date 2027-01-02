@@ -500,8 +500,8 @@ pod_mastodon_module_finalize(GObject *object)
     g_free(self->current_event_type);
     g_free(self->current_data);
 
-    if (self->sse_buffer != NULL)
-        g_string_free(self->sse_buffer, TRUE);
+    if (self->reader != NULL)
+        pod_line_reader_unref(self->reader);
 
     G_OBJECT_CLASS(pod_mastodon_module_parent_class)->finalize(object);
 }
@@ -649,7 +649,7 @@ pod_mastodon_module_init(PodMastodonModule *self)
     self->listening           = FALSE;
     self->context             = NULL;
     self->reconnect_source    = NULL;
-    self->sse_buffer          = NULL;
+    self->reader              = NULL;
     self->current_event_type  = NULL;
     self->current_data        = NULL;
 }

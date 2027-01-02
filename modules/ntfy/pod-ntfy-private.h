@@ -10,7 +10,12 @@
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
 
+#include <core/pod-json-private.h>
+
 #include "pod-ntfy-module.h"
+
+/* The longest line of the stream that is kept, and so the longest text. */
+#define NTFY_MAX_LINE ((gsize)1024 * 1024)
 
 struct _PodNtfyModule
 {
@@ -26,6 +31,7 @@ struct _PodNtfyModule
     SoupSession *session;
     GHashTable  *subscriptions;  /* topic (gchar*) -> GCancellable* (active stream) */
     gboolean     listening;
+    PodLogLimit  refused_log;
 
     /*
      * There is no reconnect timer, and there never was one. Nothing in

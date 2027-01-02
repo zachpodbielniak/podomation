@@ -1,0 +1,29 @@
+#+title: Stream sources: what is not taken from a server
+#+description: Size limits and JSON checks of gotify, mastodon, ntfy, telegram and matrix (since 1.11.0)
+
+* The rule
+
+Every text from the server goes through =pod_json_parse()= (see [[file:../engine-features.org::#json-from-outside][engine features]]). One that is refused (names chosen to collide, too long, not JSON) is dropped and the source goes on. The warning is logged at most once a minute, with the number passed over since the last one, and quotes nothing of the text.
+
+The limits are constants, not options.
+
+| source | what is limited | at most | what is lost with a refused text |
+|-
+| ntfy | a line of the stream | 1 MiB | that message |
+| mastodon | a line of the stream | 1 MiB | that event |
+| gotify | a message of the WebSocket | 1 MiB (libsoup closes above 128 KiB) | that message |
+| gotify | the answer to a backfill | 8 MiB | every message of that backfill |
+| telegram | the answer to =getUpdates= | 8 MiB | one update |
+| matrix | the answer to =/sync= | 64 MiB | everything in that sync |
+
+* Going on after a refusal
+
+A server sends the same again until it is told that it was received. So each source reads the one number or token it needs out of the bytes, without parsing them.
+
+- gotify :: the last message's number is moved to the largest =id= found, so that the next backfill does not ask for the text again.
+- telegram :: the same poll is made once more with =limit=1=, so that only one update is refused. Its =update_id= is read and the offset moved past it. If none can be read, the source waits five seconds and asks again; it does not poll without a pause.
+- matrix :: =next_batch= is read and used as the next =since=. The whole sync is lost, also what other senders and rooms had in it: whoever can send a text that is refused to one room can suppress what else that sync held. An answer over 64 MiB is read to its end for the token, up to 256 MiB; beyond that it is asked for again.
+
+* What still runs on the main loop
+
+Parsing, and the =/sync= request of matrix and the backfill of gotify, which were synchronous before 1.11.0 and still are.

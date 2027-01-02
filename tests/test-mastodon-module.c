@@ -18,6 +18,7 @@
 #include "pod-test-context.h"
 #include "pod-test-quiet.h"
 
+#include "pod-test-stream.h"
 #include "../modules/mastodon/pod-mastodon-source.c"
 #include "../modules/mastodon/pod-mastodon-handler.c"
 #include "../modules/mastodon/pod-mastodon-module.c"
@@ -879,6 +880,109 @@ test_mastodon_reconnect_honours_its_context(void)
 	g_object_unref(m);
 }
 
+/* ------------------------------------------------------------------ */
+/* The stream, and what is not taken from it                           */
+/* ------------------------------------------------------------------ */
+
+static void
+mastodon_answer(SoupServer *server, SoupServerMessage *msg, const char *path,
+                GHashTable *query, gpointer data)
+{
+	(void)server;
+	(void)path;
+	(void)query;
+	pod_test_answer(msg, "text/event-stream", data);
+}
+
+static gchar *
+mastodon_follow(const gchar *stream, gchar **logged, gint64 *cpu)
+{
+	PodTestServer     *server = pod_test_server_new(mastodon_answer, NULL,
+	                                                (gpointer)stream);
+	PodMastodonModule *m = g_object_new(POD_TYPE_MASTODON_MODULE, NULL);
+	GString           *seen = g_string_new(NULL);
+	PodTestQuiet       quiet;
+	gint64             from;
+
+	g_signal_connect(m, "event-fired", G_CALLBACK(pod_test_seen_cb), seen);
+	g_free(m->server_url);
+	m->server_url = g_strdup(server->url);
+	g_free(m->access_token);
+	m->access_token = g_strdup("token");
+	m->auto_reconnect = FALSE;
+
+	pod_test_quiet_begin(&quiet);
+	from = pod_test_cpu_ms();
+	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m),
+	                                     g_main_context_default(), NULL));
+	g_assert_true(pod_test_wait(seen, "on_disconnected", 20000));
+	if (cpu != NULL)
+		*cpu = pod_test_cpu_ms() - from;
+	pod_event_source_stop(POD_EVENT_SOURCE(m));
+	*logged = pod_test_quiet_end(&quiet);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	return g_string_free(seen, FALSE);
+}
+
+#define MASTODON_GOOD "event: update\ndata: {\"content\":\"good\"}\n\n"
+
+static void
+test_mastodon_stream_ordinary(void)
+{
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = mastodon_follow(MASTODON_GOOD, &logged, NULL);
+
+	g_assert_nonnull(strstr(seen, "on_status=good;"));
+	g_assert_null(strstr(logged, "dropped"));
+}
+
+static void
+test_mastodon_stream_bad(void)
+{
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = mastodon_follow(
+		"event: update\ndata: {bad\n\n"
+		"event: update\ndata: {worse\n\n" MASTODON_GOOD, &logged, NULL);
+
+	g_assert_cmpuint(pod_test_times(seen, "on_status="), ==, 1);
+	g_assert_nonnull(strstr(seen, "on_status=good;"));
+	g_assert_cmpuint(pod_test_times(logged, "dropped"), ==, 1);
+}
+
+static void
+test_mastodon_stream_colliding(void)
+{
+	g_autofree gchar *bad = pod_test_names(
+		"event: update\ndata: {\"content\":\"bad\",", "\"", "\":1", ",",
+		"}\n\n" MASTODON_GOOD, 26000, TRUE);
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = NULL;
+	gint64            cpu = 0;
+
+	g_assert_cmpuint(strlen(bad), <, MASTODON_MAX_LINE);
+	seen = mastodon_follow(bad, &logged, &cpu);
+	g_assert_null(strstr(seen, "on_status=bad;"));
+	g_assert_nonnull(strstr(seen, "on_status=good;"));
+	g_assert_cmpint(cpu, <, POD_TEST_CPU_LIMIT(700));
+}
+
+static void
+test_mastodon_stream_long_line(void)
+{
+	g_autofree gchar *fill = g_strnfill(2 * MASTODON_MAX_LINE, 'x');
+	g_autofree gchar *text = g_strconcat(
+		"event: update\ndata: {\"content\":\"", fill,
+		"\"}\n\n" MASTODON_GOOD, NULL);
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = mastodon_follow(text, &logged, NULL);
+
+	g_assert_cmpuint(pod_test_times(seen, "on_status="), ==, 1);
+	g_assert_nonnull(strstr(seen, "on_status=good;"));
+}
+
+
 int
 main(int   argc,
      char *argv[])
@@ -952,5 +1056,9 @@ main(int   argc,
 	g_test_add_func("/mastodon/reconnect-honours-its-context",
 	                test_mastodon_reconnect_honours_its_context);
 
+	g_test_add_func("/mastodon/stream/ordinary", test_mastodon_stream_ordinary);
+	g_test_add_func("/mastodon/stream/bad", test_mastodon_stream_bad);
+	g_test_add_func("/mastodon/stream/colliding", test_mastodon_stream_colliding);
+	g_test_add_func("/mastodon/stream/long-line", test_mastodon_stream_long_line);
 	return g_test_run();
 }

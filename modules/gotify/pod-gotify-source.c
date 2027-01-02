@@ -162,6 +162,30 @@ parse_gotify_message(JsonObject *obj, gint64 *out_id)
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
 
+/*
+ * gotify_skip:
+ * @depth: how deep in @text the messages are
+ *
+ * Gives up a text that is not taken: the last message's number is moved past
+ * what can be read of the "id"s in it.
+ */
+static void
+gotify_skip(PodGotifyModule *self, const gchar *text, gsize len, guint depth,
+            const gchar *why)
+{
+    PodJsonScan scan;
+    guint       more = 0;
+
+    pod_json_scan_init(&scan, "id", depth);
+    pod_json_scan_feed(&scan, text, len);
+    if (scan.has_number && scan.largest > self->last_message_id)
+        self->last_message_id = scan.largest;
+
+    if (pod_log_limit(&self->refused_log, &more))
+        g_warning("gotify: dropped a text that is not taken: %s; %u more "
+                  "since the last report", why, more);
+}
+
 /* --- WebSocket message handler --- */
 
 static void
@@ -173,7 +197,8 @@ on_ws_message(SoupWebsocketConnection *ws,
     PodGotifyModule *self = POD_GOTIFY_MODULE(user_data);
     const gchar     *text;
     gsize            len;
-    JsonParser      *parser;
+    g_autoptr(JsonNode) node = NULL;
+    g_autoptr(GError)   error = NULL;
     JsonObject      *root;
     GVariant        *event_data;
     gint64           msg_id = 0;
@@ -185,20 +210,17 @@ on_ws_message(SoupWebsocketConnection *ws,
 
     text = g_bytes_get_data(message, &len);
 
-    parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, text, (gssize)len, NULL))
+    node = pod_json_parse(text, len, GOTIFY_MAX_MESSAGE, &error);
+    if (node == NULL)
     {
-        g_warning("gotify: failed to parse WebSocket message");
-        g_object_unref(parser);
+        /* Past it, or the next backfill asks for it again. */
+        gotify_skip(self, text, len, 1, error->message);
         return;
     }
 
-    root = json_node_get_object(json_parser_get_root(parser));
-    if (root == NULL)
-    {
-        g_object_unref(parser);
+    if (!JSON_NODE_HOLDS_OBJECT(node))
         return;
-    }
+    root = json_node_get_object(node);
 
     event_data = parse_gotify_message(root, &msg_id);
 
@@ -208,7 +230,6 @@ on_ws_message(SoupWebsocketConnection *ws,
 
     g_signal_emit_by_name(self, "event-fired", "on_message", event_data);
     g_variant_unref(event_data);
-    g_object_unref(parser);
 }
 
 /* --- WebSocket lifecycle handlers --- */
@@ -252,6 +273,7 @@ gotify_backfill(PodGotifyModule *self)
     SoupMessage *msg;
     GBytes      *response;
     GError      *error = NULL;
+    gboolean     truncated = FALSE;
 
     if (self->last_message_id <= 0)
         return;
@@ -279,22 +301,32 @@ gotify_backfill(PodGotifyModule *self)
         soup_message_get_request_headers(msg),
         "X-Gotify-Key", self->client_token);
 
-    response = pod_http_send_and_read(self->session, msg, NULL, &error);
+    response = pod_http_send_and_read_bounded(self->session, msg,
+                                              GOTIFY_MAX_BACKFILL,
+                                              &truncated, NULL, &error);
 
     if (response != NULL && error == NULL)
     {
         const gchar *data;
         gsize        data_len;
-        JsonParser  *parser;
+        g_autoptr(JsonNode) node = NULL;
+        g_autoptr(GError)   refused = NULL;
 
         data = g_bytes_get_data(response, &data_len);
-        parser = json_parser_new();
+        if (!truncated)
+            node = pod_json_parse(data, data_len, GOTIFY_MAX_BACKFILL,
+                                  &refused);
 
-        if (json_parser_load_from_data(parser, data, (gssize)data_len, NULL))
+        if (node == NULL)
         {
-            JsonNode *root_node;
-
-            root_node = json_parser_get_root(parser);
+            /* {"messages":[{"id":...: three deep. */
+            gotify_skip(self, data, data_len, 3,
+                        truncated ? "the backfill is too long"
+                                  : refused->message);
+        }
+        else
+        {
+            JsonNode *root_node = node;
 
             /* Gotify returns {"messages": [...], "paging": {...}} */
             if (JSON_NODE_HOLDS_OBJECT(root_node))
@@ -333,7 +365,6 @@ gotify_backfill(PodGotifyModule *self)
                 }
             }
         }
-        g_object_unref(parser);
         g_bytes_unref(response);
     }
     else

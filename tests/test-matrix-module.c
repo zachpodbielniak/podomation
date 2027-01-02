@@ -14,6 +14,9 @@
  * Include the module source directly so the test compiles as a single
  * translation unit without requiring a separate Makefile rule.
  */
+#include "pod-test-stream.h"
+/* Small, so that a sync above it is a small one too. */
+#define MATRIX_MAX_SYNC ((gsize)2 * 1024 * 1024)
 #include "../modules/matrix/pod-matrix-module.c"
 
 /* ------------------------------------------------------------------ */
@@ -461,6 +464,130 @@ test_matrix_create_instance(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* The sync, and what is not taken from it                             */
+/* ------------------------------------------------------------------ */
+
+#define MATRIX_ROOM "!r:test"
+
+static gchar *
+matrix_sync_text(const gchar *next, const gchar *body, const gchar *more)
+{
+	return g_strdup_printf(
+		"{\"next_batch\":\"%s\",\"rooms\":{\"join\":{\"" MATRIX_ROOM
+		"\":{\"timeline\":{\"events\":[{\"type\":\"m.room.message\","
+		"\"sender\":\"@a:test\",\"event_id\":\"$e\",\"content\":"
+		"{\"msgtype\":\"m.text\",\"body\":\"%s\"}}]}}}}%s}", next, body,
+		more);
+}
+
+static void
+matrix_answer(SoupServer *server, SoupServerMessage *msg, const char *path,
+              GHashTable *query, gpointer data)
+{
+	const gchar *since = query != NULL
+		? g_hash_table_lookup(query, "since") : NULL;
+	g_autofree gchar *good = NULL;
+
+	(void)server;
+	(void)path;
+	if (since == NULL)
+	{
+		pod_test_answer(msg, "application/json", data);
+		return;
+	}
+	good = matrix_sync_text("s2", "good", "");
+	pod_test_answer(msg, "application/json",
+	                g_str_equal(since, "s1") ? good
+	                : "{\"next_batch\":\"s3\"}");
+}
+
+/* Two syncs: @first, then what follows the token it names. */
+static gchar *
+matrix_follow(const gchar *first, gchar **logged, gint64 *cpu)
+{
+	PodTestServer   *server = pod_test_server_new(matrix_answer, NULL,
+	                                              (gpointer)first);
+	PodMatrixModule *m = pod_matrix_module_new(MATRIX_ROOM);
+	GString         *seen = g_string_new(NULL);
+	PodTestQuiet     quiet;
+	gint64           from;
+
+	g_signal_connect(m, "event-fired", G_CALLBACK(pod_test_seen_cb), seen);
+	m->homeserver   = g_strdup(server->url);
+	m->access_token = g_strdup("token");
+	m->session      = soup_session_new();
+
+	pod_test_quiet_begin(&quiet);
+	from = pod_test_cpu_ms();
+	pod_matrix_module_do_sync(m);
+	if (cpu != NULL)
+		*cpu = pod_test_cpu_ms() - from;
+	g_assert_cmpstr(m->since_token, ==, "s1");
+	pod_matrix_module_do_sync(m);
+	g_assert_cmpstr(m->since_token, ==, "s2");
+	*logged = pod_test_quiet_end(&quiet);
+
+	g_object_unref(m);
+	pod_test_server_free(server);
+	return g_string_free(seen, FALSE);
+}
+
+static void
+test_matrix_stream_ordinary(void)
+{
+	g_autofree gchar *first = matrix_sync_text("s1", "first", "");
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = matrix_follow(first, &logged, NULL);
+
+	g_assert_nonnull(strstr(seen, "on_message=first;"));
+	g_assert_nonnull(strstr(seen, "on_message=good;"));
+	g_assert_null(strstr(logged, "dropped"));
+}
+
+static void
+test_matrix_stream_bad(void)
+{
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = matrix_follow(
+		"{\"deep\":{\"next_batch\":\"no\"},\"next_batch\":\"s1\",bad",
+		&logged, NULL);
+
+	g_assert_cmpuint(pod_test_times(seen, "on_message="), ==, 1);
+	g_assert_cmpuint(pod_test_times(logged, "dropped a sync"), ==, 1);
+}
+
+static void
+test_matrix_stream_colliding(void)
+{
+	g_autofree gchar *names = pod_test_names(",\"x\":{", "\"", "\":1", ",",
+	                                         "}", 26000, TRUE);
+	g_autofree gchar *first = matrix_sync_text("s1", "bad", names);
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = NULL;
+	gint64            cpu = 0;
+
+	seen = matrix_follow(first, &logged, &cpu);
+	g_assert_null(strstr(seen, "on_message=bad;"));
+	g_assert_nonnull(strstr(seen, "on_message=good;"));
+	g_assert_cmpint(cpu, <, POD_TEST_CPU_LIMIT(700));
+}
+
+/* The token is found past the end of what is kept. */
+static void
+test_matrix_stream_too_long(void)
+{
+	g_autofree gchar *fill = g_strnfill(MATRIX_MAX_SYNC, 'x');
+	g_autofree gchar *first = g_strconcat("{\"x\":\"", fill,
+	                                      "\",\"next_batch\":\"s1\"}",
+	                                      NULL);
+	g_autofree gchar *logged = NULL;
+	g_autofree gchar *seen = matrix_follow(first, &logged, NULL);
+
+	g_assert_cmpuint(pod_test_times(logged, "dropped a sync"), ==, 1);
+}
+
+
 int
 main(int   argc,
      char *argv[])
@@ -504,5 +631,9 @@ main(int   argc,
 	g_test_add_func("/matrix/create-instance",
 	                test_matrix_create_instance);
 
+	g_test_add_func("/matrix/stream/ordinary", test_matrix_stream_ordinary);
+	g_test_add_func("/matrix/stream/bad", test_matrix_stream_bad);
+	g_test_add_func("/matrix/stream/colliding", test_matrix_stream_colliding);
+	g_test_add_func("/matrix/stream/too-long", test_matrix_stream_too_long);
 	return g_test_run();
 }

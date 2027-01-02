@@ -355,6 +355,8 @@ typedef struct
     GInputStream *stream;
     GByteArray   *body;
     gsize         max_bytes;
+    gboolean      prefix;     /* a longer answer is cut, not refused */
+    gboolean      truncated;
 } BoundedRead;
 
 static void
@@ -391,6 +393,17 @@ bounded_chunk_cb(GObject      *source,
     data = g_bytes_get_data(chunk, &length);
     if (length == 0)
     {
+        g_task_return_pointer(task,
+                              g_bytes_new(r->body->data, r->body->len),
+                              (GDestroyNotify)g_bytes_unref);
+        return;
+    }
+
+    if (length > r->max_bytes - r->body->len && r->prefix)
+    {
+        g_byte_array_append(r->body, data,
+                            (guint)(r->max_bytes - r->body->len));
+        r->truncated = TRUE;
         g_task_return_pointer(task,
                               g_bytes_new(r->body->data, r->body->len),
                               (GDestroyNotify)g_bytes_unref);
@@ -434,13 +447,14 @@ bounded_sent_cb(GObject      *source,
                                     bounded_chunk_cb, g_object_ref(task));
 }
 
-void
-pod_http_send_and_read_bounded_async(SoupSession         *session,
-                                     SoupMessage         *message,
-                                     gsize                max_bytes,
-                                     GCancellable        *cancellable,
-                                     GAsyncReadyCallback  callback,
-                                     gpointer             user_data)
+static void
+send_and_read_start(SoupSession         *session,
+                    SoupMessage         *message,
+                    gsize                max_bytes,
+                    gboolean             prefix,
+                    GCancellable        *cancellable,
+                    GAsyncReadyCallback  callback,
+                    gpointer             user_data)
 {
     GTask       *task;
     BoundedRead *r;
@@ -452,6 +466,7 @@ pod_http_send_and_read_bounded_async(SoupSession         *session,
     r->message   = g_object_ref(message);
     r->body      = g_byte_array_new();
     r->max_bytes = max_bytes;
+    r->prefix    = prefix;
 
     task = g_task_new(session, cancellable, callback, user_data);
     g_task_set_source_tag(task, pod_http_send_and_read_bounded_async);
@@ -459,6 +474,45 @@ pod_http_send_and_read_bounded_async(SoupSession         *session,
 
     soup_session_send_async(session, message, G_PRIORITY_DEFAULT,
                             cancellable, bounded_sent_cb, task);
+}
+
+void
+pod_http_send_and_read_bounded_async(SoupSession         *session,
+                                     SoupMessage         *message,
+                                     gsize                max_bytes,
+                                     GCancellable        *cancellable,
+                                     GAsyncReadyCallback  callback,
+                                     gpointer             user_data)
+{
+    send_and_read_start(session, message, max_bytes, FALSE, cancellable,
+                        callback, user_data);
+}
+
+void
+pod_http_send_and_read_prefix_async(SoupSession         *session,
+                                    SoupMessage         *message,
+                                    gsize                max_bytes,
+                                    GCancellable        *cancellable,
+                                    GAsyncReadyCallback  callback,
+                                    gpointer             user_data)
+{
+    send_and_read_start(session, message, max_bytes, TRUE, cancellable,
+                        callback, user_data);
+}
+
+GBytes *
+pod_http_send_and_read_prefix_finish(SoupSession   *session,
+                                     GAsyncResult  *result,
+                                     gboolean      *truncated,
+                                     GError       **error)
+{
+    BoundedRead *r;
+
+    g_return_val_if_fail(g_task_is_valid(result, session), NULL);
+
+    r          = g_task_get_task_data(G_TASK(result));
+    *truncated = r->truncated;
+    return g_task_propagate_pointer(G_TASK(result), error);
 }
 
 GBytes *

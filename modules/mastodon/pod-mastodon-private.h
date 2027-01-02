@@ -10,7 +10,13 @@
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
 
+#include <core/pod-json-private.h>
+#include <core/pod-line-reader-private.h>
+
 #include "pod-mastodon-module.h"
+
+/* The longest line of the stream that is kept, and so the longest text. */
+#define MASTODON_MAX_LINE ((gsize)1024 * 1024)
 
 struct _PodMastodonModule
 {
@@ -41,7 +47,9 @@ struct _PodMastodonModule
     GSource      *reconnect_source;
 
     /* SSE parsing state */
-    GString *sse_buffer;
+    PodLineReader *reader;
+    gboolean       sse_cut;  /* a line of the event was too long */
+    PodLogLimit    refused_log;
     gchar   *current_event_type;
     gchar   *current_data;
 };
