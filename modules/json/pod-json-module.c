@@ -833,6 +833,33 @@ json_turn_give(gsize bytes)
     g_mutex_unlock(&json_turn_lock);
 }
 
+#ifdef __GLIBC__
+/*
+ * TRUE once enough text has been parsed that what it left with the allocator
+ * is worth a malloc_trim(); @bytes is what the caller has just parsed.
+ *
+ * Not after every text: a trim holds the lock of each arena while it walks
+ * it, the engine's own too, and dozens of texts just above the limit for
+ * parsing in place are parsed side by side. Their trims together stopped the
+ * engine's thread for half a second and more where the heap had many free
+ * blocks. Half of JSON_PARSING_MAX bounds what can stay behind.
+ */
+static gboolean
+json_trim_is_due(gsize bytes)
+{
+    static gsize since_trim;   /* under json_turn_lock */
+    gboolean     due;
+
+    g_mutex_lock(&json_turn_lock);
+    since_trim += bytes;
+    due = since_trim >= JSON_PARSING_MAX / 2;
+    if (due)
+        since_trim = 0;
+    g_mutex_unlock(&json_turn_lock);
+    return due;
+}
+#endif
+
 /* Returns (bmv): what the handler returned, and its result. */
 static GVariant *
 json_job_work(gpointer       data,
@@ -862,10 +889,11 @@ json_job_work(gpointer       data,
      * What free() is given stays with the allocator, in the arena of the
      * thread that had it, and a tree taken one at a time by 64 threads
      * stayed 64 times over: 5 to 10 GiB for 2 MiB texts. Hand it back
-     * before the next one begins. Not in place, where this could be the
-     * engine's thread, and there is one arena to fill again.
+     * before the next one begins, or the next few if they are short. Not in
+     * place, where this could be the engine's thread, and there is one arena
+     * to fill again.
      */
-    if (bytes > 0 && cancellable != NULL)
+    if (bytes > 0 && cancellable != NULL && json_trim_is_due(bytes))
         (void)malloc_trim(0);
 #endif
     if (bytes > 0)
