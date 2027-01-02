@@ -195,32 +195,32 @@ pod_sentry_webhook_handler(SoupServer        *server,
 
     req_headers = soup_server_message_get_request_headers(msg);
 
-    /* Read body */
+    /* Read body. Missing and empty are the same bytes to sign. */
     req_body = soup_server_message_get_request_body(msg);
     body_bytes = (req_body != NULL)
         ? soup_message_body_flatten(req_body)
         : NULL;
-
-    if (body_bytes == NULL)
+    body_str = "";
+    body_len = 0;
+    if (body_bytes != NULL)
     {
-        soup_server_message_set_status(msg, 400, NULL);
-        soup_server_message_set_response(msg, "text/plain",
-                                         SOUP_MEMORY_STATIC,
-                                         "Empty body", 10);
-        emit_webhook_error(self, "Empty request body", FALSE);
-        return;
+        body_str = g_bytes_get_data(body_bytes, &body_len);
+        if (body_str == NULL)
+        {
+            body_str = "";
+            body_len = 0;
+        }
     }
 
-    body_str = g_bytes_get_data(body_bytes, &body_len);
-
-    /* Verify HMAC-SHA256 signature */
+    /* Verify HMAC-SHA256 signature before an empty body is an error. */
     sig_header = soup_message_headers_get_one(
         req_headers, "sentry-hook-signature");
 
     /*
      * A bad signature is 401 and on_webhook_error with verified FALSE.
      * That event's fields come from whoever sent the request. verified
-     * on a real event is this request.
+     * on a real event is this request. With a secret set, an empty body
+     * is checked as a signature first, and it is still a bad body.
      */
     verified = self->webhook_secret != NULL && self->webhook_secret[0] != '\0';
     if (verified)
@@ -234,7 +234,8 @@ pod_sentry_webhook_handler(SoupServer        *server,
                                              SOUP_MEMORY_STATIC,
                                              "Invalid signature", 17);
             emit_webhook_error(self, "Invalid webhook signature", FALSE);
-            g_bytes_unref(body_bytes);
+            if (body_bytes != NULL)
+                g_bytes_unref(body_bytes);
             return;
         }
     }
@@ -242,6 +243,18 @@ pod_sentry_webhook_handler(SoupServer        *server,
     {
         g_debug("sentry: no webhook_secret configured, "
                 "accepting webhook without verification");
+    }
+
+    if (body_bytes == NULL || body_len == 0)
+    {
+        soup_server_message_set_status(msg, 400, NULL);
+        soup_server_message_set_response(msg, "text/plain",
+                                         SOUP_MEMORY_STATIC,
+                                         "Empty body", 10);
+        emit_webhook_error(self, "Empty request body", verified);
+        if (body_bytes != NULL)
+            g_bytes_unref(body_bytes);
+        return;
     }
 
     /* Parse JSON */

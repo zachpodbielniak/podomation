@@ -1359,6 +1359,83 @@ test_discord_window(void)
 #endif
 }
 
+static guint
+sentry_empty(Server *server, const gchar *signature, GString **reply)
+{
+	Client client;
+	guint  status;
+
+	client_init(&client, server);
+	g_string_append_printf(client.head,
+	                       "POST /hook HTTP/1.1\r\nHost: h\r\n"
+	                       "Connection: close\r\n"
+	                       "Content-Type: application/json\r\n");
+	if (signature != NULL)
+		g_string_append_printf(client.head,
+		                       "sentry-hook-signature: %s\r\n",
+		                       signature);
+	g_string_append(client.head, "Content-Length: 0\r\n\r\n");
+	status = client_run(&client, server);
+	*reply = g_string_new(client.reply->str);
+	client_clear(&client);
+	return status;
+}
+
+static void
+assert_sentry_error(Server *server, const gchar *message, gboolean verified)
+{
+	const gchar *err = NULL;
+
+	g_assert_cmpstr(server->events->str, ==, "on_webhook_error;");
+	assert_verified(server, verified);
+	g_assert_true(g_variant_lookup(server->data, "error", "&s", &err));
+	g_assert_cmpstr(err, ==, message);
+}
+
+/* With a secret, the signature is looked at before an empty body. */
+static void
+test_sentry_empty_body(void)
+{
+	Case              c;
+	Server            server;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *hex = NULL;
+	g_autoptr(GString) reply = NULL;
+
+	c.kind = listener_named("sentry");
+	c.mode = MODE_SECRET;
+	memset(&server, 0, sizeof(server));
+	g_assert_true(server_start(&server, &c, &error));
+	g_assert_no_error(error);
+
+	g_assert_cmpuint(sentry_empty(&server, NULL, &reply), ==, 401);
+	assert_body(reply->str, "Invalid signature");
+	assert_sentry_error(&server, "Invalid webhook signature", FALSE);
+
+	g_string_truncate(server.events, 0);
+	g_clear_pointer(&server.data, g_variant_unref);
+	g_string_free(reply, TRUE);
+	reply = NULL;
+	hex = g_compute_hmac_for_data(G_CHECKSUM_SHA256,
+	                              (const guchar *)SECRET, strlen(SECRET),
+	                              (const guchar *)"", 0);
+	g_assert_cmpuint(sentry_empty(&server, hex, &reply), ==, 400);
+	assert_body(reply->str, "Empty body");
+	assert_sentry_error(&server, "Empty request body", TRUE);
+	server_stop(&server);
+
+	c.mode = MODE_OPEN;
+	memset(&server, 0, sizeof(server));
+	g_assert_true(server_start(&server, &c, &error));
+	g_assert_no_error(error);
+	g_string_free(reply, TRUE);
+	reply = NULL;
+	g_assert_cmpuint(sentry_empty(&server, NULL, &reply), ==, 400);
+	assert_body(reply->str, "Empty body");
+	assert_sentry_error(&server, "Empty request body", FALSE);
+	server_stop(&server);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1422,5 +1499,6 @@ main(int argc, char *argv[])
 	g_test_add_func("/webhook-bind/padded-secret", test_padded_secret);
 	g_test_add_func("/webhook-bind/blank-file", test_blank_from_file);
 	g_test_add_func("/webhook-bind/discord-window", test_discord_window);
+	g_test_add_func("/webhook-bind/sentry-empty", test_sentry_empty_body);
 	return g_test_run();
 }
