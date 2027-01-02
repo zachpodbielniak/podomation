@@ -1689,6 +1689,71 @@ test_filter_scopes_to_event_context(void)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/*
+ * What a verbose trace shows of URLs and of the headers of an answer, at the
+ * top and inside a result that is dumped with the scope.
+ */
+static void
+test_redact_urls_and_headers(void)
+{
+    g_autoptr(PodTracer)  tracer = pod_tracer_new();
+    g_autoptr(GVariant)   result = NULL;
+    g_autoptr(GHashTable) scope = NULL;
+    g_autofree gchar     *out = NULL;
+    FILE                 *tmp;
+    gint                  saved;
+
+    result = g_variant_ref_sink(g_variant_new_parsed(
+        "{'url': <'https://u:s3cr3t@host.example/p?access_token=s3cr3t'>,"
+        " 'next': <'wss://host.example/n?sig=s3cr3t#s3cr3t'>,"
+        " 'redirect_uri': <'/cb?code=s3cr3t'>,"
+        " 'many': <['http://host.example/a?k=s3cr3t']>,"
+        " 'message_body': <'http://host.example/b?kept=in-body'>,"
+        " 'text': <'why? see http://host.example/c?kept=in-text'>,"
+        " 'response_header': <{'Set-Cookie': 'id=s3cr3t',"
+        "   'set-cookie2': 's3cr3t', 'X-Signature': 's3cr3t',"
+        "   'X-Session-Id': 's3cr3t', 'Authorization': 's3cr3t',"
+        "   'Refresh': '0; url=/r?s3cr3t',"
+        "   'Location': '/to?code=s3cr3t',"
+        "   'Link': '</l?s3cr3t>; rel=\\\"next\\\","
+        " <http://host.example/m?s3cr3t>; rel=last, <s3cr3t',"
+        "   'Content-Type': 'text/kept'}>}"));
+    scope = g_hash_table_new(g_str_hash, g_str_equal);
+    g_hash_table_insert(scope, (gpointer)"r", result);
+
+    pod_tracer_set_level(tracer, POD_TRACE_LEVEL_SCOPE_DUMP);
+    pod_tracer_set_max_payload(tracer, 0);
+
+    tmp = capture_begin(&saved);
+    pod_tracer_trace_done(tracer, "p", "network", "http_get", TRUE, 1,
+                          result);
+    pod_tracer_trace_scope(tracer, "p", scope);
+    pod_tracer_trace_event(tracer, "src", "ev", result);
+    out = capture_end(tmp, saved);
+
+    g_assert_null(strstr(out, "s3cr3t"));
+    g_assert_nonnull(strstr(out, "https://host.example/p?..."));
+    g_assert_nonnull(strstr(out, "wss://host.example/n?..."));
+    g_assert_nonnull(strstr(out, "/cb?..."));
+    g_assert_nonnull(strstr(out, "http://host.example/a?..."));
+    g_assert_nonnull(strstr(out, "/to?..."));
+    g_assert_nonnull(strstr(out, "</l?...>; rel="));
+    g_assert_nonnull(strstr(out, "<http://host.example/m?...>; rel=last"));
+    g_assert_nonnull(strstr(out, "b?kept=in-body"));
+    g_assert_nonnull(strstr(out, "c?kept=in-text"));
+    g_assert_nonnull(strstr(out, "text/kept"));
+
+    /* With redaction off everything is there. */
+    pod_tracer_set_redact(tracer, FALSE);
+    g_free(out);
+    tmp = capture_begin(&saved);
+    pod_tracer_trace_done(tracer, "p", "network", "http_get", TRUE, 1,
+                          result);
+    out = capture_end(tmp, saved);
+    g_assert_nonnull(strstr(out, "access_token=s3cr3t"));
+    g_assert_nonnull(strstr(out, "id=s3cr3t"));
+}
+
 int
 main(int   argc,
      char *argv[])
@@ -1781,6 +1846,9 @@ main(int   argc,
 
     /* Sequential */
     g_test_add_func("/tracer/multiple-events-sequential", test_multiple_events_sequential);
+
+    g_test_add_func("/tracer/redact/urls-and-headers",
+                    test_redact_urls_and_headers);
 
     return g_test_run();
 }

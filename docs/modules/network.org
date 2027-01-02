@@ -117,6 +117,16 @@ A URL in a log line or an error of this module is written without user and passw
 
 --------------
 
+** Traces
+:PROPERTIES:
+:CUSTOM_ID: trace
+:END:
+A verbose trace prints the arguments, the events and the results. With redaction on, which is the default, a URL in it (a field named for one, such as =url= or =Location=, or any value that is one, and those in a =Link= header) is shown without user, password, query and fragment, and credentials are =[REDACTED]=: arguments and fields named for a secret, =headers= as a whole, and in =response_header= =Set-Cookie= and the like.
+
+*Bodies are shown as they are*: =body=, =message_body= and the =pages= of =paginate=. A token that a server answers with, or that a rule sends in a body, is in a verbose trace. A trace is only written when it is asked for; treat one as you would the data it saw.
+
+--------------
+
 ** While a request is on its way
 :PROPERTIES:
 :CUSTOM_ID: while-on-its-way

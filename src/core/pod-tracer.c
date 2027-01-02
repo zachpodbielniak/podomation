@@ -8,6 +8,7 @@
  */
 
 #include "pod-tracer.h"
+#include "pod-http.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -226,10 +227,206 @@ key_is_sensitive(const gchar *key)
 }
 
 /*
+ * header_is_sensitive:
+ *
+ * The same for the name of an HTTP header, where a few more words say that
+ * the value is a credential. Refresh holds a URL in a form of its own.
+ */
+static gboolean
+header_is_sensitive(const gchar *name)
+{
+    static const gchar *const words[] = {
+        "cookie", "session", "signature", "refresh", NULL
+    };
+    g_autofree gchar *lower = g_ascii_strdown(name, -1);
+    guint             i;
+
+    for (i = 0; words[i] != NULL; i++)
+    {
+        if (strstr(lower, words[i]) != NULL)
+            return TRUE;
+    }
+    return key_is_sensitive(name);
+}
+
+/* A field that holds what was sent or answered, which is shown as it is. */
+static gboolean
+key_is_body(const gchar *key)
+{
+    return g_strcmp0(key, "body") == 0 ||
+           g_strcmp0(key, "message_body") == 0 ||
+           g_strcmp0(key, "pages") == 0;
+}
+
+/*
+ * Whether @text, found under @key, is a URL: by the name of its field, which
+ * also catches a relative one, or by being an absolute one.
+ */
+static gboolean
+is_url(const gchar *key,
+       const gchar *text)
+{
+    const gchar *p = text;
+
+    if (key != NULL)
+    {
+        g_autofree gchar *lower = g_ascii_strdown(key, -1);
+
+        if (g_str_equal(lower, "url") || g_str_equal(lower, "uri") ||
+            g_str_has_suffix(lower, "_url") ||
+            g_str_has_suffix(lower, "_uri") ||
+            g_str_equal(lower, "location") ||
+            g_str_equal(lower, "content-location"))
+            return TRUE;
+    }
+
+    if (!g_ascii_isalpha(*p))
+        return FALSE;
+    while (g_ascii_isalnum(*p) || *p == '+' || *p == '-' || *p == '.')
+        p++;
+    return g_str_has_prefix(p, "://") && strpbrk(p, " \t\r\n") == NULL;
+}
+
+/*
+ * The value of a Link header, "<url>; rel=next, <url>; ...", with each URL
+ * as it may be shown. What is outside the angle brackets stays.
+ */
+static gchar *
+scrub_link(const gchar *text)
+{
+    GString     *out = g_string_new(NULL);
+    const gchar *open;
+    const gchar *close;
+
+    while ((open = strchr(text, '<')) != NULL &&
+           (close = strchr(open, '>')) != NULL)
+    {
+        g_autofree gchar *url = g_strndup(open + 1,
+                                          (gsize)(close - open - 1));
+        g_autofree gchar *shown = pod_http_url_for_log(url);
+
+        g_string_append_len(out, text, open + 1 - text);
+        g_string_append(out, shown);
+        g_string_append_c(out, '>');
+        text = close + 1;
+    }
+    /* A '<' that is never closed: nobody can tell what follows it. */
+    open = strchr(text, '<');
+    if (open != NULL)
+    {
+        g_string_append_len(out, text, open + 1 - text);
+        g_string_append(out, "[REDACTED]");
+    }
+    else
+        g_string_append(out, text);
+    return g_string_free(out, FALSE);
+}
+
+/*
+ * scrub_variant:
+ *
+ * @value, found under @key, as a trace may show it: URLs without user,
+ * password, query and fragment, and inside a dictionary the values of
+ * sensitive names replaced. @in_headers says that the names are those of
+ * HTTP headers. Bodies are not looked into. What is kept is not copied.
+ *
+ * Returns: (transfer full)
+ */
+static GVariant *
+scrub_variant(const gchar *key,
+              GVariant    *value,
+              gboolean     in_headers)
+{
+    const gchar         *type = g_variant_get_type_string(value);
+    g_autoptr(GPtrArray) children = NULL;
+    GVariant           **each;
+    gsize                n;
+    gsize                i;
+
+    /* Only what can hold a string, which leaves bytes and numbers alone. */
+    if (key_is_body(key) || strpbrk(type, "sv") == NULL)
+        return g_variant_ref(value);
+
+    if (g_variant_is_of_type(value, G_VARIANT_TYPE_STRING))
+    {
+        const gchar      *text = g_variant_get_string(value, NULL);
+        g_autofree gchar *shown = NULL;
+
+        if (in_headers && key != NULL &&
+            g_ascii_strcasecmp(key, "link") == 0)
+            shown = scrub_link(text);
+        else if (is_url(key, text))
+            shown = pod_http_url_for_log(text);
+        else
+            return g_variant_ref(value);
+        return g_variant_ref_sink(g_variant_new_string(shown));
+    }
+
+    if (g_variant_is_of_type(value, G_VARIANT_TYPE_VARIANT))
+    {
+        g_autoptr(GVariant) inner = g_variant_get_variant(value);
+        g_autoptr(GVariant) scrubbed = scrub_variant(key, inner, in_headers);
+
+        return g_variant_ref_sink(g_variant_new_variant(scrubbed));
+    }
+
+    if (g_variant_is_of_type(value, G_VARIANT_TYPE_DICT_ENTRY))
+    {
+        g_autoptr(GVariant) name = g_variant_get_child_value(value, 0);
+        g_autoptr(GVariant) held = g_variant_get_child_value(value, 1);
+        g_autoptr(GVariant) scrubbed = NULL;
+        const gchar        *field = NULL;
+
+        if (g_variant_is_of_type(name, G_VARIANT_TYPE_STRING))
+            field = g_variant_get_string(name, NULL);
+
+        /* Only a string or a variant can be given the text instead. */
+        if (field != NULL &&
+            (in_headers ? header_is_sensitive(field)
+                        : key_is_sensitive(field)) &&
+            (g_variant_is_of_type(held, G_VARIANT_TYPE_STRING) ||
+             g_variant_is_of_type(held, G_VARIANT_TYPE_VARIANT)))
+        {
+            GVariant *hidden = g_variant_new_string("[REDACTED]");
+
+            if (g_variant_is_of_type(held, G_VARIANT_TYPE_VARIANT))
+                hidden = g_variant_new_variant(hidden);
+            scrubbed = g_variant_ref_sink(hidden);
+        }
+        else
+            scrubbed = scrub_variant(field, held, in_headers ||
+                                     g_strcmp0(field,
+                                               "response_header") == 0);
+        return g_variant_ref_sink(g_variant_new_dict_entry(name, scrubbed));
+    }
+
+    if (!g_variant_is_of_type(value, G_VARIANT_TYPE_ARRAY) &&
+        !g_variant_is_of_type(value, G_VARIANT_TYPE_TUPLE))
+        return g_variant_ref(value);
+
+    n = g_variant_n_children(value);
+    children = g_ptr_array_new_full((guint)n,
+                                    (GDestroyNotify)g_variant_unref);
+    for (i = 0; i < n; i++)
+    {
+        g_autoptr(GVariant) child = g_variant_get_child_value(value, i);
+
+        g_ptr_array_add(children, scrub_variant(key, child, in_headers));
+    }
+    each = (GVariant **)children->pdata;
+
+    if (g_variant_is_of_type(value, G_VARIANT_TYPE_TUPLE))
+        return g_variant_ref_sink(g_variant_new_tuple(each, n));
+    return g_variant_ref_sink(g_variant_new_array(
+        g_variant_type_element(g_variant_get_type(value)), each, n));
+}
+
+/*
  * variant_to_str:
  *
  * Renders @value as a printable string.  If @key is sensitive and
- * redaction is on, returns "[REDACTED]".  Truncates to max_payload.
+ * redaction is on, returns "[REDACTED]"; otherwise redaction goes into the
+ * value, see scrub_variant().  Truncates to max_payload.
  *
  * Returns: (transfer full): newly allocated string
  */
@@ -247,7 +444,15 @@ variant_to_str(PodTracer   *self,
     if (self->redact && key_is_sensitive(key))
         return g_strdup("[REDACTED]");
 
-    str = g_variant_print(value, FALSE);
+    if (self->redact)
+    {
+        g_autoptr(GVariant) scrubbed = scrub_variant(
+            key, value, g_strcmp0(key, "response_header") == 0);
+
+        str = g_variant_print(scrubbed, FALSE);
+    }
+    else
+        str = g_variant_print(value, FALSE);
 
     if (self->max_payload > 0 && strlen(str) > self->max_payload)
     {

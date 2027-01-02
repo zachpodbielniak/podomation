@@ -57,6 +57,7 @@ typedef struct
  *   /slow     answers after two seconds
  *   /links    a JSON array with a Link to the next page
  *   /token    an OAuth2 answer
+ *   /cookie   an answer that sets a cookie
  *   /cursor   an object with a cursor that needs escaping
  *   others    200 "[]"
  */
@@ -108,6 +109,10 @@ server_peer(gpointer data)
 			answer = g_strdup_printf("HTTP/1.1 200 OK\r\n"
 				"Link: <%s>; rel=\"next\"\r\nContent-Length: 3\r\n"
 				"Connection: close\r\n\r\n[1]", server->link);
+		else if (g_str_has_prefix(words[1], "/cookie"))
+			answer = g_strdup("HTTP/1.1 200 OK\r\n"
+				"Set-Cookie: id=s3cr3t\r\nContent-Length: 2\r\n"
+				"Connection: close\r\n\r\n[]");
 		else if (g_str_has_prefix(words[1], "/cursor"))
 			answer = g_strdup_printf("HTTP/1.1 200 OK\r\n"
 				"Content-Length: %" G_GSIZE_FORMAT "\r\n"
@@ -676,6 +681,9 @@ static const Case cases[] = {
 	  Q("@U@/to?u=/x?code=s3cr3t") ", auth_type: " Q("bearer")
 	  ", auth_value: " Q("s3cr3t") ")", FALSE, "GET /to", NULL, NULL,
 	  "/to?... failed" },
+	{ "log/paginate", "network->paginate(url: "
+	  Q("http://127.0.0.1:1/g?sig=s3cr3t") ", strategy: " Q("offset") ")",
+	  FALSE, NULL, NULL, NULL, "/g?... failed - page 0: " },
 	{ "redirect/userinfo", "network->http_get(url: "
 	  Q("http://u:s3cr3t@@H@/to?u=@V@/x") ")",
 	  FALSE, "GET /to", NULL, NULL, "edirect" },
@@ -1075,6 +1083,12 @@ test_trace(void)
 		         Q("@U@/token") ", client_id: " Q("id") ", client_secret: "
 		         Q("s3cr3t") ", refresh_token: " Q("s3cr3t") ")", FALSE,
 		         TRUE);
+		run_rule(&run, "network->http_get(url: "
+		         Q("@U@/cookie?access_token=s3cr3t") ")", FALSE, TRUE);
+		g_assert_true(run.ok);
+		run_rule(&run, "network->http_get(\"http://127.0.0.1:1/shown"
+		         "?access_token=s3cr3t\")", FALSE, TRUE);
+		g_assert_null(strstr(run.log, "s3cr3t"));
 		run_clear(&run);
 		return;
 	}
@@ -1083,6 +1097,9 @@ test_trace(void)
 	g_test_trap_assert_passed();
 	g_test_trap_assert_stderr("*[REDACTED]*");
 	g_test_trap_assert_stderr_unmatched("*s3cr3t*");
+	g_test_trap_assert_stderr("*/cookie?...*");
+	g_test_trap_assert_stderr("*/shown?...*");
+	g_test_trap_assert_stderr("*Set-Cookie*[REDACTED]*");
 }
 
 /* How often @text is in @log. */
