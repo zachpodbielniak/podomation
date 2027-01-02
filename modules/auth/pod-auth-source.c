@@ -103,8 +103,8 @@ auth_is_name(gunichar c)
  *
  * sudo cuts what it logs at about 960 bytes and writes the rest as
  * "user : (command continued) rest", and sudo-rs as "[...] rest", each part
- * an entry of its own. A later part never makes an event, and the parts are not joined: the command ends
- * where sudo cut it. A first part of which the command is not there at all
+ * an entry of its own. A later part never makes an event, and the parts are
+ * not joined: the command ends where sudo cut it. A first part of which the command is not there at all
  * still makes one, with an empty command. It is known by its TTY= or PWD=:
  * with a terminal and a long directory it can end behind "TTY=pts/0 ;".
  *

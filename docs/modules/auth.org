@@ -79,7 +79,7 @@ The binaries are =/usr/bin/sudo=, =/usr/sbin/sudo=, =/bin/sudo=, =/usr/local/bin
 What has been seen in a real journal:
 
 - One Fedora workstation, 60 days, systemd 262: =sshd= accepted logins (30 of 30 with =_EXE=) and sessions at =_UID= 0 (one =session closed= of 29 without =_EXE=), and =sudo= at the caller's =_UID= with =_EXE=/usr/bin/sudo=. It had no failed password, keyboard-interactive, =su=, =pkexec= or =login= entry.
-- A journald run in containers of Fedora 45 and Ubuntu 24.04: no real login, session or successful =sudo= was lost. Wrong keyboard-interactive answers and =sudo-rs= were tried there; see the limits above and below.
+- A journald run in containers of Fedora 45 and Ubuntu 24.04: no real login, session or successful =sudo= was lost; on Ubuntu the only =sudo= that succeeded was root's own. Wrong keyboard-interactive answers were tried there, and =sudo-rs= on Fedora; see the limits above and below.
 - A =pkexec= session and a console =login= have not been seen, so what is said of those rests on how the programs work.
 
 *** What an event proves
