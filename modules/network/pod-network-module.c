@@ -18,6 +18,12 @@
 
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
+#include <glib/gstdio.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* libsoup < 3.6 (e.g. Ubuntu 24.04 noble ships 3.4) does not define
    SOUP_METHOD_PATCH.  The macro is just a string constant; provide a
@@ -625,48 +631,83 @@ network_job_message(NetworkJob   *job,
 }
 
 /*
- * Sends @msg and reads the whole answer. libsoup takes one that ends before
- * its Content-Length for finished, and half an answer is none: a rule would
- * decide on it. What has been decompressed on the way has another length.
+ * Sends @msg and returns its answer's body, which is the caller's to read.
+ * One that is let go of before its end closes the connection.
  */
-static GBytes *
-network_job_send(NetworkJob    *job,
+static GInputStream *
+network_job_open(NetworkJob    *job,
                  SoupMessage   *msg,
                  GCancellable  *cancellable,
                  GError       **error)
 {
-    g_autoptr(GBytes)   body = NULL;
-    SoupMessageHeaders *headers;
+    g_autoptr(GInputStream) stream = NULL;
+    gboolean                follow;
 
     /* A credentialed request refuses a redirect there; one that is not to
      * follow any asks for the 3xx itself. */
-    if (get_bool_param(job->params, "follow_redirects", TRUE))
-        body = pod_http_send_and_read(job->session, msg, cancellable, error);
-    else
-    {
+    follow = get_bool_param(job->params, "follow_redirects", TRUE);
+    if (!follow)
         soup_message_add_flags(msg, SOUP_MESSAGE_NO_REDIRECT);
-        body = soup_session_send_and_read(job->session, msg, cancellable,
-                                          error);
-    }
-    if (body == NULL)
-        return NULL;
 
-    headers = soup_message_get_response_headers(msg);
+    stream = soup_session_send(job->session, msg, cancellable, error);
+    if (stream == NULL)
+        return NULL;
+    if (follow && !pod_http_check_redirect(msg, error))
+        return NULL;
+    return (GInputStream *)g_steal_pointer(&stream);
+}
+
+/*
+ * libsoup takes an answer that ends before its Content-Length for finished,
+ * and half an answer is none: a rule would decide on it. What has been
+ * decompressed on the way has another length. @length is what was read.
+ */
+static gboolean
+network_answer_whole(SoupMessage  *msg,
+                     guint64       length,
+                     GError      **error)
+{
+    SoupMessageHeaders *headers = soup_message_get_response_headers(msg);
+
     if (soup_message_headers_get_encoding(headers) ==
             SOUP_ENCODING_CONTENT_LENGTH &&
         soup_message_headers_get_one(headers, "Content-Encoding") == NULL &&
         soup_message_get_method(msg) != SOUP_METHOD_HEAD &&
         soup_message_get_status(msg) != SOUP_STATUS_NOT_MODIFIED &&
-        (goffset)g_bytes_get_size(body) <
-            soup_message_headers_get_content_length(headers))
+        (goffset)length < soup_message_headers_get_content_length(headers))
     {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT,
-                    "the connection was closed after %" G_GSIZE_FORMAT
-                    " of %" G_GOFFSET_FORMAT " bytes",
-                    g_bytes_get_size(body),
+                    "the connection was closed after %" G_GUINT64_FORMAT
+                    " of %" G_GOFFSET_FORMAT " bytes", length,
                     soup_message_headers_get_content_length(headers));
-        return NULL;
+        return FALSE;
     }
+    return TRUE;
+}
+
+/*
+ * Sends @msg and reads its answer, which may have @max_bytes after
+ * decompression. A longer one is an error and not a short answer.
+ */
+static GBytes *
+network_job_send(NetworkJob    *job,
+                 SoupMessage   *msg,
+                 gsize          max_bytes,
+                 GCancellable  *cancellable,
+                 GError       **error)
+{
+    g_autoptr(GInputStream) stream = NULL;
+    g_autoptr(GBytes)       body   = NULL;
+
+    stream = network_job_open(job, msg, cancellable, error);
+    if (stream == NULL)
+        return NULL;
+
+    body = pod_http_read_bounded(stream, max_bytes, NULL, cancellable, error);
+    if (body == NULL)
+        return NULL;
+    if (!network_answer_whole(msg, g_bytes_get_size(body), error))
+        return NULL;
     return (GBytes *)g_steal_pointer(&body);
 }
 
@@ -691,7 +732,7 @@ http_request_work(NetworkJob    *job,
      * redirect it is answered with becomes an error naming where it
      * pointed.
      */
-    body = network_job_send(job, msg, cancellable, error);
+    body = network_job_send(job, msg, POD_OUTPUT_MAX, cancellable, error);
     if (body == NULL)
         return NULL;
 
@@ -720,43 +761,152 @@ execute_http_request(PodNetworkModule  *self,
 /* Handler: download                                                  */
 /* ------------------------------------------------------------------ */
 
+#define NETWORK_DOWNLOAD_CHUNK (64 * 1024)
+
+/* Why the file at @path cannot be written. */
+static void
+download_set_errno(GError      **error,
+                   const gchar  *what,
+                   const gchar  *path)
+{
+    gint saved = errno;
+
+    g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(saved),
+                "Failed to %s '%s': %s", what, path, g_strerror(saved));
+}
+
+static gboolean
+download_write(gint          fd,
+               const gchar  *data,
+               gsize         length)
+{
+    while (length > 0)
+    {
+        gssize written = write(fd, data, length);
+
+        if (written < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            return FALSE;
+        }
+        data += written;
+        length -= (gsize)written;
+    }
+    return TRUE;
+}
+
+/*
+ * Writes @msg's answer to a file beside @path as it arrives, and gives it
+ * that name once it is all there, so what is at @path stays until then. As
+ * g_file_set_contents() does it: the mode is 0666 less the umask, what
+ * replaces a file with contents is synced first, and an empty answer writes
+ * nothing.
+ *
+ * Returns FALSE with @error set if there is no whole answer. Returns TRUE
+ * otherwise, with @refused set if the file could not be written.
+ */
+static gboolean
+download_to_file(SoupMessage   *msg,
+                 GInputStream  *stream,
+                 const gchar   *path,
+                 guint64       *length,
+                 GCancellable  *cancellable,
+                 GError       **refused,
+                 GError       **error)
+{
+    g_autofree gchar *chunk     = g_malloc(NETWORK_DOWNLOAD_CHUNK);
+    g_autofree gchar *temporary = NULL;
+    struct stat       there;
+    gssize            got;
+    gint              fd        = -1;
+    gboolean          whole     = FALSE;
+
+    *length = 0;
+    for (;;)
+    {
+        got = g_input_stream_read(stream, chunk, NETWORK_DOWNLOAD_CHUNK,
+                                  cancellable, error);
+        if (got < 0)
+            goto out;
+        if (got == 0)
+            break;
+
+        if (fd < 0)
+        {
+            temporary = g_strdup_printf("%s.XXXXXX", path);
+            fd = g_mkstemp_full(temporary, O_RDWR | O_CLOEXEC, 0666);
+            if (fd < 0)
+            {
+                download_set_errno(refused, "create", temporary);
+                g_clear_pointer(&temporary, g_free);
+                whole = TRUE;
+                goto out;
+            }
+        }
+        if (!download_write(fd, chunk, (gsize)got))
+        {
+            download_set_errno(refused, "write", temporary);
+            whole = TRUE;
+            goto out;
+        }
+        *length += (guint64)got;
+    }
+
+    /* Nobody wants the file any more. */
+    if (!network_answer_whole(msg, *length, error) ||
+        g_cancellable_set_error_if_cancelled(cancellable, error))
+        goto out;
+
+    whole = TRUE;
+    if (fd < 0)
+        goto out;
+    if ((stat(path, &there) == 0 && there.st_size > 0 && fsync(fd) != 0) ||
+        !g_close(g_steal_fd(&fd), NULL))
+        download_set_errno(refused, "write", temporary);
+    else if (g_rename(temporary, path) != 0)
+        download_set_errno(refused, "rename to", path);
+    else
+        g_clear_pointer(&temporary, g_free);
+
+out:
+    if (fd >= 0)
+        g_close(fd, NULL);
+    if (temporary != NULL)
+        g_unlink(temporary);
+    return whole;
+}
+
 static GVariant *
 download_work(NetworkJob    *job,
               GCancellable  *cancellable,
               GError       **error)
 {
-    const gchar           *output_path;
-    g_autoptr(SoupMessage) msg     = NULL;
-    g_autoptr(GBytes)      body    = NULL;
-    g_autoptr(GError)      refused = NULL;
-    const gchar           *data;
-    const gchar           *type;
-    gsize                  length  = 0;
-    gboolean               success = FALSE;
-    GVariantBuilder        builder;
+    const gchar             *output_path;
+    g_autoptr(SoupMessage)   msg     = NULL;
+    g_autoptr(GInputStream)  stream  = NULL;
+    g_autoptr(GError)        refused = NULL;
+    const gchar             *type;
+    guint64                  length  = 0;
+    gboolean                 success;
+    GVariantBuilder          builder;
 
     output_path = get_string_param(job->params, "output_path");
     msg = network_job_message(job, SOUP_METHOD_GET, job->url, error);
     if (msg == NULL)
         return NULL;
 
-    body = network_job_send(job, msg, cancellable, error);
-    if (body == NULL)
+    stream = network_job_open(job, msg, cancellable, error);
+    if (stream == NULL)
         return NULL;
 
-    /* Nobody wants the file any more. */
-    if (g_cancellable_set_error_if_cancelled(cancellable, error))
+    if (!download_to_file(msg, stream, output_path, &length, cancellable,
+                          &refused, error))
         return NULL;
-
-    data = g_bytes_get_data(body, &length);
-    if (data != NULL && length > 0)
-    {
-        success = g_file_set_contents(output_path, data, (gssize)length,
-                                      &refused);
-        if (!success)
-            g_warning("Network: failed to write to '%s' - %s", output_path,
-                      refused->message);
-    }
+    if (refused != NULL)
+        g_warning("Network: failed to write to '%s' - %s", output_path,
+                  refused->message);
+    success = refused == NULL && length > 0;
 
     type = soup_message_headers_get_content_type(
         soup_message_get_response_headers(msg), NULL);
@@ -847,7 +997,7 @@ upload_work(NetworkJob    *job,
     }
     apply_auth_headers(msg, job->params);
 
-    body = network_job_send(job, msg, cancellable, error);
+    body = network_job_send(job, msg, POD_OUTPUT_MAX, cancellable, error);
     if (body == NULL)
         return NULL;
 
@@ -925,7 +1075,7 @@ oauth2_refresh_work(NetworkJob    *job,
     soup_message_set_request_body_from_bytes(
         msg, "application/x-www-form-urlencoded", request);
 
-    answer = network_job_send(job, msg, cancellable, error);
+    answer = network_job_send(job, msg, POD_OUTPUT_MAX, cancellable, error);
     if (answer == NULL)
         return NULL;
 
@@ -1172,7 +1322,11 @@ paginate_next_url(NetworkJob  *job,
     return NULL;
 }
 
-/* A page that cannot be had ends it; the ones before it are the answer. */
+/*
+ * A page that cannot be had ends it; the ones before it are the answer. Not
+ * so when the pages are too much together: that is a failure, since a rule
+ * would decide on some of them.
+ */
 static GVariant *
 paginate_work(NetworkJob    *job,
               GCancellable  *cancellable,
@@ -1183,6 +1337,7 @@ paginate_work(NetworkJob    *job,
     g_autofree gchar *current_url = g_strdup(job->url);
     guint             offset = 0;
     guint             page;
+    gsize             room = POD_OUTPUT_MAX;
     GVariantBuilder   pages;
     GVariantBuilder   builder;
 
@@ -1197,9 +1352,18 @@ paginate_work(NetworkJob    *job,
 
         msg = network_job_message(job, SOUP_METHOD_GET, current_url, &failed);
         if (msg != NULL)
-            answer = network_job_send(job, msg, cancellable, &failed);
+            answer = network_job_send(job, msg, room, cancellable, &failed);
         if (g_cancellable_set_error_if_cancelled(cancellable, error))
         {
+            g_variant_builder_clear(&pages);
+            return NULL;
+        }
+        if (g_error_matches(failed, G_IO_ERROR,
+                            G_IO_ERROR_MESSAGE_TOO_LARGE))
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                        "the pages together are larger than the %d bytes "
+                        "allowed", POD_OUTPUT_MAX);
             g_variant_builder_clear(&pages);
             return NULL;
         }
@@ -1210,6 +1374,7 @@ paginate_work(NetworkJob    *job,
             break;
         }
 
+        room -= g_bytes_get_size(answer);
         body = g_bytes_get_size(answer) > 0
                ? g_strndup(g_bytes_get_data(answer, NULL),
                            g_bytes_get_size(answer))

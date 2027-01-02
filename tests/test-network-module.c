@@ -11,7 +11,11 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
+#include <fcntl.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "../modules/network/pod-network-module.c"
 
@@ -1449,6 +1453,782 @@ test_handle_event_no_url(void)
 }
 
 /* ================================================================== */
+/* How much of an answer is taken, over loopback                       */
+/* ================================================================== */
+
+/*
+ * A server on a thread of its own, one more for each connection. What it
+ * answers is in the path:
+ *
+ *   /size/N          N bytes, with their Content-Length
+ *   /bomb            200 MB of zeros as a few hundred KB of gzip
+ *   /endless         64 MiB, then a byte now and then, with no end
+ *   /redirect        a 302 with the same body
+ *   /page/N/SIZE     SIZE bytes and, while N > 1, a link to page N - 1
+ *   /cut/TOTAL/SENT  announces TOTAL, sends SENT and closes
+ *   /cut-chunked     a chunk, and closes before the last one
+ *   /hold/SENT       announces more than SENT and then says nothing
+ */
+#define MIB             (1024 * 1024)
+#define BOMB_BYTES      (200 * MIB)
+#define ENDLESS_SECONDS (20)   /* so that no test can hang for good */
+
+typedef struct
+{
+    GSocketListener *listener;
+    GCancellable    *stop;
+    GThread         *thread;
+    GPtrArray       *threads;     /* the accepting thread's */
+    GBytes          *bomb;
+    guint16          port;
+    gint             gone;        /* atomic: endless answers given up */
+} Big;
+
+typedef struct
+{
+    Big               *big;
+    GSocketConnection *connection;
+} BigPeer;
+
+static gboolean
+big_write(GOutputStream *out,
+          const gchar   *data,
+          gsize          length)
+{
+    return g_output_stream_write_all(out, data, length, NULL, NULL, NULL);
+}
+
+static gboolean
+big_write_text(GOutputStream *out,
+               const gchar   *format,
+               ...) G_GNUC_PRINTF(2, 3);
+
+static gboolean
+big_write_text(GOutputStream *out,
+               const gchar   *format,
+               ...)
+{
+    g_autofree gchar *text = NULL;
+    va_list           args;
+
+    va_start(args, format);
+    text = g_strdup_vprintf(format, args);
+    va_end(args);
+    return big_write(out, text, strlen(text));
+}
+
+static gboolean
+big_fill(GOutputStream *out,
+         guint64        length)
+{
+    g_autofree gchar *chunk = g_malloc(65536);
+
+    memset(chunk, 'a', 65536);
+    while (length > 0)
+    {
+        gsize now = (gsize)MIN(length, 65536);
+
+        if (!big_write(out, chunk, now))
+            return FALSE;
+        length -= now;
+    }
+    return TRUE;
+}
+
+/* The request's head and body, and its path. */
+static gchar *
+big_read_request(GInputStream *in)
+{
+    GString     *head = g_string_new(NULL);
+    gchar        c;
+    const gchar *length;
+    gchar      **words;
+    gchar       *path = NULL;
+    guint64      left;
+
+    while (strstr(head->str, "\r\n\r\n") == NULL &&
+           g_input_stream_read(in, &c, 1, NULL, NULL) == 1)
+        g_string_append_c(head, c);
+
+    length = strstr(head->str, "Content-Length: ");
+    left = length != NULL ? g_ascii_strtoull(length + 16, NULL, 10) : 0;
+    while (left > 0)
+    {
+        gchar  rest[4096];
+        gssize got = g_input_stream_read(in, rest, MIN(left, sizeof(rest)),
+                                         NULL, NULL);
+
+        if (got <= 0)
+            break;
+        left -= (guint64)got;
+    }
+
+    words = g_strsplit(head->str, " ", 3);
+    if (words[0] != NULL && words[1] != NULL)
+        path = g_strdup(words[1]);
+    g_strfreev(words);
+    g_string_free(head, TRUE);
+    return path;
+}
+
+#define BIG_OK "HTTP/1.1 200 OK\r\nConnection: close\r\n"
+
+static gpointer
+big_peer_thread(gpointer data)
+{
+    BigPeer          *peer = data;
+    Big              *big  = peer->big;
+    GInputStream     *in;
+    GOutputStream    *out;
+    g_autofree gchar *path = NULL;
+    gchar           **part;
+
+    in = g_io_stream_get_input_stream(G_IO_STREAM(peer->connection));
+    out = g_io_stream_get_output_stream(G_IO_STREAM(peer->connection));
+    path = big_read_request(in);
+    part = g_strsplit(path != NULL ? path + 1 : "", "/", 4);
+
+    if (g_strcmp0(part[0], "size") == 0)
+    {
+        guint64 length = g_ascii_strtoull(part[1], NULL, 10);
+
+        if (big_write_text(out, BIG_OK "Content-Length: %" G_GUINT64_FORMAT
+                           "\r\n\r\n", length))
+            big_fill(out, length);
+    }
+    else if (g_strcmp0(part[0], "bomb") == 0)
+    {
+        if (big_write_text(out, BIG_OK "Content-Encoding: gzip\r\n"
+                           "Content-Length: %" G_GSIZE_FORMAT "\r\n\r\n",
+                           g_bytes_get_size(big->bomb)))
+            big_write(out, g_bytes_get_data(big->bomb, NULL),
+                      g_bytes_get_size(big->bomb));
+    }
+    else if (g_strcmp0(part[0], "endless") == 0 ||
+             g_strcmp0(part[0], "redirect") == 0)
+    {
+        gboolean ok;
+        guint    i;
+
+        /* chunked and kept alive, so that a client which means to use the
+         * connection again has a reason to read on */
+        ok = big_write_text(out, "HTTP/1.1 %s\r\n"
+                            "Transfer-Encoding: chunked\r\n"
+                            "Location: /size/1\r\n\r\n",
+                            part[0][0] == 'r' ? "302 Found" : "200 OK");
+        for (i = 0; ok && i < 64 * 16; i++)
+            ok = big_write_text(out, "10000\r\n") &&
+                 big_fill(out, 65536) && big_write_text(out, "\r\n");
+        for (i = 0; ok && i < ENDLESS_SECONDS * 20; i++)
+        {
+            g_usleep(G_USEC_PER_SEC / 20);
+            ok = big_write_text(out, "1\r\na\r\n");
+        }
+        if (!ok)
+            g_atomic_int_inc(&big->gone);
+    }
+    else if (g_strcmp0(part[0], "page") == 0)
+    {
+        guint64          page = g_ascii_strtoull(part[1], NULL, 10);
+        guint64          size = g_ascii_strtoull(part[2], NULL, 10);
+        g_autofree gchar *link = NULL;
+
+        link = page > 1
+               ? g_strdup_printf("Link: <http://127.0.0.1:%u/page/%"
+                                 G_GUINT64_FORMAT "/%" G_GUINT64_FORMAT
+                                 ">; rel=\"next\"\r\n",
+                                 big->port, page - 1, size)
+               : g_strdup("");
+        if (big_write_text(out, BIG_OK "%sContent-Length: %"
+                           G_GUINT64_FORMAT "\r\n\r\n", link, size))
+            big_fill(out, size);
+    }
+    else if (g_strcmp0(part[0], "cut") == 0)
+    {
+        if (big_write_text(out, BIG_OK "Content-Length: %s\r\n\r\n", part[1]))
+            big_fill(out, g_ascii_strtoull(part[2], NULL, 10));
+    }
+    else if (g_strcmp0(part[0], "cut-chunked") == 0)
+    {
+        big_write_text(out, BIG_OK "Transfer-Encoding: chunked\r\n\r\n"
+                       "4\r\nhalf\r\n");
+    }
+    else if (g_strcmp0(part[0], "hold") == 0)
+    {
+        guint64 sent = g_ascii_strtoull(part[1], NULL, 10);
+        gchar   c;
+
+        if (big_write_text(out, BIG_OK "Content-Length: %" G_GUINT64_FORMAT
+                           "\r\n\r\n", sent + 1) && big_fill(out, sent))
+        {
+            g_socket_set_timeout(
+                g_socket_connection_get_socket(peer->connection),
+                ENDLESS_SECONDS);
+            /* until the client closes */
+            g_input_stream_read(in, &c, 1, NULL, NULL);
+        }
+    }
+
+    g_strfreev(part);
+    g_io_stream_close(G_IO_STREAM(peer->connection), NULL, NULL);
+    g_object_unref(peer->connection);
+    g_free(peer);
+    return NULL;
+}
+
+static gpointer
+big_accept_thread(gpointer data)
+{
+    Big               *big = data;
+    GSocketConnection *connection;
+
+    while ((connection = g_socket_listener_accept(big->listener, NULL,
+                                                  big->stop, NULL)) != NULL)
+    {
+        BigPeer *peer = g_new0(BigPeer, 1);
+
+        peer->big = big;
+        peer->connection = connection;
+        g_ptr_array_add(big->threads,
+                        g_thread_new("big-peer", big_peer_thread, peer));
+    }
+    return NULL;
+}
+
+/* BOMB_BYTES of zeros, compressed without ever holding them. */
+static GBytes *
+big_bomb(void)
+{
+    g_autoptr(GZlibCompressor) zip = NULL;
+    g_autoptr(GOutputStream)   memory = NULL;
+    g_autoptr(GOutputStream)   out = NULL;
+    g_autofree gchar          *zeros = g_malloc0(MIB);
+    guint                      i;
+
+    zip = g_zlib_compressor_new(G_ZLIB_COMPRESSOR_FORMAT_GZIP, 9);
+    memory = g_memory_output_stream_new_resizable();
+    out = g_converter_output_stream_new(memory, G_CONVERTER(zip));
+    for (i = 0; i < BOMB_BYTES / MIB; i++)
+        g_assert_true(big_write(out, zeros, MIB));
+    g_assert_true(g_output_stream_close(out, NULL, NULL));
+    return g_memory_output_stream_steal_as_bytes(
+        G_MEMORY_OUTPUT_STREAM(memory));
+}
+
+static Big *
+big_start(void)
+{
+    Big *big = g_new0(Big, 1);
+
+    big->listener = g_socket_listener_new();
+    big->stop = g_cancellable_new();
+    big->threads = g_ptr_array_new();
+    big->port = g_socket_listener_add_any_inet_port(big->listener, NULL,
+                                                    NULL);
+    g_assert_cmpuint(big->port, !=, 0);
+    big->bomb = big_bomb();
+    big->thread = g_thread_new("big", big_accept_thread, big);
+    return big;
+}
+
+static void
+big_stop(Big *big)
+{
+    guint i;
+
+    g_cancellable_cancel(big->stop);
+    g_thread_join(big->thread);
+    for (i = 0; i < big->threads->len; i++)
+        g_thread_join(g_ptr_array_index(big->threads, i));
+    g_ptr_array_unref(big->threads);
+    g_socket_listener_close(big->listener);
+    g_object_unref(big->listener);
+    g_object_unref(big->stop);
+    g_bytes_unref(big->bomb);
+    g_free(big);
+}
+
+/* {'url': .../@path, @key: @value, ...}; the list ends with NULL. */
+static GVariant *
+big_params(Big         *big,
+           const gchar *path,
+           ...)
+{
+    GVariantBuilder  builder;
+    const gchar     *key;
+    va_list          args;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}",
+                          "url", g_variant_new_take_string(g_strdup_printf(
+                              "http://127.0.0.1:%u%s", big->port, path)));
+    va_start(args, path);
+    while ((key = va_arg(args, const gchar *)) != NULL)
+        g_variant_builder_add(&builder, "{sv}", key,
+                              g_variant_new_string(va_arg(args,
+                                                          const gchar *)));
+    va_end(args);
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+/* One of the handlers, which is to answer, or to fail saying @failure. */
+static GVariant *
+big_handle(PodNetworkModule *m,
+           const gchar      *handler,
+           GVariant         *params,
+           const gchar      *failure)
+{
+    GVariant *result = NULL;
+    gboolean  ok;
+
+    if (failure != NULL)
+        g_test_expect_message(G_LOG_DOMAIN, G_LOG_LEVEL_WARNING, failure);
+    ok = pod_event_handler_handle_event(POD_EVENT_HANDLER(m), handler, NULL,
+                                        params, &result);
+    if (failure != NULL)
+    {
+        g_test_assert_expected_messages();
+        g_assert_false(ok);
+        g_assert_null(result);
+    }
+    else
+        g_assert_true(ok);
+    g_variant_unref(params);
+    return result;
+}
+
+#define TOO_LARGE "*larger than the 16777216 bytes*"
+
+static gsize
+body_length(GVariant *result)
+{
+    const gchar *body = NULL;
+
+    g_assert_true(g_variant_lookup(result, "message_body", "&s", &body));
+    return strlen(body);
+}
+
+static void
+test_limit_exact(void)
+{
+    PodNetworkModule    *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    Big                 *big = big_start();
+    g_autofree gchar    *exact = g_strdup_printf("/size/%d", POD_OUTPUT_MAX);
+    g_autofree gchar    *more = g_strdup_printf("/size/%d",
+                                                POD_OUTPUT_MAX + 1);
+    g_autoptr(GVariant)  result = NULL;
+
+    result = big_handle(m, "http_get", big_params(big, exact, NULL), NULL);
+    g_assert_cmpuint(body_length(result), ==, POD_OUTPUT_MAX);
+    big_handle(m, "http_get", big_params(big, more, NULL), TOO_LARGE);
+
+    big_stop(big);
+    g_object_unref(m);
+}
+
+/* upload's answer and oauth2_refresh's go the same way. */
+static void
+test_limit_upload_oauth2(void)
+{
+    PodNetworkModule *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    Big              *big = big_start();
+    g_autofree gchar *more = g_strdup_printf("/size/%d", POD_OUTPUT_MAX + 1);
+    g_autofree gchar *token = g_strdup_printf("http://127.0.0.1:%u%s",
+                                              big->port, more);
+
+    big_handle(m, "upload",
+               big_params(big, more, "file_path", "/dev/null", NULL),
+               TOO_LARGE);
+    big_handle(m, "oauth2_refresh",
+               big_params(big, more, "token_url", token, "client_id", "i",
+                          "client_secret", "s", "refresh_token", "r", NULL),
+               TOO_LARGE);
+
+    big_stop(big);
+    g_object_unref(m);
+}
+
+/* With no end in sight it fails at the limit, and closes. */
+static void
+test_limit_endless(void)
+{
+    PodNetworkModule *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    Big              *big = big_start();
+    gint64            began = g_get_monotonic_time();
+
+    big_handle(m, "http_get", big_params(big, "/endless", NULL), TOO_LARGE);
+    big_handle(m, "http_get",
+               big_params(big, "/redirect", "follow_redirects", "false",
+                          NULL),
+               TOO_LARGE);
+    /* refused, not read */
+    big_handle(m, "http_get",
+               big_params(big, "/redirect", "auth_type", "bearer",
+                          "auth_value", "x", NULL),
+               "*never sends a credential across a redirect*");
+    g_assert_cmpint(g_get_monotonic_time() - began, <,
+                    10 * G_USEC_PER_SEC);
+
+    /* the server finds out with its next bytes */
+    while (g_atomic_int_get(&big->gone) < 3 &&
+           g_get_monotonic_time() - began < 10 * G_USEC_PER_SEC)
+        g_usleep(10000);
+    g_assert_cmpint(g_atomic_int_get(&big->gone), ==, 3);
+
+    big_stop(big);
+    g_object_unref(m);
+}
+
+static void
+big_async_cb(GObject      *source,
+             GAsyncResult *result,
+             gpointer      user_data)
+{
+    GError **error = user_data;
+    GBytes  *body;
+
+    body = pod_http_send_and_read_bounded_finish(SOUP_SESSION(source),
+                                                 result, error);
+    g_assert_null(body);
+}
+
+/* The bounded helpers of pod-http, which rss and webhook use, on the same
+ * endless answer: on a loop, reading the rest of it would keep the loop. */
+static void
+test_limit_helpers_close(void)
+{
+    Big                      *big = big_start();
+    g_autofree gchar         *url = NULL;
+    g_autoptr(GMainContext)   context = g_main_context_new();
+    g_autoptr(SoupSession)    session = NULL;
+    g_autoptr(SoupMessage)    first = NULL;
+    g_autoptr(SoupMessage)    second = NULL;
+    g_autoptr(GError)         error = NULL;
+    g_autoptr(GError)         async_error = NULL;
+    g_autoptr(GBytes)         cut = NULL;
+    gboolean                  truncated = FALSE;
+    gint64                    began = g_get_monotonic_time();
+
+    url = g_strdup_printf("http://127.0.0.1:%u/endless", big->port);
+    g_main_context_push_thread_default(context);
+    session = soup_session_new();
+
+    first = pod_http_message_new("GET", url, POD_HTTP_NO_CREDENTIALS);
+    cut = pod_http_send_and_read_bounded(session, first, MIB, &truncated,
+                                         NULL, &error);
+    g_assert_no_error(error);
+    g_assert_true(truncated);
+    g_assert_cmpuint(g_bytes_get_size(cut), ==, MIB);
+
+    second = pod_http_message_new("GET", url, POD_HTTP_NO_CREDENTIALS);
+    pod_http_send_and_read_bounded_async(session, second, MIB, NULL,
+                                         big_async_cb, &async_error);
+    while (async_error == NULL)
+        g_main_context_iteration(context, TRUE);
+    while (g_main_context_iteration(context, FALSE))
+        ;
+    g_assert_error(async_error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE);
+    g_assert_cmpint(g_get_monotonic_time() - began, <,
+                    10 * G_USEC_PER_SEC);
+    g_main_context_pop_thread_default(context);
+
+    big_stop(big);
+}
+
+static void
+test_limit_paginate(void)
+{
+    PodNetworkModule    *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    Big                 *big = big_start();
+    g_autoptr(GVariant)  few = NULL;
+    g_autoptr(GVariant)  full = NULL;
+    g_autoptr(GVariant)  pages = NULL;
+    g_autofree gchar    *half = g_strdup_printf("/page/2/%d",
+                                                POD_OUTPUT_MAX / 2);
+    g_autofree gchar    *over = g_strdup_printf("/page/2/%d",
+                                                POD_OUTPUT_MAX / 2 + 1);
+
+    few = big_handle(m, "paginate",
+                     big_params(big, "/page/3/100", "strategy",
+                                "link_header", NULL), NULL);
+    pages = g_variant_lookup_value(few, "pages", G_VARIANT_TYPE("as"));
+    g_assert_cmpuint(g_variant_n_children(pages), ==, 3);
+
+    full = big_handle(m, "paginate",
+                      big_params(big, half, "strategy", "link_header", NULL),
+                      NULL);
+    g_clear_pointer(&pages, g_variant_unref);
+    pages = g_variant_lookup_value(full, "pages", G_VARIANT_TYPE("as"));
+    g_assert_cmpuint(g_variant_n_children(pages), ==, 2);
+
+    big_handle(m, "paginate",
+               big_params(big, over, "strategy", "link_header", NULL),
+               "*pages together are larger than the 16777216 bytes*");
+
+    big_stop(big);
+    g_object_unref(m);
+}
+
+/* This process's peak resident set in KiB, from now on if @reset. */
+static glong
+peak_rss(gboolean reset)
+{
+    g_autofree gchar *status = NULL;
+    const gchar      *line;
+
+    if (reset)
+    {
+        gint fd = open("/proc/self/clear_refs", O_WRONLY);
+
+        g_assert_cmpint(fd, >=, 0);
+        g_assert_cmpint(write(fd, "5", 1), ==, 1);
+        g_assert_true(g_close(fd, NULL));
+    }
+    g_assert_true(g_file_get_contents("/proc/self/status", &status, NULL,
+                                      NULL));
+    line = strstr(status, "VmHWM:");
+    g_assert_nonnull(line);
+    return (glong)g_ascii_strtoll(line + 6, NULL, 10);
+}
+
+static void
+assert_peak_growth(glong before,
+                   glong limit_mib)
+{
+    glong grown = peak_rss(FALSE) - before;
+
+    g_test_message("peak RSS grew by %ld KiB", grown);
+    g_printerr("peak RSS grew by %ld KiB\n", grown);
+#ifndef __SANITIZE_ADDRESS__   /* keeps what is freed */
+    g_assert_cmpint(grown, <, limit_mib * 1024);
+#else
+    (void)limit_mib;
+#endif
+}
+
+/* Each in a process of its own, whose peak is its own. */
+static gboolean
+in_own_process(void)
+{
+    if (g_test_subprocess())
+        return TRUE;
+    g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+                           G_TEST_SUBPROCESS_DEFAULT);
+    g_test_trap_assert_passed();
+    return FALSE;
+}
+
+static void
+test_limit_gzip(void)
+{
+    PodNetworkModule *m;
+    Big              *big;
+    glong             before;
+
+    if (!in_own_process())
+        return;
+
+    m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    big = big_start();
+    g_assert_cmpuint(g_bytes_get_size(big->bomb), <, MIB);
+    before = peak_rss(TRUE);
+    big_handle(m, "http_get", big_params(big, "/bomb", NULL), TOO_LARGE);
+    assert_peak_growth(before, 40);
+    big_stop(big);
+    g_object_unref(m);
+}
+
+/* The names in @directory, which is where a temporary file would be left. */
+static guint
+count_files(const gchar *directory)
+{
+    GDir  *dir = g_dir_open(directory, 0, NULL);
+    guint  n = 0;
+
+    g_assert_nonnull(dir);
+    while (g_dir_read_name(dir) != NULL)
+        n++;
+    g_dir_close(dir);
+    return n;
+}
+
+static void
+assert_file_is(const gchar *path,
+               const gchar *text)
+{
+    g_autofree gchar *contents = NULL;
+
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    g_assert_cmpstr(contents, ==, text);
+}
+
+static void
+test_download_bounded(void)
+{
+    PodNetworkModule    *m;
+    Big                 *big;
+    g_autofree gchar    *dir = NULL;
+    g_autofree gchar    *path = NULL;
+    g_autofree gchar    *url = NULL;
+    g_autoptr(GVariant)  result = NULL;
+    struct stat          there;
+    guint64              written = 0;
+    glong                before;
+    mode_t               mask;
+
+    if (!in_own_process())
+        return;
+
+    m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    big = big_start();
+    dir = g_dir_make_tmp("pod-net-XXXXXX", NULL);
+    path = g_build_filename(dir, "file", NULL);
+    url = g_strdup_printf("/size/%d", 100 * MIB);
+    mask = umask(027);
+    before = peak_rss(TRUE);
+    result = big_handle(m, "download",
+                        big_params(big, url, "output_path", path, NULL),
+                        NULL);
+    assert_peak_growth(before, 20);
+    umask(mask);
+
+    g_assert_true(g_variant_lookup(result, "bytes_written", "t", &written));
+    g_assert_cmpuint(written, ==, 100 * MIB);
+    g_assert_cmpint(stat(path, &there), ==, 0);
+    g_assert_cmpint(there.st_size, ==, 100 * MIB);
+    g_assert_cmpint(there.st_mode & 0777, ==, 0640);
+    g_assert_cmpuint(count_files(dir), ==, 1);
+
+    g_unlink(path);
+    g_rmdir(dir);
+    big_stop(big);
+    g_object_unref(m);
+}
+
+/* What is there stays unless the new file is complete. */
+static void
+test_download_incomplete(void)
+{
+    static const gchar *const cuts[] = { "/cut/200000/100000",
+                                         "/cut-chunked" };
+    PodNetworkModule *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    Big              *big = big_start();
+    g_autofree gchar *dir = g_dir_make_tmp("pod-net-XXXXXX", NULL);
+    g_autofree gchar *path = g_build_filename(dir, "file", NULL);
+    GVariant         *params;
+    GVariant         *result = NULL;
+    guint             i;
+
+    for (i = 0; i < G_N_ELEMENTS(cuts); i++)
+    {
+        big_handle(m, "download",
+                   big_params(big, cuts[i], "output_path", path, NULL),
+                   "*download*failed*");
+        g_assert_cmpuint(count_files(dir), ==, 0);
+    }
+
+    g_assert_true(g_file_set_contents(path, "old", -1, NULL));
+    for (i = 0; i < G_N_ELEMENTS(cuts); i++)
+    {
+        big_handle(m, "download",
+                   big_params(big, cuts[i], "output_path", path, NULL),
+                   "*download*failed*");
+        assert_file_is(path, "old");
+        g_assert_cmpuint(count_files(dir), ==, 1);
+    }
+
+    /* an empty answer writes nothing, as before */
+    params = big_params(big, "/size/0", "output_path", path, NULL);
+    g_assert_false(handle_download(m, params, &result));
+    g_assert_nonnull(result);
+    g_clear_pointer(&result, g_variant_unref);
+    g_variant_unref(params);
+    assert_file_is(path, "old");
+
+    /* a complete one replaces it */
+    result = big_handle(m, "download",
+                        big_params(big, "/size/3", "output_path", path, NULL),
+                        NULL);
+    g_clear_pointer(&result, g_variant_unref);
+    assert_file_is(path, "aaa");
+    g_assert_cmpuint(count_files(dir), ==, 1);
+
+    /* a directory that is not there is the file's fault, not the server's */
+    {
+        g_autofree gchar *nowhere = g_build_filename(dir, "no", "file",
+                                                     NULL);
+
+        params = big_params(big, "/size/3", "output_path", nowhere, NULL);
+        g_test_expect_message(G_LOG_DOMAIN, G_LOG_LEVEL_WARNING,
+                              "*failed to write to*");
+        g_assert_false(handle_download(m, params, &result));
+        g_test_assert_expected_messages();
+        g_assert_nonnull(result);
+        g_variant_unref(result);
+        g_variant_unref(params);
+    }
+
+    g_unlink(path);
+    g_rmdir(dir);
+    big_stop(big);
+    g_object_unref(m);
+}
+
+typedef struct
+{
+    const gchar  *directory;
+    GCancellable *cancellable;
+} Canceller;
+
+/* Cancels once the file beside the old one is there. */
+static gpointer
+canceller_thread(gpointer data)
+{
+    Canceller *c = data;
+    guint      i;
+
+    for (i = 0; i < 500 && count_files(c->directory) < 2; i++)
+        g_usleep(10000);
+    g_assert_cmpuint(count_files(c->directory), ==, 2);
+    g_cancellable_cancel(c->cancellable);
+    return NULL;
+}
+
+static void
+test_download_cancelled(void)
+{
+    PodNetworkModule        *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    Big                     *big = big_start();
+    g_autofree gchar        *dir = g_dir_make_tmp("pod-net-XXXXXX", NULL);
+    g_autofree gchar        *path = g_build_filename(dir, "file", NULL);
+    g_autoptr(GCancellable)  cancellable = g_cancellable_new();
+    g_autoptr(GError)        error = NULL;
+    Canceller                canceller;
+    NetworkJob              *job = g_new0(NetworkJob, 1);
+    GThread                 *thread;
+
+    g_assert_true(g_file_set_contents(path, "old", -1, NULL));
+    job->session = network_session_for(m, 0);
+    job->url = g_strdup_printf("http://127.0.0.1:%u/hold/200000", big->port);
+    job->params = big_params(big, "/", "output_path", path, NULL);
+
+    canceller.directory = dir;
+    canceller.cancellable = cancellable;
+    thread = g_thread_new("canceller", canceller_thread, &canceller);
+    g_assert_null(download_work(job, cancellable, &error));
+    g_thread_join(thread);
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    assert_file_is(path, "old");
+    g_assert_cmpuint(count_files(dir), ==, 1);
+
+    network_job_free(job);
+    g_unlink(path);
+    g_rmdir(dir);
+    big_stop(big);
+    g_object_unref(m);
+}
+
+/* ================================================================== */
 /* main                                                                */
 /* ================================================================== */
 
@@ -1596,6 +2376,20 @@ main(int   argc,
         g_test_add_func("/network/redirects/loopback/anonymous-request-follows",
                         test_loopback_anonymous_request_follows);
     }
+
+    /* How much of an answer is taken */
+    g_test_add_func("/network/limit/exact", test_limit_exact);
+    g_test_add_func("/network/limit/upload-oauth2",
+                    test_limit_upload_oauth2);
+    g_test_add_func("/network/limit/endless", test_limit_endless);
+    g_test_add_func("/network/limit/helpers-close",
+                    test_limit_helpers_close);
+    g_test_add_func("/network/limit/paginate", test_limit_paginate);
+    g_test_add_func("/network/limit/gzip", test_limit_gzip);
+    g_test_add_func("/network/download/bounded", test_download_bounded);
+    g_test_add_func("/network/download/incomplete",
+                    test_download_incomplete);
+    g_test_add_func("/network/download/cancelled", test_download_cancelled);
 
     return g_test_run();
 }

@@ -61,6 +61,18 @@ The rule waits for the answer and nothing else does: the request is made on a th
 
 --------------
 
+** How much of an answer is taken
+:PROPERTIES:
+:CUSTOM_ID: answer-limit
+:END:
+An answer that becomes the result of a rule may have 16 MiB (=POD_OUTPUT_MAX=), counted after decompression: those of the =http_*= handlers, =http_request=, =upload= and =oauth2_refresh=. With more the handler fails with an error that names the limit, the connection is closed and the rest is not read. A rule is never given the first part of an answer: it would decide on half of it. Such a failure is the server's doing like any other, and =pod_dispatch_undecided()= is not called.
+
+=paginate= has the same 16 MiB for all its pages together. Past it the handler fails; no pages are returned.
+
+=download= has no such limit. The answer is written to disk as it arrives, into a temporary file beside =output_path= (=output_path.XXXXXX=), which takes that name once the answer is complete. Until then a file that is there stays as it is. A failure, a cancel or a short answer removes the temporary file; a process that is killed leaves it. A =download= is limited by its time only, an hour as said above, and so by nothing but the disk in what it may write. Where the rule cannot wait aside and the request is made in place, there is not that limit either.
+
+--------------
+
 ** Redirects and credentials
 :PROPERTIES:
 :CUSTOM_ID: redirects-and-credentials
