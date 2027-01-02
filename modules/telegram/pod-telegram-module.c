@@ -225,6 +225,7 @@ pod_telegram_module_dispose(GObject *object)
     }
     g_clear_object(&self->session);
     g_clear_pointer(&self->token, g_free);
+    g_clear_pointer(&self->api_base, g_free);
     g_clear_pointer(&self->last_chat_id, g_free);
     G_OBJECT_CLASS(pod_telegram_module_parent_class)->dispose(object);
 }

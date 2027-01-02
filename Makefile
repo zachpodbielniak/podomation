@@ -149,6 +149,11 @@ $(OUTDIR)/tests/test-module-config: $(TESTDIR)/test-module-config.c $(LIB_STATIC
 $(OUTDIR)/tests/test-webhook-limits: $(TESTDIR)/test-webhook-limits.c $(LIB_STATIC) | $(OUTDIR)/tests modules
 	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS)
 
+# Loads the built modules to list what they take, and their classes call into
+# parts of the library that the test itself does not.
+$(OUTDIR)/tests/test-lsp-completion $(OUTDIR)/tests/test-lsp-interpolation: $(OUTDIR)/tests/%: $(TESTDIR)/%.c $(LIB_STATIC) | $(OUTDIR)/tests modules
+	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS)
+
 $(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
 
