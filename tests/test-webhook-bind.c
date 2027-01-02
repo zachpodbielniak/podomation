@@ -1436,6 +1436,155 @@ test_sentry_empty_body(void)
 	server_stop(&server);
 }
 
+static PodModule *
+pod_named(PodEngine *engine, const gchar *name)
+{
+	GPtrArray *pods = pod_engine_get_pods(engine);
+	guint      i;
+
+	for (i = 0; i < pods->len; i++)
+	{
+		PodPod *pod = g_ptr_array_index(pods, i);
+
+		if (g_strcmp0(pod_pod_get_name(pod), name) == 0)
+			return pod_pod_get_source(pod);
+	}
+	g_assert_not_reached();
+	return NULL;
+}
+
+static PodEngine *
+boot_file(const gchar *path)
+{
+	g_autofree gchar *so = module_so("github");
+	PodEngine        *engine = pod_engine_new();
+	GError           *error = NULL;
+	const gchar      *dsl;
+
+	g_assert_true(pod_module_manager_load_module(
+		pod_engine_get_module_manager(engine), so, &error));
+	g_assert_no_error(error);
+	g_assert_true(pod_config_load_from_file(pod_engine_get_config(engine),
+	                                        path, &error));
+	g_assert_no_error(error);
+	pod_config_set_module_paths(pod_engine_get_config(engine), NULL);
+	g_assert_true(pod_engine_load_modules(engine, &error));
+	g_assert_no_error(error);
+	dsl = pod_config_get_pods_dsl(pod_engine_get_config(engine));
+	g_assert_nonnull(dsl);
+	g_assert_true(pod_engine_parse_dsl(engine, dsl, &error));
+	g_assert_no_error(error);
+	g_assert_true(pod_engine_start_embedded(engine, &error));
+	g_assert_no_error(error);
+	return engine;
+}
+
+static void
+write_rules(const gchar *path, guint port, const gchar *secret_line,
+            const gchar *pods)
+{
+	g_autofree gchar *text = NULL;
+	GError           *error = NULL;
+
+	text = g_strdup_printf("modules:\n  github:\n    listen_port: %u\n%s%s",
+	                       port, secret_line, pods);
+	g_assert_true(g_file_set_contents(path, text, -1, &error));
+	g_assert_no_error(error);
+}
+
+/*
+ * A running listener's secret changes only by being replaced. A reload
+ * that still has a pods program stops the old socket and listens again.
+ * One with no program leaves the running pod alone. config() in a rule
+ * that fires later is not applied.
+ */
+static void
+test_reload_secret(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("pod-reload-bind-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "c.yaml", NULL);
+	guint             port = free_port();
+	PodEngine        *engine;
+	PodModule        *pod;
+	g_autofree gchar *secret = NULL;
+	GError           *error = NULL;
+	GVariant         *event;
+
+	write_rules(path, port, "    webhook_secret: \"live-secret\"\n",
+	            "pods: |\n  pod g = github->new();\n");
+	engine = boot_file(path);
+	pod = pod_named(engine, "g");
+	g_object_get(pod, "webhook-secret", &secret, NULL);
+	g_assert_cmpstr(secret, ==, "live-secret");
+	g_assert_true(listeners_are(port, TRUE));
+	g_test_message("started secret on %u, every interface", port);
+
+	write_rules(path, port, "    webhook_secret: \"\"\n",
+	            "pods: |\n  pod g = github->new();\n");
+	g_assert_true(pod_engine_reload_config(engine, &error));
+	g_assert_no_error(error);
+	pod = pod_named(engine, "g");
+	g_clear_pointer(&secret, g_free);
+	g_object_get(pod, "webhook-secret", &secret, NULL);
+	g_assert_cmpstr(secret, ==, "");
+	g_assert_true(listeners_are(port, FALSE));
+	g_assert_false(listeners_are(port, TRUE));
+	g_test_message("yaml reload cleared secret: %u is loopback", port);
+	pod_engine_stop(engine);
+	g_object_unref(engine);
+
+	write_rules(path, port, "    webhook_secret: \"live-secret\"\n",
+	            "pods: |\n  pod g = github->new();\n");
+	engine = boot_file(path);
+	write_rules(path, port, "    webhook_secret: \"\"\n", "");
+	g_assert_true(pod_engine_reload_config(engine, &error));
+	g_assert_no_error(error);
+	pod = pod_named(engine, "g");
+	g_clear_pointer(&secret, g_free);
+	g_object_get(pod, "webhook-secret", &secret, NULL);
+	g_assert_cmpstr(secret, ==, "live-secret");
+	g_assert_true(listeners_are(port, TRUE));
+	g_test_message("yaml reload with no pods program: %u still every "
+	               "interface, secret still live-secret", port);
+	pod_engine_stop(engine);
+	g_object_unref(engine);
+
+	write_rules(path, port, "    webhook_secret: \"live-secret\"\n",
+	            "pods: |\n"
+	            "  github->config(webhook_secret: \"\");\n"
+	            "  pod g = github->new();\n");
+	engine = boot_file(path);
+	pod = pod_named(engine, "g");
+	g_clear_pointer(&secret, g_free);
+	g_object_get(pod, "webhook-secret", &secret, NULL);
+	g_assert_cmpstr(secret, ==, "");
+	g_assert_true(listeners_are(port, FALSE));
+	g_test_message("rules reload config() empty: %u is loopback", port);
+	pod_engine_stop(engine);
+	g_object_unref(engine);
+
+	write_rules(path, port, "    webhook_secret: \"live-secret\"\n",
+	            "pods: |\n"
+	            "  pod g = github->new();\n"
+	            "  g->on_push => github->config(webhook_secret: \"\");\n");
+	engine = boot_file(path);
+	pod = pod_named(engine, "g");
+	event = g_variant_ref_sink(g_variant_new_parsed("@a{sv} {}"));
+	g_signal_emit_by_name(pod, "event-fired", "on_push", event);
+	g_variant_unref(event);
+	g_clear_pointer(&secret, g_free);
+	g_object_get(pod, "webhook-secret", &secret, NULL);
+	g_assert_cmpstr(secret, ==, "live-secret");
+	g_assert_true(listeners_are(port, TRUE));
+	g_test_message("config() when on_push fired: %u still every "
+	               "interface, secret still live-secret", port);
+	pod_engine_stop(engine);
+	g_object_unref(engine);
+
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1493,12 +1642,13 @@ main(int argc, char *argv[])
 	g_test_add_func("/webhook-bind/discord-ping", test_discord_ping);
 	g_test_add_func("/webhook-bind/discord-deferred", test_discord_deferred);
 	g_test_add_func("/webhook-bind/slack-challenge", test_slack_challenge);
-
 	g_test_add_func("/webhook-bind/name-only", test_name_only);
 	g_test_add_func("/webhook-bind/blank", test_blank_credentials);
 	g_test_add_func("/webhook-bind/padded-secret", test_padded_secret);
 	g_test_add_func("/webhook-bind/blank-file", test_blank_from_file);
 	g_test_add_func("/webhook-bind/discord-window", test_discord_window);
 	g_test_add_func("/webhook-bind/sentry-empty", test_sentry_empty_body);
+	g_test_add_func("/webhook-bind/reload-secret", test_reload_secret);
+
 	return g_test_run();
 }
