@@ -155,6 +155,15 @@ child_setup_new_group(gpointer user_data)
  * for. While the group still has a member the system gives that number to
  * nobody, and there is no such process; if there is one, it is a stranger
  * and so is its group.
+ *
+ * That leaves two cases in which a stranger's group is hit:
+ *   - The number went to a stranger, who led a group and has ended since,
+ *     with others still in it. There is no process with the pid then
+ *     either, as if the group were ours.
+ *   - GLib has reaped the child and not yet cleared its identifier, which
+ *     is a matter of microseconds on its own thread.
+ * Both need the number, out of all there are, to come round within the life
+ * of this run.
  */
 static void
 run_state_kill(RunState *state)
