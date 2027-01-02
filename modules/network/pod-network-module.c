@@ -15,6 +15,7 @@
 
 #include <podomation.h>
 #include <core/pod-http.h>
+#include <core/pod-json-private.h>
 
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
@@ -146,6 +147,60 @@ network_json_parse(const gchar *text)
     if (!json_parser_load_from_data(parser, text, -1, NULL))
         return NULL;
     return (JsonParser *)g_steal_pointer(&parser);
+}
+
+/*
+ * Headers of a rule no longer than this are parsed without a turn, as the
+ * json module parses such a text where it stands.
+ */
+#define NETWORK_HEADERS_NO_TURN ((gsize)64 * 1024)
+
+/* A tree, and the turn that was taken for it. */
+typedef struct
+{
+    JsonParser   *parser;       /* NULL if the text is no JSON */
+    gsize         bytes;        /* of the turn; 0 if none was taken */
+    GCancellable *cancellable;
+} NetworkTree;
+
+/* The tree goes first, then the turn. */
+static void
+network_tree_clear(NetworkTree *tree)
+{
+    g_clear_object(&tree->parser);
+    if (tree->bytes > 0)
+        pod_json_turn_give(tree->bytes, tree->cancellable);
+    tree->bytes = 0;
+}
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(NetworkTree, network_tree_clear)
+
+/*
+ * Parses @text into @tree, which is zeroed, taking a turn first if @text is
+ * longer than @no_turn bytes. The turn waits with the job's cancellable,
+ * which network_job_work() has made the thread's current one: NULL where
+ * the work is done in place, and nothing waits there.
+ *
+ * FALSE, with @error set, only if the wait was cancelled. Whether the text
+ * could be read is for tree->parser to say.
+ */
+static gboolean
+network_tree_parse(NetworkTree  *tree,
+                   const gchar  *text,
+                   gsize         no_turn,
+                   GError      **error)
+{
+    gsize length = strlen(text);
+
+    tree->cancellable = g_cancellable_get_current();
+    if (length > no_turn)
+    {
+        if (!pod_json_turn_take(length, tree->cancellable, error))
+            return FALSE;
+        tree->bytes = length;
+    }
+    tree->parser = network_json_parse(text);
+    return TRUE;
 }
 
 /*
@@ -412,7 +467,7 @@ static gboolean
 network_check_headers(GVariant  *params,
                       GError   **error)
 {
-    g_autoptr(JsonParser) parser = NULL;
+    g_auto(NetworkTree)   tree = { 0 };
     g_autoptr(GList)      members = NULL;
     g_autoptr(GHashTable) seen = NULL;
     const gchar          *text = NULL;
@@ -439,9 +494,11 @@ network_check_headers(GVariant  *params,
 
     if (network_json_writes_nul(text))
         problem = "has a NUL in it";
-    else if ((parser = network_json_parse(text)) == NULL)
+    else if (!network_tree_parse(&tree, text, NETWORK_HEADERS_NO_TURN, error))
+        return FALSE;
+    else if (tree.parser == NULL)
         problem = "is no JSON that can be read";
-    else if ((root = json_parser_get_root(parser)) == NULL ||
+    else if ((root = json_parser_get_root(tree.parser)) == NULL ||
              !JSON_NODE_HOLDS_OBJECT(root))
         problem = "is no JSON object";
 
@@ -651,7 +708,7 @@ apply_auth_headers(SoupMessage *msg, GVariant *params)
 static void
 apply_custom_headers(SoupMessage *msg, const gchar *headers_json)
 {
-    JsonParser *parser;
+    g_auto(NetworkTree) tree = { 0 };
     JsonNode   *root;
     JsonObject *obj;
     GList      *members;
@@ -661,16 +718,15 @@ apply_custom_headers(SoupMessage *msg, const gchar *headers_json)
     if (headers_json == NULL || headers_json[0] == '\0')
         return;
 
-    parser = network_json_parse(headers_json);
-    if (parser == NULL)
+    /* Cancelled: network_job_message() sends nothing then. */
+    if (!network_tree_parse(&tree, headers_json, NETWORK_HEADERS_NO_TURN,
+                            NULL) ||
+        tree.parser == NULL)
         return;
 
-    root = json_parser_get_root(parser);
+    root = json_parser_get_root(tree.parser);
     if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
-    {
-        g_object_unref(parser);
         return;
-    }
 
     obj = json_node_get_object(root);
     members = json_object_get_members(obj);
@@ -685,7 +741,6 @@ apply_custom_headers(SoupMessage *msg, const gchar *headers_json)
     }
 
     g_list_free(members);
-    g_object_unref(parser);
 }
 
 /*
@@ -747,18 +802,22 @@ request_carries_credentials(const gchar *url,
 
     if (headers_json != NULL && headers_json[0] != '\0')
     {
-        g_autoptr(JsonParser) parser = network_json_parse(headers_json);
+        g_auto(NetworkTree) tree = { 0 };
         JsonNode   *root;
         JsonObject *obj;
         GList      *members;
         GList      *l;
         gboolean    found = FALSE;
 
+        /* Not looked at, because cancelled: taken to carry one. */
+        if (!network_tree_parse(&tree, headers_json, NETWORK_HEADERS_NO_TURN,
+                                NULL))
+            return TRUE;
         /* Unparseable headers are not applied, so they carry nothing. */
-        if (parser == NULL)
+        if (tree.parser == NULL)
             return FALSE;
 
-        root = json_parser_get_root(parser);
+        root = json_parser_get_root(tree.parser);
         if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
             return FALSE;
 
@@ -1110,11 +1169,15 @@ network_job_work(gpointer       data,
                  GError       **error)
 {
     NetworkJob *job = data;
-    GVariant   *answer;
+    GVariant   *answer = NULL;
 
-    if (!network_check_headers(job->params, error))
-        return NULL;
-    answer = job->work(job, cancellable, error);
+    /* For network_tree_parse(), which is reached from all over. */
+    if (cancellable != NULL)
+        g_cancellable_push_current(cancellable);
+    if (network_check_headers(job->params, error))
+        answer = job->work(job, cancellable, error);
+    if (cancellable != NULL)
+        g_cancellable_pop_current(cancellable);
     /* Put together here, on this thread, so that the engine's has nothing
      * left to do with the text but to take the variant. */
     if (answer != NULL)
@@ -1185,6 +1248,13 @@ network_job_message(NetworkJob   *job,
 {
     SoupMessage *msg = create_http_message(method, url, job->params);
 
+    /* Cancelled while the headers waited: they may not be on it. */
+    if (g_cancellable_set_error_if_cancelled(g_cancellable_get_current(),
+                                             error))
+    {
+        g_clear_object(&msg);
+        return NULL;
+    }
     if (msg == NULL)
     {
         g_autofree gchar *shown = pod_http_url_for_log(url);
@@ -2025,7 +2095,7 @@ oauth2_refresh_work(NetworkJob    *job,
     g_autoptr(SoupMessage)  msg     = NULL;
     g_autoptr(GBytes)       request = NULL;
     g_autoptr(GBytes)       answer  = NULL;
-    g_autoptr(JsonParser)   parser  = NULL;
+    g_auto(NetworkTree)     tree    = { 0 };
     g_autofree gchar       *text    = NULL;
     GString                *body;
     JsonNode               *root    = NULL;
@@ -2069,10 +2139,14 @@ oauth2_refresh_work(NetworkJob    *job,
     {
         text   = g_strndup(g_bytes_get_data(answer, NULL),
                            g_bytes_get_size(answer));
-        parser = network_json_parse(text);
+        if (!network_tree_parse(&tree, text, 0, error))
+        {
+            g_variant_builder_clear(&builder);
+            return NULL;
+        }
     }
-    if (parser != NULL)
-        root = json_parser_get_root(parser);
+    if (tree.parser != NULL)
+        root = json_parser_get_root(tree.parser);
     if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
     {
         JsonObject *obj = json_node_get_object(root);
@@ -2128,32 +2202,19 @@ handle_oauth2_refresh(PodNetworkModule  *self,
 /* ------------------------------------------------------------------ */
 
 /*
- * Extract a cursor value from a JSON response body using a dot-separated
- * path (e.g. "meta.next_cursor").
+ * Extract a cursor value from a page's tree using a dot-separated path
+ * (e.g. "meta.next_cursor").
  */
 static gchar *
-extract_json_cursor(const gchar *body, const gchar *cursor_path)
+extract_json_cursor(JsonNode *root, const gchar *cursor_path)
 {
-    JsonParser *parser;
-    JsonNode   *root;
     JsonObject *obj;
     gchar     **parts;
     guint       i;
     gchar      *cursor_val = NULL;
 
-    if (body == NULL || cursor_path == NULL)
+    if (root == NULL || cursor_path == NULL || !JSON_NODE_HOLDS_OBJECT(root))
         return NULL;
-
-    parser = network_json_parse(body);
-    if (parser == NULL)
-        return NULL;
-
-    root = json_parser_get_root(parser);
-    if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
-    {
-        g_object_unref(parser);
-        return NULL;
-    }
 
     obj = json_node_get_object(root);
     parts = g_strsplit(cursor_path, ".", -1);
@@ -2193,7 +2254,6 @@ extract_json_cursor(const gchar *body, const gchar *cursor_path)
     }
 
     g_strfreev(parts);
-    g_object_unref(parser);
     return cursor_val;
 }
 
@@ -2342,7 +2402,7 @@ paginate_next_url(NetworkJob   *job,
     const gchar          *strategy = get_string_param(job->params, "strategy");
     const gchar          *name     = get_string_param(job->params,
                                                       "cursor_param");
-    g_autoptr(JsonParser) parser   = NULL;
+    g_auto(NetworkTree)   tree     = { 0 };
     JsonNode             *root;
 
     *next = NULL;
@@ -2382,8 +2442,10 @@ paginate_next_url(NetworkJob   *job,
         return TRUE;
     }
 
-    parser = network_json_parse(body);
-    root   = parser != NULL ? json_parser_get_root(parser) : NULL;
+    /* Once for all that is wanted of the page. */
+    if (!network_tree_parse(&tree, body, 0, error))
+        return FALSE;
+    root = tree.parser != NULL ? json_parser_get_root(tree.parser) : NULL;
 
     if (g_strcmp0(strategy, "cursor") == 0)
     {
@@ -2396,7 +2458,7 @@ paginate_next_url(NetworkJob   *job,
             return FALSE;
         }
         cursor = extract_json_cursor(
-            body, get_string_param(job->params, "cursor_path"));
+            root, get_string_param(job->params, "cursor_path"));
         if (cursor != NULL && cursor[0] != '\0')
             *next = url_with_param(job->url,
                                    name != NULL ? name : "cursor", cursor);

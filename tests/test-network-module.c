@@ -1169,6 +1169,18 @@ test_normalize_params_null(void)
     g_variant_unref(norm);
 }
 
+/* extract_json_cursor() of the tree of @body. */
+static gchar *
+cursor_of(const gchar *body, const gchar *path)
+{
+    g_autoptr(JsonParser) parser = NULL;
+
+    if (body != NULL)
+        parser = network_json_parse(body);
+    return extract_json_cursor(
+        parser != NULL ? json_parser_get_root(parser) : NULL, path);
+}
+
 /* ================================================================== */
 /* 34. extract_json_cursor: simple dot path                            */
 /* ================================================================== */
@@ -1179,7 +1191,7 @@ test_extract_json_cursor_simple(void)
     const gchar *json = "{\"next_cursor\": \"abc123\"}";
     gchar *cursor;
 
-    cursor = extract_json_cursor(json, "next_cursor");
+    cursor = cursor_of(json, "next_cursor");
     g_assert_nonnull(cursor);
     g_assert_cmpstr(cursor, ==, "abc123");
     g_free(cursor);
@@ -1195,7 +1207,7 @@ test_extract_json_cursor_nested(void)
     const gchar *json = "{\"meta\": {\"cursors\": {\"next\": \"xyz789\"}}}";
     gchar *cursor;
 
-    cursor = extract_json_cursor(json, "meta.cursors.next");
+    cursor = cursor_of(json, "meta.cursors.next");
     g_assert_nonnull(cursor);
     g_assert_cmpstr(cursor, ==, "xyz789");
     g_free(cursor);
@@ -1211,7 +1223,7 @@ test_extract_json_cursor_missing(void)
     const gchar *json = "{\"data\": [1, 2, 3]}";
     gchar *cursor;
 
-    cursor = extract_json_cursor(json, "meta.next");
+    cursor = cursor_of(json, "meta.next");
     g_assert_null(cursor);
 }
 
@@ -1225,7 +1237,7 @@ test_extract_json_cursor_integer(void)
     const gchar *json = "{\"next_page\": 42}";
     gchar *cursor;
 
-    cursor = extract_json_cursor(json, "next_page");
+    cursor = cursor_of(json, "next_page");
     g_assert_nonnull(cursor);
     g_assert_cmpstr(cursor, ==, "42");
     g_free(cursor);
@@ -1238,9 +1250,9 @@ test_extract_json_cursor_integer(void)
 static void
 test_extract_json_cursor_null(void)
 {
-    g_assert_null(extract_json_cursor(NULL, "cursor"));
-    g_assert_null(extract_json_cursor("{}", NULL));
-    g_assert_null(extract_json_cursor(NULL, NULL));
+    g_assert_null(cursor_of(NULL, "cursor"));
+    g_assert_null(cursor_of("{}", NULL));
+    g_assert_null(cursor_of(NULL, NULL));
 }
 
 /* ================================================================== */

@@ -164,6 +164,14 @@ No body that is not asked for is read without a limit: that of a redirect that i
 
 --------------
 
+** Parsing of answers
+:PROPERTIES:
+:CUSTOM_ID: parsing
+:END:
+=paginate= parses each page once (=cursor= and =offset=) and =oauth2_refresh= its answer. Each of these, and a =headers= argument of more than 64 KiB, takes a turn in the same 4 MiB of text that the =json= module parses in (see [[file:json.org][json]]), so that many large pages at once do not take gigabytes of memory. A call waits for its turn on its own thread, in the order of arrival, and ends at once when it is given up. The wait counts against the time limit of the call. Where the rule cannot wait aside, nothing waits. The memory of the trees goes back to the system once for every 2 MiB of text that the process has parsed.
+
+--------------
+
 ** Paginate
 :PROPERTIES:
 :CUSTOM_ID: paginate

@@ -35,6 +35,7 @@
 #define pod_module_register json_module_register
 #define supported_handlers  json_handlers
 #include "../modules/json/pod-json-module.c"
+#include "core/pod-json-private.h"
 #undef pod_module_register
 #undef supported_handlers
 
@@ -179,7 +180,86 @@ put_hostile(Server        *server,
  * /page/notjson   200 "x"
  * /page/offset    [1] at offset 0, [] after
  * /page/half/N    two linked pages of N bytes each
+ * /page/big       BIG_PAGE bytes of objects in an array; [] with an offset
+ * /page/cursor    the same in an object with the cursor 2; none at 2
+ * /page/token     a token, with BIG_PAGE bytes of objects beside it
+ * /page/seq-o     three arrays, by offset, each saying which it is
+ * /page/seq-c     three objects, by cursor, each saying which it is
  */
+/* Near 2 MiB, and one page of it within the default max_response_bytes. */
+#define BIG_PAGE  (1900 * 1024)
+/* Long enough for a turn to show, short enough to have many. */
+#define SEQ_PAGE  (256 * 1024)
+
+/* An array of small objects of about @bytes, the first of which says @n. */
+static gchar *
+array_of(gsize bytes,
+         guint n)
+{
+    GString *text = g_string_new(NULL);
+
+    g_string_append_printf(text, "[{\"n\":%u},", n);
+    while (text->len + 16 < bytes)
+        g_string_append(text, "{\"a\":1},");
+    g_string_append(text, "{}]");
+    return g_string_free(text, FALSE);
+}
+
+static void
+server_big(GOutputStream *out,
+           const gchar   *what)
+{
+    g_autofree gchar *array = NULL;
+    g_autofree gchar *body = NULL;
+
+    if (g_str_has_prefix(what, "big"))
+        body = strstr(what, "offset=") != NULL ? g_strdup("[]")
+                                               : array_of(BIG_PAGE, 1);
+    else if (g_str_has_prefix(what, "cursor"))
+    {
+        if (strstr(what, "cursor=2") != NULL)
+            body = g_strdup("{\"data\":[]}");
+        else
+        {
+            array = array_of(BIG_PAGE, 1);
+            body  = g_strdup_printf("{\"next\":\"2\",\"data\":%s}", array);
+        }
+    }
+    else if (g_str_has_prefix(what, "token"))
+    {
+        array = array_of(BIG_PAGE, 1);
+        body  = g_strdup_printf("{\"access_token\":\"tok\",\"expires_in\":60,"
+                                "\"token_type\":\"Bearer\",\"data\":%s}",
+                                array);
+    }
+    else if (g_str_has_prefix(what, "seq-o"))
+    {
+        /* Each page has as many elements as the next offset adds. */
+        const gchar *at = strstr(what, "offset=");
+        guint        offset = at != NULL ? (guint)atoi(at + 7) : 0;
+        g_autofree gchar *first = array_of(SEQ_PAGE, 1);
+        guint        length = 0;
+        const gchar *c;
+
+        for (c = first; *c != '\0'; c++)
+            length += *c == '{';
+        body = offset >= 2 * length ? g_strdup("[]")
+                                    : array_of(SEQ_PAGE,
+                                               offset / length + 1);
+    }
+    else
+    {
+        const gchar *at = strstr(what, "cursor=");
+        guint        n  = at != NULL ? (guint)atoi(at + 7) : 1;
+
+        array = array_of(SEQ_PAGE, n);
+        body  = n < 3
+            ? g_strdup_printf("{\"next\":\"%u\",\"data\":%s}", n + 1, array)
+            : g_strdup_printf("{\"data\":%s}", array);
+    }
+    put_answer(out, 200, "", body);
+}
+
 static void
 server_page(Server        *server,
             GOutputStream *out,
@@ -190,7 +270,10 @@ server_page(Server        *server,
     guint             n    = part[2] != NULL
                              ? (guint)g_ascii_strtoull(part[2], NULL, 10) : 0;
 
-    if (g_strcmp0(what, "notjson") == 0)
+    if (g_str_has_prefix(what, "big") || g_str_has_prefix(what, "cursor") ||
+        g_str_has_prefix(what, "token") || g_str_has_prefix(what, "seq-"))
+        server_big(out, what);
+    else if (g_strcmp0(what, "notjson") == 0)
         put_answer(out, 200, "", "x");
     else if (g_str_has_prefix(what, "offset"))
         put_answer(out, 200, "",
@@ -1712,13 +1795,14 @@ parse_thread(gpointer data)
         if (parse->answer != NULL)
             g_variant_take_ref(parse->answer);
     }
-    else if (json_turn_take(parse->bytes, parse->cancellable, &parse->error))
+    else if (pod_json_turn_take(parse->bytes, parse->cancellable,
+                                &parse->error))
     {
         g_atomic_int_set(&parse->order,
                          g_atomic_int_add(&parses_let_in, 1) + 1);
         while (!g_atomic_int_get(&parse->leave))
             g_usleep(1000);
-        json_turn_give(parse->bytes);
+        pod_json_turn_give(parse->bytes, NULL);
     }
     g_atomic_int_set(&parse->done, 1);
     return NULL;
@@ -1729,10 +1813,18 @@ parses_waiting(void)
 {
     guint n;
 
-    g_mutex_lock(&json_turn_lock);
-    n = g_queue_get_length(&json_turn_waiting);
-    g_mutex_unlock(&json_turn_lock);
+    pod_json_turn_state(NULL, &n, NULL);
     return n;
+}
+
+/* The bytes of text that hold a turn. */
+static gsize
+turn_held(void)
+{
+    gsize held;
+
+    pod_json_turn_state(&held, NULL, NULL);
+    return held;
 }
 
 /* Until @what, and not for ever. */
@@ -1807,7 +1899,7 @@ test_json_turns(void)
     parse_end(&first);
     for (i = 0; i < 4; i++)
         parse_end(&next[i]);
-    g_assert_cmpuint(json_turn_bytes, ==, 0);
+    g_assert_cmpuint(turn_held(), ==, 0);
 
     /* Strictly one after the other where no two fit. */
     parses_let_in = 0;
@@ -1875,7 +1967,7 @@ test_json_cancel(void)
                     5 * G_TIME_SPAN_SECOND);
     assert_grew_less(before, 32, "32 cancelled parses");
     g_assert_cmpuint(parses_waiting(), ==, 0);
-    g_assert_cmpuint(json_turn_bytes, ==, 4 * MIB);
+    g_assert_cmpuint(turn_held(), ==, 4 * MIB);
 
     /* One that is cancelled before it begins, with room for it. */
     g_atomic_int_set(&first.leave, 1);
@@ -1890,7 +1982,7 @@ test_json_cancel(void)
         g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
         json_job_free(job);
     }
-    g_assert_cmpuint(json_turn_bytes, ==, 0);
+    g_assert_cmpuint(turn_held(), ==, 0);
     for (i = 0; i < 32; i++)
         parse_end(&waiting[i]);
 }
@@ -1913,18 +2005,18 @@ test_json_turn_in_place(void)
     WAIT_FOR(g_atomic_int_get(&here.done));
     g_assert_no_error(here.error);
     g_assert_nonnull(here.answer);
-    g_assert_cmpuint(json_turn_bytes, ==, 4 * MIB);
+    g_assert_cmpuint(turn_held(), ==, 4 * MIB);
     parse_end(&here);
     g_atomic_int_set(&first.leave, 1);
     parse_end(&first);
-    g_assert_cmpuint(json_turn_bytes, ==, 0);
+    g_assert_cmpuint(turn_held(), ==, 0);
 }
 
 /* ASan is many times slower, and keeps what is freed anyway. */
 #ifdef __SANITIZE_ADDRESS__
 #define PARSES_AT_ONCE (8)
 #else
-#define PARSES_AT_ONCE (64)
+#define PARSES_AT_ONCE (12)    /* with no turns: 12 trees, not 3 at most */
 #endif
 
 /* What @count texts of 2 MiB parsed at once grow the peak by, in KiB. */
@@ -1968,7 +2060,7 @@ test_json_memory(void)
     glong               one;
     glong               many;
 
-    /* one parse after the other, a second each: longer than in_own_process() */
+    /* its own, as a slow machine can take longer than in_own_process() has */
     if (!g_test_subprocess())
     {
         g_test_trap_subprocess(NULL, 600 * G_USEC_PER_SEC,
@@ -1984,7 +2076,8 @@ test_json_memory(void)
                "by %ld KiB; an answer is %" G_GSIZE_FORMAT " KiB\n",
                one, PARSES_AT_ONCE, many, size / 1024);
 #ifndef __SANITIZE_ADDRESS__   /* keeps what is freed */
-    g_assert_cmpint(many, <, 3 * one + 64 * (glong)(size / 1024));
+    g_assert_cmpint(many, <,
+                    3 * one + PARSES_AT_ONCE * (glong)(size / 1024));
 #endif
 }
 
@@ -2010,7 +2103,7 @@ test_json_large_among_small(void)
         g_assert_nonnull(parse[i].answer);
         parse_end(&parse[i]);
     }
-    g_assert_cmpuint(json_turn_bytes, ==, 0);
+    g_assert_cmpuint(turn_held(), ==, 0);
 }
 
 /* Eight rules at once, and the engine\x27s loop goes on. */
@@ -2035,6 +2128,425 @@ test_json_loop_many(void)
     g_assert_cmpint(gap, <, 3000 * G_TIME_SPAN_MILLISECOND);
 #endif
     server_stop(server);
+}
+
+/* ================================================================== */
+/* network: the same turns                                             */
+/* ================================================================== */
+
+/* One call of paginate or oauth2_refresh, on a thread of its own. */
+typedef struct
+{
+    NetworkJob   *job;
+    GThread      *thread;
+    GCancellable *cancellable;
+    GVariant     *answer;
+    GError       *error;
+    gint          done;         /* atomic */
+} Call;
+
+static gpointer
+call_thread(gpointer data)
+{
+    Call *c = data;
+
+    c->answer = network_job_work(c->job, c->cancellable, &c->error);
+    if (c->answer != NULL)
+        g_variant_take_ref(c->answer);
+    /* Its session and its part of the answer budget. */
+    g_clear_pointer(&c->job, network_job_free);
+    g_atomic_int_set(&c->done, 1);
+    return NULL;
+}
+
+/* What network_run() makes of @params, which are taken. */
+static void
+call_start(Call             *c,
+           PodNetworkModule *m,
+           NetworkWork       work,
+           GVariant         *params)
+{
+    NetworkJob  *job = g_new0(NetworkJob, 1);
+    const gchar *url = get_string_param(params, "url");
+
+    if (url == NULL)
+        url = get_string_param(params, "token_url");
+    job->work    = work;
+    job->session = network_session_new(m, 0);
+    job->method  = g_strdup(SOUP_METHOD_GET);
+    job->url     = g_strdup(url);
+    job->params  = params;
+    job->hold    = network_hold_new();
+    job->max_redirects      = m->max_redirects;
+    job->max_response_bytes = m->max_response_bytes;
+    c->job = job;
+    c->cancellable = g_cancellable_new();
+    c->thread = g_thread_new("call", call_thread, c);
+}
+
+static void
+call_end(Call *c)
+{
+    g_thread_join(c->thread);
+    g_clear_object(&c->cancellable);
+    g_clear_pointer(&c->answer, g_variant_unref);
+    g_clear_error(&c->error);
+}
+
+static GVariant *
+cursor_params(Server      *server,
+              const gchar *path)
+{
+    return params_for(server, "", path, "strategy", "cursor",
+                      "cursor_path", "next", NULL);
+}
+
+static GVariant *
+offset_params(Server      *server,
+              const gchar *path)
+{
+    return params_for(server, "", path, "strategy", "offset", NULL);
+}
+
+static GVariant *
+token_params(Server *server)
+{
+    GVariantBuilder builder;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "token_url",
+                          g_variant_new_take_string(g_strdup_printf(
+                              "http://127.0.0.1:%u/page/token",
+                              server->port)));
+    g_variant_builder_add(&builder, "{sv}", "client_id",
+                          g_variant_new_string("i"));
+    g_variant_builder_add(&builder, "{sv}", "client_secret",
+                          g_variant_new_string("s"));
+    g_variant_builder_add(&builder, "{sv}", "refresh_token",
+                          g_variant_new_string("r"));
+    return g_variant_ref_sink(g_variant_builder_end(&builder));
+}
+
+typedef enum { KIND_CURSOR, KIND_OFFSET, KIND_TOKEN } Kind;
+
+static void
+kind_start(Call             *c,
+           PodNetworkModule *m,
+           Server           *server,
+           Kind              kind)
+{
+    if (kind == KIND_CURSOR)
+        call_start(c, m, paginate_work, cursor_params(server, "/page/cursor"));
+    else if (kind == KIND_OFFSET)
+        call_start(c, m, paginate_work, offset_params(server, "/page/big"));
+    else
+        call_start(c, m, oauth2_refresh_work, token_params(server));
+}
+
+#define CALLS_AT_ONCE PARSES_AT_ONCE
+
+/* What @count calls at once grow the peak by, in KiB; each is to succeed. */
+static glong
+calls_at_once(PodNetworkModule *m,
+              Server           *server,
+              Kind              kind,
+              guint             count)
+{
+    Call  c[CALLS_AT_ONCE];
+    glong before;
+    glong grown;
+    guint i;
+
+    memset(c, 0, sizeof(c));
+    before = peak_rss(TRUE);
+    for (i = 0; i < count; i++)
+        kind_start(&c[i], m, server, kind);
+    for (i = 0; i < count; i++)
+        g_thread_join(c[i].thread);
+    grown = peak_rss(FALSE) - before;
+    for (i = 0; i < count; i++)
+    {
+        g_assert_no_error(c[i].error);
+        g_assert_nonnull(c[i].answer);
+        if (kind == KIND_TOKEN)
+        {
+            const gchar *token = NULL;
+
+            g_assert_true(g_variant_lookup(c[i].answer, "access_token", "&s",
+                                           &token));
+            g_assert_cmpstr(token, ==, "tok");
+        }
+        else
+            assert_pages(g_variant_ref(c[i].answer), 2, TRUE);
+        g_clear_pointer(&c[i].answer, g_variant_unref);
+        g_clear_object(&c[i].cancellable);
+    }
+    g_assert_cmpuint(turn_held(), ==, 0);
+    return grown;
+}
+
+/* Many pages of 2 MiB at once: the peak of one tree or two. */
+static void
+test_network_memory(gconstpointer data)
+{
+    static const gchar *const names[] = { "cursor", "offset", "oauth2" };
+    Kind              kind = GPOINTER_TO_UINT(data);
+    PodNetworkModule *m;
+    Server           *server;
+    glong             one;
+    glong             many;
+
+    if (!in_own_process())
+        return;
+
+    m = network_new();
+    server = server_start();
+    one = calls_at_once(m, server, kind, 1);
+    many = calls_at_once(m, server, kind, CALLS_AT_ONCE);
+    g_printerr("%s, 2 MiB: one grew the peak by %ld KiB, %d at once by "
+               "%ld KiB\n", names[kind], one, CALLS_AT_ONCE, many);
+#ifndef __SANITIZE_ADDRESS__   /* keeps what is freed */
+    /* 16 MiB for the text of each, as bytes, string and answer */
+    g_assert_cmpint(many, <, 3 * one + CALLS_AT_ONCE * 16 * 1024);
+#endif
+    server_stop(server);
+    g_object_unref(m);
+}
+
+/* Waiting for a turn ends when cancelled, whatever the turn is for. */
+static void
+test_network_cancel(void)
+{
+    PodNetworkModule   *m;
+    Server             *server;
+    Parse               first = { 0 };
+    Call                c[4];
+    g_autofree gchar   *headers = NULL;
+    g_autofree gchar   *pad = NULL;
+    gint64              began;
+    guint               i;
+
+    if (!in_own_process())
+        return;
+
+    m = network_new();
+    server = server_start();
+    pad = g_strnfill(70 * 1024, 'a');
+    headers = g_strdup_printf("{\"X-Pad\":\"%s\"}", pad);
+    first.bytes = 4 * MIB;
+    parse_start(&first);
+    WAIT_FOR(g_atomic_int_get(&first.order) == 1);
+
+    memset(c, 0, sizeof(c));
+    kind_start(&c[0], m, server, KIND_CURSOR);
+    kind_start(&c[1], m, server, KIND_OFFSET);
+    kind_start(&c[2], m, server, KIND_TOKEN);
+    call_start(&c[3], m, http_request_work,
+               params_for(server, "", "/echo", "headers", headers, NULL));
+    WAIT_FOR(parses_waiting() == 4);
+
+    began = g_get_monotonic_time();
+    for (i = 4; i > 0; i--)
+        g_cancellable_cancel(c[i - 1].cancellable);
+    for (i = 0; i < 4; i++)
+    {
+        WAIT_FOR(g_atomic_int_get(&c[i].done));
+        g_assert_null(c[i].answer);
+        g_assert_error(c[i].error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+        call_end(&c[i]);
+    }
+    g_assert_cmpint(g_get_monotonic_time() - began, <,
+                    5 * G_TIME_SPAN_SECOND);
+    g_assert_cmpuint(parses_waiting(), ==, 0);
+    g_assert_cmpuint(turn_held(), ==, 4 * MIB);
+    g_atomic_int_set(&first.leave, 1);
+    parse_end(&first);
+    g_assert_cmpuint(turn_held(), ==, 0);
+    server_stop(server);
+    g_object_unref(m);
+}
+
+/* Short headers are parsed at once; long ones take a turn and are sent. */
+static void
+test_network_headers_turn(void)
+{
+    PodNetworkModule *m = network_new();
+    Server           *server = server_start();
+    Parse             first = { 0 };
+    Call              shorter = { 0 };
+    Call              longer = { 0 };
+    g_autofree gchar *pad = g_strnfill(70 * 1024, 'a');
+    g_autofree gchar *headers = g_strdup_printf("{\"X-Pad\":\"%s\"}", pad);
+
+    parses_let_in = 0;
+    first.bytes = 4 * MIB;
+    parse_start(&first);
+    WAIT_FOR(g_atomic_int_get(&first.order) == 1);
+
+    call_start(&shorter, m, http_request_work,
+               params_for(server, "", "/echo", "headers",
+                          "{\"X-Pad\":\"a\"}", NULL));
+    WAIT_FOR(g_atomic_int_get(&shorter.done));
+    g_assert_no_error(shorter.error);
+    g_assert_nonnull(shorter.answer);
+    call_end(&shorter);
+
+    call_start(&longer, m, http_request_work,
+               params_for(server, "", "/echo", "headers", headers, NULL));
+    WAIT_FOR(parses_waiting() == 1);
+    g_assert_cmpint(g_atomic_int_get(&longer.done), ==, 0);
+    g_atomic_int_set(&first.leave, 1);
+    parse_end(&first);
+    WAIT_FOR(g_atomic_int_get(&longer.done));
+    g_assert_no_error(longer.error);
+    g_assert_nonnull(longer.answer);
+    call_end(&longer);
+    g_assert_cmpuint(turn_held(), ==, 0);
+    server_stop(server);
+    g_object_unref(m);
+}
+
+/* json and network count in one: a page waits for what json holds. */
+static void
+test_network_shares_with_json(void)
+{
+    PodNetworkModule   *m = network_new();
+    Server             *server = server_start();
+    g_autoptr(GVariant) params = objects_of(2 * MIB);
+    Parse               first = { 0 };
+    Parse               json = { 0 };
+    Call                page = { 0 };
+
+    parses_let_in = 0;
+    first.bytes = 3 * MIB;
+    parse_start(&first);
+    WAIT_FOR(g_atomic_int_get(&first.order) == 1);
+    kind_start(&page, m, server, KIND_OFFSET);
+    WAIT_FOR(parses_waiting() == 1);
+    json.job = json_job_new("length", NULL, params);
+    parse_start(&json);
+    WAIT_FOR(parses_waiting() == 2);
+    g_assert_cmpint(g_atomic_int_get(&page.done), ==, 0);
+    g_assert_cmpint(g_atomic_int_get(&json.done), ==, 0);
+
+    g_atomic_int_set(&first.leave, 1);
+    parse_end(&first);
+    WAIT_FOR(g_atomic_int_get(&page.done) && g_atomic_int_get(&json.done));
+    g_assert_no_error(page.error);
+    g_assert_no_error(json.error);
+    assert_pages(g_variant_ref(page.answer), 2, TRUE);
+    call_end(&page);
+    parse_end(&json);
+    g_assert_cmpuint(turn_held(), ==, 0);
+    server_stop(server);
+    g_object_unref(m);
+}
+
+/* Eight calls taking turns, and each has its own pages in their order. */
+static void
+test_network_order(void)
+{
+    PodNetworkModule *m = network_new();
+    Server           *server = server_start();
+    Call              c[8];
+    Parse             first = { 0 };
+    guint             i, k;
+
+    memset(c, 0, sizeof(c));
+    /* All of them wait before the first is let in. */
+    parses_let_in = 0;
+    first.bytes = 4 * MIB;
+    parse_start(&first);
+    WAIT_FOR(g_atomic_int_get(&first.order) == 1);
+    for (i = 0; i < 8; i++)
+        call_start(&c[i], m, paginate_work,
+                   i % 2 == 0 ? cursor_params(server, "/page/seq-c")
+                              : offset_params(server, "/page/seq-o"));
+    WAIT_FOR(parses_waiting() == 8);
+    g_atomic_int_set(&first.leave, 1);
+    parse_end(&first);
+    for (i = 0; i < 8; i++)
+    {
+        g_autoptr(GVariant)  pages = NULL;
+        g_autofree const gchar **text = NULL;
+        gsize                n = 0;
+
+        g_thread_join(c[i].thread);
+        g_assert_no_error(c[i].error);
+        pages = g_variant_lookup_value(c[i].answer, "pages",
+                                       G_VARIANT_TYPE("as"));
+        g_assert_nonnull(pages);
+        text = g_variant_get_strv(pages, &n);
+        /* the offset strategy ends on an empty third page */
+        g_assert_cmpuint(n, ==, 3);
+        for (k = 0; k < (i % 2 == 0 ? 3u : 2u); k++)
+        {
+            g_autofree gchar *want = g_strdup_printf("{\"n\":%u}", k + 1);
+
+            g_assert_nonnull(strstr(text[k], want));
+        }
+        g_clear_pointer(&c[i].answer, g_variant_unref);
+        g_clear_object(&c[i].cancellable);
+    }
+    g_assert_cmpuint(turn_held(), ==, 0);
+    server_stop(server);
+    g_object_unref(m);
+}
+
+static guint
+trims_made(void)
+{
+    guint trims;
+
+    pod_json_turn_state(NULL, NULL, &trims);
+    return trims;
+}
+
+/* A turn of @bytes taken and given back, as a worker does or, with no
+ * @cancellable, as a call in place does. */
+static void
+turn_of(gsize         bytes,
+        GCancellable *cancellable)
+{
+    g_autoptr(GError) error = NULL;
+
+    g_assert_true(pod_json_turn_take(bytes, cancellable, &error));
+    pod_json_turn_give(bytes, cancellable);
+}
+
+/* Memory goes back once for 2 MiB of text, whoever parsed it. */
+static void
+test_json_trims(void)
+{
+    g_autoptr(GCancellable) cancellable = NULL;
+    guint                   i;
+
+    if (!in_own_process())     /* the sum starts at nothing */
+        return;
+
+    cancellable = g_cancellable_new();
+    for (i = 0; i < 64; i++)
+        turn_of(70 * 1024, cancellable);
+    g_assert_cmpuint(trims_made(), >, 0);
+    g_assert_cmpuint(trims_made(), <=, 3);
+
+    /* one each, whatever was left over */
+    for (i = 0; i < 4; i++)
+    {
+        guint before = trims_made();
+
+        turn_of(2 * MIB, cancellable);
+        g_assert_cmpuint(trims_made(), ==, before + 1);
+    }
+
+    /* in place: none, and nothing added to the sum */
+    i = trims_made();
+    turn_of(8 * MIB, NULL);
+    g_assert_cmpuint(trims_made(), ==, i);
+    turn_of(2 * MIB - 1, cancellable);
+    g_assert_cmpuint(trims_made(), ==, i);
+    turn_of(1, cancellable);
+    g_assert_cmpuint(trims_made(), ==, i + 1);
 }
 
 int
@@ -2079,6 +2591,19 @@ main(int   argc,
     g_test_add_func("/hostile/json/large-among-small",
                     test_json_large_among_small);
     g_test_add_func("/hostile/json/loop-many", test_json_loop_many);
+    g_test_add_data_func("/hostile/network/memory-cursor",
+                         GUINT_TO_POINTER(KIND_CURSOR), test_network_memory);
+    g_test_add_data_func("/hostile/network/memory-offset",
+                         GUINT_TO_POINTER(KIND_OFFSET), test_network_memory);
+    g_test_add_data_func("/hostile/network/memory-oauth2",
+                         GUINT_TO_POINTER(KIND_TOKEN), test_network_memory);
+    g_test_add_func("/hostile/network/cancel", test_network_cancel);
+    g_test_add_func("/hostile/network/headers-turn",
+                    test_network_headers_turn);
+    g_test_add_func("/hostile/network/shares-with-json",
+                    test_network_shares_with_json);
+    g_test_add_func("/hostile/network/order", test_network_order);
+    g_test_add_func("/hostile/json/trims", test_json_trims);
 
     return g_test_run();
 }

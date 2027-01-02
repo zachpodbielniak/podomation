@@ -19,6 +19,7 @@
 #pragma once
 
 #include <glib.h>
+#include <gio/gio.h>
 
 #include "pod-key-cost-private.h"
 
@@ -39,6 +40,48 @@ struct _JsonNode *pod_json_parse_shared(const gchar  *text,
                                         gsize         max_bytes,
                                         guint64      *spare,
                                         GError      **error);
+
+/*
+ * pod_json_turn_take: (skip)
+ * @bytes: how much text is going to be parsed
+ * @cancellable: (nullable): the job's; %NULL where the caller may not wait,
+ *   and then the text is counted and the call returns at once
+ *
+ * Waits, on a worker thread, until @bytes fit into what the process parses
+ * at once and those who came before are in. The caller gives it back with
+ * pod_json_turn_give() once the tree is gone. Take no second turn while one
+ * is held: it would wait for itself.
+ *
+ * Returns: %FALSE with @error set if @cancellable was cancelled first;
+ *   nothing is taken then
+ */
+gboolean pod_json_turn_take(gsize          bytes,
+                            GCancellable  *cancellable,
+                            GError       **error);
+
+/*
+ * pod_json_turn_give: (skip)
+ * @bytes: what was taken
+ * @cancellable: (nullable): the one it was taken with
+ *
+ * Gives a turn back. If the caller is a worker, the memory of the trees is
+ * returned to the system first, once for every 2 MiB of text that the
+ * process has parsed. The tree has to be freed before.
+ */
+void pod_json_turn_give(gsize         bytes,
+                        GCancellable *cancellable);
+
+/*
+ * pod_json_turn_state: (skip)
+ * @held: (out) (optional): the bytes of text being parsed
+ * @waiting: (out) (optional): how many wait for a turn
+ * @trims: (out) (optional): how often memory was due to be returned
+ *
+ * For tests.
+ */
+void pod_json_turn_state(gsize *held,
+                         guint *waiting,
+                         guint *trims);
 
 /* How deep a span may be nested: json-glib takes no more. */
 #define POD_JSON_DEPTH (1024)

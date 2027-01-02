@@ -19,10 +19,8 @@
 #include <podomation.h>
 #include <string.h>
 #include <json-glib/json-glib.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 
+#include "core/pod-json-private.h"
 #include "pod-json-module.h"
 
 /* ------------------------------------------------------------------ */
@@ -739,127 +737,6 @@ json_text_length(GVariant *params)
     return length;
 }
 
-/* ------------------------------------------------------------------ */
-/* How much text is parsed at once                                    */
-/* ------------------------------------------------------------------ */
-
-/*
- * A tree of JsonNodes takes some hundred times its text, and every parked
- * pipe has a thread of its own: 64 texts of 2 MiB parsed side by side took
- * 14 GiB. So the process parses at most this much text at once, or one text
- * alone if that is longer. The others wait on their own worker, in the order
- * they got here, while their pipes stay parked.
- */
-#define JSON_PARSING_MAX ((gsize)4 * 1024 * 1024)
-
-static GMutex json_turn_lock;
-static GCond  json_turn_changed;
-static GQueue json_turn_waiting = G_QUEUE_INIT;  /* under json_turn_lock */
-static gsize  json_turn_bytes;                   /* under json_turn_lock */
-
-/* A waiter looks at its cancellable when it is woken. */
-static void
-json_turn_wake(GCancellable *cancellable,
-               gpointer      data)
-{
-    (void)cancellable;
-    (void)data;
-
-    g_mutex_lock(&json_turn_lock);
-    g_cond_broadcast(&json_turn_changed);
-    g_mutex_unlock(&json_turn_lock);
-}
-
-/*
- * Takes @bytes of text into what is being parsed, once they fit and those
- * who came before are in. FALSE with @error set if @cancellable is cancelled
- * first; nothing is taken then.
- *
- * With no @cancellable the caller is where it was called (see
- * pod_pending_run()), which may be the engine's thread: that one must not
- * wait, so the text is counted and goes in at once. It is no way round the
- * limit there, as that thread does one call at a time, on top of which only
- * what was admitted before can be running; those who wait see it counted.
- * With handler_timeout_seconds set, handlers run on GTask threads and come
- * here too, and several of those can be in at once, as in 1.10.
- */
-static gboolean
-json_turn_take(gsize          bytes,
-               GCancellable  *cancellable,
-               GError       **error)
-{
-    gchar    place;   /* its address is this caller's place in the queue */
-    gulong   heard;
-    gboolean taken;
-
-    if (cancellable == NULL)
-    {
-        g_mutex_lock(&json_turn_lock);
-        json_turn_bytes += bytes;
-        g_mutex_unlock(&json_turn_lock);
-        return TRUE;
-    }
-
-    /* Not under the lock: it calls at once if cancelled already. */
-    heard = g_cancellable_connect(cancellable, G_CALLBACK(json_turn_wake),
-                                  NULL, NULL);
-
-    g_mutex_lock(&json_turn_lock);
-    g_queue_push_tail(&json_turn_waiting, &place);
-    while (!g_cancellable_is_cancelled(cancellable) &&
-           (g_queue_peek_head(&json_turn_waiting) != &place ||
-            (json_turn_bytes > 0 &&
-             json_turn_bytes + bytes > JSON_PARSING_MAX)))
-        g_cond_wait(&json_turn_changed, &json_turn_lock);
-    g_queue_remove(&json_turn_waiting, &place);
-    taken = !g_cancellable_set_error_if_cancelled(cancellable, error);
-    if (taken)
-        json_turn_bytes += bytes;
-    /* The next one may fit as well. */
-    g_cond_broadcast(&json_turn_changed);
-    g_mutex_unlock(&json_turn_lock);
-
-    /* Not under the lock: it waits for the callback to be over. */
-    g_cancellable_disconnect(cancellable, heard);
-    return taken;
-}
-
-static void
-json_turn_give(gsize bytes)
-{
-    g_mutex_lock(&json_turn_lock);
-    json_turn_bytes -= bytes;
-    g_cond_broadcast(&json_turn_changed);
-    g_mutex_unlock(&json_turn_lock);
-}
-
-#ifdef __GLIBC__
-/*
- * TRUE once enough text has been parsed that what it left with the allocator
- * is worth a malloc_trim(); @bytes is what the caller has just parsed.
- *
- * Not after every text: a trim holds the lock of each arena while it walks
- * it, the engine's own too, and dozens of texts just above the limit for
- * parsing in place are parsed side by side. Their trims together stopped the
- * engine's thread for half a second and more where the heap had many free
- * blocks. Half of JSON_PARSING_MAX bounds what can stay behind.
- */
-static gboolean
-json_trim_is_due(gsize bytes)
-{
-    static gsize since_trim;   /* under json_turn_lock */
-    gboolean     due;
-
-    g_mutex_lock(&json_turn_lock);
-    since_trim += bytes;
-    due = since_trim >= JSON_PARSING_MAX / 2;
-    if (due)
-        since_trim = 0;
-    g_mutex_unlock(&json_turn_lock);
-    return due;
-}
-#endif
-
 /* Returns (bmv): what the handler returned, and its result. */
 static GVariant *
 json_job_work(gpointer       data,
@@ -875,7 +752,7 @@ json_job_work(gpointer       data,
     /* stringify parses nothing. */
     bytes = g_strcmp0(job->event_name, "stringify") != 0
                 ? json_text_length(job->params) : 0;
-    if (bytes > 0 && !json_turn_take(bytes, cancellable, error))
+    if (bytes > 0 && !pod_json_turn_take(bytes, cancellable, error))
         return NULL;
 
     /* The tree is gone when this returns, before the turn is given back. */
@@ -884,20 +761,8 @@ json_job_work(gpointer       data,
     /* Serialised here, so that the engine's thread only takes it. */
     (void)g_variant_get_data(answer);
 
-#ifdef __GLIBC__
-    /*
-     * What free() is given stays with the allocator, in the arena of the
-     * thread that had it, and a tree taken one at a time by 64 threads
-     * stayed 64 times over: 5 to 10 GiB for 2 MiB texts. Hand it back
-     * before the next one begins, or the next few if they are short. Not in
-     * place, where this could be the engine's thread, and there is one arena
-     * to fill again.
-     */
-    if (bytes > 0 && cancellable != NULL && json_trim_is_due(bytes))
-        (void)malloc_trim(0);
-#endif
     if (bytes > 0)
-        json_turn_give(bytes);
+        pod_json_turn_give(bytes, cancellable);
     return answer;
 }
 
